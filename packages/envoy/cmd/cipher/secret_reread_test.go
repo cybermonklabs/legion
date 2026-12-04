@@ -451,7 +451,10 @@ func TestASecretWriteWithNoIdentityTradesNothingAndWaitsOnNothing(t *testing.T) 
 		t.Run(row, func(t *testing.T) {
 			onEachStoreRig(t, func(t *testing.T, rig storeRig) {
 				settings := rig.settings
-				settings.GoogleExchangeAudience = "agent-secrets-vm"
+				if settings.Fields == nil {
+					settings.Fields = make(map[string]string, 1)
+				}
+				settings.Fields["google_exchange_audience"] = "agent-secrets-vm"
 				startSecretBrokerWith(t, settings, rig.answer)
 				withNoBrokerIdentity(t)
 				metadata := gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")

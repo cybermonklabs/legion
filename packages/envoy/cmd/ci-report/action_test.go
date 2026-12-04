@@ -104,7 +104,7 @@ mkdir -p "$(dirname "$3")" && exec cp "$built" "$3"
 // placeholder on standard output; and it executes the command with the placeholder in
 // DISPATCH_RESULTS_TOKEN and in the airlock's proxy URL, and with no AGENT_SECRETS_* variable but
 // the broker's URL and the helper's (sessionIdentityVars of cmd/cipher). Unlike cmd/cipher's
-// result-grant, which drops GitHub's ACTIONS_ID_TOKEN_REQUEST_* (oidcRequestVars), it passes them
+// result-grant, which drops GitHub's ACTIONS_ID_TOKEN_REQUEST_* variables, it passes them
 // on to the command, so the reporter is the one that keeps them from the dispatch command here, as
 // it would under any wrapper that passed them. Any other command exits 2.
 const fakeAgentSecrets = `#!/bin/sh

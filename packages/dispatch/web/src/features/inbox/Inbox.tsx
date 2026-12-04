@@ -1361,19 +1361,19 @@ export function Inbox({
    *  the reading view follows, or the focus roving the rows. Chosen once, so no binding below
    *  asks again. */
   const stepInMode = keysOnShownRow ? paneSelection.step : step;
-  /** That step, taken from wherever the reader is standing. From inside the column the focus
-   *  comes back to the selected row first: `j` fires in there, a `tabindex=0` section being no
-   *  editable target, and a step from an approval to a question the column draws as a card
-   *  swaps `ApprovalBody` for `CardBody`, which unmounts the focused scroller and drops the
-   *  focus to `document.body` - where neither of Escape's branches holds and the key would do
-   *  nothing. The reader then stands exactly where a click and then `j` leaves them today. A
-   *  reading view below 1280 px has no row in sight to come back to, and its Escape goes to the
-   *  list rather than to a row, so the step alone is taken. */
+  /** Move focus off the displayed row before a pending Inbox read can remove it. */
   const move = (delta: 1 | -1) => {
-    if (mode === "columns" && focusInPane()) {
-      paneSelection.selectedRow()?.focus();
+    if (mode !== "columns") {
+      stepInMode(delta);
+      return;
     }
-    stepInMode(delta);
+    const next = paneSelection.neighbour(delta);
+    if (next === undefined) return;
+    const from = paneSelection.selectedRow();
+    if (from !== null && (focusInPane() || from.contains(document.activeElement))) {
+      originRow(next)?.focus({ preventScroll: true });
+    }
+    paneSelection.select(next);
   };
   /** What the keys act on, for the bindings' labels: the row the column is showing, or the row
    *  holding the focus. */
@@ -1440,8 +1440,8 @@ export function Inbox({
   useKeymapScope(keymapScope);
   useKeymap(keymapScope, [
     // Movement is what the arrow keys are for; a palette row that moves the cursor helps nobody.
-    // With the reading column on, movement is the selection's: the column follows it, and the
-    // focus stays where the reader left it in the list. Either way the reader is somewhere else.
+    // With a reading column, movement changes its selection. Existing focus outside the column
+    // and the row being left stays where it is.
     {
       effect: "moves the reader",
       id: "next",

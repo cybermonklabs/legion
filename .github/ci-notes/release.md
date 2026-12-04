@@ -207,9 +207,9 @@ plugin pair" refuses to release this legion unless npm then carries exactly this
 
 The checkout fetches full history so `daemon-contract-order.sh --stamp HEAD` can read main's
 merge order before dependency code runs. The build links that stamp into the archive.
-The smoke test checks the version, commit and linked plugins, then checks the contract
-count and every entry's number and slug against the stamp. An unstamped archive reports
-`order id`; the smoke test requires `order stamped`, even with no entries.
+`.github/scripts/release-smoke-legion.sh` checks the version, commit and linked plugins.
+It checks the contract count and every entry's number and slug against the stamp.
+An unstamped archive reports `order id`; the smoke test requires `order stamped`, even with no entries.
 
 ## What the legion build writes and why it is static
 

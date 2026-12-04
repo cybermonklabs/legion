@@ -557,6 +557,13 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		message := dispatchRoleMessage(t, rig.dispatch, key, role, "Continues message")
 		comment, _ := rig.roleMention(t, key, role, "Continues mention")
 
+		// Let the offline relay pause before the replacement subscription opens.
+		// Otherwise the old epoch can send to the new subscriber before it registers.
+		testwait.Until(t, "the offline relay to pause", func() (int, bool) {
+			pauses := len(edgeSessionLogLines(rig.deliveryLog.String(), "INFO", relayPausedPrefix, holder.id))
+			return pauses, pauses > 0
+		})
+
 		resumed := rig.register(t, holder.id, "Holder")
 		texts := []string{"Continues message", "Continues mention"}
 		receivedOnce(t, resumed, "", rig.heard(t, resumed, texts), texts...)

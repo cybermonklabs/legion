@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dpopproof/dpopprooftest"
 )
@@ -52,7 +53,7 @@ func placeholderClient(t *testing.T, broker string) *Client {
 	if err := os.WriteFile(path, []byte("the-runs-oidc-token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	client, err := New(Config{BrokerURL: cipheraddr.New(broker), Key: key, Subject: NewWorkflowRunTokenFile(path), NoLauncherCredential: true, HTTP: &http.Client{Transport: ownTransport(t)}})
+	client, err := New(Config{BrokerURL: cipheraddr.New(broker), Key: key, Subject: github.NewWorkflowRunTokenFile(path), NoLauncherCredential: true, HTTP: &http.Client{Transport: ownTransport(t)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +98,7 @@ func TestAirlockPlaceholderAsksTheTokenEndpointForTheRunsPlaceholder(t *testing.
 	}
 	form := (*forms)[0]
 	if len(*forms) != 1 || form.Get("grant_type") != GrantTypeTokenExchange || form.Get("client_id") != oauthwire.ExchangeClientID ||
-		form.Get("subject_token") != "the-runs-oidc-token" || form.Get("subject_token_type") != oauthwire.SubjectTokenTypeGitHub ||
+		form.Get("subject_token") != "the-runs-oidc-token" || form.Get("subject_token_type") != github.SubjectTokenType ||
 		form.Get("requested_token_type") != oauthwire.TokenTypeProxyPlaceholder ||
 		form.Get(oauthwire.FormLauncherCredential) != oauthwire.FormLauncherCredentialDeclined {
 		t.Fatalf("the trade sent %v; want the run's token exchanged for the placeholder type and the credential declined", *forms)

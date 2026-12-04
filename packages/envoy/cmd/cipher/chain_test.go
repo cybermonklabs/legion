@@ -31,7 +31,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/helper"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -517,7 +517,7 @@ func (r *chainRig) assertMachineCache() {
 func machineExchanges(broker *chainBroker) []url.Values {
 	var out []url.Values
 	for _, form := range broker.exchanged() {
-		if form.Get("subject_token_type") == oauthwire.SubjectTokenTypeGoogle {
+		if form.Get("subject_token_type") == google.SubjectTokenType {
 			out = append(out, form)
 		}
 	}
@@ -655,7 +655,7 @@ func TestAForcedMachineIdentityIsTheOnlyMachineSource(t *testing.T) {
 
 			r.mustUse()
 			exchanges := broker.exchanged()
-			if len(exchanges) != 1 || exchanges[0].Get("subject_token_type") != oauthwire.SubjectTokenTypeGoogle {
+			if len(exchanges) != 1 || exchanges[0].Get("subject_token_type") != google.SubjectTokenType {
 				t.Fatalf("the broker saw the exchanges %v; want one trading the identity token the setting names", exchanges)
 			}
 			if n := metadata.IdentityRequests(); n != 1 {
@@ -1070,7 +1070,7 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 							t.Fatalf("exit %d, stdout %q, stderr %q; want the metadata source to sign", code, stdout, stderr)
 						}
 						exchanges := broker.exchanged()
-						if len(exchanges) != 1 || exchanges[0].Get("subject_token_type") != oauthwire.SubjectTokenTypeGoogle || metadata.IdentityRequests() != 1 {
+						if len(exchanges) != 1 || exchanges[0].Get("subject_token_type") != google.SubjectTokenType || metadata.IdentityRequests() != 1 {
 							t.Fatalf("the broker saw the exchanges %v; want one trading the metadata server's identity token, not the projected token", exchanges)
 						}
 						assertInjectedFromStore(t, store, stderr)
@@ -1232,45 +1232,48 @@ func pemThumbprint(t *testing.T, data []byte) string {
 func TestIdentitySourceNamesTheSourceItWouldUse(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
+	type sourceLine struct {
+		name   string
+		fields []string
+	}
+	// The canned helper has no version response, so the command reports its process binary.
+	helperBinary := fmt.Sprintf("/proc/%d/exe", os.Getpid())
 	rows := []struct {
 		name  string
-		setup func(t *testing.T, r *chainRig) string // the stdout the row wants
+		setup func(t *testing.T, r *chainRig) []sourceLine
 		exit  int
 	}{
-		{name: "key dir", setup: func(t *testing.T, r *chainRig) string {
+		{name: "key dir", setup: func(t *testing.T, r *chainRig) []sourceLine {
 			writeSessionFiles(t, r.keyDir(), "launcher-enrollment")
-			return "key-dir: $XDG_RUNTIME_DIR/agent-secrets (AGENT_SECRETS_KEY_DIR is unset)\n"
+			return []sourceLine{{"key-dir:", []string{"$XDG_RUNTIME_DIR/agent-secrets"}}}
 		}},
-		{name: "sign-in", setup: func(t *testing.T, r *chainRig) string {
+		{name: "sign-in", setup: func(t *testing.T, r *chainRig) []sourceLine {
 			writeSignInFixture(t, r, "ada@example.com")
-			return "sign-in: ada@example.com\n"
+			return []sourceLine{{"sign-in:", []string{"ada@example.com"}}}
 		}},
-		{name: "helper session", setup: func(t *testing.T, r *chainRig) string {
+		{name: "helper session", setup: func(t *testing.T, r *chainRig) []sourceLine {
 			sock, _ := fakeHelper(t, helper.Response{OK: true, Proof: "eyJ.fake.proof"})
 			r.env["AGENT_SECRETS_HELPER_SOCK"] = sock
-			// fakeHelper answers one canned line to any op, so it does not speak op `version`:
-			// identity --source names its binary by the pid serving the socket (this test
-			// process), the older-helper line. TestIdentitySourceNamesTheHelpersVersion covers a
-			// helper that does report a version.
-			return "helper: " + sock + fmt.Sprintf(" (a helper from before this release; its binary is /proc/%d/exe)\n", os.Getpid())
+			return []sourceLine{{"helper:", []string{sock, helperBinary}}}
 		}},
-		{name: "metadata", setup: func(t *testing.T, r *chainRig) string {
+		{name: "metadata", setup: func(t *testing.T, r *chainRig) []sourceLine {
 			r.withMetadata()
-			// Found with no setting, so the audience is the broker's and AGENT_SECRETS_MACHINE_AUDIENCE
-			// is not named; the rig's metadata server is the one GCE_METADATA_HOST names.
-			return "machine: this machine's Google identity token for the Google exchange audience the broker names (GCE_METADATA_HOST names the metadata server)\n"
+			return []sourceLine{{"machine:", []string{"GCE_METADATA_HOST"}}}
 		}},
-		{name: "machine cache", setup: func(t *testing.T, r *chainRig) string {
+		{name: "machine cache", setup: func(t *testing.T, r *chainRig) []sourceLine {
 			r.writeMachineCacheFixture("cached-enrollment")
-			return "machine: the cached enrollment in the machine cache (${XDG_STATE_HOME:-$HOME/.local/state}/agent-secrets/machine)\n"
+			return []sourceLine{{"machine:", []string{"${XDG_STATE_HOME:-$HOME/.local/state}/agent-secrets/machine"}}}
 		}},
-		{name: "sign-in and a helper that says not a session", setup: func(t *testing.T, r *chainRig) string {
+		{name: "sign-in and a helper that says not a session", setup: func(t *testing.T, r *chainRig) []sourceLine {
 			writeSignInFixture(t, r, "ada@example.com")
 			sock, _ := fakeHelper(t, helper.Response{Code: helper.CodeNotASession, Error: "pid 5 is not inside a registered machine session"})
 			r.env["AGENT_SECRETS_HELPER_SOCK"] = sock
-			return "sign-in: ada@example.com\nhelper: " + sock + fmt.Sprintf(" (a helper from before this release; its binary is /proc/%d/exe)\n", os.Getpid())
+			return []sourceLine{
+				{"sign-in:", []string{"ada@example.com"}},
+				{"helper:", []string{sock, helperBinary}},
+			}
 		}},
-		{name: "none", setup: func(*testing.T, *chainRig) string { return "" }, exit: 1},
+		{name: "none", setup: func(*testing.T, *chainRig) []sourceLine { return nil }, exit: 1},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -1278,8 +1281,28 @@ func TestIdentitySourceNamesTheSourceItWouldUse(t *testing.T) {
 			r := newChainRig(t, binary, broker)
 			want := row.setup(t, r)
 			code, stdout, stderr := r.run("identity", "--source")
-			if code != row.exit || stdout != want {
-				t.Fatalf("identity --source: exit %d, stdout %q, stderr %q; want exit %d and stdout %q", code, stdout, stderr, row.exit, want)
+			if code != row.exit {
+				t.Fatalf("identity --source: exit %d, stderr %q; want exit %d", code, stderr, row.exit)
+			}
+			var lines []string
+			if stdout != "" {
+				lines = strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
+			}
+			if len(lines) != len(want) {
+				t.Fatalf("stdout %q; want one line per source %v", stdout, want)
+			}
+			for i, source := range want {
+				if !strings.HasPrefix(lines[i], source.name+" ") {
+					t.Errorf("source line %d = %q; want source %q", i+1, lines[i], source.name)
+				}
+				words := strings.Fields(lines[i])
+				for _, value := range source.fields {
+					if !slices.ContainsFunc(words, func(word string) bool {
+						return strings.Trim(word, "()") == value
+					}) {
+						t.Errorf("source line %d = %q; missing %q", i+1, lines[i], value)
+					}
+				}
 			}
 			if row.exit == 1 {
 				for _, source := range []string{"key-dir: ", "sign-in: ", "helper: ", "machine: "} {

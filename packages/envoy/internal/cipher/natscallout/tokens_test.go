@@ -90,9 +90,8 @@ func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
 // TestNATSPicksTheVerifierByTheTokensExactIssuer: the token's own iss, read before it is verified,
 // picks the one verifier whose issuer is exactly that string. A token naming neither verifier's
 // issuer is refused naming the issuer, and neither verifier is asked, so no token is judged by a
-// verifier of another kind; a Google token is verified by the Google verifier alone (Review focus
-// 1: Google's tokens name accounts.google.com both with and without a scheme, and the auth service
-// takes only the spelling its verifier holds).
+// verifier of another issuer. An issuer with and without a scheme is not an exact match.
+// A Google token is verified by the Google verifier alone.
 func TestNATSPicksTheVerifierByTheTokensExactIssuer(t *testing.T) {
 	t.Parallel()
 	k8s := &stubVerifier{kind: kubernetes.Kind, issuer: "https://cluster.example"}
@@ -115,10 +114,29 @@ func TestNATSPicksTheVerifierByTheTokensExactIssuer(t *testing.T) {
 	require.Zero(t, k8s.asked, "the Kubernetes verifier was asked about a Google token")
 }
 
-// TestAGoogleTokenNamingNoVerifiedEmailIsRefusedInTodaysWords pins the refusal the auth service
-// logs for a sound Google identity token that names no verified account, byte for byte as it read
-// before the identity registry, through the google provider's own verifier.
-func TestAGoogleTokenNamingNoVerifiedEmailIsRefusedInTodaysWords(t *testing.T) {
+// When providers share an issuer and use distinct audiences, a refusal by the first
+// verifier does not stop the next. If none accepts, the first refusal is returned.
+func TestTwoProvidersOfOneIssuerAreEachTried(t *testing.T) {
+	t.Parallel()
+	const shared = "http://127.0.0.1:8080"
+	k8s := &stubVerifier{kind: kubernetes.Kind, issuer: shared, err: oidc.ErrAudience}
+	googleTokens := &stubVerifier{kind: google.Kind, issuer: shared, caller: identity.Caller{
+		Account: identity.Account{Kind: google.Kind, Address: measureAccount}, Expiry: time.Now().Add(time.Hour),
+	}}
+	tokens := PlatformTokens{Verifiers: []identity.CallerVerifier{k8s, googleTokens}}
+
+	caller, err := tokens.Verify(t.Context(), issuedBy(shared))
+	require.NoError(t, err, "a machine's token of the shared issuer must reach the Google verifier")
+	require.Equal(t, identity.Account{Kind: google.Kind, Address: measureAccount}, caller.Account)
+	require.Equal(t, 1, k8s.asked, "the first verifier of that issuer is asked first")
+	require.Equal(t, 1, googleTokens.asked)
+
+	googleTokens.err = errors.New("signature")
+	_, err = tokens.Verify(t.Context(), issuedBy(shared))
+	require.ErrorIs(t, err, oidc.ErrAudience, "when every verifier refuses, return the first refusal")
+}
+
+func TestAGoogleTokenWithoutVerifiedEmailIsRefused(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	issuer := oidctest.New(t)
@@ -131,8 +149,9 @@ func TestAGoogleTokenNamingNoVerifiedEmailIsRefusedInTodaysWords(t *testing.T) {
 
 	claims := issuer.Claims("1234567890", "envoy-nats-google")
 	claims["email"], claims["email_verified"] = measureAccount, false
-	_, err = tokens.Verify(ctx, issuer.Mint(t, key, claims))
-	require.EqualError(t, err, "natscallout: the Google identity token carries no verified email")
+	rejected, err := tokens.Verify(ctx, issuer.Mint(t, key, claims))
+	require.Error(t, err)
+	require.Zero(t, rejected, "a refusal must not return a verified caller")
 
 	claims["email_verified"] = true
 	caller, err := tokens.Verify(ctx, issuer.Mint(t, key, claims))

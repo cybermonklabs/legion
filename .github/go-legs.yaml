@@ -224,7 +224,7 @@ packages/envoy:
       - internal/cipher/enroll                  # 77 s
       - internal/cipher/store                   # 62 s
       - internal/cipherclient                   # 49 s
-      - internal/cipherclient/repeatprobe
+      - internal/googleidentity/repeatprobe
       - internal/cipher/secretstore/gcp         # 35 s (locally, with a database)
       - internal/cipher/approval                # 33 s
       - internal/cipher/judge                   # 30 s
@@ -233,7 +233,7 @@ packages/envoy:
       - internal/cipher/machine                 # 12 s
       - internal/cipher/oauthstore              # 12 s
       - internal/ciphertoken                    # 8 s
-      - internal/cipher/identity/boot           # 8 s (run 46579131681, job 142426699987)
+      - internal/cipher/identity/boot           # TestClientSourcesAgree needs the pinned Bun setup in this leg.
       - cmd/cipher-helper                       # 5 s
       - internal/cipher/secretstore/backends    # 3 s (locally)
       - internal/cipher/secrets                 # 3 s
@@ -250,6 +250,7 @@ packages/envoy:
       - internal/cipher/identity/kubernetes
       - internal/cipher/identity/github
       - internal/cipher/identity
+      - internal/cipher/identity/providers
       - internal/cipher/secretstore
       - internal/cipher/secretstore/aws/awstest
       - internal/cipher/secretstore/gcp/gcptest

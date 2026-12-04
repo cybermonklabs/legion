@@ -12,8 +12,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -85,9 +86,9 @@ func TestOpenBuildsEachProviderFromItsSettings(t *testing.T) {
 	// The providers' order, which is the order their listings join the policy (listingRank): the
 	// exchange registers the types by name, so their order decides nothing a caller sees.
 	want := []string{
-		oauthwire.SubjectTokenTypeKubernetes,
-		oauthwire.SubjectTokenTypeGitHub,
-		oauthwire.SubjectTokenTypeGoogle, oauthwire.SubjectTokenTypePerson, oauthwire.ActorTokenTypeMachine,
+		kubernetes.SubjectTokenType,
+		github.SubjectTokenType,
+		google.SubjectTokenType, google.PersonTokenType, google.ActorTokenTypeMachine,
 	}
 	if !slices.Equal(names, want) {
 		t.Errorf("TokenTypes() = %v, want %v", names, want)
@@ -229,10 +230,10 @@ func TestWithNoGoogleAudienceTheBrokerDiscoversOneIssuer(t *testing.T) {
 	if b.Pods == nil {
 		t.Fatal("Pods = nil; want a pod verifier for the cluster's issuer")
 	}
-	if keys := keysOf(b, oauthwire.SubjectTokenTypeKubernetes); keys == nil || keys != identity.KeySource(d.keys["https://cluster.example"]) {
+	if keys := keysOf(b, kubernetes.SubjectTokenType); keys == nil || keys != identity.KeySource(d.keys["https://cluster.example"]) {
 		t.Fatalf("the exchange's key source = %v, want the cluster's own, %p", keys, d.keys["https://cluster.example"])
 	}
-	if keys := keysOf(b, oauthwire.SubjectTokenTypeGoogle); keys != nil {
+	if keys := keysOf(b, google.SubjectTokenType); keys != nil {
 		t.Fatalf("the exchange was handed a Google key set (%v) with no Google audience; it must then register no Google subject token type", keys)
 	}
 	if strings.Contains(strings.ToLower(logged.String()), "google") {
@@ -255,7 +256,7 @@ func TestAGoogleAudienceDiscoversGooglesIssuer(t *testing.T) {
 	if want := []string{"https://cluster.example", google.DefaultIssuer}; !slices.Equal(d.asked, want) {
 		t.Fatalf("read the key sets of %v, want %v", d.asked, want)
 	}
-	if keys := keysOf(b, oauthwire.SubjectTokenTypeGoogle); keys == nil || keys != identity.KeySource(d.keys[google.DefaultIssuer]) {
+	if keys := keysOf(b, google.SubjectTokenType); keys == nil || keys != identity.KeySource(d.keys[google.DefaultIssuer]) {
 		t.Fatalf("the exchange's Google key source = %v, want Google's own, %p", keys, d.keys[google.DefaultIssuer])
 	}
 	lines := strings.Count(logged.String(), "google machine identity")
@@ -280,7 +281,7 @@ func TestAStandInIssuerIsDiscoveredInGooglesPlace(t *testing.T) {
 	if want := []string{"https://cluster.example", standIn}; !slices.Equal(d.asked, want) {
 		t.Fatalf("read the key sets of %v, want %v", d.asked, want)
 	}
-	if keys := keysOf(b, oauthwire.SubjectTokenTypeGoogle); keys == nil || keys != identity.KeySource(d.keys[standIn]) {
+	if keys := keysOf(b, google.SubjectTokenType); keys == nil || keys != identity.KeySource(d.keys[standIn]) {
 		t.Fatalf("the exchange's Google key source = %v, want the stand-in issuer's own, %p", keys, d.keys[standIn])
 	}
 	if !strings.Contains(logged.String(), "issuer=http://127.0.0.1:18080") {

@@ -719,7 +719,7 @@ func (p *Provider) approveFlag(form url.Values) (bool, error) {
 	switch {
 	case len(values) != 1 || values[0] != "true":
 		return false, oauth2.ErrInvalidRequest.WithHint("Send approve=true exactly once to ask for approve.")
-	case form.Get(FormSubjectTokenType) != oauthwire.SubjectTokenTypePerson:
+	case p.launcher(form.Get(FormSubjectTokenType)) != identity.LauncherSignIn:
 		return false, oauth2.ErrInvalidRequest.WithHint("Only a person's sign-in trade may ask for approve.")
 	case asksForPlaceholder(form):
 		return false, oauth2.ErrInvalidRequest.WithHint("A placeholder trade cannot ask for approve.")

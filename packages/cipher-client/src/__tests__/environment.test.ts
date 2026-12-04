@@ -21,6 +21,7 @@ import {
   BROKER_VARIABLES,
   brokerTokenClient,
   IDENTITY_DEVICE_LOGIN,
+  IDENTITY_SOURCES,
   IDENTITY_VAR,
   KEY_DIR_VAR,
   MACHINE_AUDIENCE_VAR,
@@ -69,6 +70,25 @@ function broker(): DeviceLoginBroker {
 function loginPath(): string {
   return join(makeDirectory(), "legion", "device-login.json");
 }
+
+test("IDENTITY_SOURCES lists the supported names and provider kinds in refusal order", () => {
+  expect(IDENTITY_SOURCES.map((source) => source.name)).toEqual([
+    "kubernetes",
+    "metadata",
+    "pool",
+    "github-actions",
+    "device-login",
+  ]);
+  // The broker provider whose tokens each source makes, as the server's registry names its kinds;
+  // a device login's access token is the broker's own, which no identity provider verifies.
+  expect(IDENTITY_SOURCES.map((source) => source.provider)).toEqual([
+    "kubernetes",
+    "google",
+    "google",
+    "github",
+    null,
+  ]);
+});
 
 test("a machine that names no identity trades nothing, and that is no error", async () => {
   expect(machineIdentity({})).toBeUndefined();

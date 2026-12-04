@@ -1,9 +1,14 @@
 package boot_test
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -12,8 +17,8 @@ import (
 
 const module = "github.com/sjawhar/envoy"
 
-// registryPackages may import a provider package: the registry of the kinds of a build.
-var registryPackages = []string{module + "/internal/cipher/identity/boot"}
+// Only the client and server registries may import a provider package.
+var registryPackages = []string{module + "/internal/cipher/identity/boot", module + "/internal/cipher/identity/providers"}
 
 // forbiddenToProviders are the broker's consumers of identity, which a provider must never import:
 // a provider is a leaf that the consumers reach through the registry, never the other way round.
@@ -79,11 +84,72 @@ func TestEachProviderStaysInItsPackage(t *testing.T) {
 		}
 		for _, imported := range imports {
 			if providers[imported] {
-				t.Errorf("%s imports the provider package %s; only the provider's own package and the registry (identity/boot) name a provider", pkg, imported)
+				t.Errorf("%s imports the provider package %s; only the client and server registries may import it", pkg, imported)
 			}
 		}
 	}
 	if seenProvider != len(providers) {
 		t.Errorf("go list listed %d of the %d provider packages %v", seenProvider, len(providers), kinds)
+	}
+}
+
+// TestNoTokenTypeLiteralOutsideItsProvider: a provider's token types are its own strings
+// (kubernetes.SubjectTokenType, github.SubjectTokenType, google.SubjectTokenType,
+// google.PersonTokenType, google.ActorTokenTypeMachine), so no non-test file outside the
+// provider packages may spell one out: a second copy of a wire value is the drift the registry
+// exists to stop. It fails when it reads no Go file, since a check that enumerated nothing has
+// not passed.
+func TestNoTokenTypeLiteralOutsideItsProvider(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The token-type URNs, built from parts so this file holds none of them whole either.
+	const prefix = "urn:envoy:params:oauth:token-type:"
+	types := []string{
+		prefix + "kubernetes-service-account", prefix + "github-workflow-run",
+		prefix + "google-identity", prefix + "person-google-identity",
+		prefix + "machine-google-identity",
+	}
+	identityRoot := filepath.Join(root, "internal", "cipher", "identity")
+	files := token.NewFileSet()
+	var read int
+	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case entry.IsDir() && (entry.Name() == "node_modules" || entry.Name() == ".git"):
+			return filepath.SkipDir
+		case entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go"):
+			return nil
+		case filepath.Dir(path) == filepath.Join(identityRoot, "kubernetes"),
+			filepath.Dir(path) == filepath.Join(identityRoot, "github"),
+			filepath.Dir(path) == filepath.Join(identityRoot, "google"):
+			return nil
+		}
+		read++
+		source, err := parser.ParseFile(files, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(source, func(node ast.Node) bool {
+			literal, ok := node.(*ast.BasicLit)
+			if !ok || literal.Kind != token.STRING {
+				return true
+			}
+			value, err := strconv.Unquote(literal.Value)
+			if err == nil && slices.Contains(types, value) {
+				rel, _ := filepath.Rel(root, path)
+				t.Errorf("%s:%d spells out the token type %s; use the provider's constant", rel, files.Position(literal.Pos()).Line, value)
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read == 0 {
+		t.Fatalf("no Go file under %s was read, so this check enumerated nothing", root)
 	}
 }

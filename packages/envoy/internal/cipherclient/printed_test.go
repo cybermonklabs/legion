@@ -27,6 +27,9 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/github"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -75,22 +78,22 @@ func namesAll(t *testing.T, what, text string, named ...string) {
 func TestATokenFilePrintsItsSettingAndNeverItsPath(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	missing := NewProjectedToken(filepath.Join(dir, printedSecret))
+	missing := kubernetes.NewProjectedToken(filepath.Join(dir, printedSecret))
 	_, _, err := missing.Token(context.Background())
 	if err == nil {
 		t.Fatal("Token read a token file that is not there")
 	}
 	holdsNoSecret(t, "the missing file's error", err.Error())
-	namesAll(t, "the missing file's error", err.Error(), MachineTokenFileVar, "no such file or directory")
+	namesAll(t, "the missing file's error", err.Error(), identity.MachineTokenFileVar, "no such file or directory")
 	holdsNoSecret(t, "Describe", missing.Describe())
-	namesAll(t, "Describe", missing.Describe(), MachineTokenFileVar)
+	namesAll(t, "Describe", missing.Describe(), identity.MachineTokenFileVar)
 
 	empty := filepath.Join(dir, "empty-"+printedSecret)
 	if err := os.WriteFile(empty, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := NewProjectedToken(empty).Token(context.Background()); err == nil || !strings.Contains(err.Error(), MachineTokenFileVar) {
-		t.Errorf("the empty file's error = %v, want one naming %s", err, MachineTokenFileVar)
+	if _, _, err := kubernetes.NewProjectedToken(empty).Token(context.Background()); err == nil || !strings.Contains(err.Error(), identity.MachineTokenFileVar) {
+		t.Errorf("the empty file's error = %v, want one naming %s", err, identity.MachineTokenFileVar)
 	} else {
 		holdsNoSecret(t, "the empty file's error", err.Error())
 	}
@@ -108,7 +111,7 @@ func TestATokenFilePrintsItsSettingAndNeverItsPath(t *testing.T) {
 		t.Fatal("the trade went ahead with no token")
 	}
 	holdsNoSecret(t, "the trade's error", err.Error())
-	namesAll(t, "the trade's error", err.Error(), MachineTokenFileVar)
+	namesAll(t, "the trade's error", err.Error(), identity.MachineTokenFileVar)
 	// Token answers the failure and logs nothing. The renewal loop logs it before it waits to
 	// ask again, and that first wait ends the loop here.
 	loop, cancel := context.WithCancel(context.Background())
@@ -123,7 +126,7 @@ func TestATokenFilePrintsItsSettingAndNeverItsPath(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Run = %v, want the failed trade logged and asked again", err)
 	}
-	namesAll(t, "the client's log", log.String(), "asking again", MachineTokenFileVar)
+	namesAll(t, "the client's log", log.String(), "asking again", identity.MachineTokenFileVar)
 	holdsNoSecret(t, "the client's log", log.String())
 }
 
@@ -194,23 +197,23 @@ func TestARefusedSettingIsNamedAndNotEchoed(t *testing.T) {
 		t.Fatal("MachineIdentity took an identity kind it does not know")
 	}
 	holdsNoSecret(t, "MachineIdentity's error", err.Error())
-	namesAll(t, "MachineIdentity's error", err.Error(), IdentityVar, IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+	namesAll(t, "MachineIdentity's error", err.Error(), IdentityVar, "kubernetes", "metadata", "pool", "github-actions")
 
 	run := map[string]string{
-		ActionsIDTokenRequestURLVar:   "https://token.actions.example/idtoken?api-version=" + printedSecret,
-		ActionsIDTokenRequestTokenVar: printedSecret,
-		MachineAudienceVar:            "https://cipher.example/" + printedSecret,
+		github.ActionsIDTokenRequestURLVar:   "https://token.actions.example/idtoken?api-version=" + printedSecret,
+		github.ActionsIDTokenRequestTokenVar: printedSecret,
+		identity.MachineAudienceVar:          "https://cipher.example/" + printedSecret,
 	}
-	for _, missing := range []string{ActionsIDTokenRequestURLVar, ActionsIDTokenRequestTokenVar, MachineAudienceVar} {
-		t.Run(IdentityGitHubActions+" without "+missing, func(t *testing.T) {
-			env := map[string]string{IdentityVar: IdentityGitHubActions}
+	for _, missing := range []string{github.ActionsIDTokenRequestURLVar, github.ActionsIDTokenRequestTokenVar, identity.MachineAudienceVar} {
+		t.Run("github-actions without "+missing, func(t *testing.T) {
+			env := map[string]string{IdentityVar: "github-actions"}
 			for name, value := range run {
 				if name != missing {
 					env[name] = value
 				}
 			}
 			source, err := MachineIdentity(func(name string) string { return env[name] })
-			want := missing + " is required by " + IdentityVar + "=" + IdentityGitHubActions
+			want := missing + " is required by " + IdentityVar + "=github-actions"
 			if err == nil || err.Error() != want {
 				t.Fatalf("MachineIdentity = %v, %v; want %q", source, err, want)
 			}
@@ -251,7 +254,7 @@ func TestADeviceLoginIsRefusedByName(t *testing.T) {
 		t.Fatalf("MachineIdentity = %#v, %v; want device-login refused", source, err)
 	}
 	namesAll(t, "MachineIdentity's error", err.Error(), IdentityVar, "device-login", "TypeScript",
-		IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+		"kubernetes", "metadata", "pool", "github-actions")
 }
 
 // TestGitHubActionsDescribePrintsNeitherTheRequestURLNorItsToken: GitHub gives a job its request
@@ -261,10 +264,10 @@ func TestADeviceLoginIsRefusedByName(t *testing.T) {
 func TestGitHubActionsDescribePrintsNeitherTheRequestURLNorItsToken(t *testing.T) {
 	t.Parallel()
 	env := map[string]string{
-		IdentityVar:                   IdentityGitHubActions,
-		ActionsIDTokenRequestURLVar:   "https://tokuser9f3:" + printedSecret + "@token.actions.example/idtoken?api-version=2.0",
-		ActionsIDTokenRequestTokenVar: printedSecret,
-		MachineAudienceVar:            "https://cipher.example",
+		IdentityVar:                          "github-actions",
+		github.ActionsIDTokenRequestURLVar:   "https://tokuser9f3:" + printedSecret + "@token.actions.example/idtoken?api-version=2.0",
+		github.ActionsIDTokenRequestTokenVar: printedSecret,
+		identity.MachineAudienceVar:          "https://cipher.example",
 	}
 	getenv := func(name string) string { return env[name] }
 	source, err := MachineIdentity(getenv)
@@ -272,15 +275,30 @@ func TestGitHubActionsDescribePrintsNeitherTheRequestURLNorItsToken(t *testing.T
 		t.Fatalf("MachineIdentity: %v", err)
 	}
 	holdsNoSecret(t, "Describe", source.Describe())
-	namesAll(t, "Describe", source.Describe(), "GitHub Actions", ActionsIDTokenRequestURLVar, ActionsIDTokenRequestTokenVar, MachineAudienceVar, "https://cipher.example")
+	namesAll(t, "Describe", source.Describe(), "GitHub Actions", github.ActionsIDTokenRequestURLVar, github.ActionsIDTokenRequestTokenVar, identity.MachineAudienceVar, "https://cipher.example")
 
-	env[MachineAudienceVar] = "https://cipher.example/?token=" + printedSecret
+	env[identity.MachineAudienceVar] = "https://cipher.example/?token=" + printedSecret
 	source, err = MachineIdentity(getenv)
 	if err != nil {
 		t.Fatalf("MachineIdentity: %v", err)
 	}
 	holdsNoSecret(t, "Describe", source.Describe())
-	namesAll(t, "Describe", source.Describe(), ActionsIDTokenRequestURLVar, ActionsIDTokenRequestTokenVar, MachineAudienceVar)
+	namesAll(t, "Describe", source.Describe(), github.ActionsIDTokenRequestURLVar, github.ActionsIDTokenRequestTokenVar, identity.MachineAudienceVar)
+}
+
+func TestUnknownMachineIdentityRefusesWithoutPrintingTheValue(t *testing.T) {
+	t.Parallel()
+	_, err := MachineIdentity(func(name string) string {
+		if name == IdentityVar {
+			return printedSecret
+		}
+		return ""
+	})
+	if err == nil {
+		t.Fatal("MachineIdentity took an identity kind it does not know")
+	}
+	holdsNoSecret(t, "MachineIdentity's error", err.Error())
+	namesAll(t, "MachineIdentity's error", err.Error(), IdentityVar, "kubernetes", "metadata", "pool", "github-actions")
 }
 
 // TestAnIssuerThatCarriesACredentialIsNotPrinted: AGENT_SECRETS_SIGNIN_ISSUER is a URL, and every

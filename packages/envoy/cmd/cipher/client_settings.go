@@ -16,20 +16,13 @@ import (
 )
 
 // Settings is GET /v1/settings's exact response shape: the store and namespace every agent secret
-// lives under, and the store's own fields (Fields: on AWS the key and the account and region that
-// hold the secrets, on GCP the key and the project, on the memory store its file); on any store,
-// the Google exchange audience a machine's own identity token must carry, from which the use
-// command finds that identity with no setting (machineSource); whether the broker reads a
-// secret's type from the type tag (SecretTypeTag), without which the secret forms write no typed
-// secret (requireTypeTag); and the kinds its profiles file declares (Kinds). A broker from before
-// the store field answers none, and holds them in AWS Secrets Manager (secretstore.DefaultName);
-// one from before the audience, or one that accepts no machine identity, names none; one from
-// before the type tag answers no secret_type_tag; and one from before the kinds answers no kinds.
+// lives under, the store's and identity providers' fields (Fields), the secret type flag,
+// and the kinds the profiles file declares (Kinds). A detector reads the field its provider
+// declares to find the machine identity when none is configured (machineSource).
 type Settings struct {
-	Store                  string `json:"store,omitempty"`
-	SecretsPrefix          string `json:"secrets_prefix"`
-	GoogleExchangeAudience string `json:"google_exchange_audience,omitempty"`
-	SecretTypeTag          bool   `json:"secret_type_tag,omitempty"`
+	Store         string `json:"store,omitempty"`
+	SecretsPrefix string `json:"secrets_prefix"`
+	SecretTypeTag bool   `json:"secret_type_tag,omitempty"`
 	// JudgeKeys is each key whose judge tag gives the model judge seconds of it, with those
 	// seconds and its guidance tag; absent where no key carries one. `secret show` reads it to
 	// say who decides a request for a key and what the judge will look for.
@@ -39,13 +32,11 @@ type Settings struct {
 	// here, among the fixed fields, so the settings this command reads and writes back are the
 	// broker's answer member for member, and so no store may take its name.
 	ApproverFields bool `json:"approver_fields,omitempty"`
-	// Kinds is each kind the broker's profiles file declares, in the file's order, with the
-	// variables it declares (api.settingsResponse.Kinds): nil where the member is absent, which is
-	// a broker from before it, and empty where the broker declares no kind, which it writes back
-	// as [].
+	// Kinds lists the kinds and their variables in profile order. A broker that does not
+	// publish kinds leaves it nil. A broker that declares none sends an empty list.
 	Kinds []SettingsKind `json:"kinds,omitzero"`
-	// Fields is every other string member of the body, by its JSON name: the store's own fields,
-	// which its registry entry reads (store).
+	// Fields holds the other string members. Each store and identity detector reads the
+	// fields it declares.
 	Fields map[string]string `json:"-"`
 	// answeredBy is the address whose answer these settings are (client.Settings), so a message
 	// prints a field of them only as that address lets the text of its answer print (words).
@@ -57,7 +48,7 @@ type Settings struct {
 type settingsJSON Settings
 
 // settingsFixedNames are the fixed fields' JSON names, which Fields never holds.
-var settingsFixedNames = map[string]bool{"store": true, "secrets_prefix": true, "google_exchange_audience": true, "secret_type_tag": true, "judge_keys": true, "approver_fields": true, "kinds": true}
+var settingsFixedNames = map[string]bool{"store": true, "secrets_prefix": true, "secret_type_tag": true, "judge_keys": true, "approver_fields": true, "kinds": true}
 
 // UnmarshalJSON reads the fixed fields, and puts every other member whose value is a JSON string
 // into Fields; a member of any other kind is no store field, and is left out.

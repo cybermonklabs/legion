@@ -480,8 +480,8 @@ func TestTheDaemonRenewsItsDispatchTokenOffTheRequestPath(t *testing.T) {
 	rig := newBrokerRig(t, ciphertest.WithAccessLifetime(lifetime))
 	dispatchServer := newCredentialDispatch(t, daemonWhoami("EXAMPLE"))
 	env := map[string]string{
-		cipherclient.BrokerURLVar: rig.URL, cipherclient.IdentityVar: cipherclient.IdentityKubernetes,
-		cipherclient.MachineTokenFileVar: writeSecret(t, "daemon-exchange-token", rig.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")),
+		cipherclient.BrokerURLVar: rig.URL, cipherclient.IdentityVar: "kubernetes",
+		"AGENT_SECRETS_MACHINE_TOKEN_FILE": writeSecret(t, "daemon-exchange-token", rig.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")),
 	}
 	transport, err := dispatchCredential(t.Context(), brokerConfig(dispatchServer.URL), "", "", getenvOf(env), quietLogger())
 	if err != nil {

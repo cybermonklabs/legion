@@ -182,11 +182,11 @@ func TestTheDaemonsMachineIdentityExchangeRecordsATLSHandshakeTimeout(t *testing
 		audience     = "https://broker.example.test"
 	)
 	env := map[string]string{
-		cipherclient.BrokerURLVar:                  "https://broker.example.test",
-		cipherclient.IdentityVar:                   cipherclient.IdentityGitHubActions,
-		cipherclient.ActionsIDTokenRequestURLVar:   "https://" + host + requestPath,
-		cipherclient.ActionsIDTokenRequestTokenVar: requestToken,
-		cipherclient.MachineAudienceVar:            audience,
+		cipherclient.BrokerURLVar:        "https://broker.example.test",
+		cipherclient.IdentityVar:         "github-actions",
+		"ACTIONS_ID_TOKEN_REQUEST_URL":   "https://" + host + requestPath,
+		"ACTIONS_ID_TOKEN_REQUEST_TOKEN": requestToken,
+		"AGENT_SECRETS_MACHINE_AUDIENCE": audience,
 	}
 	cfg := config.Config{Project: "EXAMPLE", DispatchTokenBroker: true}
 	client, _, err := daemonBrokerClient(cfg, getenvOf(env), quietLogger())

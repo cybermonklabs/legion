@@ -34,6 +34,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
@@ -276,8 +278,8 @@ func (w *approvingWriter) Write(p []byte) (int, error) {
 // actor a person's sign-in presents.
 func forceMetadataMachine(t *testing.T) {
 	t.Helper()
-	t.Setenv(cipherclient.IdentityVar, cipherclient.IdentityMetadata)
-	t.Setenv(cipherclient.MachineAudienceVar, "agent-secrets-vm")
+	t.Setenv(cipherclient.IdentityVar, "metadata")
+	t.Setenv(identity.MachineAudienceVar, "agent-secrets-vm")
 	gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
 }
 
@@ -724,7 +726,7 @@ func TestLoginFindsTheMachineWithNoSetting(t *testing.T) {
 				}
 				return
 			}
-			if len(forms) != 1 || forms[0].Get("actor_token") != "metadata-identity-token" || forms[0].Get("actor_token_type") != oauthwire.ActorTokenTypeMachine {
+			if len(forms) != 1 || forms[0].Get("actor_token") != "metadata-identity-token" || forms[0].Get("actor_token_type") != google.ActorTokenTypeMachine {
 				t.Fatalf("the trades = %v; want one whose actor is the metadata server's identity token", forms)
 			}
 		})

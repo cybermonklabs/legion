@@ -16,6 +16,7 @@ import (
 	"crypto/ecdsa"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/cipher/identity/providers"
 	internal "github.com/sjawhar/envoy/internal/cipherclient"
 )
 
@@ -28,25 +29,20 @@ type (
 	RefusedError = internal.RefusedError
 )
 
-// The variables a program reads to build this machine's identity; internal/cipherclient's
-// environment.go documents each.
+// These settings are shared by all broker clients. The source registry describes what each
+// identity needs in addition to them.
 const (
-	BrokerURLVar                  = internal.BrokerURLVar
-	IdentityVar                   = internal.IdentityVar
-	MachineTokenFileVar           = internal.MachineTokenFileVar
-	MachineAudienceVar            = internal.MachineAudienceVar
-	PoolAudienceVar               = internal.PoolAudienceVar
-	PoolAccountVar                = internal.PoolAccountVar
-	ActionsIDTokenRequestURLVar   = internal.ActionsIDTokenRequestURLVar
-	ActionsIDTokenRequestTokenVar = internal.ActionsIDTokenRequestTokenVar
-	SessionVar                    = internal.SessionVar
-	KeyDirVar                     = internal.KeyDirVar
-	RoleKeyFile                   = internal.RoleKeyFile
-	IdentityKubernetes            = internal.IdentityKubernetes
-	IdentityMetadata              = internal.IdentityMetadata
-	IdentityPool                  = internal.IdentityPool
-	IdentityGitHubActions         = internal.IdentityGitHubActions
+	BrokerURLVar = internal.BrokerURLVar
+	IdentityVar  = internal.IdentityVar
+	SessionVar   = internal.SessionVar
+	KeyDirVar    = internal.KeyDirVar
+	RoleKeyFile  = internal.RoleKeyFile
 )
+
+// PodIdentitySettings names the registered pod source and its token file setting.
+func PodIdentitySettings() (sourceName, tokenFileVar string) {
+	return providers.PodIdentitySettings()
+}
 
 // New forwards to internal/cipherclient.New.
 func New(cfg Config) (*Client, error) { return internal.New(cfg) }

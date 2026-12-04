@@ -399,9 +399,7 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[13],
   }),
   ...answers("Inbox | - | form | (keysOnShownRow) ? …", { reason: REASONS[13] }),
-  ...answers('Inbox | - | form | if (mode === "columns" && focusInPane())', {
-    reason: REASONS[13],
-  }),
+  ...answers('Inbox | - | form | if (mode !== "columns") return …', { reason: REASONS[13] }),
   ...answers("useReadingViewLanding | - | form | if (!columns)", { reason: REASONS[13] }),
   ...answers('Inbox | - | form | (mode === "list") ? …', { reason: REASONS[13] }),
   ...answers('Inbox | - | form | if (mode === "list") return …', { reason: REASONS[13] }),

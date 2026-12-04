@@ -431,10 +431,10 @@ func TestControllerStartsMachineIdentityExchangeRecordsATLSHandshakeTimeout(t *t
 		audience     = "https://broker.example.test"
 	)
 	t.Setenv(cipherclient.BrokerURLVar, broker)
-	t.Setenv(cipherclient.IdentityVar, cipherclient.IdentityGitHubActions)
-	t.Setenv(cipherclient.ActionsIDTokenRequestURLVar, "https://"+host+requestPath)
-	t.Setenv(cipherclient.ActionsIDTokenRequestTokenVar, requestToken)
-	t.Setenv(cipherclient.MachineAudienceVar, audience)
+	t.Setenv(cipherclient.IdentityVar, "github-actions")
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://"+host+requestPath)
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", requestToken)
+	t.Setenv("AGENT_SECRETS_MACHINE_AUDIENCE", audience)
 	stamps, bound := tlsTimeoutStampDir, tlsTimeoutBound
 	tlsTimeoutStampDir, tlsTimeoutBound = filepath.Join(t.TempDir(), "stamps"), time.Second
 	t.Cleanup(func() { tlsTimeoutStampDir, tlsTimeoutBound = stamps, bound })

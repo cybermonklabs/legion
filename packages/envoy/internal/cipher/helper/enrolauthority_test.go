@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -170,7 +171,7 @@ func machineIdentityBrokerOn(t *testing.T, f *enrolBroker, c clock.Clock) (*Brok
 	}
 	identity, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New(f.srv.URL), Key: key,
-		Subject: cipherclient.NewProjectedToken(filepath.Join(t.TempDir(), "token")),
+		Subject: kubernetes.NewProjectedToken(filepath.Join(t.TempDir(), "token")),
 	})
 	if err != nil {
 		t.Fatal(err)

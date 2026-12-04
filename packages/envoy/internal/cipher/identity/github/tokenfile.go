@@ -1,14 +1,9 @@
-// packages/envoy/internal/cipherclient/github_actions.go
-
-package cipherclient
+package github
 
 import (
 	"context"
-	"fmt"
-	"os"
-	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 )
 
 // WorkflowRunTokenFile is a workflow run's OIDC token held in a file, for a job that reads its
@@ -25,17 +20,13 @@ func NewWorkflowRunTokenFile(path string) *WorkflowRunTokenFile {
 }
 
 func (f *WorkflowRunTokenFile) Token(context.Context) (string, string, error) {
-	data, err := os.ReadFile(f.Path)
+	token, err := identity.ReadTokenFile(f.Path, f.Describe())
 	if err != nil {
-		return "", "", fmt.Errorf("read the workflow run's token %s: %w", f.Path, err)
+		return "", "", err
 	}
-	token := strings.TrimSpace(string(data))
-	if token == "" {
-		return "", "", fmt.Errorf("the workflow run's token %s is empty", f.Path)
-	}
-	return token, oauthwire.SubjectTokenTypeGitHub, nil
+	return token, SubjectTokenType, nil
 }
 
 func (f *WorkflowRunTokenFile) Describe() string {
-	return "the workflow run's token " + f.Path
+	return "the workflow run's token " + identity.MachineTokenFileVar + " names"
 }
