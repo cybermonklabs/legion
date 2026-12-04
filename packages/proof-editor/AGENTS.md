@@ -4,7 +4,7 @@ Dispatch's document editor: the Milkdown/ProseMirror entry point (`src/lib.ts`),
 Its consumers are `packages/dispatch` and the pmdoc fixture generator.
 There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite compiles.
 `docs/copied-files.md` says which files are copies and how they may change;
-`docs/upstream.md` says how the fork's modules are pinned and resolved, and which dependency patches keep the markdown parsers linear.
+`docs/upstream.md` says how the fork's modules are pinned and resolved, and names each editor and parser patch with the rows that fail without it.
 
 ## Rules
 

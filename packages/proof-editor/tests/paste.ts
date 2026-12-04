@@ -59,11 +59,12 @@ export function pastePlainText(view: EditorView, text: string): void {
  * `handlePaste(view, event, slice || Slice.empty)`), and this builds the same slice through the
  * module's own exported `__parseFromClipboard`.
  *
- * `pastePlainText` passes no slice at all, which is enough for a paste the clipboard plugin
- * parses out of `text/plain` and nothing else. Every other case needs the slice: the patched
- * handler reads it for the cells a copy of a table carries (`htmlLineCells(slice, schema)`,
- * `__pastedCells(slice)` in `patches/@milkdown%2Fplugin-clipboard@7.22.1.patch`), and a plain-text
- * paste onto selected cells reaches `__pastedCells(slice)` too.
+ * `pastePlainText` passes no slice at all, which is enough for a paste the editor parses out of
+ * `text/plain` and nothing else. The paste handlers are `clipboardPastePlugin`
+ * (src/clipboard-paste.ts) and, after it, Milkdown's unpatched clipboard plugin, and every other
+ * case needs the slice: the first reads it for the cells a copy of a table carries
+ * (`htmlLineCells(slice, schema)`, `__pastedCells(slice)`), and a plain-text paste onto selected
+ * cells reaches `__pastedCells(slice)` too.
  */
 export function pasteClipboard(view: EditorView, clipboard: Clipboard): void {
   const text = clipboard.text ?? "";

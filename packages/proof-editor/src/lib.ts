@@ -96,6 +96,7 @@ import {
   type HostBlockRenderer,
 } from "./block-schema";
 import { caretAfterTypingPlugin } from "./caret-after-typing";
+import { clipboardPastePlugin } from "./clipboard-paste";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
 import { commentOnSelection, dispatchActionBarPlugin, setAccess } from "./dispatch-action-bar";
@@ -500,8 +501,8 @@ function cssEscapeAttrValue(value: string): string {
  * refuses - a mark span of a kind this schema has no parser for, the same throw
  * `markdown-engine.ts`'s headless parser guards against for the display surfaces - leaves that
  * `ParserState`'s stack open, so every later call through it throws too, for the editor's whole
- * life. `@milkdown/plugin-clipboard` reads `ctx.get(parserCtx)` fresh on every text/plain paste
- * (uncaught), so one refused paste broke every later paste in the same document until a reload;
+ * life. `parsePlainText` (./clipboard-paste.ts) reads `ctx.get(parserCtx)` fresh on each paste
+ * of plain text (uncaught), so one refused paste would break every later one until a reload;
  * `defaultMarkdownParser` (`proof-sdk-upstream`'s marks plugin) holds whatever function this call
  * passes it, so it heals the same way. The wrapper itself never changes once installed: it
  * rebuilds its own closed-over parser from the schema and remark processor the broken one used,
@@ -677,6 +678,8 @@ async function theConstruction(
     // ProseMirror's own basic schema defines `link` first.
     .use(linkSchema)
     .use(commonmark)
+    // Before gfm's table plugins and Milkdown's clipboard, so its paste handler answers first.
+    .use(clipboardPastePlugin)
     .use(gfm)
     // After remark-gfm, whose two readers of bare addresses may start an email or a URL inside a
     // `dispatch://` address: each such link is text again, so a paste and `setMarkdown` keep the

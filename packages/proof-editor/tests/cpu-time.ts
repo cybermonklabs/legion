@@ -52,7 +52,7 @@ export const linearSlack = 4;
  * margin is the room the budget's size rests on. Every reading was taken with `cpuTimeOf` below,
  * the port of `packages/envoy/internal/cputest`.
  */
-const parseCpuBudgetMs = 12_000;
+export const parseCpuBudgetMs = 12_000;
 
 // The figures behind the slack and the budget (INFRA-1629). The growth check reads two
 // measurements, each wrong by up to 4 per cent from the clock (see `windowSteps`) before the
@@ -61,8 +61,8 @@ const parseCpuBudgetMs = 12_000;
 // between windows, which 1.4 times of room, the bound a slack of 3 gives, does not cover. 3 times
 // the worst healthy reading is 10,710 ms, still inside the budget, and a constant factor leaves a
 // ratio where it was, so a parse 3 times slower and still linear passes both. Besides that, and
-// the two patches and the shapes no row holds (packages/proof-editor/docs/upstream.md, "Parser
-// patches"), the rows do not catch: a cost inside the slack, which is the room a healthy ratio
+// the shapes no row holds (docs/upstream.md, "Editor and parser patches", names each patch's rows),
+// the rows do not catch: a cost inside the slack, which is the room a healthy ratio
 // needs rather than a tight bound; a break of the six instances `parseCpuBudgetMs` alone keeps
 // (`a plain list of 8,000 items`, `49 items nested by indentation then blank lines` and `100 items
 // nested by indentation then blank lines`, each in both modes), whose worst break measured stays
@@ -222,7 +222,7 @@ function cpuTimeOf(work: () => unknown): CostReading {
  * failure. Every reading under the budget, which is every healthy row, is read as many times as
  * before, so the symmetry above is untouched.
  */
-function fastestCpuTimeOf(work: () => unknown): CostReading {
+export function fastestCpuTimeOf(work: () => unknown): CostReading {
   let best = Number.POSITIVE_INFINITY;
   let threw = false;
   let thrown: unknown;

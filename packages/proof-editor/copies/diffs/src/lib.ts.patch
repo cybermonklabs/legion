@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,147 @@
+@@ -21,83 +21,148 @@
   * any app-shell singleton.
   */
  
@@ -130,6 +130,7 @@
 +  type HostBlockRenderer,
 +} from "./block-schema";
 +import { caretAfterTypingPlugin } from "./caret-after-typing";
++import { clipboardPastePlugin } from "./clipboard-paste";
 +import { collabCursorPlugin } from "./collab-cursor-plugin";
 +import type { ProofEditorAccess } from "./dispatch-action-bar";
 +import { commentOnSelection, dispatchActionBarPlugin, setAccess } from "./dispatch-action-bar";
@@ -206,7 +207,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +169,56 @@ export type {
+@@ -105,22 +170,56 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -267,7 +268,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,11 +235,16 @@ export interface CreateProofEditorOptions {
+@@ -137,11 +236,16 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -287,7 +288,7 @@
     *  Reply/Resolve/Unresolve/Accept/Reject/Delete on the mark popover (no
     *  local mutation is applied for these — the host's server is expected to
     *  mutate and the change arrives back through the shared Y.Doc). */
-@@ -157,18 +260,89 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +261,89 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -380,7 +381,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +351,83 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +352,83 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -468,7 +469,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +443,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +444,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -482,7 +483,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +474,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +475,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -499,7 +500,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,22 +488,178 @@ function installCollabCursorsWhenReady(
+@@ -244,22 +489,178 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -519,8 +520,8 @@
 + * refuses - a mark span of a kind this schema has no parser for, the same throw
 + * `markdown-engine.ts`'s headless parser guards against for the display surfaces - leaves that
 + * `ParserState`'s stack open, so every later call through it throws too, for the editor's whole
-+ * life. `@milkdown/plugin-clipboard` reads `ctx.get(parserCtx)` fresh on every text/plain paste
-+ * (uncaught), so one refused paste broke every later paste in the same document until a reload;
++ * life. `parsePlainText` (./clipboard-paste.ts) reads `ctx.get(parserCtx)` fresh on each paste
++ * of plain text (uncaught), so one refused paste would break every later one until a reload;
 + * `defaultMarkdownParser` (`proof-sdk-upstream`'s marks plugin) holds whatever function this call
 + * passes it, so it heals the same way. The wrapper itself never changes once installed: it
 + * rebuilds its own closed-over parser from the schema and remark processor the broken one used,
@@ -683,7 +684,7 @@
  
    const builder = Editor.make()
      .config((ctx) => {
-@@ -268,16 +668,38 @@ export async function createProofEditor(
+@@ -268,16 +669,40 @@ export async function createProofEditor(
        configureDispatchLinks(ctx);
      })
      .config(nord)
@@ -696,6 +697,8 @@
 +    // ProseMirror's own basic schema defines `link` first.
 +    .use(linkSchema)
      .use(commonmark)
++    // Before gfm's table plugins and Milkdown's clipboard, so its paste handler answers first.
++    .use(clipboardPastePlugin)
      .use(gfm)
 +    // After remark-gfm, whose two readers of bare addresses may start an email or a URL inside a
 +    // `dispatch://` address: each such link is text again, so a paste and `setMarkdown` keep the
@@ -725,7 +728,7 @@
      .use(blockIdPlugins)
      .use(history)
      .use(listener)
-@@ -285,16 +707,28 @@ export async function createProofEditor(
+@@ -285,16 +710,28 @@ export async function createProofEditor(
      .use(cursor)
      .use(clipboard)
      // Register proof mark schemas, plus this library's own dispatchAsk mark
@@ -757,7 +760,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,24 +738,36 @@ export async function createProofEditor(
+@@ -304,24 +741,36 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -800,7 +803,7 @@
      .config((ctx) => {
        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
          ...prev,
-@@ -336,17 +782,26 @@ export async function createProofEditor(
+@@ -336,17 +785,26 @@ export async function createProofEditor(
      .create();
  
    editor.action((ctx) => {
@@ -832,7 +835,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,54 +809,79 @@ export async function createProofEditor(
+@@ -354,54 +812,79 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -933,7 +936,7 @@
      markOffsets(): Map<string, number> {
        const offsets = new Map<string, number>();
        const rootTop = root.getBoundingClientRect().top;
-@@ -411,34 +891,86 @@ export async function createProofEditor(
+@@ -411,34 +894,86 @@ export async function createProofEditor(
        }
        return offsets;
      },
@@ -1031,7 +1034,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +980,143 @@ export async function createProofEditor(
+@@ -448,16 +983,143 @@ export async function createProofEditor(
        }
        return null;
      },
