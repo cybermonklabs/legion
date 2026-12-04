@@ -13,24 +13,23 @@
  *  database. A run of the stubbed layer alone is out of that: it addresses none of them.
  *
  *  A deployed run (`PLAYWRIGHT_BASE_URL`, `bun run e2e:deployed`) does start a stack, and a small
- *  one: `targetedListeners()` keeps the rows marked `deployed` alone (`e2e/harness-listeners.ts`,
- *  read by `e2e/harness-start.ts`), which are the fakes a deployed server is tested with, and
- *  with no `DATABASE_URL` and no Postgres provider the pool starts no database for it
- *  (`e2e/harness-postgres.ts`). The preflight then checks the deployed server against this run's
- *  own fake Envoy, which is the whole point of running it.
+ *  one: `dispatch-stack` (`packages/envoy/internal/dispatchstack/services.go`) starts only the
+ *  fake Envoy and the plain-HTTP proxy, and no database or Dispatch server. The preflight then
+ *  checks the deployed server against this run's own fake Envoy, which is the whole point of
+ *  running it.
  *
  *  A run whose projects are all bus projects is a bus run (`busRunOf`, `e2e/configurations.ts`):
- *  the pool gives each of its stacks a JetStream server of its own (`e2e/harness-bus.ts`), whose
- *  address the stack carries as `DISPATCH_E2E_NATS_URLS`. A run that selects a bus project beside
- *  a project of another kind is refused before anything starts, since the bus changes the server
- *  for every row of the stack it runs in.
+ *  the pool starts `dispatch-stack --bus`, which gives each stack a JetStream server of its own
+ *  whose address the stack carries as `DISPATCH_E2E_NATS_URLS`. A run that selects a bus project
+ *  beside a project of another kind is refused before anything starts, since the bus changes the
+ *  server for every row of the stack it runs in.
  *
  *  What a stack is, and why there is one per worker, is in `e2e/harness-pool.ts`. The pool
  *  reports its stacks on stderr, and this file's own line comes after those, so the log reads in
  *  the order the work happened: the stacks, then the preflight against them.
  *
  *  THE PREFLIGHT. Every fixture a row seeds goes to its stack's fake Envoy, while the server
- *  under test reads whatever its own `ENVOY_URL` names: run-server.sh builds it from
+ *  under test reads whatever its own `ENVOY_URL` names: `dispatch-stack` builds it from
  *  `FAKE_ENVOY_PORT`, and the acceptance Compose file from the `FAKE_ENVOY_PORT` its own `up` was
  *  given. A server reading any other listener would answer rows from sessions none of them
  *  seeded, so a session put in a stack's fake must come back from that stack's server before
@@ -43,7 +42,7 @@
  *
  *  In two-process mode (`e2e/harness-processes.ts`) both processes must answer, each asked pinned
  *  rather than whichever the round-robin proxy picks, and a person signed in on A must be signed
- *  in on B: without one cookie key (run-server.sh's DISPATCH_DEV_SIGNIN_SHARED_KEY) every page
+ *  in on B: without one cookie key (`DISPATCH_DEV_SIGNIN_SHARED_KEY`) every page
  *  would sign its person out at the first request B answers. Under DISPATCH_E2E_SIGNIN=oidc
  *  (`e2e/harness-signin.ts`) the servers have no dev sign-in to check that with; there the one
  *  spec it runs signs a person in through the issuer and asks both processes who they are.
@@ -216,8 +215,8 @@ async function requireOneCookieKey(url: string): Promise<void> {
     throw new Error(
       `${refusal} answered ${whoami.status} ${await whoami.text()} to a session Dispatch A ` +
         "minted, so a person signed in on one process is signed out on the other. Both must sign " +
-        "cookies with the key derived from the one DISPATCH_DEV_SIGNIN_SHARED_KEY run-server.sh " +
-        "hands them from the harness's DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY (e2e/harness-listeners.ts)."
+        "cookies with the key derived from the one DISPATCH_DEV_SIGNIN_SHARED_KEY the launcher " +
+        "hands both servers (packages/envoy/internal/dispatchstack/dispatch.go)."
     );
   }
 }

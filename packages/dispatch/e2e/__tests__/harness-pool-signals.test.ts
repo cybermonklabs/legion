@@ -13,11 +13,10 @@ import { rowLimit, runBounded, watch, whether } from "./bounded-subprocess";
 // and then ends the process with that signal's own disposition, where without the pool's listener
 // its default action ended the process at once and left the stack's detached processes serving.
 // A SIGHUP or a SIGQUIT that comes again while the stack stops changes nothing. The pool runs in a
-// script of its own, under Bun, with a stand-in for e2e/harness-start.ts loaded in that module's
-// place by a preload: the stand-in harness's stop sends STOP_SIGNAL, where one is named, waits until
-// that signal is handled, and prints a line. The script starts one stack on a DATABASE_URL it names,
-// so no Postgres starts, says whether it still ignores SIGHUP, and then sends itself UP_SIGNAL. It
-// runs under a shell that sets the core size to 0, so a SIGQUIT that meets its default action
+// script of its own, under Bun, with a stand-in for e2e/harness-launcher.ts loaded in that module's
+// place by a preload: the stand-in launcher's stop sends STOP_SIGNAL, where one is named, waits
+// until that signal is handled, and prints a line. The script starts one stack on a DATABASE_URL it
+// names, says whether it still ignores SIGHUP, and then sends itself UP_SIGNAL. It
 // writes no core into the tree. Where a row names a signal it ignores, the shell ignores that one
 // first, as `nohup` ignores SIGHUP for the command it runs; it stays ignored once the stack is up,
 // where a listener for it would have cleared the ignore and ended the run on the signal it was
@@ -30,16 +29,16 @@ const withoutMasks = skipWithoutIgnoreMasks(
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const stubs = temporaryDirectory("harness-pool-signals-");
 
-const start = join(stubs, "harness-start.ts");
+const launcherStub = join(stubs, "harness-launcher.ts");
 const preload = join(stubs, "preload.ts");
 const script = join(stubs, "pool.ts");
 beforeAll(() => {
   writeFileSync(
-    start,
-    `export async function startHarness() {
+    launcherStub,
+    `export async function startLauncher() {
   return {
-    env: { STAND_IN_PORT: "5433" },
-    processes: [],
+    stacks: [{ index: 0, env: { STAND_IN_PORT: "5433" }, processes: [] }],
+    exited: undefined,
     firstExit: () => new Promise<never>(() => {}),
     async stop() {
       const again = process.env.STOP_SIGNAL as NodeJS.Signals | undefined;
@@ -49,7 +48,7 @@ beforeAll(() => {
         process.once(again, () => handled.resolve());
         await handled.promise;
       }
-      console.log("stand-in harness: stopped");
+      console.log("stand-in launcher: stopped");
     },
   };
 }
@@ -61,10 +60,10 @@ beforeAll(() => {
 import { readFileSync } from "node:fs";
 
 plugin({
-  name: "harness-start stand-in",
+  name: "harness-launcher stand-in",
   setup(build) {
-    build.onLoad({ filter: /\\/e2e\\/harness-start\\.ts$/ }, () => ({
-      contents: readFileSync(${JSON.stringify(start)}, "utf8"),
+    build.onLoad({ filter: /\\/e2e\\/harness-launcher\\.ts$/ }, () => ({
+      contents: readFileSync(${JSON.stringify(launcherStub)}, "utf8"),
       loader: "ts",
     }));
   },
@@ -129,7 +128,7 @@ for (const row of [
         ).toContain(`stand-in: ignores SIG${ignored} true`);
       }
       expect(
-        run.stdout.split("\n").filter((line) => line === "stand-in harness: stopped"),
+        run.stdout.split("\n").filter((line) => line === "stand-in launcher: stopped"),
         `${run.named} did not stop the stack exactly once:\n${run.stderr}`
       ).toHaveLength(1);
       expect(run.code, `${run.named} ended ${run.code}:\n${run.stderr}`).toBe(
@@ -200,7 +199,7 @@ for (const signal of ["SIGHUP", "SIGQUIT"] as const) {
         expect(await whether(ended), `harness-up still ran after its ${signal}`).toBe(true);
         await drained;
         expect(
-          stdout.split("\n").filter((line) => line === "stand-in harness: stopped"),
+          stdout.split("\n").filter((line) => line === "stand-in launcher: stopped"),
           `harness-up over the pool did not stop its stack exactly once on a ${signal}:\n${await stderr}`
         ).toHaveLength(1);
         expect(

@@ -1,9 +1,9 @@
 // The docs media tooling's shared harness: it boots Dispatch the way the e2e suite does, through
-// `packages/dispatch/e2e/harness-start.ts` (the fake Envoy, the fake GitHub, the fake secrets
-// broker, `run-server.sh`, which signs a browser in at its dev sign-in route, and the plain-HTTP
-// proxy) on ports the OS chooses, seeds example data, opens a signed-in browser context at a docs
-// viewport, and checks a page is ready and clean before it is captured. `shots.ts` and
-// `walkthrough.ts` both run on it, as does any section's own media.
+// `packages/dispatch/e2e/harness-launcher.ts` (`packages/envoy/cmd/dispatch-stack`: the fake
+// Envoy, the fake GitHub, the fake secrets broker, Dispatch signed in at its dev sign-in route,
+// and the plain-HTTP proxy) on ports the OS chooses, seeds example data, opens a signed-in browser
+// context at a docs viewport, and checks a page is ready and clean before it is captured.
+// `shots.ts` and `walkthrough.ts` both run on it, as does any section's own media.
 import { existsSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
@@ -16,9 +16,9 @@ import {
 } from "@playwright/test";
 
 import type {
-  Harness as E2eHarness,
   HarnessProcess,
-} from "../../../packages/dispatch/e2e/harness-start";
+  LaunchedStacks,
+} from "../../../packages/dispatch/e2e/harness-launcher";
 import { sessionIds } from "../../../packages/dispatch/e2e/session-ids";
 import type { SeededWorkspace } from "../../../packages/dispatch/e2e/workspace";
 
@@ -27,7 +27,7 @@ const WEB_DIST = join(REPO, "packages/dispatch/web/dist/index.html");
 /** Scratch output (server logs, raw recordings, narration cache); gitignored. */
 export const WORK = join(import.meta.dir, ".work");
 
-/** The signed-in human every capture shows. `run-server.sh` allows alice and bob. */
+/** The signed-in human every capture shows. The launcher allows alice and bob under dev sign-in. */
 export const VIEWER = "alice";
 /** Playwright's assertions with the e2e suite's 15 s wait (`e2e/playwright.config.ts`). */
 export const expect = baseExpect.configure({ timeout: 15_000 });
@@ -66,16 +66,16 @@ export interface Harness {
 
 /** Prints the end of the Dispatch server's log, then has the server write every goroutine's stack
  *  to that log (Go's answer to SIGQUIT, which also ends the process) and names the file. */
-async function dumpGoroutines(dispatch: HarnessProcess): Promise<void> {
-  if (dispatch.log === undefined) return;
+async function dumpGoroutines(dispatch: HarnessProcess, started: LaunchedStacks): Promise<void> {
+  if (dispatch.log === undefined || !existsSync(dispatch.log)) return;
   const tail = readFileSync(dispatch.log, "utf8").split("\n").slice(-40).join("\n");
   console.error(`--- dispatch's last lines when the run stopped:\n${tail}`);
-  const { child } = dispatch;
-  // `pid` is undefined for a child whose spawn itself failed (`node:child_process`), which is a
-  // process there is nothing to signal and no stack to ask for.
-  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
-  process.kill(child.pid, "SIGQUIT");
-  await Promise.race([dispatch.drained, Bun.sleep(10_000)]);
+  try {
+    process.kill(dispatch.pid, "SIGQUIT");
+  } catch {
+    return;
+  }
+  await Promise.race([started.firstExit().catch(() => undefined), Bun.sleep(10_000)]);
   console.error(`--- dispatch's goroutines at that moment end ${relative(REPO, dispatch.log)}`);
 }
 
@@ -97,9 +97,13 @@ export async function withHarness<T>(body: (harness: Harness) => Promise<T>): Pr
   // The e2e modules read the switch, and the ports, when they are first evaluated, so they are
   // imported only once the environment holds what they must read.
   delete process.env.DISPATCH_E2E_AGENT_SECRETS_URL;
-  const { startHarness } = await import("../../../packages/dispatch/e2e/harness-start");
+  const { startLauncher } = await import("../../../packages/dispatch/e2e/harness-launcher");
   const interrupted = new AbortController();
-  const starting = startHarness({ logDir: join(WORK, "harness"), signal: interrupted.signal });
+  const starting = startLauncher({
+    logDir: join(WORK, "harness"),
+    signal: interrupted.signal,
+    stacks: 1,
+  });
   // A stop while the harness starts ends what has started; after, it ends the whole harness.
   const onSignal = () => {
     interrupted.abort();
@@ -112,27 +116,34 @@ export async function withHarness<T>(body: (harness: Harness) => Promise<T>): Pr
   };
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);
-  let started: E2eHarness | undefined;
+  let started: LaunchedStacks | undefined;
   try {
     started = await starting;
-    Object.assign(process.env, started.env);
+    const [stack] = started.stacks;
+    if (stack === undefined) throw new Error("dispatch-stack reported no stack");
+    Object.assign(process.env, stack.env);
     const { resetDatabase } = await import("../../../packages/dispatch/e2e/seed");
     return await body({
-      baseURL: `http://127.0.0.1:${started.env.DISPATCH_E2E_PORT}`,
+      baseURL: `http://127.0.0.1:${stack.env.DISPATCH_E2E_PORT}`,
       reset: resetDatabase,
     });
   } catch (error) {
-    const processes = started?.processes ?? [];
-    const dispatch = processes.find((entry) => entry.listener.id === "dispatch");
+    const processes = started?.stacks[0]?.processes ?? [];
+    const dispatch = processes.find((entry) => entry.name === "dispatch");
     const hung = error instanceof HarnessHang;
-    if (hung && dispatch !== undefined) await dumpGoroutines(dispatch);
-    for (const entry of processes) {
-      if ((hung && entry === dispatch) || entry.log === undefined) continue;
-      if (entry.child.exitCode !== null && entry.child.exitCode !== 0) {
-        const tail = readFileSync(entry.log, "utf8").split("\n").slice(-20).join("\n");
-        console.error(
-          `--- ${entry.listener.id} exited ${entry.child.exitCode}; last lines:\n${tail}`
-        );
+    if (hung && dispatch !== undefined && started !== undefined) {
+      await dumpGoroutines(dispatch, started);
+    }
+    if (started?.exited !== undefined) {
+      const failed = processes.find((entry) => entry.name === started?.exited?.name);
+      if (
+        failed !== undefined &&
+        !(hung && failed === dispatch) &&
+        failed.log !== undefined &&
+        existsSync(failed.log)
+      ) {
+        const tail = readFileSync(failed.log, "utf8").split("\n").slice(-20).join("\n");
+        console.error(`--- ${failed.name} exited (${started.exited.status}); last lines:\n${tail}`);
       }
     }
     throw error;

@@ -1,19 +1,12 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import {
-  existsSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 
 import {
-  buildStallLibrary,
   diskStallDir,
   diskStallVariable,
   endStall,
@@ -22,23 +15,26 @@ import {
 } from "../disk-stall";
 import { eventually, rowLimit, runBounded, watch } from "./bounded-subprocess";
 
-/** e2e/fsync-stall.c, the library the browser suite's disk stall preloads into Postgres
- *  (e2e/disk-stall.ts), driven here through `/usr/bin/dd`, whose `conv=fsync` and
- *  `conv=fdatasync` end its run with the one call each names. In CI the row that stalls the disk
- *  (e2e/read-marker-disk-stall.multiprocess.e2e.ts) runs against a server with `fsync` off, which
- *  never calls either, so these rows are what hold the library to what it says it does. `dd` is
- *  named by its path, so a `dd` some other directory of `PATH` puts first is not what is read.
- *
- *  The library is built once, by `buildStallLibrary`, the harness's own build, whose `cc` runs
- *  with no bound of `bounded-subprocess.ts`, as `e2e/psql.ts`'s psql does: a bound here would
- *  reach past `e2e/__tests__/`. Every `dd` these rows wait for is a bounded child. */
+/** `packages/envoy/internal/dispatchstack/fsync-stall.c`, the library `dispatch-stack` embeds and
+ *  preloads into Postgres under `DISPATCH_E2E_PG_STALL_DIR` (`e2e/disk-stall.ts`), driven here
+ *  through `/usr/bin/dd`, whose `conv=fsync` and `conv=fdatasync` end its run with the one call
+ *  each names. In CI the row that stalls the disk
+ *  (`e2e/read-marker-disk-stall.multiprocess.e2e.ts`) runs against a server with `fsync` off,
+ *  which never calls either, so these rows hold the library to both calls and to the unset/absent
+ *  stall-file controls (the directory refusal and build checks live in Go's
+ *  `TestAStallDirectoryPreloadsTheLibrary`). `dd` is named by its path, so a `dd` some other
+ *  directory of `PATH` puts first is not what is read. */
 
+const stallSource = fileURLToPath(
+  new URL("../../../envoy/internal/dispatchstack/fsync-stall.c", import.meta.url)
+);
 const dd = "/usr/bin/dd";
+const cc = hostTool("cc");
 const missing = [
   ...(process.platform === "linux" ? [] : ["Linux, whose loader reads LD_PRELOAD"]),
   ...(existsSync(dd) ? [] : [dd]),
   ...(existsSync("/proc/self/wchan") ? [] : ["/proc/<pid>/wchan, which names a sleeping call"]),
-  ...(hostTool("cc") === null ? ["cc on this host's PATH"] : []),
+  ...(cc === null ? ["cc on this host's PATH"] : []),
 ];
 const live = missing.length === 0;
 if (!live) {
@@ -48,10 +44,10 @@ if (!live) {
 }
 
 let dir = "";
-beforeAll(async () => {
-  if (!live) return;
+beforeAll(() => {
+  if (!live || cc === null) return;
   dir = mkdtempSync(join(tmpdir(), "fsync-stall-"));
-  await buildStallLibrary(dir);
+  execFileSync(cc, ["-shared", "-fPIC", "-O2", "-o", join(dir, "fsync-stall.so"), stallSource]);
 });
 afterAll(() => {
   if (dir !== "") rmSync(dir, { force: true, recursive: true });
@@ -176,46 +172,6 @@ for (const conv of ["fsync", "fdatasync"] as const) {
     rowLimit("short", "short", "short")
   );
 }
-
-// The build makes its directory readable by every user and a container mounts all of it, so a
-// directory holding a developer's own files is refused before anything changes in it: its mode
-// and its contents are what they were. The refusal comes before `cc`, so the row needs none.
-test(
-  "a stall directory that holds files of its own is refused and keeps its mode",
-  async () => {
-    const own = mkdtempSync(join(tmpdir(), "fsync-stall-own-"));
-    try {
-      writeFileSync(join(own, "notes.txt"), "");
-      const mode = statSync(own).mode & 0o777;
-      await expect(buildStallLibrary(own)).rejects.toThrow(`=${own} holds notes.txt.`);
-      expect({ entries: readdirSync(own), mode: statSync(own).mode & 0o777 }).toEqual({
-        entries: ["notes.txt"],
-        mode,
-      });
-    } finally {
-      rmSync(own, { force: true, recursive: true });
-    }
-  },
-  rowLimit()
-);
-
-// A stall file an earlier run left in the directory would hold the row's first probe, made before
-// its own stall; a build into that directory clears it, and leaves the library it built. The
-// build runs `cc`, so the row skips with its siblings on a host that lacks one.
-test.skipIf(!live)(
-  "a build clears a stall file an earlier run left behind",
-  async () => {
-    const again = mkdtempSync(join(tmpdir(), "fsync-stall-again-"));
-    try {
-      writeFileSync(stallEnvironment(again).PG_STALL_FILE, "");
-      await buildStallLibrary(again);
-      expect(readdirSync(again)).toEqual(["fsync-stall.so"]);
-    } finally {
-      rmSync(again, { force: true, recursive: true });
-    }
-  },
-  rowLimit()
-);
 
 // A stall directory holding any whitespace or a colon is refused before anything is built, and
 // the refusal says so in those words: the loader splits LD_PRELOAD on a space and a colon, and a

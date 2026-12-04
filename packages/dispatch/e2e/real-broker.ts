@@ -1,12 +1,12 @@
-// The real secrets broker and its dev issuer, both started by e2e/run-broker.sh, as
+// The real secrets broker and its dev issuer, started by `dispatch-stack`
+// (`packages/envoy/internal/dispatchstack/realbroker.go`), as
 // e2e/broker-approval.e2e.ts reaches them: the broker's origin, the people and the secret its fake
 // secrets file holds, the seeding step that puts pending requests on it as pods would, and the
 // issuer's control of who the next sign-in is.
 import { execFile } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { harnessPorts } from "./harness-ports";
+import { harnessPorts, stackValue } from "./harness-ports";
 
 const execFileAsync = promisify(execFile);
 
@@ -19,18 +19,26 @@ export const realBrokerOrigin = () => `http://127.0.0.1:${harnessPorts().realBro
 export const devIssuerOrigin = () => `http://127.0.0.1:${harnessPorts().devIssuer.port}`;
 
 /** The broker logins of the suite's people (every one in the issuer's `example.com`), and the
- *  human-tier secret run-broker.sh's memory secrets file gives alice, which a pod's request waits on
- *  her to approve. */
+ *  human-tier secret the launcher's memory secrets file gives alice, which a pod's request waits
+ *  on her to approve. */
 export const aliceBrokerLogin = "alice@example.com";
 export const bobBrokerLogin = "bob@example.com";
 export const aliceSecret = "ALICE_DEPLOY_KEY";
 
-/** The seeding command run-broker.sh builds beside the broker
- *  (packages/envoy/internal/cipher/ciphertest/requestseed). */
-const requestseed = fileURLToPath(
-  new URL("../../envoy/out/dispatch-e2e-broker/requestseed", import.meta.url)
-);
+const requestseedVariable = "DISPATCH_E2E_REQUESTSEED_BIN";
 
+/** The seeding command `dispatch-stack build` builds beside the broker
+ *  (packages/envoy/internal/cipher/ciphertest/requestseed), named by this stack's record. */
+function requestseedBinary(): string {
+  const binary = (stackValue(process.env, requestseedVariable) ?? "").trim();
+  if (binary === "") {
+    throw new Error(
+      `${requestseedVariable} must name the requestseed binary the launcher built ` +
+        "(packages/envoy/internal/cipher/ciphertest/requestseed)"
+    );
+  }
+  return binary;
+}
 /** A pending request the seeding step made, with the record it waits on and that record's page. */
 export interface SeededRequest {
   readonly request_id: string;
@@ -51,7 +59,7 @@ async function requestSeed(
   command: "ask" | "state" | "withdraw",
   options: readonly string[]
 ): Promise<string> {
-  const { stdout } = await execFileAsync(requestseed, [
+  const { stdout } = await execFileAsync(requestseedBinary(), [
     command,
     "--broker",
     realBrokerOrigin(),
@@ -122,7 +130,7 @@ export async function withdrawSeededRequests(state: string): Promise<void> {
 /** Makes the issuer sign in `email` at the next authorization, whatever its `login_hint` names.
  *  The control route takes the ID token's claims themselves, so this builds the four the broker
  *  reads: the subject, the verified email, and the Workspace domain `BROKER_SIGNIN_DOMAIN` names
- *  (`e2e/run-broker.sh`), which the broker refuses a sign-in without. */
+ *  (`packages/envoy/internal/dispatchstack/realbroker.go`), which the broker refuses a sign-in without. */
 export async function queueSignIn(email: string): Promise<void> {
   const response = await fetch(`${devIssuerOrigin()}/_dev/sign-in-as`, {
     body: JSON.stringify({

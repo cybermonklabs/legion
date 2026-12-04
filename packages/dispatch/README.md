@@ -56,13 +56,12 @@ test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the p
 `bun run e2e` builds `@legion/contracts` and the SPA and drives Playwright
 against the real Go Dispatch
 server and Postgres. Playwright starts the harness itself: `e2e/global-setup.ts`,
-its `globalSetup`, starts one stack per worker (`e2e/harness-pool.ts`:
-the fakes, then `e2e/run-server.sh`, then the
-plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
-`e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
-showed that it passed. A run of one stack writes none, since that stack's
-servers write to the run's own stderr.
-
+its `globalSetup`, starts one `packages/envoy/cmd/dispatch-stack` launcher for all workers
+(`e2e/harness-pool.ts`, `e2e/harness-launcher.ts`: Postgres, the Go fakes, `dispatchd-test`, the
+real broker where enabled, and the plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a
+deployed server, and `e2e/global-teardown.ts` stops it. It keeps the stacks' logs unless the run
+showed that it passed. A run of one stack writes none, since that stack's servers write to the
+run's own stderr.
 To time search on a deployment, run `bun scripts/search-speed.ts --base <origin>` from this package.
 Set `DISPATCH_SEARCH_QUERIES` to a local JSON file with 20 queries per class: `keys`, `rare`, `common`, `prefix`, and `multiword`.
 Set `DISPATCH_EXPECTED_COMMIT` to the build to measure and use `DISPATCH_TOKEN_FILE` or the session's Dispatch token.
@@ -81,10 +80,11 @@ yourself needs `bun run build:contracts` once.
 The hook refuses the run before it starts a
 harness or a Postgres when Playwright has not downloaded a browser the run
 needs, naming `bun run e2e:install` and how large that download is.
-`e2e/run-server.sh` builds the server, `dispatchd-test`
-(`go build -tags testhooks`, the build that serves the test hooks),
-with the caller's `go` into `packages/envoy/dispatchd-test` and execs it, so a
-SIGTERM to the pid it hands its caller stops the server. It pins every server
+`dispatch-stack` (`packages/envoy/cmd/dispatch-stack`, built once per run via
+`go run ./cmd/dispatch-stack build --out packages/envoy/out/dispatch-e2e` unless
+`DISPATCH_E2E_BIN_DIR` names a prebuilt directory) starts `dispatchd-test`
+(`go build -tags testhooks`, the build that serves the test hooks) along with the four Go fakes
+in its own process and any proxies or issuers the run needs. It pins every server
 setting: cookie identity, the production mode, with `alice` and `bob` signed in through the
 server's dev sign-in route (`DISPATCH_DEV_SIGNIN=1`, fenced to a loopback
 origin, listener and database, with a signing key the server generates for its
@@ -117,8 +117,8 @@ never checked. The harness ports `DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`,
 `FAKE_GITHUB_PORT`, `PLAIN_HTTP_PORT` and `FAKE_BROKER_PORT` are its other
 inputs, resolved for the whole suite by `e2e/harness-ports.ts`. Unset, each
 server serves on a port the OS chooses and holds until it serves: the Dispatch
-server on a socket `scripts/e2e/lib/held-port.py` hands it, each Bun listener by
-binding port 0. Each reports its port on its listening line, and
+server on a socket the launcher hands it on descriptor 3, each fake and proxy by
+binding port 0. `dispatch-stack` prints each stack's ports on stdout as JSON lines, and
 `e2e/global-setup.ts` writes them into the `DISPATCH_E2E_STACKS` manifest every
 worker inherits, which is the only variable that hook writes, so
 no run shares a port with another and
@@ -126,24 +126,22 @@ none empties the database behind a server it did not start. Set, a port is
 used as given, and an occupied one fails with `address already in use`.
 `DISPATCH_E2E_REUSE_SERVERS=1` says the ports name a harness you started
 yourself, and the hook then starts nothing. `e2e/harness-ports.ts` states that
-rule in full — the accepted values and what a bad or duplicated port does. The
-harness starts `e2e/fake-envoy.ts` and that listener is the only Envoy the
-server ever talks to; tests seed its
+rule in full — the accepted values and what a bad or duplicated port does. The launcher serves
+the Go Envoy fake (`packages/envoy/listenerfake`) and that listener is the
+only Envoy the server ever talks to; tests seed its
 live sessions with `setLiveSessions` from `e2e/agents.ts`, stop one of them with
 `setSessionStopped` (the listener still knows it, so a send to it is stored and
 Dispatch records the attempt `queued`), and say what a send answers it was with
-`setSessionSendState`. It starts
-`e2e/fake-broker.ts` as the secrets broker, so the
-credential-request feature is on, and tests seed its pending requests with
+`setSessionSendState`. It serves the Go broker fake (`packages/envoy/cipherfake`) as the secrets
+broker, so the credential-request feature is on, and tests seed its pending requests with
 `setPendingCredentialRequests` from `e2e/fake-broker-helpers.ts`; an empty
 `DISPATCH_E2E_AGENT_SECRETS_URL` runs the suite with no broker instead, as a
-deployment that configures none (`e2e/run-server.sh` and `e2e/harness-broker.ts` have the
-switch). It also starts
-`e2e/plain-http-proxy.ts` for the plain-HTTP project.
-
-`DISPATCH_E2E_EMBEDDER=fake` starts one listener more, `e2e/fake-embedder.ts`, and points the
+deployment that configures none (`packages/envoy/internal/dispatchstack/settings.go` and
+`e2e/harness-broker.ts` have the switch). It also starts `e2e/plain-http-proxy.ts` for the
+plain-HTTP project.
+`DISPATCH_E2E_EMBEDDER=fake` starts the Go Bedrock fake
+(`packages/envoy/internal/dispatch/embed/embedtest`) inside the launcher and points the
 server's meaning search at it: the server calls it as it calls Bedrock, and it counts the calls
-it was asked for, so a row reads back how many embeddings a stretch of typing cost. The rows of
 `e2e/search-tiers.e2e.ts` need it and are skipped without it, since a suite whose assertions
 count search hits counts the keyword answers Dispatch gives a deployment with no embedder:
 
@@ -240,10 +238,10 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
 ```
 
 `DISPATCH_E2E_PG_STALL_DIR`, an absolute directory that is empty or does not
-exist yet, makes either provider build `e2e/fsync-stall.c` into it with `cc`
-and start the server with that library preloaded: while `stalled` exists in the
+exist yet, makes `dispatch-stack` build `packages/envoy/internal/dispatchstack/fsync-stall.c` into
+it with `cc` and start Postgres with that library preloaded: while `stalled` exists in the
 directory, every `fsync` and `fdatasync` of the server waits, as on a disk that
-has stopped answering. The harness makes the directory readable by every user
+has stopped answering. The launcher makes the directory readable by every user
 and mounts all of it into a container, so it refuses one that holds anything
 but an earlier build's files, and one whose path holds any whitespace or a
 colon: the loader's `LD_PRELOAD` splits on a space and a colon.
@@ -252,13 +250,11 @@ variable it is skipped, in an agent's shell too, which sets `CI`; on GitHub
 Actions (`GITHUB_ACTIONS=true`) it fails naming the variable
 (`e2e/disk-stall.ts`). A server you start yourself, one a run reaches
 through `DATABASE_URL`, takes part once you build the library for it, since
-the harness builds it only for a server it starts:
+the launcher builds it only for a server it starts:
 
 ```bash
-cd packages/dispatch
-cc -shared -fPIC -O2 -o <dir>/fsync-stall.so e2e/fsync-stall.c
+cc -shared -fPIC -O2 -o <dir>/fsync-stall.so packages/envoy/internal/dispatchstack/fsync-stall.c
 ```
-
 Start that server with `LD_PRELOAD=<dir>/fsync-stall.so` and
 `PG_STALL_FILE=<dir>/stalled` in its environment, where it sees `<dir>` at the
 same path, and make the directory and the library readable by the user the
@@ -308,16 +304,12 @@ run, two-process mode,
 a run against servers you started (`DISPATCH_E2E_REUSE_SERVERS=1`) and
 `bun run dispatch:local`. `e2e/harness-pool.ts` and `e2e/harness-ports.ts` hold the whole model.
 
-`e2e/run-server.sh` on its own is the server for a shell caller: with
-`DATABASE_URL`, `FAKE_ENVOY_PORT`, `FAKE_GITHUB_PORT` and the broker switch's
-input (`FAKE_BROKER_PORT`, or an empty `DISPATCH_E2E_AGENT_SECRETS_URL`) set and
-`DISPATCH_E2E_PORT` unset, it writes
-`msg="dispatch: listening" addr=127.0.0.1:<port>` to stderr once the server
-serves; read the port from that line. `$!` of a backgrounded run is the server's
-pid. A caller that needs the port before the server starts (the broker docs rig
-names it in the broker's settings) starts `scripts/e2e/lib/held-port.py keep`
-first and sets `DISPATCH_E2E_LISTEN_FROM` to the keeper's unix socket: the
-server serves on the keeper's port.
+`packages/envoy/cmd/dispatch-stack` on its own is the starter for shell callers: pass
+`--components` to start a subset of a stack, `--manifest-file <path>` to write the ready stack
+JSON once every service answers, `--listen-from <unix socket>` to serve Dispatch on a socket held
+by `scripts/e2e/lib/held-port.py keep`, `--own-database <name>` to create and drop a scratch
+database on `DATABASE_URL`'s server, or `--no-peers` to run Dispatch without Envoy/GitHub/broker
+fakes.
 
 Two-process mode runs two Dispatch servers against the one database, behind a round-robin proxy,
 the way a rolling release serves a browser from two builds at once:
@@ -352,10 +344,9 @@ the servers, since both serve its origin, so A's and B's ports are held first (a
 `held-port.py keep` each) and each server serves on its keeper's port. Both servers sign
 cookies with one key the run generates, so a person stays signed in whichever answers.
 `DISPATCH_E2E_SERVER_BIN` runs a prebuilt Dispatch server instead of the `dispatchd-test` that
-`run-server.sh` builds from this checkout, and `DISPATCH_E2E_BINARY_B` gives Dispatch B one of
-its own (the harness hands it on as B's `DISPATCH_E2E_SERVER_BIN`), so a run can put two builds
-of the server against the one database as `DISPATCH_E2E_WEB_DIST_B` puts two builds of the
-dashboard there;
+`dispatch-stack build` builds from this checkout, and `DISPATCH_E2E_BINARY_B` gives Dispatch B one
+of its own, so a run can put two builds of the server against the one database as
+`DISPATCH_E2E_WEB_DIST_B` puts two builds of the dashboard there;
 `scripts/e2e/dispatch-two-builds.sh` and the cross-build spec below are the proofs that use
 them. It runs
 the `*.multiprocess.e2e.ts` specs but the sign-in spec below, in Chromium, which the default run
@@ -381,10 +372,10 @@ DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web \
 B then runs that envoy-dispatch and serves that web dist (both paths absolute or from
 `packages/envoy`). `build-dispatch-build.sh` builds a commit whose tree holds the `testhooks` tag
 with that tag. A build from before the tag mounts its hooks and takes the `DISPATCH_TEST_*`
-settings only with `DISPATCH_TEST_HOOKS=1`, which `run-server.sh` sets for every server it
+settings only with `DISPATCH_TEST_HOOKS=1`, which `dispatch-stack` sets for every server it
 starts. `dispatchd-test` takes it and ignores it.
 When the last pin to a build from before the tag moves to a tagged build, remove the setting
-from the launchers and remove its row from `dispatchd-test`'s settings table.
+from the launcher and remove its row from `dispatchd-test`'s settings table.
 That earlier build must be `legion-envoy-v30.11.0` or later,
 which `build-dispatch-build.sh` refuses to go below: it writes the default assignee every
 project needs since migration `20261111210103`, it serves on the port the harness holds for it,
@@ -394,11 +385,10 @@ global setup checks it like any other B. `e2e/cross-build.multiprocess.e2e.ts` s
 context, its page from one build and its API, sockets and `/auth` from the other.
 
 `DISPATCH_E2E_SIGNIN=oidc` signs people in as a deployment does instead of through dev sign-in:
-the harness also starts `packages/envoy/cmd/dev-oidc-issuer` (`e2e/run-signin-issuer.sh`), and
+`dispatch-stack` also starts `packages/envoy/cmd/dev-oidc-issuer`, and
 both servers take it as their sign-in issuer, under one `DISPATCH_SIGNING_KEY` per run. Only
 `e2e/signin.multiprocess.e2e.ts` runs then, which starts a sign-in at `/auth/start` on Dispatch A
 and completes it at `/auth/callback` on B:
-
 ```bash
 DATABASE_URL='postgres://postgres:dispatch@127.0.0.1:55432/dispatch_<issue>?sslmode=disable' \
   DISPATCH_E2E_SIGNIN=oidc bun run e2e:multiprocess
@@ -509,11 +499,10 @@ not with another run's.
 `bun run dispatch:local`, from the repository root or from this package, brings up a seeded
 Dispatch signed in as a person, to prove a change to a surface only a human acts on (the Inbox and
 its snooze, the Agents page and its direct messages, a broadcast) with no production step. It is
-the end-to-end harness, left running: it builds the SPA, starts the harness through
-`e2e/harness-start.ts` as a Playwright run's stack pool does (the fake Envoy, the fake GitHub, the fake secrets
-broker, `e2e/run-server.sh` and the plain-HTTP proxy) on ports the OS chooses, empties the
+the end-to-end harness, left running: it builds the SPA, starts one stack through
+`e2e/harness-launcher.ts` (`packages/envoy/cmd/dispatch-stack`: Postgres, the Go fakes,
+`dispatchd-test`, the real broker and the plain-HTTP proxy) on ports the OS chooses, empties the
 database, seeds `e2e/workspace.ts`, checks over
-HTTP that a cookie from the dev sign-in route reads `/auth/whoami`, the Inbox, the broadcasts and
 the agents, and prints:
 
 - the URL that opens the dashboard signed in as `alice` (and one for `bob`),
@@ -523,38 +512,32 @@ the agents, and prints:
 - the command that runs a spec against it, with the ports it serves on.
 
 Open exactly the printed `127.0.0.1` origin: `localhost` is another `Host`, and the server refuses
-it (`421 HOST_MISMATCH`). Ctrl-C stops every process it started, and so does a failure at any
-step; the database's container stays.
+it (`421 HOST_MISMATCH`). Ctrl-C stops the launcher and every service it started, and so does a
+failure at any step.
 
 Its inputs are the harness's own. `DATABASE_URL`, when set, is used as given: it must be a single
 `postgres://` URL whose host (its `host` query parameter when it has one, as for libpq) is
 `127.0.0.1`, `localhost`, `[::1]` or a Unix socket directory, and it is emptied and reseeded on
-every start. Unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, which creates,
-starts or reuses the `dispatch-pg` container, and creates database `dispatch_local` in it once.
-That script runs the container from its pinned image, pgvector on PostgreSQL 18, the version
-Dispatch's tests and dev databases run; Dispatch's migrations need its `vector` extension. They
-also need `btree_gin`, a contrib extension that PostgreSQL includes, and a migration creates each
-of the two extensions. The script refuses a `dispatch-pg` on any other image or major and prints the
-commands that dump its databases and restore them into a new container on the pinned image,
-quoted so they paste as they read. The harness ports (`DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`,
+every start. Unset, `dispatch-stack` starts Postgres itself: from `DISPATCH_E2E_PG_BIN` if set,
+otherwise a fresh Docker container from the pinned pgvector PostgreSQL 18 image
+(`packages/envoy/internal/testpg/testpgimage`), and stops and removes it when you stop the
+command. The harness ports (`DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`,
 `PLAIN_HTTP_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`) are unset unless you need a fixed one:
 unset, the OS chooses each, so two instances never collide; set, the port is used as given, and
 an occupied one fails with `address already in use`. psql runs without `PGHOSTADDR`
 (`e2e/psql.ts`), and a Ctrl-C ends a psql in flight too.
 
-`DISPATCH_E2E_SPEC_ROOTS` names the roots of The Spec for the server, which `e2e/run-server.sh`
+`DISPATCH_E2E_SPEC_ROOTS` names the roots of The Spec for the server, which `dispatch-stack`
 passes on as `DISPATCH_SPEC_ROOTS`.
 Unset, the root is `STE-1`, which the seeded workspace does not hold.
 Empty, the server names no root.
-To try the refusal of an approval request here, set it to the key of an issue that you make.
 Then give a child of that issue a spec.
 
 A spec runs against the instance with the printed command, which sets
 `DISPATCH_E2E_REUSE_SERVERS=1`, the five ports and the same `DATABASE_URL`; each spec empties the
 database and the
 fake Envoy, so restart the command to reseed it. `bun run build:web` while it runs refreshes the
-SPA, which the server reads from `web/dist` on each request. `docker rm -f -v dispatch-pg` removes
-the container, its anonymous data volume and every database in it.
+SPA, which the server reads from `web/dist` on each request.
 
 ## Acceptance drivers
 
@@ -619,8 +602,8 @@ fails.
 
 Its `A9` section needs a server with an embedder, so the harness is started with
 `DISPATCH_E2E_EMBEDDER=1`, which gives it the development embedder beside its dev sign-in
-(`e2e/run-server.sh`); without one that section prints its `SKIP:` line and every other section
-runs. The harness leaves the embedder off by default, so that a suite whose assertions count
+(`packages/envoy/internal/dispatchstack/settings.go`); without one that section prints its `SKIP:`
+line and every other section
 search hits counts the keyword answers Dispatch gives a deployment with no embedder.
 
 Against `bun run dispatch:local`:
@@ -789,7 +772,7 @@ the page a delivery writes. It takes the first three inputs,
 route answers through) and `FAKE_ENVOY_PORT` (the harness's fake Envoy, whose session fixture it
 adds role-less sessions, one of them stopped, and a role's holder to and puts back on exit), with `DEV_SIGNIN_LOGIN`
 optional. Its delivery checks need the server to have a bus: `bun run dispatch:local` leaves NATS
-off, and without `DISPATCH_E2E_NATS_URLS` (which `e2e/run-server.sh` hands the server as its
+off, and without `DISPATCH_E2E_NATS_URLS` (which `dispatch-stack` hands the server as its
 `NATS_URLS`) the publisher writes no `delivered_to` tuple and those checks wait out their 30 s
 poll. Start a JetStream NATS of your own (`nats-server -js`) and name it when you start the
 instance, `DISPATCH_E2E_NATS_URLS=nats://127.0.0.1:<port> bun run dispatch:local`; then, against
@@ -1375,10 +1358,9 @@ server's outbox makes, which runs only for a server that has NATS: an answer rea
 its text names, an agent the answer named getting the next reply in the ask's thread, and the
 writing list's answer box (`BUS_BOXES`, `e2e/writing-boxes.ts`), whose answer is held to the copy
 its party gets and which `e2e/writing-surfaces.e2e.ts` therefore leaves out. A run of that
-project is a bus run: `globalSetup` gives each stack a natsd of its own before its harness
-(`e2e/harness-bus.ts`; `natsd` of `DISPATCH_E2E_BROKER_BIN_DIR` where that is set, otherwise one
-it builds into `packages/envoy/out/dispatch-e2e-bus`), whose address the stack carries as
-`DISPATCH_E2E_NATS_URLS` for its server and its fake Envoy, which reads the frames the outbox
+project is a bus run: `globalSetup` passes `--bus` to `dispatch-stack`, which serves an embedded
+JetStream server per stack and exports its address as `DISPATCH_E2E_NATS_URLS` for the stack's
+Dispatch server and fake Envoy, which reads the frames the outbox
 publishes (`GET /__fixture/bus-frames`, 409 on a listener started with no bus). A bus changes the
 server for every row of its stack, so the project sets `default: false`, `workers: 1` and
 `retries: 0`, and a run that names it beside another project is refused before anything starts.

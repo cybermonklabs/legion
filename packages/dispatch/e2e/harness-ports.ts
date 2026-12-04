@@ -1,28 +1,29 @@
 /** The harness ports, resolved and validated for every reader in `e2e/`.
  *
  * An unset or empty variable is port `0`: the listener binds port 0, so the OS chooses its port,
- * and the process reports the port it got on its listening line. `e2e/harness-start.ts` reads
- * those reports and returns the ports by variable, and `e2e/global-setup.ts` writes them into
+ * and `dispatch-stack` (`packages/envoy/cmd/dispatch-stack`) reports the port in each stack's
+ * record, which `e2e/harness-launcher.ts` reads and `e2e/global-setup.ts` writes into
  * this process's environment before the first worker starts, so every reader below sees the
  * real ports when it resolves them. A set value is used
  * as given: its listener binds exactly that port, and an occupied one fails with "address already
  * in use" rather than being replaced. `PLAIN_HTTP_PORT` is the plain-HTTP project's browser-facing
  * proxy, which only the TypeScript harness reads. `DISPATCH_E2E_PORT_A` and `DISPATCH_E2E_PORT_B`
  * are Dispatch A's and B's in two-process mode (`e2e/harness-processes.ts`), where
- * `DISPATCH_E2E_PORT` is the round-robin proxy's; unset, each is held before the proxy starts, so
- * the proxy can name it (`e2e/harness-start.ts`). `DISPATCH_E2E_SIGNIN_ISSUER_PORT` is the dev
+ * `DISPATCH_E2E_PORT` is the round-robin proxy's; unset, the launcher holds each listening socket
+ * before the proxy starts, so the proxy can name it. `DISPATCH_E2E_SIGNIN_ISSUER_PORT` is the dev
  * OIDC issuer's under `DISPATCH_E2E_SIGNIN=oidc` (`e2e/harness-signin.ts`), which always serves
- * on a port the OS chooses: `e2e/run-signin-issuer.sh` refuses it set. `REAL_BROKER_PORT` is the
- * real secrets broker's and `DEV_OIDC_ISSUER_PORT` its dev OIDC issuer's (`e2e/run-broker.sh`),
+ * on a port the OS chooses: `dispatch-stack` refuses it set when starting the issuer.
+ * `REAL_BROKER_PORT` is the real secrets broker's and `DEV_OIDC_ISSUER_PORT` its dev OIDC issuer's
+ * (`packages/envoy/internal/dispatchstack/realbroker.go`),
  * the pair `e2e/broker-approval.e2e.ts` drives an approval on. A run starts that pair only when a
  * spec of its can reach it (`e2e/harness-real-broker.ts`), so neither port takes part in the
  * collision check otherwise. The issuer serves on a port the OS chooses, as the sign-in issuer
- * does, and `e2e/run-broker.sh` refuses `DEV_OIDC_ISSUER_PORT` set for it. The broker half reads
- * that variable instead, which `e2e/harness-start.ts` exports from the issuer's report, since the
+ * does, and `dispatch-stack` refuses `DEV_OIDC_ISSUER_PORT` set when starting it. The broker reads
+ * that port from the issuer's report, since the
  * broker takes the issuer's URL as its token issuer and its sign-in provider. `FAKE_EMBEDDER_PORT`
- * is the fake embedder's (`e2e/fake-embedder.ts`), started only by a run whose server embeds
- * there (`e2e/harness-embedder.ts`), so it takes part in the collision check only then.
- *
+ * is the fake embedder's (`packages/envoy/internal/dispatch/embed/embedtest`), started only by a
+ * run whose server embeds there (`e2e/harness-embedder.ts`), so it takes part in the collision
+ * check only then.
  * A set value that is not a port in canonical decimal is refused naming its variable, because
  * every later consumer turns it into something that names nothing: `net.connect` raises
  * `ERR_SOCKET_BAD_PORT` on `NaN`, and a URL built from a value like `1e4` or `0x2249` points nowhere
@@ -32,7 +33,7 @@
  * here is that only one representation leaves this module.
  *
  * `harnessPorts` reads the environment when it is called, not when this module is imported: the
- * harness's starters (`e2e/harness-start.ts` through `e2e/local-instance.ts` and the docs media
+ * harness's starters (`e2e/harness-launcher.ts` through `e2e/local-instance.ts` and the docs media
  * harness) import it before the listeners have reported, and the modules they import afterwards
  * must see the ports those set. It opens no socket, so importing it is safe from any process.
  *
@@ -55,10 +56,10 @@
  * thing one stack owns (`refuseStackConflicts` at the end of this file).
  */
 
-import { usesFakeEmbedder } from "./harness-embedder";
-import { harnessProcessCount } from "./harness-processes";
-import { usesRealBroker } from "./harness-real-broker";
-import { harnessSignIn } from "./harness-signin";
+import { resolveUsesFakeEmbedder } from "./harness-embedder";
+import { resolveProcessCount } from "./harness-processes";
+import { resolveUsesRealBroker } from "./harness-real-broker";
+import { resolveSignIn } from "./harness-signin";
 
 /** This run's stacks, as JSON: an array with one record per stack, each record that stack's own
  *  variables by name — its ports, its `DATABASE_URL`, its `DISPATCH_E2E_FILE_STORE_BUCKET`.
@@ -222,13 +223,17 @@ export function harnessPorts(
     realBroker: harnessPort(env, harnessVariables.realBroker),
     signinIssuer: harnessPort(env, harnessVariables.signinIssuer),
   };
+  const processes = resolveProcessCount(env);
+  const signIn = resolveSignIn(env);
+  const realBroker = resolveUsesRealBroker(env);
+  const fakeEmbedder = resolveUsesFakeEmbedder(env);
   const given = Object.values(ports).filter(
     (entry) =>
       entry.port !== 0 &&
-      (harnessProcessCount === 2 || (entry !== ports.dispatchA && entry !== ports.dispatchB)) &&
-      (harnessSignIn === "oidc" || entry !== ports.signinIssuer) &&
-      (usesRealBroker || (entry !== ports.devIssuer && entry !== ports.realBroker)) &&
-      (usesFakeEmbedder || entry !== ports.fakeEmbedder)
+      (processes === 2 || (entry !== ports.dispatchA && entry !== ports.dispatchB)) &&
+      (signIn === "oidc" || entry !== ports.signinIssuer) &&
+      (realBroker || (entry !== ports.devIssuer && entry !== ports.realBroker)) &&
+      (fakeEmbedder || entry !== ports.fakeEmbedder)
   );
   const collisions = [...new Set(given.map((entry) => entry.port))]
     .map((port) => ({
@@ -264,7 +269,7 @@ const stackConflictReasons: Record<string, string> = {
   DATABASE_URL:
     "each stack runs its own Postgres, whose URL the harness hands its servers and its psql",
   DISPATCH_E2E_NATS_URLS:
-    "each stack of a bus run runs its own JetStream server (e2e/harness-bus.ts), whose stream " +
+    "each stack of a bus run runs its own JetStream server (`dispatch-stack --bus`), whose stream " +
     "and buckets that stack's Dispatch server and fake listener read, so one bus would hand " +
     "every stack's listener the other stacks' frames",
   DISPATCH_E2E_PROCESSES:

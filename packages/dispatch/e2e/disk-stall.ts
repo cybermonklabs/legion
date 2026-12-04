@@ -2,33 +2,25 @@
  *  suite does while a commit cannot reach the disk (e2e/read-marker-disk-stall.multiprocess.e2e.ts).
  *
  *  `DISPATCH_E2E_PG_STALL_DIR` names an absolute directory that holds `fsync-stall.so`, built from
- *  e2e/fsync-stall.c, and that the run's Postgres server sees at the same path, with that library
- *  preloaded (`LD_PRELOAD`) and `PG_STALL_FILE` naming `stalled` in the same directory. While that
- *  file exists, every `fsync` and `fdatasync` the server makes waits, as a disk that has stopped
- *  answering makes it wait; once it is gone, each call goes through. `stallDisk` and `endStall`
- *  make and remove it.
+ *  `packages/envoy/internal/dispatchstack/fsync-stall.c` by `dispatch-stack` (`postgres.go`), and
+ *  that the run's Postgres server sees at the same path, with that library preloaded (`LD_PRELOAD`)
+ *  and `PG_STALL_FILE` naming `stalled` in the same directory. While that file exists, every
+ *  `fsync` and `fdatasync` the server makes waits, as a disk that has stopped answering makes it
+ *  wait; once it is gone, each call goes through. `stallDisk` and `endStall` make and remove it.
  *
- *  The harness starts its stacks' Postgres that way itself when the variable is set
- *  (e2e/harness-postgres.ts builds the library into the directory and gives it to the server). A
- *  run against a `DATABASE_URL` it was given starts no Postgres, so that server has to have been
- *  started so already; `stallServer` is how a row tells the two apart from one that was not. */
-import { execFile } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+ *  The launcher starts its stacks' Postgres that way itself when the variable is set. A run against
+ *  a `DATABASE_URL` it was given starts no Postgres, so that server has to have been started so
+ *  already; `stallServer` is how a row tells the two apart from one that was not. */
+import { rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
 import { sql } from "./psql";
-
-const execFileAsync = promisify(execFile);
 
 /** The directory the library and the stall file are in, the same path for this process and for
  *  the Postgres server. */
 export const diskStallVariable = "DISPATCH_E2E_PG_STALL_DIR";
 
 const library = "fsync-stall.so";
-const source = fileURLToPath(new URL("./fsync-stall.c", import.meta.url));
-
 /** The directory `DISPATCH_E2E_PG_STALL_DIR` names, or undefined when it is unset or empty. A
  *  relative path is refused: the server is handed the same path, and a container resolves it
  *  against a working directory of its own. So is a path holding any whitespace or a colon: the
@@ -61,41 +53,6 @@ export function diskStallDir(env: NodeJS.ProcessEnv = process.env): string | und
  *  two-process mode, which is one stack, and CI's multiprocess job runs one worker. */
 export function stallEnvironment(dir: string) {
   return { LD_PRELOAD: join(dir, library), PG_STALL_FILE: join(dir, "stalled") };
-}
-
-/** Builds `fsync-stall.so` into `dir` with the machine's C compiler, readable by any user, since
- *  a container's Postgres runs as a user of its own: the directory is made readable by every user
- *  too, and a container sees all of it. So it must be empty, missing, or hold only what an
- *  earlier build left there; a directory of the developer's own, which that would widen and
- *  expose, is refused. */
-export async function buildStallLibrary(dir: string): Promise<void> {
-  const others = existsSync(dir)
-    ? readdirSync(dir).filter((name) => name !== library && name !== "stalled")
-    : [];
-  if (others.length > 0) {
-    throw new Error(
-      `The Dispatch e2e harness cannot start: ${diskStallVariable}=${dir} holds ` +
-        `${others.slice(0, 3).join(", ")}${others.length > 3 ? ", ..." : ""}. Name a directory ` +
-        "that is empty or does not exist yet: the harness makes it readable by every user (0755) " +
-        "and mounts the whole of it into a container."
-    );
-  }
-  mkdirSync(dir, { recursive: true });
-  chmodSync(dir, 0o755);
-  // A stall file an earlier run left behind would hold the row's first probe, made before its own
-  // stall, so the row would fail as though the server's flush were slow; a build clears it. (No
-  // write of the server's own would wait on it: every server this build serves runs fsync off.)
-  rmSync(stallEnvironment(dir).PG_STALL_FILE, { force: true });
-  const built = join(dir, library);
-  try {
-    await execFileAsync("cc", ["-shared", "-fPIC", "-O2", "-o", built, source]);
-  } catch (error) {
-    throw new Error(
-      `The Dispatch e2e harness cannot start: ${diskStallVariable} is set, and building ${source} ` +
-        `into ${built} with cc failed: ${error instanceof Error ? error.message : String(error)}`
-    );
-  }
-  chmodSync(built, 0o755);
 }
 
 /** Where the server's flush probe leaves its exit status: its data directory, the working

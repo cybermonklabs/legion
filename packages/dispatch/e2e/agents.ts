@@ -36,8 +36,8 @@ export interface FakeSession {
   topics?: string[];
 }
 
-/** A request to a fake Envoy, by default this process's own stack's. The harness
- *  (e2e/harness-start.ts) starts that listener for local and deployed runs, so fixture state
+/** A request to a fake Envoy, by default this process's own stack's. `dispatch-stack`
+ *  starts that fake for local and deployed runs, so fixture state
  *  reaches whichever Dispatch server the suite targets; `port` is for the one process that
  *  addresses every stack's rather than its own (e2e/global-setup.ts). */
 async function fixtureRequest(
@@ -321,7 +321,7 @@ export async function getBusFrames(session?: string): Promise<BusFrame[]> {
       `GET ${path} answered 409 ${await response.text()}: this row's stack started with no ` +
         "bus, so nothing the outbox sends can reach it. Run it in `chromium-bus` (`bun run " +
         "e2e:bus` in packages/dispatch), whose stack starts a JetStream server of its own " +
-        "(e2e/harness-bus.ts)."
+        "(`dispatch-stack --bus`)."
     );
   }
   if (!response.ok) {
