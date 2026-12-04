@@ -77,8 +77,7 @@ jobs:
     # runs of probe run 46049571159 (2026-11-27, jobs 140677236784, 140677236930, 140677236584,
     # 140677236787 and 140677236872); 500 of the 520 above is over the slowest of them.
     # Run alone on a dev box beside the two-batch row, the one batch took a median 109 s against
-    # 201 s, ten runs each (2026-11-30).
-    # Before the control's three runs became one,
+    # 201 s, ten runs each (2026-11-30). Before the control's three runs became one,
     # the step took a median 492 s and at most 567 s on the 37 green merge groups of that day.
     # The row's own limit is 1,200 s, so a row that reaches it still
     # leaves the job under the 40 minutes below. Run one after another, the files took a median

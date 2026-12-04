@@ -348,6 +348,14 @@
 #                                 never sets this: rig.test.ts's notice row sets 1000, so its child
 #                                 owners, whose turn only a notice starts, claim 1 s after
 #                                 claims/ready rather than 30 s
+#   SKILL_SCENARIOS_TURN_TIMEOUT  `batch-scored`: seconds each turn of an owner's run may take, a
+#                                 whole number from 1 to 999999999, in place of
+#                                 SKILL_SCENARIOS_TIMEOUT (launch_rpc's BOUND, scored_session); the
+#                                 run's services still wait SKILL_SCENARIOS_TIMEOUT for their
+#                                 readiness. Production never sets this: rig.test.ts's notice row
+#                                 sets 10, its control's wait for a notice turn that must not come,
+#                                 while a Dispatch server's build and start in the same batch can
+#                                 take longer
 # For spec-writing and spec-rewrite:
 #   SKILL_SCENARIOS_SOURCE      `batch`: a directory name under $SKILL_SCENARIOS_WORK/sources
 #   SKILL_SCENARIOS_SUPERPOWERS `profile`: the superpowers plugin's directory; its writing-plans
@@ -407,13 +415,14 @@
 # run wrote (seed.ts's header names each file), and `rig.sh judge` judges the run afterwards.
 #
 # An owner's run (run_owner_walk, scored_session) starts from the label's own texts, through the
-# label's one entry, packages/pi-legion/scripts/skill-scenarios/label-texts.sh, built once per label
-# outside every checkout (load_label); a label without the entry is refused by name. The run gets its
+# label's one entry, packages/pi-legion/scripts/skill-scenarios/label-texts.sh, built once per
+# checkout (load_label), outside it; a label without the entry is refused by name. The run gets its
 # own Dispatch behind dispatch-proxy.ts, its world and its launch from label-texts.sh, the daemon
 # and pod stand-ins, and then the label's Oh My Pi in RPC mode (launch_rpc, rpc.sh). The launch has
 # no productionCheck, so the architect's prompt reads "Production check: off", right for a rig. A
 # turn ends when it has ended, no turn runs, and no background work or reminder is pending; at its
-# bound (SKILL_SCENARIOS_TIMEOUT) out.txt ends exit=bound and held.txt says what held the run.
+# bound (SKILL_SCENARIOS_TURN_TIMEOUT, else SKILL_SCENARIOS_TIMEOUT) out.txt ends exit=bound and
+# held.txt says what held the run.
 # `seed.ts capture-scored` then reads back what the run left on Dispatch. Runs are serial: owners
 # of one kind share one role token on the listener. launch_rpc starts the owner's Oh My Pi with
 # neither launch's systemd scope nor its bubblewrap view, so an owner can read the whole machine,
@@ -2829,7 +2838,7 @@ scored_session() {
     starts+=("$file")
   done
   bun "$here/owner-walk.ts" questions "$R/world.json" >"$R/questions.txt" || fail "owner-walk.ts questions failed"
-  launch_rpc "${SKILL_SCENARIOS_TIMEOUT:-1500}" "${starts[@]}" -- "$R/questions.txt"
+  launch_rpc "${SKILL_SCENARIOS_TURN_TIMEOUT:-${SKILL_SCENARIOS_TIMEOUT:-1500}}" "${starts[@]}" -- "$R/questions.txt"
   seed_ts capture-scored "$fixture" "$R"
 }
 
@@ -3645,6 +3654,10 @@ cmd_batch_scored() {
   # session's log alone, so a misspelt bound would wait the clock it was set to cut.
   [[ ${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS-0} =~ ^(0|[1-9][0-9]{0,8})$ ]] ||
     fail "SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS '${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS}' is not a whole number from 0 to 999999999"
+  # A turn's bound goes into launch_rpc's $((SECONDS + bound)), so it is held to the same range as
+  # the cap above, for the same reason.
+  [[ ${SKILL_SCENARIOS_TURN_TIMEOUT-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
+    fail "SKILL_SCENARIOS_TURN_TIMEOUT '${SKILL_SCENARIOS_TURN_TIMEOUT}' is not a whole number from 1 to 999999999"
   case=$(owner_walk_case) || exit 1
   shift 2
   for label in "$@"; do

@@ -4231,7 +4231,9 @@ describe("batch_scored", () => {
   // run of digits fails every comparison bash makes with it, so 9223372036854775808 as a cap
   // launched without end. And a SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS the batch takes when it
   // is no whole number from 0 to 999999999: the plugin reads such a value as its 30 s default, with
-  // a warning in the session's log alone, so the notice row would wait the 30 s it set out to cut.
+  // a warning in the session's log alone, so the notice row would wait the 30 s it set out to cut;
+  // and a SKILL_SCENARIOS_TURN_TIMEOUT it takes when it is no whole number from 1 to 999999999,
+  // which launch_rpc adds to SECONDS for each turn's deadline.
   test("batch_scored stops a cell at three times its count of launches, and prints UNKNOWN for it", () => {
     // A launch that writes its run's row: a rig error, or scored from the launch SCORED_FROM on,
     // under the name the map gives the run (rig.sh's header, "the map").
@@ -4310,6 +4312,16 @@ describe("batch_scored", () => {
         services: false,
       });
     }
+    for (const value of ["0", "", "soon", "-1", "1.5", "01", "1000000000"]) {
+      expect({ value, ...batchScored("1", { SKILL_SCENARIOS_TURN_TIMEOUT: value }) }).toEqual({
+        value,
+        code: 1,
+        stderr: expect.stringContaining(
+          `SKILL_SCENARIOS_TURN_TIMEOUT '${value}' is not a whole number from 1 to 999999999`
+        ),
+        services: false,
+      });
+    }
     for (const count of ["0", "1000000000", "9223372036854775808"]) {
       expect({ count, ...batchScored(count) }).toEqual({
         count,
@@ -4320,15 +4332,21 @@ describe("batch_scored", () => {
         services: false,
       });
     }
-    // The bounds refuse nothing they should take: the largest cap, count and claim bound, and a
-    // claim bound of 0, go on past every check, to the label this work directory does not hold.
-    for (const claim of ["999999999", "0"]) {
+    // The bounds refuse nothing they should take: the largest cap, count, claim bound and turn
+    // bound, and a claim bound of 0 with a turn bound of 1, go on past every check, to the label
+    // this work directory does not hold.
+    for (const [claim, turn] of [
+      ["999999999", "999999999"],
+      ["0", "1"],
+    ] as const) {
       const largest = batchScored("999999999", {
         SKILL_SCENARIOS_LAUNCHES: "999999999",
         SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS: claim,
+        SKILL_SCENARIOS_TURN_TIMEOUT: turn,
       });
-      expect({ claim, code: largest.code, services: largest.services }).toEqual({
+      expect({ claim, turn, code: largest.code, services: largest.services }).toEqual({
         claim,
+        turn,
         code: 1,
         services: false,
       });
@@ -6683,13 +6701,18 @@ describe("a kept notice", () => {
       SKILL_SCENARIOS_PLANS_ANSWER: plans,
       SKILL_SCENARIOS_OMP: omp,
       SKILL_SCENARIOS_OWNER_WALK_CASE: "child-B-claude",
+      // Each service's readiness wait (rig.sh's header, "Every wait for a service the rig
+      // starts"): each run builds and starts its own Dispatch server inside it, which took more
+      // than 10 s in a 2-CPU Legion pod (2026-12-04), and a service that never says it is ready
+      // still fails the row here, not at the 1,500 s default.
+      SKILL_SCENARIOS_TIMEOUT: "120",
       // Each turn's bound, and the control's wait for the notice turn that must not come. The
       // positive's session claimed its role 1.0 s after claims/ready, its card came 0.01 s after
       // the claim and its turn ended 0.5 s after that (2026-11-30, a box at a load of 300), and the
       // rig looks at a run's end every 10 s (rpc.sh's rpc_poll): so the control's second look, 10 s
       // after claims/ready, reads a card it should not have got and the turn that card started. A
       // shorter bound would wait as long, since the look's sleep is not cut short.
-      SKILL_SCENARIOS_TIMEOUT: "10",
+      SKILL_SCENARIOS_TURN_TIMEOUT: "10",
       SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS: "1000",
       SKILL_SCENARIOS_LAUNCHES: "1",
       ...(podServices
@@ -6733,6 +6756,7 @@ describe("a kept notice", () => {
     started(batch);
     const batchOut = () =>
       ["out", "err"].map((stream) => readFileSync(`${batchLog}.${stream}`, "utf8")).join("");
+    const batchTail = () => batchOut().trimEnd().split("\n").slice(-15).join("\n");
     let ended: number | undefined;
     void batch.exited.then((code) => {
       ended = code;
@@ -6751,13 +6775,13 @@ describe("a kept notice", () => {
     while (ended === undefined && !existsSync(headRow) && Date.now() < until) await Bun.sleep(250);
     if (!existsSync(headRow))
       throw new Error(
-        `the child owner's run wrote no row; the batch's last lines:\n${batchOut().trimEnd().split("\n").slice(-15).join("\n")}`
+        `the child owner's run wrote no row; the batch's last lines:\n${batchTail()}`
       );
     const notice = seen(headRun, "").published[0];
     // A batch that ends with no notice published says why in its output: a rig error's reason.
     if (notice === undefined)
       throw new Error(
-        `the child owner's launch published no notice; the batch's last lines:\n${batchOut().trimEnd().split("\n").slice(-15).join("\n")}`
+        `the child owner's launch published no notice; the batch's last lines:\n${batchTail()}`
       );
 
     // The control's copy, kept once the positive's session is gone, as the label's launch keeps a
@@ -6770,7 +6794,7 @@ describe("a kept notice", () => {
     // The file can name a credential in its NATS URL, so the failure names no line of it.
     if (url === undefined || tokenFile === undefined)
       throw new Error(
-        `the batch's services file names no listener after the positive's run (the batch ${ended === undefined ? "still runs" : `ended with ${ended}`}); the batch's last lines:\n${batchOut().trimEnd().split("\n").slice(-15).join("\n")}`
+        `the batch's services file names no listener after the positive's run (the batch ${ended === undefined ? "still runs" : `ended with ${ended}`}); the batch's last lines:\n${batchTail()}`
       );
     const other = `${notice.topic.slice(0, -"architect".length)}reviewer`;
     const answered = await fetch(`${url}/v1/messages/publish`, {
