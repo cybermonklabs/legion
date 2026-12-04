@@ -269,6 +269,11 @@ Drag the column's left edge to change its width, or double-click it to restore t
 When two panes are open, the column stops growing before either pane would be narrower than 390 pixels.
 On a narrow screen, **Open agents** in the header opens the list as a sheet.
 
+When you use a row's **Close** button with the keyboard, focus moves to the next row.
+If there is no next row, focus moves to the previous row.
+If you close the last row, focus moves to the line that tells you where to open an agent.
+On a narrow screen, the sheet stays open and keeps keyboard focus.
+
 Choose **Open to the side** to read two conversations at once.
 With both panes open, using **Open to the side** on the active conversation swaps the panes.
 The active pane is the one that last held keyboard focus.
@@ -282,9 +287,9 @@ Only visible panes mark replies read.
 Two panes need room for at least 390 pixels each.
 If the window gets too narrow, the second pane closes and its conversation stays in the open list.
 If focus was inside the right pane, it moves to the left pane.
-If you close a pane while focus is inside it, focus moves to the pane that remains.
+Closing a pane from inside it moves focus to the pane that remains.
 If that was the only pane, Dispatch opens and focuses the first remaining row's conversation.
-If no rows remain, focus moves to the empty workspace.
+If no rows remain, focus moves to the pane area.
 When the window has enough room again, open the second pane when you need it.
 With two panes visible, the other conversations in the open list sleep.
 With one pane visible, the conversation you just left can stay live for 30 seconds.
@@ -295,7 +300,7 @@ If you open a third conversation alone during that window, the pane that did not
 Reloading the tab restores the open order and the divider's share.
 Choose **Agent workspace** in the sidebar to return to the panes you last had open in this tab.
 If the tab has no saved pane assignment, Dispatch opens the first row in the list.
-If no rows remain, Dispatch shows where to open an agent.
+If no rows remain, Dispatch shows where to open an agent in the list, or in the pane area if the list is hidden.
 A fresh tab without an opener starts without the first tab's open list.
 A same-origin tab with an opener can start with a copy of the opener's list.
 After that, each tab keeps its own open list and still shows the same pins.

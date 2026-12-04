@@ -40,6 +40,8 @@ import { centerOf, touchDrag } from "./touch";
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
+const EMPTY_GUIDANCE = "Open an agent from Agents or the sidebar.";
+
 function expectWidth(locator: Locator, width: number) {
   return expect.poll(async () => (await locator.boundingBox())?.width).toBe(width);
 }
@@ -87,12 +89,11 @@ test("c1 the open column is separate from pins, resizes, and collapses", async (
   await expect(column, "The agent live route must have an Open agents column").toBeVisible();
   await left.getByRole("button", { name: "Close left pane" }).click();
   const area = page.getByTestId("agent-pane-area");
-  await expect(
-    area.getByText("Open an agent from Agents or the sidebar.", { exact: true })
-  ).toBeVisible();
+  const guidance = column.getByText(EMPTY_GUIDANCE, { exact: true });
+  await expect(guidance).toBeVisible();
   await expectOrder(column, []);
 
-  await area.getByRole("link", { name: "Agents", exact: true }).click();
+  await guidance.getByRole("link", { name: "Agents", exact: true }).click();
   for (const agent of [first, pinOnly]) {
     const row = agentRow(page, agent.id);
     await expect(row).toBeVisible();
@@ -245,9 +246,7 @@ test("c2 the open order and split survive reload, not a second page in the same 
     await expectOrder(openColumn(secondPage), []);
     await expect(drawnLiveViews(secondPage)).toHaveCount(0);
     await expectRailAgents(secondPage, [first.id, second.id]);
-    await expect(
-      secondPage.getByText("Open an agent from Agents or the sidebar.", { exact: true })
-    ).toBeVisible();
+    await expect(secondPage.getByText(EMPTY_GUIDANCE, { exact: true })).toBeVisible();
     await secondPage.setViewportSize({ width: 2048, height: 900 });
     await secondPage.goto(liveAddress(fourth, first));
     await expectPane(pane(secondPage, "left"), fourth);
@@ -656,6 +655,65 @@ test("closing the only pane focuses the first remaining agent, then the empty wo
   await expect(left).toHaveCount(0);
   await expectOrder(column, []);
   await expect(page.getByTestId("agent-pane-area")).toBeFocused();
+});
+
+// The phone also exercises the sheet's tab trap and its return focus after the last row closes.
+// SLOW(>=2s): open three conversations through the live route and sidebar, then close all three.
+test("closing an open agent row by keyboard moves focus within the list @phone", async ({
+  page,
+}, testInfo) => {
+  const phone = testInfo.project.name === "iphone";
+  if (phone) await page.setViewportSize({ width: 390, height: 844 });
+  const [first, second, third] = await seedWorkspaceAgents(3);
+  for (const agent of [second, third]) await putAgentState(agent.id, { pinned: true });
+  await page.goto(liveAddress(first));
+  await openAgentFromRail(page, second.id);
+  await openAgentFromRail(page, third.id);
+
+  const trigger = page.getByRole("button", { name: "Open agents", exact: true });
+  const sheet = page.getByRole("dialog", { name: "Open agents", exact: true });
+  if (phone) await trigger.press("Enter");
+  const list = phone ? sheet : openColumn(page);
+  await expectOrder(list, [first, second, third]);
+  const closeRow = (agent: typeof first) =>
+    openRow(list, agent)
+      .getByRole("button", { name: `Close ${agent.name}`, exact: true })
+      .press("Enter");
+
+  await closeRow(second);
+  await expectOrder(list, [first, third]);
+  await expect(openRow(list, third), "Close must prefer the next row").toBeFocused();
+  await closeRow(third);
+  await expectOrder(list, [first]);
+  await expect(openRow(list, first), "Close at the end must focus the previous row").toBeFocused();
+  await closeRow(first);
+  await expectOrder(list, []);
+  const guidance = page.getByText(EMPTY_GUIDANCE, { exact: true });
+  const listGuidance = list.getByText(EMPTY_GUIDANCE, { exact: true });
+  await expect(guidance).toHaveCount(1);
+  await expect(listGuidance).toBeVisible();
+  await expect(listGuidance, "Close on the last row must focus the empty guidance").toBeFocused();
+
+  if (phone) {
+    const agents = listGuidance.getByRole("link", { name: "Agents", exact: true });
+    const closeSheet = sheet.getByRole("button", { name: "Close open agents", exact: true });
+    await page.keyboard.press("Tab");
+    await expect(agents).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(closeSheet).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(agents).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+  } else {
+    await list.getByRole("button", { name: "Collapse open agents" }).click();
+    await expect(list).toHaveCount(0);
+  }
+  await expect(guidance).toHaveCount(1);
+  await expect(
+    page.getByTestId("agent-pane-area").getByText(EMPTY_GUIDANCE, { exact: true })
+  ).toBeVisible();
 });
 
 // SLOW(>=2s): exercise each workspace shortcut and check actual text entry in the composer.

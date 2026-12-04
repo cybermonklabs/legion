@@ -12,12 +12,9 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { type ComponentProps, lazy, type ReactNode, Suspense, useLayoutEffect } from "react";
-import { Link } from "react-router-dom";
 
 import {
   focusVisibleRing,
-  linkHoverText,
-  linkText,
   secondaryButtonCompact,
   workspaceDropTarget,
 } from "../../theme/shell-classes";
@@ -33,7 +30,7 @@ import {
   PANE_LABELS,
 } from "./agent-workspace";
 import { useMountedLiveViews } from "./live-views";
-import { OpenAgentsColumn } from "./OpenAgentsColumn";
+import { OpenAgentsColumn, WorkspaceEmptyLine } from "./OpenAgentsColumn";
 import { WorkspaceSeparator } from "./WorkspaceSeparator";
 import { DEFAULT_PANE_SHARE, MIN_PANE_WIDTH, PANE_GAP, paneWidths } from "./workspace-width";
 
@@ -57,18 +54,6 @@ const paneCollision: CollisionDetection = (args) => {
   if (hits.length) return hits;
   return args.pointerCoordinates === null ? closestCorners(args) : [];
 };
-
-function WorkspaceEmptyLine(): ReactNode {
-  return (
-    <p className="text-sm">
-      Open an agent from{" "}
-      <Link className={`underline ${linkText} ${linkHoverText}`} to="/agents">
-        Agents
-      </Link>{" "}
-      or the sidebar.
-    </p>
-  );
-}
 
 function PaneControls({
   pane,
@@ -215,7 +200,8 @@ export function MountedLiveViews({
   ...column
 }: ColumnProps & { workspace: AgentWorkspace }): ReactNode {
   const { area, activeSession, areaWidth, invalid, left, right, share, shown } = workspace;
-  const { compact } = column;
+  const { collapsed, compact, sheetOpen } = column;
+  const columnVisible = compact ? sheetOpen : !collapsed;
   const mounted = useMountedLiveViews();
   const names = useAgentText();
   const title =
@@ -331,7 +317,9 @@ export function MountedLiveViews({
               workspace={workspace}
             />
           )}
-          {shown && left === null && invalid === null ? <WorkspaceEmptyLine /> : null}
+          {shown && left === null && invalid === null && !columnVisible ? (
+            <WorkspaceEmptyLine />
+          ) : null}
           {widths === undefined ? null : (
             <div
               className="absolute inset-y-0 z-10 w-2 -translate-x-1/2"

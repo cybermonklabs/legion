@@ -1,13 +1,19 @@
 import { DragOverlay, useDndContext, useDndMonitor } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, type Ref, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { Link } from "react-router-dom";
 
 import { userAgentStateQuery } from "../../api/queries";
+import { focusLost } from "../../components/focus-place";
 import {
   backdrop50,
   focusVisibleRing,
+  linkHoverText,
+  linkText,
+  railAccentHoverText,
+  railAccentText,
   railActiveBg,
   railBadgeBg,
   railBadgeText,
@@ -37,6 +43,30 @@ const BUTTON = `flex size-8 shrink-0 items-center justify-center rounded focus-v
 
 const sortableRowId = (sessionId: string) => `agent-row:${sessionId}`;
 
+export function WorkspaceEmptyLine({ ref }: { ref?: Ref<HTMLParagraphElement> }): ReactNode {
+  const inColumn = ref !== undefined;
+  return (
+    <p
+      className={
+        inColumn
+          ? `rounded px-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing}`
+          : "text-sm"
+      }
+      ref={ref}
+      tabIndex={inColumn ? -1 : undefined}
+    >
+      Open an agent from{" "}
+      <Link
+        className={`underline ${inColumn ? railAccentText : linkText} ${inColumn ? railAccentHoverText : linkHoverText}`}
+        to="/agents"
+      >
+        Agents
+      </Link>{" "}
+      or the sidebar.
+    </p>
+  );
+}
+
 function OpenAgentDragOverlay(): ReactNode {
   const { active } = useDndContext();
   const sessionId = active?.data.current?.sessionId;
@@ -57,6 +87,7 @@ function OpenAgentDragOverlay(): ReactNode {
 /** Groups: agent and unread count, controls, then view state and pane on a second line. */
 function OpenAgentRow({
   compact,
+  onClose,
   onNavigate,
   rowNodes,
   sessionId,
@@ -64,6 +95,7 @@ function OpenAgentRow({
   workspace,
 }: {
   compact: boolean;
+  onClose: (sessionId: string) => void;
   onNavigate: (() => void) | undefined;
   rowNodes: Map<string, HTMLLIElement>;
   sessionId: string;
@@ -154,7 +186,7 @@ function OpenAgentRow({
           <button
             aria-label={`Close ${name}`}
             className={BUTTON}
-            onClick={() => workspace.close(sessionId)}
+            onClick={() => onClose(sessionId)}
             type="button"
           >
             <span aria-hidden="true">×</span>
@@ -190,7 +222,10 @@ export function OpenAgentsColumn({
 }): ReactNode {
   const close = useRef<HTMLButtonElement>(null);
   const column = useRef<HTMLElement>(null);
-  const { area, opened, shown } = workspace;
+  const emptyLine = useRef<HTMLParagraphElement>(null);
+  const closeFocus = useRef<{ sessionId: string; target: string | undefined } | null>(null);
+  const { area, left, opened, shown } = workspace;
+  const empty = left === null && opened.length === 0;
   const sheetShown = shown && compact && sheetOpen;
   const rowsShown = shown && (compact ? sheetOpen : !collapsed);
   const [rowNodes] = useState(() => new Map<string, HTMLLIElement>());
@@ -253,6 +288,13 @@ export function OpenAgentsColumn({
     if (rowsShown) rowNodes.get(target)?.focus();
     else virtualRow.current = target;
   };
+  const closeRow = (sessionId: string) => {
+    if (rowNodes.get(sessionId)?.contains(document.activeElement)) {
+      const index = opened.indexOf(sessionId);
+      closeFocus.current = { sessionId, target: opened[index + 1] ?? opened[index - 1] };
+    }
+    workspace.close(sessionId);
+  };
   const reorder = (sessionId: string, to: number) => {
     if (to < 0 || to >= opened.length || to === opened.indexOf(sessionId)) return;
     const focused = document.activeElement;
@@ -278,6 +320,20 @@ export function OpenAgentsColumn({
     if (!shown || rowsShown) virtualRow.current = null;
     if (!shown) setAnnouncement("");
   }, [rowsShown, shown]);
+  useLayoutEffect(() => {
+    const request = closeFocus.current;
+    if (request === null) return;
+    if (!rowsShown) {
+      closeFocus.current = null;
+      return;
+    }
+    // Removing the last row can commit before navigation clears the pane.
+    if (opened.includes(request.sessionId) || (request.target === undefined && !empty)) return;
+    closeFocus.current = null;
+    if (!focusLost()) return;
+    const target = request.target === undefined ? emptyLine.current : rowNodes.get(request.target);
+    target?.focus();
+  }, [empty, opened, rowNodes, rowsShown]);
   useLayoutEffect(() => {
     const move = restoreFocus.current;
     if (move === null || opened[move.to] !== move.sessionId) return;
@@ -429,6 +485,7 @@ export function OpenAgentsColumn({
           <span aria-hidden="true">{compact ? "×" : "›"}</span>
         </button>
       </div>
+      {empty ? <WorkspaceEmptyLine ref={emptyLine} /> : null}
       <SortableContext items={opened.map(sortableRowId)} strategy={verticalListSortingStrategy}>
         <ul
           aria-label="Open agents"
@@ -439,6 +496,7 @@ export function OpenAgentsColumn({
             <OpenAgentRow
               compact={compact}
               key={sessionId}
+              onClose={closeRow}
               onNavigate={compact ? onSheetClose : undefined}
               rowNodes={rowNodes}
               sessionId={sessionId}

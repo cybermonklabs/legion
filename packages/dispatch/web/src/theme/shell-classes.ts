@@ -13,9 +13,10 @@
 // Tailwind scans literal classes. Keep their spacing steps tied to the width calculation.
 export const SHELL_MAIN_INSET_STEPS = 6;
 export const SHELL_RAIL_INSET_STEPS = 20;
-export const shellMainInset: `p-${typeof SHELL_MAIN_INSET_STEPS}` = "p-6";
-export const shellLeftRailInset: `xl:pl-${typeof SHELL_RAIL_INSET_STEPS}` = "xl:pl-20";
-export const shellRightRailInset: `xl:pr-${typeof SHELL_RAIL_INSET_STEPS}` = "xl:pr-20";
+type InsetClass<Prefix extends string, Steps extends number> = `${Prefix}${Steps}`;
+export const shellMainInset: InsetClass<"p-", typeof SHELL_MAIN_INSET_STEPS> = "p-6";
+export const shellLeftRailInset: InsetClass<"xl:pl-", typeof SHELL_RAIL_INSET_STEPS> = "xl:pl-20";
+export const shellRightRailInset: InsetClass<"xl:pr-", typeof SHELL_RAIL_INSET_STEPS> = "xl:pr-20";
 
 export const surfaceBg = "bg-white dark:bg-slate-900";
 export const surfaceMutedBg = "bg-slate-100 dark:bg-slate-800";
