@@ -1,11 +1,11 @@
 /** Unit tests for the visual review's coverage (C1), independence (C2), granularity (C3), and
  *  order helpers (`e2e/visual-coverage.ts`) over plain node fixtures (no DOM library).
  *
- *  Check neither Playwright nor `bun test` can do alone: Playwright runs visual rows inside its
- *  container against the real seeded corpus and cannot inject synthetic `aria-hidden` sections,
- *  boxless `display: contents` wrappers, dark-only sections, unshot error forms inside a covered
- *  root, or coupled neighbour resizes on demand, while `bun test` cannot open Chromium to run
- *  real visual shots. Because `e2e/visual-coverage.ts` exports its pure helpers from the same
+ *  Job: the check neither Playwright nor `bun test` can do alone. Playwright runs visual rows
+ *  inside its container against the real seeded corpus and cannot inject synthetic `aria-hidden`
+ *  sections, boxless `display: contents` wrappers, dark-only sections, unshot error forms inside a
+ *  covered root, or coupled neighbour resizes on demand, while `bun test` cannot open Chromium to
+ *  run real visual shots. Because `e2e/visual-coverage.ts` exports its pure helpers from the same
  *  self-contained `coverageRuntime` function that `page.evaluate` executes in Chromium, these
  *  plain-node rows prove the exact in-page walk, granularity unwrap, order, absence, and resize
  *  logic on every pull request in `dispatch-ui-harness`. */

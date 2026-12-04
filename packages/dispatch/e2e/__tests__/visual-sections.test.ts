@@ -1,11 +1,12 @@
 /** Static invariants over the visual section inventory (`e2e/visual-sections.ts`), the review
  *  route table (`e2e/review-routes.ts`), and the baseline directories on disk.
  *
- *  Check neither Playwright nor `bun test` can do alone: Playwright runs visual comparisons one
- *  row at a time inside its container and has no whole-inventory view across every shot route,
- *  feature owner, scan-only reason, full-page layout restriction, and orphan baseline PNG on
- *  disk, while `bun test` cannot open a browser or render pages. This harness test holds those
- *  cross-route and on-disk invariants on every pull request in `dispatch-ui-harness`. */
+ *  Job: the check neither Playwright nor `bun test` can do alone. Playwright runs visual
+ *  comparisons one row at a time inside its container and has no whole-inventory view across
+ *  every shot route, feature owner, scan-only reason, full-page layout restriction, and orphan
+ *  baseline PNG on disk, while `bun test` cannot open a browser or render pages. This harness
+ *  test holds those cross-route and on-disk invariants on every pull request in
+ *  `dispatch-ui-harness`. */
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
