@@ -185,8 +185,12 @@ function assess(
   const uuid = text(row?.uuid);
   const dispatch = check.dispatch;
   const marker = check.marker;
+  // On head, two native rows can legitimately have the same text (for example, a style reminder).
+  // The baseline's negative control also looks for the words under an unrelated identity.
   const attachmentWords =
-    check.attachment?.version !== undefined ? check.attachment.first : undefined;
+    expected === "missing" && check.attachment?.version !== undefined
+      ? check.attachment.first
+      : undefined;
   const matchesMarker = (part: string): boolean =>
     marker !== undefined && (check.exactPart === marker ? part === marker : part.includes(marker));
   const label = check.source === undefined ? undefined : `${check.source}:`;
