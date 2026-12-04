@@ -201,7 +201,7 @@ function DeclineDialog({
                 ? stoppedWriteNote(ASK_DECLINE_WORDS.stopped.what, ASK_DECLINE_WORDS.stopped.done, {
                     anew: ASK_DECLINE_WORDS.again,
                   })
-                : apiErrorMessage(error, ASK_DECLINE_WORDS.failed)}
+                : apiErrorMessage(error, "") || ASK_DECLINE_WORDS.failed}
             </p>
           )}
           <div className="flex items-center justify-end gap-2">

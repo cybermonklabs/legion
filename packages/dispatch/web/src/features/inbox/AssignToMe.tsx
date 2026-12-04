@@ -61,7 +61,7 @@ export function AssignToMe({
       {write.failed ? (
         <div className="basis-full">
           <QueryError
-            message={write.error ?? assignToMeFailed(issueKey)}
+            message={write.error || assignToMeFailed(issueKey)}
             onRetry={write.retry}
             retrying={write.pending}
             sr="sr-inbox-assign-to-me-refused"

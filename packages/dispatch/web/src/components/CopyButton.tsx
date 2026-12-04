@@ -110,6 +110,7 @@ export function CopyButton({
         }
         data-copy-status={status === "copied" ? "copied" : "failed"}
         data-sr={sr}
+        role="status"
       >
         {status === "copied" ? (
           COPIED_TEXT

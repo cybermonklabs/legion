@@ -57,7 +57,7 @@ export function SnoozeControl({
   const failure = write.failed ? (
     <div className="basis-full">
       <QueryError
-        message={write.error ?? snoozeFailed(label)}
+        message={write.error || snoozeFailed(label)}
         onRetry={() => {
           pressedOffline.current = !isBrowserOnline();
           write.retry();

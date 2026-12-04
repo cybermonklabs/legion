@@ -202,7 +202,7 @@ export function AskHandOn({
       {write.failed ? (
         <span className="basis-full" {...marks?.authorText}>
           <QueryError
-            message={write.error ?? ASK_HAND_ON_WORDS.failed}
+            message={write.error || ASK_HAND_ON_WORDS.failed}
             onRetry={write.retry}
             retrying={write.pending}
             sr="sr-ask-hand-on-refused"

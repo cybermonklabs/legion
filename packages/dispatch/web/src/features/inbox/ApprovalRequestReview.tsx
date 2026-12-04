@@ -140,8 +140,11 @@ function approvalFailureMessage(error: Error): string {
   if (error instanceof SendStoppedError) {
     return APPROVE_STOPPED_TEXT;
   }
-  if (error instanceof ApiError) {
-    return error.code === "ASK_EDITED" ? APPROVAL_REQUEST_WORDS.edited : error.message;
+  if (error instanceof ApiError && error.code === "ASK_EDITED") {
+    return APPROVAL_REQUEST_WORDS.edited;
+  }
+  if (error instanceof ApiError && error.message !== "") {
+    return error.message;
   }
   return APPROVAL_REQUEST_WORDS.failed;
 }
