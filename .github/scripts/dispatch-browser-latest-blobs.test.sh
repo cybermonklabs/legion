@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for `dispatch-browser-latest-blobs.sh`: the merge job of dispatch-browser.yaml must judge
+# Tests for `dispatch-browser-latest-blobs.sh`: the report job of each browser caller must judge
 # a re-run on the attempt that ran, so each case builds a download directory of real directories
 # and files - the two shapes `actions/download-artifact` leaves without `merge-multiple`, a
 # directory named for each artifact when several match and the one artifact's own files when
@@ -157,7 +157,7 @@ echo "case: one artifact, which the download extracts into the download director
 # How many artifacts the download's pattern matches, over every attempt of the run, is the
 # run's: one leg that uploaded a blob on one attempt makes one, and with one match
 # actions/download-artifact leaves no directory named for it. Read as an entry's name,
-# blob-report/ is no leg's artifact, and the step failed a merge job that had a blob to merge.
+# blob-report/ is no leg's artifact, and the step failed a report job that had a blob to merge.
 root=$(fixture one-artifact)
 lone_leg "$root" shard-1 lone
 run_select "$root"
@@ -211,8 +211,8 @@ check "a blob-report that is a file and not a directory fails too" "$(is "$statu
 check "naming it" "$(contains "$out" 'down/blob-report is not part of a leg.s blob report')"
 
 echo "case: an empty download directory writes empty output and does not fail"
-# The merge step after this one fails when there is nothing to merge, and the merge job's first
-# reading names the legs that owed a blob, which is what says why.
+# The merge step after this one fails when there is nothing to merge, and the report action's
+# first reading names the legs that owed a blob, which is what says why.
 root=$(fixture download-empty)
 run_select "$root"
 check "exits 0" "$(is "$status" 0)"
@@ -290,7 +290,7 @@ check "and the output holds one file per leg per directory" \
 echo "case: the pull-request caller's artifacts read under its own id"
 # ci.yaml calls dispatch-browser.yaml three times, and one run of a pull request can run several
 # of those callers, so every artifact name starts with the caller's id: the pull-request lane's
-# merge job reads dispatch-browser-pr-blob-<leg>-<attempt>.
+# report job reads dispatch-browser-pr-blob-<leg>-<attempt>.
 caller=dispatch-browser-pr
 root=$(fixture pr-caller)
 leg "$root" shard-1 1 first-attempt
@@ -322,7 +322,7 @@ check "naming it" "$(contains "$out" 'down/dispatch-browser-blob-shard-1-1 is no
 caller=dispatch-browser
 
 echo "case: a leg name holding a space is one leg"
-# This script never sees the merge job's capture: a leg reaches it as the tail of an artifact
+# This script never sees the report job's capture: a leg reaches it as the tail of an artifact
 # directory name, which dispatch-browser.yaml builds from the project alone
 # (`dispatch-browser-blob-alone-<project>-<attempt>`). So a project named with a space arrives
 # here as one leg holding a space. Read with word splitting, as this loop was, that name becomes
@@ -342,7 +342,7 @@ check "and its rows travel with it" \
 echo "case: the references caller reads its own blobs and refuses the pull-request caller's"
 # ci.yaml's dispatch-browser-pr and dispatch-references jobs both call dispatch-browser.yaml on a
 # pull request that changes what the reference rows test, and an artifact name is unique within a
-# run, so the references lane's blobs are named under its caller's id and its merge job passes
+# run, so the references lane's blobs are named under its caller's id and its report job passes
 # that id here. A blob of the pull-request caller in its download directory is a download pattern
 # that took another lane's rows, which fails rather than merging them into this lane's report.
 caller=dispatch-references
