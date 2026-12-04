@@ -42,20 +42,22 @@ const taskPullRequestRows = `select row(id, kind, issue, payload, attempts, next
 // an error of its own: the foreign key refuses a row of either new kind before the migration
 // (SQLSTATE 23503), which is what shows the fixture is the old shape. Migrated through this one, it
 // keeps every row whole, the table holds the kinds it held and the two new ones, the schema is the
-// schema it was (the migration changes a row of a table and no column), a row of each new kind is
-// taken and a row of a kind that is none is still refused. The way back the migration's header
-// gives, run with a queued row of each new kind beside a row of another kind, deletes the two rows
-// of the new kinds alone, takes the two kinds out of the table, so the foreign key refuses them
-// again, and deletes the version row, which leaves the schema and every other row where they were.
-// The roll forward applies the file again, and the way back runs again with no error, where the
-// kinds are already gone and where the table is, as the way back of 20261203030347 leaves a store.
+// schema it was but for the one version row the migration records (the migration changes a row of a
+// table and no column), a row of each new kind is taken and a row of a kind that is none is still
+// refused. The way back the migration's header gives, run with a queued row of each new kind
+// beside a row of another kind, deletes the two rows of the new kinds alone, takes the two kinds
+// out of the table, so the foreign key refuses them again, and deletes the version row, which
+// leaves the schema and every other row where they were. The roll forward applies the file again,
+// and the way back runs again with no error, where the kinds are already gone and where the table
+// is, as the way back of 20261203030347 leaves a store.
 //
 // The fault it catches is a way back that keeps a kind in the table, which the release before's
 // foreign key would then admit with no code to run its row (its control: the way back that keeps
 // task_copy_remove in the table, under which the refusal of that kind after the way back fails),
-// and a migration that inserts one kind alone, which the check of the outbox's every kind
+// a migration that inserts one kind alone, which the check of the outbox's every kind
 // (TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan) and the queue of the other
-// kind here refuse.
+// kind here refuse, and a migration that changes a column, a constraint, a function or an index
+// besides its version row, which the comparison of the schema after the migration refuses.
 func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -93,9 +95,13 @@ func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRo
 	if want := slices.Sorted(slices.Values(slices.Concat(known, taskPullRequestKinds))); !slices.Equal(held, want) {
 		t.Fatalf("outbox_kinds after the migration holds %v, want the kinds it held and %v: %v", held, taskPullRequestKinds, want)
 	}
-	if got := schemaShape(t, st); !slices.Equal(got, shapeBefore) {
-		extra, missing := shapeDiff(got, shapeBefore)
-		t.Fatalf("the schema after the migration is not the schema before it, which a migration of two rows changes none of:\nit holds besides: %q\nit lacks: %q", extra, missing)
+	// The migration adds its own row to schema_version (Store.apply) and no column, constraint,
+	// function or index: the shape after is the shape before and the one line of that version.
+	shapeAfter := append(slices.Clone(shapeBefore), fmt.Sprintf("version %d", taskPullRequestKindsVersion))
+	slices.Sort(shapeAfter)
+	if got := schemaShape(t, st); !slices.Equal(got, shapeAfter) {
+		extra, missing := shapeDiff(got, shapeAfter)
+		t.Fatalf("the schema after the migration is not the schema before it and the version row the migration records, which a migration of two rows changes nothing else of:\nit holds besides: %q\nit lacks: %q", extra, missing)
 	}
 	for _, kind := range taskPullRequestKinds {
 		if err := queueRowOfKind(st, kind); err != nil {
