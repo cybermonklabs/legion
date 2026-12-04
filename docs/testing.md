@@ -1051,11 +1051,15 @@ and then ends at once with no answer (`fakeDaemon.stalls`), so it fails at its s
 that something did not happen after a barrier on the project's runner (`rig.drained`), or once the
 rig is quiet (`rig.quiet`: every message delivered, nothing in hand, every wake handled, and the
 same counts before and after a barrier on each runner), not after a span. `rig.runUntil` waits for
-a condition, and each time the rig is quiet and the condition does not hold, it moves the clock to
-the earliest deadline armed on it, within the budget of moves the test gives it. That budget
-bounds the moves `runUntil` makes, not what wall time made due: a hand-back armed past the budget
-by less than the wall time since it was armed still comes back within it. So a test whose
-assertion is the length of a hand-back checks the delay the hand-back's line names (`heldLine`).
+a condition, and each time the rig is quiet and the condition does not hold, it moves the clock
+forward to the earliest deadline armed on it, within the budget of moves the test gives it. The
+move only goes forward (`clocktest.Fake.Advance`): the hand-back it fires is redelivered while the
+move still runs, and a reading the intake makes meanwhile moves the clock on by the test's jump,
+which a move that ends at its own target (`clocktest.Fake.SetWhen`, as `Set`) would take back.
+That budget bounds the moves `runUntil` makes, not what wall time made due: a hand-back armed past
+the budget by less than the wall time since it was armed still comes back within it. So a test
+whose assertion is the length of a hand-back checks the delay the hand-back's line names
+(`heldLine`).
 
 These waits pass a span of real time, and stay:
 

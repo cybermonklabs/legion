@@ -814,16 +814,21 @@ func (r *intakeRig) quietBy(end time.Time) (rigState, bool) {
 // runUntil runs the rig until cond holds, and answers true then. Each time the shared wait asks
 // (testwait), it answers whether cond holds, and where it does not and the rig is quiet (quietBy),
 // it asks cond once more, since what cond waits for may have landed while quiet read the rig, and
-// where cond still does not hold it moves the rig's clock to its earliest armed deadline
-// (nextDue), a parked hand-back or a deferred call, with no gap between the reading and the move
-// (clocktest.Fake.SetWhen), as long as the moves it makes itself add up to jumps at the most; the
-// clock's other moves, a test's or a stalled read's, are not counted. It moves the clock only while
-// nothing runs and cond does not hold, which keeps the order a wait in real time gives. It answers
-// false where the rig is quiet with no deadline armed within what is left of jumps. deadline is
-// the wall-clock deadline of the wait, clamped to the binary's deadline (testwait.Bounded), which
-// it hands to the shared wait's bounded form (testwait.Holds) and to quiet's wait for its barriers
-// (quietBy), which answers that the rig is not quiet once that deadline has passed: so runUntil
-// answers false once that deadline passes, a barrier still waiting to run then included.
+// where cond still does not hold it moves the rig's clock forward to its earliest armed deadline
+// (nextDue), a parked hand-back or a deferred call, as long as the moves it makes itself add up to
+// jumps at the most; the clock's other moves, a test's or a stalled read's, are not counted. It
+// moves the clock only while nothing runs and cond does not hold, which keeps the order a wait in
+// real time gives, so nothing arms between its reading of the deadline and the move. The move goes
+// forward only (clocktest.Fake.Advance): the hand-back it fires is redelivered while the move still
+// runs, and the intake reads the clock meanwhile, each reading moving it by the test's jump
+// (intakeClock.jumps), so a move that ends at its own target whatever the clock reads by then
+// (clocktest.Fake.SetWhen, as Set) would take those readings back, and a hand-back the
+// redelivery arms would then fall a minute past the clock. It answers false where the rig is quiet
+// with no deadline armed within what is left of jumps. deadline is the wall-clock deadline of the
+// wait, clamped to the binary's deadline (testwait.Bounded), which it hands to the shared wait's
+// bounded form (testwait.Holds) and to quiet's wait for its barriers (quietBy), which answers that
+// the rig is not quiet once that deadline has passed: so runUntil answers false once that deadline
+// passes, a barrier still waiting to run then included.
 func (r *intakeRig) runUntil(cond func() bool, jumps, deadline time.Duration) bool {
 	r.t.Helper()
 	bound := testwait.Bounded(r.t, deadline, testwait.Margin)
@@ -842,20 +847,15 @@ func (r *intakeRig) runUntil(cond func() bool, jumps, deadline time.Duration) bo
 			held = true
 			return true
 		}
-		var by time.Duration
-		_, moved := r.clock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			if len(armed) == 0 {
-				return now, false
-			}
-			by = max(armed[0].Sub(now), 0)
-			if jumped+by > jumps {
-				return now, false
-			}
-			return now.Add(by), true
-		})
-		if !moved {
+		due, armed := r.clock.nextDue()
+		if !armed {
 			return true
 		}
+		by := max(due.Sub(r.clock.peek()), 0)
+		if jumped+by > jumps {
+			return true
+		}
+		r.clock.Fake.Advance(by)
 		jumped += by
 		return false
 	}
