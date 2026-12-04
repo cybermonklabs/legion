@@ -248,9 +248,12 @@ jobs:
 
       # Before the whole-image build, build the tar stage alone, so that build takes the tar stage
       # from this builder's own cache. This builds `--target tar` of the same file, context,
-      # platform and build args, pushes and loads nothing (outputs: type=cacheonly), and reads the
-      # scope worker-image-tar. On main it also writes that scope at mode=max, every layer of the
-      # stage, while the whole image below writes only mode=min. It writes under the same condition
+      # platform and build args, pushes and loads nothing (outputs: type=cacheonly), and reads
+      # worker-image, the scope main writes for the whole image, and then worker-image-tar, so a
+      # build whose later steps are all cached takes the stage from worker-image while
+      # worker-image-tar is empty, and only worker-image-tar, which it writes at mode=max on main,
+      # every layer of the stage, while the whole image below writes only mode=min, holds the
+      # stage's layers for a build whose later steps are not cached. It writes under the same condition
       # as the whole image's cache-to, in its cache-to, so no ref but main writes worker-image-tar,
       # as no ref but main writes worker-image (no cache shared between trusted and untrusted
       # builds, BuildKit advisory GHSA-f2v9-hprr-32q3). The step itself runs on every ref, since
@@ -272,7 +275,9 @@ jobs:
           provenance: false
           # Push and load nothing: this step only writes the tar stage's cache.
           outputs: type=cacheonly
-          cache-from: type=gha,scope=worker-image-tar
+          cache-from: |
+            type=gha,scope=worker-image
+            type=gha,scope=worker-image-tar
           cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=worker-image-tar,ignore-error=true' || '' }}
           build-args: |
             LEGION_REVISION=${{ steps.meta.outputs.built_sha }}
