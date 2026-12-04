@@ -19,7 +19,7 @@ import {
   pageColumn,
   pageControlHeight,
   pageControlHitArea,
-  pageHairBg,
+  pageEntryGaps,
   pageLinkTarget,
   textMutedOnCanvas,
 } from "../../../theme/classes";
@@ -116,16 +116,18 @@ const NOTHING = (): void => {};
  * too, with that person's name on its row; and, folded at the foot, the agents' decisions that
  * no statement rests on. Between one entry and the next stands 24 px with a 1 px line in the
  * middle of that space, set by the list and not the entry so it holds whatever draws the entry
- * (`DecisionsRow.tsx` or an Inbox card). Which entry stands in which part is
- * `decisions-parts.ts`, which is pure, read through the seam (`decisions-entries.ts`); this
- * draws it. A part that holds nothing is not drawn, and no sentence explains the parts: their
- * headings are the whole of it (R22). Before the parts stands the node an address names where
- * it is neither a question nor a decision, a comment say, as a row with no heading and no count:
- * the address outranks the view (`presets.ts`), and the four parts stay all the list says. It is
- * drawn the same at every width: the rows are the outline's own (`DecisionsRow.tsx`). A part the
- * reader turns on in the view row's Filter menu (`?state=`, design part 5) leaves that part alone
- * drawn (`decisions-states.ts`); the list hands that menu its parts with their counts, and the
- * heading line under the view row its parts (`heading-line.tsx`).
+ * (`DecisionsRow.tsx` or an Inbox card): each list of entries carries `pageEntryGaps`, which
+ * draws the space and its line with CSS and no element of its own. Which entry stands in which
+ * part is `decisions-parts.ts`, which is pure, read through the seam (`decisions-entries.ts`);
+ * this draws it. A part that holds nothing is not drawn, and no sentence explains the parts:
+ * their headings are the whole of it (R22). Before the parts stands the node an address names
+ * where it is neither a question nor a decision, a comment say, as a row with no heading and no
+ * count: the address outranks the view (`presets.ts`), and the four parts stay all the list
+ * says. It is drawn the same at every width: the rows are the outline's own
+ * (`DecisionsRow.tsx`). A part the reader turns on in the view row's Filter menu (`?state=`,
+ * design part 5) leaves that part alone drawn (`decisions-states.ts`); the list hands that menu
+ * its parts with their counts, and the heading line under the view row its parts
+ * (`heading-line.tsx`).
  *
  * The list is one landmark named by the filter, and inside it answers the WAI-ARIA tree pattern
  * as the outline does, under the outline's own name, so a reader and the browser suite find one
@@ -910,17 +912,6 @@ function DecisionsBody({
       />
     );
   };
-  /** The rows of `entries`, which stand in `part`, each after the gap between two rows. */
-  const rowsWithGaps = (
-    entries: readonly (DecisionsEntry | NamedEntry)[],
-    part: DecisionsPart
-  ): ReactNode =>
-    entries.map((entry, at) => (
-      <Fragment key={entry.node.id}>
-        {at === 0 ? null : <EntryGap />}
-        {rowFor(entry, part)}
-      </Fragment>
-    ));
   const foot = `${headings}-agents`;
   const footRows = `${headings}-agents-rows`;
   // Takes the reader to one part from its link in the header: writes the part's fixed address,
@@ -1018,7 +1009,7 @@ function DecisionsBody({
         aria-owns={
           footShown && parts.agents.length > 0 && chunks.count >= headed ? footRows : undefined
         }
-        className="flex min-w-0 flex-col"
+        className={`flex min-w-0 flex-col ${pageEntryGaps}`}
         onFocus={passFocus}
         onMouseDown={(event) => {
           const target = event.target;
@@ -1035,7 +1026,7 @@ function DecisionsBody({
         {/* The node the address names where it is neither a question nor a decision stands
             first, at the tree's first level, under no heading and in no part: the address
             outranks the view, and the parts stay four (R1, R6). */}
-        {rowsWithGaps(shown.named, "named")}
+        {shown.named.map((entry) => rowFor(entry, "named"))}
         {HEADED.map((part) => {
           const entries: readonly DecisionsEntry[] = parts[part];
           if (shown[part].length === 0) return null;
@@ -1043,7 +1034,7 @@ function DecisionsBody({
             // biome-ignore lint/a11y/useSemanticElements: a tree owns only its rows and groups of rows; a fieldset is neither.
             <div
               aria-labelledby={`${headings}-${part}`}
-              className="mt-8 flex min-w-0 flex-col"
+              className={`mt-8 flex min-w-0 flex-col ${pageEntryGaps}`}
               data-decisions-part={part}
               data-group={part}
               key={part}
@@ -1074,7 +1065,7 @@ function DecisionsBody({
                   </span>
                 </div>
               </div>
-              {rowsWithGaps(shown[part], part)}
+              {shown[part].map((entry) => rowFor(entry, part))}
             </div>
           );
         })}
@@ -1134,12 +1125,12 @@ function DecisionsBody({
             // biome-ignore lint/a11y/useSemanticElements: a tree owns only its rows and groups of rows; a fieldset is neither.
             <div
               aria-labelledby={foot}
-              className="flex min-w-0 flex-col"
+              className={`flex min-w-0 flex-col ${pageEntryGaps}`}
               id={footRows}
               onKeyDown={footRowLeft}
               role="group"
             >
-              {rowsWithGaps(shown.agents, "agents")}
+              {shown.agents.map((entry) => rowFor(entry, "agents"))}
             </div>
           ) : null}
         </div>
@@ -1240,17 +1231,6 @@ function DecisionsHeader({
         </p>
       )}
       <FilterShownLine shown={shown} />
-    </div>
-  );
-}
-
-/** The 24 px space with a 1 px line in its middle that the list sets between one entry and the
- *  next, at every width, whatever draws the entry (`DecisionsRow` or INFRA-6758's card; design
- *  part 5.6). */
-function EntryGap(): ReactNode {
-  return (
-    <div aria-hidden="true" className="flex h-6 shrink-0 items-center" data-decisions-gap="">
-      <span className={`block h-px w-full ${pageHairBg}`} />
     </div>
   );
 }

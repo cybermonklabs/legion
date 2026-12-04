@@ -1341,18 +1341,46 @@ export function drawnNeedLines(page: Page): Promise<string[]> {
   );
 }
 
-/** Between each two entries of a part of Decisions (A7): the space, and whether a 1 px line - an
- *  element 1 px tall, or a 1 px border - stands in it, read at the column's middle. */
+/** Between each two entries of a part of Decisions (A7): the space between one entry's bottom
+ *  and the next one's top, and what is wrong with the 1 px line the next entry's `::before` draws
+ *  in that space, or null where that line stands: 1 px tall, in a colour, across the middle of
+ *  the entries and inside the space. */
 export interface EntryGap {
   readonly between: string;
-  readonly line: boolean;
+  readonly lineFault: string | null;
   readonly space: number;
 }
 
 export function decisionGaps(page: Page): Promise<EntryGap[]> {
   return settledValue("the space between Decisions' entries", () =>
     page.evaluate(() => {
-      const gaps: { between: string; line: boolean; space: number }[] = [];
+      // What is wrong with the line `next`'s `::before` draws between `above` and `next`, or null
+      // where it stands. The pseudo-element is placed against `next`'s padding box, and its
+      // computed size and offsets are the ones the browser laid it out at.
+      const lineFault = (above: DOMRect, next: HTMLElement): string | null => {
+        const below = next.getBoundingClientRect();
+        const line = getComputedStyle(next, "::before");
+        if (line.content === "none" || line.content === "normal" || line.display === "none") {
+          return "no ::before";
+        }
+        const height = Number.parseFloat(line.height);
+        if (!(height > 0 && height <= 1.5)) return `a ::before ${line.height} tall`;
+        if (line.backgroundColor === "rgba(0, 0, 0, 0)" || line.backgroundColor === "transparent") {
+          return "a ::before with no colour";
+        }
+        const left = below.left + next.clientLeft + Number.parseFloat(line.left);
+        const right = left + Number.parseFloat(line.width);
+        const middle = above.left + above.width / 2;
+        if (!(left <= middle && right >= middle)) {
+          return `a ::before from ${left} px to ${right} px, not across the entries' middle at ${middle} px`;
+        }
+        const top = below.top + next.clientTop + Number.parseFloat(line.top);
+        if (!(top >= above.bottom - 0.75 && top + height <= below.top + 0.75)) {
+          return `a ::before at ${top} px, outside the space from ${above.bottom} px to ${below.top} px`;
+        }
+        return null;
+      };
+      const gaps: { between: string; lineFault: string | null; space: number }[] = [];
       // A part of Decisions: the build's group (`data-group`), or the base's own part
       // (`data-decisions-part`), so the rule is read on the entries whichever draws them.
       for (const part of document.querySelectorAll(
@@ -1364,51 +1392,11 @@ export function decisionGaps(page: Page): Promise<EntryGap[]> {
         for (const [at, entry] of entries.entries()) {
           const next = entries[at + 1];
           if (next === undefined) continue;
-          // The space between the two is brought to the middle of the screen, where
-          // `elementsFromPoint` answers: an entry taller than the screen (the seed's longest
-          // decision at 390 px) centred on its own would put that space above the screen's top.
-          window.scrollBy(
-            0,
-            (entry.getBoundingClientRect().bottom + next.getBoundingClientRect().top) / 2 -
-              window.innerHeight / 2
-          );
           const above = entry.getBoundingClientRect();
-          const below = next.getBoundingClientRect();
-          const x = above.left + above.width / 2;
-          const hasLineAt = (y: number): boolean => {
-            for (const element of document.elementsFromPoint(x, y)) {
-              const box = element.getBoundingClientRect();
-              const style = getComputedStyle(element);
-              const thin =
-                box.height > 0 && box.height <= 1.5 && style.backgroundColor !== "rgba(0, 0, 0, 0)";
-              const edge =
-                (Math.abs(box.top - y) <= 0.75 &&
-                  Number.parseFloat(style.borderTopWidth) >= 1 &&
-                  style.borderTopStyle !== "none") ||
-                (Math.abs(box.bottom - y) <= 0.75 &&
-                  Number.parseFloat(style.borderBottomWidth) >= 1 &&
-                  style.borderBottomStyle !== "none");
-              if (
-                (thin || edge) &&
-                box.top >= above.bottom - 0.75 &&
-                box.bottom <= below.top + 0.75
-              ) {
-                return true;
-              }
-            }
-            return false;
-          };
-          // Try the gap's middle first, where a centred divider stands, before scanning every
-          // 0.5 px of the gap: on 135 pairs that cuts the hit tests about 25x without missing a
-          // divider drawn anywhere else in the gap.
-          let line = hasLineAt((above.bottom + below.top) / 2);
-          for (let y = above.bottom; y <= below.top && !line; y += 0.5) {
-            line = hasLineAt(y);
-          }
           gaps.push({
             between: `${entry.getAttribute("data-node-id")} and ${next.getAttribute("data-node-id")}`,
-            line,
-            space: Math.round((below.top - above.bottom) * 10) / 10,
+            lineFault: lineFault(above, next),
+            space: Math.round((next.getBoundingClientRect().top - above.bottom) * 10) / 10,
           });
         }
       }

@@ -1142,7 +1142,8 @@ test("A6 Plan's chart draws one line a step at every size, with a track cell tha
 });
 
 // SLOW(>=2s): the views seed, then at two sizes a load of Decisions and every pair of its entries
-// read.
+// read: the space between the two entries' boxes, and the line the next entry's `::before` draws
+// in it (`decisionGaps`).
 test("A7 Decisions sets each entry 24 px from the next with a 1 px line between, and its header counts each part @views", async ({
   browser,
 }) => {
@@ -1160,8 +1161,11 @@ test("A7 Decisions sets each entry 24 px from the next with a 1 px line between,
       expect
         .soft(
           gaps
-            .filter((gap) => gap.space < 24 || !gap.line)
-            .map((gap) => `${gap.between}: ${gap.space} px${gap.line ? "" : ", no line"}`),
+            .filter((gap) => gap.space < 24 || gap.lineFault !== null)
+            .map(
+              (gap) =>
+                `${gap.between}: ${gap.space} px${gap.lineFault === null ? "" : `, ${gap.lineFault}`}`
+            ),
           `entries of Decisions stand closer than 24 px or with no 1 px line between them at ${where}`
         )
         .toEqual([]);

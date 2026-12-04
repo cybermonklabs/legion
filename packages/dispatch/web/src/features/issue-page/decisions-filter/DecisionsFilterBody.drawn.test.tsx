@@ -18,6 +18,7 @@ import type {
   IssueDecisions,
 } from "../../../api/types";
 import {
+  pageEntryGaps,
   pageFocusedRow,
   pageLinkTarget,
   pageOwnWordsRule,
@@ -3062,12 +3063,25 @@ test("a press on a part's link in the header leaves the part at the column's top
 
 // Design part 5.6: the list sets 24 px with a 1 px line in the middle between each entry and the
 // next, at every width, so it holds whatever draws the entry (`DecisionsRow` or an Inbox card).
-test("the list puts a 1 px line in a 24 px gap between each pair of entries, in the parts and the unfolded foot", async () => {
+// Each list of entries draws the space and the line with CSS (`pageEntryGaps`): a row that follows
+// another takes the space as its top margin and the line as its `::before`, and no element stands
+// for a gap. Browser row A7 reads the space and the line as drawn.
+test("the list sets a 24 px space with a 1 px line between each pair of entries with CSS, in the parts and the unfolded foot", async () => {
   const user = userEvent.setup();
   const view = renderBody(wholeIssue());
 
+  // The entries of the list: each row that stands in no other row.
+  const entries = () =>
+    [...view.container.querySelectorAll("[data-node-row]")].filter(
+      (row) => row.parentElement?.closest("[data-node-row]") === null
+    );
+  // The entries of a part that follow another entry, each of which the CSS sets apart from it.
   const gapsIn = (part: string) =>
-    view.container.querySelectorAll(`[data-group="${part}"] [data-decisions-gap]`);
+    entries().filter(
+      (row) =>
+        row.closest(`[data-group="${part}"]`) !== null &&
+        row.previousElementSibling?.hasAttribute("data-node-row") === true
+    );
 
   // One open question → no gap; two review entries → 1 gap; three yours entries → 2 gaps.
   expect(gapsIn("open_questions")).toHaveLength(0);
@@ -3079,15 +3093,19 @@ test("the list puts a 1 px line in a 24 px gap between each pair of entries, in 
   await user.click(view.getByRole("button", FOOT_CONTROL));
   expect(gapsIn("agents")).toHaveLength(1);
 
-  // Every gap sits strictly between two rows (never first or last), carries a 1 px line inside
-  // the 24 px box, and no row carries vertical margins of its own.
-  for (const gap of view.container.querySelectorAll("[data-decisions-gap]")) {
-    expect(gap.previousElementSibling?.hasAttribute("data-node-row")).toBe(true);
-    expect(gap.nextElementSibling?.hasAttribute("data-node-row")).toBe(true);
-    expect(gap.querySelector("span")).not.toBeNull();
-  }
-  for (const row of view.container.querySelectorAll("[data-node-row]")) {
-    expect(row.className).not.toMatch(/\bmy-/);
+  // Each entry stands in a list that carries the gap's classes, right after the part's heading,
+  // another entry or nothing, so no element is drawn for a gap; and no row carries vertical
+  // margins of its own.
+  const gapClasses = pageEntryGaps.split(" ");
+  for (const row of entries()) {
+    expect(row.parentElement?.className.split(/\s+/)).toEqual(expect.arrayContaining(gapClasses));
+    const before = row.previousElementSibling;
+    expect(
+      before === null ||
+        before.hasAttribute("data-node-row") ||
+        before.hasAttribute("data-decisions-heading")
+    ).toBe(true);
+    expect(row.className).not.toMatch(/\bm[ty]-/);
   }
 });
 

@@ -744,6 +744,14 @@ export const pageGuideBg = "bg-page-guide";
 export const pageInkBg = "bg-page-ink";
 export const pageInkBorder = "border-page-ink";
 export const pageHairBg = "bg-page-hair";
+/** The space a list sets between one entry and the next, given to the list itself (Decisions'
+ *  parts and its foot, design part 5.6): each entry (`[data-node-row]`, whatever draws it) that
+ *  follows another in the list takes a 24 px top margin, and its `::before` draws a 1 px line in
+ *  the hairline grey across the entry's width, centred in that margin (11.5 px above it and
+ *  11.5 px under it). No element is drawn for a gap. The line takes no press, so a press on it
+ *  lands on the list, as a press anywhere else in the space does. */
+export const pageEntryGaps =
+  "[&>[data-node-row]+[data-node-row]]:relative [&>[data-node-row]+[data-node-row]]:mt-6 [&>[data-node-row]+[data-node-row]]:before:pointer-events-none [&>[data-node-row]+[data-node-row]]:before:absolute [&>[data-node-row]+[data-node-row]]:before:inset-x-0 [&>[data-node-row]+[data-node-row]]:before:top-[-12.5px] [&>[data-node-row]+[data-node-row]]:before:h-px [&>[data-node-row]+[data-node-row]]:before:bg-page-hair";
 /** The bullet of a node by its kind: an ask, a person's words, the issue itself; and the dot of
  *  something that waits on the reader. A bullet sits beside its words, which say the kind. */
 export const pageQuestionBg = "bg-page-question";
