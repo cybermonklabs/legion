@@ -141,6 +141,7 @@ import {
 import {
   daemonOf,
   focusedNodeFacts,
+  focusedRowFacts,
   handoffLineOf,
   historyEntries,
   historyItem,
@@ -3153,6 +3154,30 @@ async function holdVerificationReads(
   return held.release;
 }
 
+/** How long the colours row waits for a row of the outline before it opens Details at the row's
+ *  facts: under four workers on 4 CPUs the outline's questions can arrive after the 15 s that
+ *  `focusedRowFacts` waits (one run of the Conversation part in sixteen, in builds Job
+ *  `e2e-rows-cllw8`), so it waits as part G's check that the seed is drawn does, 30 s. */
+const COLOUR_ROW_DRAWN_MS = 30_000;
+
+/** Opens the issue's conversation and Details at node `id`'s facts, as `rowFacts` does, once the
+ *  node's row is drawn within `COLOUR_ROW_DRAWN_MS`, each folded branch opened again on the way,
+ *  as `focusedRowFacts` opens them. */
+async function colourRowFacts(page: Page, issueKey: string, id: string): Promise<Locator> {
+  await gotoIssue(page, `/issues/${issueKey}/conversation`);
+  await expect
+    .poll(
+      async () => {
+        await unfoldEveryBranch(page);
+        await openEveryDeeperBranch(page);
+        return nodeRow(page, id).count();
+      },
+      { message: `${id} is never drawn as a row of the outline`, timeout: COLOUR_ROW_DRAWN_MS }
+    )
+    .toBeGreaterThan(0);
+  return focusedRowFacts(page, id);
+}
+
 /**
  * Opens `state` of `COLOUR_STATES` on R7's seed and waits until it is drawn whole (part N's R13):
  * Conversation, at `/conversation`, with Details open at the facts of the answered question and
@@ -3287,7 +3312,7 @@ async function openColourState(
   }
   if (state === "reworded-facts") {
     const slug = (await getArtifact(seeded.specArtifactId)).slug;
-    const facts = await rowFacts(page, seeded.key, blockNodeId(slug, SETTLED_QUESTION_BLOCK));
+    const facts = await colourRowFacts(page, seeded.key, blockNodeId(slug, SETTLED_QUESTION_BLOCK));
     await openEarlierWording(facts, where);
     return;
   }
@@ -3308,7 +3333,7 @@ async function openColourState(
     ).toHaveCount(0);
     return;
   }
-  const facts = await rowFacts(page, seeded.key, seeded.answeredAskId);
+  const facts = await colourRowFacts(page, seeded.key, seeded.answeredAskId);
   const references = facts.locator("[data-node-references]");
   await references
     .getByRole("button", { exact: true, name: NODE_REFERENCES_WORDS.what_references })
