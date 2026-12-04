@@ -9,7 +9,7 @@ the walk finds those sent while no controller ran.
 A person's own approval of a parked root's primary document while no tree is live is no decision for you:
 the daemon sets the root `todo` itself, unless the daemon sends it as a `parked-decision` whose `reason` says the root's status changed after the approval and Legion queued nothing;
 decide that one as [Deciding](#deciding) says.
-A carried approval, or one on a root that keeps a Dispatch parent, is a decision.
+A carried approval, or one on an issue whose Dispatch parent is of its own project, is a decision.
 A session's reply on a parked tree is none.
 
 A held root is not a parked one: `todo` on a root at `phase: held` releases the hold at the same generation.
@@ -53,7 +53,7 @@ A root still in the workflow whose architect stopped takes `backlog`, then `todo
 
      - Another's park, or one you cannot read, whose words ask Legion to start the tree: `set_status` the root to `todo`, at its `sequence` (`skill://legion-controller/references/session.md#sequence`), and comment `Parked decision read: <ref> by <login> asks Legion to start this tree. Legion runs it again.`
 
-     - Another's park otherwise: set nothing, and comment `Parked decision read: <ref> by <login> gives this tree its next step (<one sentence>).`, then `<parker> parked the tree, so it stays parked until a person sets it to todo, approves its spec when it has no parent, or asks Legion to start it.` (the login, `session <id>`, or "The tree was parked through Legion (session legion-daemon:<PROJECT>) for no hold of its own"), then, for an ask's answer or reply, `Its architect then starts with this decision.`
+     - Another's park otherwise: set nothing, and comment `Parked decision read: <ref> by <login> gives this tree its next step (<one sentence>).`, then `<parker> parked the tree, so it stays parked until a person sets it to todo, approves its spec when it has no parent or a parent of another project, or asks Legion to start it.` (the login, `session <id>`, or "The tree was parked through Legion (session legion-daemon:<PROJECT>) for no hold of its own"), then, for an ask's answer or reply, `Its architect then starts with this decision.`
 
    - It only questions the work: leave it parked, and reply `Parked decision read: <ref> by <login> asks <the question in a few words>.`, then the answer and where in the record it is (issue, spec, handoffs, pull request) and `The tree stays parked. Set <root> to todo to run it.`; or, when the record does not answer it, `The record does not answer it, and <root> is parked, so its architect cannot answer either. Set <root> to todo to bring its architect back to answer.` For another's park, end with that park's sentence instead of `Set <root> to todo …`.
 
@@ -80,7 +80,7 @@ A root still in the workflow whose architect stopped takes `backlog`, then `todo
 
    - Its `payload.carries_version` is `null`, or its payload has no `carries_version`.
 
-   - The root's `parent` is `null`, and the event's `payload.artifact_id` is the root's `primary_artifact_id` (the same `dispatch api` of `/api/v1/issues/<root>`).
+   - The root has no parent or a parent of another project, and the event's `payload.artifact_id` is the root's `primary_artifact_id` (the same `dispatch api` of `/api/v1/issues/<root>`).
 
    Read no words of `payload.reason` to decide this.
    When a read this needs fails, judge the event.

@@ -52,6 +52,7 @@ an `if:` that names that workflow and holds the same terms, the dispatch-only on
 The run's head commit must be a full SHA, since it becomes the tag.
 The run must supply one archive per platform, and each archive's `index.json` must name one manifest with a SHA-256 digest.
 The job copies each archive by that digest, retries the copy up to twice, and reads the manifest back with up to two retries.
+A failed manifest read does not cause a second copy.
 It refuses a digest that does not match the read-back bytes.
 The [main release push](release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main) uses the same copy and digest check.
 After both platform copies pass, `docker buildx imagetools create` writes their index under `<image>:<full head sha>`, the tag that the load test reads.

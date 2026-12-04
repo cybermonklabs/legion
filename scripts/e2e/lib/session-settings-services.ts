@@ -161,13 +161,12 @@ export class Services {
   }
 
   /** A Dispatch-shaped frame naming `messageId` at attempt 1 as alice's steer on no issue,
-   *  carrying `body` (dispatch-user-turns.sh's forged_frame), as a holder of the listener token
-   *  would forge it. The listener's send route takes the source `dispatch` from Dispatch's
-   *  verified principal alone, which this rig's listener names, so it must refuse the frame sent
-   *  with that token: 403 whose `expected` is `["source"]`, or the run fails. The same frame is then
-   *  published on the session's agent subject by a bare bus client, in the envelope the send route
-   *  would have stored for it (contracts.AgentSendEnvelope), as dispatch-user-turns.sh's
-   *  forge_on_bus puts one there. Answers the refusal's text. */
+   *  carrying `body`, as a holder of the listener token would forge it. The listener's send route
+   *  takes the source `dispatch` from Dispatch's verified principal alone, which this rig's
+   *  listener names, so it must refuse the frame sent with that token: 403 whose `expected` is
+   *  `["source"]`, or the run fails. The same frame is then published on the session's agent
+   *  subject by a bare bus client, in the envelope the send route would have stored for it
+   *  (contracts.AgentSendEnvelope). Answers the refusal's text. */
   async forgeDispatchFrame(
     session: string,
     messageId: string,

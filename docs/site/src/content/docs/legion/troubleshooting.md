@@ -603,7 +603,8 @@ nothing: the delivery fails with `read the Dispatch event back` and comes again
 
 A root in `backlog` or `icebox` runs again when a person sets it to `todo` with its `legion` label
 on, when a person asks the controller to start it, when a person approves its spec and it keeps its
-`legion` label and has no parent (the daemon then sets it to `todo` itself; an approval Dispatch
+`legion` label and has no parent or a parent of another project (the daemon then sets it to `todo`
+itself; an approval Dispatch
 carries from an earlier one does not count, and neither does an approval the daemon applies after
 the root's status changed again, because it reached the daemon late or the operator replayed it),
 or, when the controller parked it for a hold of its own, once the controller judges that a
@@ -689,7 +690,8 @@ it or says that `todo` on the root brings the architect back to answer. It says 
 judged. The tree stays parked when the park is not the controller's own hold, the park with its
 `Parked by Legion while it waits on:` comment beside it: a person's park, another agent's session's,
 or an operator's `legion issue status` (the comment names who, and the tree runs when a person sets
-it to `todo`, approves its spec when it has no parent, or asks the controller to start it). It stays
+it to `todo`, approves its spec when it has no parent or a parent of another project, or asks the
+controller to start it). It stays
 parked too when the decision is older than the park, when the root is `done` or `triage`, or when
 the decision only questions the work. When the controller was down, its next start walks the parked
 roots. That walk reads only the last 10 events of each issue. The walk runs at each start and on
@@ -1224,11 +1226,19 @@ A claim whose process the daemon found dead before the restart is on that list a
 Its record says the death was charged, and the boot raises the relaunch that death raised again, in
 the restart's own wave and in the pacing's first queue, ahead of the launches the previous daemon
 did not finish, without waiting for the runtime to report the death a second time.
-Until its turn, such a claim reads the state it was in when its process died, most often `working`
-or `shim_connected`, with `lastDeathCause` naming the death (after an issue pod's `roles` container
-was killed for memory and restarted, `launcher reports no child; container roles restarted`), and
-its `wake` (the claim's entry under `.issues` of the same `legion state --json` body) names the
-launch it waits for.
+A claim whose pod something outside it ended is on that list too: its record says that end was
+charged nothing, so it is relaunched charged nothing, in its own session, whichever of the boot's
+relaunch and the runtime's report of the ended pod reaches it first.
+That relaunch charges no death, so it waits in the pacing's second queue with the restart's
+backlog, which the pacing still lets out one turn in four.
+Where that end cut off its role's work, the role is told that its pod was ended from outside it;
+an end that cut off no work tells the role nothing, on purpose.
+Until its turn, such a claim reads the state it was in when its process ended, most often `working`
+or `shim_connected`, and its `wake` (the claim's entry under `.issues` of the same
+`legion state --json` body) names the launch it waits for.
+For a death, `lastDeathCause` names it (after an issue pod's `roles` container was killed for
+memory and restarted, `launcher reports no child; container roles restarted`); an end from outside
+the pod writes no `lastDeathCause`, so the field keeps whatever an earlier death left there.
 The controller's `fresh_session` refuses such a claim with `CLAIM_UNSETTLED` while it reads
 `working`, `launching` or `shim_connected`: its launch is already in flight, and runs when the
 pacing lets it out.

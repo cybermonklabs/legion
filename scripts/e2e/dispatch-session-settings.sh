@@ -153,8 +153,7 @@ stop_omp() {
 # pod's bash tool runs is orphaned. So each process the run stops leads a process group of its
 # own, whose stops reach nothing of the caller's: this script starts each service through
 # start_process (lib/rig.sh), and the driver each Oh My Pi through ownGroup (lib/own-group.ts).
-# The cleanup ignores SIGHUP first, as lib/teardown.sh does, so a second signal, a hangup, does
-# not cut it short.
+# The cleanup ignores SIGHUP first, so a second signal, a hangup, does not cut it short.
 cleanup() {
   local status=$? pid start
   trap '' HUP
@@ -277,7 +276,7 @@ database_created=1
   od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/dispatch-token" &&
   printf 'Authorization: Bearer %s\n' "$(cat "$work/envoy-token")" >"$work/envoy-auth-header")
 listener() { curl -fsS -H "@$work/envoy-auth-header" "$@"; }
-# Neither service inherits this shell (dispatch-user-turns.sh's reasoning): a HOME or XDG directory
+# Neither service inherits this shell: a HOME or XDG directory
 # holding legion/envoy.json would hand Dispatch a production configuration. Dispatch has an identity
 # of its own at the listener (lib/dispatch-identity.sh), as a deployment gives it. Each serves on a
 # port the kernel chose, held from that choice until it serves on it (lib/rig.sh's start_held), so

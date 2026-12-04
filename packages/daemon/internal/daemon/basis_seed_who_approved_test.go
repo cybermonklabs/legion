@@ -43,9 +43,9 @@ func basisRead(review dispatch.Review, latest int) dispatch.Approval {
 		Kind: review.Kind, CarriesVersion: review.CarriesVersion, CarryKnown: true}
 }
 
-// basisSeedOf is the pending-basis seed of the root's step waiting on version of the ancestor's
-// document, of generation, for the registration at registered.
-func basisSeedOf(version int, generation uint64, registered time.Time) record.PendingBasisSeed {
+// testPendingBasisSeed is the pending-basis seed of the root's step waiting on version of the
+// ancestor's document, of generation, for the registration at registered.
+func testPendingBasisSeed(version int, generation uint64, registered time.Time) record.PendingBasisSeed {
 	return record.PendingBasisSeed{Step: record.DesignStepSpec, ArtifactID: basisSeedRootDoc, BasisArtifactID: basisSeedDoc, BasisVersion: version,
 		Ask: "ask-100", Generation: generation, RegisteredAt: registered}
 }
@@ -101,7 +101,7 @@ func runBasisSeedRow(t *testing.T, row basisSeedRow) []string {
 	if row.replaced {
 		registered = registered.Add(-time.Minute)
 	}
-	seed := basisSeedOf(row.waits, max(row.generation, 1), registered)
+	seed := testPendingBasisSeed(row.waits, max(row.generation, 1), registered)
 	err := rig.runner.execute(context.Background(), mustOutboxRow(t, basisSeedRoot, seed, time.Now()))
 	switch {
 	case row.fails && err == nil:
