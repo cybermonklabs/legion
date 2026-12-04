@@ -337,11 +337,10 @@ func counts(q, x DeliveryRank) bool {
 	return !q.Known || !x.Known || CompareRank(q, x) == Above
 }
 
-// question names a layer x of a subject's landing run and a possible holder q. byRank is whether
-// q counts against the run by delivery rank (countsAgainstRun), queueHead is whether the
-// question protects q's last-read QueueHead rather than its Head (which never holds), and noHead
-// marks a q with no head commit (key is empty and Needed skips it, while judge reads q's state
-// as not read).
+// question names a layer x of a subject's landing run and a possible holder q. byRank is
+// countsAgainstRun for a question about q's Head, and false for a queueHead question. queueHead
+// marks a question about q's last-read QueueHead; such a question never holds. noHead marks a q
+// with no head commit (key is empty and Needed skips it, while judge reads q's state as not read).
 type question struct {
 	x, q      int
 	key       ConflictKey
@@ -370,6 +369,13 @@ func (w *window) ask(i, x, q int) (byRank, ok bool) {
 	}
 	byRank = w.countsAgainstRun(q, i, x)
 	return byRank, byRank || w.queueEntry(q)
+}
+
+// askQueueHead is whether subject i's layer x also asks about pull request q's last-read
+// QueueHead, beside q's Head.
+func (w *window) askQueueHead(i, x, q int) bool {
+	p := w.prs[q]
+	return w.queueUnread(q) && p.QueueHead != "" && p.QueueHead != p.Head && p.QueueHead != w.prs[i].Head && p.QueueHead != w.prs[x].Head
 }
 
 // questions reads every layer a merge lands at the effective ranks of the run's ready layers
@@ -401,7 +407,7 @@ func (w *window) questions(i int) []question {
 				x: x, q: q, byRank: byRank,
 				key: ConflictKey{Base: w.s.BaseSHA, Below: below, Head: w.prs[x].Head, Protected: p.Head},
 			})
-			if w.queueUnread(q) && p.QueueHead != "" && p.QueueHead != p.Head && p.QueueHead != w.prs[i].Head && p.QueueHead != w.prs[x].Head {
+			if w.askQueueHead(i, x, q) {
 				asked = append(asked, question{
 					x: x, q: q, queueHead: true,
 					key: ConflictKey{Base: w.s.BaseSHA, Below: below, Head: w.prs[x].Head, Protected: p.QueueHead},

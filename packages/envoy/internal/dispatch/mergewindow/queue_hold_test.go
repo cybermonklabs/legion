@@ -110,11 +110,14 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 		}
 	})
 	t.Run("an entry whose queue read found it at another head", func(t *testing.T) {
-		moved := func(p *mergewindow.PullRequest) {
-			queued(p)
-			p.QueueHead = "q2"
-			p.Unread = []string{mergewindow.UnreadQueue}
+		movedTo := func(head string) func(*mergewindow.PullRequest) {
+			return func(p *mergewindow.PullRequest) {
+				queued(p)
+				p.QueueHead = head
+				p.Unread = []string{mergewindow.UnreadQueue}
+			}
 		}
+		moved := movedTo("q2")
 		s := window(pull(1, issueRank(1, "ACME", "A")), pull(2, issueRank(3, "ACME", "A"), moved))
 		if !asks(s, headOf(1), headOf(2)) || !asks(s, headOf(1), "q2") {
 			t.Fatalf("Needed = %+v; want questions against both %s and q2", mergewindow.Needed(s), headOf(2))
@@ -145,6 +148,80 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 			}
 			requireKind(t, mergewindow.Evaluate(above, answer(above, conflicting...)), 1, mergewindow.Held, "Held by #2", 2)
 			requireKind(t, mergewindow.Evaluate(above, answer(above, conflictEdges(headOf(1), "q2")...)), 1, mergewindow.NotJudged, "Not judged: the state of #2")
+		})
+		t.Run("an entry not in the queue whose queue place is unread with no queue head", func(t *testing.T) {
+			s := window(pull(1, issueRank(1, "ACME", "A")), pull(2, issueRank(3, "ACME", "A"), func(p *mergewindow.PullRequest) {
+				p.Approvals = nil
+				p.QueueHead = ""
+				p.Unread = []string{mergewindow.UnreadQueue}
+			}))
+			if needed, want := mergewindow.Needed(s), []conflicts.Question{{Head: headOf(1), Protected: headOf(2)}}; !slices.Equal(needed, want) {
+				t.Fatalf("Needed = %+v; want %+v", needed, want)
+			}
+			requireKind(t, mergewindow.Evaluate(s, answer(s)), 1, mergewindow.Free, freeTitle(1))
+		})
+		t.Run("a higher-ranked entry ready by approval whose queue head is its head", func(t *testing.T) {
+			// #1 is approved only at an older head, so it is no top of its head, and its verdict
+			// keeps every unread fact its own questions found.
+			s := window(pull(1, issueRank(2, "ACME", "M"), approvedEarlier), pull(2, issueRank(1, "ACME", "A"), func(p *mergewindow.PullRequest) {
+				p.Queued = true
+				p.QueueHead = headOf(2)
+				p.Unread = []string{mergewindow.UnreadQueue}
+			}))
+			verdicts := mergewindow.Evaluate(s, answer(s, conflicting...))
+			requireKind(t, verdicts, 1, mergewindow.Held, "Held by #2", 2)
+			if _, v := verdictOf(t, verdicts, 1); len(v.Unread) > 0 {
+				t.Fatalf("#1 unread = %q; want none: a queue head at #2's head asks nothing beside its head", v.Unread)
+			}
+		})
+		t.Run("a queue head at the subject's head", func(t *testing.T) {
+			s := window(pull(1, issueRank(1, "ACME", "A")), pull(2, issueRank(3, "ACME", "A"), movedTo(headOf(1))))
+			if asks(s, headOf(1), headOf(1)) || !asks(s, headOf(1), headOf(2)) {
+				t.Fatalf("Needed = %+v; want a question against %s and none against %s", mergewindow.Needed(s), headOf(2), headOf(1))
+			}
+			requireKind(t, mergewindow.Evaluate(s, answer(s)), 1, mergewindow.Free, freeTitle(1))
+		})
+		// stacked is #3 at the bottom of stack 8 and #4 on it, beside entry #2 of lower rank.
+		stacked := func(entry func(*mergewindow.PullRequest)) mergewindow.Snapshot {
+			return window(
+				pull(2, issueRank(3, "ACME", "A"), entry),
+				pull(3, issueRank(1, "ACME", "A"), layerOf(8, "main")),
+				pull(4, issueRank(1, "ACME", "A"), layerOf(8, "b3")),
+			)
+		}
+		t.Run("a queue head at a stacked subject's upper layer", func(t *testing.T) {
+			// #4's merge lands h4 itself, so no layer of its run asks about a queue head at h4,
+			// while #3 alone does.
+			s := stacked(movedTo(headOf(4)))
+			verdicts := mergewindow.Evaluate(s, answer(s, edge{headOf(3), headOf(4)}))
+			requireKind(t, verdicts, 3, mergewindow.NotJudged, "Not judged: the state of #2")
+			requireKind(t, verdicts, 4, mergewindow.Free, freeTitle(4))
+		})
+		t.Run("a queue head at a stacked subject's lower layer", func(t *testing.T) {
+			s := stacked(movedTo(headOf(3)))
+			if asks(s, headOf(3), headOf(3)) {
+				t.Fatalf("Needed = %+v; want no question landing %s against itself", mergewindow.Needed(s), headOf(3))
+			}
+		})
+		t.Run("a higher-ranked unapproved entry on a read trunk that is not the default branch", func(t *testing.T) {
+			s := window(pull(1, issueRank(1, "ACME", "A")), pull(2, issueRank(0, "ACME", "A"), func(p *mergewindow.PullRequest) {
+				p.Approvals = nil
+				p.BaseRef, p.StackKnown, p.Stack = "feature", true, nil
+				p.QueueHead = "q2"
+				p.Unread = []string{mergewindow.UnreadQueue}
+			}))
+			if !asks(s, headOf(1), headOf(2)) || asks(s, headOf(1), "q2") {
+				t.Fatalf("Needed = %+v; want a question against %s by rank and none against q2", mergewindow.Needed(s), headOf(2))
+			}
+		})
+		t.Run("a stacked subject whose lower layer conflicts only with the queue head", func(t *testing.T) {
+			s := stacked(moved)
+			if want := (conflicts.Question{Below: headOf(3), Head: headOf(4), Protected: "q2"}); !slices.Contains(mergewindow.Needed(s), want) {
+				t.Fatalf("Needed = %+v; want %+v", mergewindow.Needed(s), want)
+			}
+			verdicts := mergewindow.Evaluate(s, answer(s, edge{headOf(3), "q2"}))
+			requireKind(t, verdicts, 3, mergewindow.NotJudged, "Not judged: the state of #2")
+			requireKind(t, verdicts, 4, mergewindow.NotJudged, "Not judged: the state of #2")
 		})
 	})
 	t.Run("an unread queue place on a read trunk that is not the default branch", func(t *testing.T) {
@@ -189,8 +266,8 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 				s := window(pull(1, issueRank(1, "ACME", "A")), pull(2, issueRank(3, "ACME", "A"), row.change))
 				above := window(pull(1, issueRank(2, "ACME", "M")), pull(2, issueRank(1, "ACME", "A"), row.change))
 				for _, snap := range []mergewindow.Snapshot{s, above} {
-					if needed := mergewindow.Needed(snap); slices.ContainsFunc(needed, func(q conflicts.Question) bool { return q.Head == "" || q.Protected == "" }) {
-						t.Fatalf("Needed = %+v; want no question with an empty head or protected head", needed)
+					if needed := mergewindow.Needed(snap); slices.ContainsFunc(needed, func(q conflicts.Question) bool { return q.Protected == "" }) {
+						t.Fatalf("Needed = %+v; want no question with an empty protected head", needed)
 					}
 					requireKind(t, mergewindow.Evaluate(snap, answer(snap)), 1, mergewindow.NotJudged, "Not judged: the state of #2")
 				}
