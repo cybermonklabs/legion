@@ -195,7 +195,7 @@ func TestAJoinedWriteRightAfterARoomBatchsCommitStoresEachUpdateOnce(t *testing.
 	waitForResolutionWaiters(t, service, artifactID, 1, written)
 	window.releaseCommit()
 
-	if err := <-written; err != nil {
+	if err := testwait.Receive(t, "the write right after the batch's commit to return", written); err != nil {
 		t.Fatalf("a mark projected right after the batch's commit: %v", err)
 	}
 	if cold {

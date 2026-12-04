@@ -6,6 +6,7 @@
 # gives it, the same in every leg, and this file is written again to put it where its time belongs:
 # .github/scripts/go_legs_groups.py, from a run of the package on the runner the legs run on.
 # Times: throwaway run 45669988563 on ubuntu-24.04-arm, this lane's own command, sampler and service: job 139402324250, read from its verbose lines.
+# dispatch://INFRA-7423's tests carry a time measured in this build pod instead, from a -v run of them by name.
 # Modelled leg time, serial tests' sum plus parallel tests' sum over 4: group 1 444 s, group 2 444 s, group 3 444 s.
 1:
   - TestABatchLeavesThePendingAuthorRowsOneAtATimeAppendsLeave  # 6.4 s
@@ -25,6 +26,7 @@
   - TestACICheckRepairLandsOnlyOnTheCheckItJudged  # 0.0 s
   - TestACancelledEvictionLeavesTheFailedRoomForItsOwnEviction  # 0.0 s
   - TestACatchUpSkipsTheRowsItsInstanceHolds  # 1.0 s
+  - TestACatchUpThatAppliesALiveWritesRowBeforeItsPublishLeavesTheRoomWriting  # 6.6 s
   - TestAClonedForkAndItsReplicaAreIndependent  # 0.0 s
   - TestACloseForARefusedAppendLeavesTheRoomThatLoadedInBetweenAlone  # 0.8 s
   - TestACloseForARefusedAppendWritesNoPendingSettlementRowWhereItsSnapshotReadNone  # 0.7 s
@@ -88,6 +90,7 @@
   - TestAPreconditionRefusedForARemovedBlockNamesTheWayBack  # 0.0 s
   - TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad  # 0.3 s
   - TestAPreloadOvertakenByTheRoomsLoadIsReleasedWhileItsSocketStaysOpen  # 1.0 s
+  - TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration  # 6.4 s
   - TestAReadOfARoomBehindTheHeadHoldingItsOwnUpdateReadsTheStoreAndThatUpdate  # 1.1 s
   - TestAReaderIsNoAuthorOfAnAgentsVersion  # 3.1 s
   - TestAReaderJoiningAResidentRoomOnTheOtherProcessSeesTheFirstReadersAwareness  # 0.9 s
@@ -113,6 +116,7 @@
   - TestARoomFailingBetweenTwoJoinedOperationsFailsTheSecondFast  # 0.5 s
   - TestARoomLeftBehindWhileTheListenerWasDownIsCaughtUpOnTheReconnect  # 2.4 s
   - TestARoomQueryOfAnotherProcessEndsAPendingBatchesLinger  # 0.8 s
+  - TestARoomReloadsWhenItsDocumentsGenerationRises  # 5.2 s
   - TestARoomWhoseHistoryDoesNotDecodeFailsFromTheRoomsOwnDecode  # 0.4 s
   - TestARoomWhosePeersUpdatesReachItsPersistenceOutOfOrderSettlesBoth  # 0.6 s
   - TestARoomWritesAgainAfterACommittedWritePublishesIntoIt  # 0.9 s
@@ -308,6 +312,7 @@
   - TestEditRefusalsKeepAWriteTheyDoNotJudge  # 0.0 s
   - TestEditingALiveReadsTreeChangesNoLaterRead  # 0.8 s
   - TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID  # 0.0 s
+  - TestEveryLockedDecisionReadsTheRoomsGeneration  # 10.0 s
   - TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States  # 4.8 s
   - TestEveryNewestReviewQueryIsPlanned  # 0.0 s
   - TestEveryReaderMovingAtOnceOnOneProcessReachesAReaderOnTheOther  # 0.5 s
@@ -334,6 +339,7 @@
   - TestPreconditionBlocksRefuseAnAnchorThatNamesNoBlock  # 0.0 s
   - TestProjectMarkWritesProofStoredMark  # 0.8 s
   - TestProjectsInLockOrderFollowsTheLockID  # 0.4 s
+  - TestPruneInACopyOfThisProcess  # 0.0 s
   - TestReadsOfALiveDocumentRunBesideItsPeers  # 42.5 s
   - TestRebuildDocumentWritesThroughItsInjectedPersistence  # 0.5 s
   - TestRefreshAnchorsAnnouncesEveryKindInRowOrder  # 0.8 s
@@ -411,6 +417,7 @@
   - TestTheActsScopesAreTheSnapshotTakenWhenTheAnswerWasMade  # 2.1 s
   - TestTheBlockIndexArmsWaitForTheDocumentsOwnerLockHoldingNoTransactionID  # 1.3 s
   - TestTheBootsRestorationSettlesTheRestoredAsksOwnDocument  # 2.2 s
+  - TestTheBuildBeforesSessionLockHoldsOffEveryRoomWriter  # 8.4 s
   - TestTheCompactionQueueComesBackToARetriedDocumentWhenItsYoungRowsComeDue  # 0.6 s
   - TestTheCompactionQueueKeepsANoteThatComesWhileItsDocumentsStepRuns  # 0.5 s
   - TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened  # 0.8 s
@@ -546,6 +553,7 @@
   - TestARevokeWaitsForTheMessageTheServerHasInFlight  # 26.8 s
   - TestARoomALateSettlementLoadedIsRetiredAsTheTimersRetryOfThatSettlementEnds  # 0.5 s
   - TestARoomALateSettlementLoadedStaysForAWriterThatTookItUp  # 0.6 s
+  - TestARoomBatchWhoseCommitFailsFailsItsRoom  # 6.9 s
   - TestARoomChangeAfterAWritesReadCostsItsVersionNoRender  # 0.7 s
   - TestARoomCloseCompactionFoldsOnlyTheRowsOlderThanTheTail  # 0.5 s
   - TestARoomFailingDuringAJoinedWriteFailsTheWrite  # 0.6 s
@@ -640,6 +648,7 @@
   - TestAwarenessClientsThatLeaveFreeTheRoomsBoundAtOnce  # 1.6 s
   - TestAwarenessSetOnOneProcessReachesAReaderOnTheOther  # 1.4 s
   - TestBackfillStampsClosedIssueDocument  # 0.7 s
+  - TestBrowserAppendsWriteNoEventsRows  # 6.7 s
   - TestBuildForkPreservesOverlappingParkedUpdates  # 0.0 s
   - TestCancelledColdReaderLeavesTheFoldForOtherReaders  # 0.5 s
   - TestCancelledTextLoadDoesNotQuarantineRoom  # 0.6 s
@@ -694,11 +703,13 @@
   - TestNamedVersionCreditsNoAuthorOfAnEditMadeAfterItsForkRead  # 1.1 s
   - TestNamedVersionIndexesDocumentReferences  # 0.6 s
   - TestNoDocumentKeepsItsWindowMarkerForEver  # 0.8 s
+  - TestOneJoinedTransactionAnnouncesEachDocumentOnce  # 1.0 s
   - TestProjectMarkRearmsPendingSettlement  # 0.7 s
   - TestProjectMarkSettlesLegacyTableWithoutCanonicalizing  # 0.7 s
   - TestQueuedBrowserUpdatesOfOneRoomCommitInOneTransactionOffTheSharedPool  # 0.8 s
   - TestQuiesceDropsAnEditSourceRecordedWhileItClosesTheRooms  # 0.4 s
   - TestQuiesceWaitsForTheCompactionQueueAndReopensIt  # 0.9 s
+  - TestReadRoomHeadAnswersEveryRowState  # 6.8 s
   - TestRebuildDocumentRefusesALiveRoom  # 1.2 s
   - TestRebuildDocumentRestoresDocumentThatCannotLoad  # 26.1 s
   - TestRecordStampedAskBlocksKeepsACopiedRenamesPreviousIDLive  # 0.8 s
@@ -785,6 +796,7 @@
   - TestTheIndexPassesAreStoreWritersAndNoRepairExists  # 28.8 s
   - TestTheNextBuildsFleetProcessWaitsForNoOwnerLock  # 0.4 s
   - TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument  # 0.6 s
+  - TestTheResidentRoomHeadIsNeverAheadOfTheRow  # 3.8 s
   - TestTheRoomAppendXidCheckRedsOnAFedSequence  # 0.0 s
   - TestTheRoomSyncSenderReachesTheOtherProcessFromInsideATransaction  # 0.5 s
   - TestTheSettlementTreeReadWalksTheReplicaUnderItsLock  # 0.0 s
@@ -839,11 +851,13 @@
   - TestADocumentThePreviousReleaseCreatesBeforeThisBuildsFirstTickReachesTheStore  # 2.1 s
   - TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt  # 0.9 s
   - TestAFailedRoomsUnstoredUpdatesGoToTheRecordThatReplacesIt  # 0.9 s
+  - TestAFirstAppendToADocumentWithNoRowKeepsItsRoomOpen  # 2.3 s
   - TestAFlushStoresTheRoomsOwnClassWhenTheShadowIsReleasedUnderIt  # 0.7 s
   - TestAForcedCloseKeepsTheFailuresOfTheRoomThatReplacedIt  # 1.1 s
   - TestAHigherRuleStartsAtItsOwnHorizonAboveALowerRulesBackfill  # 1.1 s
   - TestAJoinedDocumentWriteHoldsNoTransactionIDUntilCommit  # 0.7 s
   - TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion  # 1.4 s
+  - TestAJoinedWriteRightAfterARoomBatchsCommitStoresEachUpdateOnce  # 0.8 s
   - TestAJoinedWritesAuthorsAreRecordedByTheAppendsThatCreditedThem  # 0.8 s
   - TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenItsAppendReachesTheGateAfter  # 3.0 s
   - TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost  # 0.5 s
@@ -1038,6 +1052,7 @@
   - TestNamedVersionIndexesServerURLDocumentReferences  # 0.7 s
   - TestNamedVersionKeepsTheCreditOfAnEditItsAuthorMakesBeforeItCommits  # 0.9 s
   - TestNewestReviewReadsTakeTheReviewOrderIndex  # 0.5 s
+  - TestNoRoomWriterHoldsASessionLockOnAPooledConnection  # 4.6 s
   - TestOffsetBlocksCarriesTheAttributesTheRenderFound
   - TestOutsideReviewColdAgentVersionLastHuman  # 0.8 s
   - TestPanickingColdLoadFailsTheRoomAndRecovers  # 0.7 s
@@ -1130,6 +1145,7 @@
   - TestTheFormsDrainIndexesADocumentAnOlderBuildIndexedFirst
   - TestTheFormsDrainLeavesADocumentAnotherProcessIndexedFirstOwed
   - TestTheFormsDrainLeavesALiveAheadDocumentOwed
+  - TestTheHeadNotificationCarriesTheGeneration  # 8.1 s
   - TestThePendingAuthorsKeepAnAuthorProvenOnlyWhenEveryRowIs  # 0.2 s
   - TestTheReconciliationIndexesTheSamePointersAsTheVersionWrite  # 0.3 s
   - TestTheResumptionArmsNoMoreThanItsBoundInOnePass  # 18.7 s

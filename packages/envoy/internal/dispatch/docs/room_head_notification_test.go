@@ -172,9 +172,7 @@ func TestTheHeadNotificationCarriesTheGeneration(t *testing.T) {
 		heard := listenForDocumentChanges(t, database)
 		persist := NewPgVersioned(database)
 		writer := newProofHistory(t, 972, storedUpdatesInOrder(t, database, artifactID)...)
-		if _, err := persist.AppendUpdate(ctx, artifactID, writer.write("Base line.\n\nBefore the prune.\n")); err != nil {
-			t.Fatalf("append the change the late payload announces: %v", err)
-		}
+		appendUpdates(t, persist, artifactID, writer.write("Base line.\n\nBefore the prune.\n"))
 		late := nextHeadPayload(t, heard, artifactID, "the payload that arrives late")
 		head := storedHead(t, database, artifactID)
 

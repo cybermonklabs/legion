@@ -183,10 +183,7 @@ func TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration(t *testing.T) 
 	`); err != nil {
 		t.Fatalf("end the killed copy's prune session: %v", err)
 	}
-	testwait.Until(t, "the killed copy's prune backend to be gone from pg_stat_activity", func() (int, bool) {
-		count, _ := countPruneBackends(t, database, "dispatch-prune ")
-		return count, count == 0
-	})
+	waitForNoPruneBackends(t, database, "dispatch-prune ")
 
 	// What the checkpoint's transaction left standing, with the deletes its second never ran.
 	if generation, head := docRoomStateRow(t, database, artifactID); generation != beforeGeneration+1 || head != target {

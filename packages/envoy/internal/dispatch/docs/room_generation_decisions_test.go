@@ -7,6 +7,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,19 +24,38 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// replaceHistoryAtSameHead replaces artifactID's stored history in SQL with V rows (1..V) folding
-// to newMarkdown and sets doc_room_state to (newGen, V) with no NOTIFY, so the stored bounds
-// (min=1, max=V) stay identical to the room's old history and only the generation distinguishes
-// them.
-func replaceHistoryAtSameHead(t *testing.T, database *store.Store, artifactID string, newGen, V int64, newMarkdown string, extra ...[]byte) {
+// writeRoomStateRowTx writes artifactID's doc_room_state row at (generation, head), not removed,
+// through q - the store's pool, or a transaction of it - and answers its error, so a hook that
+// runs on a goroutine of the service's own can record one instead of failing the test from there.
+func writeRoomStateRowTx(ctx context.Context, q execer, artifactID string, generation, head int64) error {
+	if _, err := q.Exec(ctx, `
+		insert into doc_room_state (artifact_id, generation, head, removed, removed_at)
+		values ($1, $2, $3, false, null)
+		on conflict (artifact_id) do update
+		set generation = excluded.generation, head = excluded.head, removed = false, removed_at = null
+	`, artifactID, generation, head); err != nil {
+		return fmt.Errorf("write doc_room_state (%d, %d) of %s: %w", generation, head, artifactID, err)
+	}
+	return nil
+}
+
+// writeRoomStateRow writes that row on the test's own goroutine, failing the test on its error.
+func writeRoomStateRow(t *testing.T, q execer, artifactID string, generation, head int64) {
 	t.Helper()
-	ctx := testwait.Context(t)
+	if err := writeRoomStateRowTx(testwait.Context(t), q, artifactID, generation, head); err != nil {
+		t.Fatalf("%v", err)
+	}
+}
+
+// replacementRows is the history a replacement stores: V rows (1..V), the first folding to
+// newMarkdown, then extra, then no-op metadata updates to make the count up. A test builds them
+// on its own goroutine, since writing one fails the test.
+func replacementRows(t *testing.T, V int64, newMarkdown string, extra ...[]byte) [][]byte {
+	t.Helper()
 	h := newProofHistory(t, 901)
 	rows := make([][]byte, 0, V)
 	rows = append(rows, h.write(newMarkdown))
-	for _, u := range extra {
-		rows = append(rows, u)
-	}
+	rows = append(rows, extra...)
 	for int64(len(rows)) < V {
 		// Additional no-op metadata updates so the replaced history has exactly V rows (1..V).
 		padDoc := crdt.New(crdt.WithClientID(crdt.ClientID(910 + len(rows))))
@@ -45,9 +65,16 @@ func replaceHistoryAtSameHead(t *testing.T, database *store.Store, artifactID st
 		})
 		rows = append(rows, crdt.EncodeStateAsUpdateV1(padDoc, nil))
 	}
+	return rows
+}
+
+// writeReplacedHistory replaces artifactID's stored history with rows, versions 1..len(rows), and
+// sets doc_room_state to (newGen, len(rows)) in one transaction that sends no NOTIFY. It answers
+// its error rather than failing the test, for a caller on another goroutine.
+func writeReplacedHistory(ctx context.Context, database *store.Store, artifactID string, newGen int64, rows [][]byte) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin history replacement tx: %v", err)
+		return fmt.Errorf("begin history replacement tx: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	for _, stmt := range []string{
@@ -56,7 +83,7 @@ func replaceHistoryAtSameHead(t *testing.T, database *store.Store, artifactID st
 		`delete from doc_updates where artifact_id = $1`,
 	} {
 		if _, err := tx.Exec(ctx, stmt, artifactID); err != nil {
-			t.Fatalf("clear stored history (%s): %v", stmt, err)
+			return fmt.Errorf("clear stored history (%s): %w", stmt, err)
 		}
 	}
 	for i, u := range rows {
@@ -64,19 +91,27 @@ func replaceHistoryAtSameHead(t *testing.T, database *store.Store, artifactID st
 			insert into doc_updates (artifact_id, version, update, content_changed)
 			values ($1, $2, $3, true)
 		`, artifactID, int64(i+1), u); err != nil {
-			t.Fatalf("insert replacement doc_updates row %d: %v", i+1, err)
+			return fmt.Errorf("insert replacement doc_updates row %d: %w", i+1, err)
 		}
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into doc_room_state (artifact_id, generation, head, removed, removed_at)
-		values ($1, $2, $3, false, null)
-		on conflict (artifact_id) do update
-		set generation = excluded.generation, head = excluded.head, removed = false, removed_at = null
-	`, artifactID, newGen, int64(len(rows))); err != nil {
-		t.Fatalf("write replacement doc_room_state (%d, %d): %v", newGen, len(rows), err)
+	if err := writeRoomStateRowTx(ctx, tx, artifactID, newGen, int64(len(rows))); err != nil {
+		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit history replacement: %v", err)
+		return fmt.Errorf("commit history replacement: %w", err)
+	}
+	return nil
+}
+
+// replaceHistoryAtSameHead replaces artifactID's stored history in SQL with V rows (1..V) folding
+// to newMarkdown and sets doc_room_state to (newGen, V) with no NOTIFY, so the stored bounds
+// (min=1, max=V) stay identical to the room's old history and only the generation distinguishes
+// them.
+func replaceHistoryAtSameHead(t *testing.T, database *store.Store, artifactID string, newGen, V int64, newMarkdown string, extra ...[]byte) {
+	t.Helper()
+	rows := replacementRows(t, V, newMarkdown, extra...)
+	if err := writeReplacedHistory(testwait.Context(t), database, artifactID, newGen, rows); err != nil {
+		t.Fatalf("replace the stored history of %s at generation %d: %v", artifactID, newGen, err)
 	}
 }
 
@@ -85,24 +120,13 @@ func replaceHistoryAtSameHead(t *testing.T, database *store.Store, artifactID st
 // and a new socket connecting to A loads wantMarkdown (not oldMarkdown).
 func requireSocketEndedAndReloadsNewHistory(t *testing.T, pair processPair, alice *docstest.Peer, what, wantMarkdown, oldMarkdown string) {
 	t.Helper()
-	// Flush A's catch-up lane so any request queued by the decision has executed.
+	// Flush A's catch-up lane so any request queued by the decision has executed. The eviction
+	// that request leaves can still be on its way once the lane is empty - the close frame of a
+	// room evicted asynchronously (a room batch, storeParked) among it - so this waits for the
+	// socket to end rather than reading it once.
 	awaitCatchUpLane(t, pair.taskA)
-	// Wait briefly for the socket close frame already in flight once the lane evicted the room.
-	ended := false
-	select {
-	case <-alice.Ended:
-		ended = true
-	default:
-		// If the room eviction already started asynchronously (e.g. room batch / storeParked),
-		// poll briefly for the room to go gone if its instance is no longer resident.
-		if pair.taskA.srv.GetDoc(pair.artifactID) == nil {
-			requireEnds(t, alice, what)
-			ended = true
-		}
-	}
-	if !ended {
-		t.Fatalf("%s: alice's browser socket on process A stayed open after history generation rose (old room still resident)", what)
-	}
+	requireEnds(t, alice, fmt.Sprintf(
+		"%s: alice's browser socket on process A stayed open after history generation rose (old room still resident)", what))
 	reconnected := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
 	if err := reconnected.WaitForText(peerMarkdown, wantMarkdown, roomWait(t)); err != nil {
 		t.Fatalf("%s: reconnected browser did not load new history %q (got %q): %v",
@@ -174,14 +198,7 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 			t.Fatalf("seed second update: %v", err)
 		}
 		V := storedHead(t, pair.database, pair.artifactID)
-		if _, err := pair.database.Pool.Exec(ctx, `
-			insert into doc_room_state (artifact_id, generation, head, removed, removed_at)
-			values ($1, $2, $3, false, null)
-			on conflict (artifact_id) do update
-			set generation = excluded.generation, head = excluded.head, removed = false, removed_at = null
-		`, pair.artifactID, genOld, V); err != nil {
-			t.Fatalf("seed doc_room_state (%d, %d): %v", genOld, V, err)
-		}
+		writeRoomStateRow(t, pair.database.Pool, pair.artifactID, genOld, V)
 
 		alice := pair.openReader(t, pair.serverA, "alice")
 		notes := runCatchUps(t, pair.taskA)
@@ -433,10 +450,11 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 	t.Run("headNotified with v at cursor and g+1", func(t *testing.T) {
 		pair, alice, notes, V := setupResident(t)
 		drain(notes.decided)
-		if _, err := pair.database.Pool.Exec(ctx, `
-			select pg_notify('dispatch_doc_head', json_build_object('r', $1::text, 'v', $2::bigint, 'p', 'other-process', 'g', $3::bigint)::text)
-		`, pair.artifactID, V, genNew); err != nil {
-			t.Fatalf("send dispatch_doc_head notification: %v", err)
+		if _, err := pair.database.Pool.Exec(ctx,
+			`select pg_notify('`+documentHeadChannel+
+				`', json_build_object('r', $1::text, 'v', $2::bigint, 'p', 'other-process', 'g', $3::bigint)::text)`,
+			pair.artifactID, V, genNew); err != nil {
+			t.Fatalf("send the head notification: %v", err)
 		}
 		waitNote(t, notes.decided, pair.artifactID, "headNotified to decide {v:V, g:g+1}")
 		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "headNotified", newText, "Old branch")
@@ -449,25 +467,26 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		service.settle = time.Hour
 		seedServiceText(t, service, artifactID, oldText)
 		V := storedHead(t, database, artifactID)
-		if _, err := database.Pool.Exec(ctx, `
-			insert into doc_room_state (artifact_id, generation, head, removed, removed_at)
-			values ($1, $2, $3, false, null)
-			on conflict (artifact_id) do update
-			set generation = excluded.generation, head = excluded.head, removed = false, removed_at = null
-		`, artifactID, genOld, V); err != nil {
-			t.Fatalf("seed doc_room_state: %v", err)
-		}
+		writeRoomStateRow(t, database.Pool, artifactID, genOld, V)
 
 		// After the cold socket's admission offers its preload of (genOld, V) holding oldText,
 		// replace the stored history in SQL to (genNew, V) holding newText before LoadDoc calls
 		// takePreload. takePreload must refuse the older-generation preload and load newText.
+		// The admission goroutine runs this hook, where t.Fatalf would end that goroutine rather
+		// than fail the test: the rows are built here, and the hook records what the replacement
+		// answered for the test to fail on below.
+		rows := replacementRows(t, V, newText)
 		var once sync.Once
+		var replaceFailed atomic.Pointer[error]
 		service.afterSocketPreload = func(room string, _ *persistence.LoadResult) {
-			if room == artifactID {
-				once.Do(func() {
-					replaceHistoryAtSameHead(t, database, artifactID, genNew, V, newText)
-				})
+			if room != artifactID {
+				return
 			}
+			once.Do(func() {
+				if err := writeReplacedHistory(ctx, database, artifactID, genNew, rows); err != nil {
+					replaceFailed.Store(&err)
+				}
+			})
 		}
 
 		peer := connectPeer(t, server.URL, artifactID, "alice")
@@ -475,6 +494,9 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 			text := peerMarkdown(peer)
 			return text, text != ""
 		})
+		if failed := replaceFailed.Load(); failed != nil {
+			t.Fatalf("replace the history behind the cold socket's preload: %v", *failed)
+		}
 		if got != newText {
 			t.Fatalf("cold socket took stale preload of generation %d at reused version %d: peer holds %q, want %q",
 				genOld, V, got, newText)
@@ -497,14 +519,7 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		pair.taskA.settle = time.Hour
 		pair.taskB.settle = time.Hour
 		V := storedHead(t, pair.database, pair.artifactID)
-		if _, err := pair.database.Pool.Exec(ctx, `
-			insert into doc_room_state (artifact_id, generation, head, removed, removed_at)
-			values ($1, $2, $3, false, null)
-			on conflict (artifact_id) do update
-			set generation = excluded.generation, head = excluded.head, removed = false, removed_at = null
-		`, pair.artifactID, genOld, V); err != nil {
-			t.Fatalf("seed doc_room_state: %v", err)
-		}
+		writeRoomStateRow(t, pair.database.Pool, pair.artifactID, genOld, V)
 		alice := pair.openReader(t, pair.serverA, "alice")
 		_ = runCatchUps(t, pair.taskA)
 
@@ -536,14 +551,7 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 			t.Fatalf("shutdown seed service: %v", err)
 		}
 		V := storedHead(t, database, artifactID)
-		if _, err := database.Pool.Exec(ctx, `
-			insert into doc_room_state (artifact_id, generation, head, removed, removed_at)
-			values ($1, $2, $3, false, null)
-			on conflict (artifact_id) do update
-			set generation = excluded.generation, head = excluded.head, removed = false, removed_at = null
-		`, artifactID, genOld, V); err != nil {
-			t.Fatalf("seed doc_room_state: %v", err)
-		}
+		writeRoomStateRow(t, database.Pool, artifactID, genOld, V)
 
 		raceStore := &rebuildRaceStore{
 			VersionedStore: NewPgVersioned(database),

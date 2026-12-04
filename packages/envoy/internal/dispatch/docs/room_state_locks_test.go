@@ -3,6 +3,8 @@ package docs
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -86,7 +88,7 @@ func (t *backendLockTracer) recordOne(conn *pgx.Conn, sql string, args []any) {
 		pool:      pool,
 		dedicated: dedicated,
 		sql:       sql,
-		args:      append([]any(nil), args...),
+		args:      slices.Clone(args),
 	})
 }
 
@@ -117,9 +119,7 @@ func (t *backendLockTracer) mark() int {
 func (t *backendLockTracer) since(mark int) []backendStatement {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	out := make([]backendStatement, len(t.statements)-mark)
-	copy(out, t.statements[mark:])
-	return out
+	return slices.Clone(t.statements[mark:])
 }
 
 func isSessionAdvisoryLockSQL(sql string) bool {
@@ -227,12 +227,11 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 		versioned := service.persistence.(*PgVersioned)
 		history := newProofHistory(t, 301)
+		seeded := make([][]byte, 0, updates)
 		for i := range updates {
-			update := history.write(fmt.Sprintf("Paragraph %d.\n", i+1))
-			if _, err := versioned.AppendUpdate(ctx, artifactID, update); err != nil {
-				t.Fatalf("seed update %d: %v", i+1, err)
-			}
+			seeded = append(seeded, history.write(fmt.Sprintf("Paragraph %d.\n", i+1)))
 		}
+		appendUpdates(t, versioned, artifactID, seeded...)
 		return traced, service, versioned, tracer, artifactID
 	}
 
@@ -321,12 +320,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 
 	t.Run("parked append", func(t *testing.T) {
 		_, _, versioned, tracer, artifactID := setupTraced(t, 1)
-		other := crdt.New(crdt.WithClientID(305))
-		otherText := other.GetText("t")
-		other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "base", nil) })
-		atBase := other.StateVector()
-		other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 4, " parked", nil) })
-		parked := crdt.EncodeStateAsUpdateV1(other, atBase)
+		parked := parkedUpdate(305)
 
 		mark := tracer.mark()
 		if _, err := versioned.AppendParkedUpdate(ctx, artifactID, parked); err != nil {
@@ -369,11 +363,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 		traced, service, versioned, tracer, doc1 := setupTraced(t, 2)
 		doc2 := createDocument(t, traced, "Doc 2.\n")
 		h2 := newProofHistory(t, 306)
-		for i := range 2 {
-			if _, err := versioned.AppendUpdate(ctx, doc2, h2.write(fmt.Sprintf("Doc2 line %d.\n", i+1))); err != nil {
-				t.Fatalf("seed doc2 update %d: %v", i+1, err)
-			}
-		}
+		appendUpdates(t, versioned, doc2, h2.write("Doc2 line 1.\n"), h2.write("Doc2 line 2.\n"))
 		wantApp := "dispatch-prune " + service.ProcessID()
 
 		// Hold FOR UPDATE on doc1's row above target=1 so prune 1 commits tx 1 and parks inside tx 2.
@@ -417,12 +407,13 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 			return waiters, waiters >= 1
 		})
 
-		// While prune 1 is parked in tx 2, start prune 2 on a second document (doc2).
+		// While prune 1 is parked in tx 2, start prune 2 on a second document (doc2). Nothing
+		// here waits for prune 2 to reach a connection of its own, so what proves the bound -
+		// at most one dedicated prune backend at a time - is the spans of the two connections
+		// below, never a count read at this moment.
 		go func() {
 			prune2Err <- versioned.PruneAfter(ctx, doc2, persistence.Version(1), state2)
 		}()
-
-		activeWhileHeld, namesWhileHeld := countPruneBackends(t, traced, "dispatch-prune ")
 
 		// Release prune 1's row lock so both prunes complete before asserting.
 		if err := holderTx.Rollback(ctx); err != nil {
@@ -437,10 +428,6 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 
 		stmts := tracer.since(mark)
 		assertNoPooledSessionLock(t, "two prunes", stmts)
-		if activeWhileHeld != 1 || len(namesWhileHeld) != 1 || namesWhileHeld[0] != wantApp {
-			t.Fatalf("active dispatch-prune backends while prune 1 held = %d (%v), want 1 (%q)",
-				activeWhileHeld, namesWhileHeld, wantApp)
-		}
 
 		// Verify both prunes ran on dedicated dispatch-prune backends whose lifetimes did not overlap.
 		type span struct{ first, last int }
@@ -460,10 +447,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 		if len(spans) != 2 {
 			t.Fatalf("distinct dedicated %q connections used for two prunes = %d, want 2", wantApp, len(spans))
 		}
-		var ordered []span
-		for _, sp := range spans {
-			ordered = append(ordered, sp)
-		}
+		ordered := slices.Collect(maps.Values(spans))
 		if ordered[0].first > ordered[1].first {
 			ordered[0], ordered[1] = ordered[1], ordered[0]
 		}
@@ -512,11 +496,11 @@ func TestTheBuildBeforesSessionLockHoldsOffEveryRoomWriter(t *testing.T) {
 		versioned := NewPgVersioned(database)
 		artifactID := createDocument(t, database, "Line 1.\n")
 		history := newProofHistory(t, client)
+		seeded := make([][]byte, 0, updates)
 		for i := range updates {
-			if _, err := versioned.AppendUpdate(ctx, artifactID, history.write(fmt.Sprintf("Paragraph %d.\n", i+1))); err != nil {
-				t.Fatalf("seed update %d: %v", i+1, err)
-			}
+			seeded = append(seeded, history.write(fmt.Sprintf("Paragraph %d.\n", i+1)))
 		}
+		appendUpdates(t, versioned, artifactID, seeded...)
 		return database, versioned, artifactID
 	}
 
@@ -574,12 +558,7 @@ func TestTheBuildBeforesSessionLockHoldsOffEveryRoomWriter(t *testing.T) {
 
 	t.Run("parked append", func(t *testing.T) {
 		database, versioned, artifactID := seedDocument(t, 328, 1)
-		other := crdt.New(crdt.WithClientID(329))
-		otherText := other.GetText("t")
-		other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "base", nil) })
-		atBase := other.StateVector()
-		other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 4, " parked", nil) })
-		parked := crdt.EncodeStateAsUpdateV1(other, atBase)
+		parked := parkedUpdate(329)
 		heldOff(t, database, artifactID, "the parked append", func() error {
 			_, err := versioned.AppendParkedUpdate(ctx, artifactID, parked)
 			return err

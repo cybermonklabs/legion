@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,6 +33,8 @@ import (
 // the test holds shared, and then raises for the backends a table of the test names. So a commit
 // of the document waits in the trigger, the test names that backend and lets K go, and that
 // commit alone fails; every other commit of the document passes the trigger and stores its rows.
+// A test that only needs such a commit held between its writes and its commit waits for it
+// (awaitWaitingCommit) and frees K naming no backend (freeLock), and that commit goes through.
 type commitFailure struct {
 	database   *store.Store
 	artifactID string
@@ -92,13 +95,12 @@ func armCommitFailure(t *testing.T, database *store.Store, artifactID string) *c
 	return failure
 }
 
-// failTheWaitingCommit waits for a commit of the document to wait in the trigger - the one
-// backend K blocks (lockwaittest.Waiting, pg_blocking_pids) - names it, and frees K, so that
-// commit alone fails. It answers that backend.
-func (f *commitFailure) failTheWaitingCommit(t *testing.T) uint32 {
+// awaitWaitingCommit waits for a commit of the document to wait in the trigger - the one backend
+// K blocks (lockwaittest.Waiting, pg_blocking_pids) - and answers that backend.
+func (f *commitFailure) awaitWaitingCommit(t *testing.T) uint32 {
 	t.Helper()
 	ctx := context.Background()
-	pid := testwait.Until(t, "a commit of the document to wait in the test's trigger", func() (uint32, bool) {
+	return testwait.Until(t, "a commit of the document to wait in the test's trigger", func() (uint32, bool) {
 		var waiting uint32
 		err := f.database.Pool.QueryRow(ctx, `
 			select coalesce(min(pid), 0) from pg_stat_activity
@@ -109,7 +111,14 @@ func (f *commitFailure) failTheWaitingCommit(t *testing.T) uint32 {
 		}
 		return waiting, waiting != 0
 	})
-	if _, err := f.database.Pool.Exec(ctx,
+}
+
+// failTheWaitingCommit waits for a commit of the document to wait in the trigger, names it, and
+// frees K, so that commit alone fails. It answers that backend.
+func (f *commitFailure) failTheWaitingCommit(t *testing.T) uint32 {
+	t.Helper()
+	pid := f.awaitWaitingCommit(t)
+	if _, err := f.database.Pool.Exec(context.Background(),
 		`insert into failing_commit_backends (artifact_id, pid) values ($1, $2)`, f.artifactID, pid); err != nil {
 		t.Fatalf("name the backend whose commit fails: %v", err)
 	}
@@ -171,7 +180,7 @@ func watchFailedCommits(t *testing.T, service *Service, room string) (failed <-c
 func inFlightVersions(cursor *roomCursor) []int64 {
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
-	return append([]int64(nil), cursor.inFlight...)
+	return slices.Clone(cursor.inFlight)
 }
 
 // loadReservations is what the record of room's load holds of this process's writes: appended,
@@ -186,7 +195,7 @@ func loadReservations(t *testing.T, service *Service, room string) (appended, re
 	load := value.(*roomLoad)
 	load.mu.Lock()
 	defer load.mu.Unlock()
-	return append([]int64(nil), load.appended...), append([]int64(nil), load.reserved...)
+	return slices.Clone(load.appended), slices.Clone(load.reserved)
 }
 
 // failedRoomMarkdown renders live, a room document, through its own tree: a read through the

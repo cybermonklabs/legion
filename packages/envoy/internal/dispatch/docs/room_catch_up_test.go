@@ -992,13 +992,7 @@ func TestOneJoinedTransactionAnnouncesEachDocumentOnce(t *testing.T) {
 	requireAnnouncement(t, heard, secondID, last[secondID], 0, service.ProcessID(), "the second document's announcement")
 	requireNoAnnouncement(t, heard, "after the commit's one announcement per document")
 	for _, artifactID := range []string{firstID, secondID} {
-		var generation, head int64
-		if err := service.store.Pool.QueryRow(ctx, `
-			select generation, head from doc_room_state where artifact_id = $1
-		`, artifactID).Scan(&generation, &head); err != nil {
-			t.Fatalf("read the room state row of %s: %v", artifactID, err)
-		}
-		if generation != 0 || head != last[artifactID] {
+		if generation, head := docRoomStateRow(t, service.store, artifactID); generation != 0 || head != last[artifactID] {
 			t.Fatalf("the room state row of %s is (%d, %d), want (0, %d)", artifactID, generation, head, last[artifactID])
 		}
 	}

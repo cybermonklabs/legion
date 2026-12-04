@@ -2,12 +2,10 @@ package docs
 
 import (
 	"context"
-	"fmt"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
@@ -16,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // The room head contract (dispatch://INFRA-7423, D7, R3): the two reads of where a document's
@@ -227,90 +224,11 @@ func TestReadRoomHeadAnswersEveryRowState(t *testing.T) {
 	})
 }
 
-// heldCommits holds the commit of every transaction that stores an update of one document, after
-// its writes and before anything of them is committed: a deferred constraint trigger on
-// doc_updates, which fires at the commit, takes an advisory lock the test holds, so such a
-// commit waits inside the trigger with its rows written and its transaction open. release lets
-// every held commit go.
-type heldCommits struct {
-	database   *store.Store
-	artifactID string
-	holder     *pgxpool.Conn
-	holderPID  uint32
-	freed      sync.Once
-}
-
-// holdCommitsOf installs the trigger for artifactID and takes the lock it waits on.
-func holdCommitsOf(t *testing.T, database *store.Store, artifactID string) *heldCommits {
-	t.Helper()
-	ctx := context.Background()
-	for _, statement := range []string{
-		`create or replace function hold_the_commit() returns trigger language plpgsql as $$
-			begin
-				perform pg_advisory_xact_lock(hashtext('held-commit:' || new.artifact_id::text));
-				return new;
-			end $$`,
-		fmt.Sprintf(`create constraint trigger hold_the_commit after insert on doc_updates
-			deferrable initially deferred for each row when (new.artifact_id = '%s')
-			execute function hold_the_commit()`, artifactID),
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("install the held commit's trigger: %v", err)
-		}
-	}
-	holder, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the connection that holds the commits: %v", err)
-	}
-	held := &heldCommits{database: database, artifactID: artifactID, holder: holder}
-	testcleanup.Add(t, func() {
-		held.release(t)
-		holder.Release()
-	})
-	if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&held.holderPID); err != nil {
-		t.Fatalf("read the backend that holds the commits: %v", err)
-	}
-	if _, err := holder.Exec(ctx,
-		`select pg_advisory_lock(hashtext('held-commit:' || $1::text))`, artifactID); err != nil {
-		t.Fatalf("hold the commits of the document: %v", err)
-	}
-	return held
-}
-
-// awaitHeldCommit returns once a commit of the document waits in the trigger behind the test's
-// lock, which is the backend the test's own blocks (lockwaittest.Waiting, pg_blocking_pids).
-func (h *heldCommits) awaitHeldCommit(t *testing.T) {
-	t.Helper()
-	ctx := context.Background()
-	testwait.Until(t, "a commit of the document to wait in the test's trigger", func() (uint32, bool) {
-		var waiting uint32
-		if err := h.database.Pool.QueryRow(ctx, `
-			select coalesce(min(pid), 0) from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid))
-		`, h.holderPID).Scan(&waiting); err != nil {
-			t.Fatalf("read the commits waiting in the test's trigger: %v", err)
-		}
-		return waiting, waiting != 0
-	})
-}
-
-func (h *heldCommits) release(t *testing.T) {
-	h.freed.Do(func() {
-		if _, err := h.holder.Exec(context.Background(),
-			`select pg_advisory_unlock(hashtext('held-commit:' || $1::text))`, h.artifactID); err != nil {
-			t.Errorf("let the held commits of the document go: %v", err)
-		}
-	})
-}
-
-// heldDecisions watches a process's notification decisions and lets a test hold its lane inside
-// one. Each decision notes its room, as watchCatchUps's does, and a decision the test armed stops
-// the lane once that notification has been decided and before the catch-up it asked for runs
-// (roomCatchUps.headNotified, which notes the decision last), so the test can read a room the
-// catch-up is about to close.
+// heldDecisions lets a test hold a process's notification decisions: a decision the test armed
+// stops the lane once that notification has been decided and before the catch-up it asked for
+// runs (roomCatchUps.headNotified, which notes the decision last), so the test can read a room
+// the catch-up is about to close.
 type heldDecisions struct {
-	notes chan string
-
 	mu      sync.Mutex
 	armed   string
 	reached chan struct{}
@@ -321,7 +239,7 @@ type heldDecisions struct {
 // the hook from its own goroutine.
 func watchDecisions(t *testing.T, service *Service) *heldDecisions {
 	t.Helper()
-	decisions := &heldDecisions{notes: make(chan string, 64)}
+	decisions := &heldDecisions{}
 	service.catchUps.decided = func(room string) {
 		decisions.mu.Lock()
 		held := decisions.armed == room
@@ -333,11 +251,6 @@ func watchDecisions(t *testing.T, service *Service) *heldDecisions {
 		if held {
 			close(reached)
 			<-release
-		}
-		select {
-		case decisions.notes <- room:
-		default:
-			t.Errorf("the test read no decision note for %s", room)
 		}
 	}
 	return decisions
@@ -421,10 +334,10 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 
 		// The room's own batch, held between its writes and its commit: nothing is committed, so
 		// neither the row nor the kept value moves.
-		held := holdCommitsOf(t, pair.database, pair.artifactID)
+		held := armCommitFailure(t, pair.database, pair.artifactID)
 		pair.taskA.addConnection(pair.artifactID, 11, alice)
 		editAsPeer(t, pair.taskA, pair.artifactID, appendBlocks(t, "Alice types.\n"))
-		held.awaitHeldCommit(t)
+		held.awaitWaitingCommit(t)
 		requireRoomHead(t, roomHeadThrough(t, ctx, pair.database.Pool, pair.artifactID, "while the room's batch waits in its commit"),
 			loaded, "while the room's batch waits in its commit")
 		requireKeptRoomHead(t, pair.taskA, pair.artifactID, loaded.Generation, loaded.Head,
@@ -434,7 +347,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		// the kept value as another process's does. The lane stops inside that decision, so what
 		// is read here is what the payload itself left.
 		reached, resume := decisions.hold(pair.artifactID)
-		held.release(t)
+		held.freeLock(t)
 		testwait.Receive(t, "this process's own head notification to be decided on its lane", reached)
 		appended := roomHeadThrough(t, ctx, pair.database.Pool, pair.artifactID, "after the room's own batch committed")
 		if appended.Head <= loaded.Head {
@@ -495,7 +408,6 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 	t.Run("the other process's append with this process's notifications dropped", func(t *testing.T) {
 		pair := newSeededProcessPair(t, "Base line.\n")
 		pair.taskA.settle, pair.taskB.settle = time.Hour, time.Hour
-		watchDecisions(t, pair.taskA)
 		stop := runRoomSync(t, newRoomSync(pair.taskA))
 		pair.openReader(t, pair.serverA, "alice")
 		awaitCatchUpLane(t, pair.taskA)

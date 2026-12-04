@@ -30,6 +30,18 @@ type roomStateRow struct {
 	removedAt  *time.Time
 }
 
+// same is this row compared with other by value: removedAt is a pointer, so == on the struct
+// compares the two addresses rather than the times they hold.
+func (r roomStateRow) same(other roomStateRow) bool {
+	if r.exists != other.exists || r.generation != other.generation || r.head != other.head || r.removed != other.removed {
+		return false
+	}
+	if r.removedAt == nil || other.removedAt == nil {
+		return r.removedAt == other.removedAt
+	}
+	return r.removedAt.Equal(*other.removedAt)
+}
+
 type docHeadPayload struct {
 	R string `json:"r"`
 	V int64  `json:"v"`
@@ -47,6 +59,11 @@ type docNotifyListener struct {
 	pool *store.Pool
 }
 
+// sentinelChannel carries this listener's drain marker, a channel of the test's own: a marker on
+// dispatch_doc_head reaches every room sync listening on it, which logs a WARN for a payload it
+// cannot read as a head announcement.
+const sentinelChannel = "ta1_sentinel"
+
 func listenDocChannels(t *testing.T, database *store.Store) *docNotifyListener {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -59,7 +76,7 @@ func listenDocChannels(t *testing.T, database *store.Store) *docNotifyListener {
 		defer cancel()
 		_ = conn.Close(closeCtx)
 	})
-	for _, channel := range []string{"dispatch_doc_head", "dispatch_doc_removed"} {
+	for _, channel := range []string{"dispatch_doc_head", "dispatch_doc_removed", sentinelChannel} {
 		if _, err := conn.Exec(ctx, "listen "+channel); err != nil {
 			t.Fatalf("listen %s: %v", channel, err)
 		}
@@ -68,12 +85,14 @@ func listenDocChannels(t *testing.T, database *store.Store) *docNotifyListener {
 }
 
 // collect drains every notification committed on dispatch_doc_head and dispatch_doc_removed
-// before this call by sending a sentinel on dispatch_doc_head and reading until it arrives.
+// before this call by sending a sentinel on sentinelChannel and reading until it arrives:
+// Postgres hands one session its notifications in the order they were sent, whatever channel
+// each went to.
 func (l *docNotifyListener) collect(t *testing.T) []docNotification {
 	t.Helper()
 	ctx := testwait.Context(t)
 	sentinel := "ta1-sentinel-" + uuid.NewString()
-	if _, err := l.pool.Exec(ctx, `select pg_notify('dispatch_doc_head', $1)`, sentinel); err != nil {
+	if _, err := l.pool.Exec(ctx, `select pg_notify($1, $2)`, sentinelChannel, sentinel); err != nil {
 		t.Fatalf("send LISTEN sentinel: %v", err)
 	}
 	var got []docNotification
@@ -82,7 +101,7 @@ func (l *docNotifyListener) collect(t *testing.T) []docNotification {
 		if err != nil {
 			t.Fatalf("wait for notification before sentinel: %v", err)
 		}
-		if n.Channel == "dispatch_doc_head" && n.Payload == sentinel {
+		if n.Channel == sentinelChannel && n.Payload == sentinel {
 			return got
 		}
 		got = append(got, docNotification{channel: n.Channel, payload: n.Payload})
@@ -137,10 +156,10 @@ func readRoomState(t *testing.T, database *store.Store, artifactID string) roomS
 
 // readHeadVersion computes the stored head per docs' headVersion expression (checkpoint ceiling
 // when a prune checkpoint stands, otherwise max(version), 0 for none), never bare max(version).
-func readHeadVersion(t *testing.T, database *store.Store, artifactID string) int64 {
+func readHeadVersion(t *testing.T, ctx context.Context, database *store.Store, artifactID string) int64 {
 	t.Helper()
 	var head int64
-	if err := database.Pool.QueryRow(testwait.Context(t), `
+	if err := database.Pool.QueryRow(ctx, `
 		select coalesce(
 			(select ceiling from doc_checkpoints where artifact_id = $1),
 			(select max(version) from doc_updates where artifact_id = $1),
@@ -150,17 +169,6 @@ func readHeadVersion(t *testing.T, database *store.Store, artifactID string) int
 		t.Fatalf("read headVersion for %s: %v", artifactID, err)
 	}
 	return head
-}
-
-func readUpdateCount(t *testing.T, database *store.Store, artifactID string) int {
-	t.Helper()
-	var count int
-	if err := database.Pool.QueryRow(testwait.Context(t), `
-		select count(*) from doc_updates where artifact_id = $1
-	`, artifactID).Scan(&count); err != nil {
-		t.Fatalf("count doc_updates for %s: %v", artifactID, err)
-	}
-	return count
 }
 
 func readCheckpointCeiling(t *testing.T, database *store.Store, artifactID string) (int64, bool) {
@@ -231,12 +239,11 @@ func makeDocUpdate(t *testing.T, client crdt.ClientID, text string) []byte {
 }
 
 // makeNearCapHistory builds one valid V1 update holding markdown in the prosemirror fragment and
-// enough non-mergeable items in an unused map to sit just under ygo's 1,048,576-item decode cap,
+// enough non-mergeable items in an unused array to sit just under ygo's 1,048,576-item decode cap,
 // so the next whole-document upload pushes the live state past the cap and triggers rebuildUpload.
 func makeNearCapHistory(t *testing.T, markdown string) []byte {
 	t.Helper()
 	const decodeCap = 1 << 20
-	const margin = 12
 	doc := crdt.New(crdt.WithClientID(11))
 	parsed, err := pmdoc.Parse(markdown)
 	if err != nil {
@@ -331,7 +338,9 @@ func setAbortCheckpointDelete(t *testing.T, database *store.Store, artifactID st
 // alone; a transaction that rolls back leaves row, history, checkpoint and notifications unchanged;
 // and a removal cleans up removed rows older than one day while keeping younger ones.
 func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its two upload rebuild rows each build a history of about a million items
+	// (makeNearCapHistory, just under ygo's decode cap) and store it, and docs' own upload
+	// rebuild test is serial for a history of that size.
 	ctx := testwait.Context(t)
 
 	newDocument := func(t *testing.T, handler http.Handler, issueKey, name, content string) model.Artifact {
@@ -356,14 +365,14 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		if before := readRoomState(t, database, art.ID); before.exists {
 			t.Fatalf("row before browser batch = %+v, want none", before)
 		}
-		headBefore := readHeadVersion(t, database, art.ID)
+		headBefore := readHeadVersion(t, ctx, database, art.ID)
 		peer := connectBrowserPeer(t, docService, art.ID)
 		peer.appendParagraph(t, "Typed from browser.\n")
 		testwait.Until(t, "browser batch to append to doc_updates", func() (int64, bool) {
-			head := readHeadVersion(t, database, art.ID)
+			head := readHeadVersion(t, ctx, database, art.ID)
 			return head, head > headBefore
 		})
-		headAfter := readHeadVersion(t, database, art.ID)
+		headAfter := readHeadVersion(t, ctx, database, art.ID)
 		notes := listener.collect(t)
 		requireRoomState(t, "browser batch from no row", readRoomState(t, database, art.ID), 0, headAfter, false)
 		requireHeadAnnouncement(t, "browser batch from no row", headPayloadsFor(t, notes, art.ID), 0, headAfter)
@@ -371,10 +380,10 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		// Second batch with an existing row keeps generation and advances head.
 		peer.appendParagraph(t, "Second browser paragraph.\n")
 		testwait.Until(t, "second browser batch to append to doc_updates", func() (int64, bool) {
-			head := readHeadVersion(t, database, art.ID)
+			head := readHeadVersion(t, ctx, database, art.ID)
 			return head, head > headAfter
 		})
-		headSecond := readHeadVersion(t, database, art.ID)
+		headSecond := readHeadVersion(t, ctx, database, art.ID)
 		notes = listener.collect(t)
 		requireRoomState(t, "browser batch from existing row", readRoomState(t, database, art.ID), 0, headSecond, false)
 		requireHeadAnnouncement(t, "browser batch from existing row", headPayloadsFor(t, notes, art.ID), 0, headSecond)
@@ -402,7 +411,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		if err != nil {
 			t.Fatalf("AppendParkedUpdate: %v", err)
 		}
-		headAfter := readHeadVersion(t, database, art.ID)
+		headAfter := readHeadVersion(t, ctx, database, art.ID)
 		if int64(v) != headAfter {
 			t.Fatalf("AppendParkedUpdate version = %d, headVersion = %d", v, headAfter)
 		}
@@ -434,7 +443,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatalf("commit AppendUpdateTx: %v", err)
 		}
-		headAfter := readHeadVersion(t, database, art.ID)
+		headAfter := readHeadVersion(t, ctx, database, art.ID)
 		if int64(v) != headAfter {
 			t.Fatalf("AppendUpdateTx version = %d, headVersion = %d", v, headAfter)
 		}
@@ -459,7 +468,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		if resp.Code != http.StatusOK {
 			t.Fatalf("api edit: status=%d body=%s", resp.Code, resp.Body.String())
 		}
-		headAfter := readHeadVersion(t, database, art.ID)
+		headAfter := readHeadVersion(t, ctx, database, art.ID)
 		notes := listener.collect(t)
 		requireRoomState(t, "api edit", readRoomState(t, database, art.ID), 0, headAfter, false)
 		requireHeadAnnouncement(t, "api edit", headPayloadsFor(t, notes, art.ID), 0, headAfter)
@@ -480,7 +489,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		if rebuilt.Code != http.StatusOK {
 			t.Fatalf("rebuild route (no row): status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
 		}
-		head1 := readHeadVersion(t, database, art.ID)
+		head1 := readHeadVersion(t, ctx, database, art.ID)
 		notes := listener.collect(t)
 		requireRoomState(t, "rebuild route from no row", readRoomState(t, database, art.ID), 1, head1, false)
 		requireHeadAnnouncement(t, "rebuild route from no row", headPayloadsFor(t, notes, art.ID), 1, head1)
@@ -491,7 +500,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		if rebuilt2.Code != http.StatusOK {
 			t.Fatalf("rebuild route (second): status=%d body=%s", rebuilt2.Code, rebuilt2.Body.String())
 		}
-		head2 := readHeadVersion(t, database, art.ID)
+		head2 := readHeadVersion(t, ctx, database, art.ID)
 		notes = listener.collect(t)
 		requireRoomState(t, "rebuild route from row (1, h)", readRoomState(t, database, art.ID), 2, head2, false)
 		requireHeadAnnouncement(t, "rebuild route from row (1, h)", headPayloadsFor(t, notes, art.ID), 2, head2)
@@ -507,7 +516,6 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		if _, err := database.Pool.Exec(ctx, `update doc_updates set update = $2 where artifact_id = $1`, art.ID, nearCap); err != nil {
 			t.Fatalf("seed near-cap history: %v", err)
 		}
-		nearCap = nil
 		clearRoomState(t, database, art.ID)
 		listener := listenDocChannels(t, database)
 
@@ -527,7 +535,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		if retiredCount == 0 {
 			t.Fatalf("upload wrote no doc_retired_clients rows; upload did not take the rebuildUpload path")
 		}
-		headAfter := readHeadVersion(t, database, art.ID)
+		headAfter := readHeadVersion(t, ctx, database, art.ID)
 		notes := listener.collect(t)
 		requireRoomState(t, "upload rebuild", readRoomState(t, database, art.ID), 1, headAfter, false)
 		requireHeadAnnouncement(t, "upload rebuild", headPayloadsFor(t, notes, art.ID), 1, headAfter)
@@ -565,9 +573,10 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		}
 		holderPID := int32(holderConn.PgConn().PID())
 
+		pruneState := makeDocUpdate(t, 51, "First.\n")
 		pruneErr := make(chan error, 1)
 		go func() {
-			pruneErr <- versioned.PruneAfter(ctx, art.ID, persistence.Version(1), makeDocUpdate(t, 51, "First.\n"))
+			pruneErr <- versioned.PruneAfter(ctx, art.ID, persistence.Version(1), pruneState)
 		}()
 
 		// Wait until tx 2 is queued behind our row lock on doc_updates.
@@ -590,7 +599,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		if ceiling, ok := readCheckpointCeiling(t, database, art.ID); !ok || ceiling != 1 {
 			t.Fatalf("after prune tx 1: checkpoint = (%d, %t), want (1, true)", ceiling, ok)
 		}
-		if head := readHeadVersion(t, database, art.ID); head != 1 {
+		if head := readHeadVersion(t, ctx, database, art.ID); head != 1 {
 			t.Fatalf("after prune tx 1: headVersion = %d, want 1", head)
 		}
 		tx1Notes := listener.collect(t)
@@ -613,7 +622,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		if _, ok := readCheckpointCeiling(t, database, art.ID); ok {
 			t.Fatalf("after prune tx 2: doc_checkpoints row still stands")
 		}
-		if head := readHeadVersion(t, database, art.ID); head != 1 {
+		if head := readHeadVersion(t, ctx, database, art.ID); head != 1 {
 			t.Fatalf("after prune tx 2: headVersion = %d, want 1", head)
 		}
 		tx2Notes := listener.collect(t)
@@ -632,7 +641,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		if err := versioned.Delete(ctx, art.ID); err != nil {
 			t.Fatalf("Delete (no row): %v", err)
 		}
-		if head := readHeadVersion(t, database, art.ID); head != 0 {
+		if head := readHeadVersion(t, ctx, database, art.ID); head != 0 {
 			t.Fatalf("headVersion after Delete = %d, want 0", head)
 		}
 		notes := listener.collect(t)
@@ -722,7 +731,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 		issue := createArtifactIssue(t, handler)
 		art := newDocument(t, handler, issue.Key, "snapshot.md", "Snapshot text.\n")
-		headBefore := readHeadVersion(t, database, art.ID)
+		headBefore := readHeadVersion(t, ctx, database, art.ID)
 		requireRoomState(t, "document creation before snapshot", readRoomState(t, database, art.ID), 0, headBefore, false)
 
 		listener := listenDocChannels(t, database)
@@ -747,7 +756,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		if edited.Code != http.StatusOK {
 			t.Fatalf("edit before compaction: status=%d body=%s", edited.Code, edited.Body.String())
 		}
-		headBefore := readHeadVersion(t, database, art.ID)
+		headBefore := readHeadVersion(t, ctx, database, art.ID)
 		requireRoomState(t, "edit before compaction", readRoomState(t, database, art.ID), 0, headBefore, false)
 
 		listener := listenDocChannels(t, database)
@@ -796,7 +805,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		if _, ok := readCheckpointCeiling(t, database, art.ID); ok {
 			t.Fatalf("checkpoint still present after CaptureSnapshot recovery")
 		}
-		if head := readHeadVersion(t, database, art.ID); head != 1 {
+		if head := readHeadVersion(t, ctx, database, art.ID); head != 1 {
 			t.Fatalf("headVersion after recovery = %d, want 1", head)
 		}
 		notes := listener.collect(t)
@@ -807,19 +816,19 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 	})
 
 	t.Run("rollback", func(t *testing.T) {
-		assertUnchangedAfterRollback := func(t *testing.T, what string, database *store.Store, listener *docNotifyListener, artID string, rowBefore roomStateRow, headBefore int64, countBefore int, cpBefore bool) {
+		assertUnchangedAfterRollback := func(t *testing.T, what string, database *store.Store, listener *docNotifyListener, artID string, rowBefore roomStateRow, headBefore int64, countBefore int) {
 			t.Helper()
-			if rowAfter := readRoomState(t, database, artID); rowAfter != rowBefore {
+			if rowAfter := readRoomState(t, database, artID); !rowAfter.same(rowBefore) {
 				t.Fatalf("%s rollback: doc_room_state changed from %+v to %+v", what, rowBefore, rowAfter)
 			}
-			if headAfter := readHeadVersion(t, database, artID); headAfter != headBefore {
+			if headAfter := readHeadVersion(t, ctx, database, artID); headAfter != headBefore {
 				t.Fatalf("%s rollback: headVersion changed from %d to %d", what, headBefore, headAfter)
 			}
-			if countAfter := readUpdateCount(t, database, artID); countAfter != countBefore {
+			if countAfter := storedUpdateCount(t, database, artID); countAfter != countBefore {
 				t.Fatalf("%s rollback: doc_updates count changed from %d to %d", what, countBefore, countAfter)
 			}
-			if _, cpAfter := readCheckpointCeiling(t, database, artID); cpAfter != cpBefore {
-				t.Fatalf("%s rollback: doc_checkpoints presence changed from %t to %t", what, cpBefore, cpAfter)
+			if _, cpAfter := readCheckpointCeiling(t, database, artID); cpAfter {
+				t.Fatalf("%s rollback: doc_checkpoints holds a row for the document where none stood before", what)
 			}
 			notes := listener.collect(t)
 			if got := headPayloadsFor(t, notes, artID); len(got) != 0 {
@@ -840,8 +849,8 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			peer := connectBrowserPeer(t, docService, art.ID)
 			listener := listenDocChannels(t, database)
 			rowBefore := readRoomState(t, database, art.ID)
-			headBefore := readHeadVersion(t, database, art.ID)
-			countBefore := readUpdateCount(t, database, art.ID)
+			headBefore := readHeadVersion(t, ctx, database, art.ID)
+			countBefore := storedUpdateCount(t, database, art.ID)
 
 			setAbortRoomState(t, database, art.ID, true)
 			peer.appendParagraph(t, "Should roll back.\n")
@@ -856,15 +865,15 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 					return "peer ended", true
 				default:
 				}
-				if readHeadVersion(t, database, art.ID) > headBefore {
+				if readHeadVersion(t, ctx, database, art.ID) > headBefore {
 					return "committed past head", true
 				}
 				return "waiting", false
 			})
 			if !ended {
-				t.Fatalf("browser batch rollback: peer socket stayed open and doc_updates advanced to %d (deferred trigger on doc_room_state did not fire)", readHeadVersion(t, database, art.ID))
+				t.Fatalf("browser batch rollback: peer socket stayed open and doc_updates advanced to %d (deferred trigger on doc_room_state did not fire)", readHeadVersion(t, ctx, database, art.ID))
 			}
-			assertUnchangedAfterRollback(t, "browser batch", database, listener, art.ID, rowBefore, headBefore, countBefore, false)
+			assertUnchangedAfterRollback(t, "browser batch", database, listener, art.ID, rowBefore, headBefore, countBefore)
 		})
 
 		t.Run("parked append", func(t *testing.T) {
@@ -875,15 +884,15 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			clearRoomState(t, database, art.ID)
 			listener := listenDocChannels(t, database)
 			rowBefore := readRoomState(t, database, art.ID)
-			headBefore := readHeadVersion(t, database, art.ID)
-			countBefore := readUpdateCount(t, database, art.ID)
+			headBefore := readHeadVersion(t, ctx, database, art.ID)
+			countBefore := storedUpdateCount(t, database, art.ID)
 
 			setAbortRoomState(t, database, art.ID, true)
 			versioned := docs.NewPgVersioned(database)
 			if _, err := versioned.AppendParkedUpdate(ctx, art.ID, makeDocUpdate(t, 81, "Parked.\n")); err == nil {
 				t.Fatalf("AppendParkedUpdate succeeded under deferred doc_room_state abort trigger, want error")
 			}
-			assertUnchangedAfterRollback(t, "parked append", database, listener, art.ID, rowBefore, headBefore, countBefore, false)
+			assertUnchangedAfterRollback(t, "parked append", database, listener, art.ID, rowBefore, headBefore, countBefore)
 		})
 
 		t.Run("append outside a ledger", func(t *testing.T) {
@@ -894,8 +903,8 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			clearRoomState(t, database, art.ID)
 			listener := listenDocChannels(t, database)
 			rowBefore := readRoomState(t, database, art.ID)
-			headBefore := readHeadVersion(t, database, art.ID)
-			countBefore := readUpdateCount(t, database, art.ID)
+			headBefore := readHeadVersion(t, ctx, database, art.ID)
+			countBefore := storedUpdateCount(t, database, art.ID)
 
 			setAbortRoomState(t, database, art.ID, true)
 			versioned := docs.NewPgVersioned(database)
@@ -909,7 +918,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			if appendErr == nil && commitErr == nil {
 				t.Fatalf("AppendUpdateTx + Commit succeeded under deferred doc_room_state abort trigger, want error")
 			}
-			assertUnchangedAfterRollback(t, "append outside a ledger", database, listener, art.ID, rowBefore, headBefore, countBefore, false)
+			assertUnchangedAfterRollback(t, "append outside a ledger", database, listener, art.ID, rowBefore, headBefore, countBefore)
 		})
 
 		t.Run("api edit", func(t *testing.T) {
@@ -920,8 +929,8 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			clearRoomState(t, database, art.ID)
 			listener := listenDocChannels(t, database)
 			rowBefore := readRoomState(t, database, art.ID)
-			headBefore := readHeadVersion(t, database, art.ID)
-			countBefore := readUpdateCount(t, database, art.ID)
+			headBefore := readHeadVersion(t, ctx, database, art.ID)
+			countBefore := storedUpdateCount(t, database, art.ID)
 
 			setAbortRoomState(t, database, art.ID, true)
 			resp := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+art.ID+"/edits", map[string]any{
@@ -930,7 +939,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			if resp.Code == http.StatusOK {
 				t.Fatalf("api edit succeeded (200) under deferred doc_room_state abort trigger, want error")
 			}
-			assertUnchangedAfterRollback(t, "api edit", database, listener, art.ID, rowBefore, headBefore, countBefore, false)
+			assertUnchangedAfterRollback(t, "api edit", database, listener, art.ID, rowBefore, headBefore, countBefore)
 		})
 
 		t.Run("rebuild route", func(t *testing.T) {
@@ -941,8 +950,8 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			clearRoomState(t, database, art.ID)
 			listener := listenDocChannels(t, database)
 			rowBefore := readRoomState(t, database, art.ID)
-			headBefore := readHeadVersion(t, database, art.ID)
-			countBefore := readUpdateCount(t, database, art.ID)
+			headBefore := readHeadVersion(t, ctx, database, art.ID)
+			countBefore := storedUpdateCount(t, database, art.ID)
 
 			setAbortRoomState(t, database, art.ID, true)
 			broken.failNextLoad(art.ID)
@@ -950,7 +959,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			if resp.Code == http.StatusOK {
 				t.Fatalf("rebuild route succeeded (200) under deferred doc_room_state abort trigger, want error")
 			}
-			assertUnchangedAfterRollback(t, "rebuild route", database, listener, art.ID, rowBefore, headBefore, countBefore, false)
+			assertUnchangedAfterRollback(t, "rebuild route", database, listener, art.ID, rowBefore, headBefore, countBefore)
 		})
 
 		t.Run("upload rebuild", func(t *testing.T) {
@@ -962,12 +971,11 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			if _, err := database.Pool.Exec(ctx, `update doc_updates set update = $2 where artifact_id = $1`, art.ID, nearCap); err != nil {
 				t.Fatalf("seed near-cap history: %v", err)
 			}
-			nearCap = nil
 			clearRoomState(t, database, art.ID)
 			listener := listenDocChannels(t, database)
 			rowBefore := readRoomState(t, database, art.ID)
-			headBefore := readHeadVersion(t, database, art.ID)
-			countBefore := readUpdateCount(t, database, art.ID)
+			headBefore := readHeadVersion(t, ctx, database, art.ID)
+			countBefore := storedUpdateCount(t, database, art.ID)
 
 			setAbortRoomState(t, database, art.ID, true)
 			resp := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
@@ -976,7 +984,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			if resp.Code == http.StatusOK || resp.Code == http.StatusCreated {
 				t.Fatalf("upload rebuild succeeded (%d) under deferred doc_room_state abort trigger, want error", resp.Code)
 			}
-			assertUnchangedAfterRollback(t, "upload rebuild", database, listener, art.ID, rowBefore, headBefore, countBefore, false)
+			assertUnchangedAfterRollback(t, "upload rebuild", database, listener, art.ID, rowBefore, headBefore, countBefore)
 		})
 
 		t.Run("prune tx 1", func(t *testing.T) {
@@ -991,14 +999,14 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			clearRoomState(t, database, art.ID)
 			listener := listenDocChannels(t, database)
 			rowBefore := readRoomState(t, database, art.ID)
-			headBefore := readHeadVersion(t, database, art.ID)
-			countBefore := readUpdateCount(t, database, art.ID)
+			headBefore := readHeadVersion(t, ctx, database, art.ID)
+			countBefore := storedUpdateCount(t, database, art.ID)
 
 			setAbortRoomState(t, database, art.ID, true)
 			if err := versioned.PruneAfter(ctx, art.ID, persistence.Version(1), makeDocUpdate(t, 84, "First.\n")); err == nil {
 				t.Fatalf("PruneAfter tx 1 succeeded under deferred doc_room_state abort trigger, want error")
 			}
-			assertUnchangedAfterRollback(t, "prune tx 1", database, listener, art.ID, rowBefore, headBefore, countBefore, false)
+			assertUnchangedAfterRollback(t, "prune tx 1", database, listener, art.ID, rowBefore, headBefore, countBefore)
 		})
 
 		t.Run("prune tx 2", func(t *testing.T) {
@@ -1022,10 +1030,10 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			if ceiling, ok := readCheckpointCeiling(t, database, art.ID); !ok || ceiling != 1 {
 				t.Fatalf("after prune tx 2 rollback: checkpoint = (%d, %t), want (1, true)", ceiling, ok)
 			}
-			if count := readUpdateCount(t, database, art.ID); count != 2 {
+			if count := storedUpdateCount(t, database, art.ID); count != 2 {
 				t.Fatalf("after prune tx 2 rollback: doc_updates count = %d, want 2 (tx 2 delete rolled back)", count)
 			}
-			if head := readHeadVersion(t, database, art.ID); head != 1 {
+			if head := readHeadVersion(t, ctx, database, art.ID); head != 1 {
 				t.Fatalf("after prune tx 2 rollback: headVersion = %d, want 1", head)
 			}
 			requireRoomState(t, "after prune tx 2 rollback", readRoomState(t, database, art.ID), 1, 1, false)
@@ -1045,15 +1053,15 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			clearRoomState(t, database, art.ID)
 			listener := listenDocChannels(t, database)
 			rowBefore := readRoomState(t, database, art.ID)
-			headBefore := readHeadVersion(t, database, art.ID)
-			countBefore := readUpdateCount(t, database, art.ID)
+			headBefore := readHeadVersion(t, ctx, database, art.ID)
+			countBefore := storedUpdateCount(t, database, art.ID)
 
 			setAbortRoomState(t, database, art.ID, true)
 			versioned := docs.NewPgVersioned(database)
 			if err := versioned.Delete(ctx, art.ID); err == nil {
 				t.Fatalf("Delete succeeded under deferred doc_room_state abort trigger, want error")
 			}
-			assertUnchangedAfterRollback(t, "history delete", database, listener, art.ID, rowBefore, headBefore, countBefore, false)
+			assertUnchangedAfterRollback(t, "history delete", database, listener, art.ID, rowBefore, headBefore, countBefore)
 		})
 
 		t.Run("removal", func(t *testing.T) {
@@ -1064,8 +1072,8 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			clearRoomState(t, database, art.ID)
 			listener := listenDocChannels(t, database)
 			rowBefore := readRoomState(t, database, art.ID)
-			headBefore := readHeadVersion(t, database, art.ID)
-			countBefore := readUpdateCount(t, database, art.ID)
+			headBefore := readHeadVersion(t, ctx, database, art.ID)
+			countBefore := storedUpdateCount(t, database, art.ID)
 
 			setAbortRoomState(t, database, art.ID, true)
 			resp := removeDocument(t, handler, art.ID)
@@ -1079,7 +1087,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			if !stillThere {
 				t.Fatalf("artifact %s was deleted despite doc_room_state rollback", art.ID)
 			}
-			assertUnchangedAfterRollback(t, "removal", database, listener, art.ID, rowBefore, headBefore, countBefore, false)
+			assertUnchangedAfterRollback(t, "removal", database, listener, art.ID, rowBefore, headBefore, countBefore)
 		})
 	})
 }
