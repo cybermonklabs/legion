@@ -30,6 +30,7 @@ import {
   createPhaseReminder,
   type EnvoyPublish,
   OWED_READ_BOUND_MS,
+  ompReminderSender,
 } from "@legion/pi-shared/phase-reminder";
 import {
   assistantRanTool,
@@ -316,11 +317,9 @@ export default function legionExtension(pi: PiApi): void {
     return noticePublisher;
   };
   const phaseReminder = createPhaseReminder({
-    sendReminder: (reminder) =>
-      pi.sendMessage(
-        { customType: "legion-phase-reminder", content: reminder, display: true },
-        { deliverAs: "steer", triggerTurn: true }
-      ),
+    // Sends the reminder and returns nothing: Oh My Pi's `pi.sendMessage` resolves only once the
+    // reminder's turn ends, and the architect's notice at the threshold must not wait for it.
+    sendReminder: ompReminderSender(pi),
     armTimer: (callback, delayMs) => paneContext?.setTimeout(callback, delayMs),
     saveEntry: (entry) => pi.appendEntry(PHASE_STALL_ENTRY, entry),
     claim: paneClaim,
@@ -783,7 +782,7 @@ export default function legionExtension(pi: PiApi): void {
         session.kind === "root-architect" ? session.tree : session.issue
       );
       if (recreatedNotice !== undefined) {
-        pi.sendMessage(workspaceRecreatedMessage(recreatedNotice), {
+        void pi.sendMessage(workspaceRecreatedMessage(recreatedNotice), {
           deliverAs: "steer",
           triggerTurn: false,
         });

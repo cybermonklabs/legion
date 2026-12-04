@@ -1665,7 +1665,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         : ({ dispatchMessageId } satisfies DispatchMessageCardDetails)),
     };
     if (deliverAs === "inert") {
-      pi.sendMessage(
+      void pi.sendMessage(
         {
           customType: "envoy-message",
           content,
@@ -1680,7 +1680,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       deliverAs === "aside",
       activeSessionContext
     );
-    pi.sendMessage(
+    void pi.sendMessage(
       { customType: "envoy-message", content, display: true, details: { ...known, ...details } },
       options
     );
@@ -1724,7 +1724,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
     },
     handNotice: (content) => {
-      pi.sendMessage(
+      void pi.sendMessage(
         { customType: "envoy-message", content, display: true, details: LOCAL_ENVOY_NOTICE },
         { deliverAs: "steer", triggerTurn: false }
       );
@@ -1962,7 +1962,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         // holds the report above, keyed on that message, so the stream leaves the copy out
         // (`DispatchMessageCardDetails`).
         if (handed) {
-          pi.sendMessage(
+          void pi.sendMessage(
             {
               content: shellCommandMessage(report),
               customType: "envoy-message",
@@ -4543,7 +4543,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     });
     // A notice to the model, through the tell gate.
     if (shuttingDown) return;
-    pi.sendMessage(
+    void pi.sendMessage(
       {
         customType: "envoy-message",
         content,
@@ -5988,7 +5988,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // `deliverAs: "nextTurn"` with `triggerTurn` is the host's documented form for a message
     // sent during prompt teardown; on the pin this steer produced exactly one continuation in
     // every interactive and RPC run, so it stays the channel `deliver` already uses.
-    pi.sendMessage(
+    void pi.sendMessage(
       { customType: ASK_REMINDER_MESSAGE, content: UNASKED_WAIT_REMINDER, display: false },
       { deliverAs: "steer", triggerTurn: true }
     );

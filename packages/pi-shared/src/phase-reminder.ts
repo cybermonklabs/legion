@@ -20,6 +20,7 @@ import {
   stepPhaseStall,
   type TurnEnd,
 } from "./phase-stall";
+import type { PiApi } from "./pi-types";
 import type { SessionActivityPhase } from "./session-activity";
 import type { StallLimits } from "./stall-limits";
 
@@ -72,8 +73,9 @@ export interface PhaseReminderDeps {
    * `legion-phase-reminder` custom type, steered, triggering a turn). A host whose delivery can
    * fail — the Claude Code host writes the reminder over the bridge's inbox — returns a promise
    * that rejects when the reminder did not reach the worker: no turn starts on it, so no settle
-   * will arm the next one, and the runner uncounts it and arms the next itself. A host that cannot
-   * fail that way (Oh My Pi's `pi.sendMessage` is synchronous) returns nothing. */
+   * will arm the next one, and the runner uncounts it and arms the next itself. Oh My Pi's sender
+   * (`ompReminderSender`) returns nothing: its `pi.sendMessage` resolves only once the turn it
+   * starts ends, and the runner awaits what this returns before it tells the architect. */
   readonly sendReminder: (reminder: string) => void | Promise<void>;
   /** The host's managed one-shot timer (`SessionContext.setTimeout`): it cannot be cancelled, so
    * every callback guards itself on the generation it was armed at. */
@@ -268,6 +270,24 @@ type OwedCheck = { readonly reminds: false } | { readonly reminds: true; readonl
  * architect notice either.
  */
 const UNREAD_CHECK: OwedCheck = { reminds: false };
+
+/**
+ * `PhaseReminderDeps.sendReminder` on Oh My Pi: one `legion-phase-reminder` custom message,
+ * steered, starting a turn, and nothing returned. Oh My Pi's `pi.sendMessage` resolves only once
+ * the turn it starts ends, and reports a failed send itself
+ * (`extensibility/extensions/types.ts:2270-2289` and `extensions/loader.ts:408-415` of Oh My Pi
+ * at `v18.18.6-sami.20261204-164134`). The runner awaits what the sender returns before it tells
+ * the architect, so a sender that handed that promise on would hold the notice at the threshold
+ * until the reminder's own turn had reset the count.
+ */
+export function ompReminderSender(pi: Pick<PiApi, "sendMessage">): (reminder: string) => void {
+  return (reminder) => {
+    void pi.sendMessage(
+      { customType: "legion-phase-reminder", content: reminder, display: true },
+      { deliverAs: "steer", triggerTurn: true }
+    );
+  };
+}
 
 export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   const boundMs = deps.owedBoundMs ?? OWED_READ_BOUND_MS;

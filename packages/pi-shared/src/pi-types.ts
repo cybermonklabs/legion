@@ -769,6 +769,14 @@ export interface HostSlashCommand {
 export interface PiApi {
   readonly zod: PiZod;
   readonly agents?: ExtensionAgentsApi;
+  /**
+   * Sends one custom message into the session. Oh My Pi returns a promise that resolves once the
+   * message is delivered and, for a turn this call starts, once that turn ends, and rejects when
+   * the send fails, which the host also reports itself (`extensibility/extensions/types.ts:2270-2289`
+   * and `extensions/loader.ts:408-415` of Oh My Pi at `v18.18.6-sami.20261204-164134`). So a caller
+   * that awaits it waits for the whole turn; one that only sends does not await it. A host or a
+   * test stand-in that delivers at once returns nothing.
+   */
   readonly sendMessage: (
     message:
       | {
@@ -788,7 +796,7 @@ export interface PiApi {
        *  stays; a host without the option ignores it. */
       readonly origin?: "outside" | "inside";
     }
-  ) => void;
+  ) => void | Promise<void>;
   /**
    * Sends a user prompt, exactly as Enter at the terminal does: idle, it starts a turn; streaming,
    * it steers. `deliverAs: "aside"` lands it at the next step without interrupting the running
