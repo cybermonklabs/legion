@@ -322,10 +322,13 @@ func newKeyedWriteGuard(t *testing.T) *keyedWriteGuard {
 
 // sourceRow is one row of the route table as its source declares it, for the guards that read
 // what a row's handler runs from that handler's source: the "<method> <pattern>" of every route the
-// server mounts it as, and the expression the row names its handler by.
+// server mounts it as, the expression the row names its handler by, and the expressions a
+// routeRow names what the keyed layer runs of its route by, outside the handler: its Replay,
+// Reread, RefuseKey and KeyedFor columns, each it states.
 type sourceRow struct {
 	names   []string
 	handler ast.Expr
+	keyed   []ast.Expr
 }
 
 // tableRowsInSource reads the table's routes from the source that declares them, since a handler
@@ -361,8 +364,8 @@ func tableRowsInSource(t *testing.T, graph *lockGraph) []sourceRow {
 	}
 	var rows []sourceRow
 	named := map[string]bool{}
-	add := func(declaring, method string, handler ast.Expr, columns bool, patterns ...string) {
-		row := sourceRow{handler: handler}
+	add := func(declaring, method string, handler ast.Expr, keyed []ast.Expr, columns bool, patterns ...string) {
+		row := sourceRow{handler: handler, keyed: keyed}
 		for _, pattern := range patterns {
 			name := method + " " + pattern
 			if isColumns, served := mounted[name]; served && isColumns == columns {
@@ -404,14 +407,20 @@ func tableRowsInSource(t *testing.T, graph *lockGraph) []sourceRow {
 				return
 			}
 			if kind == "routeRow" {
-				add(source.path, method, columns["Handler"], true, "/api/v1"+pattern, "/api/v2"+pattern)
+				var keyed []ast.Expr
+				for _, column := range []string{"Replay", "Reread", "RefuseKey", "KeyedFor"} {
+					if columns[column] != nil {
+						keyed = append(keyed, columns[column])
+					}
+				}
+				add(source.path, method, columns["Handler"], keyed, true, "/api/v1"+pattern, "/api/v2"+pattern)
 				return
 			}
 			patterns := []string{pattern}
 			if hook, ok := columns["TestHook"].(*ast.Ident); ok && hook.Name == "true" {
 				patterns = append(patterns, testHookV2Pattern(pattern))
 			}
-			add(source.path, method, columns["Handler"], false, patterns...)
+			add(source.path, method, columns["Handler"], nil, false, patterns...)
 		}
 		ast.Inspect(source.file, func(node ast.Node) bool {
 			literal, ok := node.(*ast.CompositeLit)

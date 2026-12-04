@@ -218,9 +218,10 @@ type routeDecl struct {
 	// the handler runs (gateCallerRule, gateCallerRuleLate). GET /api/v1 and `envoy-dispatch
 	// routes` list it as the route's auth and scopes.
 	Caller callerRule
-	// OwnerRules are the owner operations the route's handler may make (store.OwnerRule): the
-	// rule of each store.AsOwner, store.AsOwnerIn and store.QueueAsOwner it reaches, and each
-	// lookup of store.OwnerLookups a statement of it calls. v1Route copies them onto the mounted
+	// OwnerRules are the owner operations the route's handler, and the replay, reread and refuse
+	// the keyed layer runs of it (keyedRoute.underOwnerRules), may make (store.OwnerRule): the
+	// rule of each store.AsOwner, store.AsOwnerIn and store.QueueAsOwner they reach, and each
+	// lookup of store.OwnerLookups a statement of them calls. v1Route copies them onto the mounted
 	// route as it copies Caller.
 	OwnerRules []store.OwnerRule
 

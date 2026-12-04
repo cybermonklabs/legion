@@ -363,7 +363,7 @@ func checkQueuedOwnerLookups(ctx context.Context, queued []*pgx.QueuedQuery) err
 // the as-of shadows' lookups, OwnerAsOfShadows. It answers nil where they name every lookup sql
 // calls, and at once, reading nothing, where ctx carries no rules (the server's own work). The
 // request pool asks it of each statement it sends under a viewer, as written or as asof.Bind bound
-// it, before the statement is sent (sendPipeline, trackedTx).
+// it, before the statement is sent (sendPipeline, checkedTx).
 //
 // It reads sql once and allocates nothing: for each '(' it reads the identifier before it, past
 // white space and a closing quote, and, where that identifier starts dispatch_ in any case and at

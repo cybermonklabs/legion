@@ -289,9 +289,10 @@ func withLayerOwnerRules(ctx context.Context, layer string) context.Context {
 // withRouteOwnerRules serves handler on a context that carries rules, the owner operations the
 // declaration of the mount named name says its handler may make (routeDecl.OwnerRules,
 // routeRow.OwnerRules, socketMounts), so each one the declaration does not name fails when it runs
-// (store.ErrOwnerRuleNotNamed). routeHandler wraps the route's handler in it and nothing else, so
-// no layer of the chain runs under the route's rules, and the live socket's chain wraps the
-// socket's server in the socket's. Work the handler starts keeps the rules, detached work
+// (store.ErrOwnerRuleNotNamed). routeHandler wraps the route's handler in it and no layer, so no
+// layer's own work runs under the route's rules; the keyed layer runs the route's replay, reread
+// and refuse under the same rules (keyedRoute.underOwnerRules), and the live socket's chain wraps
+// the socket's server in the socket's. Work the handler starts keeps the rules, detached work
 // (context.WithoutCancel) included, since it keeps the context's values.
 func withRouteOwnerRules(name string, rules []store.OwnerRule, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -272,6 +274,132 @@ func TestAnOwnerOperationTheRouteDoesNotNameFails(t *testing.T) {
 				t.Errorf("%s: %s with no owner rules on its context, the server's own work, failed: %v", deployment.name, operation.name, err)
 			} else if tracer.sent.Load() == before {
 				t.Errorf("%s: %s with no owner rules on its context ran and sent no statement of it", deployment.name, operation.name)
+			}
+		}
+	}
+}
+
+// TestAKeyedRepeatIsHeldToItsRoutesOwnerRules: what the keyed layer runs of a route outside its
+// handler runs under the route's owner rules, as the handler does (keyedRoute.underOwnerRules):
+// the replay that answers a repeat of a write that committed a recovery point, the reread that
+// answers a repeat whose kept answer is a post, and the refuse that answers a refusal the layer
+// decides itself, here a key reused for another request. Each, and the handler of the write it
+// repeats, makes store.AsOwner under store.OwnerProjectOf (ownerRulesOperations) on a keyed route
+// mounted as register mounts one (routeHandler): on a route that names the rule it runs and sends
+// its statement; on one that names store.OwnerSessionTie alone it fails with the refusal the
+// handler's own operation gets there, store.ErrOwnerRuleNotNamed naming the route and the rule,
+// and sends nothing.
+func TestAKeyedRepeatIsHeldToItsRoutesOwnerRules(t *testing.T) {
+	t.Parallel()
+	tracer := &ownerRulesTracer{}
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{tracer: tracer})
+	request := served.deps.Store
+	operation := ownerRulesOperations[0]
+	notRun := errors.New("the keyed function did not run")
+	// answer makes the operation, records what it answered in ran, and answers status.
+	answer := func(ran *error, status int, w http.ResponseWriter, r *http.Request) {
+		*ran = operation.run(r.Context(), request)
+		w.WriteHeader(status)
+	}
+	written := map[string]string{"write": "first"}
+	functions := []struct {
+		name string
+		set  func(row *routeRow, ran *error)
+		// repeat is the body sent under the first request's key, and status what the function
+		// answers it.
+		repeat map[string]string
+		status int
+	}{
+		{"the replay of a recovery point", func(row *routeRow, ran *error) {
+			row.Replay = func(w http.ResponseWriter, r *http.Request, _ json.RawMessage, _ []byte) {
+				answer(ran, http.StatusOK, w, r)
+			}
+		}, written, http.StatusOK},
+		{"the reread of a kept post", func(row *routeRow, ran *error) {
+			row.Reread = func(_ *server, w http.ResponseWriter, r *http.Request, _ string, _ int, _ []byte) {
+				answer(ran, http.StatusOK, w, r)
+			}
+		}, written, http.StatusOK},
+		{"the refuse of a reused key", func(row *routeRow, ran *error) {
+			row.RefuseKey = func(w http.ResponseWriter, r *http.Request, _ error, _ json.RawMessage) {
+				answer(ran, http.StatusUnprocessableEntity, w, r)
+			}
+		}, map[string]string{"write": "another"}, http.StatusUnprocessableEntity},
+	}
+	routes := []struct {
+		name  string
+		rules []store.OwnerRule
+		// lacks is the rule the route does not name, "" where it names the operation's.
+		lacks store.OwnerRule
+	}{
+		{"named", []store.OwnerRule{store.OwnerProjectOf}, ""},
+		{"unnamed", []store.OwnerRule{store.OwnerSessionTie}, store.OwnerProjectOf},
+	}
+	for index, function := range functions {
+		for _, mounted := range routes {
+			pattern := "/api/v2/_test/owner-rules/keyed-" + strconv.Itoa(index) + "/" + mounted.name
+			name := function.name + " on POST " + pattern
+			// The handler makes the operation, commits a recovery point and answers a post, so a
+			// repeat of it is answered by the replay where the route has one, and by the reread
+			// otherwise.
+			post := uuid.NewString()
+			var first error
+			ran := notRun
+			row := routeRow{
+				Method: http.MethodPost, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}, OwnerRules: mounted.rules,
+				Scope: scopeDeployment, BodyLimit: jsonBodyLimit,
+				Handler: func(w http.ResponseWriter, r *http.Request) {
+					first = operation.run(r.Context(), request)
+					tx, err := request.Pool.Begin(r.Context())
+					if err != nil {
+						served.writeHandlerError(w, r, err)
+						return
+					}
+					defer tx.Rollback(context.WithoutCancel(r.Context()))
+					if err := bindRequestKeyRecovery(r.Context(), tx, commentRecovery{CommentID: post}); err != nil {
+						served.writeHandlerError(w, r, err)
+						return
+					}
+					if err := tx.Commit(r.Context()); err != nil {
+						served.writeHandlerError(w, r, err)
+						return
+					}
+					WriteJSON(w, http.StatusCreated, map[string]string{"id": post, "body": "the post the write made"})
+				},
+			}
+			function.set(&row, &ran)
+			handler := served.routeHandler(apiRoute{routeRow: row, Version: apiV2})
+			key := "owner-rules-keyed-" + strconv.Itoa(index) + "-" + mounted.name
+			if response := keyedRequest(t, handler, http.MethodPost, pattern, written, "alice", key); response.Code != http.StatusCreated {
+				t.Errorf("%s: the first request answered %d %s, want the handler's 201", name, response.Code, strings.TrimSpace(response.Body.String()))
+				continue
+			}
+			before := tracer.sent.Load()
+			response := keyedRequest(t, handler, http.MethodPost, pattern, function.repeat, "alice", key)
+			sent := tracer.sent.Load() - before
+			if response.Code != function.status || errors.Is(ran, notRun) {
+				t.Errorf("%s: the repeat answered %d %s, and the function ran: %t; want it answered by the function, %d",
+					name, response.Code, strings.TrimSpace(response.Body.String()), !errors.Is(ran, notRun), function.status)
+				continue
+			}
+			if mounted.lacks == "" {
+				if ran != nil || first != nil {
+					t.Errorf("%s: the route names the operation's rule, and it failed: in the handler %v, in the function %v", name, first, ran)
+				} else if sent == 0 {
+					t.Errorf("%s: the operation ran and sent no statement of it", name)
+				}
+				continue
+			}
+			switch {
+			case !errors.Is(ran, store.ErrOwnerRuleNotNamed):
+				t.Errorf("%s: the route does not name %q, and the function's operation answered %v, want store.ErrOwnerRuleNotNamed",
+					name, string(mounted.lacks), ran)
+			case first == nil || ran.Error() != first.Error():
+				t.Errorf("%s: the function's operation was refused %q, and the handler's %v; want the one refusal", name, ran.Error(), first)
+			case !strings.Contains(ran.Error(), "POST "+pattern) || !strings.Contains(ran.Error(), strconv.Quote(string(mounted.lacks))):
+				t.Errorf("%s: the refusal %q names the route POST %s and the rule it lacks, %q", name, ran.Error(), pattern, string(mounted.lacks))
+			case sent != 0:
+				t.Errorf("%s: the operation was refused, and %d statements of it were sent", name, sent)
 			}
 		}
 	}

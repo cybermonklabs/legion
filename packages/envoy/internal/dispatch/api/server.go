@@ -1379,10 +1379,11 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	// The route's owner rules ride the context of its handler alone (withRouteOwnerRules,
-	// route_callers.go): each owner operation the handler makes is held to the route's declaration,
-	// and no layer of the chain runs under them, since a layer that makes owner operations names
-	// its own (layerOwnerRules).
+	// The route's owner rules ride the context of its handler (withRouteOwnerRules,
+	// route_callers.go), and of its replay, reread and refuse, which the keyed layer runs
+	// (keyedRoute.underOwnerRules): each owner operation of the route's own code is held to the
+	// route's declaration. No layer's own work runs under them, since a layer that makes owner
+	// operations names its own (layerOwnerRules).
 	handler := withRouteOwnerRules(route.Method+" "+route.Pattern, route.OwnerRules, route.Handler)
 	if decoder != nil {
 		// Just around the handler, inside the keyed layer that spools an upload's body as it

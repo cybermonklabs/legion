@@ -43,17 +43,18 @@ const (
 // declaration names, for a declaration nothing mounts, and for a declaration that states no caller
 // rule (callerUndeclared).
 //
-// The subtest owner operations walks, for each declaration, what its handler runs, through the
-// copy-lock guard's call graph (ownerEdgeWalk), to each owner operation it reaches: each call of
-// store.AsOwner, store.AsOwnerIn and store.QueueAsOwner, with the rule the call names, and each
-// statement that calls a lookup of store.OwnerLookups, dispatch_<name>(...), whose rule is the
-// lookup's name. A row of as_of kind asOfAnswers reaches the as-of shadows besides, which
-// asof.Bind puts in front of each statement it sends under the request's cut. It fails for an
-// operation reached whose rule the declaration does not name, or whose rule the walk cannot read,
-// and for a rule the declaration names that nothing reached runs. Each declaration is walked on its
-// own, so two routes whose handlers share one helper are told apart: a rule taken off one of them
-// fails that route alone. It prints each call of the three helpers in the module with the routes
-// that reach it, and its counts.
+// The subtest owner operations walks, for each declaration, what its handler runs, and on a keyed
+// route what the keyed layer runs of it under its rules - its replay, reread and refuse
+// (keyedRouteFunctionsInSource) - through the copy-lock guard's call graph (ownerEdgeWalk), to
+// each owner operation it reaches: each call of store.AsOwner, store.AsOwnerIn and
+// store.QueueAsOwner, with the rule the call names, and each statement that calls a lookup of
+// store.OwnerLookups, dispatch_<name>(...), whose rule is the lookup's name. A row of as_of kind
+// asOfAnswers reaches the as-of shadows besides, which asof.Bind puts in front of each statement it
+// sends under the request's cut. It fails for an operation reached whose rule the declaration does
+// not name, or whose rule the walk cannot read, and for a rule the declaration names that nothing
+// reached runs. Each declaration is walked on its own, so two routes whose handlers share one
+// helper are told apart: a rule taken off one of them fails that route alone. It prints each call
+// of the three helpers in the module with the routes that reach it, and its counts.
 func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 	t.Parallel()
 	mounts := routeCallerMounts(t)
@@ -111,7 +112,8 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 		walk := newOwnerEdgeWalk(graph)
 		handlers := routeTableHandlers(t, graph, func(string) bool { return true })
 		maps.Copy(handlers, socketHandlersInSource(t, graph))
-		walked, reaching, edges := 0, 0, 0
+		keyed := keyedRouteFunctionsInSource(t, graph)
+		walked, reaching, edges, keyedWalked := 0, 0, 0, 0
 		routesAt := map[string][]string{}
 		for _, mount := range mounts {
 			if mount.socket && declaredSocket(mount.pattern).Handler == nil {
@@ -129,6 +131,10 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 				continue
 			}
 			walked++
+			if functions := keyed[mount.name()]; len(functions) > 0 {
+				keyedWalked++
+				bodies = append(slices.Clone(bodies), functions...)
+			}
 			reached := walk.reach(bodies)
 			if mount.answersAsOf {
 				reached = append(reached, asOfShadowsEdge)
@@ -159,12 +165,12 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 				t.Logf("%s is reached by %d routes: %s", site, len(routesAt[site]), strings.Join(routesAt[site], ", "))
 			}
 		}
-		t.Logf("no route's handler reaches %d of the module's calls of the three helpers (a layer's, or the server's own work):\n\t%s",
+		t.Logf("no route's handler, replay, reread or refuse reaches %d of the module's calls of the three helpers (a layer's, or the server's own work):\n\t%s",
 			len(unreached), strings.Join(unreached, "\n\t"))
-		t.Logf("walked %d of %d declarations (%d sockets declared); %d reach an owner operation, %d route-operation edges in all; "+
-			"the module makes %d calls of store.AsOwner, store.AsOwnerIn and store.QueueAsOwner, %d of them reached; "+
+		t.Logf("walked %d of %d declarations (%d sockets declared), %d of them from their keyed functions too; %d reach an owner operation, "+
+			"%d route-operation edges in all; the module makes %d calls of store.AsOwner, store.AsOwnerIn and store.QueueAsOwner, %d of them reached; "+
 			"%d operation sites reached in all; store.OwnerLookups holds %d lookups",
-			walked, len(mounts), len(socketMounts), reaching, edges, len(sites), len(sites)-len(unreached), len(routesAt), len(store.OwnerLookups))
+			walked, len(mounts), len(socketMounts), keyedWalked, reaching, edges, len(sites), len(sites)-len(unreached), len(routesAt), len(store.OwnerLookups))
 	})
 }
 
@@ -500,6 +506,174 @@ func socketHandlersInSource(t *testing.T, graph *lockGraph) map[string][]*lockFu
 	live := http.MethodGet + " " + liveSocketPattern
 	handlers[live] = append(handlers[live], views...)
 	return handlers
+}
+
+// keyedRouteFunctionsInSource is, for every keyed route of the table (keyedRouteNames), by
+// "<method> <pattern>", the bodies of what the keyed layer runs of the route outside its handler,
+// under the route's owner rules (keyedRoute.underOwnerRules): a routeRow's Replay, Reread,
+// RefuseKey and KeyedFor columns (sourceRow.keyed), and for a route file's declaration its entry
+// of keyedReplays and of keyedRereads, which v1Route copies onto the route. Each is read as the
+// functions the layer runs when it calls what the column holds: a function it names; a call's
+// callee and the functions the call hands it (replayRecovered, whose closure runs the replay it
+// wraps); each field of a keyedRoute literal; and, in place of a function that returns a
+// keyedRoute, each field of each keyedRoute it returns. Such a function only builds or chooses the
+// keyedRoute: statusChangeKeyedRoute, and the issue PATCH's KeyedFor (patchIssueKeyedRoute), which
+// the layer calls outside the rules to choose the keyedRoute that serves the request. A keyed
+// route that holds one of those functions at run time and has none read here fails, so a
+// declaration the read misses is never left out of the walk.
+func keyedRouteFunctionsInSource(t *testing.T, graph *lockGraph) map[string][]*lockFunction {
+	t.Helper()
+	keyed := keyedRouteNames()
+	objects := map[*lockFunction]*types.Func{}
+	for object, fn := range graph.declared {
+		objects[fn] = object
+	}
+	// routeResult is the index of fn's result of type keyedRoute, or -1 where it returns none.
+	routeResult := func(fn *lockFunction) int {
+		object := objects[fn]
+		if object == nil {
+			return -1
+		}
+		results := object.Signature().Results()
+		for index := range results.Len() {
+			if named, ok := results.At(index).Type().(*types.Named); ok && named.Obj().Name() == "keyedRoute" {
+				return index
+			}
+		}
+		return -1
+	}
+	var runs func(expression ast.Expr) []*lockFunction
+	// returned is, by function that returns a keyedRoute, what the keyedRoutes it returns hold,
+	// read once.
+	returned := map[*lockFunction][]*lockFunction{}
+	// run is functions as the layer runs them: each function itself, but one that returns a
+	// keyedRoute, which stands for what each keyedRoute it returns holds.
+	run := func(functions []*lockFunction) []*lockFunction {
+		var ran []*lockFunction
+		for _, fn := range functions {
+			index := routeResult(fn)
+			if index < 0 {
+				ran = append(ran, fn)
+				continue
+			}
+			held, read := returned[fn]
+			if !read {
+				// A function that returns its own keyedRoute again, through another, adds nothing
+				// further.
+				returned[fn] = nil
+				ast.Inspect(fn.body, func(node ast.Node) bool {
+					switch node := node.(type) {
+					case *ast.FuncLit:
+						return false
+					case *ast.ReturnStmt:
+						if index < len(node.Results) {
+							held = append(held, runs(node.Results[index])...)
+						}
+					}
+					return true
+				})
+				returned[fn] = held
+			}
+			ran = append(ran, held...)
+		}
+		return ran
+	}
+	runs = func(expression ast.Expr) []*lockFunction {
+		switch value := ast.Unparen(expression).(type) {
+		case *ast.CallExpr:
+			return run(graph.calleesAndPassed(value))
+		case *ast.CompositeLit:
+			var functions []*lockFunction
+			for _, element := range value.Elts {
+				if field, ok := element.(*ast.KeyValueExpr); ok {
+					element = field.Value
+				}
+				functions = append(functions, runs(element)...)
+			}
+			return functions
+		}
+		return run(graph.functionValue(expression))
+	}
+	functions := map[string][]*lockFunction{}
+	for _, row := range tableRowsInSource(t, graph) {
+		for _, name := range row.names {
+			if !keyed[name] {
+				continue
+			}
+			for _, column := range row.keyed {
+				functions[name] = append(functions[name], runs(column)...)
+			}
+		}
+	}
+	constants := routeKeyConstants(t, graph.sources)
+	read := map[string]bool{"keyedReplays": false, "keyedRereads": false}
+	readTable := func(source moduleSource, table string, value ast.Expr) {
+		literal, ok := ast.Unparen(value).(*ast.CompositeLit)
+		if !ok {
+			t.Errorf("%s gives %s a value the walk cannot read: write it as a map literal", graph.line(source, value), table)
+			return
+		}
+		read[table] = true
+		for _, element := range literal.Elts {
+			entry, ok := element.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			name, readable := literalText(entry.Key, "api", constants)
+			if !readable {
+				t.Errorf("%s holds an entry of %s whose route the walk cannot read: spell it with constants and literals",
+					graph.line(source, entry), table)
+				continue
+			}
+			if keyed[name] {
+				functions[name] = append(functions[name], runs(entry.Value)...)
+			}
+		}
+	}
+	for _, source := range graph.sources {
+		if source.file.Name.Name != "api" || strings.HasSuffix(source.path, "_test.go") {
+			continue
+		}
+		for _, declared := range source.file.Decls {
+			switch declaration := declared.(type) {
+			case *ast.FuncDecl:
+				if declaration.Name.Name != "keyedReplays" || declaration.Body == nil {
+					continue
+				}
+				for _, statement := range declaration.Body.List {
+					if returned, ok := statement.(*ast.ReturnStmt); ok && len(returned.Results) == 1 {
+						readTable(source, "keyedReplays", returned.Results[0])
+					}
+				}
+			case *ast.GenDecl:
+				for _, spec := range declaration.Specs {
+					value, ok := spec.(*ast.ValueSpec)
+					if !ok {
+						continue
+					}
+					for index, name := range value.Names {
+						if name.Name == "keyedRereads" && index < len(value.Values) {
+							readTable(source, "keyedRereads", value.Values[index])
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, table := range slices.Sorted(maps.Keys(read)) {
+		if !read[table] {
+			t.Errorf("the walk reads no %s off the source, which v1Route copies a route file's keyed functions from: point it at its replacement", table)
+		}
+	}
+	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+		name := route.Method + " " + route.Pattern
+		holds := route.Replay != nil || route.Reread != nil || route.RefuseKey != nil || route.KeyedFor != nil
+		if keyed[name] && holds && len(functions[name]) == 0 {
+			t.Errorf("%s holds a function the keyed layer runs outside its handler (Replay, Reread, RefuseKey, KeyedFor), "+
+				"and the walk reads none off the source: state it in its routeRow, or in keyedReplays or keyedRereads", name)
+		}
+	}
+	return functions
 }
 
 // ownerRuleSource is how an owner operation names its rule: a store.OwnerRule constant (value), a

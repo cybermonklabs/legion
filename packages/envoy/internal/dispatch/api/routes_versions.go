@@ -375,7 +375,8 @@ type routeRow struct {
 	// admits, and the code a refused caller gets where that code is the route's own. The apiRoute
 	// it mounts as carries it, at each version (mountRow).
 	Caller callerRule
-	// OwnerRules are the owner operations the route's handler may make (store.OwnerRule), which
+	// OwnerRules are the owner operations the route's handler, and the replay, reread and refuse
+	// the keyed layer runs of it (keyedRoute.underOwnerRules), may make (store.OwnerRule), which
 	// the apiRoute it mounts as carries too.
 	OwnerRules []store.OwnerRule
 	// Description is the route's prose, which the route index and the OpenAPI document both

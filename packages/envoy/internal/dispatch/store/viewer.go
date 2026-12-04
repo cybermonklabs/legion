@@ -356,10 +356,10 @@ func quoteLiteral(query *strings.Builder, value string) {
 // (pipelines). A settings statement that fails fails the begin, and pgxpool closes the connection
 // it leaves inside the failed transaction rather than give it back.
 //
-// A transaction begun with settings, a request pool's under a viewer, is handed on as a trackedTx
-// that holds them, so each statement sent in it is checked for the owner lookups it calls
-// (checkOwnerLookups) before it is sent, whichever of those transactions it is; Pool.begin adds
-// its hold mark and BeforeCommit step to that same trackedTx.
+// A transaction begun with settings, a request pool's under a viewer, is handed on as a checkedTx,
+// which checks each statement sent in it, and in each savepoint it opens, for the owner lookups it
+// calls (checkOwnerLookups) before it is sent, whichever of those transactions it is; around it is
+// a trackedTx that holds the settings, to which Pool.begin adds its hold mark and BeforeCommit step.
 func (p *Pool) beginOwn(ctx context.Context, options pgx.TxOptions, settings *viewerSettings) (pgx.Tx, error) {
 	if settings == nil {
 		return p.pool.BeginTx(ctx, options)
@@ -369,7 +369,7 @@ func (p *Pool) beginOwn(ctx context.Context, options pgx.TxOptions, settings *vi
 	if err != nil {
 		return nil, err
 	}
-	return &trackedTx{Tx: tx, settings: settings}, nil
+	return &trackedTx{Tx: checkedTx{tx}, settings: settings}, nil
 }
 
 // A request pool runs each statement of Query, QueryRow and Exec, and each batch of SendBatch,
