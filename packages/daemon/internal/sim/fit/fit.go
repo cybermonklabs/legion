@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/sim"
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -117,10 +118,12 @@ func turnsIn(iss *window.Issue, segment window.WorkSegment) int {
 }
 
 // sentBackAt is the cause of the backward phase move the record shows at the moment ends, ""
-// where it shows none.
+// where it shows none and for a move a conflicting head made: a forecast draws every conflict
+// through the conflict model of R2, which its run asks at each read of a merge state, so a
+// conflict counted here too would be drawn twice.
 func sentBackAt(iss *window.Issue, ends time.Time) string {
 	for _, move := range iss.Timeline.Moves {
-		if move.Cause == "" || !move.At.Equal(ends) {
+		if move.Cause == "" || raw.IsConflict(move.Cause) || !move.At.Equal(ends) {
 			continue
 		}
 		if phase.MovesBack(phase.Phase(move.From), phase.Phase(move.To)) {

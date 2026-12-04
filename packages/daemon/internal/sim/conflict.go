@@ -27,38 +27,49 @@ import (
 type ConflictSource string
 
 const (
-	// FromRecord is a read the rule did not move: the head stands on the commit the record's
-	// own read names and the base branch at the commit it names, so the record's outcome
-	// stands, at the moment the record gave it.
+	// FromRecord is a read the rule did not move: the head is the read's own and the base
+	// branch stands at the commit the read names, so the record's outcome stands, at the
+	// moment the record gave it.
 	FromRecord ConflictSource = "kept-as-recorded"
 	// FromGitBase is git's merge of the head with the base branch's commit in force at the
 	// run's moment, which the window's verdicts hold.
 	FromGitBase ConflictSource = "git-with-the-base"
 	// FromGitHeads is git's merge of two pull requests' heads, which the window's pair
-	// verdicts hold, or the paths git read of the two heads where they share none.
+	// verdicts hold.
 	FromGitHeads ConflictSource = "git-between-two-heads"
-	// FromWindowModel is the model fitted on the window's own recorded conflicts.
-	FromWindowModel ConflictSource = "the-window's-model"
-	// FromOtherModel is the model the caller gave the run (Options.Conflicts), which R5's
-	// forecast fits on the other windows.
-	FromOtherModel ConflictSource = "the-other-windows-model"
+	// FromNoSharedPath is two heads that change no path in common, which are clean with no
+	// merge: the collection merges a pair that shares a path alone.
+	FromNoSharedPath ConflictSource = "no-path-in-common"
+	// FromModel is the model fitted on recorded conflicts, which answers a question git
+	// cannot: the window's own, or the one the caller gave (ConflictReport.Model).
+	FromModel ConflictSource = "the-model"
 )
 
 // ConflictSources is every kind of decision, in the order a run's output counts them.
-var ConflictSources = []ConflictSource{FromRecord, FromGitBase, FromGitHeads, FromWindowModel, FromOtherModel}
+var ConflictSources = []ConflictSource{FromRecord, FromGitBase, FromGitHeads, FromNoSharedPath, FromModel}
+
+// ConflictModelSource is the model a run drew the questions git could not answer from, which
+// its output names once.
+type ConflictModelSource string
+
+const (
+	// ModelOfWindow is the model fitted on the window's own recorded conflicts.
+	ModelOfWindow ConflictModelSource = "the window's own"
+	// ModelGiven is the model the caller gave the run (Options.Conflicts), which R5's forecast
+	// fits on the other windows.
+	ModelGiven ConflictModelSource = "the one the caller gave"
+)
 
 // Why git's verdicts could not answer a question, which sends it to the model: the record
 // holds no pull request of the issue; the window holds no git reading of the head, of a commit
 // of the base branch or of the other head; the base branch took a commit after the pull
-// request's own merge; the merges the run's base holds are not the first of the merges git read
-// the head against; and, for two heads, the paths git read of them share none, which is what
-// the collection reads a pair by.
+// request's own merge; and the merges the run's base holds are not the first of the merges git
+// read the head against.
 const (
 	reasonNeverRan   = "never-ran"
 	reasonMissing    = "missing"
 	reasonAfterMerge = "after-merge"
 	reasonOrder      = "order"
-	reasonNoShare    = "no-shared-path"
 )
 
 // The words GitHub answers a read of a pull request's merge state with, as the daemon's log
@@ -72,9 +83,11 @@ const (
 // ConflictDecision is one conflict question a run answered: when, what of, the answer, and how
 // it was reached.
 type ConflictDecision struct {
-	// At is the moment the conflict falls at in the run, and Recorded the moment of the read
-	// the record holds, the zero time for a question between two heads, which no read of the
-	// record answers. A conflict the rule did not move keeps the recorded moment (R2).
+	// At is the moment the conflict falls at in the run, and Recorded the moment of the
+	// record the work it stands for stood at: the read's own moment for a read of a merge
+	// state, and the moment the asking pull request's work had reached for a question between
+	// two heads, which is the moment each head is read at (R2). A conflict the rule did not
+	// move keeps the recorded moment.
 	At       time.Time `json:"at"`
 	Recorded time.Time `json:"recorded,omitzero"`
 	// Issue is the issue whose work the pull request is, Repo its repository.
@@ -92,18 +105,26 @@ type ConflictDecision struct {
 	// question between two heads, which is of no issue's phase.
 	Phase phase.Phase `json:"phase,omitempty"`
 	// Conflict is the answer and Source how the run reached it; Reason names what git's
-	// verdicts lacked, for a question the model decided or the paths alone answered.
+	// verdicts lacked, for a question the model decided.
 	Conflict bool           `json:"conflict"`
 	Source   ConflictSource `json:"source"`
 	Reason   string         `json:"reason,omitempty"`
+	// Built says the decision answered a read of a merge state the window's reader built, and
+	// not one the daemon's log held (window.MergeStateRead.Built).
+	Built bool `json:"built,omitempty"`
 }
 
 // ConflictReport is what a run answered of the conflicts of R2: how many decisions of each kind
-// it made, every kind named whether it reached it or not, and each decision in the order it
+// it made, every kind named whether it reached it or not; the model it drew the questions git
+// could not answer from; how many of its decisions answered a read of a merge state the
+// daemon's log held and how many a read the reader built; and each decision in the order it
 // made them.
 type ConflictReport struct {
-	Counts    map[ConflictSource]int `json:"counts"`
-	Decisions []ConflictDecision     `json:"decisions,omitempty"`
+	Counts      map[ConflictSource]int `json:"counts"`
+	Model       ConflictModelSource    `json:"model"`
+	ReadsLogged int                    `json:"readsLogged"`
+	ReadsBuilt  int                    `json:"readsBuilt"`
+	Decisions   []ConflictDecision     `json:"decisions,omitempty"`
 }
 
 // ConflictStretch is one observation the conflict model is fitted on: one stretch of an issue's
@@ -566,7 +587,7 @@ func issueLoops(w window.Window, iss *window.Issue) []ConflictLoop {
 	var out []ConflictLoop
 	for _, move := range iss.Timeline.Moves {
 		from := phase.Phase(move.From)
-		if !isConflict(move.Cause) || !phase.MovesBack(from, phase.Phase(move.To)) {
+		if !raw.IsConflict(move.Cause) || !phase.MovesBack(from, phase.Phase(move.To)) {
 			continue
 		}
 		if loop, whole := recordedLoop(w, segments, from, move.At); whole {
@@ -598,112 +619,29 @@ func recordedLoop(w window.Window, segments []window.WorkSegment, in phase.Phase
 	return ConflictLoop{}, false
 }
 
-// issueStretches is the stretches of one issue's recorded work: a stretch opens when the issue
-// enters a phase in which its head can conflict with its base (stretchPhase) and ends at the
-// move that ends it (endsStretch); a hold inside it goes on with it, and a phase before testing
-// breaks it.
+// issueStretches is the stretches of one issue's recorded work, each read from the end the
+// reader gives it (raw.StretchEnds), which the reader of a window whose log holds no read of a
+// merge state builds one read at: the phase the stretch stood in, what its base branch did
+// while it stood, and whether it ended in a conflict. A stretch the window's own span does not
+// hold whole is left out, as the fit reads that span alone.
 func issueStretches(w window.Window, iss *window.Issue) []ConflictStretch {
-	moves := slices.Clone(iss.Timeline.Moves)
-	slices.SortStableFunc(moves, func(a, b window.PhaseMove) int { return a.At.Compare(b.At) })
-	entered := time.Time{}
-	for _, segment := range iss.Timeline.Segments {
-		if entered.IsZero() || segment.Start.Before(entered) {
-			entered = segment.Start
-		}
-	}
 	var out []ConflictStretch
-	open, in := time.Time{}, phase.Phase("")
-	for _, move := range moves {
-		from := phase.Phase(move.From)
-		switch {
-		case stretchPhase(from):
-			if open.IsZero() {
-				open = entered
-			}
-			in = from
-		case from != phase.Held:
-			open = time.Time{}
-		}
-		if !open.IsZero() && endsStretch(move) {
-			if stretch, ended := recordedStretch(w, iss, in, open, move); ended {
-				out = append(out, stretch)
-			}
-			open = time.Time{}
-		}
-		entered = move.At
-	}
-	return out
-}
-
-// stretchPhase says whether a stretch can end in p: a phase after implementing, in which the
-// issue's pull request stands on a head that can conflict with its base.
-func stretchPhase(p phase.Phase) bool {
-	return slices.Index(phase.Order, p) > slices.Index(phase.Order, phase.Implementing)
-}
-
-// endsStretch says whether the move ends the stretch the issue stood in: the merge that closes
-// it, a move the conflict trigger or a conflicting head made, any move back, and a move into a
-// phase outside the stretch's that is not a hold.
-func endsStretch(move window.PhaseMove) bool {
-	from, to := phase.Phase(move.From), phase.Phase(move.To)
-	switch {
-	case to == phase.Done, move.Trigger == string(raw.TriggerConflict), isConflict(move.Cause):
-		return true
-	case phase.MovesBack(from, to):
-		return true
-	}
-	return !stretchPhase(to) && to != phase.Held
-}
-
-// recordedStretch is the stretch of iss that stood in the phase in from open until the move
-// that ended it, and whether the window's span holds it whole (the fit reads no other). It
-// conflicted where the move that ended it names a conflict, or where a merger of it was asked
-// inside it to merge the base forward onto a conflicting head.
-func recordedStretch(w window.Window, iss *window.Issue, in phase.Phase, open time.Time, move window.PhaseMove) (ConflictStretch, bool) {
-	if open.Before(w.From) || !move.At.Before(w.To) {
-		return ConflictStretch{}, false
-	}
-	pull := recordedPull(w.Repositories[iss.Repo], iss.Key, move.At)
-	head := ""
-	if pull != nil {
-		head = headAt(*pull, move.At)
-	}
-	merges, shares, boot := conflictFeatures(w, iss.Repo, pull, head, open, move.At)
-	return ConflictStretch{
-		Phase: in, Merges: merges, Shares: shares, Boot: boot,
-		Conflict: move.Trigger == string(raw.TriggerConflict) || isConflict(move.Cause) || mergedForward(iss, open, move.At),
-	}, true
-}
-
-// mergedForward says whether a merger of the issue was asked to merge the base forward onto a
-// conflicting head inside the stretch, which the record holds as a conflict of its own.
-func mergedForward(iss *window.Issue, open, end time.Time) bool {
-	return slices.ContainsFunc(iss.Timeline.MergeForwards, func(round window.MergeForwardRound) bool {
-		return round.Phase == string(phase.Merging) && round.Start.After(open) && !round.Start.After(end)
-	})
-}
-
-// recordedPull is the pull request of the issue key the record shows at at: the last of its
-// pull requests of the repository opened by then, and its first where the record shows none
-// opened.
-func recordedPull(repo *window.Repository, key string, at time.Time) *window.PullRequest {
-	if repo == nil || key == "" {
-		return nil
-	}
-	var found, first *window.PullRequest
-	for i := range repo.PullRequests {
-		pull := &repo.PullRequests[i]
-		if pull.Issue != key {
+	for _, end := range raw.StretchEnds(iss) {
+		if end.Opened.Before(w.From) || !end.Move.At.Before(w.To) {
 			continue
 		}
-		if first == nil {
-			first = pull
+		pull := w.Repositories[iss.Repo].PullAt(iss.Key, end.Move.At)
+		head := ""
+		if pull != nil {
+			head = pull.HeadAt(end.Move.At)
 		}
-		if pull.Created.IsZero() || !pull.Created.After(at) {
-			found = pull
-		}
+		merges, shares, boot := conflictFeatures(w, iss.Repo, pull, head, end.Opened, end.Move.At)
+		out = append(out, ConflictStretch{
+			Phase: phase.Phase(end.Phase), Merges: merges, Shares: shares, Boot: boot,
+			Conflict: end.Conflict,
+		})
 	}
-	return cmp.Or(found, first)
+	return out
 }
 
 // conflictFeatures is what the model reads of a stretch of the pull request pull, standing on
@@ -739,10 +677,11 @@ func conflictFeatures(w window.Window, name string, pull *window.PullRequest, he
 // conflicts is a run's conflict oracle: it answers each conflict question the run meets and
 // keeps every answer, with how it was reached.
 type conflicts struct {
-	// model is the model a question git cannot answer is decided by, and source names where it
-	// came from: the window's own recorded conflicts, or the caller's fit on the other windows.
-	model  ConflictModel
-	source ConflictSource
+	// model is the model a question git cannot answer is decided by, and from names which
+	// model that is: the window's own recorded conflicts, or the caller's fit on the other
+	// windows.
+	model ConflictModel
+	from  ConflictModelSource
 	// draw is the run's stream of conflict draws, so a draw of a conflict moves no other draw.
 	draw *rand.Rand
 	// asked is the answer the oracle gave of each pair of heads, so that one pair of heads has
@@ -785,11 +724,11 @@ func fitWindow(w window.Window, opts Options) windowFit {
 // caller gives none.
 func newConflicts(given *ConflictModel, own ConflictModel, draw *rand.Rand) *conflicts {
 	oracle := &conflicts{
-		model: own, source: FromWindowModel, draw: draw,
+		model: own, from: ModelOfWindow, draw: draw,
 		asked: map[pairKey]bool{}, verdicts: map[pairKey]bool{}, read: map[string]bool{},
 	}
 	if given != nil {
-		oracle.model, oracle.source = *given, FromOtherModel
+		oracle.model, oracle.from = *given, ModelGiven
 	}
 	return oracle
 }
@@ -814,23 +753,39 @@ func (c *conflicts) drawn(in phase.Phase, merges int, shares, boot bool) bool {
 }
 
 // report is the run's conflicts as its output gives them: the count of each kind of decision,
-// every kind named whether the run reached it or not, and each decision in order.
+// every kind named whether the run reached it or not; the model the questions git could not
+// answer were drawn from; how many decisions answered a read of a merge state the daemon's log
+// held and how many a read the reader built (R2); and each decision in order.
 func (c *conflicts) report() ConflictReport {
 	counts := make(map[ConflictSource]int, len(ConflictSources))
 	for _, source := range ConflictSources {
 		counts[source] = 0
 	}
+	report := ConflictReport{Counts: counts, Model: c.from, Decisions: c.decisions}
 	for _, decision := range c.decisions {
 		counts[decision.Source]++
+		switch {
+		case decision.With != 0:
+		case decision.Built:
+			report.ReadsBuilt++
+		default:
+			report.ReadsLogged++
+		}
 	}
-	return ConflictReport{Counts: counts, Decisions: c.decisions}
+	return report
 }
 
 // decideRead answers the recorded read of a pull request's merge state that the run's work has
-// reached (R2): the record's own outcome where the rule moved neither the head nor the base,
-// git's verdict of that head against the base the branch stands at now, and otherwise the
-// model's draw. A run that takes its lengths and outcomes from the models asks the model
-// alone: a conflict is an outcome, and R5 takes none of the held-out window's own (reading 5).
+// reached (R2): the record's own outcome where the rule moved the base of that read nowhere,
+// git's verdict of the read's own head against the base the branch stands at now, and
+// otherwise the model's draw. A run that takes its lengths and outcomes from the models asks
+// the model alone: a conflict is an outcome, and R5 takes none of the held-out window's own
+// (reading 5).
+//
+// The head is the read's own, which is the head the issue's work had reached when it read:
+// the commit GitHub answered of, else the one the daemon recorded, and the commit the record
+// shows at the read's own moment where it names neither. Only the base follows the run's
+// clock, so a rule that moves the work reads the same head against another base.
 //
 // It then acts on the issue's work where the answer differs from the work the issue stands to
 // run (conflictWork), and answers whether that work moved, which asks for a pass.
@@ -838,22 +793,23 @@ func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead) bool {
 	name := cmp.Or(read.Repo, iss.in.Repo)
 	repo := r.w.Repositories[name]
 	pull := r.pullOf(name, read.PullRequest)
-	head := ""
-	if pull != nil {
-		head = headAt(*pull, r.now)
+	head := cmp.Or(read.HeadSHA, read.RecordedHead)
+	if head == "" && pull != nil {
+		head = pull.HeadAt(read.At)
 	}
-	base := baseAt(repo, r.now)
+	base := repo.BaseAt(r.now)
 	decision := ConflictDecision{
-		At: r.now, Recorded: read.At, Issue: iss.key, Repo: name,
-		PullRequest: read.PullRequest, Head: head, Base: baseSHA(repo, base), Phase: iss.standsAt(),
+		At: r.now, Recorded: read.At, Issue: iss.key, Repo: name, Built: read.Built,
+		PullRequest: read.PullRequest, Head: head, Base: repo.BaseSHA(base), Phase: iss.standsAt(),
 	}
-	recordedHead := cmp.Or(read.HeadSHA, read.RecordedHead)
-	recordedBase := cmp.Or(read.BaseSHA, baseSHA(repo, baseAt(repo, read.At)))
+	recordedBase := cmp.Or(read.BaseSHA, repo.BaseSHA(repo.BaseAt(read.At)))
 	recorded, known := recordedOutcome(*read)
 	switch conflict, reason := gitVerdict(r.w, repo, pull, head, base); {
 	case r.lengths != nil:
 		r.drawnConflict(iss, &decision, pull)
-	case known && head == recordedHead && decision.Base == recordedBase:
+	case known && decision.Base == recordedBase:
+		// The head is the read's own whatever the rule did, so a base the branch stands at
+		// now as it stood at the read is a wait the rule moved nowhere.
 		decision.At, decision.Conflict, decision.Source = read.At, recorded, FromRecord
 	case reason == "":
 		decision.Conflict, decision.Source = conflict, FromGitBase
@@ -869,7 +825,7 @@ func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead) bool {
 // work the issue stands in.
 func (r *run) drawnConflict(iss *issueRun, decision *ConflictDecision, pull *window.PullRequest) {
 	merges, shares, boot := conflictFeatures(r.w, decision.Repo, pull, decision.Head, iss.stretchFrom(r.now), r.now)
-	decision.Source = r.conflicts.source
+	decision.Source = FromModel
 	decision.Conflict = r.conflicts.drawn(decision.Phase, merges, shares, boot)
 }
 
@@ -951,10 +907,15 @@ func gitVerdict(w window.Window, repo *window.Repository, pull *window.PullReque
 
 // addsConflict answers whether merging the pull request pull would add a conflict to the pull
 // request to of the repository name, at at: git's merge of the two heads where the window holds
-// it; a clean merge where git read the paths of both heads and they share none, which is what
-// the collection merges a pair by; and otherwise the model's draw, reading the merge of the one
-// as a merge of the other's base branch that shares a path with its head. A run that takes its
-// lengths and outcomes from the models asks the model alone (reading 5).
+// it; a clean merge where git read the paths of both heads and they change no path in common,
+// which is a kind of its own, since the collection merges a pair that shares a path alone; and
+// otherwise the model's draw, reading the merge of the one as a merge of the other's base
+// branch that shares a path with its head. A run that takes its lengths and outcomes from the
+// models asks the model alone (reading 5).
+//
+// Each head is the one that pull request's own work has reached (run.workHead), so a rule that
+// moves an issue's work moves the head of its pull request with it, and the decision stands at
+// the moment of the record the asking pull request's work has reached (R2).
 //
 // One pair of heads is asked once: a merge rule that asks it again, at this moment or a later
 // one, gets the answer the run already gave.
@@ -963,7 +924,7 @@ func (r *run) addsConflict(name string, pull, to int, at time.Time) bool {
 	if one == nil || other == nil || pull == to {
 		return false
 	}
-	head, otherHead := headAt(*one, at), headAt(*other, at)
+	head, otherHead := r.workHead(*one, at), r.workHead(*other, at)
 	key := pairKey{repo: name, low: pull, high: to, lowHead: head, highHead: otherHead}
 	if key.low > key.high {
 		key = pairKey{repo: name, low: to, high: pull, lowHead: otherHead, highHead: head}
@@ -972,7 +933,8 @@ func (r *run) addsConflict(name string, pull, to int, at time.Time) bool {
 		return answer
 	}
 	decision := ConflictDecision{
-		At: at, Issue: one.Issue, Repo: name, PullRequest: pull, With: to, Head: head, Source: FromGitHeads,
+		At: at, Recorded: r.workMoment(*one, at), Issue: one.Issue, Repo: name,
+		PullRequest: pull, With: to, Head: head, Source: FromGitHeads,
 	}
 	// A run that takes its outcomes from the models reads no verdict of this window's own.
 	git := r.lengths == nil
@@ -984,13 +946,13 @@ func (r *run) addsConflict(name string, pull, to int, at time.Time) bool {
 	case git && held:
 		decision.Conflict = verdict
 	case git && sharesNoPath(r.w, headRead(one, head), headRead(other, otherHead)):
-		decision.Reason = reasonNoShare
+		decision.Source = FromNoSharedPath
 	default:
 		in := conflictBase
 		if iss := r.issues[one.Issue]; iss != nil {
 			in = iss.standsAt()
 		}
-		decision.Reason, decision.Source = reasonMissing, r.conflicts.source
+		decision.Reason, decision.Source = reasonMissing, FromModel
 		decision.Conflict = r.conflicts.drawn(in, 1, true, false)
 	}
 	r.conflicts.asked[key] = decision.Conflict
@@ -1077,36 +1039,6 @@ func headRead(pull *window.PullRequest, sha string) *window.PRHead {
 		}
 	}
 	return nil
-}
-
-// baseAt is the place in the repository's chain of the first-parent commit of the base branch
-// that GitHub had merged by at, -1 where it had merged none: the last commit of the record's
-// chain whose merge falls at or before at.
-// GitHub's merge time, not the committer's, is what the base stands at (the reading of the
-// window's merges).
-func baseAt(repo *window.Repository, at time.Time) int {
-	found := -1
-	if repo == nil {
-		return found
-	}
-	for i := range repo.BaseCommits {
-		commit := &repo.BaseCommits[i]
-		if commit.At.IsZero() || commit.At.After(at) {
-			continue
-		}
-		if found < 0 || !commit.At.Before(repo.BaseCommits[found].At) {
-			found = i
-		}
-	}
-	return found
-}
-
-// baseSHA is the commit at that place of the repository's chain, "" for a place it has none at.
-func baseSHA(repo *window.Repository, place int) string {
-	if repo == nil || place < 0 || place >= len(repo.BaseCommits) {
-		return ""
-	}
-	return repo.BaseCommits[place].SHA
 }
 
 // pathSetRead says whether the window holds the paths of that set: a set of -1, or one the

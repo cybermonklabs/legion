@@ -232,6 +232,26 @@ func TestTheForecastIsTheSameFromTheSameWindowsAndSeeds(t *testing.T) {
 	}
 }
 
+// A forecast draws every conflict of the held-out window through the conflict model fitted on
+// the other windows (R2, R5): it takes no outcome of the window it forecasts, so each read of
+// a merge state it reaches is the model's draw, and the conflicts it reports by phase are
+// those draws. A forecast that counted conflicts as plain send-backs instead would report
+// none of them here.
+func TestAForecastDrawsItsConflictsThroughTheFittedModel(t *testing.T) {
+	t.Parallel()
+	got := forecastOf(t, fixture(t, "three", "2001-03-07", 10), fitted(t), []uint64{1, 2, 3, 4, 5})
+	drawn := 0.0
+	for _, each := range got.Conflicts {
+		drawn += each.Forecast
+	}
+	if drawn <= 0 {
+		t.Errorf("the forecast drew %v conflicts over its phases; want the model's own draws", drawn)
+	}
+	if got.ReadsLogged+got.ReadsBuilt == 0 {
+		t.Error("the forecast answered no read of a merge state, so it drew no conflict of the model")
+	}
+}
+
 // TestTheForecastDocumentHoldsEveryRowTheCheckNames is the inventory of k5-forecast's negative
 // control: a document fails the check when it leaves out, for a measure of R4, the recorded
 // value, the forecast mean with its 95% interval or the error; when it leaves out the waits in

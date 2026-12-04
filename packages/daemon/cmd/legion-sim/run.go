@@ -152,8 +152,10 @@ func seedsNamed(text string, seed uint64) ([]uint64, error) {
 // name gave, the seeds, the scenario, the slowdown factor, the assumptions of R3 the measures
 // rest on, each distribution a length was drawn from, each queue's settings with their source,
 // the choices of the rule's own record the loop does not act on, the count of each kind of
-// conflict decision, the removals the reader's classifier named, one line for each issue, and
-// each measure with its mean, its 95% interval and its standard error over the seeds.
+// conflict decision with the model the questions git could not answer were drawn from and the
+// reads the window's reader built, the removals the reader's classifier named, one line for
+// each issue, and each measure with its mean, its 95% interval and its standard error over the
+// seeds.
 func printRun(stdout io.Writer, report sim.Report) {
 	picked := map[sim.Kind]sim.RuleUsed{}
 	for _, rule := range report.Picked {
@@ -191,6 +193,9 @@ func printRun(stdout io.Writer, report sim.Report) {
 	for _, source := range sim.ConflictSources {
 		fmt.Fprintf(stdout, "conflicts %s: %d\n", source, report.Conflicts.Counts[source])
 	}
+	fmt.Fprintf(stdout, "conflict model: %s\n", report.Conflicts.Model)
+	fmt.Fprintf(stdout, "reads of a merge state: %d logged, %d built\n",
+		report.Conflicts.ReadsLogged, report.Conflicts.ReadsBuilt)
 	fmt.Fprintf(stdout, "removals the classifier named: %d\n", report.ClassifiedRemovals)
 	if len(report.UnrecordedSignals) > 0 {
 		fmt.Fprintf(stdout, "signals with no reading: %s\n", strings.Join(report.UnrecordedSignals, ", "))

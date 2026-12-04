@@ -318,6 +318,65 @@ func (iss *issueRun) stretchFrom(now time.Time) time.Time {
 	return now
 }
 
+// workAt is the moment of the record the issue's simulated work stands at at: the run runs each
+// piece of an issue's recorded work from the piece's own recorded start and places every fact
+// inside it where the work puts it (run.placeMarks), so the moment of the record the work has
+// reached is the start of the piece it runs plus how far it has run, the moment it stopped at
+// for work a wait cut, and the end of the piece it last ran, and the time since, for an issue
+// running none. It is the zero time for an issue the run runs no work of, which has no moment
+// of the record of its own.
+//
+// A rule that moves an issue's work earlier stands that moment ahead of the run's own clock
+// and one that moves it later behind it, so the head its pull request stands on, and every
+// other recorded fact of its work, is the one its work has reached and not the one the record
+// shows at the run's moment (R2).
+func workAt(iss *issueRun, at time.Time) time.Time {
+	if iss == nil || len(iss.stages) == 0 {
+		return time.Time{}
+	}
+	stage := iss.current()
+	if stage == nil {
+		// Every stage has run: the work stands at the end of its last piece and runs on from
+		// there, as the facts the run places after that end do (run.endPiece).
+		return ranOn(iss.lastRun().recEnd, iss.ended, at, time.Time{})
+	}
+	switch {
+	case iss.running:
+		// The piece under way runs from where the work stood when it started, and no further
+		// than the end the record gave it.
+		running := stage.pieces[iss.piece]
+		return ranOn(running.recStart.Add(iss.ran), iss.since, at, running.recEnd)
+	case iss.ran > 0:
+		// Work a wait stopped stands where it stopped until it runs again (run.cutPiece).
+		return stage.pieces[iss.piece].recStart.Add(iss.ran)
+	case iss.piece == 0:
+		// The stage has run nothing yet, so its work stands at the start of its first piece.
+		return stage.recBase
+	}
+	// Between two pieces the work stands at the end of the one before and runs on from there,
+	// as far as the start of the next, which its own start brings it to.
+	until := time.Time{}
+	if iss.piece < len(stage.pieces) {
+		until = stage.pieces[iss.piece].recStart
+	}
+	return ranOn(stage.pieces[iss.piece-1].recEnd, iss.ended, at, until)
+}
+
+// ranOn is the moment of the record work that stood at from at the run's moment was has run to
+// by the run's moment at: the time between the two moments of the run, taken from from and no
+// later than until, a zero until being no bound. Work of a run that stands at no later moment,
+// and work the run has no moment of, stands at from.
+func ranOn(from, was, at, until time.Time) time.Time {
+	if was.IsZero() || !at.After(was) {
+		return from
+	}
+	moment := from.Add(at.Sub(was))
+	if !until.IsZero() && moment.After(until) {
+		return until
+	}
+	return moment
+}
+
 // lastRun is the last piece of the issue's last stage, nil for an issue with no recorded work.
 func (iss *issueRun) lastRun() *piece {
 	for at := len(iss.stages) - 1; at >= 0; at-- {

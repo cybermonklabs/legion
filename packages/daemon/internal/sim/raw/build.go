@@ -219,6 +219,11 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 	w.Paths = intern.Paths
 	w.PathSets = intern.PathSets
 
+	// A window whose log holds no read of a pull request's merge state, as every window
+	// recorded before the daemon's line for it does, gets one read at the end of each stretch
+	// of work in which a head could conflict with its base (R2).
+	buildStretchReads(&w)
+
 	// Each input the collection could not read that the reader has not listed itself. One input
 	// is one entry: where the reader reads the same input and says more of why it could not be
 	// read — an ancestor whose events are missing, a ruleset history GitHub refused — its own

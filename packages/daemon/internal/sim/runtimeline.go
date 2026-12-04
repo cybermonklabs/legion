@@ -307,6 +307,20 @@ func (r *run) openRound(iss *issueRun, ended piece) {
 	iss.course.Loops = append(iss.course.Loops, Round{Cause: ended.back, Start: r.now})
 }
 
+// dropRound takes back the round of the phase in the run opened in this instant, which a
+// decision that answered the read at the end of that work clean has dropped
+// (dropConflictLoop): the piece's end opens the round of the send-back the record shows before
+// the read of its last moment is decided, and the run runs no round of a loop it dropped. A
+// round opened earlier stands, since the work of it has run.
+func (r *run) dropRound(iss *issueRun, in phase.Phase) {
+	at, standing := iss.open[in]
+	if !standing || at != len(iss.course.Loops)-1 || !iss.course.Loops[at].Start.Equal(r.now) {
+		return
+	}
+	iss.course.Loops = iss.course.Loops[:at]
+	delete(iss.open, in)
+}
+
 // closeRounds ends each round of a send-back loop the issue's work has come back from: the
 // round of the phase the piece it starts is of.
 func (r *run) closeRounds(iss *issueRun, starting phase.Phase) {

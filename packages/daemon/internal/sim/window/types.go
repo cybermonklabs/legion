@@ -400,7 +400,9 @@ type MergeForwardRound struct {
 	Phase string    `json:"phase"`
 }
 
-// MergeStateRead is one logged read of a pull request's merge state.
+// MergeStateRead is one read of a pull request's merge state: one the daemon's log holds, and,
+// for a window whose log holds none, one the reader built at the end of a stretch of work in
+// which the head could conflict with its base, which Built marks (R2).
 type MergeStateRead struct {
 	At           time.Time `json:"at"`
 	ReadAt       time.Time `json:"readAt,omitzero"`
@@ -412,6 +414,7 @@ type MergeStateRead struct {
 	BaseSHA      string    `json:"baseSha,omitempty"`
 	Mergeable    string    `json:"mergeable,omitempty"`
 	MergeState   string    `json:"mergeState,omitempty"`
+	Built        bool      `json:"built,omitempty"`
 }
 
 // QueueDrop is a daemon log line of an issue's pull request leaving the merge queue.

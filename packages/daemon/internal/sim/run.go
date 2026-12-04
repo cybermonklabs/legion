@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"cmp"
 	"container/heap"
 	"fmt"
 	"maps"
@@ -49,7 +50,7 @@ type Options struct {
 	// fitted is the window's own conflict model and loops where a run of every seed fitted
 	// them once for all of them (RunSeeds), nil for a run that fits its own. They are what a
 	// run given no model of another window's runs under, so the source of each decision and
-	// the loops' own source stay the window's (FromWindowModel, run.ownLoops).
+	// the loops' own source stay the window's (ModelOfWindow, run.ownLoops).
 	fitted *windowFit
 }
 
@@ -987,7 +988,7 @@ func (r *run) startPiece(iss *issueRun) {
 	}
 	// The stretch the conflict model reads begins at the first of the pieces past implementing
 	// the issue runs, and a piece of any other phase ends it.
-	if !stretchPhase(current.phase) {
+	if !raw.StretchPhase(raw.Phase(current.phase)) {
 		iss.stretch = time.Time{}
 	} else if iss.stretch.IsZero() {
 		iss.stretch = r.now
@@ -1302,7 +1303,8 @@ func (r *run) pulls(queue *queueRun, repo *window.Repository) []QueuePull {
 			Number:       pull.Number,
 			Issue:        pull.Issue,
 			OtherProject: pull.OtherProject,
-			Head:         headAt(pull, r.now),
+			Head:         r.workHead(pull, r.now),
+			WorkAt:       r.workMoment(pull, r.now),
 			Rank:         place,
 			Merged:       queue.merged[pull.Number],
 			Predecessors: r.predecessors(pull.Issue, ofIssue),
@@ -1344,10 +1346,22 @@ func (r *run) predecessors(key string, ofIssue map[string][]int) []int {
 	return out
 }
 
-// headAt is the commit the record shows at the pull request's head at at, "" where it shows
-// none by then.
-func headAt(pull window.PullRequest, at time.Time) string {
-	return inForce(pull.Heads, at, func(head window.PRHead) (time.Time, string) { return head.At, head.SHA })
+// workHead is the commit the pull request's head stands on at the run's moment at as its own
+// work has reached it (R2): the head the record shows at the moment that work stands at
+// (workMoment), and the head it shows at at for a pull request of another project or one whose
+// issue the run runs no work of.
+func (r *run) workHead(pull window.PullRequest, at time.Time) string {
+	return pull.HeadAt(cmp.Or(r.workMoment(pull, at), at))
+}
+
+// workMoment is the moment of the record the pull request's own work stands at at the run's
+// moment at (workAt), the zero time for a pull request of another project, whose work the run
+// orders none of, and for one whose issue the run runs no work of.
+func (r *run) workMoment(pull window.PullRequest, at time.Time) time.Time {
+	if pull.OtherProject {
+		return time.Time{}
+	}
+	return workAt(r.issues[pull.Issue], at)
 }
 
 // queueSettings is the settings in force over a repository's merge queue at the run's moment:

@@ -204,19 +204,29 @@ func (r *run) endHeldPieces() {
 }
 
 // addConflictLoop adds to the issue's work the conflict loop a decision of R2 found where the
-// work the issue stands to run holds none. Under a rule that lets a conflict in testing or
-// reviewing wait for the round, a loop of a round under way waits for its end (endPiece);
-// every other loop is added at once, which ends the work under way where the rule moves the
-// issue back.
+// work the issue stands to run holds none. The work the decision stands on is the piece under
+// way, and the piece that ended before it for a decision the issue runs nothing at (the read
+// of a merge state at the end of a stretch is the read that ended it): a conflict loop that
+// piece's send-back already holds is the loop the record shows, which the run runs as it
+// stands. Under a rule that lets a conflict in testing or reviewing wait for the round, a loop
+// of a round under way waits for its end (endPiece); every other loop is added at once, which
+// ends the work under way where the rule moves the issue back.
 func (r *run) addConflictLoop(iss *issueRun) bool {
 	stage := iss.current()
-	if stage == nil || iss.piece >= len(stage.pieces) {
+	if stage == nil {
 		return false
 	}
-	if isConflict(stage.pieces[iss.piece].back) || iss.deferred {
+	place := iss.piece
+	if !iss.running {
+		place--
+	}
+	if place < 0 || place >= len(stage.pieces) {
 		return false
 	}
-	if iss.running && r.defersRound(stage.pieces[iss.piece].phase) {
+	if raw.IsConflict(stage.pieces[place].back) || iss.deferred {
+		return false
+	}
+	if iss.running && r.defersRound(stage.pieces[place].phase) {
 		iss.deferred = true
 		return false
 	}
@@ -298,15 +308,10 @@ func (r *run) conflictPath(in phase.Phase) (phase.Phase, string) {
 	return in, ""
 }
 
-// isConflict says whether a send-back's cause is one a conflicting head makes: a conflict, and
-// the red checks a release that told the two apart no better wrote for one.
-func isConflict(cause string) bool {
-	return cause == raw.CauseConflict || cause == raw.CauseRedChecksOrConflict
-}
-
 // dropConflictLoop takes out of the issue's work the conflict loop the record shows at the read
-// a decision of R2 answered clean: the send-back the record holds, the rework it caused, and
-// the segment the issue returned in.
+// a decision of R2 answered clean: the send-back the record holds, the rework it caused, the
+// segment the issue returned in, and the round the send-back opened in this instant, which the
+// run runs none of (dropRound).
 func (r *run) dropConflictLoop(iss *issueRun) bool {
 	stage := iss.current()
 	if stage == nil {
@@ -320,11 +325,12 @@ func (r *run) dropConflictLoop(iss *issueRun) bool {
 		return false
 	}
 	sent := &stage.pieces[place]
-	if !isConflict(sent.back) {
+	if !raw.IsConflict(sent.back) {
 		return false
 	}
 	in := sent.backFrom
 	sent.back, sent.backFrom = "", ""
+	r.dropRound(iss, in)
 	last := place + 1
 	for last < len(stage.pieces) && stage.pieces[last].phase != in {
 		last++

@@ -3,10 +3,12 @@ package fit
 import (
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -286,5 +288,38 @@ func TestAModelsFileReadsBackAsItWasWritten(t *testing.T) {
 	}
 	if !reflect.DeepEqual(read, models) {
 		t.Errorf("the models read back as\n%+v\nwant\n%+v", read, models)
+	}
+}
+
+// A forecast draws every conflict through the conflict model of R2, which the run asks at each
+// read of a merge state (sim's decideRead), so the chances of a send-back hold no conflict
+// cause: a window whose record shows a conflict send-back would otherwise draw that conflict
+// twice, once from the chances of its phase and once from the model. Every other cause stands,
+// and the conflict the record shows is in the conflict model.
+func TestTheChancesOfASendBackHoldNoConflictCause(t *testing.T) {
+	t.Parallel()
+	// ACME-3 of the fixture is sent back from merging by a conflict, and ACME-1 from reviewing
+	// by a review that asked for changes.
+	models := Fit([]Window{fixture(t, "one", "2001-03-05", 0)}, "abc1234")
+	for _, chance := range models.SendBacks {
+		for _, cause := range chance.Causes {
+			if raw.IsConflict(cause.Cause) {
+				t.Errorf("the chances of a send-back in %s hold the cause %q, which the conflict model draws",
+					chance.Phase, cause.Cause)
+			}
+		}
+		// Every segment of the phase is still read: the conflict's cause alone is left out,
+		// so the chance of each other cause stands over the same segments.
+		if chance.Phase == phase.Merging && chance.Segments != 4 {
+			t.Errorf("the chances of a send-back in merging were read from %d segments; want 4", chance.Segments)
+		}
+		if chance.Phase == phase.Reviewing && !slices.Contains(chance.Causes, CauseCount{Cause: "review_changes", Count: 1}) {
+			t.Errorf("the chances of a send-back in reviewing hold %+v; want one review that asked for changes",
+				chance.Causes)
+		}
+	}
+	if models.Conflicts.Conflicts != 1 {
+		t.Errorf("the conflict model was fitted on %d conflicts; want the one the record shows",
+			models.Conflicts.Conflicts)
 	}
 }

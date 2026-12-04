@@ -408,7 +408,9 @@ A run prints, before its measures:
 
 - each choice of the recorded rule that the loop does not act on, so that a reader knows which choice the window's own moves were recorded under.
 
-- the count of each kind of conflict decision, and how many removals the classifier named.
+- the count of each kind of conflict decision — kept as recorded, git with the base, git between two heads, no path in common, and the model — with the model those draws came from, the window's own or the one the caller gave, and how many of its decisions answered a read of a merge state the daemon's log holds and how many a read the window's reader built at the end of a stretch.
+
+- how many removals the classifier named.
 
 - each signal the window holds no reading of.
 

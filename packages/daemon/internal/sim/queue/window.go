@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"cmp"
 	"slices"
 	"sort"
 	"strings"
@@ -32,10 +33,10 @@ type WindowRule struct {
 
 // recordIndex is what the window reads of one repository's record: its pull requests by
 // number, the first of a number as a walk of the record in its own order answers with, and
-// every moment a fact the window reads changes, in order.
+// every moment a fact the window reads of a pull request changes, by its number, in order.
 type recordIndex struct {
 	byNumber map[int]*window.PullRequest
-	moments  []time.Time
+	moments  map[int][]time.Time
 }
 
 // index is the reading of the record, read at the first step that asks for it and kept for
@@ -47,24 +48,31 @@ func (w *WindowRule) index(record *window.Repository) *recordIndex {
 	if held := w.records[record]; held != nil {
 		return held
 	}
-	built := &recordIndex{byNumber: make(map[int]*window.PullRequest, len(record.PullRequests))}
+	built := &recordIndex{
+		byNumber: make(map[int]*window.PullRequest, len(record.PullRequests)),
+		moments:  make(map[int][]time.Time, len(record.PullRequests)),
+	}
 	for i := range record.PullRequests {
 		pull := &record.PullRequests[i]
 		if _, held := built.byNumber[pull.Number]; !held {
 			built.byNumber[pull.Number] = pull
 		}
+		moments := built.moments[pull.Number]
 		for _, head := range pull.Heads {
-			built.moments = append(built.moments, head.At)
+			moments = append(moments, head.At)
 		}
 		for _, review := range pull.Reviews {
-			built.moments = append(built.moments, review.At)
+			moments = append(moments, review.At)
 		}
 		for _, check := range pull.Checks {
-			built.moments = append(built.moments, check.Ended)
+			moments = append(moments, check.Ended)
 		}
-		built.moments = append(built.moments, pull.Merged, pull.Closed)
+		moments = append(moments, pull.Merged, pull.Closed)
+		// A moment the record never holds is no fact to wait for.
+		moments = slices.DeleteFunc(moments, func(moment time.Time) bool { return moment.IsZero() })
+		slices.SortFunc(moments, time.Time.Compare)
+		built.moments[pull.Number] = moments
 	}
-	slices.SortFunc(built.moments, time.Time.Compare)
 	if w.records == nil {
 		w.records = map[*window.Repository]*recordIndex{}
 	}
@@ -74,16 +82,16 @@ func (w *WindowRule) index(record *window.Repository) *recordIndex {
 
 // Step holds back each waiting pull request the window's order holds, and answers what the
 // queue behind it does with the rest. While the window holds one back, it asks to be read again
-// at the next moment a fact of the record it reads changes, since nothing of the queue itself
-// would bring that fact to it.
+// at the next moment a fact of the record it reads comes to it, since nothing of the queue
+// itself would bring that fact to it.
 func (w *WindowRule) Step(q sim.Queue, at time.Time) sim.MergeStep {
-	held := false
+	var held *reading
 	if len(q.Waiting) > 0 {
 		q.Waiting, held = w.allows(q, at)
 	}
 	step := w.queue.Step(q, at)
-	if held {
-		if moment := w.index(q.Record).nextFact(at); !moment.IsZero() && (step.Next.IsZero() || moment.Before(step.Next)) {
+	if held != nil {
+		if moment := w.index(q.Record).nextFact(held.pulls, at); !moment.IsZero() && (step.Next.IsZero() || moment.Before(step.Next)) {
 			step.Next = moment
 		}
 	}
@@ -91,8 +99,8 @@ func (w *WindowRule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 }
 
 // allows is the pull requests of those waiting that the window lets into the queue now, and
-// whether it holds any of them back.
-func (w *WindowRule) allows(q sim.Queue, at time.Time) ([]sim.QueueEntry, bool) {
+// the reading it held them back by, nil where it held none of them back.
+func (w *WindowRule) allows(q sim.Queue, at time.Time) ([]sim.QueueEntry, *reading) {
 	verdicts := w.read(q, at)
 	var allowed []sim.QueueEntry
 	held := false
@@ -103,7 +111,10 @@ func (w *WindowRule) allows(q sim.Queue, at time.Time) ([]sim.QueueEntry, bool) 
 		}
 		allowed = append(allowed, waiting)
 	}
-	return allowed, held
+	if !held {
+		return allowed, nil
+	}
+	return allowed, verdicts
 }
 
 // reading is the window over one repository at one moment: every pull request the run knows of
@@ -210,20 +221,24 @@ func (r *reading) atHead(pull sim.QueuePull) []sim.QueuePull {
 
 // approved says whether an approving review stands on the pull request's head and no check the
 // repository requires has failed there (R2). The window holds no list of the checks a
-// repository requires, so every run the record holds of that head is read as one. A review the
-// record shows after at has not been given yet, and a dismissal or a request for changes by the
-// same reviewer takes that reviewer's approval back.
+// repository requires, so every run the record holds of that head is read as one. A dismissal
+// or a request for changes by the same reviewer takes that reviewer's approval back.
+//
+// Each of these is a fact of the pull request's own work, so it has come where that work has
+// reached the moment the record gave it (sim.QueuePull.WorkAt): a review, a check or a merge
+// the work has not reached has not been given yet.
 func approved(record *recordIndex, pull sim.QueuePull, at time.Time) bool {
 	if record == nil || pull.Head == "" {
 		return false
 	}
+	reached := cmp.Or(pull.WorkAt, at)
 	recorded := record.byNumber[pull.Number]
-	if recorded == nil || came(recorded.Merged, at) || came(recorded.Closed, at) {
+	if recorded == nil || came(recorded.Merged, reached) || came(recorded.Closed, reached) {
 		return false
 	}
 	stands := map[string]string{}
 	for _, review := range recorded.Reviews {
-		if review.Head != pull.Head || review.At.After(at) {
+		if review.Head != pull.Head || review.At.After(reached) {
 			continue
 		}
 		switch state := strings.ToLower(review.State); state {
@@ -239,7 +254,7 @@ func approved(record *recordIndex, pull sim.QueuePull, at time.Time) bool {
 		return false
 	}
 	for _, check := range recorded.Checks {
-		if check.HeadSHA == pull.Head && came(check.Ended, at) && strings.EqualFold(check.Conclusion, "failure") {
+		if check.HeadSHA == pull.Head && came(check.Ended, reached) && strings.EqualFold(check.Conclusion, "failure") {
 			return false
 		}
 	}
@@ -251,18 +266,29 @@ func came(moment, at time.Time) bool {
 	return !moment.IsZero() && !moment.After(at)
 }
 
-// nextFact is the first moment after at at which a fact the window reads changes: a new head, a
-// review, a check ending, a merge or a close. A window holding a pull request back asks to be
-// read again then, since no change of the queue would bring that fact to it.
-func (x *recordIndex) nextFact(at time.Time) time.Time {
+// nextFact is the first moment after at at which a fact the window reads comes to it: a new
+// head, a review, a check ending, a merge or a close of one of the pull requests given, at the
+// run's moment at which that pull request's own work reaches it. A window holding a pull
+// request back asks to be read again then, since no change of the queue would bring that fact
+// to it.
+func (x *recordIndex) nextFact(pulls []sim.QueuePull, at time.Time) time.Time {
 	if x == nil {
 		return time.Time{}
 	}
-	place := sort.Search(len(x.moments), func(i int) bool { return x.moments[i].After(at) })
-	if place == len(x.moments) {
-		return time.Time{}
+	next := time.Time{}
+	for _, pull := range pulls {
+		reached := cmp.Or(pull.WorkAt, at)
+		moments := x.moments[pull.Number]
+		place := sort.Search(len(moments), func(i int) bool { return moments[i].After(reached) })
+		if place == len(moments) {
+			continue
+		}
+		comes := at.Add(moments[place].Sub(reached))
+		if next.IsZero() || comes.Before(next) {
+			next = comes
+		}
 	}
-	return x.moments[place]
+	return next
 }
 
 func init() {

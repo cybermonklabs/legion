@@ -20,6 +20,10 @@ type pull struct {
 	head     string
 	approved string
 	after    []int
+	// shift is how far the pull request's own work stands from the run's moment: the record's
+	// own moment of the work the run stands at, less the run's moment. A rule that moves the
+	// work earlier stands it ahead of the run's clock, and one that moves it later behind.
+	shift time.Duration
 }
 
 // conflicts is the verdict between two heads the tests give the rule: whether merging the one
@@ -65,14 +69,18 @@ func newWindowDriver(t *testing.T, pulls []pull, verdicts conflicts, stays []sta
 	d.pulls = func() []sim.QueuePull {
 		out := make([]sim.QueuePull, 0, len(pulls))
 		for _, each := range pulls {
-			out = append(out, sim.QueuePull{
+			reading := sim.QueuePull{
 				Number:       each.number,
 				Issue:        fmt.Sprintf("ACME-%d", each.number),
 				Head:         each.head,
 				Rank:         each.rank,
 				Merged:       d.merged[each.number],
 				Predecessors: each.after,
-			})
+			}
+			if each.shift != 0 {
+				reading.WorkAt = d.now.Add(each.shift)
+			}
+			out = append(out, reading)
 		}
 		return out
 	}
@@ -107,6 +115,45 @@ func TestTheMergeWindowHoldsAPullRequestBehindAReadyOneOfHigherRankThatItConflic
 	// merges when its own group has passed.
 	requireEntering(t, d.entering(), map[int]string{1: "10:00:00", 2: "10:10:23.5"})
 	requireLeaving(t, d.leaving(), map[int]string{1: "10:10:23.5 merged", 2: "10:20:47 merged"})
+}
+
+// R2 of the merge window's spec, version 25, read at the moment the pull request's own work
+// stands at (the simulator's R2): an approving review stands on a head once the work has
+// reached the moment the record gave the review, and not once the run's own clock has passed
+// it, so a rule that moves the work moves its review with it. #1 asks to enter no queue here,
+// so its own approval alone makes it ready and holds #2 back.
+func TestTheWindowReadsAnApprovalWhereTheWorkStands(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		approved string
+		shift    time.Duration
+		want     map[int]string
+	}{
+		{
+			// At 10:00 the work of #1 stands at 11:00, where its review of 10:30 has come, so
+			// #1 is ready and #2, which its merge would add a conflict to, waits.
+			name: "work that has reached its review", approved: "10:30", shift: time.Hour,
+			want: map[int]string{},
+		},
+		{
+			// At 10:00 the work of #1 stands at 09:00, before its review of 09:30, so nothing
+			// of #1 is ready yet and #2 enters.
+			name: "work that has not reached it", approved: "09:30", shift: -time.Hour,
+			want: map[int]string{2: "10:00:00"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pulls := []pull{
+				{number: 1, rank: 0, head: "a1", approved: row.approved, shift: row.shift},
+				{number: 2, rank: 1, head: "b2"},
+			}
+			d := newWindowDriver(t, pulls, conflicts{{2, 1}: true}, []stay{{pull: 2, asks: "10:00"}})
+			d.run(at(t, "20:00"))
+			requireEntering(t, d.entering(), row.want)
+		})
+	}
 }
 
 // R3 of the merge window's spec, version 25: a pull request of equal or lower effective rank

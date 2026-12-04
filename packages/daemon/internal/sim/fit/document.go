@@ -105,6 +105,9 @@ func (r Result) Write(w io.Writer) error {
 		out.line("| %s | %d | %s |", each.Phase, each.Recorded, sim.Number(each.Forecast))
 	}
 	out.line("")
+	out.line("The forecast answered %d reads of a merge state the daemon's log holds and %d its reader built.",
+		r.ReadsLogged, r.ReadsBuilt)
+	out.line("")
 
 	out.line("## The classifier")
 	out.line("")

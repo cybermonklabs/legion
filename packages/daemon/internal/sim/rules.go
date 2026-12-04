@@ -206,9 +206,15 @@ type QueuePull struct {
 	Number       int
 	Issue        string
 	OtherProject bool
-	// Head is the commit the record shows at its head at the run's moment, "" where the record
-	// shows none yet.
+	// Head is the commit the pull request's own work has reached at the run's moment: the head
+	// the record shows at WorkAt, "" where it shows none by then.
 	Head string
+	// WorkAt is the moment of the record the pull request's own work stands at at the run's
+	// moment, which a rule reads the recorded facts of that work by — its heads, its reviews,
+	// its checks, its merge and its close — since a rule that moves the issue's work moves
+	// them with it. It is the zero time for a pull request of another project and for one
+	// whose issue the run runs no work of, whose facts stand at the run's own moment.
+	WorkAt time.Time
 	// Rank is its place in the run's delivery order, the lowest number ranking highest: the
 	// place the run's priority rule gives the issue whose work it is. Two pull requests of one
 	// issue share a place, and one with no issue of the window ranks last.

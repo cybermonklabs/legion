@@ -1,6 +1,7 @@
 package sim_test
 
 import (
+	"cmp"
 	"fmt"
 	"reflect"
 	"slices"
@@ -13,18 +14,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
-// The collector merges each head of a pull request but its last only with the base commits up
-// to the one GitHub had merged by the push that replaced that head, and writes the verdicts of
-// those alone. This is the proof that the bound loses nothing a run reads: a run reads a head
-// only while it stands at the head of its pull request, so the verdicts past that moment are
-// ones no rule, seed or slowdown can reach.
+// The collector merges with the base commits only the heads that a recorded read of a merge
+// state names, those to the tip of the base branch; of every other head it writes the reading
+// and no verdict at all, bounded at the commit GitHub had merged by the push that replaced it.
+// This is the proof that the bound loses nothing a run reads: a run reads a head's verdicts
+// only to decide a read of the merge state, and it decides each read on the head of the read
+// itself (R2), so the verdicts of a head no read names are ones no rule, seed or slowdown can
+// reach.
 //
 // The same window is built twice — once with each head's whole chain of verdicts, as a
-// collector of no bound writes it, and once with each replaced head's cut at that bound — and
-// run under every admission rule the simulator registers, several seeds and a slowdown that
-// moves every moment of the work. Each run of the two answers each conflict question the same
-// way, from the same source: a verdict the bound cut away would show here as a decision the run
-// of the cut window drew from its model, or decided against another base, instead.
+// collector of no bound writes it, and once with the chain of each replaced head that no read
+// names cut at that bound — and run under every admission rule the simulator registers,
+// several seeds and a slowdown that moves every moment of the work. Each run of the two answers
+// each conflict question the same way, from the same source: a verdict the bound cut away would
+// show here as a decision the run of the cut window drew from its model, or decided against
+// another base, instead.
 func TestCuttingAReplacedHeadsVerdictsAtTheBoundChangesNoConflictDecision(t *testing.T) {
 	t.Parallel()
 	whole := boundedWindow(t)
@@ -144,12 +148,14 @@ func boundedWindow(t *testing.T) window.Window {
 			Committed: boundMoment(t, commit.at).Add(-5 * time.Minute), PathSet: commit.paths})
 	}
 	// Each head's verdicts, as a collector of no bound writes them: one for each commit of the
-	// chain after its merge base that changes a path of its own, oldest first.
+	// chain after its merge base that changes a path of its own, oldest first. The head of
+	// 11:50 stood between two reads of the merge state, so no read of the window names it.
 	var heads []window.PRHead
 	for _, head := range []struct {
 		sha, at string
 	}{
 		{sha: "h0000001", at: "10:00"},
+		{sha: "h0000004", at: "11:50"},
 		{sha: "h0000002", at: "12:00"},
 		{sha: "h0000003", at: "14:00"},
 	} {
@@ -171,11 +177,19 @@ func boundedWindow(t *testing.T) window.Window {
 	return w
 }
 
-// cutAtTheBound cuts each replaced head's verdicts at the bound the collector writes them to:
-// the head's verdicts of the base commits up to the last place of the repository's chain GitHub
-// had merged by the moment of the head that replaces it, and none after that place. It answers
-// how many verdicts it cut away.
+// cutAtTheBound cuts at the collector's bound the verdicts of each replaced head that no read
+// of a merge state names: the head's verdicts of the base commits up to the last place of the
+// repository's chain GitHub had merged by the moment of the head that replaces it, and none
+// after that place. The verdicts of a head a read names run the whole chain, since a run
+// decides that read on the head of the read itself, however far its work moved. It answers how
+// many verdicts it cut away.
 func cutAtTheBound(w window.Window) int {
+	named := map[string]bool{}
+	for _, iss := range w.Issues {
+		for _, read := range iss.Timeline.MergeStateReads {
+			named[cmp.Or(read.HeadSHA, read.RecordedHead)] = true
+		}
+	}
 	dropped := 0
 	for _, repo := range w.Repositories {
 		for at := range repo.PullRequests {
@@ -183,7 +197,7 @@ func cutAtTheBound(w window.Window) int {
 			for i := range pull.Heads {
 				head := &pull.Heads[i]
 				next := boundOfHead(pull.Heads, i)
-				if next.IsZero() {
+				if next.IsZero() || named[head.SHA] {
 					continue
 				}
 				last := -1

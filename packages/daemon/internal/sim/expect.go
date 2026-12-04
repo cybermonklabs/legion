@@ -144,8 +144,9 @@ func compareRuns(at string, first, again Scorecard) []string {
 
 // missingNames is each name a run's output must hold that report does not:
 // its rules with their parameters, its seeds, its scenario, the assumptions of R3 it rests on,
-// the count of each kind of conflict decision, and the settings of each merge queue the window
-// holds.
+// the count of each kind of conflict decision with the model the questions git could not answer
+// were drawn from, the reads its reader built counted apart from those the daemon's log held,
+// and the settings of each merge queue the window holds.
 func missingNames(w window.Window, report Report) []string {
 	var missing []string
 	if len(report.Picked) != len(Kinds) {
@@ -170,6 +171,12 @@ func missingNames(w window.Window, report Report) []string {
 			missing = append(missing, "count of the conflicts "+string(source))
 		}
 	}
+	if report.Conflicts.Model == "" {
+		missing = append(missing, "model the conflicts git could not answer were drawn from")
+	}
+	if reads := report.Conflicts.ReadsLogged + report.Conflicts.ReadsBuilt; reads != readDecisions(report.Conflicts) {
+		missing = append(missing, "count of the reads its reader built, apart from the logged reads")
+	}
 	named := map[string]bool{}
 	for _, settings := range report.QueueSettings {
 		named[settings.Repo] = true
@@ -180,6 +187,19 @@ func missingNames(w window.Window, report Report) []string {
 		}
 	}
 	return missing
+}
+
+// readDecisions is how many of the report's decisions answered a read of a pull request's
+// merge state, which its counts of the logged reads and of the reads its reader built add up
+// to: a decision of two heads answers no read.
+func readDecisions(report ConflictReport) int {
+	reads := 0
+	for _, decision := range report.Decisions {
+		if decision.With == 0 {
+			reads++
+		}
+	}
+	return reads
 }
 
 // same says whether two measures are one number: a hand-worked decimal and the run's own

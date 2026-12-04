@@ -123,12 +123,16 @@ type Result struct {
 	Settings []sim.QueueSettingsUsed `json:"queueSettings,omitempty"`
 	// Rows is every measure of R4, Largest the five with the largest relative errors,
 	// Signals each signal's rates, Conflicts the conflicts by phase and Agreement the
-	// classifier's agreement with GitHub's reasons.
-	Conflicts []PhaseConflicts `json:"conflicts"`
-	Rows      []Row            `json:"rows"`
-	Largest   []Miss           `json:"largest"`
-	Signals   []SignalRate     `json:"signals"`
-	Agreement Agreement        `json:"agreement"`
+	// classifier's agreement with GitHub's reasons. ReadsLogged and ReadsBuilt are how many
+	// conflict decisions of the forecast's first seed answered a read of a merge state the
+	// daemon's log held and how many answered one the window's reader built (R2).
+	Conflicts   []PhaseConflicts `json:"conflicts"`
+	ReadsLogged int              `json:"readsLogged"`
+	ReadsBuilt  int              `json:"readsBuilt"`
+	Rows        []Row            `json:"rows"`
+	Largest     []Miss           `json:"largest"`
+	Signals     []SignalRate     `json:"signals"`
+	Agreement   Agreement        `json:"agreement"`
 	// Distributions is each distribution the forecast drew a length or an outcome from.
 	Distributions []sim.Distribution `json:"distributions,omitempty"`
 }
@@ -176,6 +180,8 @@ func Forecast(opts Options) (Result, error) {
 		From: w.From, To: w.To, Commit: opts.Commit, Manifest: opts.Models.Manifest,
 		Seeds: seeds, Rules: forecast.Picked, Settings: forecast.QueueSettings,
 		Conflicts:     conflictsByPhase(w, forecast),
+		ReadsLogged:   forecast.Conflicts.ReadsLogged,
+		ReadsBuilt:    forecast.Conflicts.ReadsBuilt,
 		Distributions: forecast.Distributions,
 	}
 	out.Rows = rowsOf(card, forecast, recorded)
