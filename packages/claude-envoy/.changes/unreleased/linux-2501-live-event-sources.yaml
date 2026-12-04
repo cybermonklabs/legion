@@ -7,6 +7,7 @@ body: |-
   conversation under a fixed Envoy ID replaces the history in both the live view and replay.
   Envoy cards in Legion panes show the sender and their words once, live and on replay,
   instead of appearing as input the viewer wrote.
+  Dispatch event cards also keep the author, issue, event kind, exact message text, and card notes.
   Envoy notices in Legion panes also appear once under Envoy, with their original text.
   Daemon tasks and phase-hook inbox prompts appear under Legion, live and on replay.
   Messages sent from Dispatch keep their Dispatch ID when the Send router identifies them.

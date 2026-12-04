@@ -276,8 +276,8 @@ function eventText(blocks: readonly ModContentBlock[], firstText?: string): stri
   return content
 }
 
-/** The idle prompt can wrap a card. On a plain delivery show what the sender wrote,
- *  not the model's envelope and its suggested reply tool call. */
+/** Keep Dispatch event cards whole. For a plain Envoy message, show the sender's words and
+ *  notes instead of the model's envelope and suggested reply tool call. */
 function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, paneCard?: string) {
   // In a notice, `from` and `summary` can describe the failed delivery, not this row.
   // Check the notice field only after the pane inbox has claimed the row.
@@ -295,8 +295,9 @@ function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, paneCard
   const card = raw?.startsWith("envoy:\n") ? readInboundCard(raw) : undefined
   const from = card?.from
   const words = card?.words?.text
-  const body =
-    words === undefined
+  const body = card?.dispatch
+    ? raw
+    : words === undefined
       ? undefined
       : [
           words,

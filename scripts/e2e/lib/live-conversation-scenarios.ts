@@ -1,6 +1,8 @@
 import { open, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { decode } from "@toon-format/toon";
 import { PICTURE_PLACEHOLDER } from "../../../packages/contracts/src/dispatch-text-rules";
+import { legacyDispatchIssueSubject } from "../../../packages/contracts/src/subject";
 import { CONTROLLER_START_TAG } from "../../../packages/pi-shared/src/startup-turn";
 import type { ConversationPage, StoredSend } from "./live-conversation-browser";
 import {
@@ -1759,6 +1761,110 @@ export async function scenarios(
       "CONVERSATION-CLAUDE-COMPACT-ACK",
       textFrom("assistant", "CONVERSATION-CLAUDE-COMPACT-ACK")
     ),
+  ]);
+
+  await arm("Claude Code followed Dispatch issue");
+  const ccFollowed = "Dispatch message.created on Claude Code's followed issue";
+  const issueMessage = "Reply CONVERSATION-CLAUDE-FOLLOWED-ACK only.\n  The blue kite stays here.";
+  let storedIssueMessageId = "";
+  const followedCard = (row: TranscriptRow): boolean => {
+    if (!storedIssueMessageId || !text(row.uuid) || row.type !== "user" || roleOf(row) !== "user") {
+      return false;
+    }
+    // The pane bridge can store the card across two native text blocks. Join them as the bridge
+    // does for its delivery ACK, then match the stored Dispatch message, not a quoted body.
+    const card = messageBody(row).join("\n");
+    if (!card.startsWith("envoy:\n")) return false;
+    let decoded: unknown;
+    try {
+      decoded = decode(card);
+    } catch {
+      return false;
+    }
+    const envoy = fields(fields(decoded).envoy);
+    const dispatch = fields(envoy.dispatch);
+    const actor = fields(dispatch.actor);
+    const payload = fields(dispatch.payload);
+    return (
+      envoy.from === "dispatch" &&
+      /^dispatch-\d+$/.test(text(envoy.id)) &&
+      dispatch.type === "message.created" &&
+      dispatch.owner === rig.issue &&
+      actor.kind === "user" &&
+      actor.id === rig.person &&
+      payload.id === storedIssueMessageId &&
+      payload.body === issueMessage
+    );
+  };
+  await attempt(ccFollowed, async () => {
+    // The conversation fixtures skip the rig's setup_prompt. Use the same native tool and
+    // verify that the listener recorded the follow before the person posts.
+    const topic = legacyDispatchIssueSubject(rig.issue, ">");
+    await ccPrompt(
+      `Call mcp__legion__envoy_subscribe with ${JSON.stringify({ topics: [topic] })}. Then reply OK.`
+    );
+    await waitFor(
+      "the listener to record Claude Code's issue follow",
+      async ({ signal }) => {
+        const interests = await fetch(
+          new URL(`/v1/interests/${encodeURIComponent(rig.cc.id)}`, rig.listener),
+          { redirect: "error", signal }
+        );
+        if (interests.status === 404 || interests.status === 503) {
+          await interests.body?.cancel();
+          return undefined;
+        }
+        if (!interests.ok) {
+          throw new Error(
+            `Could not read Claude Code's listener interests: HTTP ${interests.status}`
+          );
+        }
+        const { topics } = fields(await interests.json());
+        return Array.isArray(topics) && topics.includes(topic) ? true : undefined;
+      },
+      20000,
+      signal
+    );
+    const stored = await post(
+      rig.url,
+      `/api/v1/issues/${encodeURIComponent(rig.issue)}/messages`,
+      { body: issueMessage },
+      signal,
+      { "X-Dispatch-User": rig.person }
+    );
+    const id = text(stored.id);
+    const author = fields(stored.author);
+    if (
+      !id ||
+      stored.issue_key !== rig.issue ||
+      stored.target !== null ||
+      stored.body !== issueMessage ||
+      author.kind !== "user" ||
+      author.id !== rig.person
+    ) {
+      throw new Error("Dispatch did not store the fixture person's exact untargeted issue message");
+    }
+    storedIssueMessageId = id;
+    await seen("the stored Dispatch issue message in Claude Code's journal", followedCard);
+    await idle(rig.cc);
+  });
+  await check([
+    {
+      ...event(
+        "followed Dispatch event card",
+        ccFollowed,
+        "Envoy message from dispatch",
+        followedCard,
+        claudeMessageBody,
+        claudeSource
+      ),
+      baseline: "wrong source",
+      baselinePersonId: oldClaudePersonId,
+      select: (rows) => {
+        const [row, duplicate] = rows.filter(followedCard);
+        return duplicate === undefined ? row : undefined;
+      },
+    },
   ]);
   return reports;
 }

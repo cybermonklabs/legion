@@ -438,7 +438,7 @@ test("an Envoy card names its sender both during a turn and while idle", () => {
     runsUnreadPrompt: (row) => row === "row-unread-prompt",
   })
   const appended =
-    "envoy:\n  from: Alice\n  reply_with:\n    tool: envoy_send\n  message: The migration is approved."
+    "envoy:\n  from: Alice\n  reply_with:\n    tool: envoy_send\n  message: The migration is approved.\n  note: Keep this sender note."
   const submitted = "envoy:\n  from: Bob\n  message: The rollback is done."
   live.feed(
     appendRow("note", [{ text: appended, type: "text" }], {
@@ -477,13 +477,54 @@ test("an Envoy card names its sender both during a turn and while idle", () => {
   expect(kept.map((message) => message.parts)).toEqual([
     [
       { text: "Envoy message from Alice:", type: "text" },
-      { text: "The migration is approved.", type: "text" },
+      { text: "The migration is approved.\n\nnote: Keep this sender note.", type: "text" },
     ],
     [
       { text: "Envoy message from Bob:", type: "text" },
       { text: "The rollback is done.", type: "text" },
     ],
   ])
+})
+
+test("a Claude Dispatch event keeps its entire rendered card live and on replay", () => {
+  const live = harness()
+  const card = [
+    "envoy:",
+    "  from: fixture-author",
+    "  dispatch:",
+    "    owner: TEST-1",
+    "    type: message.created",
+    "    actor:",
+    "      kind: user",
+    "      id: fixture-author",
+    "    payload:",
+    '      body: "First line.\\n  Indented second line."',
+    "  body_note: The event carried part of the source message.",
+    "  note: Keep this sender note.",
+    "",
+    "A note after the card.",
+  ].join("\n")
+  live.feed(
+    appendRow(
+      "prompt",
+      [{ text: `The claude-envoy plugin sent a message:\n${card}`, type: "text" }],
+      { origin: { kind: "plugin", name: "claude-envoy" }, uuid: "row-dispatch-event" },
+    ),
+  )
+
+  const kept = messages(live.replay())
+  expect(kept.map(({ id, parts }) => [id, parts])).toEqual([
+    [
+      "e:row-dispatch-event",
+      [
+        { text: "Envoy message from fixture-author:", type: "text" },
+        { text: card, type: "text" },
+      ],
+    ],
+  ])
+  expect(
+    live.published.filter((frame) => frame.kind === "message").map((frame) => frame.message),
+  ).toEqual(kept)
 })
 
 // A card's text is whatever Envoy delivered, and a card can carry the words the prompt at

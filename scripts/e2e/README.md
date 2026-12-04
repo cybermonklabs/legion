@@ -4666,6 +4666,11 @@ The consumed fixture commands do not become their own conversation rows.
 
 The Claude foreground Bash prompt enters through the native bridge and appears under `Legion`.
 The real Claude composer Send remains a separate person row with its stored Dispatch ID.
+For the followed-issue case, the driver calls Claude's native Envoy subscribe tool and confirms the follow in the listener.
+The fixture person posts an issue message with no target or delivery mode.
+The driver finds its `message.created` card in Claude's journal by the message ID that Dispatch returned.
+On head, the wire and the rendered row must show the exact source heading, live and after reload.
+Both must match the journal card's author, issue, kind, and exact body.
 The Claude picture case sends a synthetic image through the fresh bridge's private Unix socket.
 It checks the native user image block, the wire's `[image]` part, and the rendered placeholder.
 It checks Claude's startup attachments in the opening replay because the bridge needs a first prompt to start Claude's channel.
@@ -4699,8 +4704,9 @@ New Dispatch-first journal markers store the instructions inserted into the conv
 The fixture's provider-input hook independently records the session, turn, request and digest of the actual inserted instructions.
 For a queued Claude delivery, the report names the listener event, the native Bash call, and the bridge log line that says that event waited.
 Exit 1 proves the baseline: the expected omissions, old user attribution, and ordinary checks hold live and after reload.
-The old user attribution checks include the task notification, both Pi Legion turns, and the Claude bridge prompt.
+The old user attribution checks include the task notification, both Pi Legion turns, the Claude bridge prompt, and the followed-issue card.
 The pinned release must show their native text as a person message, not omit it.
+For the followed-issue card, the pinned release puts the whole card in a person row without a source heading.
 The head must show the exact event heading and journal-derived ID for each.
 Exit 2 means the proof failed.
 A missing witness, an unexpected attribution, a browser or stack error, and a failed head assertion all produce exit 2.
