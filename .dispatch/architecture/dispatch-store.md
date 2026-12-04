@@ -63,6 +63,7 @@ Migration `20261201075933_graph_supertags_plan_role` requires `20261129151022_gr
 
 Migration `20261203111020_graph_supertags_ask_waits_on_person` adds `waits_on_person: true` to the `ask` supertag and appends the tuple for that value.
 It uses the supertag attributes left by `20261201075933_graph_supertags_plan_role` and keeps block schema version 13.
+The pre-deploy sizing census runs before that migration, so its `ask_copy` count uses the embedded manifest's waiting types when the store marks none.
 The server applies the migration before it installs the store's block schema.
 The previous build ignores the new JSON field and still treats only `ask` as waiting on a person.
 To roll back this release, roll back the image and leave the node and tuple in the store.

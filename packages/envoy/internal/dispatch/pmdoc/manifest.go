@@ -107,6 +107,9 @@ func init() {
 	if err != nil {
 		panic(fmt.Sprintf("pmdoc: embedded block schema: %v", err))
 	}
+	if len(compiled.waitingOrder) != 1 {
+		panic("pmdoc: embedded block schema must declare exactly one waiting type")
+	}
 	embedded = compiled
 	compiled.install()
 }
@@ -284,6 +287,13 @@ func WaitingTypes() []string {
 	return active.Load().waitingOrder
 }
 
+// EmbeddedWaitingTypes returns the waiting types this build's migrations will flag on
+// a store that has not yet recorded which types wait on a person's answer.
+// Callers must not modify the returned slice.
+func EmbeddedWaitingTypes() []string {
+	return embedded.waitingOrder
+}
+
 func compileManifest(raw []byte) (*compiledManifest, error) {
 	var value BlockSchema
 	if err := json.Unmarshal(raw, &value); err != nil {
@@ -346,6 +356,11 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		}
 		compiled.marks[mark.Name] = true
 	}
+	// During initialization the embedded manifest is itself the source of these attributes.
+	var waitingAttributes BlockAttributes
+	if embedded != nil {
+		waitingAttributes = embedded.types[embedded.waitingOrder[0]].Attributes
+	}
 	for _, typ := range value.Types {
 		if compiled.nodes[typ.Name] {
 			return nil, fmt.Errorf("invalid: type %q is also a node", typ.Name)
@@ -355,7 +370,7 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		}
 		compiled.types[typ.Name] = typ
 		if typ.WaitsOnPerson {
-			if err := validateWaitingType(typ); err != nil {
+			if err := validateWaitingType(typ, waitingAttributes); err != nil {
 				return nil, fmt.Errorf("invalid: %w", err)
 			}
 			compiled.waitingTypes[typ.Name] = true
@@ -421,29 +436,30 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 	return compiled, nil
 }
 
-// A waiting type uses the same content and version-1 attributes as the ask lifecycle.
-func validateWaitingType(typ BlockTypeSchema) error {
+// A waiting type uses the same content rule and version-1 attributes as the ask lifecycle.
+func validateWaitingType(typ BlockTypeSchema, requiredAttributes BlockAttributes) error {
 	if typ.Content != BlockContentParagraphsOptionalBulletList {
 		return fmt.Errorf("waiting type %q must have content %q", typ.Name, BlockContentParagraphsOptionalBulletList)
 	}
-	for _, required := range [...]struct {
-		name string
-		kind BlockAttributeKind
-	}{
-		{"urgency", BlockAttributeEnum},
-		{"multiple", BlockAttributeBool},
-		{"state", BlockAttributeEnum},
-		{"answered_by", BlockAttributeActor},
-		{"answered_at", BlockAttributeTimestamp},
-		{"selected", BlockAttributeStringList},
-		{"answer", BlockAttributeString},
-		{"invalid", BlockAttributeString},
-		{"copied_from", BlockAttributeString},
-		{"copied_from_document", BlockAttributeString},
-	} {
-		attr, ok := typ.Attributes.Lookup(required.name)
-		if !ok || attr.Kind != required.kind || attr.Since != 1 {
-			return fmt.Errorf("waiting type %q must declare attribute %q of kind %q from version 1", typ.Name, required.name, required.kind)
+	for _, required := range requiredAttributes {
+		want := required.BlockAttributeSchema
+		if want.Since != 1 {
+			continue
+		}
+		attr, ok := typ.Attributes.Lookup(required.Name)
+		switch {
+		case !ok:
+			return fmt.Errorf("waiting type %q must declare attribute %q", typ.Name, required.Name)
+		case attr.Kind != want.Kind:
+			return fmt.Errorf("waiting type %q attribute %q must have kind %q, got %q", typ.Name, required.Name, want.Kind, attr.Kind)
+		case attr.Server != want.Server:
+			return fmt.Errorf("waiting type %q attribute %q must have server: %t", typ.Name, required.Name, want.Server)
+		case attr.InMarkdown() != want.InMarkdown():
+			return fmt.Errorf("waiting type %q attribute %q must have markdown: %t", typ.Name, required.Name, want.InMarkdown())
+		case attr.Since != want.Since:
+			return fmt.Errorf("waiting type %q attribute %q must have since: %d, got %d", typ.Name, required.Name, want.Since, attr.Since)
+		case attr.Kind == BlockAttributeEnum && !slices.Equal(attr.Choices, want.Choices):
+			return fmt.Errorf("waiting type %q attribute %q must have choices %q, got %q", typ.Name, required.Name, want.Choices, attr.Choices)
 		}
 	}
 	return nil

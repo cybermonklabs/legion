@@ -606,7 +606,12 @@ func readStoreKinds(ctx context.Context, tx pgx.Tx) ([]StoreKind, error) {
 		counts = append(counts, kinds[index].count)
 		targets = append(targets, &kinds[index].Writes)
 	}
-	if err := tx.QueryRow(ctx, sizingWritesWith+"\n\tselect "+strings.Join(counts, ",\n\t\t"), pmdoc.WaitingTypes()).Scan(targets...); err != nil {
+	waitingTypes := pmdoc.WaitingTypes()
+	if len(waitingTypes) == 0 {
+		// The pre-deploy census runs before the migration that flags the waiting type.
+		waitingTypes = pmdoc.EmbeddedWaitingTypes()
+	}
+	if err := tx.QueryRow(ctx, sizingWritesWith+"\n\tselect "+strings.Join(counts, ",\n\t\t"), waitingTypes).Scan(targets...); err != nil {
 		return nil, fmt.Errorf("read the writes of each kind inside the window: %w", err)
 	}
 	for index := range kinds {

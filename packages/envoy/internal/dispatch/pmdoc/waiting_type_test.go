@@ -24,12 +24,20 @@ func TestAWaitingTypeMustBeShapedAsAnAsk(t *testing.T) {
 		}
 	})
 	for _, row := range []struct {
-		name          string
-		differentRule bool
-		wantError     string
+		name        string
+		attribute   string
+		property    string
+		replacement json.RawMessage
+		wantError   string
 	}{
-		{"different-content-rule", true, "must have content"},
-		{"missing-state", false, `must declare attribute "state"`},
+		{name: "same-shape"},
+		{name: "explicit-markdown-default", attribute: "state", property: "markdown", replacement: json.RawMessage(`true`)},
+		{name: "different-content-rule", replacement: json.RawMessage(`"block+"`), wantError: "must have content"},
+		{name: "missing-state", attribute: "state", wantError: `must declare attribute "state"`},
+		{name: "state-without-server", attribute: "state", property: "server", wantError: `attribute "state" must have server`},
+		{name: "answer-without-server", attribute: "answer", property: "server", wantError: `attribute "answer" must have server`},
+		{name: "invalid-in-markdown", attribute: "invalid", property: "markdown", replacement: json.RawMessage(`true`), wantError: `attribute "invalid" must have markdown`},
+		{name: "different-enum-choices", attribute: "state", property: "choices", replacement: json.RawMessage(`["open","answered","archived"]`), wantError: `attribute "state" must have choices`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			// Keep the new field in raw JSON so the test does not need the generated Go field.
@@ -47,17 +55,25 @@ func TestAWaitingTypeMustBeShapedAsAnAsk(t *testing.T) {
 				}
 				typ = maps.Clone(typ)
 				typ["name"] = json.RawMessage(`"inquiry"`)
-				if row.differentRule {
-					typ["content"] = json.RawMessage(`"block+"`)
-				} else {
-					var attrs map[string]json.RawMessage
+				switch {
+				case row.attribute == "" && row.replacement != nil:
+					typ["content"] = row.replacement
+				case row.attribute != "":
+					var attrs map[string]map[string]json.RawMessage
 					if err := json.Unmarshal(typ["attributes"], &attrs); err != nil {
 						t.Fatal(err)
 					}
-					if _, ok := attrs["state"]; !ok {
-						t.Fatal("the embedded ask has no state attribute to remove")
+					properties, ok := attrs[row.attribute]
+					if !ok {
+						t.Fatalf("the embedded ask has no %q attribute to change", row.attribute)
 					}
-					delete(attrs, "state")
+					if row.property == "" {
+						delete(attrs, row.attribute)
+					} else if row.replacement == nil {
+						delete(properties, row.property)
+					} else {
+						properties[row.property] = row.replacement
+					}
 					var err error
 					if typ["attributes"], err = json.Marshal(attrs); err != nil {
 						t.Fatal(err)
@@ -73,7 +89,12 @@ func TestAWaitingTypeMustBeShapedAsAnAsk(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := compileManifest(raw); err == nil || !strings.Contains(err.Error(), `waiting type "inquiry" `+row.wantError) {
+				_, err = compileManifest(raw)
+				if row.wantError == "" {
+					if err != nil {
+						t.Errorf("compileManifest (%s) = %v; want success", row.name, err)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), `waiting type "inquiry" `+row.wantError) {
 					t.Errorf("compileManifest (%s) = %v; want waiting type refusal: %s", row.name, err, row.wantError)
 				}
 				return

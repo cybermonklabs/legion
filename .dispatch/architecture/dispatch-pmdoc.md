@@ -38,10 +38,10 @@ The schema is at version 13. A manifest element can name `since`, the version fr
 
 `compileManifest` is the only function that interprets `waits_on_person`.
 `TypeWaitsOnPerson` tests membership in the installed manifest's set of waiting types, and `WaitingTypes` lists them in manifest order.
-The embedded manifest marks only `ask` as waiting.
+The embedded manifest marks exactly one type, `ask`, as waiting; the process refuses to start if the file marks none or more than one.
 A waiting type must use the content rule `paragraph+ bullet_list?`.
-It must declare `urgency`, `multiple`, `state`, `answered_by`, `answered_at`, `selected`, `answer`, `invalid`, `copied_from` and `copied_from_document` with the same kinds as `ask`, all readable from version 1.
-`shaped` is not required.
+It must declare each attribute that the embedded waiting type reads from version 1, with the same kind, `server` flag, effective `markdown` flag (true when omitted), `since` version and, for an enum, choices.
+`shaped` is not required because it is read from version 12.
 This server rule does not change the schema version.
 
 Among its attributes, the `plan_task` block declares `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9), and `merges` (read from 11, created from 12). `owner` is a string that names the role of the task's sub-owner. `merges` is an enum with the values `"true"` and `"false"`. This build creates `parent`, `owner` and `merges` (`TestThisBuildCreatesTheTaskMerges`). It reads the `decision` and `reading` blocks and an ask's `shaped` from version 12 and the `plan_role` block from version 13, and creates each of them from version 14, so it does not create them, unless a test process is told to create them (`DISPATCH_TEST_CREATE_STAGED`, which `dispatch-server` describes). A release that creates a staged attribute follows a deployed release that reads it (see “Stored documents” in `packages/envoy/cmd/dispatch/README.md`).
