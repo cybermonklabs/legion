@@ -649,7 +649,7 @@ const insertHeadForAttribution = `
 
 // The head write and the park use the same transaction advisory lock even when no head or
 // owed row exists. Hash the lowercased repository and number in a namespace reserved for this
-// lock, as lockDeployRepository does for deployments. Read in a statement after taking it.
+// lock, as lockDeployProgram does for deploys. Read in a statement after taking it.
 const headLinkReadLockKey = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
 const lockHeadLinkRead = `select pg_advisory_xact_lock(` + headLinkReadLockKey + `) from (values ($2::bigint)) pr(number)`
 
