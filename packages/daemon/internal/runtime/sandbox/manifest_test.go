@@ -319,9 +319,7 @@ func TestManifestGoldens(t *testing.T) {
 }
 
 // The root issue pod under the Go live harnesses' operator pod (deploy/kubernetes/operator-route/
-// pod.yml), which Stage 4b's pod shape (shape_problems in scripts/e2e/stage4b-sandbox-tree.sh)
-// judges: the golden is the pod a live run's daemon builds from that fixture, so the shape's rules
-// are run against what the renderer puts where (scripts/e2e/lib/stage4b-pods.test.ts).
+// pod.yml): the golden is the pod a live run's daemon builds from that fixture.
 func TestOperatorRouteGolden(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -4065,7 +4063,7 @@ func TestARecordedSessionIsHeldToItsHarnesssRule(t *testing.T) {
 			t.Errorf("prepare of a Claude claim resuming %s (%s) = %v, want a refusal naming it and the backend change", name, file, err)
 		}
 	}
-	named := claudeConfigDir(claim.RoleTester) + "/projects/--cwd--/2026-09-23T12-00-00-000Z_0198.jsonl"
+	named := claudeConfigDir(claim.Agent(claim.RoleTester)) + "/projects/--cwd--/2026-09-23T12-00-00-000Z_0198.jsonl"
 	if _, err := resuming(named); err == nil ||
 		!strings.Contains(err.Error(), "not named for a Claude Code session id") {
 		t.Errorf("prepare of a Claude claim resuming %s = %v, want it refused as no session id", named, err)

@@ -38,13 +38,10 @@
         "scripts/e2e/owner-steps-client.ts",
         "scripts/e2e/plan-pointer-drive.ts",
         "scripts/e2e/verification-results.ts",
-        // scripts/e2e/dispatch-session-settings.sh and scripts/e2e/dispatch-user-turns.sh.
+        // scripts/e2e/dispatch-session-settings.sh.
         "scripts/e2e/lib/dispatch-session-settings.ts",
-        "scripts/e2e/lib/dispatch-user-turns.ts",
-        // scripts/e2e/lib/operator-dispatch.sh.
+        // packages/envoy/scripts/e2e-api.sh.
         "scripts/e2e/lib/dispatch-live-events.ts",
-        // scripts/e2e/stage4b-sandbox-tree.sh.
-        "scripts/e2e/lib/secret-leaks.ts",
         // Each one's own test runs it as a process: dispatch-keyed-comment.test.ts,
         // dispatch-thread-pages.test.ts and h2-settings.test.ts.
         "scripts/e2e/lib/dispatch-keyed-comment.ts",

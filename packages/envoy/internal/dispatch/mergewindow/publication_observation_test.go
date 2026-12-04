@@ -1,0 +1,412 @@
+package mergewindow_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// Refusing a publication read says nothing against a failure justified by current facts.
+// It must not preserve the accepted, unrecorded success over either a known hold or an
+// explicit Not judged failure. Queue stays have a separate, stronger preservation rule.
+func TestAnUnreadPublicationCannotPreventAConservativeFailure(t *testing.T) {
+	for _, factsUnread := range []bool{false, true} {
+		t.Run(fmt.Sprintf("current facts unread %t", factsUnread), func(t *testing.T) {
+			x := newPair(t)
+			h := x.h
+			h.Approve(2, x.q)
+			h.Pass()
+			h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", LoseResponse: true})
+			h.Settle(2, x.q, "ci-ok")
+			h.Pass()
+			unrecorded := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
+			h.Settle(2, x.q)
+			if factsUnread {
+				load := h.Evaluator.Load
+				h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+					s, err := load(ctx, repo, now)
+					s.Unread = "base read failed"
+					return s, err
+				}
+			}
+			h.GitHub.RefusePublicationReads(http.StatusBadGateway, 1)
+			h.Pass()
+			latest, ok := h.GitHub.LatestCheckRun(x.p)
+			if !ok || latest.ID <= unrecorded.ID || latest.Conclusion != "failure" {
+				t.Fatalf("current failure was suppressed by the failed publication read: latest=%+v old success=%+v", latest, unrecorded)
+			}
+			if !factsUnread && latest.Title != "Held by #2" {
+				t.Fatalf("known conflict failure lost its holder: %+v", latest)
+			}
+			if factsUnread && !strings.HasPrefix(latest.Title, "Not judged: ") {
+				t.Fatalf("unread facts produced something other than Not judged: %+v", latest)
+			}
+		})
+	}
+}
+
+func TestAnUnreadPublicationStillPreservesTheConfirmedQueueStay(t *testing.T) {
+	s := newStay(t, false)
+	h := s.h
+	h.Issue("ACME-1", "ACME", 3, "M")
+	h.GitHub.RefuseWrites(http.MethodPatch, http.StatusBadGateway, 1)
+	h.Pass()
+	s.failQueueRead(t)
+	h.GitHub.RefusePublicationReads(http.StatusBadGateway, 1)
+	h.Clock.Advance(time.Minute)
+	reads := h.GitHub.PublicationReads()
+	h.Pass()
+	if h.GitHub.PublicationReads() <= reads {
+		t.Fatal("the queue-stay control never exercised the refused publication read")
+	}
+	s.requireKept(t, "queue and publication unread")
+	latest := requireLatestPublication(t, h, s.p, "success", queuedTitle(1))
+	if latest.ID != s.run.ID {
+		t.Fatalf("unread queue/publication replaced the confirmed stay: %+v -> %+v", s.run, latest)
+	}
+}
+
+// A repository earlier in the pass may consume its read deadline. That elapsed time must not
+// cancel the next repository's independent observation before it even makes its first read.
+func TestEachRepositoryGetsItsOwnPublicationObservationDeadline(t *testing.T) {
+	x := newPair(t)
+	h := x.h
+	h.Approve(2, x.q)
+	h.Pass()
+	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", LoseResponse: true})
+	h.Settle(2, x.q, "ci-ok")
+	h.Pass()
+	unrecorded := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
+	h.Clock.Advance(time.Minute)
+	load := h.Evaluator.Load
+	h.Evaluator.Repos = []string{"o/paced", "o/r"}
+	h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		if repo == "o/paced" {
+			h.Clock.Advance(mergewindow.PassInterval)
+			return mergewindow.Snapshot{Repo: repo}, nil
+		}
+		return load(ctx, repo, now)
+	}
+	before := h.GitHub.PublicationReads()
+	h.Pass()
+	if h.GitHub.PublicationReads() == before {
+		t.Error("the second repository's observation expired before reaching GitHub")
+	}
+	latest := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
+	if latest.ID <= unrecorded.ID {
+		t.Fatalf("the second repository never confirmed its own current publication: %+v", latest)
+	}
+}
+
+// The trigger is an observable write counter, not an assertion about a private flag. Its first
+// count proves it sees the same pass invalidation/completion writes that a hot wake would make.
+func TestANonSubjectIntentSleepsUntilExactHeadReentry(t *testing.T) {
+	for _, draft := range []bool{false, true} {
+		t.Run(fmt.Sprintf("draft %t", draft), func(t *testing.T) {
+			x := newPair(t)
+			h := x.h
+			h.Approve(2, x.q)
+			h.Pass()
+			h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", LoseResponse: true})
+			h.Settle(2, x.q, "ci-ok")
+			h.Pass()
+			unrecorded := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
+			publicationSQL(t, h, `create table publication_pass_events (event integer);
+				create function count_publication_pass() returns trigger language plpgsql as $$
+				begin insert into publication_pass_events values (1); return new; end $$;
+				create trigger count_publication_pass after insert or update on merge_window_passes
+				for each row execute function count_publication_pass()`)
+			isDraft := draft
+			if draft {
+				load := h.Evaluator.Load
+				h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+					s, err := load(ctx, repo, now)
+					for i := range s.PullRequests {
+						if s.PullRequests[i].Number == 1 {
+							s.PullRequests[i].Draft = isDraft
+						}
+					}
+					return s, err
+				}
+			} else {
+				h.Dismiss(1)
+			}
+			h.Pass()
+			countPasses := func() int {
+				var count int
+				if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from publication_pass_events`).Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				return count
+			}
+			before, reads := countPasses(), h.GitHub.PublicationReads()
+			if before == 0 {
+				t.Fatal("the pass-write counter did not observe the eligibility transition")
+			}
+			h.Pass()
+			h.Clock.Advance(mergewindow.PassInterval)
+			h.Pass()
+			if after := countPasses(); after != before {
+				t.Errorf("a non-subject intent reran completed work on wakes: pass writes %d -> %d", before, after)
+			}
+			if h.GitHub.PublicationReads() != reads {
+				t.Error("a non-subject head caused publication traffic")
+			}
+			var retained int
+			if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where head_sha=$1 and unresolved`, x.p).Scan(&retained); err != nil || retained != 1 {
+				t.Fatalf("exact-head uncertainty was discarded instead of deferred: count=%d err=%v", retained, err)
+			}
+			isDraft = false
+			if !draft {
+				h.Approve(1, x.p)
+			}
+			h.Settle(2, x.q)
+			h.Pass()
+			latest := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
+			if latest.ID <= unrecorded.ID || h.GitHub.PublicationReads() <= reads {
+				t.Fatalf("the retained exact head did not resume observation and correction: %+v", latest)
+			}
+		})
+	}
+}
+
+// This transport makes the two valid HTTP request timestamps distinct without sleeping or
+// changing production clocks. It models an older request whose acceptance is delayed.
+type completedAtTransport struct{ at time.Time }
+
+func (c completedAtTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/check-runs") {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			return nil, err
+		}
+		_ = r.Body.Close()
+		body["completed_at"] = c.at.Format(time.RFC3339)
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		r = r.Clone(r.Context())
+		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(raw)), int64(len(raw))
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// GitHub documents filter=latest in completed_at order, not acceptance/id order. This fake
+// regression is not hosted required-check evidence. It proves the observer does not call a
+// response complete while an already accepted, later-created write is absent from that filter.
+func TestACompletionFilteredReadDoesNotConfirmAnUnseenLateCreate(t *testing.T) {
+	x := newPair(t)
+	h := x.h
+	h.Approve(2, x.q)
+	h.Settle(2, x.q, "ci-ok")
+	older := time.Now().UTC().Add(-time.Hour)
+	old := h.Evaluator
+	old.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: completedAtTransport{older}}),
+		githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
+	arrived, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", Before: func() { close(arrived); <-release }})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() { defer close(done); old.Pass(ctx) }()
+	testwait.Receive(t, "the older completed request before acceptance", arrived)
+	var terminated bool
+	if err := h.Store.Pool.QueryRow(t.Context(), `select pg_terminate_backend(pid) from pg_locks
+		where locktype='advisory' and database=(select oid from pg_database where datname=current_database())
+		and classid=$1::oid and objid=hashtext('merge-window')::oid and objsubid=2 and granted`, int64(0x4c4f4f50)).Scan(&terminated); err != nil || !terminated {
+		t.Fatalf("terminate the exact old test lease: %t, %v", terminated, err)
+	}
+	publicationSQL(t, h, `select pg_advisory_lock(1280266064,hashtext('merge-window')); select pg_advisory_unlock(1280266064,hashtext('merge-window'))`)
+	h.Evaluator = replica(old)
+	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: completedAtTransport{older.Add(time.Minute)}}))
+	h.Settle(2, x.q)
+	h.Pass()
+	successor := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
+	unblock()
+	testwait.Receive(t, "the late accepted create's response", done)
+	late := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
+	if late.ID <= successor.ID {
+		t.Fatal("the fixture did not accept the older completed request after the successor")
+	}
+	token, _, err := h.Evaluator.GitHub.RepositoryChecksToken(t.Context(), "o", "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, status, _, err := h.Evaluator.GitHub.Read(t.Context(), token, "/repos/o/r/commits/"+x.p+"/check-runs?check_name=merge-window&filter=latest&per_page=100")
+	var filtered struct {
+		Runs []struct{ ID int64 } `json:"check_runs"`
+	}
+	if err != nil || status != http.StatusOK || json.Unmarshal(body, &filtered) != nil || len(filtered.Runs) != 1 || filtered.Runs[0].ID != successor.ID {
+		t.Fatalf("documented completion filter did not exclude the late accepted create: status=%d body=%s error=%v", status, body, err)
+	}
+	h.Clock.Advance(mergewindow.PassInterval)
+	h.Pass()
+	repaired := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
+	if repaired.ID <= late.ID {
+		t.Fatal("the observer silently treated the completion-filtered response as covering the late create")
+	}
+}
+
+// A page limit is not a pass request limit. Many uncertain heads on two repositories share
+// the same HTTP/decode budget, and a head outside the bounded probe list stays unread.
+func TestPublicationObservationRequestsAreBoundedAcrossHeadsAndRepositories(t *testing.T) {
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.Repos = []string{"o/r", "o/other"}
+	h.Evaluator.Load = groupLoad(61)
+	if _, err := h.Store.Pool.Exec(t.Context(), `insert into merge_window_post_attempts
+		(installation,attempted_at,repo,head_sha,unresolved,creates_run)
+		select 'installation:1',$1,repo,lpad(to_hex(n),40,'0'),true,true
+		from unnest(array['o/r','o/other']) repo cross join generate_series(1,61) n`, h.Clock.Now().Add(-2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	h.Pass()
+	if requests := h.GitHub.PublicationRequests(); requests == 0 || requests > mergewindow.PostsPerMinute {
+		t.Fatalf("one pass made %d publication requests, want 1..%d including App lookup/pages", requests, mergewindow.PostsPerMinute)
+	}
+	first := len(h.Posted())
+	if first == 0 {
+		t.Fatal("the bounded read did not permit any completely observed head to publish")
+	}
+	unprobed := fmt.Sprintf("%040x", 61)
+	for _, p := range h.Posted() {
+		if p.Head == unprobed {
+			t.Fatalf("an unprobed unresolved head was treated as readable: %+v", p)
+		}
+	}
+	h.Clock.Advance(mergewindow.PassInterval)
+	before := h.GitHub.PublicationRequests()
+	h.Pass()
+	if requests := h.GitHub.PublicationRequests() - before; requests > mergewindow.PostsPerMinute {
+		t.Fatalf("the next pass lost its shared request bound: %d", requests)
+	}
+	if len(h.Posted()) <= first {
+		t.Fatal("due unobserved heads made no progress on the next bounded pass")
+	}
+}
+
+// A refused read must not suppress the first corrective failure, but the same unresolved
+// send must not consume another installation write on every retry or unrelated input wake.
+func TestARefusedPublicationReadDoesNotRepeatAConfirmedFailure(t *testing.T) {
+	x := newPair(t)
+	h := x.h
+	h.Approve(2, x.q)
+	h.Pass()
+	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", LoseResponse: true})
+	h.Settle(2, x.q, "ci-ok")
+	h.Pass()
+	uncertain := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
+	h.Settle(2, x.q)
+	h.GitHub.RefusePublicationReads(http.StatusBadGateway, 100)
+	beforeRead := h.GitHub.PublicationReads()
+	h.Pass()
+	corrected := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
+	if corrected.ID <= uncertain.ID || h.GitHub.PublicationReads() <= beforeRead {
+		t.Fatal("the control did not exercise an unread observation followed by a fresh failure")
+	}
+	attempts, reads := h.GitHub.Attempts(), h.GitHub.PublicationReads()
+	for i := range 4 {
+		h.Clock.Advance(time.Minute)
+		h.Evaluator = replica(h.Evaluator)
+		h.Evaluator.Build = fmt.Sprintf("publication-refusal-wake-%d", i)
+		h.Pass()
+		latest := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
+		if latest.ID != corrected.ID || h.GitHub.Attempts() != attempts {
+			t.Errorf("the same uncertainty consumed another write on wake %d: run %d -> %d, attempts %d -> %d",
+				i, corrected.ID, latest.ID, attempts, h.GitHub.Attempts())
+		}
+		if h.GitHub.PublicationReads() != reads {
+			t.Errorf("failed observation ignored durable backoff on wake %d: reads %d -> %d", i, reads, h.GitHub.PublicationReads())
+		}
+	}
+	// Changing the current answer to success cannot treat a deferred failed observation as
+	// a successful observation. The old failure stays until the exceptional read succeeds.
+	h.Settle(2, x.q, "ci-ok")
+	h.Pass()
+	if latest := requireLatestPublication(t, h, x.p, "failure", "Held by #2"); latest.ID != corrected.ID {
+		t.Errorf("an unread success changed the corrected run: %d -> %d", corrected.ID, latest.ID)
+	}
+	h.Settle(2, x.q)
+	h.Clock.Advance(mergewindow.PassInterval)
+	h.Pass()
+	if h.GitHub.PublicationReads() <= reads {
+		t.Error("the failed observation never became eligible for its bounded retry")
+	}
+	if latest := requireLatestPublication(t, h, x.p, "failure", "Held by #2"); latest.ID != corrected.ID {
+		t.Errorf("another refused observation replaced the same confirmed failure: %d -> %d", corrected.ID, latest.ID)
+	}
+}
+
+// A late receipt is new evidence, unlike another refusal of the same read. It must wake the
+// exact head and permit a fresh failure even while the earlier observation is backed off.
+func TestALatePublicationReceiptReassertsFailureOnce(t *testing.T) {
+	x := newPair(t)
+	h := x.h
+	h.Approve(2, x.q)
+	h.Pass()
+	// A process replacement resets both caches: an evaluator token minted by the
+	// first client has no installation provenance in a separately constructed client.
+	old := replica(h.Evaluator)
+	old.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
+	h.Settle(2, x.q, "ci-ok")
+	arrived, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", Before: func() { close(arrived); <-release }})
+	before := h.GitHub.Attempts()
+	go func() { defer close(done); old.Pass(t.Context()) }()
+	testwait.Receive(t, "the uncertain success before acceptance", arrived)
+	if attempts := h.GitHub.Attempts(); attempts != before+1 {
+		t.Fatalf("the scoped writer did not reach the exact paused create: attempts %d -> %d", before, attempts)
+	}
+	t.Log("positive control: the scoped old success reached HTTP before acceptance")
+	var terminated bool
+	if err := h.Store.Pool.QueryRow(t.Context(), `select pg_terminate_backend(pid) from pg_locks
+		where locktype='advisory' and database=(select oid from pg_database where datname=current_database())
+		and classid=$1::oid and objid=hashtext('merge-window')::oid and objsubid=2 and granted`, int64(0x4c4f4f50)).Scan(&terminated); err != nil || !terminated {
+		t.Fatalf("terminate only the old local publication lease: %t, %v", terminated, err)
+	}
+	publicationSQL(t, h, `select pg_advisory_lock(1280266064,hashtext('merge-window')); select pg_advisory_unlock(1280266064,hashtext('merge-window'))`)
+	h.Evaluator = replica(old)
+	h.Evaluator.GitHub = h.GitHubClient()
+	h.Settle(2, x.q)
+	h.GitHub.RefusePublicationReads(http.StatusBadGateway, 100)
+	h.Pass()
+	first := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
+	unblock()
+	testwait.Receive(t, "the late success receipt after the successor", done)
+	late := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
+	if late.ID <= first.ID {
+		t.Fatal("the local fixture did not accept the old success after the corrective failure")
+	}
+	h.Evaluator = replica(h.Evaluator)
+	h.Clock.Advance(time.Minute)
+	h.Pass()
+	reasserted := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
+	if reasserted.ID <= late.ID {
+		t.Fatal("new late-receipt uncertainty did not permit a fresh conservative failure")
+	}
+	attempts := h.GitHub.Attempts()
+	h.Evaluator = replica(h.Evaluator)
+	h.Clock.Advance(time.Minute)
+	h.Pass()
+	if latest := requireLatestPublication(t, h, x.p, "failure", "Held by #2"); latest.ID != reasserted.ID || h.GitHub.Attempts() != attempts {
+		t.Fatalf("the same late receipt consumed another corrective write: run %d -> %d, attempts %d -> %d",
+			reasserted.ID, latest.ID, attempts, h.GitHub.Attempts())
+	}
+}
