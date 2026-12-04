@@ -152,14 +152,17 @@ function inside(container: HTMLElement, target: EventTarget | Node | null): bool
 
 /**
  * Whether `tr` changes the table that stands at `pos` of `doc`, the document it starts from:
- * deletes or replaces it, or any part of it, or leaves at the table's mapped position a node that
- * is not `eq` to it. A step elsewhere moves the table and leaves it as it was.
+ * deletes or replaces it, or any part of it, puts content at either of its edges - a table
+ * command's exit, Enter in a cell, puts its paragraph right after the table - or leaves at the
+ * table's mapped position a node that is not `eq` to it. A step elsewhere moves the table and
+ * leaves it as it was.
  */
 function changesTable(tr: Transaction, doc: ProseMirrorNode, pos: number): boolean {
   const before = doc.nodeAt(pos);
   if (before === null) return false;
-  const start = tr.mapping.mapResult(pos, 1);
-  const end = tr.mapping.mapResult(pos + before.nodeSize, -1);
+  // Each edge maps away from the table, so content put at an edge lands inside the mapped span.
+  const start = tr.mapping.mapResult(pos, -1);
+  const end = tr.mapping.mapResult(pos + before.nodeSize, 1);
   if (start.deletedAfter || end.deletedBefore) return true;
   const after = tr.doc.nodeAt(start.pos);
   return after === null || end.pos - start.pos !== before.nodeSize || !after.eq(before);
