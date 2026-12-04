@@ -1,9 +1,11 @@
 package seedissueshape
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -11,10 +13,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -26,13 +26,20 @@ const shapeActor = `{"kind":"user","id":"shape-seed"}`
 
 // seeder writes shapes into a migrated database. fileStore is where a served object-backed
 // version's bytes go, nil where the run names no file store (readShapes then refuses a file
-// whose shapes serve one). now is the time a shape that names none is created at.
+// whose shapes serve one). now is the time a shape that names none is created at. issues is each
+// issue of a shape as writeNamed wrote it, which the shape's own transaction states again in its
+// issue.created once it hangs the issue under its ancestors and blocks it (writeIssueFacts);
+// placeholders the last number of each kind of placeholder the facts take (placeholder); and
+// architectures each project's architecture source and snapshot (architecture).
 type seeder struct {
-	database  *store.Store
-	fileStore files.Store
-	broker    *events.Broker
-	now       time.Time
-	written   written
+	database      *store.Store
+	fileStore     files.Store
+	broker        *events.Broker
+	now           time.Time
+	written       written
+	issues        map[string]*seedIssue
+	placeholders  map[string]int
+	architectures map[string][2]int64
 }
 
 // written is what the seed wrote, which the report counts.
@@ -48,19 +55,38 @@ type written struct {
 }
 
 func newSeeder(database *store.Store, fileStore files.Store) *seeder {
-	return &seeder{database: database, fileStore: fileStore, broker: events.NewBroker(), now: time.Now().UTC().Truncate(time.Second)}
+	return &seeder{database: database, fileStore: fileStore, broker: events.NewBroker(), now: time.Now().UTC().Truncate(time.Second),
+		issues: map[string]*seedIssue{}, placeholders: map[string]int{}, architectures: map[string][2]int64{}}
 }
 
-// seedIssue is one issue row the seed writes, with what its issue.created event records.
+// seedIssue is one issue row the seed writes, with what its issue.created event records: its
+// key, title, parent, the issues it is blocked by, creation, and the columns an issue's facts set
+// (factsIssue), each as an issue with no facts holds it where it has none: status triage, no
+// priority, repository, assignee or close, no label, created by the seed, no task count; its claim
+// and its route; and its external links by kind.
 type seedIssue struct {
-	key, project string
-	number       int
-	title        string
-	parent       *string
-	blocks       *string
-	createdAt    time.Time
-	claim        *model.IssueClaim
-	route        *string
+	key, project   string
+	number         int
+	title          string
+	parent         *string
+	blockedBy      []string
+	createdAt      time.Time
+	status         string
+	priority       *int
+	repo, assignee *string
+	closedAt       *time.Time
+	labels         int
+	createdBy      string
+	claim          *seedClaim
+	route          *string
+	tasks          *[3]int
+	links          map[string]int
+}
+
+// seedClaim is an issue's claim: its actor's jsonb, written as it is, and when it was taken.
+type seedClaim struct {
+	actor string
+	at    time.Time
 }
 
 // seed writes every shape: first, in one transaction, each project and each issue the file
@@ -109,10 +135,13 @@ func (s *seeder) inTransaction(ctx context.Context, write func(pgx.Tx) error) er
 }
 
 // writeNamed writes each project and each issue the shapes name: a shape's issue with its
-// claim and its route, at its created_at, and each issue an artifact names as its owner that no
-// shape is of, bare, at its earliest artifact's created_at. Each project's next issue number is
-// then moved past every issue of it, so the shapes' other issues, and an issue a person creates on
-// the stack later, take keys no named issue holds.
+// claim, its route and the row its facts give (shapedIssue), at its created_at, and each issue an
+// artifact names as its owner that no shape is of, bare, at its earliest artifact's created_at.
+// A project any of whose shapes says its project has a default repository holds one
+// (repo-default-<key>), and project ANC is written where a shape's ancestors are in another
+// project. Each project's next issue number is then moved past every issue of it, so the shapes'
+// other issues, and an issue a person creates on the stack later, take keys no named issue holds.
+// Where a shape has facts, the route roster is written too (writeRoster).
 func (s *seeder) writeNamed(ctx context.Context, shapes []Shape) error {
 	projects := []string{}
 	project := func(key string) {
@@ -120,7 +149,7 @@ func (s *seeder) writeNamed(ctx context.Context, shapes []Shape) error {
 			projects = append(projects, key)
 		}
 	}
-	issues := map[string]*seedIssue{}
+	defaultRepos := []string{}
 	order := []string{}
 	shaped := map[string]bool{}
 	for _, shape := range shapes {
@@ -129,19 +158,15 @@ func (s *seeder) writeNamed(ctx context.Context, shapes []Shape) error {
 		}
 		project(shape.project())
 		project(shape.sourcesProject())
-		issue := s.namedIssue(shape.Key, shape.createdAt(s.now))
-		if claim := shape.Claim; claim != nil {
-			actor := model.Actor{Kind: claim.Kind, ID: claim.Holder}
-			if claim.Kind == "person" {
-				actor.Kind = "user"
+		if f := shape.Facts; f != nil {
+			if f.ProjectDefaultRepo && !slices.Contains(defaultRepos, shape.project()) {
+				defaultRepos = append(defaultRepos, shape.project())
 			}
-			issue.claim = &model.IssueClaim{Actor: actor, At: issue.createdAt}
+			if slices.ContainsFunc(f.Ancestors, func(a AncestorFacts) bool { return !a.SameProject }) {
+				project(ancestorProject)
+			}
 		}
-		if shape.Route != "" {
-			route := "session:" + shape.Route
-			issue.route = &route
-		}
-		issues[shape.Key], order = issue, append(order, shape.Key)
+		s.issues[shape.Key], order = s.shapedIssue(shape), append(order, shape.Key)
 		shaped[shape.Key] = true
 	}
 	for _, shape := range shapes {
@@ -157,8 +182,8 @@ func (s *seeder) writeNamed(ctx context.Context, shapes []Shape) error {
 				if a.CreatedAt != nil {
 					at = a.CreatedAt.UTC()
 				}
-				if held, ok := issues[owner]; !ok {
-					issues[owner], order = s.namedIssue(owner, at), append(order, owner)
+				if held, ok := s.issues[owner]; !ok {
+					s.issues[owner], order = s.newIssue(owner, at), append(order, owner)
 				} else if !shaped[owner] && at.Before(held.createdAt) {
 					held.createdAt = at
 				}
@@ -167,12 +192,13 @@ func (s *seeder) writeNamed(ctx context.Context, shapes []Shape) error {
 	}
 	named := make([]seedIssue, 0, len(order))
 	for _, key := range order {
-		named = append(named, *issues[key])
+		named = append(named, *s.issues[key])
 	}
 	return s.inTransaction(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
-			insert into projects (key, name, default_assignee)
-			select k, 'Issue shape ' || k, 'shape-seed' from unnest($1::text[]) k`, projects); err != nil {
+			insert into projects (key, name, default_assignee, default_repo)
+			select k, 'Issue shape ' || k, 'shape-seed', case when k = any($2::text[]) then 'repo-default-' || lower(k) end
+			from unnest($1::text[]) k`, projects, defaultRepos); err != nil {
 			return fmt.Errorf("create the projects: %w", err)
 		}
 		if err := s.writeIssues(ctx, tx, named); err != nil {
@@ -184,13 +210,46 @@ func (s *seeder) writeNamed(ctx context.Context, shapes []Shape) error {
 			where p.key = n.project_key`, projects); err != nil {
 			return fmt.Errorf("move each project's next number past its named issues: %w", err)
 		}
-		return nil
+		return s.writeRoster(ctx, tx, shapes, s.issues)
 	})
 }
 
-func (s *seeder) namedIssue(key string, at time.Time) *seedIssue {
+// newIssue is issue key, created at at, as an issue no facts describe is written.
+func (s *seeder) newIssue(key string, at time.Time) *seedIssue {
 	project, number, _ := splitKey(key)
-	return &seedIssue{key: key, project: project, number: number, title: "Issue shape " + key, createdAt: at}
+	return &seedIssue{key: key, project: project, number: number, title: "Issue shape " + key, createdAt: at,
+		status: "triage", createdBy: shapeActor}
+}
+
+// shapedIssue is the shape's issue: its claim, by its holder, its actor the facts' where they
+// give one; its route, session:route-<n>, or role:route-<n> where the facts say its form is a
+// role; and the row and the external links its facts give.
+func (s *seeder) shapedIssue(shape Shape) *seedIssue {
+	issue := s.newIssue(shape.Key, shape.createdAt(s.now))
+	f := shape.Facts
+	if claim := shape.Claim; claim != nil {
+		actor := model.Actor{Kind: claim.Kind, ID: claim.Holder}
+		if claim.Kind == "person" {
+			actor.Kind = "user"
+		}
+		encoded, _ := json.Marshal(actor)
+		if f != nil && f.Claim != nil && len(f.Claim.Actor) > 0 {
+			encoded = f.Claim.Actor
+		}
+		issue.claim = &seedClaim{actor: string(encoded), at: issue.createdAt}
+	}
+	if shape.Route != "" {
+		route := "session:" + shape.Route
+		if f != nil && f.Route != nil && f.Route.Form == "role" {
+			route = "role:" + shape.Route
+		}
+		issue.route = &route
+	}
+	if f != nil {
+		s.factsIssue(issue, f, shape.primaryNewest())
+		issue.links = f.ExternalLinks
+	}
+	return issue
 }
 
 // appended takes the event an append wrote, which the seed reads nothing of.
@@ -212,59 +271,109 @@ func (s Shape) createdAt(now time.Time) time.Time {
 	return now
 }
 
+// payload is the issue.created payload of issue: the issue as its row holds it
+// (model.IssueEventPayload), the blocked_by and the external links it states among it.
+func (issue seedIssue) payload() (string, error) {
+	var claim *model.IssueClaim
+	if issue.claim != nil {
+		claim = &model.IssueClaim{At: issue.claim.at}
+		if actor := decodedActor(issue.claim.actor); actor != nil {
+			claim.Actor = *actor
+		}
+	}
+	labels := make([]string, issue.labels)
+	for index := range labels {
+		labels[index] = "label-" + strconv.Itoa(index+1)
+	}
+	blockedBy := issue.blockedBy
+	if blockedBy == nil {
+		blockedBy = []string{}
+	}
+	payload, err := json.Marshal(model.NewIssueEventPayload(model.Issue{
+		Key: issue.key, Project: issue.project, Number: issue.number, Title: issue.title, Status: issue.status,
+		Priority: issue.priority, Rank: "U", Labels: labels, Parent: issue.parent, BlockedBy: blockedBy, Claim: claim,
+		Assignee: issue.assignee, ExternalLinks: issue.externalLinks(), Route: issue.route, Repo: issue.repo,
+		CreatedBy: decodedActor(issue.createdBy), CreatedAt: issue.createdAt, UpdatedAt: issue.createdAt,
+		ClosedAt: issue.closedAt, LastSeq: 1,
+	}, model.ReferenceChanges{}))
+	if err != nil {
+		return "", fmt.Errorf("encode the issue.created of %s: %w", issue.key, err)
+	}
+	return string(payload), nil
+}
+
+// externalLinks is the issue's external links, kind by kind in the order of their names, each at
+// https://example.com/<key>/<n>, a URL no other issue's link holds.
+func (issue seedIssue) externalLinks() []model.ExternalLink {
+	links := []model.ExternalLink{}
+	for _, kind := range slices.Sorted(maps.Keys(issue.links)) {
+		for range issue.links[kind] {
+			links = append(links, model.ExternalLink{URL: fmt.Sprintf("https://example.com/%s/%d", issue.key, len(links)+1), Kind: kind})
+		}
+	}
+	return links
+}
+
 // writeIssues writes issues and each one's issue.created event at its created_at: a read at a cut
 // finds an issue only through an issue.created, issue.updated or issue.closed event at or before
 // the cut (asof/shadows_issues.go). The event is the first of its issue (seq 1), and its payload
-// is the issue as the row holds it (model.IssueEventPayload), the blocked_by it states among it.
+// is the issue as the row holds it (seedIssue.payload). Each issue's blocked_by links and external
+// links are written beside it.
 func (s *seeder) writeIssues(ctx context.Context, tx pgx.Tx, issues []seedIssue) error {
 	if len(issues) == 0 {
 		return nil
 	}
-	var keys, projects, titles, claims []string
-	var parents, routes []*string
-	var numbers []int
+	var keys, projects, titles, statuses, createdBy, claims []string
+	var parents, routes, repos, assignees []*string
+	var numbers, labels []int
+	var priorities, done, total, versions []*int
 	var created []time.Time
-	var claimed []*time.Time
+	var claimed, closed []*time.Time
 	payloads := make([]string, 0, len(issues))
-	var linked, targets []string
+	var linked, targets, linkKeys, urls, kinds []string
 	for _, issue := range issues {
 		keys, projects, titles = append(keys, issue.key), append(projects, issue.project), append(titles, issue.title)
 		numbers, created = append(numbers, issue.number), append(created, issue.createdAt)
 		parents, routes = append(parents, issue.parent), append(routes, issue.route)
-		blockedBy := []string{}
-		if issue.blocks != nil {
-			blockedBy = []string{*issue.blocks}
-			linked, targets = append(linked, issue.key), append(targets, *issue.blocks)
+		statuses, priorities, repos = append(statuses, issue.status), append(priorities, issue.priority), append(repos, issue.repo)
+		assignees, closed, labels = append(assignees, issue.assignee), append(closed, issue.closedAt), append(labels, issue.labels)
+		createdBy = append(createdBy, issue.createdBy)
+		for _, target := range issue.blockedBy {
+			linked, targets = append(linked, issue.key), append(targets, target)
+		}
+		for _, link := range issue.externalLinks() {
+			linkKeys, urls, kinds = append(linkKeys, issue.key), append(urls, link.URL), append(kinds, link.Kind)
 		}
 		var claimedAt *time.Time
 		claim := ""
 		if issue.claim != nil {
-			encoded, err := json.Marshal(issue.claim.Actor)
-			if err != nil {
-				return err
-			}
-			claim, claimedAt = string(encoded), &issue.claim.At
+			claim, claimedAt = issue.claim.actor, &issue.claim.at
 		}
 		claims, claimed = append(claims, claim), append(claimed, claimedAt)
-		actor := seedActor
-		payload, err := json.Marshal(model.NewIssueEventPayload(model.Issue{
-			Key: issue.key, Project: issue.project, Number: issue.number, Title: issue.title, Status: "triage",
-			Rank: "U", Labels: []string{}, Parent: issue.parent, BlockedBy: blockedBy, Claim: issue.claim,
-			ExternalLinks: []model.ExternalLink{}, Route: issue.route, CreatedBy: &actor,
-			CreatedAt: issue.createdAt, UpdatedAt: issue.createdAt, LastSeq: 1,
-		}, model.ReferenceChanges{}))
-		if err != nil {
-			return fmt.Errorf("encode the issue.created of %s: %w", issue.key, err)
+		var tasks [3]*int
+		if issue.tasks != nil {
+			tasks = [3]*int{&issue.tasks[0], &issue.tasks[1], &issue.tasks[2]}
 		}
-		payloads = append(payloads, string(payload))
+		done, total, versions = append(done, tasks[0]), append(total, tasks[1]), append(versions, tasks[2])
+		payload, err := issue.payload()
+		if err != nil {
+			return err
+		}
+		payloads = append(payloads, payload)
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into issues (key, project_key, number, title, parent_key, created_by, created_at, updated_at, rank,
-		                    claimed_by, claimed_at, route, last_seq, last_event_at, last_event_at_seq)
-		select k, p, n, t, parent, $6::jsonb, at, at, 'U', nullif(claim, '')::jsonb, claimed, route, 1, at, 1
-		from unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::text[], $7::timestamptz[], $8::text[],
-		            $9::timestamptz[], $10::text[]) as i(k, p, n, t, parent, at, claim, claimed, route)`,
-		keys, projects, numbers, titles, parents, shapeActor, created, claims, claimed, routes); err != nil {
+		insert into issues (key, project_key, number, title, parent_key, status, priority, repo, assignee, closed_at, labels,
+		                    created_by, created_at, updated_at, rank, claimed_by, claimed_at, route,
+		                    tasks_done, tasks_total, tasks_version, last_seq, last_event_at, last_event_at_seq)
+		select k, p, n, t, parent, status, priority::smallint, repo, assignee, closed,
+		       array(select 'label-' || l from generate_series(1, labels) l), by::jsonb, at, at, 'U',
+		       nullif(claim, '')::jsonb, claimed, route, done, total, tv, 1, at, 1
+		from unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::text[], $6::text[], $7::int[], $8::text[], $9::text[],
+		            $10::timestamptz[], $11::int[], $12::text[], $13::timestamptz[], $14::text[], $15::timestamptz[], $16::text[],
+		            $17::int[], $18::int[], $19::int[])
+		     as i(k, p, n, t, parent, status, priority, repo, assignee, closed, labels, by, at, claim, claimed, route, done, total, tv)`,
+		keys, projects, numbers, titles, parents, statuses, priorities, repos, assignees, closed, labels, createdBy, created,
+		claims, claimed, routes, done, total, versions); err != nil {
 		return fmt.Errorf("create %d issues: %w", len(keys), err)
 	}
 	notify := s.broker.Notify(model.Event{Type: "issue.created", Actor: seedActor})
@@ -281,6 +390,13 @@ func (s *seeder) writeIssues(ctx context.Context, tx pgx.Tx, issues []seedIssue)
 			select k, 'blocked_by', t, i.created_at from unnest($1::text[], $2::text[]) l(k, t) join issues i on i.key = l.k`,
 			linked, targets); err != nil {
 			return fmt.Errorf("block the issues the issues block: %w", err)
+		}
+	}
+	if len(linkKeys) > 0 {
+		if _, err := tx.Exec(ctx, `
+			insert into issue_external_links (issue_key, url, kind) select * from unnest($1::text[], $2::text[], $3::text[])`,
+			linkKeys, urls, kinds); err != nil {
+			return fmt.Errorf("write %d external links: %w", len(linkKeys), err)
 		}
 	}
 	s.written.Issues += len(keys)
@@ -305,39 +421,44 @@ func (s Shape) hasSources() bool {
 }
 
 // writeShape writes one shape: for an issue, its other issues (the host its sources hang under,
-// its subtree, the issues it blocks), its own comments and asks, its artifacts and its sources;
-// for a shape of artifacts alone, its artifacts.
+// its subtree, the issues it blocks and those its facts block it by), its facts, its own comments
+// and asks, its artifacts and its sources; for a shape of artifacts alone, its artifacts.
 func (s *seeder) writeShape(ctx context.Context, tx pgx.Tx, shape Shape) error {
 	artifacts := shape.Artifacts
 	if shape.aggregate() {
 		artifacts = shape.aggregateArtifacts()
 	}
 	if shape.Key == "" {
-		return s.writeArtifacts(ctx, tx, artifacts, "", "", s.now)
+		return s.writeArtifacts(ctx, tx, artifacts, "", "", s.now, nil)
 	}
 	at := shape.createdAt(s.now)
-	host, err := s.writeOtherIssues(ctx, tx, shape, at)
+	made, err := s.writeOtherIssues(ctx, tx, shape, at)
 	if err != nil {
 		return err
 	}
-	if shape.OwnComments > 0 {
+	if err := s.writeIssueFacts(ctx, tx, shape, at, made); err != nil {
+		return err
+	}
+	// The issue's own comments count its asks' replies (census.sql's own.comments), which the
+	// asks write: the rest are comments of their own.
+	planned := shape.plannedAsks()
+	if comments := shape.OwnComments - replies(planned); comments > 0 {
 		if _, err := tx.Exec(ctx, `
 			insert into comments (issue_key, author, body)
 			select $1, $2::jsonb, 'Comment ' || n || ' on the shaped issue.' from generate_series(1, $3) n`,
-			shape.Key, shapeActor, shape.OwnComments); err != nil {
+			shape.Key, shapeActor, comments); err != nil {
 			return fmt.Errorf("write the issue's own comments: %w", err)
 		}
 	}
-	if err := s.writeAsks(ctx, tx, shape, at); err != nil {
+	if err := s.writeArtifacts(ctx, tx, artifacts, ownerIssue, shape.Key, at, func(written []writtenArtifact, reviewAsks map[string]string) error {
+		return s.writeAsks(ctx, tx, shape, planned, at, written, reviewAsks)
+	}); err != nil {
 		return err
 	}
-	if err := s.writeArtifacts(ctx, tx, artifacts, ownerIssue, shape.Key, at); err != nil {
-		return err
-	}
-	if host == "" {
+	if made.host == "" {
 		return nil
 	}
-	for _, step := range sourceSteps(shape, host) {
+	for _, step := range sourceSteps(shape, made.host) {
 		if _, err := tx.Exec(ctx, step.statement, step.args...); err != nil {
 			return fmt.Errorf("%s: %w", step.what, err)
 		}
@@ -345,38 +466,68 @@ func (s *seeder) writeShape(ctx context.Context, tx pgx.Tx, shape Shape) error {
 	// The citing asks get their opening events: a read that lists an ask without its opening
 	// fails (applyOpenedEventIDs in api/asks.go), so without them every read of the host's asks
 	// would.
-	return s.appendAskOpenings(ctx, tx, host, "open the citing asks",
-		`select id::text, question from asks where issue_key = $1 order by id`, host)
+	return s.appendAskOpenings(ctx, tx, made.host, "open the citing asks",
+		`select id::text, question from asks where issue_key = $1 order by id`, made.host)
+}
+
+// childGroups is the group of the facts each of the shape's children takes, nil for a child no
+// group describes: the groups in their order, the first group's n children first.
+func (s Shape) childGroups() []*ChildGroup {
+	if s.Facts == nil {
+		return nil
+	}
+	groups := make([]*ChildGroup, 0, s.Children)
+	for index := range s.Facts.Children {
+		for range s.Facts.Children[index].N {
+			if len(groups) < s.Children {
+				groups = append(groups, &s.Facts.Children[index])
+			}
+		}
+	}
+	return groups
 }
 
 // writeOtherIssues writes the shape's issues in its sources project, numbered in this order: the
 // host its sources hang under, where it has any; its subtree, its children first, then a chain
 // under the first child down to the subtree's depth, then the rest of the subtree as children of
-// the first child; and the issues it blocks. It answers the host's key, "" for none.
-func (s *seeder) writeOtherIssues(ctx context.Context, tx pgx.Tx, shape Shape, at time.Time) (string, error) {
+// the first child; the issues it blocks; the issues its facts say it is blocked by (blocked_by);
+// and the issues its children need beyond the subtree and the blocked issues. A child its facts
+// describe (childGroups) takes its group's status, external links and claim, and is blocked by as
+// many issues as its group needs: the blocked issues, then the subtree's others, then the issues
+// made for it. It answers the host's key, "" for none, and the issue's blockers.
+func (s *seeder) writeOtherIssues(ctx context.Context, tx pgx.Tx, shape Shape, at time.Time) (madeIssues, error) {
 	tree := shape.subtree()
-	hosts := 0
+	hosts, blockers, needs := 0, 0, 0
 	if shape.hasSources() {
 		hosts = 1
 	}
-	count := hosts + tree.Size + shape.BlockedIssues
+	if shape.Facts != nil {
+		blockers = shape.Facts.BlockedBy
+	}
+	groups := shape.childGroups()
+	for _, g := range groups {
+		needs = max(needs, g.Needs)
+	}
+	needed := max(needs-shape.BlockedIssues-max(tree.Size-1, 0), 0)
+	count := hosts + tree.Size + shape.BlockedIssues + blockers + needed
 	if count == 0 {
-		return "", nil
+		return madeIssues{}, nil
 	}
 	project := shape.sourcesProject()
 	first, err := allocate(ctx, tx, project, count)
 	if err != nil {
-		return "", err
+		return madeIssues{}, err
 	}
 	key := func(place int) string { return project + "-" + strconv.Itoa(first+place) }
 	issues := make([]seedIssue, 0, count)
-	add := func(place int, title string, parent, blocks *string) {
-		issues = append(issues, seedIssue{key: key(place), project: project, number: first + place, title: title,
-			parent: parent, blocks: blocks, createdAt: at})
+	add := func(place int, title string, parent *string, blockedBy []string) {
+		issue := *s.newIssue(key(place), at)
+		issue.title, issue.parent, issue.blockedBy = title, parent, blockedBy
+		issues = append(issues, issue)
 	}
-	host := ""
+	var made madeIssues
 	if hosts == 1 {
-		host = key(0)
+		made.host = key(0)
 		add(0, "Sources citing "+shape.Key, nil, nil)
 	}
 	target := shape.Key
@@ -396,107 +547,35 @@ func (s *seeder) writeOtherIssues(ctx context.Context, tx pgx.Tx, shape Shape, a
 		}
 		add(place, "Under "+shape.Key, &parent, nil)
 	}
+	var blocked, subtree, extra []string
 	for n := range shape.BlockedIssues {
-		add(hosts+tree.Size+n, "Blocked by "+shape.Key, nil, &target)
+		place := hosts + tree.Size + n
+		add(place, "Blocked by "+shape.Key, nil, []string{target})
+		blocked = append(blocked, key(place))
 	}
-	return host, s.writeIssues(ctx, tx, issues)
-}
-
-// writeAsks writes the issue's own asks in each state as the ask writers store them. Each is
-// opened as api's openAsk opens one (graphstore.AskFacts: its node, in the issue's project, and
-// its author; the row marked with the node; its ask.opened event, which the node's facts are
-// caused by), and an answered or a resolved one is then moved by the one writer of an answer
-// state, asks.Settle's plan, as the answer and the resolve routes move it (answerTransition,
-// docs.WriteAskResolution): its facts on the node, its row, and the ask.answered or
-// ask.resolved event they are caused by.
-func (s *seeder) writeAsks(ctx context.Context, tx pgx.Tx, shape Shape, at time.Time) error {
-	total := shape.OpenAsks + shape.AnsweredAsks + shape.ResolvedAsks
-	if total == 0 {
-		return nil
+	for n := range blockers {
+		place := hosts + tree.Size + shape.BlockedIssues + n
+		add(place, "Blocking "+shape.Key, nil, nil)
+		made.blockers = append(made.blockers, key(place))
 	}
-	issue := shape.Key
-	opened := make([]model.Ask, 0, total)
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		for n := 1; n <= total; n++ {
-			ask := model.Ask{
-				ID: uuid.NewString(), IssueKey: &issue, Author: seedActor, State: asks.StateOpen,
-				Question: fmt.Sprintf("Question %d of the shaped issue?", n), CreatedAt: at.Add(time.Duration(n) * time.Second),
-				Options: []model.AskOption{}, Urgency: "med", Kind: "question",
-			}
-			nodes, facts, marked := graphstore.AskFacts(ask.ID, shape.project(), nil, seedActor, ask.CreatedAt,
-				graphstore.NoEvent, graphstore.AskPlaces{})
-			node := graphstore.PlanUncaused(nodes, facts)
-			graphstore.QueueNodes(b, node)
-			nodeKind, nodeAddress := graphstore.AskRowNode(ask.ID, marked)
-			b.Queue("open ask "+ask.ID, `
-				insert into asks (id, issue_key, author, question, created_at, node_kind, node_address)
-				values ($1, $2, $3::jsonb, $4, $5, $6, $7)`,
-				ask.ID, issue, shapeActor, ask.Question, ask.CreatedAt, nodeKind, nodeAddress)
-			if err := s.broker.QueueAppend(b, model.Event{
-				IssueKey: &issue, Type: "ask.opened", Actor: seedActor,
-				Payload: model.NewAskEventPayload(ask, model.ReferenceChanges{}),
-			}, appended); err != nil {
-				return err
-			}
-			graphstore.QueueCaused(b, node, graphstore.LatestEvent)
-			opened = append(opened, ask)
+	for n := range needed {
+		place := hosts + tree.Size + shape.BlockedIssues + blockers + n
+		add(place, "Needed by a child of "+shape.Key, nil, nil)
+		extra = append(extra, key(place))
+	}
+	for n := range tree.Size {
+		subtree = append(subtree, key(hosts+n))
+	}
+	for child, g := range groups {
+		issue := &issues[hosts+child]
+		issue.status, issue.links = cmp.Or(g.Status, issue.status), g.Links
+		if len(g.Claim) > 0 && !isNull(g.Claim) {
+			issue.claim = &seedClaim{actor: string(g.Claim), at: at}
 		}
-		return nil
-	}); err != nil {
-		return fmt.Errorf("open the issue's %d asks: %w", total, err)
+		others := slices.DeleteFunc(slices.Clone(subtree), func(k string) bool { return k == issue.key })
+		issue.blockedBy = slices.Concat(blocked, others, extra)[:g.Needs]
 	}
-	settles := opened[shape.OpenAsks:]
-	if len(settles) == 0 {
-		return nil
-	}
-	type planned struct {
-		settled asks.Settled
-		held    *graphstore.Uncaused
-		event   model.Event
-	}
-	plans := make([]planned, 0, len(settles))
-	for n, ask := range settles {
-		decided := ask.CreatedAt.Add(time.Minute)
-		var change asks.Change
-		var payload any
-		eventType := "ask.answered"
-		if n < shape.AnsweredAsks {
-			text := fmt.Sprintf("An answer to question %d.", n+1)
-			answer := model.AskAnswer{User: seedActor.ID, Selected: []string{}, Text: &text, At: decided}
-			change = asks.Answered(answer)
-			ask.State, ask.Answer = asks.StateAnswered, &answer
-			payload = model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{})}
-		} else {
-			resolution := model.AskResolution{Kind: "resolved", Reason: "Resolved by the seed.", Actor: seedActor, At: decided}
-			change = asks.Resolved(resolution)
-			ask.State, ask.Resolution = asks.StateResolved, &resolution
-			eventType = "ask.resolved"
-			payload = model.NewAskEventPayload(ask, model.ReferenceChanges{})
-		}
-		held := &graphstore.Uncaused{}
-		change.Who, change.At, change.Held, change.From = seedActor, decided, held, asks.StateOpen
-		settled, err := asks.PlanSettle(ctx, tx, ask.ID, change)
-		if err != nil {
-			return fmt.Errorf("plan the %s of ask %s: %w", eventType, ask.ID, err)
-		}
-		plans = append(plans, planned{settled: settled, held: held,
-			event: model.Event{IssueKey: &issue, Type: eventType, Actor: seedActor, Payload: payload}})
-	}
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		for _, plan := range plans {
-			if err := plan.settled.Queue(b); err != nil {
-				return err
-			}
-			if err := s.broker.QueueAppend(b, plan.event, appended); err != nil {
-				return err
-			}
-			graphstore.QueueCaused(b, *plan.held, graphstore.LatestEvent)
-		}
-		return nil
-	}); err != nil {
-		return fmt.Errorf("answer and resolve the issue's asks: %w", err)
-	}
-	return nil
+	return made, s.writeIssues(ctx, tx, issues)
 }
 
 // appendAskOpenings runs statement, which answers (id::text, question) of asks under issueKey,
@@ -533,76 +612,111 @@ const versionBatch = 20000
 
 // fillerVersions are the columns of the filler versions one statement writes.
 type fillerVersions struct {
-	ids            []string
-	numbers        []int
-	markdown       []bool
-	sizes          []int64
-	mimes, sources []string
-	createdAt      []time.Time
+	ids             []string
+	numbers         []int
+	markdown        []bool
+	sizes           []int64
+	sources         []string
+	createdAt       []time.Time
+	authors         []string
+	summaries, mime []*string
+	named           []bool
 }
 
 func (f *fillerVersions) add(id string, version plannedVersion, at time.Time) {
 	f.ids, f.numbers = append(f.ids, id), append(f.numbers, version.number)
 	f.markdown, f.sizes = append(f.markdown, version.markdown), append(f.sizes, version.size)
-	f.mimes, f.sources = append(f.mimes, version.mime), append(f.sources, version.source)
-	f.createdAt = append(f.createdAt, at)
+	f.sources, f.createdAt = append(f.sources, version.source), append(f.createdAt, at)
+	f.authors, f.summaries = append(f.authors, version.authors), append(f.summaries, version.summary)
+	f.mime, f.named = append(f.mime, version.storedMime), append(f.named, version.named)
 }
 
 // slice is the versions from start to end.
 func (f *fillerVersions) slice(start, end int) fillerVersions {
 	return fillerVersions{
 		ids: f.ids[start:end], numbers: f.numbers[start:end], markdown: f.markdown[start:end], sizes: f.sizes[start:end],
-		mimes: f.mimes[start:end], sources: f.sources[start:end], createdAt: f.createdAt[start:end],
+		sources: f.sources[start:end], createdAt: f.createdAt[start:end], authors: f.authors[start:end],
+		summaries: f.summaries[start:end], mime: f.mime[start:end], named: f.named[start:end],
 	}
 }
 
 // fillerStatement writes filler versions, each of its size: markdown of one repeated letter; a
 // file's bytes in the row where its source is row, hashed; a row of the size and a hash of no
-// bytes at all where its source is object; and neither bytes nor a hash where it is none.
+// bytes at all where its source is object; and neither bytes nor a hash where it is none. Its
+// authors, summary, name and mime column are its own (dealing.rowFacts).
 const fillerStatement = `
 	insert into artifact_versions (artifact_id, number, markdown, content, mime, size, sha256, authors, summary, named, created_at)
 	select v.id, v.number,
 	       case when v.md then repeat('x', v.size::int) end,
 	       case when not v.md and v.source = 'row' then convert_to(repeat('x', v.size::int), 'UTF8') end,
-	       case when v.md then 'text/markdown' else v.mime end,
+	       v.mime,
 	       case when not v.md then v.size end,
 	       case when v.md or v.source = 'none' then null
 	            when v.source = 'row' then encode(sha256(convert_to(repeat('x', v.size::int), 'UTF8')), 'hex')
 	            else encode(sha256(convert_to('unserved ' || v.id::text || ' ' || v.number, 'UTF8')), 'hex') end,
-	       jsonb_build_array($8::jsonb), 'Version ' || v.number, v.number = 1, v.at
-	from unnest($1::uuid[], $2::int[], $3::bool[], $4::bigint[], $5::text[], $6::text[], $7::timestamptz[])
-	     as v(id, number, md, size, mime, source, at)`
+	       v.authors::jsonb, v.summary, v.named, v.at
+	from unnest($1::uuid[], $2::int[], $3::bool[], $4::bigint[], $5::text[], $6::text[], $7::timestamptz[], $8::text[],
+	            $9::text[], $10::bool[])
+	     as v(id, number, md, size, mime, source, at, authors, summary, named)`
 
 // servedVersion is one version whose bytes the seed writes in full.
 type servedVersion struct {
-	id, name     string
-	number       int
-	at           time.Time
-	mime, source string
-	read         VersionRead
+	id, name string
+	at       time.Time
+	version  plannedVersion
+}
+
+// writtenArtifact is an artifact whose row the seed wrote: the artifact, its id and address, its
+// owner and when it was created.
+type writtenArtifact struct {
+	Artifact
+	id, ref, ownerKind, owner string
+	createdAt                 time.Time
 }
 
 // writeArtifacts writes artifacts, each of an issue shape's issue unless it names another owner
-// (ownerKind and owner, "" for a shape of artifacts alone), and each one's versions
-// (Artifact.plannedVersions): every version one second after the one before it, its newest last,
-// the first at the artifact's created_at (at where it names none). A version no read serves is
-// filler of its size, written in SQL (fillerStatement): markdown text that compresses well, so its
-// stored size is far below production's, which no read of R1 reads; a row of the size and a hash
-// with no object for a file version whose bytes are in the file store; the bytes in the row where
-// production keeps them there. A served Markdown version is filler of its exact size too, whose
-// text the run's writes give the block structure production's has (loadgen issue-reads-writes).
-// A served file version gets bytes of its exact size (servedBytes), hashed into its row, and an
-// object in the file store where production's is one.
-func (s *seeder) writeArtifacts(ctx context.Context, tx pgx.Tx, artifacts []Artifact, ownerKind, owner string, at time.Time) error {
-	if len(artifacts) == 0 {
-		return nil
+// (ownerKind and owner, "" for a shape of artifacts alone): their rows (writeArtifactRows); then
+// the asks they are named by, where an issue's (asks, which answers the approval each document's
+// latest review names in reviewAsks), and the approval requests of the projects' documents
+// (writeApprovalRequests); then each one's versions (writeVersions) between its reviews, those
+// whose latest review the insert trigger must find no Markdown for first, the rest after
+// (writeReviews).
+func (s *seeder) writeArtifacts(ctx context.Context, tx pgx.Tx, artifacts []Artifact, ownerKind, owner string, at time.Time,
+	asks func(written []writtenArtifact, reviewAsks map[string]string) error) error {
+	written, err := s.writeArtifactRows(ctx, tx, artifacts, ownerKind, owner, at)
+	if err != nil {
+		return err
 	}
-	var ids, slugs, names, kinds []string
+	reviewAsks := map[string]string{}
+	if asks != nil {
+		if err := asks(written, reviewAsks); err != nil {
+			return err
+		}
+	}
+	if err := s.writeApprovalRequests(ctx, tx, written, reviewAsks); err != nil {
+		return err
+	}
+	if err := s.writeReviews(ctx, tx, written, reviewAsks, false); err != nil {
+		return err
+	}
+	if err := s.writeVersions(ctx, tx, written); err != nil {
+		return err
+	}
+	return s.writeReviews(ctx, tx, written, reviewAsks, true)
+}
+
+// writeArtifactRows writes the row of each of artifacts, created at its created_at (at where it
+// names none), by its facts' creator where they name one and by the seed where not, and answers
+// them as written.
+func (s *seeder) writeArtifactRows(ctx context.Context, tx pgx.Tx, artifacts []Artifact, ownerKind, owner string, at time.Time) ([]writtenArtifact, error) {
+	if len(artifacts) == 0 {
+		return nil, nil
+	}
+	var ids, slugs, names, kinds, creators []string
 	var issueKeys, projectKeys, sessions, roles []*string
 	var primaries []bool
 	var created []time.Time
-	var filler fillerVersions
-	var served []servedVersion
+	written := make([]writtenArtifact, 0, len(artifacts))
 	for _, a := range artifacts {
 		kind, holder := a.owner(ownerKind, owner)
 		id := uuid.NewString()
@@ -623,35 +737,58 @@ func (s *seeder) writeArtifacts(ctx context.Context, tx pgx.Tx, artifacts []Arti
 		if a.CreatedAt != nil {
 			createdAt = a.CreatedAt.UTC()
 		}
+		creator := shapeActor
+		if a.Facts != nil {
+			creator = actorJSON(a.Facts.CreatedBy, shapeActor)
+		}
 		ids, slugs, names, kinds = append(ids, id), append(slugs, a.Name), append(names, a.Filename), append(kinds, a.Kind)
 		issueKeys, projectKeys, sessions, roles = append(issueKeys, issueKey), append(projectKeys, projectKey), append(sessions, session), append(roles, role)
-		primaries, created = append(primaries, a.Primary), append(created, createdAt)
-		for _, version := range a.plannedVersions() {
-			versionAt := createdAt.Add(time.Duration(version.number-a.first()) * time.Second)
-			if version.served != nil && !version.markdown {
-				served = append(served, servedVersion{id: id, name: a.Name, number: version.number, at: versionAt,
-					mime: version.mime, source: version.source, read: *version.served})
-				continue
-			}
-			filler.add(id, version, versionAt)
-		}
+		primaries, created, creators = append(primaries, a.Primary), append(created, createdAt), append(creators, creator)
+		written = append(written, writtenArtifact{Artifact: a, id: id, ref: refKey(kind, holder, a.Name), ownerKind: kind, owner: holder,
+			createdAt: createdAt})
 	}
 	if _, err := tx.Exec(ctx, `
 		insert into artifacts (id, issue_key, project_key, session_id, slug, name, kind, is_primary, role, created_by, created_at)
-		select id, issue_key, project_key, session_id, slug, name, kind, is_primary, role, $11::jsonb, created_at
+		select id, issue_key, project_key, session_id, slug, name, kind, is_primary, role, created_by::jsonb, created_at
 		from unnest($1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::bool[],
-		            $9::text[], $10::timestamptz[]) as a(id, issue_key, project_key, session_id, slug, name, kind, is_primary, role, created_at)`,
-		ids, issueKeys, projectKeys, sessions, slugs, names, kinds, primaries, roles, created, shapeActor); err != nil {
-		return fmt.Errorf("create %d artifacts: %w", len(ids), err)
+		            $9::text[], $10::timestamptz[], $11::text[])
+		     as a(id, issue_key, project_key, session_id, slug, name, kind, is_primary, role, created_at, created_by)`,
+		ids, issueKeys, projectKeys, sessions, slugs, names, kinds, primaries, roles, created, creators); err != nil {
+		return nil, fmt.Errorf("create %d artifacts: %w", len(ids), err)
 	}
 	s.written.Artifacts += len(ids)
+	return written, nil
+}
+
+// writeVersions writes each written artifact's versions (Artifact.plannedVersions): every version
+// one second after the one before it, its newest last, the first at the artifact's created_at. A
+// version no read serves is filler of its size, written in SQL (fillerStatement): markdown text
+// that compresses well, so its stored size is far below production's, which no read of R1 reads;
+// a row of the size and a hash with no object for a file version whose bytes are in the file
+// store; the bytes in the row where production keeps them there. A served Markdown version is
+// filler of its exact size too, whose text the run's writes give the block structure production's
+// has (loadgen issue-reads-writes). A served file version gets bytes of its exact size
+// (servedBytes), hashed into its row, and an object in the file store where production's is one.
+func (s *seeder) writeVersions(ctx context.Context, tx pgx.Tx, artifacts []writtenArtifact) error {
+	var filler fillerVersions
+	var served []servedVersion
+	for _, a := range artifacts {
+		for _, version := range a.plannedVersions() {
+			versionAt := a.createdAt.Add(time.Duration(version.number-a.first()) * time.Second)
+			if version.served != nil && !version.markdown {
+				served = append(served, servedVersion{id: a.id, name: a.Name, at: versionAt, version: version})
+				continue
+			}
+			filler.add(a.id, version, versionAt)
+		}
+	}
 	// Each artifact's versions are planned newest first: the issue search's trigger then rewrites
 	// an issue's search for its primary document's newest version alone, as every older one finds a
 	// newer beside it once the statement's rows are in (artifact_versions_issues_search).
 	for start := 0; start < len(filler.ids); start += versionBatch {
 		batch := filler.slice(start, min(start+versionBatch, len(filler.ids)))
-		if _, err := tx.Exec(ctx, fillerStatement, batch.ids, batch.numbers, batch.markdown, batch.sizes, batch.mimes,
-			batch.sources, batch.createdAt, shapeActor); err != nil {
+		if _, err := tx.Exec(ctx, fillerStatement, batch.ids, batch.numbers, batch.markdown, batch.sizes, batch.mime,
+			batch.sources, batch.createdAt, batch.authors, batch.summaries, batch.named); err != nil {
 			return fmt.Errorf("write %d versions: %w", len(batch.ids), err)
 		}
 		s.written.Versions += len(batch.ids)
@@ -666,10 +803,11 @@ func (s *seeder) writeArtifacts(ctx context.Context, tx pgx.Tx, artifacts []Arti
 
 // writeServed writes one served file version: bytes of its exact size (servedBytes), in the file
 // store under their hash where production's are an object, else in the row, and its row holding
-// their size and hash.
-func (s *seeder) writeServed(ctx context.Context, tx pgx.Tx, version servedVersion) error {
-	body := servedBytes(version.name, version.number, version.mime, version.read)
-	if version.read.GzipBytes == 0 && jsonMime(version.mime) {
+// their size and hash, its authors, summary, name and mime column.
+func (s *seeder) writeServed(ctx context.Context, tx pgx.Tx, served servedVersion) error {
+	version := served.version
+	body := servedBytes(served.name, version.number, version.mime, *version.served)
+	if version.served.GzipBytes == 0 && jsonMime(version.mime) {
 		s.written.UnmeasuredJSON++
 	}
 	sha := files.SHA256(body)
@@ -679,19 +817,20 @@ func (s *seeder) writeServed(ctx context.Context, tx pgx.Tx, version servedVersi
 	} else {
 		if s.fileStore == nil {
 			return fmt.Errorf("version %d of %s is served from the file store, and the run names none (%s)",
-				version.number, version.name, fileStoreEnv)
+				version.number, served.name, fileStoreEnv)
 		}
 		if err := s.fileStore.Put(ctx, sha, version.mime, body); err != nil {
-			return fmt.Errorf("store version %d of %s: %w", version.number, version.name, err)
+			return fmt.Errorf("store version %d of %s: %w", version.number, served.name, err)
 		}
 		s.written.Objects++
 		s.written.ObjectBytes += int64(len(body))
 	}
 	if _, err := tx.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors, summary, named, created_at)
-		values ($1, $2::int, $3, $4, $5, $6, jsonb_build_array($7::jsonb), 'Version ' || $2::int, $2::int = 1, $8)`,
-		version.id, version.number, content, version.mime, len(body), sha, shapeActor, version.at); err != nil {
-		return fmt.Errorf("write version %d of %s: %w", version.number, version.name, err)
+		values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10)`,
+		served.id, version.number, content, version.storedMime, len(body), sha, version.authors, version.summary, version.named,
+		served.at); err != nil {
+		return fmt.Errorf("write version %d of %s: %w", version.number, served.name, err)
 	}
 	s.written.Versions++
 	return nil

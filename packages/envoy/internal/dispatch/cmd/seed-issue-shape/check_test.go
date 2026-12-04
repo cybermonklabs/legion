@@ -62,8 +62,10 @@ var checkedCreatedAt = time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 // the newest version of the checked issue's file.
 const largestFile = 21148902
 
-// checkedShapes is the list of three shapes the check seeds, each a shape production holds that
-// the seed before could not write:
+// checkedShapes is the list of five shapes the check seeds, the first three each a shape
+// production holds that the seed before could not write, and the last two (factsShapes) shapes
+// that give every fact of dispatch://INFRA-7290/artifact/facts-contract-md §4, which no shape
+// before them gave:
 //
 //   - PRJA-1, an issue of 40 answered asks, 17 resolved ones and no open one, its sources in
 //     project SRC: a primary document whose newest version the run writes (a text target), a plan
@@ -74,10 +76,11 @@ const largestFile = 21148902
 //     citation is no longer current;
 //   - project PRJA's own documents, one of which was converted from a file, its version 1 a PDF
 //     from the file store and its version 2 Markdown;
-//   - session-1's picture, every version of which the census read.
+//   - session-1's picture, every version of which the census read;
+//   - PRJB-1, an issue of every fact, and project PRJB's document awaiting approval (factsShapes).
 func checkedShapes() []Shape {
 	created := checkedCreatedAt
-	return []Shape{
+	return append([]Shape{
 		{
 			Source: "TestSeedIssueShape's checked list: an issue", Key: "PRJA-1", SourcesProject: "SRC", CreatedAt: &created,
 			Children: 2, Subtree: &Subtree{Depth: 3, Size: 5}, BlockedIssues: 1,
@@ -115,7 +118,7 @@ func checkedShapes() []Shape {
 					}},
 			},
 		},
-	}
+	}, factsShapes()...)
 }
 
 // checkTheRefusals holds refusal to every rule it states: the checked shapes are refused
@@ -213,6 +216,31 @@ func checkTheRefusals(t *testing.T) {
 		}), "artifact file-3 of issue PRJA-1: version 2 is served at 26214401 bytes, past the store's 26214400"},
 		{listed(0, func(s *Shape) { s.Artifacts[2].Bytes = 100 }), "artifact file-3 of issue PRJA-1: bytes 100 is less than the 21148902 of the versions it reads"},
 		{listed(2, func(s *Shape) { s.Artifacts[0].Bytes = 900 }), "artifact file-7 of session session-1: bytes 900 is not the 877 of its versions, every one of which it reads"},
+		{listed(4, func(s *Shape) { s.Facts = &IssueFacts{} }), "a shape with no key holds artifacts alone, and states nothing of an issue"},
+		{listed(3, func(s *Shape) { s.Facts.Labels = -1 }), "facts.labels is below 0"},
+		{listed(3, func(s *Shape) { s.Facts.Children[0].Needs = -1 }), "facts.children[0].needs is below 0"},
+		{listed(3, func(s *Shape) { priority := 4; s.Facts.Priority = &priority }), "facts.priority 4 is outside 0 to 3"},
+		{listed(3, func(s *Shape) { s.Facts.Tasks.Done = 6 }), "facts.tasks.done is more than facts.tasks.total"},
+		{listed(3, func(s *Shape) { s.Facts.Ancestors = make([]AncestorFacts, 33) }), "facts.ancestors holds 33 issues, past refs.IssueDepthCap, 32"},
+		{listed(3, func(s *Shape) { draft := "draft"; s.Facts.PullRequest = &draft }), `facts.pull_request "draft" is not open, merged or closed`},
+		{listed(3, func(s *Shape) { s.Facts.Route.Form = "queue" }), "facts.route {Form:queue Holder:unresponsive} is no form of role, session or other held live, unresponsive or absent"},
+		{listed(3, func(s *Shape) { s.Facts.Advances.Live = 3 }), "facts.advances.live is more than its tuples"},
+		{listed(3, func(s *Shape) { s.Facts.Ancestors[2].Components.Reason = false }), "facts.ancestors[2].components is of mode none, which a reason goes with"},
+		{listed(3, func(s *Shape) { s.Facts.DesignGates[1].Step = "review" }), `facts.design_gates names the step "review", not decisions, criteria or spec`},
+		{listed(3, func(s *Shape) { s.Facts.Asks[0].State = "waiting" }), `facts.asks[0].state "waiting" is not open, answered or resolved`},
+		{listed(3, func(s *Shape) {
+			for index := range 6 {
+				s.Artifacts[index].TextTarget = true
+			}
+		}), "facts.asks[2] makes block asks, and the issue holds no document the run's writes do not upload to hold their blocks"},
+		{listed(3, func(s *Shape) { s.OwnComments = 6 }), "facts.asks reply 7 times, more than own_comments, 6, which counts every reply"},
+		{listed(3, func(s *Shape) { s.Artifacts[0].Facts.Authors[0].Authors = json.RawMessage(`{"kind":"user"}`) }),
+			"artifact doc-1 of issue PRJB-1: authors group 0's authors are neither a list nor null"},
+		{listed(3, func(s *Shape) { s.Artifacts[6].Facts.Approval = &ApprovalFacts{} }), "artifact file-7 of issue PRJB-1: only a document has an approval"},
+		{listed(3, func(s *Shape) { s.Artifacts[1].Facts.Approval.Latest.Behind = 3 }),
+			"artifact doc-2 of issue PRJB-1: its latest review is 3 versions behind its newest, 3"},
+		{listed(4, func(s *Shape) { s.Artifacts[0].Facts.Approval.Request.Documents = 0 }),
+			"artifact doc-8 of project PRJB: an approval request names a document and no fewer than 0 replies"},
 	} {
 		if got := refused.shape().refusal(); got != refused.want {
 			t.Errorf("a shape that breaks the rule %q is refused %q", refused.want, got)
@@ -232,6 +260,16 @@ func checkTheRefusals(t *testing.T) {
 		{"an artifact with no version", listed(1, func(s *Shape) { s.Artifacts[0].Versions, s.Artifacts[0].Bytes = 0, 0 })},
 		{"a project's document and a session's picture of one name, the session's id the project's key", listed(1, func(s *Shape) {
 			s.Artifacts = append(s.Artifacts, Artifact{Name: "doc-5", Filename: "doc-5.png", Kind: "image", OwnerKind: ownerSession, Owner: "PRJA", Versions: 1, Bytes: 1})
+		})},
+		{"an ancestor of another project nearer than one of the issue's", listed(3, func(s *Shape) {
+			s.Facts.Ancestors = []AncestorFacts{{SameProject: false}, {SameProject: true, Priority: true}}
+		})},
+		{"as many ancestors as the walks climb", listed(3, func(s *Shape) { s.Facts.Ancestors = make([]AncestorFacts, 32) })},
+		{"an approval naming more documents than its issue holds, the rest removed", listed(3, func(s *Shape) {
+			s.Facts.Asks[1].ApprovalDocuments = 7
+		})},
+		{"a project's approval request naming more documents than its project holds", listed(4, func(s *Shape) {
+			s.Artifacts[0].Facts.Approval.Request.Documents = 3
 		})},
 	} {
 		if got := kept.shape().refusal(); got != "" {
@@ -263,8 +301,8 @@ func checkTheCounts(t *testing.T) {
 	for _, mismatch := range report.Mismatches {
 		t.Errorf("read back: %s", mismatch)
 	}
-	if len(report.Issues) != 2 || report.Written.Objects != 4 {
-		t.Errorf("the report names %d issues and %d served objects, want 2 and 4: %+v", len(report.Issues), report.Written.Objects, report)
+	if len(report.Issues) != 3 || report.Written.Objects != 4 {
+		t.Errorf("the report names %d issues and %d served objects, want 3 and 4: %+v", len(report.Issues), report.Written.Objects, report)
 	}
 	// The one-object shape keeps the layout the seed before gave it: its sources under SHAPE-2 and
 	// its children SHAPE-3 and SHAPE-4.
@@ -328,8 +366,14 @@ func checkTheArtifactReadBack(t *testing.T, database *store.Store, shapes []Shap
 // checkedServerURL is the URL the check's server names itself by.
 const checkedServerURL = "https://dispatch.example"
 
+// checkedListenerURL is the listener the check's server names, where nothing listens.
+const checkedListenerURL = "http://127.0.0.1:1"
+
 // newReadServer is Dispatch's API over database and fileStore, with the shared agent token
-// agent-token and the header identity of the person alice, as the API's own tests build it.
+// agent-token and the header identity of the person alice, as the API's own tests build it. It
+// names a listener, as the deployed server always does (ENVOY_URL's default), at an address
+// nothing answers: a read of a route or a claim then judges by the route roster the seed stores
+// (writeRoster), which stays fresh and is never fetched again, as a seeded stack reads it.
 func newReadServer(t *testing.T, database *store.Store, fileStore files.Store) http.Handler {
 	t.Helper()
 	ctx := t.Context()
@@ -351,7 +395,7 @@ func newReadServer(t *testing.T, database *store.Store, fileStore files.Store) h
 	}
 	deps, err := api.NewDeps(api.DepsInput{
 		Store: database, Identity: caller, AgentTokens: tokens, ServerURL: checkedServerURL,
-		Docs: documents, Events: broker, Files: fileStore,
+		Docs: documents, Events: broker, Files: fileStore, EnvoyURL: checkedListenerURL,
 	})
 	if err != nil {
 		t.Fatalf("build the API's dependencies: %v", err)
@@ -396,8 +440,8 @@ func readJSON[T any](t *testing.T, handler http.Handler, target string, person b
 // download, its content type and its length, from the file store or the row, and the JSON
 // file's gzip size, which is the size of the server's own gzip answer of it; the project's and the
 // session's lists; the issue's v1 read, whose route the roster read answers a route_status for,
-// with no claim; and the issue at a cut after its creation, which the read finds, and before it,
-// which it does not.
+// with no claim; the issue at a cut after its creation, which the read finds, and before it,
+// which it does not; and every fact of the facts shapes (checkTheFacts).
 func checkTheReads(t *testing.T, handler http.Handler, database *store.Store) {
 	type askRow struct {
 		State string `json:"state"`
@@ -491,6 +535,7 @@ func checkTheReads(t *testing.T, handler http.Handler, database *store.Store) {
 		t.Errorf("PRJA-1 read at %s, before its creation, answers %d %s; want 404", before, response.Code,
 			strings.TrimSpace(response.Body.String()))
 	}
+	checkTheFacts(t, handler, database)
 	checkTheWritesPaths(t, handler, database)
 }
 

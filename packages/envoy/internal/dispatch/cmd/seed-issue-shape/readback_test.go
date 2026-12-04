@@ -34,8 +34,10 @@ var issueReadBacks = map[string]string{
 	"resolved_asks": askStateCount("resolved"),
 	"own_comments":  `select count(*) from comments where issue_key = $1`,
 	"session_claim": `select count(*) from issues where key = $1 and claimed_by->>'kind' = 'session' and claimed_at is not null`,
-	"person_claim":  `select count(*) from issues where key = $1 and claimed_by->>'kind' = 'user' and claimed_at is not null`,
-	"routed":        `select count(*) from issues where key = $1 and route is not null`,
+	// A person's claim is any claim no session holds: the seed's own names a user, and a claim the
+	// facts give is written as production's actor, whatever its kind.
+	"person_claim": `select count(*) from issues where key = $1 and claimed_by->>'kind' is distinct from 'session' and claimed_at is not null`,
+	"routed":       `select count(*) from issues where key = $1 and route is not null`,
 	// The issue.created event a read at a cut finds the issue by, at the issue's created_at.
 	"created_events": `select count(*) from events e join issues i on i.key = e.issue_key
 		where e.issue_key = $1 and e.type = 'issue.created' and e.created_at = i.created_at`,

@@ -2,6 +2,7 @@ package seedissueshape
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -81,6 +82,12 @@ type Shape struct {
 	Comments ItemLinks `json:"comments"`
 	Messages ItemLinks `json:"messages"`
 	Asks     ItemLinks `json:"asks"`
+	// Facts is what production's reads answer of the issue beyond these counts
+	// (dispatch://INFRA-7290/artifact/facts-contract-md §4, IssueFacts), nil for a shape that
+	// gives none, which is seeded as every shape was before the facts. OpenAsks, AnsweredAsks and
+	// ResolvedAsks stay the count of each state, whose asks take the facts' groups of that state
+	// (plannedAsks), and OwnComments the count of the issue's comments, its asks' replies among them.
+	Facts *IssueFacts `json:"facts,omitempty"`
 }
 
 // ItemLinks is how many items of one kind cite the issue and from how many current blocks.
@@ -137,6 +144,11 @@ type Artifact struct {
 	// but the newest, which the run writes through the stack's API (loadgen issue-reads-writes),
 	// so the newest stores the live state an upload stores.
 	TextTarget bool `json:"text_target,omitempty"`
+	// Facts is what production's reads answer of the artifact beyond its sizes (§4,
+	// ArtifactFacts): its creator, its versions' authors, summaries, names and mimes, less those of
+	// the versions Reads names with facts of their own, and a document's approval. nil for an
+	// artifact that gives none, whose versions are written as every version was before the facts.
+	Facts *ArtifactFacts `json:"facts,omitempty"`
 }
 
 // VersionRead is one version as the census read it: its representation (markdown, or bytes with
@@ -154,6 +166,14 @@ type VersionRead struct {
 	Source         string `json:"source,omitempty"`
 	Served         bool   `json:"served,omitempty"`
 	GzipBytes      int64  `json:"gzip_bytes,omitempty"`
+	// Authors, Summary, Named and StoredMime are the version's own facts where the census read
+	// them (§4): then summary and named are present, authors too (a list of actors, or JSON null
+	// where the stored authors is no array), and stored_mime, the mime column, where it is not null.
+	// A read without them takes the dealing rule like any version no read names (dealing).
+	Authors    json.RawMessage `json:"authors,omitempty"`
+	Summary    *bool           `json:"summary,omitempty"`
+	Named      *bool           `json:"named,omitempty"`
+	StoredMime *string         `json:"stored_mime,omitempty"`
 }
 
 // The representations of a version and where a version's bytes are.
@@ -321,7 +341,10 @@ func (s Shape) refusal() string {
 			return item.kind + " needs an item for its links"
 		}
 	}
-	return artifactsRefusal(s.Artifacts, ownerIssue, s.Key)
+	if refusal := artifactsRefusal(s.Artifacts, ownerIssue, s.Key); refusal != "" {
+		return refusal
+	}
+	return s.factsRefusal()
 }
 
 // aggregateRefusal is the first rule of the aggregate form a shape breaks, or "": every
@@ -355,7 +378,8 @@ func (s Shape) artifactsAloneRefusal() string {
 	if s.aggregate() || s.Children != 0 || s.Subtree != nil || s.BlockedIssues != 0 || s.OpenAsks != 0 ||
 		s.AnsweredAsks != 0 || s.ResolvedAsks != 0 || s.OwnComments != 0 || s.Claim != nil || s.Route != "" ||
 		s.CitingDocuments != 0 || s.BlockRelations != 0 || s.TupleRows != 0 || s.DocumentMentions != 0 ||
-		s.Comments != (ItemLinks{}) || s.Messages != (ItemLinks{}) || s.Asks != (ItemLinks{}) || s.CreatedAt != nil {
+		s.Comments != (ItemLinks{}) || s.Messages != (ItemLinks{}) || s.Asks != (ItemLinks{}) || s.CreatedAt != nil ||
+		s.Facts != nil {
 		return "a shape with no key holds artifacts alone, and states nothing of an issue"
 	}
 	if len(s.Artifacts) == 0 {
@@ -448,6 +472,9 @@ func artifactsRefusal(artifacts []Artifact, ownerKind, owner string) string {
 		if a.Versions > len(a.Reads) && a.Bytes-read > int64(a.Versions-len(a.Reads))*maxFillerBytes {
 			return fmt.Sprintf("%s: its versions it does not read are past %d bytes each", name, maxFillerBytes)
 		}
+		if refusal := a.factsRefusal(name); refusal != "" {
+			return refusal
+		}
 	}
 	return ""
 }
@@ -519,16 +546,23 @@ func (s Shape) aggregateArtifacts() []Artifact {
 }
 
 // plannedVersion is one version the seed writes: its number, how it is stored and how big it is,
-// and, for a served one, the read it serves.
+// for a served one the read it serves, and its row's authors, summary, name and mime column.
 type plannedVersion struct {
 	number int
 	// markdown is set for a version stored as markdown, which is then size bytes of text; any other
-	// is size bytes stored in the row (row) or by its hash (object, or none for neither).
+	// is size bytes stored in the row (row) or by its hash (object, or none for neither), whose
+	// media type is mime.
 	markdown bool
 	size     int64
 	mime     string
 	source   string
 	served   *VersionRead
+	// authors is the authors jsonb, summary and named the summary and the name, and storedMime the
+	// mime column (dealing.rowFacts).
+	authors    string
+	summary    *string
+	named      bool
+	storedMime *string
 }
 
 // newest and first are the numbers of the artifact's newest version and of its first.
@@ -544,7 +578,8 @@ func (a Artifact) first() int { return a.newest() - a.Versions + 1 }
 // plannedVersions is each version of a the seed writes, newest first: every number from first
 // to newest but the newest of a text target, each the read that names it where one does, and
 // otherwise stored as the kind's (markdown for a document, else bytes of a.Mime from a.Source),
-// at an equal share of the bytes the reads leave, the remainder going to the lowest numbers.
+// at an equal share of the bytes the reads leave, the remainder going to the lowest numbers; each
+// with the authors, summary, name and mime column a's facts deal it (dealing).
 func (a Artifact) plannedVersions() []plannedVersion {
 	reads := map[int]VersionRead{}
 	var read int64
@@ -557,6 +592,7 @@ func (a Artifact) plannedVersions() []plannedVersion {
 	if rest > 0 {
 		share, remainder = (a.Bytes-read)/int64(rest), (a.Bytes-read)%int64(rest)
 	}
+	deal := a.newDealing(reads)
 	last := a.newest()
 	if a.TextTarget {
 		last--
@@ -569,6 +605,7 @@ func (a Artifact) plannedVersions() []plannedVersion {
 			if r.Served {
 				version.served = &r
 			}
+			deal.rowFacts(&version, &r)
 			planned = append(planned, version)
 			continue
 		}
@@ -580,6 +617,7 @@ func (a Artifact) plannedVersions() []plannedVersion {
 			version.mime = cmp.Or(a.Mime, defaultMime(a.Kind))
 			version.source = cmp.Or(a.Source, sourceObject)
 		}
+		deal.rowFacts(&version, nil)
 		planned = append(planned, version)
 	}
 	return planned

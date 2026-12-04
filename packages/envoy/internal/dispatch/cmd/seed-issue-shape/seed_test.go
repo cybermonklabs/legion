@@ -14,6 +14,14 @@
 // projections, which read the module's non-test files alone, hold none of its statements to the
 // server's writers.
 //
+// A shape may give facts beside its counts (Shape.Facts, Artifact.Facts and a read's own,
+// dispatch://INFRA-7290/artifact/facts-contract-md §4): what production's reads answer of the
+// issue and its artifacts beyond the counts, each actor as production stored it. The seed writes
+// each (§5, facts_test.go): the issue's row and the issues above it, its links, gates, pull
+// request, advances and components, its children's and its asks' tuples, the route roster its
+// claim and route are judged by, and its artifacts' creators, versions, reviews and approval
+// requests. A shape with no facts is seeded as it was before them.
+//
 // The SQL seed writes each version of a document a shape marks as a text target but its newest:
 // the run writes that newest through the stack's API (loadgen issue-reads-writes), which stores the
 // document's live state as an upload stores it, since the SQL seed writes no live state and a
