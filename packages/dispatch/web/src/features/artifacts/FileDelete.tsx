@@ -193,7 +193,8 @@ export function RemoveFile({
       }
       // The button waits on the owner's list, which takes the row away: a read of it begun after
       // the delete answered, which joins the fetch the refresh below begins rather than sending
-      // another (`refetchJoining`).
+      // another, or begins one where the refresh begins none - on the file's page, where nothing
+      // draws the list and the refresh only marks it stale (`refetchJoining`).
       const list = refetchJoining(queryClient, listKey);
       // Every read the delete moves is read again as its `artifact.removed` reads it, whether or
       // not the live stream is up (`fileRemovalTargets`): the file's own reads and its owner's

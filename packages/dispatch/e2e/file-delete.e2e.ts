@@ -13,10 +13,10 @@ import {
   createMessage,
   createProject,
   createProjectDocument,
-  uploadIssueFile,
   uploadProjectFile,
 } from "./api";
 import { documentEditor } from "./editor";
+import { header, openConfirmation, pdf, uploadPdf } from "./file-delete-helpers";
 import { openIssueDetails } from "./issue-details";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { resetDatabase } from "./seed";
@@ -30,19 +30,6 @@ test.beforeEach(async ({ context }) => {
 /** An agent's session, which writes the message that links to the file: an issue message is an
  *  agent's post (`activity.e2e.ts`). */
 const agent = { actor: { id: "e2e-file-delete", kind: "session" as const }, as: "agent" as const };
-
-/** The bytes of a file the server stores as a file and not a picture: `%PDF-` is no picture's
- *  signature (`download-names.e2e.ts`). Each version holds words of its own, so a read of
- *  version 2 after version 1's delete tells the two apart. */
-function pdf(text: string): Uint8Array<ArrayBuffer> {
-  return new Uint8Array(Buffer.from(`%PDF-1.4\n% ${text}\n`));
-}
-
-/** Uploads `bytes` as the issue file `name`, as alice, through the multipart form the file picker
- *  posts: a new file, or the next version of the file the name finds. */
-function uploadPdf(issue: string, name: string, text: string) {
-  return uploadIssueFile(issue, { bytes: pdf(text), contentType: "application/pdf", name });
-}
 
 /** Each `DELETE` of an artifact the page sends while a row runs, so a row reads whether Cancel
  *  sent anything and whether Delete sent one. */
@@ -76,23 +63,6 @@ async function expectGone(page: Page, path: string): Promise<string> {
   expect(body.deleted_by).toMatchObject({ id: "alice", kind: "user" });
   expect(body.error).not.toContain("restore");
   return body.deleted_at;
-}
-
-/** The file page's header, where Delete and Delete version are. */
-function header(page: Page): Locator {
-  return page.getByTestId("artifact-header");
-}
-
-/** Presses `button` of the file page's header and answers the confirmation it opens, named
- *  `title`, once its linked items are read: the count line or "Nothing links to this file.". */
-async function openConfirmation(page: Page, button: string, title: string): Promise<Locator> {
-  await header(page).getByRole("button", { exact: true, name: button }).click();
-  const dialog = page.getByRole("dialog", { name: title });
-  await expect(dialog).toBeVisible();
-  await expect(
-    dialog.getByText(/items? links? to this file:$|^Nothing links to this file\.$/u)
-  ).toBeVisible();
-  return dialog;
 }
 
 /** A link to the file in a post's or a document's body, read by the address it names: once the

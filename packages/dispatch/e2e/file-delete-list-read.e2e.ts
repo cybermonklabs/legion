@@ -1,9 +1,12 @@
 /** the server answers a whole delete of an issue file; once the page is back on the owner's list,
  *  that list never draws the deleted file, whether the list read after the delete is slow or a
  *  read of the list begun before the delete lands after it */
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
-import { createIssue, createProject, uploadIssueFile } from "./api";
+import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+
+import { createIssue, createProject } from "./api";
+import { header, openConfirmation, uploadPdf } from "./file-delete-helpers";
 import { resetDatabase } from "./seed";
 import { signIn } from "./users";
 
@@ -18,8 +21,49 @@ test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
-function pdf(text: string): Uint8Array<ArrayBuffer> {
-  return new Uint8Array(Buffer.from(`%PDF-1.4\n% ${text}\n`));
+/** One read of the owner's list the page sent: when the row's route began it and, once its answer
+ *  reached the page, when that was. */
+type ListRead = { began: number; landed?: number };
+
+/** From the moment the page is back on the owner's list, `listPage`, samples it every 100 ms until
+ *  a read of the list begun after the delete has landed, and 500 ms more; then expects that such a
+ *  read landed and that no sample drew the deleted file's row, `slug`. `reads` are the row's reads
+ *  of the list, and `deleteAnswered` says when the delete's answer reached the page, once it has. */
+async function expectListNeverDrawsDeleted(
+  page: Page,
+  listPage: string,
+  slug: string,
+  reads: readonly ListRead[],
+  deleteAnswered: () => number | undefined
+): Promise<void> {
+  const row = page.getByTestId(`artifact-${slug}`);
+  const samples: string[] = [];
+  const fresh = () =>
+    reads.find((read) => {
+      const answered = deleteAnswered();
+      return answered !== undefined && read.began >= answered;
+    });
+  for (let i = 0; i < 100; i++) {
+    const landed = fresh()?.landed;
+    if (new URL(page.url()).pathname === listPage) {
+      samples.push(
+        `${i * 100}ms deleted row ${await row.count()} read after the delete landed ${landed !== undefined}`
+      );
+    }
+    if (landed !== undefined && Date.now() > landed + 500) break;
+    // The list is sampled every 100 ms, so a draw of the deleted row is seen, which a read held
+    // 3 s would keep on the page that long.
+    await page.waitForTimeout(100);
+  }
+  const trace = samples.join("\n");
+  expect(
+    fresh()?.landed,
+    `no read of the owner's list began after the delete and landed:\n${trace}`
+  ).toBeDefined();
+  expect(
+    samples.filter((sample) => / deleted row [1-9]/u.test(sample)),
+    `the owner's list drew the deleted file:\n${trace}`
+  ).toEqual([]);
 }
 
 // SLOW(>=2s): each read of the owner's list after the delete is held 3 s, so a list the page drew
@@ -29,26 +73,18 @@ test("after a whole delete the owner's list never draws the deleted file, while 
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", spec: "# Launch\n", title: "Ship it" });
-  const first = await uploadIssueFile(issue.key, {
-    bytes: pdf("one"),
-    contentType: "application/pdf",
-    name: "report.pdf",
-  });
-  await uploadIssueFile(issue.key, {
-    bytes: pdf("two"),
-    contentType: "application/pdf",
-    name: "report.pdf",
-  });
+  const first = await uploadPdf(issue.key, "report.pdf", "one");
+  await uploadPdf(issue.key, "report.pdf", "two");
   const { name, slug } = first.artifact;
   const listPage = `/issues/${issue.key}/artifacts`;
 
   // Each read of the owner's list after the delete's answer is held 3 s at the browser, as a slow
   // network would hold it; the reads before the delete pass.
-  const reads: { began: number; landed?: number }[] = [];
+  const reads: ListRead[] = [];
   let deleteAnswered: number | undefined;
   await page.route(`**/api/v1/issues/${issue.key}/artifacts*`, async (route) => {
     if (route.request().method() !== "GET") return route.continue();
-    const read: { began: number; landed?: number } = { began: Date.now() };
+    const read: ListRead = { began: Date.now() };
     reads.push(read);
     if (deleteAnswered !== undefined) await new Promise((resolve) => setTimeout(resolve, 3_000));
     const response = await route.fetch();
@@ -65,44 +101,13 @@ test("after a whole delete the owner's list never draws the deleted file, while 
   await page.goto(listPage);
   await expect(page.getByTestId(`artifact-${slug}`)).toBeVisible();
   await page.getByTestId(`artifact-${slug}`).getByRole("link", { name }).first().click();
-  await expect(page.getByTestId("artifact-header").getByRole("heading", { name })).toBeVisible();
+  await expect(header(page).getByRole("heading", { name })).toBeVisible();
 
-  await page
-    .getByTestId("artifact-header")
-    .getByRole("button", { exact: true, name: "Delete" })
-    .click();
-  const dialog = page.getByRole("dialog", { name: `Delete ${name}?` });
-  await expect(
-    dialog.getByText(/items? links? to this file:$|^Nothing links to this file\.$/u)
-  ).toBeVisible();
+  const dialog = await openConfirmation(page, "Delete", `Delete ${name}?`);
   await dialog.getByRole("button", { exact: true, name: "Delete" }).click();
   await expect(page).toHaveURL(listPage);
 
-  // From the moment the page is back on the owner's list, sample it every 100 ms until a read of
-  // the list begun after the delete has landed, and 500 ms more.
-  const row = page.getByTestId(`artifact-${slug}`);
-  const samples: string[] = [];
-  const fresh = () =>
-    reads.find((read) => deleteAnswered !== undefined && read.began >= deleteAnswered);
-  for (let i = 0; i < 100; i++) {
-    const landed = fresh()?.landed;
-    if (new URL(page.url()).pathname === listPage) {
-      samples.push(
-        `${i * 100}ms deleted row ${await row.count()} read after the delete landed ${landed !== undefined}`
-      );
-    }
-    if (landed !== undefined && Date.now() > landed + 500) break;
-    await page.waitForTimeout(100);
-  }
-  const trace = samples.join("\n");
-  expect(
-    fresh()?.landed,
-    `no read of the owner's list began after the delete and landed:\n${trace}`
-  ).toBeDefined();
-  expect(
-    samples.filter((sample) => / deleted row [1-9]/u.test(sample)),
-    `the owner's list drew the deleted file:\n${trace}`
-  ).toEqual([]);
+  await expectListNeverDrawsDeleted(page, listPage, slug, reads, () => deleteAnswered);
 });
 
 // SLOW(>=2s): a read of the owner's list begun before the delete is held until the page is back
@@ -112,16 +117,8 @@ test("after a whole delete the owner's list never draws the deleted file from a 
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", spec: "# Launch\n", title: "Ship it" });
-  const first = await uploadIssueFile(issue.key, {
-    bytes: pdf("one"),
-    contentType: "application/pdf",
-    name: "report.pdf",
-  });
-  await uploadIssueFile(issue.key, {
-    bytes: pdf("two"),
-    contentType: "application/pdf",
-    name: "report.pdf",
-  });
+  const first = await uploadPdf(issue.key, "report.pdf", "one");
+  await uploadPdf(issue.key, "report.pdf", "two");
   const { name, slug } = first.artifact;
   const listPage = `/issues/${issue.key}/artifacts`;
 
@@ -137,11 +134,11 @@ test("after a whole delete the owner's list never draws the deleted file from a 
   const held = new Promise<void>((resolve) => {
     heldBegan = resolve;
   });
-  const reads: { began: number; landed?: number }[] = [];
+  const reads: ListRead[] = [];
   let deleteAnswered: number | undefined;
   await page.route(`**/api/v1/issues/${issue.key}/artifacts*`, async (route) => {
     if (route.request().method() !== "GET") return route.continue();
-    const read: { began: number; landed?: number } = { began: Date.now() };
+    const read: ListRead = { began: Date.now() };
     reads.push(read);
     if (mode === "hold") {
       mode = "pass";
@@ -168,51 +165,20 @@ test("after a whole delete the owner's list never draws the deleted file from a 
   // the list again: that read, answered before the delete, is held at the browser.
   await page.goto(listPage);
   await expect(page.getByTestId(`artifact-${slug}`)).toBeVisible();
-  await page.waitForTimeout(1_200);
+  // Past the refresh scheduler's interval from the list's first fetch (`MIN_REFETCH_INTERVAL_MS`),
+  // with 200 ms to spare, so the refresh the upload asks for reads the list at once.
+  await page.waitForTimeout(MIN_REFETCH_INTERVAL_MS + 200);
   mode = "hold";
-  await uploadIssueFile(issue.key, {
-    bytes: pdf("other"),
-    contentType: "application/pdf",
-    name: "other.pdf",
-  });
+  await uploadPdf(issue.key, "other.pdf", "other");
   await held;
   // With that read out, the person opens the file and deletes it.
   await page.getByTestId(`artifact-${slug}`).getByRole("link", { name }).first().click();
-  await expect(page.getByTestId("artifact-header").getByRole("heading", { name })).toBeVisible();
-  await page
-    .getByTestId("artifact-header")
-    .getByRole("button", { exact: true, name: "Delete" })
-    .click();
-  const dialog = page.getByRole("dialog", { name: `Delete ${name}?` });
-  await expect(
-    dialog.getByText(/items? links? to this file:$|^Nothing links to this file\.$/u)
-  ).toBeVisible();
+  await expect(header(page).getByRole("heading", { name })).toBeVisible();
+  const dialog = await openConfirmation(page, "Delete", `Delete ${name}?`);
   await dialog.getByRole("button", { exact: true, name: "Delete" }).click();
   await expect(page).toHaveURL(listPage);
   // Back on the owner's list, the read from before the delete lands.
   release();
 
-  const row = page.getByTestId(`artifact-${slug}`);
-  const samples: string[] = [];
-  const fresh = () =>
-    reads.find((read) => deleteAnswered !== undefined && read.began >= deleteAnswered);
-  for (let i = 0; i < 100; i++) {
-    const landed = fresh()?.landed;
-    if (new URL(page.url()).pathname === listPage) {
-      samples.push(
-        `${i * 100}ms deleted row ${await row.count()} read after the delete landed ${landed !== undefined}`
-      );
-    }
-    if (landed !== undefined && Date.now() > landed + 500) break;
-    await page.waitForTimeout(100);
-  }
-  const trace = samples.join("\n");
-  expect(
-    fresh()?.landed,
-    `no read of the owner's list began after the delete and landed:\n${trace}`
-  ).toBeDefined();
-  expect(
-    samples.filter((sample) => / deleted row [1-9]/u.test(sample)),
-    `the owner's list drew the deleted file:\n${trace}`
-  ).toEqual([]);
+  await expectListNeverDrawsDeleted(page, listPage, slug, reads, () => deleteAnswered);
 });
