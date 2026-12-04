@@ -124,12 +124,11 @@ import {
   setActiveHighlights,
   setBlockMarks as applyBlockMarks,
 } from './editor-highlights';
-import type { BlockMark } from './editor-highlights';
+import type { BlockMark, ChangeDecorations } from './display-decorations';
 import {
   editorChangeDecorationsPlugin,
   setChangeDecorations as applyChangeDecorations,
 } from './editor-change-decorations';
-import type { ChangeDecorations } from './editor-change-decorations';
 import {
   referenceDecorationsPlugin,
   setReferences as applyReferences,
@@ -147,10 +146,10 @@ import type { RemarkOutcome, RetypeOutcome } from './record-mark-retype';
 export type { MarkAction, RecordMarkPlacement, SelectionBarActionKind, PopoverActionKind } from './dispatch-marks';
 export type { ProofEditorAccess } from './dispatch-action-bar';
 export type { RemarkOutcome, RemarkRefusal, RetypedMark, RetypeRefusal, RetypeOutcome } from './record-mark-retype';
-export type { BlockWidget, ChangeDecorations, TextDecoration } from './editor-change-decorations';
+export type { BlockWidget, ChangeDecorations, TextDecoration } from './display-decorations';
 export type { EditorReferences, OfferedReference, ReferenceCandidate, ReferenceTarget } from './reference-decorations';
 export type { EditorReferencePicker, ReferenceInsertion, ReferencePickerCaret } from './reference-picker';
-export type { BlockMark } from './editor-highlights';
+export type { BlockMark } from './display-decorations';
 export type { DocumentJSON, DocumentMarkJSON } from './document-json';
 export type {
   BlockAttributeKind,

@@ -1,6 +1,7 @@
 /**
- * Collaboration-aware ProseMirror plugin that stamps `blockId` onto blocks created by local edits
- * (split from `./block-ids.ts` so the schema half carries no `y-prosemirror` import).
+ * Collaboration-aware ProseMirror plugin that stamps `blockId` onto blocks created by local edits.
+ * The plugin half lives apart from the schema half (`./block-ids.ts`) so that the display entry,
+ * which imports the schema half, loads no `y-prosemirror`.
  */
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";

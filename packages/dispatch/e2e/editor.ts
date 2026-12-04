@@ -375,9 +375,10 @@ export function countDocumentSockets(page: Page, documentId?: string): () => num
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
 
 /** Spends the document socket's reconnect draw - a uniform [0, RECONNECT_SPREAD_MS) set at the
- *  previous open (`web/src/features/doc/connection.ts`) - on the page's own clock, until the page
- *  holds `count` document sockets, as `countDocumentSockets` counts them. What armed the draw may
- *  not have reached the page when the first jump lands, so the jump repeats. */
+ *  previous open (`packages/proof-editor/src/transport.ts`, `createDocumentConnection`) - on the
+ *  page's own clock, until the page holds `count` document sockets, as `countDocumentSockets`
+ *  counts them. What armed the draw may not have reached the page when the first jump lands, so
+ *  the jump repeats. */
 export async function reconnectedSockets(
   page: Page,
   sockets: () => number,

@@ -3,9 +3,9 @@
  * (`DocumentJSON` or `ProseMirrorNode`) with its marks, block hosts, active highlights, block
  * marks and change decorations without constructing an editor.
  *
- * The block-index and text-offset model (`topLevelBlocks`, `textRuns`, `positionAt`,
- * `widgetPlacement`) is shared with `./editor-change-decorations.ts` so a display surface and the
- * live editor place every change decoration and widget at the same characters.
+ * The block-index and text-offset resolver (`resolveChangeDecorations`) is shared with
+ * `./editor-change-decorations.ts` so a display surface and the live editor place every change
+ * decoration and widget at the same characters.
  */
 
 import {
@@ -95,14 +95,12 @@ export interface DrawDisplayTreeOptions {
   changeDecorations?: ChangeDecorations;
 }
 
-/** @internal Shared with `./editor-change-decorations.ts`. */
-export interface TopLevelBlock {
+interface TopLevelBlock {
   node: ProseMirrorNode;
   start: number;
 }
 
-/** @internal Shared with `./editor-change-decorations.ts`. */
-export function topLevelBlocks(doc: ProseMirrorNode): TopLevelBlock[] {
+function topLevelBlocks(doc: ProseMirrorNode): TopLevelBlock[] {
   const blocks: TopLevelBlock[] = [];
   doc.forEach((node, offset) => {
     blocks.push({ node, start: offset });
@@ -114,16 +112,14 @@ export function topLevelBlocks(doc: ProseMirrorNode): TopLevelBlock[] {
  *  length, and the document position of its first character. A block's text is what ProseMirror
  *  counts as its text content, so an inline atom standing between two runs takes positions
  *  without taking offsets unless its type draws text for one (`leafText`), and the boundary
- *  between two of the block's own text blocks takes positions without taking offsets.
- *  @internal Shared with `./editor-change-decorations.ts`. */
-export interface TextRun {
+ *  between two of the block's own text blocks takes positions without taking offsets. */
+interface TextRun {
   offset: number;
   length: number;
   position: number;
 }
 
-/** @internal Shared with `./editor-change-decorations.ts`. */
-export function textRuns(block: TopLevelBlock): TextRun[] {
+function textRuns(block: TopLevelBlock): TextRun[] {
   const runs: TextRun[] = [];
   let offset = 0;
   block.node.descendants((node, pos) => {
@@ -155,8 +151,8 @@ export function textRuns(block: TopLevelBlock): TextRun[] {
  *  decoration closes (`"to"`): a mark over a word never reaches over the atom or the block
  *  boundary beside it. An offset inside a leaf's own text - the newline of a hard break - names
  *  no character of any run, so it is drawn at the boundary of the run it falls against.
- *  @internal Shared with `./editor-change-decorations.ts`. */
-export function positionAt(
+ */
+function positionAt(
   runs: readonly TextRun[],
   offset: number,
   side: "from" | "to"
@@ -172,8 +168,7 @@ export function positionAt(
   return undefined;
 }
 
-/** @internal Shared with `./editor-change-decorations.ts`. */
-export interface WidgetPlacement {
+interface WidgetPlacement {
   position: number;
   inline: boolean;
 }
@@ -182,9 +177,8 @@ export interface WidgetPlacement {
  *  of the whole block where the block holds no text at all - a paragraph a change replaced by a
  *  rule or an image keeps none, and the words it lost are drawn before it rather than dropped.
  *  An offset the text of a block that does hold text does not reach names nothing. `runsOf` is
- *  the walk of the block's inline content, shared with the rest of the set.
- *  @internal Shared with `./editor-change-decorations.ts`. */
-export function widgetPlacement(
+ *  the walk of the block's inline content, shared with the rest of the set. */
+function widgetPlacement(
   doc: ProseMirrorNode,
   blocks: readonly TopLevelBlock[],
   widget: BlockWidget,
@@ -200,6 +194,116 @@ export function widgetPlacement(
   }
   if (widget.blockIndex === blocks.length) return { inline: false, position: doc.content.size };
   return block === undefined ? undefined : { inline: false, position: block.start };
+}
+
+interface ResolvedBlockClass {
+  readonly blockIndex: number;
+  readonly from: number;
+  readonly to: number;
+  readonly className: string;
+}
+
+interface ResolvedTextRange {
+  readonly blockIndex: number;
+  readonly from: number;
+  readonly to: number;
+  readonly className: string;
+  readonly runs: readonly TextRun[];
+}
+
+interface ResolvedWidget {
+  readonly widget: BlockWidget;
+  readonly position: number;
+  readonly inline: boolean;
+  readonly atEnd: boolean;
+  readonly runs?: readonly TextRun[];
+}
+
+interface ResolvedChangeDecorations {
+  readonly blockClasses: readonly ResolvedBlockClass[];
+  readonly ranges: readonly ResolvedTextRange[];
+  readonly widgets: readonly ResolvedWidget[];
+}
+
+/**
+ * Resolves `decorations` over `doc` to document positions: whole-block classes, ranged inline
+ * runs, and widgets with their placement. An entry naming a block the document does not hold, or
+ * offsets its text does not reach, names nothing to draw and is dropped; a widget naming a block
+ * that holds no text at all is drawn before that block instead (`widgetPlacement`).
+ *
+ * Each block's inline content is walked once for the whole set, however many entries and widgets
+ * name it: a rewritten paragraph carries an entry for every run of words it gained and a widget
+ * for every run it lost.
+ *
+ * @internal Shared with `./editor-change-decorations.ts`.
+ */
+export function resolveChangeDecorations(
+  doc: ProseMirrorNode,
+  decorations: ChangeDecorations
+): ResolvedChangeDecorations {
+  if (decorations.text.length === 0 && decorations.widgets.length === 0) {
+    return { blockClasses: [], ranges: [], widgets: [] };
+  }
+  const blocks = topLevelBlocks(doc);
+  const walked = new Map<number, readonly TextRun[]>();
+  const runsOf = (blockIndex: number): readonly TextRun[] => {
+    const cached = walked.get(blockIndex);
+    if (cached !== undefined) return cached;
+    const runs = textRuns(blocks[blockIndex]);
+    walked.set(blockIndex, runs);
+    return runs;
+  };
+
+  const blockClasses: ResolvedBlockClass[] = [];
+  const ranges: ResolvedTextRange[] = [];
+  for (const entry of decorations.text) {
+    const block = blocks[entry.blockIndex];
+    if (block === undefined) continue;
+    if (entry.range === undefined) {
+      blockClasses.push({
+        blockIndex: entry.blockIndex,
+        from: block.start,
+        to: block.start + block.node.nodeSize,
+        className: entry.className,
+      });
+      continue;
+    }
+    const runs = runsOf(entry.blockIndex);
+    const from = positionAt(runs, entry.range.from, "from");
+    const to = positionAt(runs, entry.range.to, "to");
+    if (from === undefined || to === undefined || from >= to) continue;
+    ranges.push({
+      blockIndex: entry.blockIndex,
+      from,
+      to,
+      className: entry.className,
+      runs,
+    });
+  }
+
+  const widgets: ResolvedWidget[] = [];
+  for (const widget of decorations.widgets) {
+    const placement = widgetPlacement(doc, blocks, widget, runsOf);
+    if (placement === undefined) continue;
+    if (!placement.inline) {
+      widgets.push({
+        widget,
+        position: placement.position,
+        inline: false,
+        atEnd: widget.blockIndex === blocks.length,
+      });
+      continue;
+    }
+    widgets.push({
+      widget,
+      position: placement.position,
+      inline: true,
+      atEnd: false,
+      runs: runsOf(widget.blockIndex),
+    });
+  }
+
+  return { blockClasses, ranges, widgets };
 }
 
 /** @internal Shared with `./editor-highlights.ts`. */
@@ -410,40 +514,32 @@ function applyChangeDecorations(
   textNodes: ReadonlyMap<number, Text>,
   decorations: ChangeDecorations
 ): void {
-  if (decorations.text.length === 0 && decorations.widgets.length === 0) return;
-  const blocks = topLevelBlocks(pmDoc);
-  const walked = new Map<number, readonly TextRun[]>();
-  const runsOf = (blockIndex: number): readonly TextRun[] => {
-    const cached = walked.get(blockIndex);
-    if (cached !== undefined) return cached;
-    const runs = textRuns(blocks[blockIndex]);
-    walked.set(blockIndex, runs);
-    return runs;
-  };
+  const resolved = resolveChangeDecorations(pmDoc, decorations);
+  if (
+    resolved.blockClasses.length === 0 &&
+    resolved.ranges.length === 0 &&
+    resolved.widgets.length === 0
+  ) {
+    return;
+  }
 
   const segmentsByPos = new Map<number, InlineSegment[]>();
   const widgetsByPos = new Map<number, InlineWidgetEntry[]>();
   const blockWidgetsBefore = new Map<number, BlockWidget[]>();
   const blockWidgetsAtEnd: BlockWidget[] = [];
 
-  for (const entry of decorations.text) {
-    const block = blocks[entry.blockIndex];
-    if (block === undefined) continue;
-    if (entry.range === undefined) {
-      const host = topLevelHosts[entry.blockIndex];
-      if (host !== undefined && host.nodeType === 1) {
-        addClasses(host as Element, entry.className);
-      }
-      continue;
+  for (const entry of resolved.blockClasses) {
+    const host = topLevelHosts[entry.blockIndex];
+    if (host !== undefined && host.nodeType === 1) {
+      addClasses(host as Element, entry.className);
     }
-    const runs = runsOf(entry.blockIndex);
-    const from = positionAt(runs, entry.range.from, "from");
-    const to = positionAt(runs, entry.range.to, "to");
-    if (from === undefined || to === undefined || from >= to) continue;
-    for (const run of runs) {
+  }
+
+  for (const entry of resolved.ranges) {
+    for (const run of entry.runs) {
       const runEnd = run.position + run.length;
-      const segFrom = Math.max(from, run.position) - run.position;
-      const segTo = Math.min(to, runEnd) - run.position;
+      const segFrom = Math.max(entry.from, run.position) - run.position;
+      const segTo = Math.min(entry.to, runEnd) - run.position;
       if (segFrom >= segTo) continue;
       const list = segmentsByPos.get(run.position) ?? [];
       list.push({ from: segFrom, to: segTo, className: entry.className });
@@ -451,24 +547,22 @@ function applyChangeDecorations(
     }
   }
 
-  for (const widget of decorations.widgets) {
-    const placement = widgetPlacement(pmDoc, blocks, widget, runsOf);
-    if (placement === undefined) continue;
-    if (!placement.inline) {
-      if (widget.blockIndex === blocks.length) {
-        blockWidgetsAtEnd.push(widget);
+  for (const entry of resolved.widgets) {
+    if (!entry.inline) {
+      if (entry.atEnd) {
+        blockWidgetsAtEnd.push(entry.widget);
       } else {
-        const list = blockWidgetsBefore.get(widget.blockIndex) ?? [];
-        list.push(widget);
-        blockWidgetsBefore.set(widget.blockIndex, list);
+        const list = blockWidgetsBefore.get(entry.widget.blockIndex) ?? [];
+        list.push(entry.widget);
+        blockWidgetsBefore.set(entry.widget.blockIndex, list);
       }
       continue;
     }
-    const runs = runsOf(widget.blockIndex);
-    const located = findRunForPosition(runs, placement.position);
+    if (entry.runs === undefined) continue;
+    const located = findRunForPosition(entry.runs, entry.position);
     if (located === undefined) continue;
     const list = widgetsByPos.get(located.run.position) ?? [];
-    list.push({ offset: located.localOffset, widget });
+    list.push({ offset: located.localOffset, widget: entry.widget });
     widgetsByPos.set(located.run.position, list);
   }
 

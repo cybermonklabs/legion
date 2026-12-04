@@ -11,9 +11,9 @@ const INITIAL = "# Offline edits\n\nOriginal paragraph.\n";
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
 
 /** Spends the document socket's reconnect draw - a uniform [0, RECONNECT_SPREAD_MS) set at the
- *  previous open (`web/src/features/doc/connection.ts`) - on the page's own clock. The close that
- *  arms the draw may not have reached the page when the first jump lands, so the jump repeats
- *  until the page is connected again. */
+ *  previous open (`packages/proof-editor/src/transport.ts`, `createDocumentConnection`) - on the
+ *  page's own clock. The close that arms the draw may not have reached the page when the first
+ *  jump lands, so the jump repeats until the page is connected again. */
 async function reconnectNow(page: Parameters<typeof documentTransport>[0]): Promise<void> {
   await expect
     .poll(async () => {

@@ -11,8 +11,6 @@ import {
 } from "./display-decorations";
 import { blockIdOf } from "./editor/schema/block-ids";
 
-export type { BlockMark };
-
 type HighlightTarget = "mark" | "block";
 
 const ACTIVE_CLASS: Readonly<Record<HighlightTarget, string>> = {
