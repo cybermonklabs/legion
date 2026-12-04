@@ -36,7 +36,7 @@ var checkerWaits = pods.StartWaitsForPodPrefix + "checker of " + podUpdateIssue 
 // says was built without the checker (runtime.IssuePodRoles).
 func podBuiltBeforeChecker(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 	t.Helper()
-	return newPodUpdateRigWith(t, podUpdateRigOptions{podLacks: map[claim.Role]string{checkerRole: podUpdatePod}}, roles...)
+	return newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}}}, roles...)
 }
 
 // startWaits queues a start of role on the rig's issue and ends its first try (startTried), as
@@ -55,8 +55,8 @@ func (r *podUpdateRig) startWaitsOnBranch(role claim.Role, branch, lastError str
 	var id int64
 	if err := r.pool.QueryRow(r.ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at)
 		values ('supervise', $1,
-		case when $3::text = '' then jsonb_build_object('op', 'start', 'tree', $1::text, 'role', $2::text, 'generation', 1)
-		else jsonb_build_object('op', 'start', 'tree', $1::text, 'role', $2::text, 'generation', 1, 'branch', $3::text) end,
+		jsonb_build_object('op', 'start', 'tree', $1::text, 'role', $2::text, 'generation', 1)
+		|| case when $3::text = '' then '{}'::jsonb else jsonb_build_object('branch', $3::text) end,
 		0, now() + interval '1 day', '', $4) returning id`, podUpdateIssue, string(role), branch, r.clock.Now()).Scan(&id); err != nil {
 		r.t.Fatalf("queue the start of %s (branch %q): %v", role, branch, err)
 	}
@@ -112,7 +112,7 @@ func TestARoleTheIssueRunsNoStartOfOpensNoRound(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newPodUpdateRigWith(t, podUpdateRigOptions{podLacks: tc.lacks}, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+			rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{lacks: tc.lacks}}, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 			tc.start(rig)
 			rig.sweepsSettled(3)
 			rig.wantNoRound("three sweeps over a pod built before the checker, " + tc.name)
@@ -333,7 +333,7 @@ func TestAStartWaitingOnATaskBranchOpensItsPodsUpdateRound(t *testing.T) {
 
 	t.Run("opens a round over a pod that has the role but lacks task-branch adoption", func(t *testing.T) {
 		t.Parallel()
-		rig := newPodUpdateRigWith(t, podUpdateRigOptions{podLacksTaskBranch: podUpdatePod},
+		rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{lacksTaskBranch: podUpdatePod}},
 			readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 		rig.startWaitsOnBranch(claim.RoleImplementer, taskBranch, branchWaits, true)
 		rig.tick()
@@ -355,7 +355,7 @@ func TestAStartWaitingOnATaskBranchOpensItsPodsUpdateRound(t *testing.T) {
 
 	t.Run("keeps a pod with unpushed work until a turn and dates the wait from awaits_pod_since", func(t *testing.T) {
 		t.Parallel()
-		rig := newPodUpdateRigWith(t, podUpdateRigOptions{podLacksTaskBranch: podUpdatePod}, readyWorker(claim.RoleImplementer))
+		rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{lacksTaskBranch: podUpdatePod}}, readyWorker(claim.RoleImplementer))
 		rig.startWaitsOnBranch(claim.RoleImplementer, taskBranch, branchWaits, true)
 		rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 
@@ -371,7 +371,7 @@ func TestAStartWaitingOnATaskBranchOpensItsPodsUpdateRound(t *testing.T) {
 
 	t.Run("a task-branch wait begun after a decline opens the round over that decline", func(t *testing.T) {
 		t.Parallel()
-		rig := newPodUpdateRigWith(t, podUpdateRigOptions{podLacksTaskBranch: podUpdatePod}, readyWorker(claim.RoleImplementer))
+		rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{lacksTaskBranch: podUpdatePod}}, readyWorker(claim.RoleImplementer))
 		row := rig.startWaitsOnBranch(claim.RoleImplementer, taskBranch, "transient error", false)
 		rig.clock.advance(time.Minute)
 		declineWriters[0].write(rig, rig.clock.Now())
@@ -399,7 +399,7 @@ func TestAStartWaitingOnATaskBranchOpensItsPodsUpdateRound(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				rig := newPodUpdateRigWith(t, podUpdateRigOptions{podLacksTaskBranch: tc.lacksBranch},
+				rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{lacksTaskBranch: tc.lacksBranch}},
 					readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 				tc.start(rig)
 				rig.sweepsSettled(3)

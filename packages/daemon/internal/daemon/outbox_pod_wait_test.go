@@ -23,14 +23,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// podRolesRuntime is the fake runtime with an issue pod built before some roles of the
-// deployment or before task-branch adoption: lacks names each lacked role with the uid of the pod
-// (runtime.IssuePodRoles), and lacksTaskBranch names the uid of the pod that lacks task-branch
-// adoption (runtime.IssuePodTaskBranches).
-type podRolesRuntime struct {
-	*fake.Runtime
+// podFacts is what the fake runtime's issue pod was built without: lacks names each lacked role
+// with the uid of the pod (runtime.IssuePodRoles), and lacksTaskBranch names the uid of the pod
+// that lacks task-branch adoption (runtime.IssuePodTaskBranches). The zero value is a pod built
+// with every role and with task-branch adoption.
+type podFacts struct {
 	lacks           map[claim.Role]string
 	lacksTaskBranch string
+}
+
+// over is the runtime rt answering f (podRolesRuntime), and rt itself where f names no lacked role
+// and no pod that lacks task-branch adoption.
+func (f podFacts) over(rt *fake.Runtime) runtime.Runtime {
+	if f.lacks == nil && f.lacksTaskBranch == "" {
+		return rt
+	}
+	return podRolesRuntime{Runtime: rt, podFacts: f}
+}
+
+// podRolesRuntime is the fake runtime with an issue pod built before some roles of the
+// deployment or before task-branch adoption, as its podFacts say.
+type podRolesRuntime struct {
+	*fake.Runtime
+	podFacts
 }
 
 func (r podRolesRuntime) PodLacksRole(_ string, role claim.Role) (string, bool) {
@@ -55,7 +70,7 @@ func podWaitRunner(t *testing.T, lacks map[claim.Role]string) (*outbox, *supervi
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
 	putOutboxIssue(t, pool, records, issue)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.Runtime = podRolesRuntime{Runtime: rt, lacks: lacks}
+	sup.deps.Runtime = podRolesRuntime{Runtime: rt, podFacts: podFacts{lacks: lacks}}
 	sup.store = outboxTreeStore(t, pool, issue.Key)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
