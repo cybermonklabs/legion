@@ -264,6 +264,7 @@ function PriorityShown({
                 onSave={(next, from, on) =>
                   describe(id, next, from, on, textWriteLabel("description", title, next))
                 }
+                priorityId={id}
               />
             </div>
           ) : null}

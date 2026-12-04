@@ -1,8 +1,8 @@
 import { beforeAll, expect, test } from "bun:test";
-import type { EditorView, NodeView } from "@milkdown/kit/prose/view";
+import type { EditorView, NodeView, NodeViewConstructor } from "@milkdown/kit/prose/view";
 import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { type AnchoredBlockHost, installTypedBlocks } from "./ask-block";
+import { type AnchoredBlockHost, installTypedBlocks, type TypedBlockTables } from "./ask-block";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -11,7 +11,8 @@ beforeAll(async () => {
 });
 
 /** The plain blocks of a document, drawn the way the Proof schema draws them: each stamps its own
- *  `data-block-id`, which is what the node view below has to reproduce. */
+ *  `data-block-id`, which is what the node view below has to reproduce. A GFM table is blocks
+ *  too: the table, its rows and its cells. */
 const schema = new Schema({
   nodes: {
     doc: { content: "block+" },
@@ -27,6 +28,16 @@ const schema = new Schema({
       group: "block",
       toDOM: (node) => [`h${node.attrs.level}`, { "data-block-id": node.attrs.blockId }, 0],
     },
+    table: {
+      attrs: { blockId: { default: null } },
+      content: "table_header_row table_row*",
+      group: "block",
+      toDOM: (node) => ["table", { "data-block-id": node.attrs.blockId }, ["tbody", 0]],
+    },
+    table_header_row: { content: "table_header+", toDOM: () => ["tr", 0] },
+    table_row: { content: "table_cell+", toDOM: () => ["tr", 0] },
+    table_header: { content: "paragraph", toDOM: () => ["th", 0] },
+    table_cell: { content: "paragraph", toDOM: () => ["td", 0] },
     text: { group: "inline" },
   },
 });
@@ -35,11 +46,71 @@ function paragraph(blockId: string, text: string): ProseMirrorNode {
   return schema.node("paragraph", { blockId }, [schema.text(text)]);
 }
 
+function table(blockId: string): ProseMirrorNode {
+  return schema.node("table", { blockId }, [
+    schema.node("table_header_row", null, [
+      schema.node("table_header", null, [paragraph(`${blockId}-h`, "Name")]),
+    ]),
+    schema.node("table_row", null, [
+      schema.node("table_cell", null, [paragraph(`${blockId}-c`, "apple")]),
+    ]),
+  ]);
+}
+
+/** A stand-in for a view of the table frames (`@legion/proof-editor`'s `tableFrameNodeViews`),
+ *  which records what is asked of it. */
+interface FrameView extends NodeView {
+  readonly dom: HTMLElement;
+  readonly contentDOM: HTMLElement;
+  readonly calls: string[];
+}
+
+/** Stand-ins for the table frames' views: each draws a frame holding the body its content goes
+ *  in, and answers what it is asked by what its frame holds, as the real views do. */
+function frameViews() {
+  const made: FrameView[] = [];
+  const frameView = (): FrameView => {
+    const dom = document.createElement("div");
+    dom.setAttribute("data-markdown-table-frame", "");
+    const contentDOM = document.createElement("tbody");
+    dom.append(contentDOM);
+    const calls: string[] = [];
+    const view: FrameView = {
+      calls,
+      contentDOM,
+      destroy: () => {
+        calls.push("destroy");
+      },
+      dom,
+      ignoreMutation: (mutation) => {
+        calls.push("ignoreMutation");
+        return !contentDOM.contains(mutation.target);
+      },
+      stopEvent: (event) => {
+        calls.push("stopEvent");
+        return !(event.target instanceof Node && contentDOM.contains(event.target));
+      },
+      update: () => {
+        calls.push("update");
+        return true;
+      },
+    };
+    made.push(view);
+    return view;
+  };
+  const table: NodeViewConstructor = () => frameView();
+  const tableHeader: NodeViewConstructor = () => frameView();
+  return { made, views: { table, table_header: tableHeader } };
+}
+
 /** Installs the typed blocks on a stand-in for the editor's view - the one seam `installTypedBlocks`
  *  needs - and answers the node views it registered and the host slots it published. */
-function install(anchoredBlockId: string | undefined) {
+function install(
+  anchoredBlockId: string | undefined,
+  tables: TypedBlockTables = { copy: undefined, views: frameViews().views }
+) {
   const dom = document.createElement("div");
-  const props: { nodeViews?: Record<string, (node: ProseMirrorNode) => NodeView> } = {};
+  const props: { nodeViews?: Record<string, NodeViewConstructor> } = {};
   const hosts: (AnchoredBlockHost | undefined)[] = [];
   // A stand-in for the editor's view: `installTypedBlocks` reads its DOM, its props and its
   // schema, and writes its props back. Nothing of ProseMirror's own behaviour is under test here.
@@ -56,23 +127,39 @@ function install(anchoredBlockId: string | undefined) {
     () => () => {},
     anchoredBlockId === undefined
       ? undefined
-      : { blockId: anchoredBlockId, onHostChange: (host) => hosts.push(host) }
+      : { blockId: anchoredBlockId, onHostChange: (host) => hosts.push(host) },
+    undefined,
+    tables
   );
-  return { hosts, nodeViews: props.nodeViews ?? {} };
+  const nodeViews = props.nodeViews ?? {};
+  /** The view the map's constructor for `type` draws `node` with, as ProseMirror calls it. */
+  const draw = (type: string, node: ProseMirrorNode): NodeView => {
+    const construct = nodeViews[type];
+    if (construct === undefined) throw new Error(`no ${type} node view was installed`);
+    return construct(node, view, () => 0, [], null as never);
+  };
+  return { draw, hosts, nodeViews, view };
 }
 
 test("no anchored block leaves every plain block without a node view of its own", () => {
   const { nodeViews } = install(undefined);
-  expect(Object.keys(nodeViews).sort()).toEqual(["ask", "image"]);
+  // The table frames' views join the map, so nothing that follows in it takes their place.
+  expect(Object.keys(nodeViews).sort()).toEqual(["ask", "image", "table", "table_header"]);
 });
 
 test("the anchored block's node view draws the block and a slot a thread portals into", () => {
-  const { hosts, nodeViews } = install("b-2");
+  const { draw, hosts, nodeViews } = install("b-2");
   // Every plain block type of the schema takes the view; `doc` and `text` are no blocks of a
-  // document.
-  expect(Object.keys(nodeViews).sort()).toEqual(["ask", "heading", "image", "paragraph"]);
-  const construct = nodeViews.paragraph;
-  if (construct === undefined) throw new Error("no paragraph node view was installed");
+  // document, and a table's own types keep the frame's views or ProseMirror's.
+  expect(Object.keys(nodeViews).sort()).toEqual([
+    "ask",
+    "heading",
+    "image",
+    "paragraph",
+    "table",
+    "table_header",
+  ]);
+  const construct = (node: ProseMirrorNode) => draw("paragraph", node);
 
   // A block that is not the anchored one is drawn by its own spec and nothing else.
   const other = construct(paragraph("b-1", "Before"));
@@ -111,5 +198,61 @@ test("the anchored block's node view draws the block and a slot a thread portals
   expect(anchored.update?.(paragraph("b-3", "Elsewhere"), [], null as never)).toBe(false);
 
   anchored.destroy?.();
+  expect(hosts.at(-1)).toBeUndefined();
+});
+
+test("with an anchored block, a table and its header cells keep the views of its frame", () => {
+  const { made, views } = frameViews();
+  const { draw, hosts, nodeViews } = install("b-2", { copy: undefined, views });
+  expect(nodeViews.table_header).toBe(views.table_header);
+  // A table the thread is not anchored to is the frame's view and nothing else.
+  const other = draw("table", table("t-1"));
+  expect(other).toBe(made.at(-1) as NodeView);
+  expect(hosts).toEqual([]);
+  // A table's rows and cells keep ProseMirror's own views, and a paragraph in a cell is a plain
+  // block, which takes the anchored block's view.
+  for (const type of ["table_header_row", "table_row", "table_cell"]) {
+    expect(nodeViews[type], type).toBeUndefined();
+  }
+  const inCell = draw("paragraph", paragraph("b-2", "apple"));
+  expect((inCell.dom as HTMLElement).dataset.dispatchThreadAnchor).toBe("b-2");
+});
+
+test("an anchored table draws its thread's slot after its frame, and the frame's view answers the rest", () => {
+  const { made, views } = frameViews();
+  const { draw, hosts } = install("t-2", { copy: undefined, views });
+  const anchored = draw("table", table("t-2"));
+  const framed = made.at(-1);
+  if (framed === undefined) throw new Error("the table's frame view was not drawn");
+  const anchor = anchored.dom as HTMLElement;
+  expect(anchor.dataset.dispatchThreadAnchor).toBe("t-2");
+  expect(anchor.firstElementChild).toBe(framed.dom);
+  const slot = anchor.lastElementChild as HTMLElement;
+  expect(slot.dataset.dispatchThreadSlot).toBe("t-2");
+  expect(slot.getAttribute("contenteditable")).toBe("false");
+  expect(anchored.contentDOM).toBe(framed.contentDOM);
+  expect(hosts).toEqual([{ blockId: "t-2", key: expect.any(Number), slot }]);
+
+  // The slot is the thread's: ProseMirror reads nothing of it, and its keys stay in it.
+  const inSlot = document.createElement("textarea");
+  slot.append(inSlot);
+  expect(anchored.ignoreMutation?.({ target: inSlot, type: "childList" } as never)).toBe(true);
+  expect(anchored.stopEvent?.({ target: inSlot } as never)).toBe(true);
+  expect(framed.calls).toEqual([]);
+
+  // Everything else is the frame view's: a mutation of its rows is read, a press in its bar kept.
+  const row = document.createElement("tr");
+  framed.contentDOM.append(row);
+  expect(anchored.ignoreMutation?.({ target: row, type: "childList" } as never)).toBe(false);
+  const bar = document.createElement("div");
+  framed.dom.prepend(bar);
+  expect(anchored.stopEvent?.({ target: bar } as never)).toBe(true);
+  expect(anchored.update?.(table("t-2"), [], null as never)).toBe(true);
+  // A table under another id is another block, which ProseMirror redraws.
+  expect(anchored.update?.(table("t-3"), [], null as never)).toBe(false);
+  expect(framed.calls).toEqual(["ignoreMutation", "stopEvent", "update"]);
+
+  anchored.destroy?.();
+  expect(framed.calls.at(-1)).toBe("destroy");
   expect(hosts.at(-1)).toBeUndefined();
 });

@@ -68,6 +68,7 @@ import { DocumentRefPicker } from "./DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import { bindRemoteMarks } from "./editor";
+import { useEditorTableFrames } from "./editor-table-frames";
 import type { Highlight } from "./highlight";
 import {
   blockOffsets,
@@ -421,6 +422,13 @@ export function ProofDocument({
    *  toolbar), takes edits, and offers the repair and rebuild prompts. `surface` is fixed for
    *  the life of a mount, so every effect below lists this and none is rebuilt for it. */
   const page = surface === "page";
+  // Each table in the frame of its controls, its view kept by the table's block id, which the
+  // document's collaborative blocks keep across a build of the editor.
+  const { editorOptions: tableFrameOptions, frames: tableFrames } = useEditorTableFrames({
+    stableBlockIds: true,
+    stateKeyPrefix: `artifact:${artifact.id}:live`,
+    takesEdits: editorAccess(page, isClosed, schemaReadOnly) === "edit",
+  });
   useEffect(() => {
     if (page || admission === undefined) {
       return;
@@ -1131,6 +1139,7 @@ export function ProofDocument({
                   );
                 },
                 ydoc: connection.doc,
+                ...tableFrameOptions(),
               })
                 .then((handle) => {
                   // An editor created for a connection a refusal has since torn down, or for an
@@ -1176,6 +1185,7 @@ export function ProofDocument({
     page,
     pendingWaiter,
     queryClient,
+    tableFrameOptions,
     whenSent,
   ]);
 
@@ -1396,6 +1406,7 @@ export function ProofDocument({
             renderer has no mount here is the reading list's `document-body`
             (`DISPATCH_READING_SURFACES`). */}
         <DocumentReferences editor={editorHandle} source={textSource} />
+        {tableFrames}
         <DocumentRefPicker
           editor={editorHandle}
           enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit"}

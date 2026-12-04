@@ -18,6 +18,7 @@ import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { colorForLogin } from "./connection";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import { createDoc, type EditorHandle } from "./editor";
+import { useEditorTableFrames } from "./editor-table-frames";
 import type { Highlight } from "./highlight";
 import { embedHighlight } from "./highlight";
 import { refocusWhenSettled } from "./refocus-when-settled";
@@ -104,6 +105,13 @@ export function VersionView({
     [artifactId, issueKey]
   );
   const followReference = useReferenceClick();
+  // Each table in the frame of its controls. A version is drawn by a load that mints its block
+  // ids afresh, so its tables' views are kept by their places in it.
+  const { editorOptions: tableFrameOptions, frames: tableFrames } = useEditorTableFrames({
+    stableBlockIds: false,
+    stateKeyPrefix: `artifact:${artifactId}:v${version}`,
+    takesEdits: false,
+  });
 
   // `ProofDocument` renders this view and forwards `highlight`; `ArtifactDocument` above it
   // builds that object afresh on every render. So the editor effect below keys on what the
@@ -164,6 +172,7 @@ export function VersionView({
         user: { color: colorForLogin(login), name: login },
         watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
         ydoc: doc,
+        ...tableFrameOptions(),
       });
       handle = editor;
       if (!mounted) {
@@ -232,7 +241,7 @@ export function VersionView({
       ydoc?.destroy();
       setEditorHandle(undefined);
     };
-  }, [baseline, createEditor, highlighted, login, markdown, queryClient, tree]);
+  }, [baseline, createEditor, highlighted, login, markdown, queryClient, tableFrameOptions, tree]);
 
   if (versionQuery.isPending) {
     return <p>Loading version…</p>;
@@ -272,6 +281,7 @@ export function VersionView({
             decorations: why the renderer has no mount here is the reading list's
             `document-version-body` (`DISPATCH_READING_SURFACES`). */}
         <DocumentReferences editor={editorHandle} source={textSource} />
+        {tableFrames}
         {askBlockHosts.map((host) => {
           const blockId = String(host.node.attrs.blockId);
           return (

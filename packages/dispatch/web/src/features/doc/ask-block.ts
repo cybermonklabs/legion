@@ -1,3 +1,4 @@
+import type { TableFrameNodeViews } from "@legion/proof-editor";
 import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { type EditorState, Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type {
@@ -72,6 +73,25 @@ function renderBlockSpec(
   return { contentDOM, dom: dom as HTMLElement };
 }
 
+/** The block `block` with the slot a thread about it portals into after it, in the one element
+ *  that stands for both. */
+function anchorThread(
+  document: Document,
+  blockId: string,
+  block: HTMLElement
+): { readonly anchor: HTMLElement; readonly slot: HTMLElement } {
+  const slot = document.createElement("div");
+  // `not-prose` keeps the editor's Typography off everything React renders into the slot, as
+  // the decision shell's own slots do.
+  slot.className = "not-prose";
+  slot.contentEditable = "false";
+  slot.dataset.dispatchThreadSlot = blockId;
+  const anchor = document.createElement("div");
+  anchor.dataset.dispatchThreadAnchor = blockId;
+  anchor.append(block, slot);
+  return { anchor, slot };
+}
+
 /**
  * The node view of a plain block - a paragraph, a heading, a quote - which has none today. It
  * draws the block by its own schema spec and, for the one block a thread is anchored to, wraps
@@ -106,16 +126,8 @@ class AnchoredBlockView implements NodeView {
       this.dom = drawn.dom;
       return;
     }
-    const slot = document.createElement("div");
-    // `not-prose` keeps the editor's Typography off everything React renders into the slot, as
-    // the decision shell's own slots do.
-    slot.className = "not-prose";
-    slot.contentEditable = "false";
-    slot.dataset.dispatchThreadSlot = blockId;
-    const frame = document.createElement("div");
-    frame.dataset.dispatchThreadAnchor = blockId;
-    frame.append(drawn.dom, slot);
-    this.dom = frame;
+    const { anchor, slot } = anchorThread(document, blockId, drawn.dom);
+    this.dom = anchor;
     this.slot = slot;
     this.registry.set(this.key, { blockId, key: this.key, slot });
     this.publish();
@@ -151,6 +163,57 @@ class AnchoredBlockView implements NodeView {
     }
     this.registry.delete(this.key);
     this.publish();
+  }
+}
+
+/**
+ * The anchored block's view where that block is a table: the view of the table's frame
+ * (`@legion/proof-editor`'s `tableFrameNodeViews`), and the thread's slot after the frame, as
+ * `AnchoredBlockView` puts the slot after a plain block. All but the slot is the frame view's:
+ * the table's content, its update, the mutations it reads and the events it keeps.
+ */
+class AnchoredTableView implements NodeView {
+  readonly dom: HTMLElement;
+  readonly contentDOM: HTMLElement | null | undefined;
+  private readonly key = nextHostKey++;
+  private readonly slot: HTMLElement;
+
+  constructor(
+    private readonly framed: NodeView,
+    document: Document,
+    private readonly blockId: string,
+    private readonly registry: Map<number, AnchoredBlockHost>,
+    private readonly publish: () => void
+  ) {
+    this.contentDOM = framed.contentDOM;
+    const { anchor, slot } = anchorThread(document, blockId, framed.dom as HTMLElement);
+    this.dom = anchor;
+    this.slot = slot;
+    this.registry.set(this.key, { blockId, key: this.key, slot });
+    this.publish();
+  }
+
+  update(...args: Parameters<NonNullable<NodeView["update"]>>): boolean {
+    // A table under another id is another block, which ProseMirror redraws.
+    const [node] = args;
+    return node.attrs.blockId === this.blockId && (this.framed.update?.(...args) ?? false);
+  }
+
+  ignoreMutation(mutation: ViewMutationRecord): boolean {
+    return this.slot.contains(mutation.target) || (this.framed.ignoreMutation?.(mutation) ?? false);
+  }
+
+  stopEvent(event: Event): boolean {
+    return (
+      (event.target instanceof Node && this.slot.contains(event.target)) ||
+      (this.framed.stopEvent?.(event) ?? false)
+    );
+  }
+
+  destroy(): void {
+    this.registry.delete(this.key);
+    this.publish();
+    this.framed.destroy?.();
   }
 }
 
@@ -327,6 +390,27 @@ export function readingsInOpenAsksPlugin(askStateOf: AskStateOf): Plugin {
   });
 }
 
+/** The node types of a GFM table: the table, its header row and rows, its header cells and
+ *  cells. No `AnchoredBlockView` takes one: the table and its header cells keep the views of its
+ *  frame, and its rows and cells ProseMirror's own. */
+const TABLE_TYPES: Readonly<Record<string, true>> = {
+  table: true,
+  table_cell: true,
+  table_header: true,
+  table_header_row: true,
+  table_row: true,
+};
+
+/** What an editor made with the table frames (`@legion/proof-editor`'s `tableFrame`) installs
+ *  with its typed blocks. */
+export interface TypedBlockTables {
+  /** The views of a table and its header cells (`tableFrameNodeViews`), for the direct map. */
+  readonly views: TableFrameNodeViews;
+  /** Writes the copy of a selection in the editor's content that covers a table the host froze,
+   *  and answers whether it did; ProseMirror's own copy stands where it did not. */
+  readonly copy: ((event: ClipboardEvent) => boolean) | undefined;
+}
+
 /** Installs the document's typed blocks in the editor: `AskBlockView` for every `ask` node,
  * reporting the live set of hosts (in document order) whenever it changes,
  * `renderTypedBlock`'s node view for every other type in the block schema, `pictureNodeView` for
@@ -335,18 +419,23 @@ export function readingsInOpenAsksPlugin(askStateOf: AskStateOf): Plugin {
  * keeping the library's other node views, and `askBlockEditingPlugin`. Call once per editor,
  * right after it is created.
  *
+ * With `tables`, the views of each table's frame and header cells join the same map, and a
+ * plugin hands the copy of a frozen table to `tables.copy`.
+ *
  * With `anchoredBlock`, every plain block type of the editor's schema that has no node view yet -
  * a paragraph, a heading, a quote, a list - takes `AnchoredBlockView`, which gives the one block
  * that `anchoredBlock` names a slot for a thread and draws every other block of those types by
- * its own spec, exactly as the default view does. Without it nothing changes: the document's own
- * page installs no such view at all. */
+ * its own spec, exactly as the default view does; a table, its rows and its cells never do, and
+ * an anchored table takes its slot after its frame (`AnchoredTableView`). Without it nothing
+ * changes: the document's own page installs no such view at all. */
 export function installTypedBlocks(
   view: EditorView,
   blockSchema: BlockSchema,
   onHostsChange: (hosts: readonly AskBlockHost[]) => void,
   watchPicture: WatchPicture,
   anchoredBlock?: AnchoredBlock,
-  askStateOf?: AskStateOf
+  askStateOf?: AskStateOf,
+  tables?: TypedBlockTables
 ): void {
   const registry = new Map<number, AskBlockHost>();
   const publish = () => {
@@ -371,6 +460,7 @@ export function installTypedBlocks(
     ask: (node: ProseMirrorNode) =>
       new AskBlockView(node, view.dom.ownerDocument, registry, publish),
     image: pictureNodeView(view, watchPicture),
+    ...tables?.views,
   };
   if (anchoredBlock !== undefined) {
     const anchored = new Map<number, AnchoredBlockHost>();
@@ -378,11 +468,26 @@ export function installTypedBlocks(
     // one; a redraw that mounts the next view before destroying the last leaves it last either
     // way.
     const publishAnchored = () => anchoredBlock.onHostChange([...anchored.values()].at(-1));
+    const framedTable = tables?.views.table;
+    if (framedTable !== undefined) {
+      nodeViews.table = (node, editorView, getPos, decorations, innerDecorations) => {
+        const framed = framedTable(node, editorView, getPos, decorations, innerDecorations);
+        return node.attrs.blockId === anchoredBlock.blockId
+          ? new AnchoredTableView(
+              framed,
+              view.dom.ownerDocument,
+              anchoredBlock.blockId,
+              anchored,
+              publishAnchored
+            )
+          : framed;
+      };
+    }
     for (const type of Object.values(view.state.schema.nodes)) {
       if (!type.isBlock || type.name === "doc" || type.spec.toDOM === undefined) {
         continue;
       }
-      if (type.name in nodeViews) {
+      if (type.name in nodeViews || TABLE_TYPES[type.name] === true) {
         continue;
       }
       nodeViews[type.name] = (node: ProseMirrorNode) =>
@@ -395,10 +500,18 @@ export function installTypedBlocks(
         );
     }
   }
-  view.setProps({
-    nodeViews,
-    plugins: [...(view.props.plugins ?? []), askBlockEditingPlugin],
-  });
+  const plugins = [...(view.props.plugins ?? []), askBlockEditingPlugin];
+  const copy = tables?.copy;
+  if (copy !== undefined) {
+    // The copy of a selection in the editor's content that covers a frozen table is the host's,
+    // with the rows that show, in their order: ProseMirror's own copy writes the table in the
+    // order of the document, rows the reader does not see. A copy from inside a frame's copied
+    // rows never reaches ProseMirror (the table view's `stopEvent`); the frame hears it itself.
+    plugins.push(
+      new Plugin({ props: { handleDOMEvents: { copy: (_view, event) => copy(event) } } })
+    );
+  }
+  view.setProps({ nodeViews, plugins });
   // A transaction filter is a state plugin's, so the refusal joins the state's plugins.
   if (askStateOf !== undefined) {
     view.updateState(

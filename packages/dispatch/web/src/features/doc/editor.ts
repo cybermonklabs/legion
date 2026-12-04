@@ -39,6 +39,10 @@ export type EditorOptions = CreateProofEditorOptions & {
    *  editor, which takes no edit, passes none. */
   askStateOf?: AskStateOf;
   blockSchema: BlockSchema;
+  /** The copy of a selection in the editor that covers a table the host froze through
+   *  `tableFrame` (`editor-table-frames.tsx`): it writes what shows and answers true, or answers
+   *  false, and ProseMirror's own copy stands. Read only with `tableFrame`. */
+  copyShownTables?: (event: ClipboardEvent) => boolean;
   /** The document's decision blocks, in document order, whenever the set changes. */
   onAskBlockHosts: (hosts: readonly AskBlockHost[]) => void;
   /** Called once with the editor's construction, as it stands before its build draws a block.
@@ -71,13 +75,14 @@ export const editorAttributes = {
 // them after the editor existed would parse a quarter of a megabyte of the editor's library
 // before its first paint - which is the very thing this `import()` is here to prevent.
 export const createEditor: CreateEditor = async (root, options) => {
-  const [{ constructProofEditor }, { installTypedBlocks }] = await importWhenOnline(() =>
-    Promise.all([
-      import("@legion/proof-editor"),
-      import("./ask-block"),
-      import("@legion/proof-editor/style.css"),
-    ])
-  );
+  const [{ constructProofEditor, tableFrameNodeViews }, { installTypedBlocks }] =
+    await importWhenOnline(() =>
+      Promise.all([
+        import("@legion/proof-editor"),
+        import("./ask-block"),
+        import("@legion/proof-editor/style.css"),
+      ])
+    );
   // `createProofEditor`'s two phases, run here so the caller holds the construction between
   // them (`onConstructed`).
   const construction = await constructProofEditor(root, {
@@ -89,7 +94,12 @@ export const createEditor: CreateEditor = async (root, options) => {
         options.onAskBlockHosts,
         options.watchPicture,
         options.anchoredBlock,
-        options.askStateOf
+        options.askStateOf,
+        // The table frames' views go in the same direct map, so no view of the pane's thread
+        // takes their place (`installTypedBlocks`).
+        options.tableFrame === undefined
+          ? undefined
+          : { copy: options.copyShownTables, views: tableFrameNodeViews(view) }
       );
       options.beforeBuild?.(view);
     },
