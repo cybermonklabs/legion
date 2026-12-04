@@ -25,7 +25,8 @@ The document, priority description and issue outline row editors share `packages
 Its DOM keydown handler calls `readThePage` to update the editor's selection before any keymap reads it.
 The reference picker runs before the list handler.
 The list handler declines table-cell selections, so the table keymap still takes them.
-The handler uses ProseMirror's `sinkListItem` and `liftListItem` on selected sibling items in one list tree.
+The handler uses ProseMirror's `sinkListItem` and `liftListItem` on selected sibling items.
+A text range or ProseMirror `AllSelection` can include items from more than one list and leave the other blocks unchanged.
 It moves parents before their descendants and skips descendants that moved with a parent.
 It maps the original selection through the moves and dispatches one transaction.
 Numbered lists count on without gaps.
@@ -34,7 +35,7 @@ Indenting into a final sublist of the same kind adds the items to that sublist.
 An outdent preserves text order by putting later siblings under the last item moved out, at their former depth.
 Blocks that followed the nested list in the original item keep their depth and follow the moved items.
 
-The handler does not move a first item inward, unlist a top-level item or change nesting from other blocks.
+The handler skips the first item of a list on indent and skips top-level items on outdent without skipping eligible items in the same selection.
 It leaves an ask's options unchanged and does not indent past the document nesting limit.
 Plain-text composers keep the browser's focus traversal when their reference picker is closed.
 

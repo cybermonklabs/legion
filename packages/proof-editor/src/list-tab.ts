@@ -1,6 +1,7 @@
 import { schemaCtx } from "@milkdown/core";
 import { type Node, type NodeType, type ResolvedPos, Slice } from "@milkdown/kit/prose/model";
 import {
+  AllSelection,
   type Command,
   EditorState,
   Plugin,
@@ -21,7 +22,7 @@ function hasOuterList($pos: ResolvedPos, depth: number, itemType: NodeType): boo
   return depth >= 3 && $pos.node(depth - 1).type === itemType && isList($pos.node(depth - 2));
 }
 
-function outerListDepth($pos: ResolvedPos, itemType: NodeType): number | undefined {
+function directItemListDepth($pos: ResolvedPos, itemType: NodeType): number | undefined {
   if (
     $pos.depth < 3 ||
     $pos.parent.type.name !== "paragraph" ||
@@ -30,32 +31,11 @@ function outerListDepth($pos: ResolvedPos, itemType: NodeType): number | undefin
   ) {
     return undefined;
   }
-  let depth = $pos.depth - 2;
-  while (hasOuterList($pos, depth, itemType)) {
-    depth -= 2;
+  const depth = $pos.depth - 2;
+  for (let level = depth - 1; level > 0; level--) {
+    if ($pos.node(level).type.name === "ask") return undefined;
   }
   return depth;
-}
-
-/** Both ends must be in direct item paragraphs in the same tree of lists. */
-function sharedListDepth(selection: TextSelection, itemType: NodeType): number | undefined {
-  const { $from, $to } = selection;
-  const root = outerListDepth($from, itemType);
-  if (
-    root === undefined ||
-    root !== outerListDepth($to, itemType) ||
-    $from.start(root) !== $to.start(root)
-  ) {
-    return undefined;
-  }
-  for (let level = root - 1; level > 0; level--) {
-    if ($from.node(level).type.name === "ask") return undefined;
-  }
-  // A range contained in a sublist cannot touch any of its ancestors' own paragraphs.
-  for (let depth = $from.depth - 2; depth > root; depth -= 2) {
-    if ($to.pos < $from.end(depth)) return depth;
-  }
-  return root;
 }
 
 function countsTowardNesting(node: Node): boolean {
@@ -74,42 +54,48 @@ function subtreeFits(node: Node, depth: number): boolean {
   return true;
 }
 
-function canIndent($from: ResolvedPos, $to: ResolvedPos, listDepth: number): boolean {
-  const start = $from.index(listDepth);
-  if (start === 0) return false;
+function indentDepth($pos: ResolvedPos, listDepth: number): number {
   // Count the new parent item and sublist as well as every existing container on the path.
   let depth = 2;
   for (let level = 1; level <= listDepth; level++) {
-    if (countsTowardNesting($from.node(level))) depth++;
+    if (countsTowardNesting($pos.node(level))) depth++;
   }
-  if (depth >= maxBlockNesting) return false;
-  const list = $from.node(listDepth);
-  const end = $to.indexAfter(listDepth);
-  for (let index = start; index < end; index++) {
-    if (!subtreeFits(list.child(index), depth)) return false;
-  }
-  return true;
+  return depth;
 }
 
 function touchesParagraph(item: Node, pos: number, from: number, to: number): boolean {
   pos++;
   for (let index = 0; index < item.childCount && pos < to; index++) {
     const block = item.child(index);
-    pos += block.nodeSize;
-    if (block.type.name === "paragraph" && from < pos) return true;
+    const end = pos + block.nodeSize;
+    if (block.type.name === "paragraph" && from < end - 1 && pos + 1 < to) return true;
+    pos = end;
   }
   return false;
 }
 
 function moveSelectedItems(
   state: EditorState,
-  selection: TextSelection,
-  sharedDepth: number,
+  selection: TextSelection | AllSelection,
   itemType: NodeType,
   command: Command,
   outdent: boolean
 ): Transaction | undefined {
-  const { $from, from, to } = selection;
+  const { $from, $to, from, to } = selection;
+  let singleItem: number | undefined;
+  if (selection.empty || ($from.parent.isTextblock && $from.sameParent($to))) {
+    const depth = directItemListDepth($from, itemType);
+    if (depth === undefined) return undefined;
+    if (outdent) {
+      if (!hasOuterList($from, depth, itemType)) return undefined;
+    } else if (
+      $from.index(depth) === 0 ||
+      !subtreeFits($from.node(depth + 1), indentDepth($from, depth))
+    ) {
+      return undefined;
+    }
+    singleItem = $from.before(depth + 1);
+  }
   const tr = state.tr;
   let relocated: Mapping | undefined;
 
@@ -128,7 +114,6 @@ function moveSelectedItems(
     // Never use the native command's other mode, which turns list items into blocks.
     if (outdent && !hasOuterList($first, depth, itemType)) return false;
     const $last = first === last ? $first : tr.doc.resolve(mapping.map(last + 2));
-    if (!outdent && !canIndent($first, $last, depth)) return false;
 
     const group = EditorState.create({ doc: tr.doc, selection: new TextSelection($first, $last) });
     if (!outdent) return command(group, appendSteps);
@@ -157,46 +142,68 @@ function moveSelectedItems(
     });
   }
 
-  function visitList(list: Node, start: number): void {
+  function visitList(list: Node, start: number, depth: number, nested: boolean): void {
     const left = Math.max(0, from - start);
     const right = Math.min(list.content.size, to - start);
-    let first = -1;
-    let last = -1;
-    let after = -1;
-    // Each item starts with a paragraph, so any items between the first and last hits also hit.
+    const indent = depth + 2;
+    const moved: { first: number; end: number }[] = [];
+    if (outdent ? nested : indent < maxBlockNesting) {
+      let first = -1;
+      let last = -1;
+      let end = -1;
+      const movePendingRun = () => {
+        if (first !== -1 && moveRun(first, last)) moved.push({ first, end });
+        first = -1;
+      };
+      list.nodesBetween(
+        left,
+        right,
+        (item, pos, _parent, index) => {
+          if (
+            (outdent || index > 0) &&
+            touchesParagraph(item, pos, from, to) &&
+            (outdent || subtreeFits(item, indent))
+          ) {
+            if (first === -1) first = pos;
+            last = pos;
+            end = pos + item.nodeSize;
+          } else {
+            movePendingRun();
+          }
+          return false;
+        },
+        start
+      );
+      movePendingRun();
+    }
+    if (moved.length === 1 && moved[0].first <= from && to <= moved[0].end) return;
+
+    // Revisit only original branches that did not move. A sink may have appended items to
+    // one of those branches; mapping its original anchors never selects the new siblings.
+    let run = 0;
     list.nodesBetween(
       left,
       right,
       (item, pos) => {
-        if (touchesParagraph(item, pos, from, to)) {
-          if (first === -1) first = pos;
-          last = pos;
-          after = pos + item.nodeSize;
-        }
+        while (run < moved.length && pos >= moved[run].end) run++;
+        if (run === moved.length || pos < moved[run].first) visitBlocks(item, pos + 1, depth + 1);
         return false;
       },
       start
     );
+  }
 
-    // Try the shallower run first. If it moves, skip its descendants; otherwise they can move
-    // independently. Keep walking the original tree so newly inserted siblings are not selected.
-    const moved = first !== -1 && moveRun(first, last);
-    if (moved && first <= from && to < after) return;
-    list.nodesBetween(
-      left,
-      right,
-      (item, pos) => {
-        if (!moved || pos < first || pos >= after) {
-          const content = pos + 1;
-          item.nodesBetween(
-            Math.max(0, from - content),
-            Math.min(item.content.size, to - content),
-            (block, at) => {
-              if (isList(block)) visitList(block, at + 1);
-              return false;
-            },
-            content
-          );
+  function visitBlocks(container: Node, start: number, depth: number): void {
+    container.nodesBetween(
+      Math.max(0, from - start),
+      Math.min(container.content.size, to - start),
+      (node, pos) => {
+        // A decision's list contains options, not items the reader can indent.
+        if (node.type.name === "ask") return false;
+        if (isList(node)) {
+          visitList(node, pos + 1, depth + 1, container.type === itemType);
+        } else if (countsTowardNesting(node)) {
+          visitBlocks(node, pos + 1, depth + 1);
         }
         return false;
       },
@@ -204,10 +211,12 @@ function moveSelectedItems(
     );
   }
 
-  visitList($from.node(sharedDepth), $from.start(sharedDepth));
+  if (singleItem === undefined) visitBlocks(state.doc, 0, 0);
+  else moveRun(singleItem, singleItem);
   if (!tr.docChanged) return undefined;
   if (relocated) tr.setSelection(selection.map(tr.doc, relocated));
   if (state.storedMarks) tr.setStoredMarks(state.storedMarks);
+  // ProseMirror shows the selection just moved by the reader, not the page's saved location.
   return tr.scrollIntoView();
 }
 
@@ -238,18 +247,11 @@ export const listTabPlugin = $prose((ctx) => {
         if (!tabKey(event) || !view.editable || view.composing || !view.hasFocus()) return false;
         const { state } = view;
         const { selection } = state;
-        if (!(selection instanceof TextSelection)) return false;
-        const depth = sharedListDepth(selection, itemType);
-        if (depth === undefined) return false;
+        if (!(selection instanceof TextSelection || selection instanceof AllSelection)) {
+          return false;
+        }
         const outdent = event.shiftKey;
-        const tr = moveSelectedItems(
-          state,
-          selection,
-          depth,
-          itemType,
-          outdent ? lift : sink,
-          outdent
-        );
+        const tr = moveSelectedItems(state, selection, itemType, outdent ? lift : sink, outdent);
         if (!tr) return false;
         view.dispatch(tr);
         return true;

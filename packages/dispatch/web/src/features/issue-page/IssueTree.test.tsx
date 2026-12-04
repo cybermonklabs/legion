@@ -4112,7 +4112,9 @@ test("Tab and Shift+Tab in a list item leave the node's block in its list item",
     ["[", { ctrlKey: true }],
   ] as const) {
     await select(wordsOf(editable, "r1"), 5);
-    pressIn(editable, key, modifiers);
+    await act(async () => {
+      pressIn(editable, key, modifiers);
+    });
     const name = `${Object.keys(modifiers).join("+")} ${key}`;
     expect(blocksOf(view), `${name} moved the list item`).toEqual(before);
   }

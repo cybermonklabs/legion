@@ -19,9 +19,10 @@ you go.
 
 If the reference picker shows a highlighted result, `Tab` and `Shift+Tab` insert that result.
 
-Put the caret in a list item's paragraph, or select several items in a list and its nested lists.
-Each selected item moves one level where it can.
-If an item moves, its children move with it.
+Put the caret in a list item's paragraph, or select text that includes list items.
+You can select items across nested lists or separate lists, including with `Ctrl+A` (`Command+A` on a Mac).
+Each selected item moves one level where it can, and its children move with it.
+Text outside the list items stays unchanged.
 `Tab` moves the items under the item above them unless the move would exceed the document's nesting limit.
 `Shift+Tab` moves nested items out one level, just after their parent item.
 Later siblings stay at their original depth, now under the last item moved out, so the text stays in order.
@@ -32,7 +33,9 @@ Numbered lists count on without gaps.
 A numbered sublist created by `Tab` starts at 1.
 If the item above ends in a sublist of the same kind, `Tab` adds the moved items to that sublist.
 
-`Tab` on the first item and `Shift+Tab` on a top-level item move focus instead of changing the list.
+`Tab` leaves the first item of a list in place but can indent the items selected after it.
+`Shift+Tab` leaves top-level items in place but can outdent selected nested items.
+If no item moves, the key moves focus instead.
 Decision options stay flat.
 In a table, the keys move to the next or previous cell when there is one.
 In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.

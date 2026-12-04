@@ -1,3 +1,5 @@
+/** Dispatch stores the document blocks seeded from Markdown, saves and reloads priority and
+ * issue-page edits, and serves the stored reference inserted by the document picker. */
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -100,15 +102,76 @@ for (const [spec, expected, target] of [
   });
 }
 
-test("Tab does not indent the first bullet, alone or in a selection", async ({ page }) => {
+test("Tab does not indent the first bullet at a caret", async ({ page }) => {
   const editor = await openListSpec(page, bullets, "Fourth item");
-  for (const byRange of [false, true]) {
-    if (byRange) await selectEditorQuote(page, "First itemSecond item");
-    else await placeCaret(page, "after", "First item");
-    await page.keyboard.press("Tab");
-    expect.soft(await listItems(editor)).toEqual(flatBullets);
-    await expect.soft(editor).not.toBeFocused();
+  await placeCaret(page, "after", "First item");
+  await page.keyboard.press("Tab");
+  expect.soft(await listItems(editor)).toEqual(flatBullets);
+  await expect.soft(editor).not.toBeFocused();
+});
+
+test("Tab skips the selected first bullet and indents the second", async ({ page }) => {
+  const editor = await openListSpec(page, bullets, "Fourth item");
+  await selectEditorQuote(page, "First itemSecond item");
+  await page.keyboard.press("Tab");
+  expect(await listItems(editor)).toEqual([
+    ["First item", null],
+    ["Second item", "First item"],
+    ["Third item", null],
+    ["Fourth item", null],
+  ]);
+  expect(await selectionInEditor(editor)).toEqual({
+    anchor: ["First item", 0],
+    focus: ["Second item", 11],
+  });
+  await expect(editor).toBeFocused();
+});
+
+test("Tab and Shift+Tab move list items selected from a plain paragraph", async ({ page }) => {
+  const spec = "Keep this paragraph.\n\n- First item\n- Second item\n";
+  const editor = await openListSpec(page, spec, "Second item");
+  const paragraph = editor.locator(":scope > p", { hasText: "Keep this paragraph." });
+  const selection = { anchor: ["Keep this paragraph.", 0], focus: ["Second item", 11] };
+  await selectEditorQuote(page, "Keep this paragraph.First itemSecond item");
+  for (const key of keys) {
+    await page.keyboard.press(key);
+    expect(await listItems(editor)).toEqual([
+      ["First item", null],
+      ["Second item", key === "Tab" ? "First item" : null],
+    ]);
+    expect(await selectionInEditor(editor)).toEqual(selection);
+    await expect(paragraph).toHaveText("Keep this paragraph.");
+    await expect(editor).toBeFocused();
   }
+});
+
+test("Tab indents eligible items in both lists after Select All", async ({ page }) => {
+  const spec = [
+    "- Alpha\n  - Child one\n  - Child two\n- Bravo\n  - Bravo child",
+    "Between the lists.",
+    "4. Charlie\n5. Delta\n",
+  ].join("\n\n");
+  const editor = await openListSpec(page, spec, "Delta");
+  await placeCaret(page, "after", "Alpha");
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Tab");
+  expect(await listItems(editor)).toEqual([
+    ["Alpha", null],
+    ["Child one", "Alpha"],
+    ["Child two", "Child one"],
+    ["Bravo", "Alpha"],
+    ["Bravo child", "Bravo"],
+    ["Charlie", null, 4],
+    ["Delta", "Charlie", 1],
+  ]);
+  await expect(editor.locator(":scope > p", { hasText: "Between the lists." })).toHaveText(
+    "Between the lists."
+  );
+  const selection = await editor.evaluate(() => window.getSelection()?.toString() ?? "");
+  expect(selection.replace(/\s+/g, " ").trim()).toBe(
+    "Alpha Child one Child two Bravo Bravo child Between the lists. Charlie Delta"
+  );
+  await expect(editor).toBeFocused();
 });
 
 for (const [title, tag, spec, flat, oneNested, severalNested] of [
@@ -152,8 +215,8 @@ for (const [title, tag, spec, flat, oneNested, severalNested] of [
   test(title, async ({ page }) => {
     const editor = await openListSpec(page, spec, "Fourth item");
     const paragraph = editor.locator("li > p", { hasText: "Second item" });
-    const id = await paragraph.getAttribute("data-block-id");
-    if (id === null) throw new Error("The marked paragraph has no block id");
+    await expect(paragraph).toHaveAttribute("data-block-id", /\S/);
+    const id = (await paragraph.getAttribute("data-block-id")) as string;
 
     for (const byRange of [false, true]) {
       await test.step(byRange ? "several selected siblings" : "one item", async () => {
@@ -272,8 +335,9 @@ for (const [title, tag, block, text] of [
     const editor = await openListSpec(page, spec, "Tail");
     const outerItems = editor.locator(":scope > ol > li");
     const afterNestedList = `:scope > ol + ${tag}:last-child`;
-    const id = await outerItems.first().locator(afterNestedList).getAttribute("data-block-id");
-    if (id === null) throw new Error("The following block has no block id");
+    const originalFollowing = outerItems.first().locator(afterNestedList);
+    await expect(originalFollowing).toHaveAttribute("data-block-id", /\S/);
+    const id = (await originalFollowing.getAttribute("data-block-id")) as string;
 
     await placeCaret(page, "after", "Lift me");
     await page.keyboard.press("Shift+Tab");
@@ -441,7 +505,7 @@ for (const [label, markdown, selector, text] of [
 
 test("both keys move focus outside list items and across lists", async ({ page }) => {
   const spec = [
-    bullets.trimEnd(),
+    "- Fourth item",
     "Plain paragraph",
     "4. Ordered item",
     "# Plain heading",
@@ -463,13 +527,36 @@ test("both keys move focus outside list items and across lists", async ({ page }
       await expect.soft(editor, key).not.toBeFocused();
     }
 
-    // Both ends are list-item paragraphs, but they do not belong to the same list.
+    // Both selected items are the first and only items in their lists.
     await selectEditorQuote(page, "Fourth itemPlain paragraphOrdered item");
     await page.keyboard.press(key);
-    expect.soft(await listItems(editor), key).toEqual([...flatBullets, ["Ordered item", null, 4]]);
+    expect.soft(await listItems(editor), key).toEqual([
+      ["Fourth item", null],
+      ["Ordered item", null, 4],
+    ]);
     await expect.soft(paragraph, key).toHaveText("Plain paragraph");
     await expect.soft(editor, key).not.toBeFocused();
   }
+});
+
+test("Tab indents an eligible item in a text selection across lists", async ({ page }) => {
+  const spec = `${bullets}\nPlain paragraph\n\n4. Ordered item\n`;
+  const editor = await openListSpec(page, spec, "Ordered item");
+  await selectEditorQuote(page, "Fourth itemPlain paragraphOrdered item");
+  await page.keyboard.press("Tab");
+  expect(await listItems(editor)).toEqual([
+    ...flatBullets.slice(0, 3),
+    ["Fourth item", "Third item"],
+    ["Ordered item", null, 4],
+  ]);
+  expect(await selectionInEditor(editor)).toEqual({
+    anchor: ["Fourth item", 0],
+    focus: ["Ordered item", 12],
+  });
+  await expect(editor.locator(":scope > p", { hasText: "Plain paragraph" })).toHaveText(
+    "Plain paragraph"
+  );
+  await expect(editor).toBeFocused();
 });
 
 for (const [key, option] of [
