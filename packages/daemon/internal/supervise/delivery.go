@@ -166,8 +166,8 @@ type Delivery struct {
 	// on a send with no answer (sendUnproven): no proof that the task ran once the daemon no
 	// longer holds that prompt or that send (R4, dispatch://INFRA-7662). Memory's pending delivery
 	// never carries it. Each write of a delivery sets it on the copy it hands the store, as memory
-	// derives it at that write (tentative; putDelivery, putClaimAndDelivery and the pause's stop in
-	// putClaimAndPending), and the machine keeps the mark the store last took
+	// derives it at that write (tentative) in the three wrappers that write one (putDelivery,
+	// putClaimAndDelivery, putStop), and the machine keeps the mark the store last took
 	// (Machine.tentativeStored), so the write after the proof clears it (settle). The claim store
 	// writes pending_task_deliveries.tentative_confirmed_at as ConfirmedAt where it is true and null
 	// where it is false, and reads it back true exactly where that column equals confirmed_at, so a
@@ -2090,9 +2090,11 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 // the row still holds, rather than a write of the claim alone, which would leave it there for a
 // restart to send again. The decision still fails with the error, as every decision whose write is
 // owed does. The question a restart armed for the task (askFirst) is cleared there, with no ask
-// after the failed write, where a drop answers it (askFirstIsTasks): every caller returns the
-// error before it would answer it (answerAskFirstAfterDrop), and the repair that lands the
-// retirement answers nothing (dispatch://INFRA-7662).
+// after the failed write, where the question is the task's (askFirstIsTasks): memory has dropped
+// the task, and the repair that lands the retirement answers nothing. A task that is no drop — a
+// retirement as served (settle), or a task a turn took that a newer one replaces (queue) — finds
+// the question clear already, because it was confirmed, and every confirmation of a ready or idle
+// claim, or of a claim under a compaction, clears it (sendPending, beginTurn, promptResulted).
 //
 // A retirement that landed is the repair of any claim write the machine owed: the store wrote
 // the claim beside the delete, so the row is no longer behind memory (settleOwedWrite), and a
@@ -2160,9 +2162,9 @@ func (m *Machine) retirePending(ctx context.Context) error {
 		// Owed: the retirement stands in memory and on the mark, for the repair to make.
 		m.oweWrite("RetireDelivery", err)
 		m.owedWrite.retire = p.ID
-		// Memory has dropped the task, and every caller returns this error before it would answer
-		// the question a restart armed for it (answerAskFirstAfterDrop), so the drop answers it
-		// here, by a clear with no ask after the failed write.
+		// Memory has dropped the task, so where the question a restart armed is the task's
+		// (askFirstIsTasks) the drop answers it here, by a clear with no ask after the failed
+		// write. A task that is no drop was confirmed, and its confirmation cleared the question.
 		if m.askFirstIsTasks() {
 			m.askFirst = false
 		}
@@ -2628,12 +2630,12 @@ func (m *Machine) sendUnproven() bool {
 
 // tentative is the mark of a tentative confirmation (Delivery.ConfirmedTentatively) memory derives
 // for d, a delivery a write hands the store: d is confirmed, and the pending task's confirmation
-// rests on held prompts alone or on a send with no answer (sendUnproven). The two write funnels
-// set it on the copy they write (putDelivery, putClaimAndDelivery), and so does the pause's stop
-// (putClaimAndPending), and settle writes the delivery again where the store's mark differs from
-// it. Every delivery a decision writes is the pending one or takes its place, so the pending
-// task's confirmation is the one to read; a delivery that is unconfirmed, a new task or a
-// take-back, is unmarked.
+// rests on held prompts alone or on a send with no answer (sendUnproven). The three store
+// wrappers that write a delivery set it on the copy they write (putDelivery, putClaimAndDelivery,
+// putStop), and settle writes the delivery again where the store's mark differs from it. Every
+// delivery a decision writes is the pending one or takes its place, so the pending task's
+// confirmation is the one to read; a delivery that is unconfirmed, a new task or a take-back, is
+// unmarked.
 func (m *Machine) tentative(d Delivery) bool {
 	return !d.ConfirmedAt.IsZero() && m.sendUnproven()
 }
@@ -3150,12 +3152,7 @@ func (m *Machine) endHold(end holdEnd) {
 // the hold-end line once, naming end, which every caller names, so the compiler makes each say how
 // the hold ended.
 func (m *Machine) forgetOutstanding(end holdEnd) {
-	for _, o := range m.outstanding {
-		if o.held {
-			m.logHoldEnd(o.id, end)
-		}
-	}
-	m.outstanding = nil
+	m.dropOutstanding(end, func(awaitedPrompt) bool { return true })
 }
 
 // answered drops id from the prompts the pending task waits on a result for: Oh My Pi answered

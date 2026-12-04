@@ -1829,13 +1829,12 @@ type Machine struct {
 	// tentativeStored is the mark of a tentative confirmation the claim's delivery row holds as far
 	// as this machine knows (Delivery.ConfirmedTentatively): the row's own mark at the build
 	// (build), and then the mark of each delivery write that landed, which derives it from memory
-	// at that write (tentative; putDelivery, putClaimAndDelivery and the pause's stop in
-	// putClaimAndPending). The store keeps one delivery row for each claim, so the last write that
-	// landed is what the row holds, whichever delivery it wrote. Where memory's mark of the pending
-	// delivery differs from it — the proof of a tentative confirmation came (the send's
-	// acknowledgement, the prompt's result) with no write — settle marks the delivery unsaved and
-	// writes it again. It is memory only: memory's pending delivery never carries the mark, which
-	// only the copy a write hands the store carries.
+	// at that write (tentative; putDelivery, putClaimAndDelivery, putStop). The store keeps one
+	// delivery row for each claim, so the last write that landed is what the row holds, whichever
+	// delivery it wrote. Where memory's mark of the pending delivery differs from it — the proof
+	// of a tentative confirmation came (the send's acknowledgement, the prompt's result) with no
+	// write — settle marks the delivery unsaved and writes it again. It is memory only: memory's
+	// pending delivery never carries the mark, which only the copy a write hands the store carries.
 	tentativeStored bool
 	// owedWrite is the claim write a decision made and the store did not take, nil for none: the
 	// mark that the stored row is behind what memory holds, and that the write is to be made
@@ -6702,9 +6701,9 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 // while a take-back obliges a claim write to carry the delivery (carriesPending). Each has a
 // pending delivery by the time it calls, which is what this reads. While a pause's stop is owed,
 // the two rows go through that stop's transaction instead (putStops, Deps.PauseStopped), the
-// delivery carried on the claim it is handed with the mark of a tentative confirmation memory
-// derives now (tentative), as putClaimAndDelivery writes it, and a stop that lands is the mark the
-// store holds (Machine.tentativeStored).
+// delivery carried on the claim it is handed, which putStop writes with the mark of a tentative
+// confirmation memory derives now (tentative), as putClaimAndDelivery writes it, and keeps as the
+// mark the store holds once the stop lands (Machine.tentativeStored).
 //
 // It publishes the claim once the write has answered (publishAnswered), what the write took:
 // stored normalizes the machine's live claim, so the publish follows that call and no reader sees
@@ -6715,12 +6714,10 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 func (m *Machine) putClaimAndPending(ctx context.Context) error {
 	c, pending := m.stored(), *m.claim.Pending
 	if len(m.owedStops()) > 0 {
-		pending.ConfirmedTentatively = m.tentative(pending)
 		c.Pending = &pending
 		err := m.putStops(ctx, c)
 		m.publishAnswered(err)
 		if err == nil {
-			m.tentativeStored = pending.ConfirmedTentatively
 			m.wroteCarried()
 		}
 		m.recorded(ctx, err)

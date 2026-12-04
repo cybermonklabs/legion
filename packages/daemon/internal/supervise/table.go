@@ -3033,7 +3033,9 @@ func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.s
 // the question on its own (turnStartedWhileBusy, turnEnded), so the question is the task's and
 // the result answers it. On a ready or idle claim the claim is out of the turn and the settle
 // below retires the task, so there the result answers it too: left armed over the next task, it
-// would take whatever turn runs then for that task's (answerAskFirstAfterDrop).
+// would take whatever turn runs then for that task's (answerAskFirstAfterDrop). Those two, a ready
+// or idle claim and one working for this daemon's compaction, are the claims whose question is
+// the task's (askFirstIsTasks), which is what the clear below reads.
 //
 // Such a result also ends the mark of a task sent again to a process a read found running
 // (EndedWork.SentAgain): a turn ran the task's prompt to its end, so no later prompt of the task
@@ -3100,7 +3102,7 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		if !acknowledged {
 			ran = p.Carried
 		}
-		if m.claim.State != StateWorking || m.compacting != nil {
+		if m.askFirstIsTasks() {
 			m.askFirst = false
 		}
 		if err := m.confirmCarrying(ctx, ran); err != nil {
