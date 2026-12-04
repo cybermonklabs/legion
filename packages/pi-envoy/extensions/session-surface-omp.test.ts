@@ -993,6 +993,11 @@ test.skipIf(skip)(
       return published.length > 0 ? published[0] : undefined;
     });
     await session.settled();
+    const recorded = (await session.entries())
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .findLast((entry) => entry.type === "compaction");
+    expect(recorded?.summary).toContain("The conversation so far.");
 
     // Only the summary enters the stream: no new conversation turn ran or repeated an old reply.
     expect(
@@ -1011,8 +1016,11 @@ test.skipIf(skip)(
     ).toEqual([
       {
         kind: "message",
-        id: expect.stringMatching(/^e:omp:.+$/),
-        parts: [{ text: "Oh My Pi compaction summary:", type: "text" }],
+        id: `e:omp:${recorded?.id}`,
+        parts: [
+          { text: "Oh My Pi compaction summary:", type: "text" },
+          { text: recorded?.summary, type: "text" },
+        ],
         role: "user",
         streaming: false,
       },
@@ -1626,7 +1634,7 @@ test.skipIf(skip)(
     const markerSchema = z.object({
       id: z.string().min(1),
       timestamp: z.string(),
-      data: z.undefined().optional(),
+      data: z.object({ content: z.string().min(1) }),
       content: z.undefined().optional(),
     });
     const instructionEntries = async () =>
@@ -1655,6 +1663,7 @@ test.skipIf(skip)(
     expect(send?.message.dispatchMessageId).toBe(sent.messageID);
     const markers = await instructionEntries();
     expect(markers).toHaveLength(1);
+    expect(markers[0]?.data.content).toContain("<dispatch-first-skill>");
     const instructions = before.filter(isInstructionsRow);
     expect(instructions).toMatchObject([
       {
@@ -1662,7 +1671,10 @@ test.skipIf(skip)(
         message: {
           at: Date.parse(markers[0]?.timestamp ?? ""),
           id: "e:omp:dispatch-first",
-          parts: [{ text: "Envoy Dispatch instructions:", type: "text" }],
+          parts: [
+            { text: "Envoy Dispatch instructions:", type: "text" },
+            { text: markers[0]?.data.content, type: "text" },
+          ],
           role: "user",
           streaming: false,
         },

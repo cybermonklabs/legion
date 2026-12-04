@@ -18138,13 +18138,13 @@ console.log(JSON.stringify(args));
       }
 
       const developer = {
-        content: "private developer context",
+        content: "Developer context entered the conversation.",
         role: "developer",
         timestamp: at,
       };
       branch.push(
         {
-          content: "private hidden notice",
+          content: "A hidden notice entered the conversation.",
           customType: "envoy-message",
           display: false,
           id: "c1269466",
@@ -18163,7 +18163,7 @@ console.log(JSON.stringify(args));
         {
           id: "5eed0001",
           message: {
-            content: "private migrated hook context",
+            content: "Migrated hook context entered the conversation.",
             customType: "legacy-hook",
             display: false,
             role: "custom",
@@ -18174,7 +18174,7 @@ console.log(JSON.stringify(args));
         },
         {
           customType: "envoy-answers-sent",
-          data: { after: "developer@10", blocks: [sessionAnswersFailureLine("private error")] },
+          data: { after: "developer@10", blocks: [sessionAnswersFailureLine("unavailable")] },
           id: "75936617",
           timestamp,
           type: "custom",
@@ -18202,10 +18202,19 @@ console.log(JSON.stringify(args));
         ["e:omp:21c4a3d5", ["Oh My Pi background result:", "Background job finished.", "[image]"]],
         ["e:omp:1a503345", ["Legion workspace notice:", "The workspace was recreated."]],
         ["e:omp:99327c11", ["Oh My Pi tool roster notice:", "The tool roster changed."]],
-        ["e:omp:c1269466", ["Envoy notice:"]],
-        ["e:omp:11e8e2c3", ["Oh My Pi developer context:"]],
-        ["e:omp:5eed0001", ["Oh My Pi plug-in or hook context:"]],
-        ["e:omp:75936617", ["Envoy Dispatch answers context:"]],
+        ["e:omp:c1269466", ["Envoy notice:", "A hidden notice entered the conversation."]],
+        [
+          "e:omp:11e8e2c3",
+          ["Oh My Pi developer context:", "Developer context entered the conversation."],
+        ],
+        [
+          "e:omp:5eed0001",
+          ["Oh My Pi plug-in or hook context:", "Migrated hook context entered the conversation."],
+        ],
+        [
+          "e:omp:75936617",
+          ["Envoy Dispatch answers context:", sessionAnswersFailureLine("unavailable")],
+        ],
         ["a10", ["Acknowledged."]],
       ];
       const liveFrames = natsState.published

@@ -668,7 +668,10 @@ describe("envoy OMP extension", () => {
     {
       dispatchMessageId: undefined,
       id: "e:omp:e6",
-      parts: [{ text: "Envoy notice:", type: "text" }],
+      parts: [
+        { text: "Envoy notice:", type: "text" },
+        { text: "A card the session kept out of sight.", type: "text" },
+      ],
       role: "user",
     },
     { dispatchMessageId: undefined, id: "u50:other-input", role: "user" },

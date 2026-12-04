@@ -3277,7 +3277,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (agentStreamDispatchFirst.has(stream)) return;
     if (context.sessionManager.getSessionId() !== session) return;
     try {
-      pi.appendEntry(DISPATCH_FIRST_ENTRY);
+      pi.appendEntry(DISPATCH_FIRST_ENTRY, { content: DISPATCH_FIRST_CONTEXT });
       agentStreamDispatchFirst.add(stream);
       recordStreamBranchEvents(session, context);
     } catch (error) {
@@ -3629,7 +3629,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   ): boolean => {
     if (sessionID === "" || host === "") return false;
     if (!ordinaryStreamMessage(message)) {
-      // A typed /skill: submits a custom message. Match its Send even without an ordinary row.
+      // A typed skill is shown at its journal entry. Keep its Send match for that row.
       if (
         typeof message === "object" &&
         message !== null &&
