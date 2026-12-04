@@ -634,9 +634,16 @@ func daemonGroups() []int {
 	return append(groups, os.Getegid())
 }
 
-// run makes both reads, the self-test first: what the second asks about is only worth asking
-// once the daemon knows the helper is the pane user at all.
+// run judges the daemon's own /proc mount first (refuseHiddenProcesses), before any helper runs:
+// it is the daemon's own /proc/self/mountinfo and groups, which no pane can change, so it refuses
+// however a helper would then answer or end, a helper a pane kills before it answers among them,
+// at the boot, in `legion config check` and at each launch's run alike. It then makes both reads,
+// the self-test first: what the second asks about is only worth asking once the daemon knows the
+// helper is the pane user at all.
 func (p paneUserProbe) run(ctx context.Context) error {
+	if err := p.refuseHiddenProcesses(); err != nil {
+		return err
+	}
 	if err := p.selfTest(ctx); err != nil {
 		return err
 	}
@@ -657,13 +664,10 @@ func (p paneUserProbe) opBound(ctx context.Context, op string) (context.Context,
 	return paneuser.WithBoundOf(ctx, op, bound)
 }
 
-// selfTest refuses a /proc mounted to hide the pane user's processes from the daemon
-// (refuseHiddenProcesses), a sudo rule that does not work, a helper that turned out to be the
-// wrong user, and a pane-environment name that did not survive sudo. The mount comes first, before
-// the helper runs: it is the daemon's own /proc/self/mountinfo and groups, which no pane can
-// change, so it refuses however the helper would then answer or end, a helper a pane kills before
-// it answers among them, at the boot, in `legion config check` and at each launch's run alike. A
-// helper that answered no line, or more than one, is refused too. A line it cannot read is cut
+// selfTest refuses a sudo rule that does not work, a helper that turned out to be the wrong user,
+// and a pane-environment name that did not survive sudo; run has judged the daemon's own /proc
+// mount before it (refuseHiddenProcesses).
+// A helper that answered no line, or more than one, is refused too. A line it cannot read is cut
 // where it is read (paneuser.HostOne): the decode's error quotes a number the helper wrote whole,
 // as long as the helper wrote it. A helper that ended or was stopped before it answered
 // (paneuser.Unanswered) proves none of what the helper answers for, and is an unansweredProbe.
@@ -683,9 +687,6 @@ func (p paneUserProbe) opBound(ctx context.Context, op string) (context.Context,
 // read: the boot proves the setup only by a run whose every op answered whole with no fault and
 // finished, and whose read of the self-test helper's stat succeeded.
 func (p paneUserProbe) selfTest(ctx context.Context) error {
-	if err := p.refuseHiddenProcesses(); err != nil {
-		return err
-	}
 	ctx, done := p.opBound(ctx, paneuser.OpSelfTest)
 	defer done()
 	// read is the error of the read of the helper's own /proc/<pid>/stat, which the held answer
@@ -743,7 +744,7 @@ func (l *selfTestLine) UnmarshalJSON(line []byte) error {
 // refuseSelfTestFault refuses what answer, a self-test answer the helper wrote whole, says is at
 // fault: a helper that ran as root, as the daemon's own user or as another user than the pane
 // user, and a name of the pane environment that did not arrive (refuseDroppedNames). A /proc
-// mounted to hide that user's processes is no part of the answer: selfTest refuses it before the
+// mounted to hide that user's processes is no part of the answer: run refuses it before any
 // helper runs (refuseHiddenProcesses).
 func (p paneUserProbe) refuseSelfTestFault(answer paneuser.SelfTestAnswer) error {
 	switch {
@@ -768,7 +769,7 @@ func (p paneUserProbe) refuseSelfTestFault(answer paneuser.SelfTestAnswer) error
 // (hidepidOptions), beside the groups the kernel counts the daemon a member of, and reads no
 // process of the pane user's: no pane can change the daemon's own mount or its groups, and a
 // pane can make a read of its user's processes fail by ending the process whose entry the daemon
-// reads. So selfTest makes it before it runs the helper, and it refuses the boot, `legion config
+// reads. So run makes it before it runs any helper, and it refuses the boot, `legion config
 // check` and each launch's run whatever the helper then does: a pane that kills the helper before
 // it answers makes no warning of it (unansweredProbe). It judges the setting as the kernel judges
 // a read of another user's process (proc(5)): every `hidepid` but `0` (`off`) hides it, unless

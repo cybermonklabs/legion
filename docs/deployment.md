@@ -1537,8 +1537,9 @@ The limit is `RLIMIT_NPROC`, which counts every task of that user on the host, t
 A Go build or an Oh My Pi session starts many.
 Set `<n>` above what the panes and those helpers start together, and below the process limit of the daemon's own cgroup.
 A systemd scope or a cgroup whose `pids.max` holds the pane user's processes alone does the same, where the host places the pane user's processes in it.
-Once the panes fill the pane user's own `nproc` limit, sudo still starts a helper: on the Debian 13 host above, with the pane user's 6 processes running under an `nproc` limit of 6 and its next fork refused, `sudo -n -E -u legion-pane id` ran and exited 0.
-So the boot probe, whose self-test and can-read start no process of their own, still answers, and an act whose helper starts processes, a provision's git or the gate's Oh My Pi among them, fails until the panes' processes end.
+Once the panes fill the pane user's own `nproc` limit, the daemon's own forks go on, and every helper it runs as that user fails as it starts: the helper is the daemon's own Go binary, whose runtime starts a thread before it does anything else, and that limit counts threads.
+On the Debian 13 host above, with the pane user's 6 processes running under an `nproc` limit of 6, a Go program started through `sudo -n -E -u legion-pane` printed `runtime: failed to create new OS thread` and `fatal error: newosproc` and exited 2, while `id`, which starts no thread, ran and exited 0.
+So the boot probe's self-test ends before it answers, which the boot reads as a helper a pane ended: it warns and goes on, and each launch and every act as the pane user fails until the panes' processes end.
 
 State the daemon made before the key was set belongs to the daemon's user, and the pane user's
 helper may not write it.
