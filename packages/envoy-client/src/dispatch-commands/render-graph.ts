@@ -87,8 +87,7 @@ export function edgeLine(edge: GraphEdge, direction: EdgeDirection): string {
   const { node } = edge;
   const relation =
     edge.dependency_kind === undefined ? edge.kind : `${edge.kind} (${edge.dependency_kind})`;
-  const words =
-    direction === "out" ? relation : inboundWords([edge.kind]).replace(edge.kind, () => relation);
+  const words = direction === "out" ? relation : inboundWords([relation]);
   const head = edge.excerpt === undefined ? "" : `${textHead(edge.excerpt.text)} · `;
   const excerpt =
     node.deleted_at == null

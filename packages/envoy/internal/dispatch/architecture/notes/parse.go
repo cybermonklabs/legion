@@ -244,9 +244,11 @@ func Parse(files map[string][]byte) (Model, error) {
 // unstorableFrontMatter names the first front-matter field holding a
 // string PostgreSQL cannot store (text.Storable), or returns "".
 func unstorableFrontMatter(matter frontMatter) string {
-	dependsOn := make([]string, 0, 2*len(matter.DependsOn.edges))
+	// An edge's kind is Build or Runtime (dependsOn.UnmarshalYAML keeps no other), so only its
+	// target's id can hold such a string.
+	dependsOn := make([]string, 0, len(matter.DependsOn.edges))
 	for _, edge := range matter.DependsOn.edges {
-		dependsOn = append(dependsOn, edge.ID, string(edge.Kind))
+		dependsOn = append(dependsOn, edge.ID)
 	}
 	fields := []struct {
 		name   string

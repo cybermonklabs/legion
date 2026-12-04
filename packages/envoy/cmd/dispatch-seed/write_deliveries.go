@@ -284,7 +284,7 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 		lastSeqs[deliveries[index].owner]++
 		deliveries[index].seq = lastSeqs[deliveries[index].owner]
 	}
-	hasAnswers, err := r.commentsCarryAnswers(ctx)
+	hasAnswers, err := r.hasColumn(ctx, "comments", "answers")
 	if err != nil {
 		return err
 	}

@@ -143,6 +143,20 @@ func (r *seedRun) inTransaction(ctx context.Context, write func(context.Context,
 	return tx.Commit(ctx)
 }
 
+// hasColumn reads from the catalogue whether the schema's table has column. A database migrated
+// from a release before a column was added has none, and the seed fills it with --no-migrate, so a
+// writer of that table asks first.
+func (r *seedRun) hasColumn(ctx context.Context, table, column string) (bool, error) {
+	var has bool
+	if err := r.database.Pool.QueryRow(ctx, `select exists (
+		select 1 from information_schema.columns
+		where table_schema = current_schema() and table_name = $1 and column_name = $2
+	)`, table, column).Scan(&has); err != nil {
+		return false, fmt.Errorf("read whether %s carries %s: %w", table, column, err)
+	}
+	return has, nil
+}
+
 // progressInterval is how often a phase writes a progress line.
 const progressInterval = 5 * time.Second
 

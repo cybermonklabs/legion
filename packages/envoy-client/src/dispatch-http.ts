@@ -45,6 +45,7 @@ import type {
   EditArtifactResponse,
   EditAskInput,
   FileRoundTripInput,
+  GraphEdge,
   GraphEdgeKind,
   GraphReferences,
   Handoff,
@@ -828,7 +829,7 @@ export type GraphReferencesQuery = ({ readonly to: string } | { readonly from: s
   readonly kind?: readonly GraphEdgeKind[];
   /** Keeps the depends_on edges of this kind alone (`dependency_kind`): build where a component's
    *  code imports the target's, runtime where it reaches the target only as it runs. */
-  readonly dependencyKind?: "build" | "runtime";
+  readonly dependencyKind?: NonNullable<GraphEdge["dependency_kind"]>;
   /** events.id; keeps mentions introduced after it and excludes structural edges. */
   readonly since?: number;
 };

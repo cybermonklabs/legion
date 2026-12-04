@@ -294,7 +294,7 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 // TestSeedOnTheSchemaBeforeDependencyKinds seeds a database whose component_depends has no kind
 // column, the schema of a release before 20261204023035, which the measurement protocol seeds
 // with --no-migrate (Seed): the writer asks the catalogue for the column
-// (componentDependsCarryKind), writes each edge with its three columns, and the seed runs to its
+// (seedRun.hasColumn), writes each edge with its three columns, and the seed runs to its
 // end. As TestSeedCommentsOnTheSchemaBeforeAnswers does, the test runs that migration's rollback
 // on a database migrated to the head, since a test process has no checkout of that release to
 // migrate from.
@@ -310,12 +310,9 @@ func TestSeedOnTheSchemaBeforeDependencyKinds(t *testing.T) {
 		t.Fatalf("restore the schema before dependency kinds: %v", err)
 	}
 	run := seedAtOnce(t, database)[0]
-	var kinds bool
-	if err := database.Pool.QueryRow(ctx, `select exists (
-		select 1 from information_schema.columns
-		where table_schema = current_schema() and table_name = 'component_depends' and column_name = 'kind'
-	)`).Scan(&kinds); err != nil {
-		t.Fatalf("read whether component_depends carries kind: %v", err)
+	kinds, err := run.hasColumn(ctx, "component_depends", "kind")
+	if err != nil {
+		t.Fatal(err)
 	}
 	if kinds {
 		t.Fatal("component_depends carries kind after the rollback, so this seed ran on the head's schema")

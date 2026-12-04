@@ -18225,7 +18225,7 @@ describe("executeDispatchTool", () => {
         direction: "in" | "out",
         id: string,
         title: string,
-        dependencyKind?: "build" | "runtime"
+        dependencyKind?: NonNullable<GraphEdge["dependency_kind"]>
       ): GraphEdge => ({
         kind: "depends_on",
         ...(dependencyKind === undefined ? {} : { dependency_kind: dependencyKind }),

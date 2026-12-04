@@ -5171,9 +5171,9 @@ The base commit's own notes are not that fixture: one note's targets differ from
 The sync then passes, and the run fails at the edge comparison, since the base server answers no kind:
 
 ```sh
-git clone --no-checkout "$(git rev-parse --git-common-dir)" "$TMPDIR/<base clone>"
-git -C "$TMPDIR/<base clone>" checkout --detach <base commit>
-go -C "$TMPDIR/<base clone>/packages/envoy" build -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
+mkdir -p "$TMPDIR/base-src"
+git --git-dir="$(git rev-parse --git-common-dir)" archive <base commit> packages/envoy | tar -x -C "$TMPDIR/base-src"
+go -C "$TMPDIR/base-src/packages/envoy" build -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
 mkdir "$TMPDIR/<list notes>"
 for note in .dispatch/architecture/*.md; do
   sed -E '/^depends_on: \{/{s/: (build|runtime)([,}])/\2/g;s/^depends_on: \{(.*)\}$/depends_on: [\1]/;}' \
@@ -5186,7 +5186,7 @@ DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-base" ARCHITECTURE_KINDS_E
 #   the-v2-references-answer-each-kind: <n> of <m> notes differ, each edge answered with no kind
 # → FAIL a-client-of-main-reads-as-before: <e> of <e> edges carry no dependency_kind, on both reads
 #   exit 1
-rm -rf "$TMPDIR/<base clone>" "$TMPDIR/<list notes>" "$TMPDIR/envoy-dispatch-base"
+rm -rf "$TMPDIR/base-src" "$TMPDIR/<list notes>" "$TMPDIR/envoy-dispatch-base"
 ```
 
 The same fixture served to this checkout's server fails at `the-source-takes-the-notes`, its `last_error` naming each edge with no kind, which is how every run fails while a note of the checkout writes an edge with no kind.

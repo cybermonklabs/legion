@@ -48,7 +48,7 @@ func TestTheHeadsNotesImportWithTheirKinds(t *testing.T) {
 		}
 		targets := slices.AppendSeq([]string{}, maps.Keys(edges[id]))
 		slices.Sort(targets)
-		if got, want := compactJSON(t, component["depends_on"]), compactJSON(t, targets); got != want {
+		if got, want := asJSON(t, component["depends_on"]), asJSON(t, targets); got != want {
 			t.Errorf("component %s answers depends_on %s, want its targets sorted, %s", id, got, want)
 		}
 	}

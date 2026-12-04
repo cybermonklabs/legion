@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -822,8 +821,9 @@ func DeleteOrphanComponentFacts(ctx context.Context, tx pgx.Tx, project string) 
 
 // componentDigest is the hex SHA-256 of a canonical JSON of the component's own fields: title,
 // prose, parent, external, paths in the model's order, and depends_on, each edge as its target's id
-// and its kind, in id order. An absent list and an empty one digest alike, and a component with no
-// edge digests as it did before an edge had a kind, when depends_on held the ids alone.
+// and its kind, in the parser's order (notes.Parse sorts DependsOn by id). An absent list and an
+// empty one digest alike, and a component with no edge digests as it did before an edge had a kind,
+// when depends_on held the ids alone.
 func componentDigest(component notes.Component) string {
 	paths := component.Paths
 	if paths == nil {
@@ -837,7 +837,6 @@ func componentDigest(component notes.Component) string {
 	for _, dependency := range component.DependsOn {
 		dependsOn = append(dependsOn, digestedDependency{dependency.ID, string(dependency.Kind)})
 	}
-	slices.SortFunc(dependsOn, func(a, b digestedDependency) int { return strings.Compare(a.ID, b.ID) })
 	// Marshal cannot fail on strings, a bool, string slices and structs of strings.
 	encoded, _ := json.Marshal(struct {
 		Title     string               `json:"title"`

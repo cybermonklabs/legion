@@ -294,6 +294,12 @@ function kindOf(value: unknown): string {
   return typeof value === "string" && value !== "" ? value : noKind;
 }
 
+/** The failure of an answer whose `kinds` hold one that is no edge kind, else undefined. */
+function kindlessFailure(kinds: readonly string[]): string | undefined {
+  const kindless = kinds.filter((kind) => !edgeKinds.includes(kind)).length;
+  return kindless === 0 ? undefined : `${kindless} edges answer no kind of build or runtime`;
+}
+
 /**
  * Holds each note's answer to the note's own edges, as whole sets: `answered` reads the lines the
  * server answers for note `id` and `wanted` makes the lines its note writes. Prints each note whose
@@ -417,8 +423,7 @@ await runCase("the-tree-answers-each-kind", async () => {
     (written) => [...written.edges].map(([target, kind]) => `${target} ${kind}`).sort()
   );
   if (differ !== undefined) return differ;
-  const kindless = kinds.filter((kind) => !edgeKinds.includes(kind)).length;
-  return kindless === 0 ? undefined : `${kindless} edges answer no kind of build or runtime`;
+  return kindlessFailure(kinds);
 });
 
 // The references reads, from each note's node with kind=depends_on. Each edge must be one of its
@@ -439,8 +444,7 @@ for (const version of ["v1", "v2"] as const) {
       `GET ${referencesReads[version].path} from each of the ${notes.size} notes' nodes answers ${kinds.length} edges, ${tally(kinds)}`
     );
     if (differ !== undefined) return differ;
-    const kindless = kinds.filter((kind) => !edgeKinds.includes(kind)).length;
-    return kindless === 0 ? undefined : `${kindless} edges answer no kind of build or runtime`;
+    return kindlessFailure(kinds);
   });
 }
 

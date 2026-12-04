@@ -110,14 +110,8 @@ func TestEveryReaderOfADependencyReturnsItsKind(t *testing.T) {
 // dependencies with their kinds.
 func treeDependencyKinds(handler http.Handler, path string) func(t *testing.T) map[string]string {
 	return func(t *testing.T) map[string]string {
-		tree := getJSONObject(t, handler, path)
-		components, ok := tree["components"].([]any)
-		if !ok {
-			t.Fatalf("GET %s answers no list components: %v", path, tree["components"])
-		}
 		edges := map[string]string{}
-		for _, item := range components {
-			component, _ := item.(map[string]any)
+		for _, component := range treeComponents(t, getJSONObject(t, handler, path)) {
 			from, _ := component["id"].(string)
 			dependencies, ok := component["dependencies"].([]any)
 			if !ok {
@@ -143,7 +137,7 @@ func referenceDependencyKinds(handler http.Handler, path, list, direction string
 	return func(t *testing.T) map[string]string {
 		edges := map[string]string{}
 		for _, id := range ids {
-			target := path + "?" + url.Values{direction: {"dispatch://CORE/component/" + id}, "kind": {"depends_on"}}.Encode()
+			target := referencesTarget(path, direction, id, url.Values{"kind": {"depends_on"}})
 			answer := getJSONObject(t, handler, target)
 			items, ok := answer[list].([]any)
 			if !ok {
@@ -166,15 +160,16 @@ func referenceDependencyKinds(handler http.Handler, path, list, direction string
 	}
 }
 
-// getJSONObject answers the JSON object GET target answers alice, and fails the test on any status
-// but 200.
+// getJSONObject answers the JSON object GET target answers alice (getRaw), and fails the test on
+// any status but 200.
 func getJSONObject(t *testing.T, handler http.Handler, target string) map[string]any {
 	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET %s: status %d, body %s", target, response.Code, response.Body.String())
+	body := getRaw(t, handler, target)
+	var object map[string]any
+	if err := json.Unmarshal(body, &object); err != nil {
+		t.Fatalf("decode response body %q: %v", body, err)
 	}
-	return decodeBody[map[string]any](t, response)
+	return object
 }
 
 // componentEdgeName names the edge from one component id to another.
@@ -272,20 +267,9 @@ func treeDependencies(t *testing.T, tree map[string]any) map[string]string {
 	dependencies := map[string]string{}
 	for _, component := range treeComponents(t, tree) {
 		id, _ := component["id"].(string)
-		dependencies[id] = "depends_on " + compactJSON(t, component["depends_on"]) + ", dependencies " + compactJSON(t, component["dependencies"])
+		dependencies[id] = "depends_on " + asJSON(t, component["depends_on"]) + ", dependencies " + asJSON(t, component["dependencies"])
 	}
 	return dependencies
-}
-
-// compactJSON is value written as JSON, an object's keys in order: null for a member an answer
-// does not hold.
-func compactJSON(t *testing.T, value any) string {
-	t.Helper()
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("encode %v: %v", value, err)
-	}
-	return string(encoded)
 }
 
 // referencesReads are the two versions of the references read, each with the list its answer
@@ -458,7 +442,7 @@ func TestTheReferencesRoutesPublishDependencyKind(t *testing.T) {
 				if parameter.Name != "dependency_kind" || parameter.In != "query" {
 					continue
 				}
-				if got := compactJSON(t, parameter.Schema["enum"]); got != `["build","runtime"]` {
+				if got := asJSON(t, parameter.Schema["enum"]); got != `["build","runtime"]` {
 					t.Errorf("GET %s's dependency_kind takes %s, want build and runtime", read.path, got)
 				}
 				return
@@ -561,13 +545,14 @@ func jsonTypeName(value any) string {
 }
 
 // alwaysWrittenFields are the JSON names of the fields of value's struct type that its encoding
-// writes on every value: each whose tag is not omitempty.
+// writes on every value: each whose tag neither omits an empty value (openAPIOmitsEmpty) nor is "-".
 func alwaysWrittenFields(value any) []string {
 	structure := reflect.TypeOf(value)
 	var names []string
 	for index := range structure.NumField() {
-		name, options, _ := strings.Cut(structure.Field(index).Tag.Get("json"), ",")
-		if name == "" || name == "-" || slices.Contains(strings.Split(options, ","), "omitempty") {
+		tag := structure.Field(index).Tag.Get("json")
+		name, _, _ := strings.Cut(tag, ",")
+		if name == "-" || openAPIOmitsEmpty(tag) {
 			continue
 		}
 		names = append(names, name)
@@ -586,17 +571,18 @@ func alwaysWrittenFields(value any) []string {
 func mainShapeProblems(answer any, shape map[string][]string, list string) []string {
 	var problems []string
 	if list != "" {
+		edgeFields, nodeFields := alwaysWrittenFields(graphEdgeRead{}), alwaysWrittenFields(model.GraphNode{})
 		object, _ := answer.(map[string]any)
 		items, _ := object[list].([]any)
 		for index, item := range items {
 			edge, _ := item.(map[string]any)
-			for _, field := range alwaysWrittenFields(graphEdgeRead{}) {
+			for _, field := range edgeFields {
 				if _, held := edge[field]; !held {
 					problems = append(problems, fmt.Sprintf("%s[%d] lacks %s", list, index, field))
 				}
 			}
 			node, _ := edge["node"].(map[string]any)
-			for _, field := range alwaysWrittenFields(model.GraphNode{}) {
+			for _, field := range nodeFields {
 				if _, held := node[field]; !held {
 					problems = append(problems, fmt.Sprintf("%s[%d].node lacks %s", list, index, field))
 				}
@@ -668,13 +654,7 @@ func seedClientOfMain(t *testing.T) (http.Handler, []string) {
 	handler, database, fake := newDependencyKindServer(t, clientOfMainNotes())
 	create := func(title string, fields map[string]any) model.Issue {
 		t.Helper()
-		body := map[string]any{"project": "CORE", "title": title, "force": true}
-		maps.Copy(body, fields)
-		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create issue %q: status=%d body=%s", title, response.Code, response.Body.String())
-		}
-		return decodeBody[model.Issue](t, response)
+		return createdIssue(t, fmt.Sprintf("create issue %q", title), createIssueUnder(t, handler, "CORE", title, "", fields))
 	}
 	explicit := func(ids ...string) map[string]any { return map[string]any{"mode": "explicit", "ids": ids} }
 	work := create("Delivery work", map[string]any{"components": explicit("delivery"), "priority": 2})
@@ -801,11 +781,12 @@ func TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore(t *testing.T) {
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				dropped := answer(t, shape)
-				if problems := mainShapeProblems(dropped, readMainAnswerShape(t, shape), "edges"); len(problems) != 0 {
+				mainShape := readMainAnswerShape(t, shape)
+				if problems := mainShapeProblems(dropped, mainShape, "edges"); len(problems) != 0 {
 					t.Fatalf("the answer departs from main's before the drop, so the control proves nothing: %q", problems)
 				}
 				row.drop(dropped)
-				problems := mainShapeProblems(dropped, readMainAnswerShape(t, shape), "edges")
+				problems := mainShapeProblems(dropped, mainShape, "edges")
 				if !slices.ContainsFunc(problems, func(problem string) bool { return strings.HasPrefix(problem, row.want) }) {
 					t.Errorf("an answer without %s departs from main's by %q, want a problem that says %q", row.name, problems, row.want)
 				}

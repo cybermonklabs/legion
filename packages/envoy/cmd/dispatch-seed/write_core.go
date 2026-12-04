@@ -69,9 +69,10 @@ func (r *seedRun) writeProjects(ctx context.Context) error {
 // writeArchitecture writes one architecture source and one snapshot for each project, the
 // components of that snapshot, and the dependencies between them: the three tables the
 // `component` arms of graph_edges read. Each dependency carries its kind where component_depends
-// has the column (componentDependsCarryKind), and is written with three columns where it has not.
+// has the column (migration 20261204023035; hasColumn), and is written with three columns where it
+// has not.
 func (r *seedRun) writeArchitecture(ctx context.Context) error {
-	hasKind, err := r.componentDependsCarryKind(ctx)
+	hasKind, err := r.hasColumn(ctx, "component_depends", "kind")
 	if err != nil {
 		return err
 	}
@@ -124,21 +125,6 @@ func (r *seedRun) writeArchitecture(ctx context.Context) error {
 		}
 		return nil
 	})
-}
-
-// componentDependsCarryKind reads whether the schema's component_depends table has the kind column
-// (migration 20261204023035). A database migrated from a release before that column has none, and
-// the seed fills it with --no-migrate, so the writer of an edge asks first, as commentsCarryAnswers
-// does for comments.answers.
-func (r *seedRun) componentDependsCarryKind(ctx context.Context) (bool, error) {
-	var hasKind bool
-	if err := r.database.Pool.QueryRow(ctx, `select exists (
-		select 1 from information_schema.columns
-		where table_schema = current_schema() and table_name = 'component_depends' and column_name = 'kind'
-	)`).Scan(&hasKind); err != nil {
-		return false, fmt.Errorf("read whether component_depends carries kind: %w", err)
-	}
-	return hasKind, nil
 }
 
 // writeIssues writes every issue, parents before children, so issues_parent_key_fkey holds on
