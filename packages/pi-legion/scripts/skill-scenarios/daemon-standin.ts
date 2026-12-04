@@ -55,7 +55,7 @@
  *
  * Usage: `bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role>
  * <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>]
- * [--dispatch <url> <token file>]`
+ * [--dispatch <url> [<token file>]]`
  *
  * - The claim is `<role>` of `<issue>` in the tree of `<root>`, `<issue>` itself without `--tree`.
  *   Its issue stands in the phase its role works (daemon-pane.go's `phase`), or in `<phase>` for a
@@ -71,7 +71,8 @@
  *   that label's plugin speaks, and `register_plan` runs its entry. Without it the header states
  *   this checkout's own.
  * - `--dispatch` is the run's Dispatch and the file of its bearer token, which `register_plan`
- *   reads the plan from.
+ *   reads the plan from. With no token file it reads with no bearer: an owner-cases run's Dispatch
+ *   is its case's replay stand-in (rebuild.ts), which takes none.
  *
  * A command line it cannot serve exits 2, naming what is wrong. Prints
  * `listening on http://127.0.0.1:<port>` once the socket is open (port 0: the kernel's pick).
@@ -114,7 +115,7 @@ import {
 
 const GRANT_TTL_MS = 60_000;
 const USAGE =
-  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>] [--dispatch <url> <token file>]";
+  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>] [--dispatch <url> [<token file>]]";
 
 function refuse(message: string): never {
   console.error(message);
@@ -157,7 +158,8 @@ while (optionWords.length > 0) {
       break;
     case "--dispatch":
       options.dispatchUrl = take(option);
-      options.dispatchTokenFile = take(option);
+      if (optionWords[0] !== undefined && !optionWords[0].startsWith("--"))
+        options.dispatchTokenFile = take(option);
       break;
     default:
       refuse(`${option} is no option of the stand-in; ${USAGE}`);
@@ -213,17 +215,23 @@ function labelContract(checkout: string): number {
 /** The label checkout whose entry answers `register_plan`. */
 const LABEL = options.label;
 
-/** The run's Dispatch, which `register_plan` reads the plan from, and its bearer token. */
+/** The run's Dispatch as the stand-in reads it: its root, and its bearer when it takes one. */
+interface StandinDispatch {
+  readonly url: string;
+  readonly token: string | undefined;
+}
+
+/** The run's Dispatch, which `register_plan` reads the plan from, and its bearer token, none
+ * without a token file. */
 const DISPATCH =
   options.dispatchUrl === undefined
     ? undefined
-    : dispatchOf(options.dispatchUrl, options.dispatchTokenFile ?? "");
+    : dispatchOf(options.dispatchUrl, options.dispatchTokenFile);
 
-function dispatchOf(
-  url: string,
-  tokenFile: string
-): { readonly url: string; readonly token: string } {
+function dispatchOf(url: string, tokenFile: string | undefined): StandinDispatch {
   if (!URL.canParse(url)) refuse(`--dispatch ${url} is no URL`);
+  const at = url.replace(/\/+$/, "");
+  if (tokenFile === undefined) return { url: at, token: undefined };
   let token: string;
   try {
     token = readFileSync(tokenFile, "utf8").trim();
@@ -231,7 +239,7 @@ function dispatchOf(
     refuse(`--dispatch: cannot read the token file ${tokenFile}: ${error}`);
   }
   if (token === "") refuse(`--dispatch: the token file ${tokenFile} is empty`);
-  return { url: url.replace(/\/+$/, ""), token };
+  return { url: at, token };
 }
 
 /** The world's issues of `--issues`, none without it. */
@@ -436,17 +444,20 @@ const DispatchVersion = z.object({
     .nullish(),
 });
 
-/** One read of the run's Dispatch with its bearer, parsed with `schema`, or the 502 naming what
- * Dispatch answered, and whether Dispatch answered that it has no such thing (404). */
+/** One read of the run's Dispatch with its bearer, if it has one, parsed with `schema`, or the 502
+ * naming what Dispatch answered, and whether Dispatch answered that it has no such thing (404). */
 async function dispatchRead<T>(
-  dispatch: { readonly url: string; readonly token: string },
+  dispatch: StandinDispatch,
   route: string,
   schema: z.ZodType<T>
 ): Promise<{ readonly data: T } | { readonly refusal: Response; readonly missing: boolean }> {
   let answered: Response;
   try {
     answered = await fetch(`${dispatch.url}${route}`, {
-      headers: { Accept: "application/json", Authorization: `Bearer ${dispatch.token}` },
+      headers: {
+        Accept: "application/json",
+        ...(dispatch.token === undefined ? {} : { Authorization: `Bearer ${dispatch.token}` }),
+      },
     });
   } catch (error) {
     return {
