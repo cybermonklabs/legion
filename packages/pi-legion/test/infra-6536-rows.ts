@@ -22,11 +22,18 @@ export const HOOK_EXTENSION = path.resolve(import.meta.dir, "system-prompt-block
 const CACHE_USE = { read: 4096, write: 256 } as const;
 
 /** The gateway's answer to one request: `blocks`, with the cache use every main reply reports
- *  unless `cache` is false. */
-export function streamed(blocks: readonly Block[], id: string, cache = true): Response {
-  return new Response(messageStream(blocks, id, undefined, cache ? CACHE_USE : undefined), {
-    headers: { "content-type": "text/event-stream" },
-  });
+ *  unless `cache` is false, its write in the five-minute tier unless `tier` names the one-hour
+ *  tier (`messageStream`'s `cache`). */
+export function streamed(
+  blocks: readonly Block[],
+  id: string,
+  cache = true,
+  tier: "5m" | "1h" = "5m"
+): Response {
+  return new Response(
+    messageStream(blocks, id, undefined, cache ? { ...CACHE_USE, tier } : undefined),
+    { headers: { "content-type": "text/event-stream" } }
+  );
 }
 
 /** The text of every message of a request, as JSON: where a card's summary or a prompt is found. */
