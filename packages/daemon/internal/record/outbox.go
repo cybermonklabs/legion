@@ -2188,9 +2188,10 @@ type DesignNewsReconcile struct{}
 
 func (DesignNewsReconcile) OutboxKind() OutboxKind { return OutboxKindDesignChanges }
 
-// RoleHoldersPublish writes the session of each Legion role of Issue whose claim holds it
-// (supervise.HoldsRole) onto the issue's Dispatch row (PUT /api/v1/issues/{key}/role-holders),
-// which Dispatch reads to take the role of a result from the session that wrote it. The payload
+// RoleHoldersPublish writes the session of each claim of Issue that holds a Legion role
+// (supervise.HoldsRole) onto the issue's Dispatch row by session (PUT
+// /api/v2/issues/{key}/role-holder-session-set, dispatch.HTTPClient.PutRoleHolders), which
+// Dispatch reads to take the role of a result from the session that wrote it. The payload
 // names the issue alone: the executor reads the set from the claims when the row runs
 // (publishRoleHolders), so a row queued before a claim ended sends the set without it, and two
 // events of one issue never publish a stale set.
