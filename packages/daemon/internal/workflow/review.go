@@ -973,19 +973,23 @@ func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullReq
 	return RoundRefusal{}
 }
 
-// ReviewerSession is the session of issue's reviewer, the session a review-App review's Legion
-// footer must name to be the reviewer's own (byReviewer), read as review reads it
-// (reviewersClaim): "" when the issue has no record, the reviewer's claim has no row, or its
-// session is empty, in which case no review-App review is the reviewer's, and each waits
-// (RefusedWhileNoSession). The daemon's read of a pull request's reviews reads it before it judges
-// one (RefusesRound), as review does, so both judge a review-App review alike, in the reviewer's
-// first round as in every later one.
-func (e *Engine) ReviewerSession(ctx context.Context, tx pgx.Tx, issue string) (string, error) {
-	recorded, err := e.store.Issue(ctx, tx, issue)
+// ReviewerSession is the session of pr's task's reviewer, the session a review-App review's Legion
+// footer must name to be the reviewer's own (byReviewer), read on the pull request's task copy
+// (pullRequestScope, reviewersClaim) as review reads it: "" when the issue has no record, the
+// reviewer's claim has no row, or its session is empty, in which case no review-App review is the
+// reviewer's, and each waits (RefusedWhileNoSession). The daemon's read of a pull request's
+// reviews reads it before it judges one (RefusesRound), as review does, so both judge a review-App
+// review alike, in the reviewer's first round as in every later one.
+func (e *Engine) ReviewerSession(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (string, error) {
+	recorded, err := e.store.Issue(ctx, tx, pr.Issue)
 	if err != nil || recorded == nil {
 		return "", err
 	}
-	_, session, err := e.reviewersClaim(ctx, tx, *recorded)
+	s, err := e.pullRequestScope(ctx, tx, *recorded, pr)
+	if err != nil {
+		return "", err
+	}
+	_, session, err := e.reviewersClaim(ctx, tx, s.issue)
 	return session, err
 }
 
