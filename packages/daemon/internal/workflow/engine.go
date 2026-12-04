@@ -615,8 +615,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if fact.DaemonActor && issue.StatusOwner != 0 && !(fact.Status == "done" && issue.PendingClose != nil) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
-	// A confirmed or already-counted write updates only the Dispatch view.
-	if confirmed || fact.StatusCounted {
+	// An already-counted write updates only the Dispatch view.
+	if fact.StatusCounted {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	// The daemon's own write of an earlier status, while a later status write it queued for the
@@ -699,7 +699,7 @@ func (e *Engine) applyStatus(ctx context.Context, tx pgx.Tx, issue record.Issue,
 			return e.leave(ctx, tx, issue, fact.Status)
 		})
 	}
-	return e.backInWork(ctx, tx, issue, fact)
+	return e.backInWork(ctx, tx, issue, fact, ReturnOptions{})
 }
 
 // releaseHeldRoot takes a todo written on a held issue in Legion's work: the one status a

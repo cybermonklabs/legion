@@ -293,6 +293,10 @@ func ReviewerTask(ctx context.Context, tx pgx.Tx, store record.Store, issue, tas
 // issue open in Dispatch for good.
 // An ordinary write gives the next issue write its count owner (queueStatusCount).
 func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue *record.Issue, status, reason string) error {
+	return e.statusAfter(ctx, tx, issue, status, reason, 0)
+}
+
+func (e *Engine) statusAfter(ctx context.Context, tx pgx.Tx, issue *record.Issue, status, reason string, after int64) error {
 	if status == "" || issue.Status == status {
 		if reason == "" {
 			return nil
@@ -302,23 +306,19 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue *record.Issue, sta
 	if record.OutOfWorkflow(status) {
 		return e.enqueue(ctx, tx, issue.Key, record.CloseStatusWrite(status, issue.Status, "", issue.Generation))
 	}
-	return e.queueStatusCount(ctx, tx, issue, record.OrdinaryStatusWrite(status, issue.Status, reason))
+	write := record.OrdinaryStatusWrite(status, issue.Status, reason)
+	write.After = after
+	return e.queueStatusCount(ctx, tx, issue, write)
 }
 
-type returnedPhaseKey struct{}
-
-// returnedPhase identifies the call whose return queues a write for the
-// resumed phase on the same issue, before the call has reached Dispatch.
-type returnedPhase struct {
-	issue string
+// ReturnOptions names the queued return that a resumed phase write must follow.
+// The zero value is a return already observed in Dispatch.
+type ReturnOptions struct {
 	after int64
 }
 
 // queueStatusCount queues a counted phase status and gives the next issue write its owner.
 func (e *Engine) queueStatusCount(ctx context.Context, tx pgx.Tx, issue *record.Issue, write record.StatusWrite) error {
-	if ret, ok := ctx.Value(returnedPhaseKey{}).(returnedPhase); ok && ret.issue == issue.Key {
-		write.After = ret.after
-	}
 	var err error
 	issue.StatusOwner, err = record.EnqueueCountedStatus(ctx, tx, e.store, issue.Key, write, e.now())
 	issue.StatusUnlink, issue.CountsStatus = false, true

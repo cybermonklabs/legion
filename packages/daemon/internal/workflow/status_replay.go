@@ -28,6 +28,7 @@ func (e *Engine) rememberStatusDecision(ctx context.Context, tx pgx.Tx, key stri
 		maps.Copy(pending, old.Pending)
 	}
 	maps.Copy(pending, dropped)
+	write.Moved = nil // A replay asks Dispatch to plan against its current links.
 	return e.store.SetStatusReplay(ctx, tx, key, &record.StatusReplay{Row: row, Write: write, Pending: pending})
 }
 
@@ -52,6 +53,11 @@ func (e *Engine) replayStatusEcho(ctx context.Context, tx pgx.Tx, issue record.I
 		}
 	}
 	if landed == 0 {
+		// A confirmed write at a later sequence fences out earlier requests,
+		// even if none of them targeted the status it wrote.
+		if fact.StatusRow != 0 && replay.ExpireBefore(fact.Seq) {
+			return false, record.SaveStatusReplay(ctx, tx, e.store, issue.Key, replay)
+		}
 		return false, nil
 	}
 	if fact.StatusRow == 0 {
@@ -65,20 +71,16 @@ func (e *Engine) replayStatusEcho(ctx context.Context, tx pgx.Tx, issue record.I
 	}
 	// These requests were fenced before this move on their own issue. They can no
 	// longer make a named step after it, even if more than one could have made it.
-	for row, sent := range replay.Pending {
-		if sent.Seq < fact.Seq {
-			delete(replay.Pending, row)
-		}
-	}
+	replay.ExpireBefore(fact.Seq)
 	if fact.Status == replay.Write.Status {
-		return false, e.putStatusReplay(ctx, tx, issue.Key, replay)
+		return false, record.SaveStatusReplay(ctx, tx, e.store, issue.Key, replay)
 	}
 	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 		return false, err
 	}
 	if replay.Row != 0 {
 		replay.Echo = fact.Seq
-		return true, e.putStatusReplay(ctx, tx, issue.Key, replay)
+		return true, record.SaveStatusReplay(ctx, tx, e.store, issue.Key, replay)
 	}
 	return true, e.queueStatusReplay(ctx, tx, issue.Key, replay)
 }
@@ -107,7 +109,7 @@ func (e *Engine) statusDecisionEnded(ctx context.Context, tx pgx.Tx, key string,
 		}
 		replay.Echo = 0
 	}
-	return e.putStatusReplay(ctx, tx, key, replay)
+	return record.SaveStatusReplay(ctx, tx, e.store, key, replay)
 }
 
 func (e *Engine) queueStatusReplay(ctx context.Context, tx pgx.Tx, key string, replay *record.StatusReplay) error {
@@ -119,7 +121,7 @@ func (e *Engine) queueStatusReplay(ctx context.Context, tx pgx.Tx, key string, r
 	// Dispatch judges the saved option against its current links and status groups.
 	// Do not resurrect the old row's predictions about its other issues.
 	write.Moved, write.After = nil, 0
-	write.Generation, write.Entry, write.Returns = 0, 0, 0
+	write.Generation, write.Entry = 0, 0
 	write.ObservedStatus, write.DispatchStatus = issue.DispatchStatus, issue.DispatchStatus
 	if write.CallFenced() {
 		// The unexplained write is now part of this decision's reading. In
@@ -127,7 +129,7 @@ func (e *Engine) queueStatusReplay(ctx context.Context, tx pgx.Tx, key string, r
 		write.ObservedSeq = max(write.ObservedSeq, issue.LastDispatchSeq)
 	}
 	if issue.Status != write.Status {
-		if err := e.countOwnWrite(ctx, tx, *issue, write.Status, false); err != nil {
+		if err := e.countOwnWrite(ctx, tx, *issue, write.Status, false, ReturnOptions{}); err != nil {
 			return err
 		}
 	}
@@ -139,12 +141,5 @@ func (e *Engine) queueStatusReplay(ctx context.Context, tx pgx.Tx, key string, r
 		return err
 	}
 	replay.Row, replay.Echo = row, 0
-	return e.putStatusReplay(ctx, tx, key, replay)
-}
-
-func (e *Engine) putStatusReplay(ctx context.Context, tx pgx.Tx, key string, replay *record.StatusReplay) error {
-	if len(replay.Pending) == 0 && replay.Echo == 0 {
-		replay = nil
-	}
-	return e.store.SetStatusReplay(ctx, tx, key, replay)
+	return record.SaveStatusReplay(ctx, tx, e.store, key, replay)
 }

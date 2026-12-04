@@ -38,7 +38,7 @@ import (
 // (retryFailedArchitect); a held root whose architect claim failed takes both, the release first
 // and the architect restart on the updated record. Either start is decided only where the todo is
 // a decision (decides). Any other status in work changes nothing here; admission records it.
-func (e *Engine) backInWork(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+func (e *Engine) backInWork(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue, options ReturnOptions) error {
 	switch {
 	case issue.Phase == phase.Done:
 		opens, err := e.opensNewRun(ctx, tx, issue, fact)
@@ -47,7 +47,7 @@ func (e *Engine) backInWork(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		}
 		return e.NewRun(ctx, tx, issue, fact)
 	case !record.InLegionsWork(issue):
-		return e.ReturnToWork(ctx, tx, issue, fact)
+		return e.ReturnToWork(ctx, tx, issue, fact, options)
 	case fact.Status != "todo":
 		return nil
 	}
@@ -145,7 +145,7 @@ func (e *Engine) opensNewRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // open retro after its close as stopped, with no rating (EndOpenRetro): the issue is in work
 // again, which the look and the retro's task say it is not, and the claims and the pod the retro
 // kept are the returned work's.
-func (e *Engine) ReturnToWork(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+func (e *Engine) ReturnToWork(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue, options ReturnOptions) error {
 	if record.OutOfWorkflow(issue.Status) && record.InWorkStatus(fact.Status) && fact.Parent != "" {
 		chains, err := record.ReadChainsOf(ctx, tx, e.store, issue.Project, []string{issue.Key})
 		if err != nil {
@@ -161,11 +161,11 @@ func (e *Engine) ReturnToWork(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil {
 		return err
 	}
-	return e.returnToWork(ctx, tx, back, fact)
+	return e.returnToWork(ctx, tx, back, fact, options)
 }
 
 // returnToWork is ReturnToWork once the count of issue's returns is raised (raiseReturns).
-func (e *Engine) returnToWork(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+func (e *Engine) returnToWork(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue, options ReturnOptions) error {
 	if err := e.RetireOpenLook(ctx, tx, issue.Key); err != nil {
 		return err
 	}
@@ -173,7 +173,7 @@ func (e *Engine) returnToWork(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return err
 	}
 	back, err := e.takeBack(ctx, tx, issue, fact, PhaseStatus(issue.Phase),
-		fmt.Sprintf("%s is %s again; it resumes %s at a new phase entry", issue.Key, fact.Status, issue.Phase))
+		fmt.Sprintf("%s is %s again; it resumes %s at a new phase entry", issue.Key, fact.Status, issue.Phase), options)
 	if err != nil {
 		return err
 	}
@@ -259,10 +259,10 @@ func (e *Engine) ReturnMemberToWork(ctx context.Context, tx pgx.Tx, issue record
 		return false, err
 	}
 	if len(open) == 0 {
-		return false, e.returnToWork(ctx, tx, issue, fact)
+		return false, e.returnToWork(ctx, tx, issue, fact, ReturnOptions{})
 	}
 	back, err := e.takeBack(ctx, tx, issue, fact, PhaseStatus(phase.AwaitingChildren),
-		fmt.Sprintf("%s is %s again; it waits on its open children before %s resumes", issue.Key, fact.Status, issue.Phase))
+		fmt.Sprintf("%s is %s again; it waits on its open children before %s resumes", issue.Key, fact.Status, issue.Phase), ReturnOptions{})
 	if err != nil {
 		return false, err
 	}
@@ -284,10 +284,10 @@ func (e *Engine) ReturnMemberToWork(ctx context.Context, tx pgx.Tx, issue record
 // status Dispatch shows), the task its leave stopped runs again at its step (resumeStoppedTask),
 // and the architect above the issue is told the words told (tellAbove). It answers the record as
 // it wrote it.
-func (e *Engine) takeBack(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue, status, told string) (record.Issue, error) {
+func (e *Engine) takeBack(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue, status, told string, options ReturnOptions) (record.Issue, error) {
 	back := observedIssue(issue, fact)
 	back.Status = fact.Status
-	if err := e.status(ctx, tx, &back, status, ""); err != nil {
+	if err := e.statusAfter(ctx, tx, &back, status, "", options.after); err != nil {
 		return record.Issue{}, err
 	}
 	if status != "" {

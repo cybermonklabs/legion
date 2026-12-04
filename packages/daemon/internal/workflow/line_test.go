@@ -124,7 +124,7 @@ func returnAsTodo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) 
 			parent = *issue.Parent
 		}
 		return engine.ReturnToWork(ctx, tx, issue, intake.DispatchIssue{Key: key, ResolvedRepo: issue.Repo, Seq: issue.LastDispatchSeq + 1,
-			Type: "issue.updated", Status: "todo", Title: issue.Title, Parent: parent, Rank: issue.Rank})
+			Type: "issue.updated", Status: "todo", Title: issue.Title, Parent: parent, Rank: issue.Rank}, ReturnOptions{})
 	})
 }
 

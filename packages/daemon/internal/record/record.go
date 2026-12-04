@@ -3122,8 +3122,10 @@ type Store interface {
 	MarkHoldsGate(ctx context.Context, tx pgx.Tx, keys []string) error
 	// MarkProvisionalGates marks newly exposed roots. A nonzero owner ties their marks to a queued unlink.
 	MarkProvisionalGates(ctx context.Context, tx pgx.Tx, keys []string, owner int64) error
-	// SettleGateMarks confirms or removes all provisional marks owned by the row.
-	SettleGateMarks(ctx context.Context, tx pgx.Tx, owner int64, kept bool) error
+	// ProvisionalGateKeys lists recorded issues whose gate marks depend on the row.
+	ProvisionalGateKeys(ctx context.Context, tx pgx.Tx, owner int64) ([]string, error)
+	// SettleGateMarks keeps marks on detached issues and releases the rest.
+	SettleGateMarks(ctx context.Context, tx pgx.Tx, owner int64, detached []string) error
 	// SetStatusOwner records the outbox row that owns the issue's status. Zero clears ownership.
 	SetStatusOwner(ctx context.Context, tx pgx.Tx, key string, owner int64, unlink bool) error
 	// SetStatusOwners records an option row as the owner of each issue it moved.

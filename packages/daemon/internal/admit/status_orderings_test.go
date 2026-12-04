@@ -84,6 +84,12 @@ func statusOrderCases() []statusOrderCase {
 			}
 		}
 	}
+	cases = append(cases, statusOrderCase{
+		"children_unlink/backlog_then_include_icebox",
+		intake.StatusCallIssue{Key: ownerRoot, Status: "backlog", Children: intake.UnlinkArgument},
+		intake.StatusCallIssue{Key: ownerRoot, Status: "icebox", Children: intake.IncludeArgument},
+		ownerChild,
+	})
 	return cases
 }
 
@@ -241,6 +247,8 @@ type orderRequest struct {
 	// steps is the request's original step order.
 	// changes carries the status and sequence of each successful Dispatch step.
 	changes []record.StatusObservation
+	// detached lists successful unlink steps, even if the child moved again afterward.
+	detached []string
 	// attempt numbers requests sent under the same row.
 	attempt int
 	steps   []orderStep
@@ -254,6 +262,8 @@ type orderRequest struct {
 	rejected bool
 	// dropped reports whether the daemon dropped the row before it finished.
 	dropped bool
+	// skipped says the row ended without a request or a matching read.
+	skipped bool
 	// finished reports whether the row's answer was applied.
 	finished bool
 }
@@ -352,11 +362,10 @@ func runStatusOrderWithDaemon(t *testing.T, tc statusOrderCase, answer string, o
 			laterReady = false
 		}
 		if daemon.row.id != 0 {
-			rows := ansStatusRows(r.t, r.ownerRig, daemon.key)
-			switch {
-			case len(rows) == 0 || rows[0].id > daemon.row.id:
+			switch head := r.statusHead(daemon.key); {
+			case head == 0 || head > daemon.row.id:
 				daemon = orderRequest{} // A stop dropped it before it could send.
-			case rows[0].id == daemon.row.id:
+			case head == daemon.row.id:
 				r.deliver(&daemon)
 				daemon = orderRequest{}
 			}
@@ -386,8 +395,34 @@ func (r *statusOrderRig) call(id string, request intake.StatusCallIssue) orderRe
 
 // queued reports whether the request's row still exists.
 func (r *statusOrderRig) queued(req *orderRequest) bool {
+	return r.rowQueued(req.row.id)
+}
+
+func (r *statusOrderRig) rowQueued(id int64) bool {
 	r.t.Helper()
-	return req.row.id != 0 && slices.ContainsFunc(ansStatusRows(r.t, r.ownerRig, req.key), func(row ansRow) bool { return row.id == req.row.id })
+	if id == 0 {
+		return false
+	}
+	var queued bool
+	inTx(r.t, r.pool, func(tx pgx.Tx) {
+		var err error
+		queued, err = record.NewStore().OutboxQueued(r.t.Context(), tx, id)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+	})
+	return queued
+}
+
+func (r *statusOrderRig) statusHead(key string) int64 {
+	r.t.Helper()
+	var id int64
+	if err := r.pool.QueryRow(r.t.Context(), `select coalesce((
+		select id from outbox where issue = $1 and kind = 'dispatch_status' order by id limit 1
+	), 0)`, key).Scan(&id); err != nil {
+		r.t.Fatal(err)
+	}
+	return id
 }
 
 // send captures the step plan from the simulated Dispatch when the row can start.
@@ -397,8 +432,12 @@ func (r *statusOrderRig) send(req *orderRequest) {
 		return
 	}
 	write := req.row.write
+	if r.rowQueued(write.After) {
+		return
+	}
 	req.steps = nil
 	req.changes = nil
+	req.detached = nil
 	req.plan = maps.Clone(r.dispatch)
 	if write.TracksCount {
 		inTx(r.t, r.pool, func(tx pgx.Tx) {
@@ -415,6 +454,12 @@ func (r *statusOrderRig) send(req *orderRequest) {
 			return
 		}
 	}
+	remote := r.dispatch[req.key].status
+	if !write.CallFenced() && remote != write.ObservedStatus && remote != write.Status &&
+		remote != write.DispatchStatus && !(write.Kind == record.CloseStatusRow && record.InWorkStatus(remote)) {
+		req.skipped = true
+		return
+	}
 	var expected = r.dispatch[req.key].seq
 	if write.CallFenced() && r.dispatch[req.key].humanSeq > write.ObservedSeq {
 		expected = write.ObservedSeq // Dispatch refuses the write at the caller's reading.
@@ -424,6 +469,7 @@ func (r *statusOrderRig) send(req *orderRequest) {
 		return // A PATCH is not sent if Dispatch already shows the target.
 	}
 	if write.TracksCount && !write.CallFenced() && issue(r.t, r.pool, req.key).StatusOwner != req.row.id {
+		req.skipped = true
 		return // A phase row cannot send after its count was taken by another writer.
 	}
 	req.attempt++
@@ -446,7 +492,7 @@ func (r *statusOrderRig) send(req *orderRequest) {
 	switch {
 	case write.IncludeChildren && child.parent == req.key && record.InWorkStatus(child.status):
 		req.steps = append(req.steps, orderStep{key: ownerChild, status: write.Status})
-	case write.UnlinkChildren && child.parent == req.key:
+	case write.UnlinkChildren && child.parent == req.key && child.status != "done":
 		req.steps = append(req.steps, orderStep{key: ownerChild, unlink: true})
 	case write.IncludeParent && child.parent == ownerRoot && !record.InWorkStatus(root.status):
 		req.steps = append(req.steps, orderStep{key: ownerRoot, status: "in_progress"})
@@ -495,6 +541,7 @@ func (r *statusOrderRig) step(req *orderRequest, step orderStep) {
 	}
 	if step.unlink {
 		v.parent = ""
+		req.detached = append(req.detached, step.key)
 	} else if v.status == step.status {
 		return
 	} else {
@@ -538,6 +585,15 @@ func (r *statusOrderRig) person(key, status string) {
 // answer applies the simulated response, settles the counts, and finishes the row.
 func (r *statusOrderRig) answer(req *orderRequest) {
 	r.t.Helper()
+	r.applyAnswer(req)
+	if req.plan != nil {
+		r.finish(req.key, req.row.id)
+	}
+}
+
+// applyAnswer and finish are separate so a later call can drop a row between them.
+func (r *statusOrderRig) applyAnswer(req *orderRequest) {
+	r.t.Helper()
 	if req.plan == nil {
 		return
 	}
@@ -557,7 +613,7 @@ func (r *statusOrderRig) answer(req *orderRequest) {
 		})
 	}
 	var shown []record.StatusObservation
-	if w.TracksCount {
+	if w.TracksCount && !req.skipped {
 		observe := func(key string) {
 			for _, change := range req.changes {
 				if change.Issue == key {
@@ -583,12 +639,22 @@ func (r *statusOrderRig) answer(req *orderRequest) {
 			}
 		}
 	}
-	switch req.refusal {
-	case "late-unsent":
+	switch {
+	case req.skipped:
+		if w.TracksCount {
+			var moved []record.MovedStatus
+			if w.Moved != nil {
+				moved = *w.Moved
+			}
+			ansFact(r.t, r.ownerRig, fmt.Sprintf("status-moved:%s:%d", req.key, row), intake.MovedSettled{
+				Issue: req.key, Row: row, Kept: true, Unwritten: true, Undo: moved,
+			})
+		}
+	case req.refusal == "late-unsent":
 		ansFact(r.t, r.ownerRig, fmt.Sprintf("status-moved:%s:%d", req.key, row), intake.MovedSettled{
 			Issue: req.key, Row: row, Unsent: true,
 		})
-	case "parent-rule", "changed":
+	case req.refusal == "parent-rule" || req.refusal == "changed":
 		if w.Kind == record.CloseStatusRow && req.refusal == "parent-rule" {
 			child := fmt.Sprintf("%s (%s)", ownerChild, r.dispatch[ownerChild].status)
 			ansFact(r.t, r.ownerRig, fmt.Sprintf("close-refused:%s:%d", req.key, row), intake.CloseRefused{
@@ -607,6 +673,9 @@ func (r *statusOrderRig) answer(req *orderRequest) {
 	default:
 		if len(shown) != 0 || len(undo) != 0 || req.refusal != "" || w.UnlinkChildren {
 			fact := intake.MovedSettled{Issue: req.key, Row: row, Undo: undo, Shown: shown, Kept: req.refusal == ""}
+			if fact.Kept && w.UnlinkChildren && (slices.Contains(req.detached, ownerChild) || r.dispatch[ownerChild].parent == "") {
+				fact.Detached = []string{ownerChild}
+			}
 			id := fmt.Sprintf("status-moved:%s:%d", req.key, row)
 			if req.refusal == "for-good" && w.Call != "" {
 				r.permanentRefusal(req, id, fact)
@@ -618,13 +687,6 @@ func (r *statusOrderRig) answer(req *orderRequest) {
 	if w.Call != "" && req.refusal != "" {
 		r.checkNotice(*req)
 	}
-	r.finish(req.key, row)
-}
-
-type orderSettleFollow func(context.Context, pgx.Tx) error
-
-func (f orderSettleFollow) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
-	return intake.Result{}, f(ctx, tx)
 }
 
 // permanentRefusal runs the production lease/fence-and-notice handler before
@@ -639,7 +701,7 @@ func (r *statusOrderRig) permanentRefusal(req *orderRequest, id string, fact int
 		_, err := workflow.EnqueueStatusRefusalNotice(ctx, tx, record.NewStore(), row, req.row.write, notice, func() time.Time { return fixedNow })
 		return err
 	}
-	if result, err := intake.ApplyFact(r.t.Context(), r.pool, "outbox", id, fact, orderSettleFollow(tell), r.engine, r.admission); err != nil || result.Refusal != nil {
+	if result, err := intake.ApplyFact(r.t.Context(), r.pool, "outbox", id, fact, intake.FactFollow(tell), r.engine, r.admission); err != nil || result.Refusal != nil {
 		r.t.Fatalf("apply permanent refusal of row %d: %+v, %v", row.ID, result.Refusal, err)
 	}
 }
@@ -729,13 +791,9 @@ func (r *statusOrderRig) deliver(req *orderRequest) bool {
 	if req.plan == nil {
 		return false
 	}
-	write, shown := req.row.write, r.dispatch[req.key].status
-	if write.CallFenced() || shown == write.ObservedStatus || shown == write.Status || shown == write.DispatchStatus ||
-		write.Kind == record.CloseStatusRow && record.InWorkStatus(shown) {
-		for _, step := range req.steps {
-			r.step(req, step)
-			r.checkPass("outbox:" + step.key)
-		}
+	for _, step := range req.steps {
+		r.step(req, step)
+		r.checkPass("outbox:" + step.key)
 	}
 	r.answer(req)
 	r.checkPass("outbox-answer")
@@ -871,7 +929,7 @@ func (r *statusOrderRig) checkFinal(first, second orderRequest) {
 		}
 	}
 	for _, req := range []orderRequest{first, second} {
-		if req.rejected || req.written || req.finished && req.refusal != "" {
+		if req.rejected || req.written {
 			continue
 		}
 		req.dropped = req.row.id != 0 && !r.queued(&req)

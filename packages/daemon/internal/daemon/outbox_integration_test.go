@@ -873,7 +873,7 @@ func TestAStatusRowKindWithNoRuleFailsBothPathsWithoutWriting(t *testing.T) {
 				if err != nil {
 					return fmt.Errorf("outbox row %d: %w", row.ID, err)
 				}
-				return runner.writeStatus(ctx, row, payload, rule, shown)
+				return runner.writeStatus(ctx, row, payload, rule, shown, new(bool))
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

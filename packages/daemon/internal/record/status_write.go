@@ -205,6 +205,17 @@ type StatusReplay struct {
 	Echo int64
 }
 
+// ExpireBefore removes attempts fenced before a confirmed Dispatch write.
+func (r *StatusReplay) ExpireBefore(seq int64) bool {
+	before := len(r.Pending)
+	for row, sent := range r.Pending {
+		if sent.Seq < seq {
+			delete(r.Pending, row)
+		}
+	}
+	return len(r.Pending) != before
+}
+
 // DroppedStatusWrite is a status write Store.DropStatusWrites deleted. It names the issues its
 // option moved (StatusWrite.Moved) and whether the row tracked ownership of those counts.
 type DroppedStatusWrite struct {

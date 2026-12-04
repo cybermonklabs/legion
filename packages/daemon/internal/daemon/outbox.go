@@ -952,7 +952,7 @@ func statusWriteRefused(issue string, payload record.StatusWrite, cause error, w
 // row still holds its lease. A daemon-owned row must also still stand at its
 // fence. finishRefused and settleMoved call this under the fact lock, before
 // the count settlement can move the fence.
-func (r *outbox) statusRefusalTold(row record.OutboxRow, payload record.StatusWrite, cause error) outboxFollow {
+func (r *outbox) statusRefusalTold(row record.OutboxRow, payload record.StatusWrite, cause error) intake.FactFollow {
 	wrote := statusWritesOf(cause)
 	return func(ctx context.Context, tx pgx.Tx) error {
 		told, err := workflow.EnqueueStatusRefusalNotice(ctx, tx, r.records, row, payload, statusWriteRefused(row.Issue, payload, cause, wrote), r.now)
@@ -1222,7 +1222,11 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	if err != nil {
 		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 	}
-	err = r.runPayload(ctx, row, payload)
+	var settled bool
+	err = r.runPayload(ctx, row, payload, &settled)
+	if settled && err == nil {
+		return nil
+	}
 	if write, ok := payload.(record.StatusWrite); ok && write.CountsStatus() {
 		return r.settleMoved(ctx, row, write, err)
 	}
@@ -1285,7 +1289,7 @@ func (r *outbox) settleMoved(ctx context.Context, row record.OutboxRow, write re
 		if write.Moved != nil {
 			moved = *write.Moved
 		}
-		fact := intake.MovedSettled{Issue: row.Issue, Row: row.ID, Undo: moved, Kept: true}
+		fact := intake.MovedSettled{Issue: row.Issue, Row: row.ID, Undo: moved, Kept: true, Unwritten: true}
 		if _, applyErr := intake.ApplyFact(ctx, r.pool, "outbox", settledID, fact, r.handlers...); applyErr != nil {
 			return fmt.Errorf("release the counts of unwritten status row %d of %s: %w", row.ID, row.Issue, applyErr)
 		}
@@ -1304,10 +1308,21 @@ func (r *outbox) settleMoved(ctx context.Context, row record.OutboxRow, write re
 
 // settleCounts applies the exact answer to every tracked count in one fact.
 func (r *outbox) settleCounts(ctx context.Context, row record.OutboxRow, write record.StatusWrite, entries []dispatch.StatusChangeEntry, kept bool, cause error) error {
+	answers := statusEntryIssues(entries)
 	var shown []record.StatusObservation
 	if write.TracksCount {
 		var err error
-		shown, err = r.statusAnswers(ctx, row, write, entries)
+		// A kept plain PATCH already saw the events before it, and a matching
+		// read already waited for its event. Option steps have their own fences.
+		shown, err = r.statusAnswers(ctx, row, write, answers, write.HasOption() || !kept)
+		if err != nil {
+			return err
+		}
+	}
+	var detached []string
+	if kept && write.UnlinkChildren {
+		var err error
+		detached, err = r.detachedGateIssues(ctx, row, answers)
 		if err != nil {
 			return err
 		}
@@ -1321,7 +1336,7 @@ func (r *outbox) settleCounts(ctx context.Context, row record.OutboxRow, write r
 		}
 	}
 	if len(shown) > 0 || len(undo) > 0 || !kept || write.UnlinkChildren {
-		fact := intake.MovedSettled{Issue: row.Issue, Row: row.ID, Undo: undo, Shown: shown, Kept: kept}
+		fact := intake.MovedSettled{Issue: row.Issue, Row: row.ID, Undo: undo, Shown: shown, Detached: detached, Kept: kept}
 		handlers := r.handlers
 		if !kept {
 			// Check the fence before the settle can change it by returning the issue to work.
@@ -1336,31 +1351,32 @@ func (r *outbox) settleCounts(ctx context.Context, row record.OutboxRow, write r
 
 // statusAnswers uses the changed list when it names an issue. In particular, a descendant
 // that Dispatch skipped because it was already in the target group needs its exact status read.
-func (r *outbox) statusAnswers(ctx context.Context, row record.OutboxRow, write record.StatusWrite, entries []dispatch.StatusChangeEntry) ([]record.StatusObservation, error) {
+func (r *outbox) statusAnswers(ctx context.Context, row record.OutboxRow, write record.StatusWrite, answers map[string]*dispatch.Issue, waitForEvents bool) ([]record.StatusObservation, error) {
 	counts := []record.MovedStatus{{Issue: row.Issue, Status: write.Status}}
 	if write.Moved != nil {
 		counts = append(counts, *write.Moved...)
 	}
-	changed := make(map[string]*dispatch.Issue, len(entries))
-	for _, entry := range entries {
-		if entry.Issue != nil {
-			changed[entry.Key] = entry.Issue
-		}
-	}
 	shown := make([]record.StatusObservation, 0, len(counts))
 	for _, count := range counts {
 		observation := record.StatusObservation{MovedStatus: record.MovedStatus{Issue: count.Issue}}
-		if issue := changed[count.Issue]; issue != nil {
+		issue, err := r.statusAnswerRead(ctx, row, count.Issue, answers)
+		if err != nil {
+			return nil, err
+		}
+		if issue != nil {
 			observation.Status, observation.Seq = issue.Status, issue.LastSeq
 		}
-		if observation.Status == "" {
-			issue, err := r.dispatch.IssueRow(ctx, count.Issue)
+		if waitForEvents && observation.Seq > 0 {
+			recorded, err := r.recordedIssue(ctx, count.Issue)
 			if err != nil {
-				if _, gone := dispatch.PermanentRefusal(err); !gone {
-					return nil, fmt.Errorf("read Dispatch's status of %s to settle row %d: %w", count.Issue, row.ID, err)
+				return nil, err
+			}
+			if recorded != nil && recorded.LastDispatchSeq < observation.Seq {
+				countedRow := row
+				countedRow.Issue = count.Issue
+				if err := r.awaitSeen(ctx, countedRow, observation.Seq); err != nil {
+					return nil, err
 				}
-			} else {
-				observation.Status, observation.Seq = issue.Status, issue.LastSeq
 			}
 		}
 		shown = append(shown, observation)
@@ -1368,11 +1384,54 @@ func (r *outbox) statusAnswers(ctx context.Context, row record.OutboxRow, write 
 	return shown, nil
 }
 
-// outboxFollow runs an outbox write in the transaction of a fact that applies the row's answer.
-type outboxFollow func(ctx context.Context, tx pgx.Tx) error
+func statusEntryIssues(entries []dispatch.StatusChangeEntry) map[string]*dispatch.Issue {
+	answers := make(map[string]*dispatch.Issue, len(entries))
+	for _, entry := range entries {
+		if entry.Issue != nil {
+			answers[entry.Key] = entry.Issue
+		}
+	}
+	return answers
+}
 
-func (follow outboxFollow) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
-	return intake.Result{}, follow(ctx, tx)
+// statusAnswerRead uses a committed step before doing a GET, and shares any GET
+// between the status count and gate mark that depend on the same issue.
+func (r *outbox) statusAnswerRead(ctx context.Context, row record.OutboxRow, key string, answers map[string]*dispatch.Issue) (*dispatch.Issue, error) {
+	if issue, known := answers[key]; known && (issue == nil || issue.Status != "") {
+		return issue, nil
+	}
+	issue, err := r.dispatch.IssueRow(ctx, key)
+	if err != nil {
+		if _, gone := dispatch.PermanentRefusal(err); gone {
+			answers[key] = nil
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read Dispatch issue %s to settle status row %d: %w", key, row.ID, err)
+	}
+	answers[key] = &issue
+	return &issue, nil
+}
+
+func (r *outbox) detachedGateIssues(ctx context.Context, row record.OutboxRow, answers map[string]*dispatch.Issue) ([]string, error) {
+	var keys []string
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		keys, err = r.records.ProvisionalGateKeys(ctx, tx, row.ID)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	var detached []string
+	for _, key := range keys {
+		issue, err := r.statusAnswerRead(ctx, row, key, answers)
+		if err != nil {
+			return nil, err
+		}
+		if issue != nil && issue.Parent == nil {
+			detached = append(detached, key)
+		}
+	}
+	return detached, nil
 }
 
 // movedToUndo reads from Dispatch each issue of moved, the issues row's option moves whose
@@ -1402,7 +1461,7 @@ func (r *outbox) movedToUndo(ctx context.Context, row record.OutboxRow, moved []
 }
 
 // runPayload is run of payload, row's decoded effect: its fence check, then its executor.
-func (r *outbox) runPayload(ctx context.Context, row record.OutboxRow, payload record.OutboxPayload) error {
+func (r *outbox) runPayload(ctx context.Context, row record.OutboxRow, payload record.OutboxPayload, statusSettled *bool) error {
 	if fencedHere(payload) {
 		if ask, isAsk := payload.(record.MergeForwardMessage); isAsk && ask.Step == record.MergeForwardAsk {
 			if late, err := r.lateMergeForwardAsk(ctx, row, ask); err != nil || late {
@@ -1417,7 +1476,7 @@ func (r *outbox) runPayload(ctx context.Context, row record.OutboxRow, payload r
 	}
 	switch value := payload.(type) {
 	case record.StatusWrite:
-		return r.status(ctx, row, value)
+		return r.status(ctx, row, value, statusSettled)
 	case record.MessagePost:
 		return r.message(ctx, row, value)
 	case record.ClaimRelease:

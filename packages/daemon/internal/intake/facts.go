@@ -1875,6 +1875,9 @@ type MovedSettled struct {
 	// Shown contains Dispatch's exact status for the tracked counts, named issue first.
 	// Undo is only used by rows or facts that do not carry exact observations.
 	Shown []record.StatusObservation
+	// Detached names issues Dispatch showed without a parent at the end of a kept unlink.
+	// Only their gate marks can become permanent through this answer.
+	Detached []string
 	// Kept says the row's own issue keeps the count the record put on it: every end but a
 	// refusal for good of the row's status, where it stands at the status Dispatch moved it to
 	// (landed, or refused only the reason posted beside the status) or where the record has moved
@@ -1883,6 +1886,9 @@ type MovedSettled struct {
 	// Unsent marks a tracked row whose fence prevented a send. Undo and Kept
 	// do not apply. The fact restores the statuses the row still owns, not its old run or entry.
 	Unsent bool
+	// Unwritten settles a skipped send against the Dispatch statuses already on record.
+	// Undo lists the option's moved issues; there is no answer or fresh read to apply.
+	Unwritten bool
 }
 
 func (f MovedSettled) namedIssue() (string, bool) { return f.Issue, true }
@@ -2516,6 +2522,13 @@ func (f WorkerBackgroundStalled) namedIssue() (string, bool) { return f.Issue, t
 // Handler changes the workflow record inside the caller-owned transaction.
 type Handler interface {
 	Apply(context.Context, pgx.Tx, Fact) (Result, error)
+}
+
+// FactFollow runs a callback in the transaction applying a fact.
+type FactFollow func(context.Context, pgx.Tx) error
+
+func (follow FactFollow) Apply(ctx context.Context, tx pgx.Tx, _ Fact) (Result, error) {
+	return Result{}, follow(ctx, tx)
 }
 
 // Result carries a refusal that is durable: handlers finish and the transaction commits. Duplicate

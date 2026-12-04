@@ -4835,9 +4835,11 @@ It also adds three functions that this release uses to read design news for the 
 The release before does not call these functions.
 `20261203194600_status_count_owners` adds `issues.status_owner`, `issues.status_unlink` and `issues.gate_mark_owner`.
 `issues.status_replay` keeps a later caller's decision while a request it dropped can still write to Dispatch.
-The way back clears that decision and the attempt markers for plain status writes.
+The way back clears that decision and the markers for open plain status attempts.
 Its partial index `issues_gate_mark_owner` contains only issues with a provisional gate mark.
 The columns let the daemon take back only the status or gate mark a refused row still owns.
+When a queued unlink succeeds, only a child Dispatch shows detached keeps the gate mark that depended on the unlink.
+The daemon releases that mark on a child Dispatch leaves attached, including one it skips because the child is done.
 Before deleting queued status writes with options, the rollback resets the counted status of each issue they still own to `issues.dispatch_status`.
 An issue with no Dispatch status reading keeps its counted status.
 It keeps the recorded phase because the last Dispatch status does not record a Legion phase.
@@ -4921,18 +4923,31 @@ Replace `<PROJECT>` with the project's key: `project` in its `legion.yaml`, the 
 Run the following SQL and the Sandbox relabeling below for every project that has not finished both steps, even if the database no longer records `20261203194500_retention_end`.
 
 ```sql
--- Restore the counted statuses owned by queued option rows before deleting those rows.
+-- Remove phase writes whose return is being deleted, then restore counts still owned by either.
+with option_rows as (
+  select id, issue, payload from outbox where split_part(issue, '-', 1) = '<PROJECT>' and kind = 'dispatch_status'
+    and payload ?| array['includeChildren', 'unlinkChildren', 'includeParent']
+), dependent_phases as (
+  delete from outbox p using option_rows o
+    where p.kind = 'dispatch_status' and (p.issue = o.issue
+      or (o.payload->>'includeParent' = 'true'
+        and o.payload->'moved' @> jsonb_build_array(jsonb_build_object('issue', p.issue))))
+      and split_part(p.issue, '-', 1) = '<PROJECT>'
+      and p.payload->>'after' = o.id::text and p.payload->>'tracksCount' = 'true'
+      and coalesce(p.payload->>'call', '') = '' and p.payload->>'kind' = 'ordinary'
+      and not (p.payload ?| array['includeChildren', 'unlinkChildren', 'includeParent'])
+    returning p.id
+), removed as (
+  select id from option_rows union all select id from dependent_phases
+)
 update issues i set status = i.dispatch_status
-  from outbox o where o.id = i.status_owner and i.project = '<PROJECT>'
-    and split_part(o.issue, '-', 1) = '<PROJECT>' and o.kind = 'dispatch_status'
-    and o.payload ?| array['includeChildren', 'unlinkChildren', 'includeParent']
-    and i.dispatch_status <> ''
-    and i.status is distinct from i.dispatch_status;
--- Take back provisional gate marks, leaving permanent gate marks.
+  from removed r where r.id = i.status_owner and i.project = '<PROJECT>'
+    and i.dispatch_status <> '' and i.status is distinct from i.dispatch_status;
+-- Take back provisional gate marks, leaving permanent gate marks, and clear saved decisions.
 update issues set holds_gate = holds_gate and gate_mark_owner is null,
-    gate_mark_owner = null, status_owner = null, status_unlink = false
-  where project = '<PROJECT>' and (gate_mark_owner is not null or status_owner is not null);
-update issues set status_replay = null where project = '<PROJECT>' and status_replay is not null;
+    status_unlink = case when gate_mark_owner is not null or status_owner is not null then false else status_unlink end,
+    gate_mark_owner = null, status_owner = null, status_replay = null
+  where project = '<PROJECT>' and (gate_mark_owner is not null or status_owner is not null or status_replay is not null);
 update outbox set attempt_body = null, attempt_number = null
   where split_part(issue, '-', 1) = '<PROJECT>' and kind = 'dispatch_status'
     and not (payload ?| array['includeChildren', 'unlinkChildren', 'includeParent'])

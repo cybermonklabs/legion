@@ -499,7 +499,7 @@ func (e *Engine) applyCallWrite(ctx context.Context, tx pgx.Tx, call intake.Stat
 	if write.status == "" {
 		switch {
 		case call.Op == intake.SetStatusCall && write.record != nil:
-			return e.backInWork(ctx, tx, *write.record, ownWrite(*write.record, "todo"))
+			return e.backInWork(ctx, tx, *write.record, ownWrite(*write.record, "todo"), ReturnOptions{})
 		case write.record == nil && write.issue.View != nil:
 			_, err := e.recordChildUnderParentAtWork(ctx, tx, *write.issue.View)
 			return err
@@ -594,7 +594,7 @@ func (e *Engine) countCallWrite(ctx context.Context, tx pgx.Tx, write callWrite)
 		if moved.counted {
 			continue
 		}
-		if err := e.countOwnWrite(ctx, tx, moved.record, moved.status, false); err != nil {
+		if err := e.countOwnWrite(ctx, tx, moved.record, moved.status, false, ReturnOptions{after: write.phaseAfter}); err != nil {
 			return err
 		}
 	}
@@ -609,10 +609,7 @@ func (e *Engine) countCallWrite(ctx context.Context, tx pgx.Tx, write callWrite)
 		}
 		return e.keepDispatchStatus(ctx, tx, write.issue.Key, write.observed)
 	}
-	if write.phaseAfter != 0 {
-		ctx = context.WithValue(ctx, returnedPhaseKey{}, returnedPhase{issue: write.issue.Key, after: write.phaseAfter})
-	}
-	return e.countOwnWrite(ctx, tx, *write.record, write.status, write.newRun)
+	return e.countOwnWrite(ctx, tx, *write.record, write.status, write.newRun, ReturnOptions{after: write.phaseAfter})
 }
 
 // countOwnWrite counts the daemon's own write of status on issue, its record as it stands, before
@@ -620,13 +617,15 @@ func (e *Engine) countCallWrite(ctx context.Context, tx pgx.Tx, write callWrite)
 // anyone, or NewRun opens a new run where newRun says rerun_child opens one, and the record keeps
 // the status Dispatch shows (DispatchStatus), which Dispatch's refusal of the write takes again
 // (undoRefusedStatus).
-func (e *Engine) countOwnWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, status string, newRun bool) error {
+func (e *Engine) countOwnWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, status string, newRun bool, options ReturnOptions) error {
 	fact := ownWrite(issue, status)
 	var err error
 	if newRun {
 		err = e.NewRun(ctx, tx, issue, fact)
-	} else {
+	} else if record.OutOfWorkflow(status) {
 		err = e.applyStatus(ctx, tx, issue, fact)
+	} else {
+		err = e.backInWork(ctx, tx, issue, fact, options)
 	}
 	if err != nil {
 		return err

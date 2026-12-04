@@ -728,9 +728,19 @@ func (s *Postgres) SetStatusOwner(ctx context.Context, tx pgx.Tx, key string, ow
 	return s.setStatusOwners(ctx, tx, []string{key}, owner, unlink)
 }
 
-// SetStatusOwners assigns the same row to each recorded issue moved by its option.
+// SetStatusOwners assigns the option row to moved issues unless a later row
+// (for example, a phase write queued by the return) already owns the count.
 func (s *Postgres) SetStatusOwners(ctx context.Context, tx pgx.Tx, keys []string, owner int64) error {
-	return s.setStatusOwners(ctx, tx, keys, owner, false)
+	if len(keys) == 0 {
+		return nil
+	}
+	tag, err := tx.Exec(ctx, `update issues set status_owner = $2, status_unlink = false
+		where key = any($1) and (status_owner is null or status_owner < $2)`, keys, owner)
+	if err != nil {
+		return fmt.Errorf("set status owner %d on %v: %w", owner, keys, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
 }
 
 // setStatusOwners records status ownership and marks the records for admission.
@@ -769,19 +779,24 @@ func (s *Postgres) StatusReplay(ctx context.Context, tx pgx.Tx, key string) (*St
 }
 
 func (s *Postgres) SetStatusReplay(ctx context.Context, tx pgx.Tx, key string, replay *StatusReplay) error {
-	var value any
-	if replay != nil {
-		value = replay
-	}
-	_, err := tx.Exec(ctx, `update issues set status_replay = $2 where key = $1`, key, value)
+	_, err := tx.Exec(ctx, `update issues set status_replay = $2 where key = $1`, key, replay)
 	return err
+}
+
+// SaveStatusReplay forgets a decision once neither an open request nor a saved echo can replay it.
+func SaveStatusReplay(ctx context.Context, tx pgx.Tx, s Store, key string, replay *StatusReplay) error {
+	if len(replay.Pending) == 0 && replay.Echo == 0 {
+		replay = nil
+	}
+	return s.SetStatusReplay(ctx, tx, key, replay)
 }
 
 // StatusSendExplains reports whether a live request on this issue can account for an echo.
 func (s *Postgres) StatusSendExplains(ctx context.Context, tx pgx.Tx, key, status string) (bool, error) {
 	var explains bool
 	err := tx.QueryRow(ctx, `select exists (select 1 from outbox where `+statusWritesOfIssue+`
-		and attempt_body is not null and payload->>'status' = $3)`, string(OutboxKindDispatchStatus), key, status).Scan(&explains)
+		and attempt_body is not null and attempt_body->>'no_route' is distinct from 'true'
+		and payload->>'status' = $3)`, string(OutboxKindDispatchStatus), key, status).Scan(&explains)
 	return explains, err
 }
 
@@ -805,12 +820,26 @@ func (s *Postgres) MarkProvisionalGates(ctx context.Context, tx pgx.Tx, keys []s
 	return nil
 }
 
-// SettleGateMarks keeps or removes the marks that depended on owner and clears their owner.
-func (s *Postgres) SettleGateMarks(ctx context.Context, tx pgx.Tx, owner int64, kept bool) error {
+// ProvisionalGateKeys lists the issues to check when an unlink finishes.
+func (s *Postgres) ProvisionalGateKeys(ctx context.Context, tx pgx.Tx, owner int64) ([]string, error) {
+	rows, err := tx.Query(ctx, `select key from issues where gate_mark_owner = $1 order by key`, owner)
+	if err == nil {
+		var keys []string
+		keys, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		if err == nil {
+			return keys, nil
+		}
+	}
+	return nil, fmt.Errorf("read gate marks of status row %d: %w", owner, err)
+}
+
+// SettleGateMarks makes only detached issues' provisional marks permanent.
+func (s *Postgres) SettleGateMarks(ctx context.Context, tx pgx.Tx, owner int64, detached []string) error {
 	if owner == 0 {
 		return nil
 	}
-	tag, err := tx.Exec(ctx, `update issues set holds_gate = $2, gate_mark_owner = null where gate_mark_owner = $1`, owner, kept)
+	tag, err := tx.Exec(ctx, `update issues set holds_gate = coalesce(key = any($2::text[]), false), gate_mark_owner = null
+		where gate_mark_owner = $1`, owner, detached)
 	if err != nil {
 		return fmt.Errorf("settle gate marks of status row %d: %w", owner, err)
 	}
@@ -5579,7 +5608,8 @@ func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string
 		returning id, coalesce(payload->>'status', ''), coalesce((payload->>'tracksCount')::boolean, false),
 			coalesce((payload->>'unlinkChildren')::boolean, false), coalesce(payload->>'call', ''),
 			coalesce((payload->>'controller')::boolean, false), payload->'moved',
-			(attempt_body->>'expected_sequence')::bigint`,
+			case when attempt_body->>'no_route' is distinct from 'true'
+			  then (attempt_body->>'expected_sequence')::bigint end`,
 		string(OutboxKindDispatchStatus), issue)
 	if err != nil {
 		return nil, fmt.Errorf("drop the queued status writes of %s: %w", issue, err)
@@ -5950,7 +5980,16 @@ func (s *Postgres) PutOutboxAttempt(ctx context.Context, tx pgx.Tx, id int64, le
 		body = attempt.Body
 	}
 	var put int64
-	err := tx.QueryRow(ctx, "update outbox set attempt_number = $3, attempt_body = $4 where id = $1 and lease_token = $2 returning id",
+	err := tx.QueryRow(ctx, `with changed as (
+		update outbox set attempt_number = $3, attempt_body = $4
+		  where id = $1 and lease_token = $2
+		    and (attempt_number is distinct from $3 or attempt_body is distinct from $4)
+		  returning id
+	), unchanged as (
+		select id from outbox where id = $1 and lease_token = $2
+		  and attempt_number is not distinct from $3 and attempt_body is not distinct from $4
+		  for update
+	) select id from changed union all select id from unchanged`,
 		id, leaseToken, attempt.Number, body).Scan(&put)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("record the attempt %d of outbox row %d: %w", attempt.Number, id, ErrOutboxLeaseLost)

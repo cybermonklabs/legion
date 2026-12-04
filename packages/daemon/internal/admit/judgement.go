@@ -64,7 +64,7 @@ func (a *Admission) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
 			if queued {
 				continue // A row from before status ownership may still count this stop.
 			}
-			if err := a.engine.ReturnToWork(ctx, tx, issue, workflow.RecordedFact(issue, issue.DispatchStatus)); err != nil {
+			if err := a.engine.ReturnToWork(ctx, tx, issue, workflow.RecordedFact(issue, issue.DispatchStatus), workflow.ReturnOptions{}); err != nil {
 				return passRead{}, err
 			}
 			resumed = true

@@ -494,7 +494,7 @@ func closeReasonBehindStop(t *testing.T) {
 			fact := intake.DispatchIssue{Key: key, Seq: parked.LastSeq, Type: "issue.updated", Status: "backlog",
 				Title: key, Rank: "U", ResolvedRepo: "acme/widgets", HandedOver: true}
 			_, err := intake.ApplyFact(ctx, pool, "dispatch", fmt.Sprintf("stop-before-close:%d", parked.LastSeq), fact, engine,
-				outboxFollow(func(ctx context.Context, tx pgx.Tx) error {
+				intake.FactFollow(func(ctx context.Context, tx pgx.Tx) error {
 					close(holding)
 					if !factLockWaited(pool) {
 						return fmt.Errorf("the close did not wait for the stop's fact lock")

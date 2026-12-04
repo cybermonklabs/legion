@@ -54,7 +54,7 @@ func TestAStatusRowDroppedByAStopDoesNotTellOfItsRefusal(t *testing.T) {
 	client := &outboxDispatch{issue: dispatch.Issue{Key: issue, Status: "in_progress", LastSeq: 10}, statusErr: refusedForGood.err}
 	runner := &outbox{pool: pool, records: records, dispatch: client, now: time.Now, log: quietLogger(), handlers: []intake.Handler{engine}}
 
-	cause := runner.runPayload(ctx, row, write)
+	cause := runner.runPayload(ctx, row, write, new(bool))
 	if !errors.Is(cause, refusedForGood.err) || !slices.Equal(client.statuses, []string{"testing"}) {
 		t.Fatalf("status attempts = %v, run ended with %v; want Dispatch's permanent refusal of testing", client.statuses, cause)
 	}

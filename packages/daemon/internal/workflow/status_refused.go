@@ -61,7 +61,7 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 	if err := e.statusDecisionEnded(ctx, tx, fact.Issue, fact.Row, false); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.store.SettleGateMarks(ctx, tx, fact.Row, false); err != nil {
+	if err := e.store.SettleGateMarks(ctx, tx, fact.Row, nil); err != nil {
 		return intake.Result{}, err
 	}
 	owner, err := e.statusAnswerOwner(ctx, tx, fact.Issue, fact.Row)
@@ -240,7 +240,7 @@ func shouldUndoStatusCount(issue record.Issue, counted string) bool {
 // An unsent row gives back every count it still owns without reading Dispatch or restoring
 // its former run or phase entry. It drops its provisional gate marks and tells its caller.
 //
-// Other results confirm or remove the row's provisional gate marks (SettleGateMarks).
+// An unlink's answer keeps the row's provisional marks only where Dispatch shows a detach.
 // The outbox names the moved issues Dispatch still shows across the workflow boundary from
 // the counted status. undoMoved takes back the counts on those issues in reverse write order.
 // A step that commits after the read confirms its status through its own Dispatch event.
@@ -253,12 +253,23 @@ func (e *Engine) movedSettled(ctx context.Context, tx pgx.Tx, fact intake.MovedS
 	if fact.Unsent {
 		return intake.Result{}, e.undoUnsentRow(ctx, tx, fact.Issue, fact.Row)
 	}
-	if err := e.store.SettleGateMarks(ctx, tx, fact.Row, fact.Kept); err != nil {
+	if err := e.store.SettleGateMarks(ctx, tx, fact.Row, fact.Detached); err != nil {
 		return intake.Result{}, err
 	}
 	owner, err := e.statusAnswerOwner(ctx, tx, fact.Issue, fact.Row)
 	if err != nil {
 		return intake.Result{}, err
+	}
+	if fact.Unwritten {
+		shown := []record.StatusObservation{{MovedStatus: record.MovedStatus{Issue: fact.Issue}}}
+		for _, moved := range fact.Undo {
+			shown = append(shown, record.StatusObservation{MovedStatus: record.MovedStatus{Issue: moved.Issue}})
+		}
+		_, err := e.settleStatusAnswers(ctx, tx, owner, shown, true)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.statusDecisionEnded(ctx, tx, fact.Issue, fact.Row, true)
 	}
 	if len(fact.Shown) > 0 {
 		if _, err := e.settleStatusAnswers(ctx, tx, owner, fact.Shown, fact.Kept); err != nil {
@@ -303,7 +314,11 @@ func (e *Engine) settleStatusAnswers(ctx context.Context, tx pgx.Tx, row int64, 
 			return err
 		}
 		owner := row
-		if named && !kept {
+		status := issue.DispatchStatus
+		if answer.Status != "" && answer.Seq >= issue.LastDispatchSeq {
+			status = answer.Status
+		}
+		if named && !kept || !named && record.OutOfWorkflow(status) {
 			owner, err = e.dependentStatusOwner(ctx, tx, *issue, row)
 			if err != nil {
 				return err
@@ -365,7 +380,7 @@ func (e *Engine) undoUnsentRow(ctx context.Context, tx pgx.Tx, key string, id in
 		return err
 	}
 	if write.UnlinkChildren {
-		if err := e.store.SettleGateMarks(ctx, tx, id, false); err != nil {
+		if err := e.store.SettleGateMarks(ctx, tx, id, nil); err != nil {
 			return err
 		}
 	}
@@ -522,7 +537,7 @@ func droppedCountOwner(write record.DroppedStatusWrite) int64 {
 func (e *Engine) undoDropped(ctx context.Context, tx pgx.Tx, issue string, dropped []record.DroppedStatusWrite, kept map[string]bool) error {
 	for _, write := range slices.Backward(dropped) {
 		if write.Unlink {
-			if err := e.store.SettleGateMarks(ctx, tx, write.Row, false); err != nil {
+			if err := e.store.SettleGateMarks(ctx, tx, write.Row, nil); err != nil {
 				return err
 			}
 		}
@@ -561,7 +576,14 @@ func (e *Engine) undoMoved(ctx context.Context, tx pgx.Tx, moved []record.MovedS
 		if issue == nil {
 			continue
 		}
-		back, err := e.undoRefusedStatus(ctx, tx, *issue, write.Status, row)
+		owner := row
+		if record.InWorkStatus(write.Status) && record.OutOfWorkflow(issue.DispatchStatus) {
+			owner, err = e.dependentStatusOwner(ctx, tx, *issue, row)
+			if err != nil {
+				return nil, err
+			}
+		}
+		back, err := e.undoRefusedStatus(ctx, tx, *issue, write.Status, owner)
 		if err != nil {
 			return nil, err
 		}

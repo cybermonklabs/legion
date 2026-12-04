@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"testing"
 	"time"
@@ -55,8 +56,15 @@ func TestR10AQueuedCallRowDroppedBeforeItsSendSendsNothing(t *testing.T) {
 	if row.ID == 0 {
 		t.Fatalf("premise: the controller's row was queued without an id")
 	}
-	if _, err := pool.Exec(ctx, `delete from outbox where id = $1`, row.ID); err != nil {
-		t.Fatalf("drop row %d: %v", row.ID, err)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		leased, claimed, err := records.ClaimRow(ctx, tx, row.ID, time.Now(), time.Minute)
+		if err == nil && !claimed {
+			return fmt.Errorf("the queued row %d could not be claimed", row.ID)
+		}
+		row = leased
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 	client := &fencedDispatch{outboxDispatch: outboxDispatch{issue: dispatch.Issue{
 		Key: key, Project: "LEGION", Status: "in_progress", Title: key, ResolvedRepo: "acme/widgets", LastSeq: 5, HandedOver: true,
@@ -64,9 +72,15 @@ func TestR10AQueuedCallRowDroppedBeforeItsSendSendsNothing(t *testing.T) {
 	var logs bytes.Buffer
 	runner := &outbox{pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine, admission},
 		log: slog.New(slog.NewJSONHandler(&logs, nil))}
+	if allowed, err := runner.statusSendAllowed(ctx, row, payload, client.issue, nil); err != nil || !allowed {
+		t.Fatalf("the claimed row must pass the send guard before the drop: allowed=%t, err=%v", allowed, err)
+	}
+	if _, err := pool.Exec(ctx, `delete from outbox where id = $1`, row.ID); err != nil {
+		t.Fatalf("drop row %d: %v", row.ID, err)
+	}
 	// The durable attempt write also checks the token. Judge the lease check
 	// alone first so that the second check cannot hide a missed lease guard.
-	if allowed, err := runner.statusSendAllowed(ctx, row, payload, client.issue); err != nil || allowed {
+	if allowed, err := runner.statusSendAllowed(ctx, row, payload, client.issue, nil); err != nil || allowed {
 		t.Errorf("the dropped row %d passed its lease check (allowed=%t, err=%v): a dropped row sends nothing", row.ID, allowed, err)
 	}
 	execErr := runner.execute(ctx, row)

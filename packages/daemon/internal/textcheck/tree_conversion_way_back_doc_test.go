@@ -38,6 +38,17 @@ func TestTheTreeConversionWayBackIsOneTextInTheHeaderAndTheGuide(t *testing.T) {
 		treeConversionWayBackSection, treeConversionWayBackMark)
 }
 
+func TestTheStatusCountOwnersWayBackOpensTheTreeConversionWayBack(t *testing.T) {
+	t.Parallel()
+	const ownersVersion = 20261203194600
+	owners := headersWayBack(t, ownersVersion, "status count owners")
+	conversion := headersWayBack(t, treeConversionVersion, "tree conversion")
+	opening, _, found := strings.Cut(conversion, "\n-- The rows of one project the release before cannot run.")
+	if !found || opening != owners {
+		t.Errorf("the status count owners way back must be exactly the opening of the tree conversion way back")
+	}
+}
+
 // The guide's list of the migrations recorded above the phase entry sends an operator from the
 // migration of the release that stores no tree to that release's own way back: the migration's
 // entry links the section that gives the block. The list's own checks hold its names alone
