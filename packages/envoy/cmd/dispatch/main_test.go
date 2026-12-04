@@ -2097,9 +2097,9 @@ func TestCensusSubcommandExitsOneWhenAPendingMigrationsCensusCountsRows(t *testi
 		alter table asks drop constraint asks_approval_kind_check;
 		delete from schema_migrations where version >= 53;
 		-- The template already applied 0068, which dropped users, 0111, which dropped
-		-- delivery_settings.production_job_name, and 20261202072223, which dropped repo_projects;
+		-- delivery_settings.production_job_name, and 20261204012630, which dropped repo_projects;
 		-- a database at 52 still has all three, and 20261119000230's census reads repo_projects
-		-- as the releases before 20261202072223 left it.
+		-- as the releases before 20261204012630 left it.
 		create table users (login text primary key);
 		alter table delivery_settings add column production_job_name text;
 		create table repo_projects (

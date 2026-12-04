@@ -1,6 +1,6 @@
 kind: Removed
 body: |-
-  Dispatch drops its repository mapping. Migration `20261202072223_drop_repo_projects` drops the table `repo_projects`. Migration `20261202073947_drop_events_repo_project` drops the index `events_repo_project` of `events`: it is a migration of its own, in a transaction of its own. Each project's `default_repo` and the stored `settings.repo_project.updated` events stay as they were.
+  Dispatch drops its repository mapping. Migration `20261204012630_drop_repo_projects` drops the table `repo_projects`. Migration `20261204012632_drop_events_repo_project` drops the index `events_repo_project` of `events`: it is a migration of its own, in a transaction of its own. Each project's `default_repo` and the stored `settings.repo_project.updated` events stay as they were.
 
   The boot no longer rewrites a renamed repository's old name, and it logs no `dispatch: rewrote renamed repositories' old names` line. Dispatch reads no rename pair now. No read maps an old repository name to its new name, and no write stores the new name in place of the old name. Each of these uses a repository name as it is stored or given:
   - `GET /api/v1/issues/resolve`.

@@ -109,7 +109,7 @@ The shadows read `schema_migrations`, and some statements name `public.events`, 
 Ten indexes on `events` serve the shadows' reads.
 A separate migration builds each index with `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, the `-- pgmigrate:non-transactional` marker and a `select 0` census.
 `events_repo_project` (`20261120140005`) served no read from `legion-envoy-v35.80.0` on.
-Migration `20261202073947_drop_events_repo_project` dropped it.
+Migration `20261204012632_drop_events_repo_project` dropped it.
 `internal/dispatch/store/README.md` lists the indexes and the reads they serve.
 
 Migration `20261130120828_issues_due_date` adds nullable `issues.due_date date` with no default and no check (catalog-only `ALTER TABLE`, `select 0` census), leaving earlier builds able to read and write the schema unchanged.

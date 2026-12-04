@@ -1,4 +1,4 @@
--- 20261202072223_drop_repo_projects.up.sql
+-- 20261204012630_drop_repo_projects.up.sql
 -- repo_projects (0005) was the repository mapping: the project of each repository, the project's
 -- default repository (0113's is_default) and the new name of a renamed repository
 -- (20261105075455's renamed_to).
@@ -11,7 +11,7 @@
 -- this drop ships in a later release, as the expand-then-contract rule in cmd/dispatch/README.md
 -- ("Database migrations") requires. A build before 886c7663 reads the table in its mapping routes
 -- and in its reads at a cut, and each of those reads fails on this schema: that is the rollback
--- cost of this contracting drop, as 0141_drop_broadcast_idempotency_keys has one. 20261202073947
+-- cost of this contracting drop, as 0141_drop_broadcast_idempotency_keys has one. 20261204012632
 -- drops the index that served the mapping's as-of shadow, in a transaction of its own.
 --
 -- Each project's default_repo and every stored settings.repo_project.updated event stay as they

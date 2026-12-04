@@ -3938,7 +3938,7 @@ Migration `20261201131239_spec_check_run_reads` creates `spec_check_run_reads`, 
 A row names the run's repository (`owner/name` in lower case), the run and its attempt, which are its primary key, the project whose default repository the run is of, the path of the run's workflow file and its event as GitHub names them, the commit the run ran at, the outcome (`recorded`, the read wrote the run's results, or `refused`, the run failed a condition of the read and it wrote none), a refusal's code and words (null on a recorded read, and a table check holds the pair to the outcome), how many results the read wrote (0 on a refusal) and `read_at`.
 The one writer (`specresults.RecordRead` and `specresults.RefuseRead`) inserts the row first in the transaction that writes the read's results, with `on conflict (repository, run_id, attempt) do nothing`: a second read of the same run and attempt finds the row and writes nothing, and of two readers at once the second's insert waits on the first's uncommitted row and writes nothing once the first commits.
 A result such a read writes names the read as its recorder (`specresults.ReadSession`, the principal of the run's workflow, and the run and attempt read, `model.SpecCheckRecorder.Read`), a member a release before it does not know and a reader of the session and the principal alone reads past.
-Until the release of `20261202072223_drop_repo_projects` (below), the boot's repository-rename pass also wrote a row after its insert, moving it to its repository's new name; no statement writes a row after its insert now, and the table has no foreign key.
+Until the release of `20261204012630_drop_repo_projects` (below), the boot's repository-rename pass also wrote a row after its insert, moving it to its repository's new name; no statement writes a row after its insert now, and the table has no foreign key.
 A new table: nothing existing is read, locked or rewritten, the previous release neither reads nor writes it, and its census answers `0`.
 Rolling back past it is an image rollback alone.
 By hand, `20261201131239_spec_check_run_reads.down.sql` refuses while the table holds a row, saying why, and changes nothing: the results those reads wrote stay in `spec_check_results`, and without the reads' record a release that carries the migration would read each run GitHub still holds the report of again and write its results a second time.
@@ -4031,7 +4031,7 @@ Its census answers `0`.
 `pull_request_link_reads` holds one pending attribution per pull request, keyed by lowercase `repo` and `number`.
 An issue link change or an incomplete head repair writes a generation from `pull_request_link_read_generations`.
 The window settles a read only when the selected generation still matches.
-Until the release of `20261202072223_drop_repo_projects` (below), the boot's repository-rename pass moved an entry to its repository's new name and folded it into any entry already present; no statement moves an entry to another name now.
+Until the release of `20261204012630_drop_repo_projects` (below), the boot's repository-rename pass moved an entry to its repository's new name and folded it into any entry already present; no statement moves an entry to another name now.
 An index on `(repo, due_at)` serves the window's selection of due reads.
 A new table and sequence: nothing existing is read, locked or rewritten, and the release before this one neither reads nor writes them, so both builds can run together; a link a process of that release writes owes the window no read, and the delivery reconcile's pass reads that pull request's head row.
 Its census answers `0`.
@@ -4269,14 +4269,14 @@ One GitHub repository under two names was two repositories to Dispatch:
 `sjawhar/legion` was renamed to `cybermonklabs/legion`, the mapping gave both names to project INFRA, and an issue recorded under the old name was held to no pull request on the new one (`attributionHeld`) while the App, asked about the old name, answered 404 for its installation, so Dispatch could say of no `before_merge` result of such an issue where its commit stood.
 The pair lived on this row because this row was where Dispatch already held the old name, the operator set it through the settings route of the release that added it, under the authority that set a mapping, and Dispatch asked GitHub nothing:
 a name a repository was renamed away from cannot be read at all, so a rename was declared, never discovered.
-Until the release of `20261202072223_drop_repo_projects` (below), the canonical name of a repository was the new name of its pair, else the name itself, compared case-insensitively, over the pairs the server read once at boot (below), and the attribution of pull requests, the results read, the writers of `pull_request_heads`, the issue reference read (`GET /api/v1/issues/resolve`) and the CI reconcile read it.
+Until the release of `20261204012630_drop_repo_projects` (below), the canonical name of a repository was the new name of its pair, else the name itself, compared case-insensitively, over the pairs the server read once at boot (below), and the attribution of pull requests, the results read, the writers of `pull_request_heads`, the issue reference read (`GET /api/v1/issues/resolve`) and the CI reconcile read it.
 A column check refused a repository renamed to itself, and the route that wrote the pairs refused a pair whose target was itself renamed and a rename of a repository another mapping already pointed at, so the canonical name was one step away and no cycle existed.
 The listener held the other half of a rename:
 `ENVOY_GITHUB_REPOSITORY_RENAMES` publishes every GitHub envelope of the current repository a second time under its former name, and the operator configured there each pair the rows held (`packages/envoy/deploy/README.md`, "Listener configuration").
 Adding a nullable column with no default writes the catalog alone, so it holds `repo_projects` in `ACCESS EXCLUSIVE` for milliseconds and rewrites no row;
 the release before it neither reads nor writes the column and names its columns in every insert, so it keeps writing mappings while it still serves.
 Its census answers `0`.
-From the release of `20261119000230_projects_default_repo` (below) on, no route wrote the column, and the server read it once, at boot, until the release of `20261202072223_drop_repo_projects` (below) dropped it with its table.
+From the release of `20261119000230_projects_default_repo` (below) on, no route wrote the column, and the server read it once, at boot, until the release of `20261204012630_drop_repo_projects` (below) dropped it with its table.
 
 Migration `20261119000230_projects_default_repo` gives `projects` a nullable `default_repo`, the project's default repository:
 the `owner/name` an issue of the project resolves to when neither the issue nor an issue above it names a repository (`refs.IssueRepoResolved`), and null for a project with none.
@@ -4293,7 +4293,7 @@ Its census counts the defaults the column's check would refuse, an empty name or
 The copy itself counts for nothing, by the rule `0133` states: it fills a column only this release reads and changes no value any reader had.
 
 The same release ended every write of `renamed_to`.
-Until the release of `20261202072223_drop_repo_projects` (below), the server read the pairs once, at boot, and a boot task wrote the new name of each pair in place of the old name in the repository fields of Dispatch before the server served.
+Until the release of `20261204012630_drop_repo_projects` (below), the server read the pairs once, at boot, and a boot task wrote the new name of each pair in place of the old name in the repository fields of Dispatch before the server served.
 Until then, every write of such a field also stored the new name, and the readers of a repository name read each name under the new name of its pair.
 From that release on, the server reads no pair, and no write or read puts a new name in place of an old one: a stored name stays as it was stored.
 
@@ -4381,7 +4381,7 @@ its results are two parallel arrays of each result's kind and id in rank order, 
 `search_opened_hits` holds one row for each hit a person opened from a search in the command bar, at its rank, which the opened-hit route writes, the read route reads by its search through `search_opened_hits_search`, and its search's delete deletes (`on delete cascade`).
 It is a new-table migration: the release before it neither reads nor writes either table, so it serves beside this one while the release rolls, its searches storing no record and its answers carrying no `search_id`, and its census answers `0`.
 
-Migration `20261202072223_drop_repo_projects` drops `repo_projects`, the repository mapping (`0005`): the project of each repository, a project's default repository (`0113`'s `is_default`) and the new name of a renamed repository (`20261105075455`'s `renamed_to`).
+Migration `20261204012630_drop_repo_projects` drops `repo_projects`, the repository mapping (`0005`): the project of each repository, a project's default repository (`0113`'s `is_default`) and the new name of a renamed repository (`20261105075455`'s `renamed_to`).
 A project's default repository is `projects.default_repo` (`20261119000230`), no route serves the mapping, and a read at a cut reads no mapping.
 From `legion-envoy-v35.80.0` (dispatch://INFRA-6783's merge, `886c7663`) up to this release, a build reads the table only at boot, and only where `to_regclass` finds it, so such a build serves on this schema and reads no pair.
 A build of this release reads the table nowhere.
@@ -4395,12 +4395,12 @@ It sets `lock_timeout` to `120s` for its own transaction, for `20261120222733`'s
 So the drop waits up to 120 s on each of `store.Migrate`'s 3 tries, and where two builds serve at once its queued lock holds off the earlier build's reads and writes of `projects` for as long as it waits.
 Its census answers `0`: a plain `drop table` is one of the census's catalog-only shapes (`catalogOnlyDrop`), and the census report still names `repo_projects` and `projects`, so a deployment sees what the drop locks.
 
-Migration `20261202073947_drop_events_repo_project` drops `events_repo_project`, `events (created_at)` over `settings.repo_project.updated` (`20261120140005`).
+Migration `20261204012632_drop_events_repo_project` drops `events_repo_project`, `events (created_at)` over `settings.repo_project.updated` (`20261120140005`).
 The index was built for the as-of shadow of the mapping, which `legion-envoy-v35.80.0` removed, so no read of that release or of a later one names its predicate, and it was write cost on each such event.
-A build before `886c7663` reads at a cut through it, and loses only a plan choice here, since its read at a cut already fails on the table that `20261202072223` drops.
-The drop is a migration of its own, in its own transaction, so it holds no lock on `events` while `20261202072223` waits for `projects`, and none on `projects` while it waits for `events`.
+A build before `886c7663` reads at a cut through it, and loses only a plan choice here, since its read at a cut already fails on the table that `20261204012630` drops.
+The drop is a migration of its own, in its own transaction, so it holds no lock on `events` while `20261204012630` waits for `projects`, and none on `projects` while it waits for `events`.
 `drop index` takes `ACCESS EXCLUSIVE` on `events` for the instant it unlinks the index, inside the runner's transaction, and reads no row of the table.
-It sets `lock_timeout` to `120s` for the reasons `20261202072223` gives, so it waits up to 120 s on each of `store.Migrate`'s 3 tries, and where two builds serve at once its queued lock holds off the earlier build's reads and writes of `events` for as long as it waits.
+It sets `lock_timeout` to `120s` for the reasons `20261204012630` gives, so it waits up to 120 s on each of `store.Migrate`'s 3 tries, and where two builds serve at once its queued lock holds off the earlier build's reads and writes of `events` for as long as it waits.
 Its census answers `0`: a plain `drop index` is one of the census's catalog-only shapes (`catalogOnlyDrop`), and the census report still names `events`, the table behind the index, so a deployment sees what the drop locks.
 
 Migration `0009_project_artifacts` deletes malformed derived artifact references, reports their count, and re-derives them from source text on the next write.

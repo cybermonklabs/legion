@@ -6,8 +6,8 @@ import (
 )
 
 // dropRepoProjectsVersion drops repo_projects, the repository mapping, and the migration after it,
-// 20261202073947, drops events_repo_project, the index of the mapping's as-of shadow.
-const dropRepoProjectsVersion = 20261202072223
+// 20261204012632, drops events_repo_project, the index of the mapping's as-of shadow.
+const dropRepoProjectsVersion = 20261204012630
 
 // The two drops over rows as the release before them left them: ALPHA's default repository is also
 // its mapping row's default, BETA has a mapping row and no default, and GAMMA's default is the new
