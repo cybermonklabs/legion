@@ -222,12 +222,12 @@ func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, recor
 // brought back only by the wake, and the daemons decide what a wake of a role whose holder is live
 // means, acting on it only for a released claim of their own. The wake costs the sender one
 // (senderCharge). Before the wake the route asks whether the bus would refuse the keep before it
-// sent anything, because the deployed stream, as the listener's client last read its subjects,
-// does not capture the role's kept lane (keptLaneRefusal), and answers such a refusal the not-sent
-// 503 recorded subject_not_deployed, with no wake reported and nothing kept or charged. A send
-// refused for naming no source session raises the wake too, as the publish route's refusal does:
-// the wake brings back a released pod, and Dispatch's next send of the attempt reaches it once it
-// has claimed the role again.
+// sent anything, because the deployed stream does not capture the role's kept lane, as a read of
+// its subjects made for the request confirms (keptLaneRefusal, with the request's ctx), and answers
+// such a refusal the not-sent 503 recorded subject_not_deployed, with no wake reported and nothing
+// kept or charged. A send refused for naming no source session raises the wake too, as the publish
+// route's refusal does: the wake brings back a released pod, and Dispatch's next send of the
+// attempt reaches it once it has claimed the role again.
 func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target string, keep bus.Keep, result roles.Resolution) {
 	if result.State != roles.Live {
 		handed, duplicate, err := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
@@ -249,7 +249,7 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 			return
 		}
 	}
-	if refusal := keptLaneRefusal(*d.delivery, item.Role, keep.For); refusal != nil {
+	if refusal := keptLaneRefusal(ctx, *d.delivery, item.Role, keep.For); refusal != nil {
 		record.refuseBusUnavailable(w, refusal)
 		return
 	}
@@ -272,13 +272,21 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 // message once (bus.KeptMsgID); a keep whose publish went unacknowledged may have stored the copy,
 // so its 503 says so (writeBusUnavailable, listenerwire.CodeMaybeStored) and it costs the sender
 // as a stored one. A keep whose publish the bus refused before it sent anything, because the
-// deployed stream, as the listener's client last read its subjects, does not capture the role's
-// kept lane (bus.ErrSubjectNotDeployed), is the not-sent 503 recorded subject_not_deployed, and
-// costs nothing, the wake reported before it included (senderCharge.published).
+// deployed stream does not capture the role's kept lane, as a read of its subjects made for the
+// keep's publish confirms (bus.ErrSubjectNotDeployed), is the not-sent 503 recorded
+// subject_not_deployed, and costs nothing, the wake reported before it included. A keep whose
+// publish reached JetStream over the listener's NATS connection, where no stream answered it
+// because the stream does not capture the lane and no such read confirmed that (keepUnanswered),
+// stored nothing either: it is the bus-unavailable 503 with Retry-After: 1, never a text that says
+// the stream does not capture the lane, and costs nothing, the wake included. Every other keep
+// that failed costs the sender one, since the wake stands (senderCharge.keepFailed), one made
+// while the listener has no NATS connection for the whole of the keep's window among them: its
+// publish waits for a reconnect and sends nothing, and it is the bus-unavailable 503 with
+// Retry-After: 1.
 func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage, keep bus.Keep) {
 	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, keep)
 	if err != nil {
-		charge.published(bus.StoredAck{}, err)
+		charge.keepFailed(err)
 		record.refuseBusUnavailable(w, fmt.Errorf("the kept lane of role %s did not store the message: %w", item.Role, err))
 		return
 	}
