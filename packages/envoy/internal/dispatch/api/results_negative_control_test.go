@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -83,12 +84,14 @@ func storedCheckResultRow(t *testing.T, database *store.Store, id string) string
 // A pass of a before_merge check whose input carries an empty negative_control is refused 400
 // NEGATIVE_CONTROL_REQUIRED, and so is one that is whitespace alone or absent; the error states the
 // field and the check's block id, and nothing is stored. The same call with a non-empty negative
-// control is recorded, status 201. A pass on an after_merge or default_branch check, and a fail on
-// a before_merge check, are each recorded with the field empty. A row stored before this rule,
-// whose negative_control is the empty string the column defaults to, still reads back with its
-// verdict, its commit and its role, its check still lists it, and no row is rewritten. No backfill
-// runs: the backfill's passes leave that row as it was stored, and so does every migration
-// numbered above releasedBeforeTheRule, run over a row stored before it
+// control is recorded, status 201. A pass on an after_merge or default_branch check, and a fail of
+// any check, are each recorded with the field empty. The dry run (POST .../results/dry-run) refuses
+// and takes the same inputs, answering 200 and storing nothing:
+// requireTheRouteJudgesTheNegativeControl runs both routes. A row stored before this rule, whose
+// negative_control is the empty string the column defaults to, still reads back with its verdict,
+// its commit and its role, its check still lists it, and no row is rewritten. No backfill runs:
+// the backfill's passes leave that row as it was stored, and so does every migration numbered above
+// releasedBeforeTheRule, run over a row stored before it
 // (requireNoMigrationRewritesAPassStoredBeforeTheRule).
 func TestResultRefusesABeforeMergePassWithNoNegativeControl(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -119,65 +122,8 @@ func TestResultRefusesABeforeMergePassWithNoNegativeControl(t *testing.T) {
 	}
 	storedBefore := storedCheckResultRow(t, database, storedID)
 
-	for _, check := range []string{"nc-default", "nc-before"} {
-		rowsBefore := checkResultRowsOf(t, database, check)
-		for _, control := range emptyNegativeControls {
-			refused := recordResult(t, handler, issue.Key, negativeControlBody(check, "pass", control, nil))
-			if refused.Code != http.StatusBadRequest {
-				t.Fatalf("a pass of before_merge check %s with %s: status=%d body=%s, want 400 %s",
-					check, control.name, refused.Code, refused.Body.String(), apicode.NegativeControlRequired.V1Name())
-			}
-			code, message := refusalOf(t, refused)
-			if code != apicode.NegativeControlRequired.V1Name() {
-				t.Fatalf("a pass of before_merge check %s with %s: code=%s body=%s, want %s",
-					check, control.name, code, refused.Body.String(), apicode.NegativeControlRequired.V1Name())
-			}
-			if !strings.Contains(message, "negative_control") || !strings.Contains(message, check) {
-				t.Fatalf("the refusal of a pass of %s with %s says %q, want it to name the field negative_control and the check %s",
-					check, control.name, message, check)
-			}
-		}
-		if rows := checkResultRowsOf(t, database, check); rows != rowsBefore {
-			t.Fatalf("the refused passes of %s took its rows from %d to %d, want none stored", check, rowsBefore, rows)
-		}
-
-		stated := recordResult(t, handler, issue.Key,
-			negativeControlBody(check, "pass", negativeControlInput{sent: true, value: statedNegativeControl}, nil))
-		if stated.Code != http.StatusCreated {
-			t.Fatalf("a pass of before_merge check %s stating its negative control: status=%d body=%s, want 201",
-				check, stated.Code, stated.Body.String())
-		}
-		if recorded := decodeBody[recordedResult](t, stated).Result; recorded.NegativeControl != statedNegativeControl {
-			t.Fatalf("the recorded pass of %s holds negative_control %q, want %q", check, recorded.NegativeControl, statedNegativeControl)
-		}
-	}
-	// Only the two passes that stated a negative control appended an event.
-	if events := resultEventsOn(t, database, issue.Key); events != 2 {
-		t.Fatalf("%s holds %d result.recorded events, want the two of the passes that stated a negative control", issue.Key, events)
-	}
-
-	for _, row := range []struct {
-		what    string
-		check   string
-		verdict string
-		fields  map[string]any
-	}{
-		{what: "a pass of the after_merge check", check: "nc-after", verdict: "pass"},
-		{what: "a pass of the default_branch check", check: "nc-trunk", verdict: "pass"},
-		{what: "a fail of the check that runs before the merge by default", check: "nc-default", verdict: "fail", fields: map[string]any{"failed": 1}},
-		{what: "a fail of the check that names before_merge", check: "nc-before", verdict: "fail", fields: map[string]any{"failed": 1}},
-	} {
-		for _, control := range emptyNegativeControls {
-			recorded := recordResult(t, handler, issue.Key, negativeControlBody(row.check, row.verdict, control, row.fields))
-			if recorded.Code != http.StatusCreated {
-				t.Fatalf("%s with %s: status=%d body=%s, want 201", row.what, control.name, recorded.Code, recorded.Body.String())
-			}
-			if result := decodeBody[recordedResult](t, recorded).Result; result.Verdict != row.verdict ||
-				result.NegativeControl != control.value {
-				t.Fatalf("%s with %s was recorded as verdict %q, negative_control %q; want %q and %q",
-					row.what, control.name, result.Verdict, result.NegativeControl, row.verdict, control.value)
-			}
-		}
+	for _, route := range negativeControlRoutes(handler, issue.Key) {
+		requireTheRouteJudgesTheNegativeControl(t, handler, database, issue.Key, route)
 	}
 
 	// The row stored before the rule reads back under its check with its verdict, its commit and
@@ -211,7 +157,6 @@ func TestResultRefusesABeforeMergePassWithNoNegativeControl(t *testing.T) {
 			storedBefore, after)
 	}
 	requireNoMigrationRewritesAPassStoredBeforeTheRule(t)
-	requireDryRunRefusesABeforeMergePassWithNoNegativeControl(t, handler, database, issue.Key)
 }
 
 // releasedBeforeTheRule is a migration main released before this rule: a store migrated through it
@@ -328,45 +273,95 @@ func TestAClosedIssueRefusesABeforeMergeResultFirst(t *testing.T) {
 	}
 }
 
-// requireDryRunRefusesABeforeMergePassWithNoNegativeControl holds that POST .../results/dry-run
-// refuses a pass of a before_merge check with an absent, empty or whitespace negative_control
-// with 400 NEGATIVE_CONTROL_REQUIRED naming the field and the check, answers 200 with a line when
-// a negative control is stated or the check is after_merge, default_branch or a fail, and writes
-// nothing.
-func requireDryRunRefusesABeforeMergePassWithNoNegativeControl(t *testing.T, handler http.Handler, database *store.Store, issueKey string) {
-	target := "/api/v1/issues/" + issueKey + "/results/dry-run"
-	eventsBefore := resultEventsOn(t, database, issueKey)
+// negativeControlRoute is one of the two routes that judge a result's negative control: the record
+// (POST .../results), which stores a result it takes and answers 201, and its dry run
+// (POST .../results/dry-run), which stores nothing and answers 200 with the line the record would
+// print. prefix starts each failure a case of the route prints.
+type negativeControlRoute struct {
+	prefix string
+	status int
+	stores bool
+	send   func(t *testing.T, body map[string]any) *httptest.ResponseRecorder
+}
 
+// negativeControlRoutes are the record and the dry run of a result on issueKey, in that order.
+func negativeControlRoutes(handler http.Handler, issueKey string) []negativeControlRoute {
+	return []negativeControlRoute{
+		{prefix: "", status: http.StatusCreated, stores: true,
+			send: func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
+				return recordResult(t, handler, issueKey, body)
+			}},
+		{prefix: "dry-run ", status: http.StatusOK, stores: false,
+			send: func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
+				return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/results/dry-run", body, "alice")
+			}},
+	}
+}
+
+// requireAccepted holds that route took a result of verdict stating control: the record stores the
+// verdict and the negative control as sent, and the dry run answers the line naming the verdict at
+// headCommit.
+func (route negativeControlRoute) requireAccepted(t *testing.T, response *httptest.ResponseRecorder, what, verdict string, control negativeControlInput) {
+	t.Helper()
+	if response.Code != route.status {
+		t.Fatalf("%s: status=%d body=%s, want %d", what, response.Code, response.Body.String(), route.status)
+	}
+	if route.stores {
+		if result := decodeBody[recordedResult](t, response).Result; result.Verdict != verdict ||
+			result.NegativeControl != control.value {
+			t.Fatalf("%s was recorded as verdict %q, negative_control %q; want %q and %q",
+				what, result.Verdict, result.NegativeControl, verdict, control.value)
+		}
+		return
+	}
+	want := verdict + " at " + headCommit
+	if line := decodeBody[resultDryRun](t, response).Line; !strings.Contains(line, want) {
+		t.Fatalf("%s answered line %q, want it to name %s", what, line, want)
+	}
+}
+
+// requireTheRouteJudgesTheNegativeControl holds that route refuses a pass of a before_merge check
+// with an absent, empty or whitespace negative_control with 400 NEGATIVE_CONTROL_REQUIRED naming
+// the field and the check, storing nothing, and takes the same pass stating a negative control. It
+// takes, with the field absent, empty or whitespace alone, a pass of an after_merge or
+// default_branch check and a fail of any check. The record appends an event for each result it
+// stores, and the dry run stores no row and appends no event.
+func requireTheRouteJudgesTheNegativeControl(t *testing.T, handler http.Handler, database *store.Store, issueKey string, route negativeControlRoute) {
+	t.Helper()
+	eventsBefore := resultEventsOn(t, database, issueKey)
+	stored := 0
 	for _, check := range []string{"nc-default", "nc-before"} {
 		rowsBefore := checkResultRowsOf(t, database, check)
 		for _, control := range emptyNegativeControls {
-			refused := dispatchRequest(t, handler, http.MethodPost, target, negativeControlBody(check, "pass", control, nil), "alice")
+			refused := route.send(t, negativeControlBody(check, "pass", control, nil))
 			if refused.Code != http.StatusBadRequest {
-				t.Fatalf("dry-run a pass of before_merge check %s with %s: status=%d body=%s, want 400 %s",
-					check, control.name, refused.Code, refused.Body.String(), apicode.NegativeControlRequired.V1Name())
+				t.Fatalf("%sa pass of before_merge check %s with %s: status=%d body=%s, want 400 %s",
+					route.prefix, check, control.name, refused.Code, refused.Body.String(), apicode.NegativeControlRequired.V1Name())
 			}
 			code, message := refusalOf(t, refused)
 			if code != apicode.NegativeControlRequired.V1Name() {
-				t.Fatalf("dry-run a pass of before_merge check %s with %s: code=%s body=%s, want %s",
-					check, control.name, code, refused.Body.String(), apicode.NegativeControlRequired.V1Name())
+				t.Fatalf("%sa pass of before_merge check %s with %s: code=%s body=%s, want %s",
+					route.prefix, check, control.name, code, refused.Body.String(), apicode.NegativeControlRequired.V1Name())
 			}
 			if !strings.Contains(message, "negative_control") || !strings.Contains(message, check) {
-				t.Fatalf("the dry-run refusal of a pass of %s with %s says %q, want it to name the field negative_control and the check %s",
-					check, control.name, message, check)
+				t.Fatalf("the %srefusal of a pass of %s with %s says %q, want it to name the field negative_control and the check %s",
+					route.prefix, check, control.name, message, check)
 			}
 		}
-		stated := dispatchRequest(t, handler, http.MethodPost, target,
-			negativeControlBody(check, "pass", negativeControlInput{sent: true, value: statedNegativeControl}, nil), "alice")
-		if stated.Code != http.StatusOK {
-			t.Fatalf("dry-run a pass of before_merge check %s stating its negative control: status=%d body=%s, want 200",
-				check, stated.Code, stated.Body.String())
-		}
-		if line := decodeBody[resultDryRun](t, stated).Line; !strings.Contains(line, "pass at "+headCommit) {
-			t.Fatalf("dry-run a pass of %s stating its negative control answered line %q, want it to name pass at %s", check, line, headCommit)
-		}
 		if rows := checkResultRowsOf(t, database, check); rows != rowsBefore {
-			t.Fatalf("dry-run passes of %s took its rows from %d to %d, want none stored", check, rowsBefore, rows)
+			t.Fatalf("the %srefused passes of %s took its rows from %d to %d, want none stored", route.prefix, check, rowsBefore, rows)
 		}
+		control := negativeControlInput{sent: true, value: statedNegativeControl}
+		route.requireAccepted(t, route.send(t, negativeControlBody(check, "pass", control, nil)),
+			route.prefix+"a pass of before_merge check "+check+" stating its negative control", "pass", control)
+		if route.stores {
+			stored++
+		}
+	}
+	// Only the passes the record took appended an event.
+	if events := resultEventsOn(t, database, issueKey); events != eventsBefore+stored {
+		t.Fatalf("%s holds %d result.recorded events after the %spasses of the before_merge checks, want %d",
+			issueKey, events, route.prefix, eventsBefore+stored)
 	}
 
 	for _, row := range []struct {
@@ -375,29 +370,24 @@ func requireDryRunRefusesABeforeMergePassWithNoNegativeControl(t *testing.T, han
 		verdict string
 		fields  map[string]any
 	}{
-		{what: "dry-run a pass of the after_merge check", check: "nc-after", verdict: "pass"},
-		{what: "dry-run a pass of the default_branch check", check: "nc-trunk", verdict: "pass"},
-		{what: "dry-run a fail of the check that runs before the merge by default", check: "nc-default", verdict: "fail", fields: map[string]any{"failed": 1}},
-		{what: "dry-run a fail of the check that names before_merge", check: "nc-before", verdict: "fail", fields: map[string]any{"failed": 1}},
-		{what: "dry-run a fail of the after_merge check", check: "nc-after", verdict: "fail", fields: map[string]any{"failed": 1}},
-		{what: "dry-run a fail of the default_branch check", check: "nc-trunk", verdict: "fail", fields: map[string]any{"failed": 1}},
+		{what: "a pass of the after_merge check", check: "nc-after", verdict: "pass"},
+		{what: "a pass of the default_branch check", check: "nc-trunk", verdict: "pass"},
+		{what: "a fail of the check that runs before the merge by default", check: "nc-default", verdict: "fail", fields: map[string]any{"failed": 1}},
+		{what: "a fail of the check that names before_merge", check: "nc-before", verdict: "fail", fields: map[string]any{"failed": 1}},
+		{what: "a fail of the after_merge check", check: "nc-after", verdict: "fail", fields: map[string]any{"failed": 1}},
+		{what: "a fail of the default_branch check", check: "nc-trunk", verdict: "fail", fields: map[string]any{"failed": 1}},
 	} {
-		want := row.verdict + " at " + headCommit
 		for _, control := range emptyNegativeControls {
 			rowsBefore := checkResultRowsOf(t, database, row.check)
-			ok := dispatchRequest(t, handler, http.MethodPost, target, negativeControlBody(row.check, row.verdict, control, row.fields), "alice")
-			if ok.Code != http.StatusOK {
-				t.Fatalf("%s with %s: status=%d body=%s, want 200", row.what, control.name, ok.Code, ok.Body.String())
-			}
-			if line := decodeBody[resultDryRun](t, ok).Line; !strings.Contains(line, want) {
-				t.Fatalf("%s with %s answered line %q, want it to name %s", row.what, control.name, line, want)
-			}
-			if rows := checkResultRowsOf(t, database, row.check); rows != rowsBefore {
-				t.Fatalf("%s with %s took %s's rows from %d to %d, want none stored", row.what, control.name, row.check, rowsBefore, rows)
+			route.requireAccepted(t, route.send(t, negativeControlBody(row.check, row.verdict, control, row.fields)),
+				route.prefix+row.what+" with "+control.name, row.verdict, control)
+			if rows := checkResultRowsOf(t, database, row.check); !route.stores && rows != rowsBefore {
+				t.Fatalf("%s%s with %s took %s's rows from %d to %d, want none stored",
+					route.prefix, row.what, control.name, row.check, rowsBefore, rows)
 			}
 		}
 	}
-	if events := resultEventsOn(t, database, issueKey); events != eventsBefore {
-		t.Fatalf("dry-run calls on %s moved result.recorded events from %d to %d, want none appended", issueKey, eventsBefore, events)
+	if events := resultEventsOn(t, database, issueKey); !route.stores && events != eventsBefore {
+		t.Fatalf("%scalls on %s moved result.recorded events from %d to %d, want none appended", route.prefix, issueKey, eventsBefore, events)
 	}
 }

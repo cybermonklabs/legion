@@ -484,6 +484,6 @@ export function formatCheckResults(
 
 /** What `dispatch results` prints for an issue with no Verification document: that it has no
  *  checks, and the document that would hold them. */
-export function formatNoVerificationDocument(issue: string): string {
+function formatNoVerificationDocument(issue: string): string {
   return `${escapeLineText(issue)} has no Verification document, so it has no checks. Write one (verification.md) with a check block per thing that must be proved.`;
 }
