@@ -5,6 +5,7 @@ import { type LiveSocketConnection, liveSocketFor } from "../../api/live-socket"
 import { trackLiveDisplay } from "../../lib/browser-timings";
 import {
   type AgentConversation,
+  applyFrames,
   applyRenderableFrame,
   EMPTY_CONVERSATION,
   isRenderableFrame,
@@ -113,11 +114,14 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         }
         const frames: readonly unknown[] = replay.frames;
         const observeReplay = timing?.beginReplay();
-        let conversation = EMPTY_CONVERSATION;
-        for (const frame of frames) {
-          if (!isRenderableFrame(frame)) continue;
-          conversation = applyRenderableFrame(conversation, frame);
-          observeReplay?.(frame);
+        const conversation = applyFrames(EMPTY_CONVERSATION, frames);
+        if (observeReplay !== undefined) {
+          // A valid snapshot can carry output even when the reducer keeps a different
+          // snapshot for that message. Let timing see all valid message snapshots.
+          for (const frame of frames) {
+            if (typeof frame !== "object" || frame === null || !("kind" in frame)) continue;
+            if (frame.kind === "message" && isRenderableFrame(frame)) observeReplay(frame);
+          }
         }
         setHeard((previous) => ({
           ...previous,

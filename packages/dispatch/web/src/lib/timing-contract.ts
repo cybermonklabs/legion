@@ -1,12 +1,7 @@
-export const INBOX_RUM_VIEW = "/";
-export const CREDENTIALS_RUM_VIEW = "/credentials/*";
-export const ISSUE_RUM_VIEW = "/issues/:key/*";
-export const LIVE_RUM_VIEW = "/agents/:sessionId/live";
+import { CREDENTIALS_PATH, INBOX_PATH } from "../app-route-paths";
 
-export function isInboxRumView(
-  view: unknown
-): view is typeof INBOX_RUM_VIEW | typeof CREDENTIALS_RUM_VIEW {
-  return view === INBOX_RUM_VIEW || view === CREDENTIALS_RUM_VIEW;
+export function isInboxRumView(view: unknown): view is typeof INBOX_PATH | typeof CREDENTIALS_PATH {
+  return view === INBOX_PATH || view === CREDENTIALS_PATH;
 }
 
 export const TIMING_MARK = {

@@ -1,8 +1,8 @@
+import { AGENT_LIVE_PATH } from "../../web/src/app-route-paths";
 import {
   DISPLAY_MISSING_REASON,
   displayDurationMs,
   isInboxRumView,
-  LIVE_RUM_VIEW,
   RENDER_SOURCE,
   TIMING_MARK,
 } from "../../web/src/lib/timing-contract";
@@ -27,7 +27,7 @@ export function displayMilliseconds(mark: Mark): number | undefined {
 function firstScreenStep(mark: Mark, [a, b]: Inputs["issues"]): Step | undefined {
   if (mark.name !== TIMING_MARK.firstScreen) return;
   if (isInboxRumView(mark.view)) return "inbox-first";
-  if (mark.view === LIVE_RUM_VIEW) return "live-first";
+  if (mark.view === AGENT_LIVE_PATH) return "live-first";
   if (mark.issue === a) return "issue-a-first";
   if (mark.issue === b) return "issue-b-first";
 }
@@ -81,7 +81,7 @@ export function collectDisplay(
     unrecognized: 0,
   }));
   for (const mark of marks) {
-    if (mark.view !== LIVE_RUM_VIEW) continue;
+    if (mark.view !== AGENT_LIVE_PATH) continue;
     const missing = mark.name === TIMING_MARK.displayMissing;
     if (!missing && mark.name !== TIMING_MARK.display) continue;
     const ms = missing ? undefined : displayMilliseconds(mark);

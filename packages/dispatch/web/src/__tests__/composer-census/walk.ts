@@ -103,6 +103,27 @@ export function containsReturn(node: ts.Node): boolean {
   return found;
 }
 
+/** Keys a route by its path, even where the router imports a literal from another module. */
+function routePath(program: Program, path: ts.JsxAttribute | undefined): string {
+  if (path === undefined) return "(no path)";
+  const initializer = path.initializer;
+  if (initializer !== undefined && ts.isJsxExpression(initializer)) {
+    const value = initializer.expression;
+    if (value !== undefined && ts.isIdentifier(value)) {
+      const declaration = declOf(program, resolveLocal(program, modOf(program, value), value.text));
+      if (
+        declaration !== undefined &&
+        ts.isVariableDeclaration(declaration) &&
+        declaration.initializer !== undefined &&
+        ts.isStringLiteralLike(declaration.initializer)
+      ) {
+        return `path=${JSON.stringify(declaration.initializer.text)}`;
+      }
+    }
+  }
+  return text(path);
+}
+
 /** Walks up from `start`, a mount or a place a component is drawn, in `comp`. */
 export function walkUp(program: Program, start: ts.Node, comp: Comp): Walked {
   const walk: Walk = { items: [], program, receivers: new Set(), seen: new Set(), unread: [] };
@@ -219,11 +240,11 @@ function walkFrom(
       const tag = text(tagOf(element) as ts.Node);
       const name = current.name.getText();
       if (name === "element" && tag === "Route") {
-        const routePath = attribute(element, "path");
+        const path = routePath(walk.program, attribute(element, "path"));
         push({
           at: where(element),
           deps: [],
-          expression: `<Route ${routePath === undefined ? "(no path)" : text(routePath)}>`,
+          expression: `<Route ${path}>`,
           kind: "route",
           route: true,
         });

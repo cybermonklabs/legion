@@ -342,7 +342,7 @@ export function toThreadMessages(state: AgentConversation): KeyedMessage[] {
  * The model the session is currently running, for the live view's header: the most recent
  * assistant turn's own report, whatever it is. A session whose client never reports one shows
  * nothing here rather than a guess. `state.messages` is kept sorted ascending by `at`
- * (`applyFrame`), so walking from the end finds the newest assistant entry first;
+ * (`applyRenderableFrame`), so walking from the end finds the newest assistant entry first;
  * `Array.prototype.findLast` would read the same way but needs ES2023, past this package's ES2022
  * `lib`.
  */

@@ -15,9 +15,15 @@ import { PLAIN_ISSUE_TABS } from "@legion/contracts/dispatch-issue-tabs";
 import { matchPath } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
+import {
+  // biome-ignore lint/style/noRestrictedImports: This module matches the live route, never builds its links.
+  AGENT_LIVE_PATH,
+  CREDENTIALS_PATH,
+  INBOX_PATH,
+  MACHINE_LOGIN_PATH,
+} from "../../app-route-paths";
 import { issueProject } from "../../lib/issue-key";
 import { addressPath } from "../../lib/page-address";
-import { CREDENTIALS_RUM_VIEW, INBOX_RUM_VIEW, LIVE_RUM_VIEW } from "../../lib/timing-contract";
 import { EVERYONE_FILTER_VALUE } from "../inbox/sections";
 import type { BlockTarget } from "./block-reference";
 import type { DocumentItem, InboxGroupBy, InboxSort } from "./routes";
@@ -508,7 +514,7 @@ export function buildInboxPath(route: InboxRoute = {}): string {
     const chosen = route.filters?.[field];
     if (chosen !== undefined && chosen.length > 0) query.set(field, chosen.join(","));
   }
-  return addressPath("/", query);
+  return addressPath(INBOX_PATH, query);
 }
 
 /**
@@ -535,9 +541,9 @@ export function routeHasMargin(pathname: string, search = ""): boolean {
  *  own, above that splat, as this does. */
 export function routeIsInbox(pathname: string): boolean {
   return (
-    pathname === INBOX_RUM_VIEW ||
-    (matchPath(CREDENTIALS_RUM_VIEW, pathname) !== null &&
-      matchPath("/credentials/machine", pathname) === null)
+    pathname === INBOX_PATH ||
+    (matchPath(CREDENTIALS_PATH, pathname) !== null &&
+      matchPath(MACHINE_LOGIN_PATH, pathname) === null)
   );
 }
 
@@ -552,9 +558,6 @@ export function buildPersonPath(login: string): string {
   return `/people/${encodeURIComponent(login)}`;
 }
 
-/** The live agent view's route pattern, shared by the router and `routeFillsViewport`. */
-export const AGENT_LIVE_PATH = LIVE_RUM_VIEW;
-
 /**
  * Whether this route's page owns its scroller whatever the viewport, and so gets exactly the
  * viewport from the shell: the live agent view, whose thread scrolls while its header and
@@ -566,9 +569,8 @@ export function routeFillsViewport(pathname: string): boolean {
   return matchPath(AGENT_LIVE_PATH, pathname) !== null;
 }
 
-/** The session whose live view `pathname` names, and `undefined` on every other address. The
- *  address is read here, beside the pattern, because a surface outside this module holds no
- *  live route of its own: its link into a live view is `AgentName`'s (`biome.json`). */
+/** The session whose live view `pathname` names, and `undefined` on every other address.
+ *  `SessionName` builds the links to that view. */
 export function liveViewSessionOf(pathname: string): string | undefined {
   return matchPath(AGENT_LIVE_PATH, pathname)?.params.sessionId;
 }

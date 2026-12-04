@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { generatePath, Link } from "react-router-dom";
 
 import type { Actor } from "../../api/types";
+import { AGENT_LIVE_PATH } from "../../app-route-paths";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
 import {
   focusVisibleRing,
@@ -21,7 +22,6 @@ import {
   unknownDotBorder,
 } from "../../theme/shell-classes";
 import { type AgentRegistry, type AgentState, useAgentRegistry } from "./agent-registry";
-import { AGENT_LIVE_PATH } from "./page-routes";
 import { relativeTimeLabel } from "./relative-time";
 
 /**
@@ -33,8 +33,8 @@ import { relativeTimeLabel } from "./relative-time";
  * `AgentName.tsx` - a person's name, an author's, the plain-text forms, the resolution lines and
  * the unresponsive note - so that a module that shows only a session can import this half alone.
  *
- * With `AgentName.tsx` and `routes.ts`, this is one of the modules the root `biome.json` lets
- * import the contracts naming functions and `AGENT_LIVE_PATH` (`AgentName.tsx` says why).
+ * The root `biome.json` permits the naming imports here and in `AgentName.tsx` and `routes.ts`.
+ * This module uses `AGENT_LIVE_PATH` to build the live link (`AgentName.tsx` explains the restriction).
  */
 
 type SessionActor = Actor & { kind: "session" };

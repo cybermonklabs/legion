@@ -1,4 +1,5 @@
-import { LIVE_RUM_VIEW, TIMING_MARK } from "../../web/src/lib/timing-contract";
+import { AGENT_LIVE_PATH } from "../../web/src/app-route-paths";
+import { TIMING_MARK } from "../../web/src/lib/timing-contract";
 import {
   ACCEPT_WINDOW,
   inWindow,
@@ -438,7 +439,7 @@ function collectSendEstimate(
     request.session !== send.session ||
     answer.session !== send.session ||
     request.build !== mark.build ||
-    mark.view !== LIVE_RUM_VIEW ||
+    mark.view !== AGENT_LIVE_PATH ||
     mark.requestAttempts !== 1 ||
     mark.elapsed === undefined ||
     mark.elapsed <= 0 ||
@@ -519,7 +520,7 @@ export function collectSend(
     if (mark.name !== TIMING_MARK.send) continue;
     const { message } = mark;
     let bucket: "matched" | "multipleAttempts" | "unmatched" = "unmatched";
-    if (mark.view === LIVE_RUM_VIEW && message && (mark.requestAttempts ?? 0) > 1) {
+    if (mark.view === AGENT_LIVE_PATH && message && (mark.requestAttempts ?? 0) > 1) {
       bucket = "multipleAttempts";
     } else if (message && sendMarkCount.get(message) === 1) {
       const sends = sendRequests.get(message);

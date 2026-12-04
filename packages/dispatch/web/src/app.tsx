@@ -1,6 +1,5 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  lazy,
   type ReactNode,
   type RefObject,
   Suspense,
@@ -12,10 +11,11 @@ import {
   useState,
 } from "react";
 import {
+  createRoutesFromElements,
   Link,
   matchRoutes,
   Navigate,
-  type NonIndexRouteObject,
+  Route,
   useLocation,
   useNavigate,
   useRoutes,
@@ -27,6 +27,31 @@ import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
+import {
+  AgentArtifactPage,
+  AgentsPage,
+  AnswersPage,
+  BroadcastPage,
+  BroadcastsPage,
+  DeliveryPage,
+  DocumentPage,
+  IssuePage,
+  MachinePage,
+  MachinesPage,
+  PersonPage,
+  PipelinePage,
+  PrioritiesPage,
+  PriorityPage,
+  ProjectPage,
+  SettingsPage,
+} from "./app-lazy-pages";
+import {
+  AGENT_LIVE_PATH,
+  CREDENTIALS_PATH,
+  INBOX_PATH,
+  ISSUE_PATH,
+  MACHINE_LOGIN_PATH,
+} from "./app-route-paths";
 import { useLiveViews } from "./features/agent-view/live-views";
 import { LiveViewRoute, MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { legacyPinnedIds, useAgentPinWrite, usePinnedAgents } from "./features/agents/pins";
@@ -112,12 +137,6 @@ import { type Write, writesOf } from "./features/writes/write-store";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
 import { rumTracking } from "./lib/rum";
-import {
-  CREDENTIALS_RUM_VIEW,
-  INBOX_RUM_VIEW,
-  ISSUE_RUM_VIEW,
-  LIVE_RUM_VIEW,
-} from "./lib/timing-contract";
 import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
@@ -154,108 +173,58 @@ import {
   textTransparent,
 } from "./theme/shell-classes";
 
-const IssuePage = lazy(() =>
-  import("./features/issue-page/IssuePage").then((module) => ({ default: module.IssuePage }))
-);
+type ScreenHandle = { screen: BrowserScreen };
 
-const ProjectPage = lazy(() =>
-  import("./features/project/ProjectPage").then((module) => ({ default: module.ProjectPage }))
+/** The same route objects give the shell its page and give timing the route's name. */
+export const DASHBOARD_ROUTES = createRoutesFromElements(
+  <>
+    <Route
+      element={<InboxPage />}
+      handle={{ screen: "inbox" } satisfies ScreenHandle}
+      path={INBOX_PATH}
+    />
+    <Route element={<AnswersPage />} path={ANSWERS_PATH} />
+    {/* The Replies page is the Inbox's Reply rows now; an old link lands on them. */}
+    <Route
+      element={<Navigate replace to={buildInboxPath({ filters: { type: ["reply"] } })} />}
+      path="/replies"
+    />
+    <Route element={<AgentsPage />} path="/agents" />
+    <Route element={<BroadcastsPage />} path="/agents/broadcasts" />
+    <Route element={<BroadcastPage />} path="/agents/broadcasts/:id" />
+    <Route
+      element={<LiveViewRoute />}
+      handle={{ screen: "live" } satisfies ScreenHandle}
+      path={AGENT_LIVE_PATH}
+    />
+    <Route element={<AgentArtifactPage />} path={AGENT_ARTIFACT_PATH} />
+    <Route element={<MachinesPage />} path="/machines" />
+    <Route element={<MachinePage />} path="/machines/:machine" />
+    <Route
+      element={<IssuePage />}
+      handle={{ screen: "issue" } satisfies ScreenHandle}
+      path={ISSUE_PATH}
+    />
+    <Route element={<PrioritiesPage />} path="/priorities" />
+    <Route element={<PriorityPage />} path="/priorities/:id" />
+    <Route element={<ProjectPage />} path="/projects/:key" />
+    <Route element={<ProjectPage />} path="/projects/:key/architecture" />
+    <Route element={<ProjectPage />} path="/projects/:key/issues" />
+    <Route element={<ProjectPage />} path="/projects/:key/documents" />
+    <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
+    <Route
+      element={<InboxPage />}
+      handle={{ screen: "inbox" } satisfies ScreenHandle}
+      path={CREDENTIALS_PATH}
+    />
+    <Route element={<MachineLoginRoute />} path={MACHINE_LOGIN_PATH} />
+    <Route element={<SettingsPage />} path="/settings" />
+    <Route element={<DeliveryPage />} path="/delivery" />
+    <Route element={<PipelinePage />} path="/pipeline" />
+    <Route element={<PersonPage />} path={PERSON_PATH} />
+    <Route element={<NotFoundPage />} path="*" />
+  </>
 );
-const DocumentPage = lazy(() =>
-  import("./features/document/DocumentPage").then((module) => ({ default: module.DocumentPage }))
-);
-const PrioritiesPage = lazy(() =>
-  import("./features/priorities/PrioritiesPage").then((module) => ({
-    default: module.PrioritiesPage,
-  }))
-);
-const PriorityPage = lazy(() =>
-  import("./features/priorities/PriorityPage").then((module) => ({ default: module.PriorityPage }))
-);
-
-const AgentsPage = lazy(() =>
-  import("./features/agents/AgentsPage").then((module) => ({ default: module.AgentsPage }))
-);
-
-const MachinesPage = lazy(() =>
-  import("./features/machines/MachinesPage").then((module) => ({ default: module.MachinesPage }))
-);
-
-const MachinePage = lazy(() =>
-  import("./features/machines/MachinePage").then((module) => ({ default: module.MachinePage }))
-);
-
-const AgentArtifactPage = lazy(() =>
-  import("./features/artifacts/AgentArtifactPage").then((module) => ({
-    default: module.AgentArtifactPage,
-  }))
-);
-
-const BroadcastsPage = lazy(() =>
-  import("./features/agents/BroadcastsPage").then((module) => ({ default: module.BroadcastsPage }))
-);
-
-const BroadcastPage = lazy(() =>
-  import("./features/agents/BroadcastPage").then((module) => ({ default: module.BroadcastPage }))
-);
-
-const DeliveryPage = lazy(() =>
-  import("./features/delivery/DeliveryPage").then((module) => ({ default: module.DeliveryPage }))
-);
-const PipelinePage = lazy(() =>
-  import("./features/delivery/PipelinePage").then((module) => ({ default: module.PipelinePage }))
-);
-
-const AnswersPage = lazy(() =>
-  import("./features/answers/AnswersPage").then((module) => ({ default: module.AnswersPage }))
-);
-const PersonPage = lazy(() =>
-  import("./features/people/PersonPage").then((module) => ({ default: module.PersonPage }))
-);
-const SettingsPage = lazy(() =>
-  import("./features/settings/SettingsPage").then((module) => ({ default: module.SettingsPage }))
-);
-
-interface DashboardRoute extends NonIndexRouteObject {
-  path: string;
-  handle?: { screen: BrowserScreen };
-}
-
-const DASHBOARD_ROUTES: DashboardRoute[] = [
-  { element: <InboxPage />, handle: { screen: "inbox" }, path: INBOX_RUM_VIEW },
-  { element: <AnswersPage />, path: ANSWERS_PATH },
-  // The Replies page is the Inbox's Reply rows now; an old link lands on them.
-  {
-    element: <Navigate replace to={buildInboxPath({ filters: { type: ["reply"] } })} />,
-    path: "/replies",
-  },
-  { element: <AgentsPage />, path: "/agents" },
-  { element: <BroadcastsPage />, path: "/agents/broadcasts" },
-  { element: <BroadcastPage />, path: "/agents/broadcasts/:id" },
-  { element: <LiveViewRoute />, handle: { screen: "live" }, path: LIVE_RUM_VIEW },
-  { element: <AgentArtifactPage />, path: AGENT_ARTIFACT_PATH },
-  { element: <MachinesPage />, path: "/machines" },
-  { element: <MachinePage />, path: "/machines/:machine" },
-  { element: <IssuePage />, handle: { screen: "issue" }, path: ISSUE_RUM_VIEW },
-  { element: <PrioritiesPage />, path: "/priorities" },
-  { element: <PriorityPage />, path: "/priorities/:id" },
-  { element: <ProjectPage />, path: "/projects/:key" },
-  { element: <ProjectPage />, path: "/projects/:key/architecture" },
-  { element: <ProjectPage />, path: "/projects/:key/issues" },
-  { element: <ProjectPage />, path: "/projects/:key/documents" },
-  { element: <DocumentPage />, path: "/projects/:key/documents/:slug" },
-  { element: <InboxPage />, handle: { screen: "inbox" }, path: CREDENTIALS_RUM_VIEW },
-  { element: <MachineLoginRoute />, path: "/credentials/machine" },
-  { element: <SettingsPage />, path: "/settings" },
-  { element: <DeliveryPage />, path: "/delivery" },
-  { element: <PipelinePage />, path: "/pipeline" },
-  { element: <PersonPage />, path: PERSON_PATH },
-  { element: <NotFoundPage />, path: "*" },
-];
-
-function DashboardRoutes(): ReactNode {
-  return useRoutes(DASHBOARD_ROUTES);
-}
 
 function IssuePageFallback(): ReactNode {
   return (
@@ -758,11 +727,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // decides which live view is in front.
   const frontLiveView = liveViewSessionOf(location.pathname) ?? null;
   const { pathname } = location;
+  const dashboardPage = useRoutes(DASHBOARD_ROUTES);
   useLayoutEffect(() => {
     if (!rumTracking()) return;
     const route = matchRoutes(DASHBOARD_ROUTES, pathname)?.[0]?.route;
-    if (route === undefined) return;
-    const screen = route.handle?.screen;
+    if (route?.path === undefined) return;
+    const screen: BrowserScreen | undefined = route.handle?.screen;
     startBrowserVisit(
       pathname,
       route.path,
@@ -1296,7 +1266,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         >
           <ErrorBoundary region="this page" resetKey={location.pathname}>
             <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-              <DashboardRoutes />
+              {dashboardPage}
             </Suspense>
           </ErrorBoundary>
           {/* The live views the person has open, inside `<main>` so each takes the layout and

@@ -15,6 +15,7 @@ import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
 import type { AuthenticatedUser } from "./api/types";
 import { AuthGate } from "./app";
+import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
 // These route and shell modules load lazily in the app. The desktop shell row checks only the
 // layout, so it can unmount both renders before the issue route loads. React can then report the
 // completed import outside `act` in another row. Load these modules before any row mounts the app.
@@ -28,7 +29,6 @@ import { SendStoppedError } from "./features/writes/keyed-write";
 import { plainWrite, writesOf } from "./features/writes/write-store";
 import * as browserTimings from "./lib/browser-timings";
 import * as rum from "./lib/rum";
-import { CREDENTIALS_RUM_VIEW, INBOX_RUM_VIEW } from "./lib/timing-contract";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -760,7 +760,7 @@ test("the credentials alias renders and times the Inbox, but not machine login",
     const alias = "/credentials/record-old-broker";
     const inbox = renderRoute(alias);
     await screen.findByRole("heading", { name: "Inbox" });
-    expect(startView).toHaveBeenLastCalledWith(CREDENTIALS_RUM_VIEW);
+    expect(startView).toHaveBeenLastCalledWith(CREDENTIALS_PATH);
     const answers = screen.getByRole("link", { name: "Answered by you" });
     expect(answers).toHaveAttribute("href", "/answers");
     await user.click(answers);
@@ -775,7 +775,7 @@ test("the credentials alias renders and times the Inbox, but not machine login",
     expect(startView).toHaveBeenLastCalledWith(machinePath);
     await user.click(screen.getByRole("link", { name: "Back to inbox" }));
     await screen.findByRole("heading", { name: "Inbox" });
-    expect(startView).toHaveBeenLastCalledWith(INBOX_RUM_VIEW);
+    expect(startView).toHaveBeenLastCalledWith(INBOX_PATH);
     machine.unmount();
   } finally {
     browserTimings.identifyBrowserUser(undefined);

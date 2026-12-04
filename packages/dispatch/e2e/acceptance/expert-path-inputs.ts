@@ -2,12 +2,11 @@ import {
   DISPATCH_TIMING_GET_ROUTES,
   DISPATCH_TIMING_POST_ROUTES,
 } from "@legion/contracts/dispatch-api-limits";
+import { AGENT_LIVE_PATH, ISSUE_PATH } from "../../web/src/app-route-paths";
 import {
   type DisplayMissingReason,
-  ISSUE_RUM_VIEW,
   isDisplayMissingReason,
   isInboxRumView,
-  LIVE_RUM_VIEW,
   NAMED_PRESS_NAMES,
   PRESS_LIMIT_MS,
   type RawTimingContext,
@@ -645,8 +644,8 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
     name === undefined ||
     typeof view !== "string" ||
     (name === TIMING_MARK.send
-      ? view !== LIVE_RUM_VIEW
-      : !isInboxRumView(view) && view !== ISSUE_RUM_VIEW && view !== LIVE_RUM_VIEW)
+      ? view !== AGENT_LIVE_PATH
+      : !isInboxRumView(view) && view !== ISSUE_PATH && view !== AGENT_LIVE_PATH)
   )
     return;
   const id = text(data.id, sourceIdPattern);
@@ -664,10 +663,10 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
     name === TIMING_MARK.inboxOpen
       ? isInboxRumView(view) && isInboxPressRoute(requestRoute)
       : name === TIMING_MARK.liveSend
-        ? view === LIVE_RUM_VIEW &&
+        ? view === AGENT_LIVE_PATH &&
           requestRoute === DISPATCH_TIMING_POST_ROUTES[TIMED_WRITE_ROUTE_KEY[name]]
         : (name === TIMING_MARK.askAnswer || name === TIMING_MARK.issueComment) &&
-          view === ISSUE_RUM_VIEW &&
+          view === ISSUE_PATH &&
           requestRoute === DISPATCH_TIMING_POST_ROUTES[TIMED_WRITE_ROUTE_KEY[name]];
   return {
     id,

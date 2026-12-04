@@ -15,9 +15,13 @@ import {
 } from "../../__tests__/live-socket-harness";
 import { liveSocketFor } from "../../api/live-socket";
 import type { DeliveryLiveBody, DeliveryLiveView } from "../../api/types";
+import {
+  // biome-ignore lint/style/noRestrictedImports: This test names the live visit, not a link.
+  AGENT_LIVE_PATH,
+  INBOX_PATH,
+} from "../../app-route-paths";
 import * as browserTimings from "../../lib/browser-timings";
 import * as rum from "../../lib/rum";
-import { LIVE_RUM_VIEW } from "../../lib/timing-contract";
 import { useAgentStream } from "./useAgentStream";
 
 const PLANNER = "01a0e090-4848-7473-acc5-fc96e6a646d3";
@@ -125,11 +129,11 @@ test("only a new valid reply in the front live view gives a display mark", async
   main.append(front);
   document.body.append(main);
   const open = (session: string | null) => {
-    const path = session === null ? "/" : `/agents/${session}/live`;
+    const path = session === null ? INBOX_PATH : `/agents/${session}/live`;
     history.replaceState(null, "", path);
     browserTimings.startBrowserVisit(
       path,
-      session === null ? "/" : LIVE_RUM_VIEW,
+      session === null ? INBOX_PATH : AGENT_LIVE_PATH,
       undefined,
       undefined,
       session
@@ -154,12 +158,12 @@ test("only a new valid reply in the front live view gives a display mark", async
     const { result } = renderStream(PLANNER);
     const socket = sockets.latest();
     act(() => socket.open());
-    const snapshot = (id: string, seq: number): AgentStreamFrame => ({
+    const snapshot = (id: string, seq: number, text = "Output"): AgentStreamFrame => ({
       kind: "message",
       message: {
         at: seq,
         id,
-        parts: [{ type: "text", text: "Output" }],
+        parts: text === "" ? [] : [{ text, type: "text" }],
         role: "assistant",
         streaming: true,
       },
@@ -177,15 +181,16 @@ test("only a new valid reply in the front live view gives a display mark", async
         })
       );
     const invalid = { ...snapshot("new", 3), publishedAt: undefined, v: 2 };
-    replay(socket, PLANNER, [snapshot("replayed", 1), invalid]);
-    expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["replayed"]);
+    // The winning snapshot has no output, but its earlier replay snapshot does.
+    replay(socket, PLANNER, [snapshot("replayed", 1), snapshot("replayed", 2, ""), invalid]);
+    expect(result.current.conversation.messages).toMatchObject([{ id: "replayed", parts: [] }]);
     draw("replayed");
-    frame(snapshot("replayed", 2));
+    frame(snapshot("replayed", 3));
     frame(invalid);
     await paint();
     expect(mark).not.toHaveBeenCalled();
 
-    frame(snapshot("new", 3));
+    frame(snapshot("new", 4));
     draw("new");
     expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["replayed", "new"]);
     await paint();
@@ -195,8 +200,8 @@ test("only a new valid reply in the front live view gives a display mark", async
       reason: "missing_relay",
     });
 
-    // A reply the new replay retains was already heard.
-    replay(socket, PLANNER, [snapshot("new", 3)]);
+    // The replay retains a reply we already heard, even though its snapshot has no output.
+    replay(socket, PLANNER, [snapshot("new", 3, "")]);
     frame(snapshot("new", 4));
     await paint();
     expect(mark).toHaveBeenCalledTimes(1);
@@ -225,6 +230,11 @@ test("only a new valid reply in the front live view gives a display mark", async
     }
     await paint();
     expect(mark).toHaveBeenCalledTimes(1);
+
+    // The last replay omitted "new", so its previous membership no longer suppresses a mark.
+    frame(snapshot("new", 9));
+    await paint();
+    expect(mark).toHaveBeenCalledTimes(2);
   } finally {
     browserTimings.identifyBrowserUser(undefined);
     main.remove();
