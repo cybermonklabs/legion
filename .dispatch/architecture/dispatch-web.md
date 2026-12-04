@@ -6,6 +6,13 @@ paths: [packages/dispatch]
 ---
 The React single-page application. Its new-issue dialog lists the related items that the no-write check finds for the title being typed. That dialog's list (`features/issue/RelatedItems.tsx`) draws one of the check's three forms and nothing after it. It asks the GET form of the related route, which offers no answered question of another project, so the list holds the items of the chosen project alone. An ask among those items is drawn with its state and its latest answer, where the check read them (`features/search/AskHitStatus.tsx`).
 
+The live agent transcript shows pending and stored Sends through the same assistant-ui user row (`features/agent-view/AgentThread.tsx`).
+`useSendRows` retains the row's ID and place as the conversation read, Send answer and live frame arrive.
+Both states use the same Markdown renderer and line-break policy in the live view, so unchanged text is not painted again.
+The Agents row shares the pending heading, status and controls.
+A successful Send still takes a scrolled-back reader to the live end.
+Replacing the contents of the row does not count as another arrival.
+
 The search palette (`features/search/SearchPalette.tsx`) reports each result a person opens from it, so Dispatch's record of the search names the hit the person went on to read (`dispatch-api`).
 Each `ResultRow` carries the `search_id` and the rank of the answer the list shows (`search.data` of `useTieredSearch`, the keystroke tier's or the full one's), the rank being the hit's 1-based place in that answer's `results` plus its `offset`, not its place on screen, where the groups by owner reorder hits.
 `selectRow` reports a result row before it navigates and closes the bar, through `reportOpenedHit` (`features/search/opened-hits.ts`), which sends `api.reportOpenedHit` (`POST /api/v1/search-records/{id}/opened-hits`) under a new `Idempotency-Key`.

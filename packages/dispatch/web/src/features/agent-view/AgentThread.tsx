@@ -13,10 +13,21 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
-import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
+import { ROW_MARKER } from "../../components/row-marker";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
@@ -46,7 +57,8 @@ import {
 } from "../../theme/shell-classes";
 import { appendToDraft, DraftUploadStatus, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
-import { PendingSendTurn } from "../conversation/PendingSendTurn";
+import type { HeldSend } from "../conversation/held-sends";
+import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
@@ -171,6 +183,13 @@ function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNod
   );
 }
 
+const SendControls = createContext<SessionSends | null>(null);
+
+function LiveSendStatus({ held }: { held: HeldSend }): ReactNode {
+  const sends = useContext(SendControls);
+  return sends === null ? null : <PendingSendStatus held={held} sends={sends} />;
+}
+
 function UserMessage(): ReactNode {
   // A message someone other than the viewer sent the session, stored or taken as its own turn
   // (AgentRuntimeThread names them): it sits on the session's side of the thread with its author,
@@ -187,6 +206,9 @@ function UserMessage(): ReactNode {
   );
   const { deleted, edited } = useCorrection();
   const turn = useTurnKey();
+  const held = useAuiState(
+    (state) => state.message.metadata.custom.heldSend as HeldSend | undefined
+  );
   if (actor !== undefined) {
     return (
       <div
@@ -204,12 +226,19 @@ function UserMessage(): ReactNode {
     );
   }
   return (
-    <div className="mt-4 flex justify-end" data-message-id={turn} data-testid="agent-message-user">
+    <div
+      className="mt-4 flex flex-col items-end gap-1"
+      data-message-id={turn}
+      data-testid={held === undefined ? "agent-message-user" : "agent-send-held"}
+      {...(held === undefined ? {} : ROW_MARKER)}
+    >
       <div
-        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${surfaceMutedBg} ${textPrimaryOnCanvas}`}
+        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${surfaceMutedBg} ${textPrimaryOnCanvas}${held === undefined ? "" : " opacity-80"}`}
       >
+        {held === undefined ? null : <PendingSendLabel />}
         <CorrectedParts deleted={deleted} />
       </div>
+      {held === undefined ? null : <LiveSendStatus held={held} />}
     </div>
   );
 }
@@ -631,12 +660,8 @@ export function AgentThread({
   // renders a fresh node once a reset clears the error it was holding, and the hook binds its
   // listener and its observers to whichever node it is given.
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
-  const { pending } = sends;
   const follow = useLiveFollow({
-    contentIds: useMemo(
-      () => [...contentIds, ...pending.map((send) => `pending:${send.id}`)],
-      [contentIds, pending]
-    ),
+    contentIds,
     front,
     initialPlace,
     onPlace,
@@ -758,10 +783,9 @@ export function AgentThread({
                   {empty}
                 </p>
               </ThreadPrimitive.Empty>
-              <ThreadPrimitive.Messages components={{ AssistantMessage, UserMessage }} />
-              {pending.map((send) => (
-                <PendingSendTurn held={send} key={send.id} sends={sends} />
-              ))}
+              <SendControls.Provider value={sends}>
+                <ThreadPrimitive.Messages components={{ AssistantMessage, UserMessage }} />
+              </SendControls.Provider>
             </div>
           </ThreadPrimitive.Viewport>
           {follow.atEnd ? null : (

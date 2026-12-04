@@ -126,10 +126,9 @@ export function stoppable(held: HeldSend | undefined): boolean {
 
 /** What became of a held send: it landed, the server refused it, or the reader dropped its
  *  refusal. */
-export interface HeldSendOutcome {
-  readonly kind: "discarded" | "landed" | "refused";
-  readonly send: HeldSend;
-}
+export type HeldSendOutcome =
+  | { readonly kind: "landed"; readonly send: HeldSend; readonly answer: unknown }
+  | { readonly kind: "discarded" | "refused"; readonly send: HeldSend };
 
 /** What a send that landed wrote, refreshed whether or not its composer is still on screen: the
  *  caches it is named by its own request. */
@@ -618,7 +617,12 @@ export class HeldSends {
     return this.#writes.onOutcome((outcome) => {
       const write = ofKind(outcome.write, composerSend);
       const send = write === undefined ? undefined : heldSend(write);
-      if (send !== undefined) listener({ kind: outcome.kind, send });
+      if (send === undefined) return;
+      listener(
+        outcome.kind === "landed"
+          ? { answer: outcome.answer, kind: "landed", send }
+          : { kind: outcome.kind, send }
+      );
     });
   }
 

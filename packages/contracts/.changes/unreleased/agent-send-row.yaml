@@ -1,0 +1,3 @@
+kind: Added
+body: Agent conversation lists can include an optional `send_request_key` on the browser author's own direct messages and replies, so a pending Send can be matched before its POST answers.
+time: 2026-12-04T09:04:04Z

@@ -1,6 +1,7 @@
 import type { ThreadMessageLike } from "@assistant-ui/react";
 
 import type { Actor } from "../../api/types";
+import type { HeldSend } from "../conversation/held-sends";
 import type { PostDeletion } from "../refs/post-marks";
 
 /**
@@ -33,6 +34,7 @@ export interface DispatchMarks {
   readonly deleted?: PostDeletion;
   readonly dispatch?: true;
   readonly edited?: string;
+  readonly heldSend?: HeldSend;
   readonly model?: string;
   readonly turn?: string;
 }

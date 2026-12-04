@@ -139,6 +139,69 @@ func TestASingleSessionSendWithoutAKeyIsSent(t *testing.T) {
 	}
 }
 
+func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns(t *testing.T) {
+	t.Parallel()
+	sending := make(chan struct{})
+	release, releaseSend := heldUntilReleased(t)
+	var held atomic.Bool
+	listener, _ := newBroadcastListener(t, agentSessions, func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" && held.CompareAndSwap(false, true) {
+			close(sending)
+			<-release
+		}
+		return false
+	})
+	handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	const path = "/api/v1/agents/s1/messages"
+	input := map[string]any{"body": "Same words", "delivery": "aside"}
+	posted := make(chan *httptest.ResponseRecorder, 1)
+	go func() { posted <- postAgentMessageKeyed(t, handler, "s1", input, "alice", "press-1") }()
+	testwait.Receive(t, "the first delivery to reach the listener", sending)
+
+	read := func(login string) []agentConversationRead {
+		t.Helper()
+		res := dispatchRequest(t, handler, http.MethodGet, path, nil, login)
+		if res.Code != http.StatusOK {
+			t.Fatalf("%s's conversation: status=%d body=%s", login, res.Code, res.Body.String())
+		}
+		return decodeBody[[]agentConversationRead](t, res)
+	}
+	alice := read("alice")
+	if len(alice) != 1 || alice[0].Message.SendRequestKey == nil || *alice[0].Message.SendRequestKey != "press-1" {
+		t.Fatalf("the author's read before POST answers: %#v, want one correlated message", alice)
+	}
+	id := alice[0].Message.ID
+	bob := read("bob")
+	if len(bob) != 1 || bob[0].Message.ID != id || bob[0].Message.SendRequestKey != nil {
+		t.Fatalf("another person's read: %#v, want message %s without a key", bob, id)
+	}
+
+	releaseSend()
+	first := testwait.Receive(t, "the first send's answer", posted)
+	if first.Code != http.StatusCreated || strings.Contains(first.Body.String(), "send_request_key") ||
+		decodeBody[model.Message](t, first).ID != id {
+		t.Fatalf("first send: status=%d body=%s, want message %s without a key", first.Code, first.Body.String(), id)
+	}
+	second := postAgentMessageKeyed(t, handler, "s1", input, "alice", "press-2")
+	if second.Code != http.StatusCreated {
+		t.Fatalf("second send: status=%d body=%s", second.Code, second.Body.String())
+	}
+	id2 := decodeBody[model.Message](t, second).ID
+	if id2 == id {
+		t.Fatalf("the second send reused the first message's id %s", id)
+	}
+	want := map[string]string{id: "press-1", id2: "press-2"}
+	alice = read("alice")
+	if len(alice) != len(want) {
+		t.Fatalf("the author's read after both sends: %#v, want two messages", alice)
+	}
+	for _, row := range alice {
+		if key := row.Message.SendRequestKey; key == nil || *key != want[row.Message.ID] {
+			t.Fatalf("message %s has correlation %v, want %q", row.Message.ID, key, want[row.Message.ID])
+		}
+	}
+}
+
 // A repeat of one send - a double press, a retry after a 5xx or a timeout - is answered the
 // message the first request made, with its deliveries, and the session is handed it once.
 func TestARepeatedKeyAnswersTheMessageItMadeAndDeliversOnce(t *testing.T) {

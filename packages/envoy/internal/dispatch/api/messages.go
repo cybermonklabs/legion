@@ -40,6 +40,7 @@ type createMessageInput struct {
 	Delivery       *string      `json:"delivery"`
 	Urgency        *string      `json:"urgency"`
 	Actor          *model.Actor `json:"actor"`
+	sendRequestKey *string
 }
 
 // messageRead is one conversation as a route answers it: its root message and every message
@@ -52,6 +53,18 @@ type messageRead struct {
 	// unreadDirectRepliesCTE: the one definition the count reads too, so a client never
 	// re-derives it from timestamps. Only the agent-conversation list sets it.
 	Unread bool `json:"unread,omitempty"`
+}
+
+// agentConversationMessage is a stored message with its optional correlation for its author.
+type agentConversationMessage struct {
+	shapedMessage
+	SendRequestKey *string `json:"send_request_key,omitempty" doc:"The request key of the viewer's own direct Send."`
+}
+
+type agentConversationRead struct {
+	Message agentConversationMessage   `json:"message"`
+	Replies []agentConversationMessage `json:"replies"`
+	Unread  bool                       `json:"unread,omitempty"`
 }
 
 func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
@@ -149,6 +162,11 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	// Only the browser's own Send has a transcript row to correlate. Take the key from
+	// the claim, not the body or a header the keyed-write layer did not accept.
+	if claim, ok := r.Context().Value(requestKeyClaimKey{}).(requestKeyClaim); ok && actor.Act == nil && claim.login == actor.ID {
+		messageInput.sendRequestKey = &claim.key
 	}
 	message, _, err := s.createStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor)
 	if err != nil {
@@ -535,9 +553,9 @@ func (s *server) createStoredMessage(
 		}
 		graphstore.QueueNodes(b, messageNode)
 		b.Queue("", `
-			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt)
+			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at, send_request_key)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt, input.sendRequestKey)
 		// The recovery point right after its message and before the event append: a repeat that
 		// took the key over meanwhile refuses it, and this transaction rolls back.
 		if err := queueRequestKeyRecovery(ctx, b, messageRecovery{MessageID: messageID, Delivery: delivery}); err != nil {
@@ -1170,11 +1188,11 @@ const agentConversationRootsCTE = `
 		-- names (message_deliveries_session). An OR spanning messages and message_deliveries can
 		-- use neither index, and Postgres reads every root there is.
 		candidates as (
-			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
+			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, m.send_request_key
 			from messages m
 			where m.in_reply_to is null and m.target = 'session:' || $3::text
 			union
-			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
+			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, m.send_request_key
 			from messages m
 			join message_deliveries d on d.message_id = m.id
 			where m.in_reply_to is null and d.session_id = $3::text
@@ -1196,7 +1214,7 @@ const agentConversationRootsCTE = `
 		roots as (
 			select c.id::text as id, c.issue_key, c.author, c.body, c.target,
 			       c.in_reply_to::text as in_reply_to, c.broadcast_id, c.created_at, c.replies_to_block,
-			       c.edited_at, c.deleted_at, c.deleted_by,
+			       c.edited_at, c.deleted_at, c.deleted_by, c.send_request_key,
 			       greatest(c.created_at, activity.latest) as moved,
 			       unread.root_id is not null as unread
 			from candidates c
@@ -1243,7 +1261,7 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 // messageColumns and then unread, and answers each root it selects as a thread (its deliveries
 // and every reply) as who may see it, carrying its own unread verdict, in the order the query
 // selects them.
-func (s *server) readAgentConversations(ctx context.Context, who model.Actor, query string, args []any, trees bool) ([]messageRead, error) {
+func (s *server) readAgentConversations(ctx context.Context, who model.Actor, query string, args []any, trees bool) ([]agentConversationRead, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -1264,16 +1282,32 @@ func (s *server) readAgentConversations(ctx context.Context, who model.Actor, qu
 		return nil, err
 	}
 	rows.Close()
-	result, err := s.hydrateMessageThreads(ctx, who, roots, trees)
+	reads, err := s.hydrateMessageThreads(ctx, who, roots, trees)
 	if err != nil {
 		return nil, err
 	}
-	// Only this list has an unread verdict to carry; a root the query left out of the map is
-	// read, which `json:"unread,omitempty"` omits.
-	for index := range result {
-		result[index].Unread = unread[result[index].Message.ID]
+	result := make([]agentConversationRead, len(reads))
+	for index, read := range reads {
+		replies := make([]agentConversationMessage, len(read.Replies))
+		for i, reply := range read.Replies {
+			replies[i] = agentConversationMessageFor(reply, who)
+		}
+		result[index] = agentConversationRead{
+			Message: agentConversationMessageFor(read.Message, who),
+			Replies: replies,
+			Unread:  unread[read.Message.ID],
+		}
 	}
 	return result, nil
+}
+
+// Only the author's browser reads the correlation. It never reaches events or delivery.
+func agentConversationMessageFor(message shapedMessage, who model.Actor) agentConversationMessage {
+	result := agentConversationMessage{shapedMessage: message}
+	if who.Act == nil && message.Author.Kind == "user" && message.Author.ID == who.ID {
+		result.SendRequestKey = message.Message.SendRequestKey
+	}
+	return result
 }
 
 func (s *server) loadMessage(ctx context.Context, q queryer, issueKey, id string) (model.Message, error) {
@@ -1311,7 +1345,7 @@ func insertedMessage(id string, issueKey *string, author []byte, input createMes
 }
 
 // messageColumns is the messages select list scanMessage reads, in scan order.
-const messageColumns = `id::text, issue_key, author, body, target, in_reply_to::text, broadcast_id::text, created_at, replies_to_block, edited_at, deleted_at, deleted_by`
+const messageColumns = `id::text, issue_key, author, body, target, in_reply_to::text, broadcast_id::text, created_at, replies_to_block, edited_at, deleted_at, deleted_by, send_request_key`
 
 // scanMessage decodes one messageColumns row; extra receives any columns selected after them.
 func scanMessage(row pgx.Row, extra ...any) (model.Message, error) {
@@ -1320,7 +1354,7 @@ func scanMessage(row pgx.Row, extra ...any) (model.Message, error) {
 	var deletedAt *time.Time
 	dest := append([]any{
 		&message.ID, &message.IssueKey, &author, &message.Body, &message.Target, &message.InReplyTo, &message.BroadcastID, &message.CreatedAt, &message.RepliesToBlock,
-		&message.EditedAt, &deletedAt, &deletedBy,
+		&message.EditedAt, &deletedAt, &deletedBy, &message.SendRequestKey,
 	}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return model.Message{}, err
@@ -1350,10 +1384,10 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs 
 	}
 	rows, err := q.Query(ctx, `
 		with recursive replies as (
-			select id, issue_key, author, body, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, in_reply_to as seed_id
+			select id, issue_key, author, body, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, send_request_key, in_reply_to as seed_id
 			from messages where in_reply_to = any($1::uuid[])
 			union all
-			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, r.seed_id
+			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, m.send_request_key, r.seed_id
 			from messages m join replies r on m.in_reply_to = r.id
 		)
 		select `+messageColumns+`, seed_id::text

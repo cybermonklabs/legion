@@ -3,11 +3,18 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
-import { isShellCommandReport } from "@legion/contracts/agent-stream";
+import type {
+  AgentConversationRead,
+  AgentStreamCommand,
+  MessageDeliveryMode,
+} from "@legion/contracts";
+import {
+  isShellCommandReport,
+  SHELL_COMMAND_REPORT_SEPARATOR,
+} from "@legion/contracts/agent-stream";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo } from "react";
 
-import type { Message, MessageRead } from "../../api/types";
+import type { Message } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
@@ -28,6 +35,7 @@ import {
 } from "./dispatch-marks";
 import { type LivePlace, useLiveViews } from "./live-views";
 import { storedMessages } from "./stored-messages";
+import { useSendRows } from "./use-send-rows";
 
 /** Who wrote a stored message, when it was not the viewer: its author as Dispatch recorded it
  *  (a session's stamped title with it, for `AgentName` to name it by), and its issue if any. */
@@ -126,13 +134,25 @@ export function AgentRuntimeThread({
   /** Holds the composer's Send while a model or thinking switch awaits the session. */
   sendDisabled: boolean;
   sessionId: string;
-  stored: readonly MessageRead[];
+  stored: readonly AgentConversationRead[];
   /** The signed-in human's login: their own messages read as theirs, every other one names its
    *  author. */
   viewer: string | undefined;
 }): ReactNode {
+  const storedRows = useMemo(() => storedMessages(stored), [stored]);
+  const stream = useMemo(() => toThreadMessages(conversation), [conversation]);
+  const turns = useMemo(() => dispatchTurns(conversation), [conversation]);
+  const { buffered, byMessage, posted, slots } = useSendRows(
+    sends.pending,
+    storedRows,
+    stream,
+    turns,
+    sessionId,
+    viewer
+  );
   const messages = useMemo(() => {
-    const messagesOfReads = storedMessages(stored);
+    const messagesOfReads = posted.length === 0 ? storedRows : [...storedRows, ...posted];
+    const local = new Map<string, KeyedMessage>();
     // A person's direct message the session took as its own user turn is in the stream too,
     // normally tagged with its Dispatch id: then it shows once, where the session took it, still
     // naming whoever wrote it. An untagged one is returned unchanged and its stored copy is never
@@ -149,34 +169,76 @@ export function AgentRuntimeThread({
         .filter((message) => message.author.kind === "user")
         .map((message) => [message.id, message])
     );
-    const turns = dispatchTurns(conversation);
+    function place(message: KeyedMessage, storedId: string, timeline: KeyedMessage[]): void {
+      const slot = byMessage.get(storedId);
+      if (slot === undefined) {
+        timeline.push(message);
+      } else {
+        local.set(slot.id, {
+          ...message,
+          createdAt: slot.createdAt,
+          id: slot.id,
+          metadata: { custom: { ...message.metadata?.custom, heldSend: slot.held, turn: slot.id } },
+        });
+      }
+    }
     const taken = new Set<string>();
     // The `!` messages whose report the stream took over. The plugin posts that report twice -
     // this frame, and the reply on Dispatch every message to a session gets - so the stored
     // reply to one of these is the same text again, and the view draws it nowhere.
     const reported = new Set<string>();
-    const streamed = toThreadMessages(conversation).map((message) => {
-      const turn = turns.get(message.id ?? "");
-      const source = byID.get(turn?.dispatchMessageId ?? "");
-      if (turn === undefined || source === undefined) return message;
+    const streamed: KeyedMessage[] = [];
+    for (const message of stream) {
+      if (buffered.has(message.id)) continue;
+      const turn = turns.get(message.id);
+      const source = turn === undefined ? undefined : byID.get(turn.dispatchMessageId);
+      if (turn === undefined || source === undefined) {
+        streamed.push(message);
+        continue;
+      }
       // One read of the rule for this turn: it says both that the streamed turn replaces the
       // stored copy and, for a `!` report, that the session's reply saying it again is drawn
       // nowhere.
       const takeover = takesOverStored(turn, source.body);
-      if (takeover === "no") return message;
+      if (takeover === "no") {
+        streamed.push(message);
+        continue;
+      }
+      const localSend = byMessage.has(source.id);
+      if (localSend && taken.has(source.id)) continue;
       taken.add(source.id);
       if (takeover === "report") reported.add(source.id);
       // The streamed turn keeps the key the stored copy would have had, so it is one turn under
       // one key for `useLiveFollow` whether the reader sees this frame or, after a rebuild that
       // dropped it, the stored copy below under that same `dispatch:<id>` id.
-      return {
-        ...message,
-        metadata: dispatchMetadata({
-          author: otherAuthor(source, viewer),
-          turn: dispatchId(source.id),
-        }),
-      };
-    });
+      // Keep the person's Markdown in its original part when the stream only splits the text
+      // differently or appends a shell report. A different representation (e.g. pictures
+      // replaced by placeholders) still renders as the stream supplied it.
+      let content = message.content;
+      if (localSend && turn.text === source.body) {
+        content = [{ text: source.body, type: "text" }];
+      } else if (localSend && takeover === "report") {
+        content = [
+          { text: source.body, type: "text" },
+          {
+            text: turn.text.slice(source.body.length + SHELL_COMMAND_REPORT_SEPARATOR.length),
+            type: "text",
+          },
+        ];
+      }
+      place(
+        {
+          ...message,
+          content,
+          metadata: dispatchMetadata({
+            author: otherAuthor(source, viewer),
+            turn: dispatchId(source.id),
+          }),
+        },
+        source.id,
+        streamed
+      );
+    }
     // The session's own reply to a `!` message whose report the stream already took over: the
     // same text a third time, so the reader meets it nowhere.
     const answersReportedCommand = (message: Message): boolean =>
@@ -190,42 +252,61 @@ export function AgentRuntimeThread({
     // stream's times are whole milliseconds, so the merge below compares milliseconds; the stored
     // messages carry microseconds, so they are put in time order first, and the stable merge keeps
     // that order between two stored messages in one millisecond.
-    const dispatch: KeyedMessage[] = messagesOfReads
+    const dispatch: KeyedMessage[] = [];
+    const orderedStored = messagesOfReads
       .filter((message) => !taken.has(message.id) && !answersReportedCommand(message))
-      .sort((left, right) => compareTimestamps(left.created_at, right.created_at))
-      .map((message) => {
-        const content = [{ text: message.body, type: "text" as const }];
-        const createdAt = new Date(message.created_at);
-        const id = dispatchId(message.id);
-        // A deleted message's body is cleared, and an edited one carries the time of the edit:
-        // the turn reads both from the marks and draws the deleted line where the text was.
-        const deleted = postDeletion(message);
-        const corrected = {
-          ...(deleted === null ? {} : { deleted }),
-          ...(message.edited_at === null ? {} : { edited: message.edited_at }),
-        };
-        if (message.author.kind === "session" && message.author.id === sessionId) {
-          return {
-            content,
-            createdAt,
-            id,
-            metadata: dispatchMetadata({ ...corrected, dispatch: true }),
-            role: "assistant" as const,
-            status: { reason: "stop", type: "complete" } as const,
-          };
-        }
-        return {
+      .sort((left, right) => compareTimestamps(left.created_at, right.created_at));
+    for (const message of orderedStored) {
+      const content = [{ text: message.body, type: "text" as const }];
+      const createdAt = new Date(message.created_at);
+      const id = dispatchId(message.id);
+      // A deleted message's body is cleared, and an edited one carries the time of the edit:
+      // the turn reads both from the marks and draws the deleted line where the text was.
+      const deleted = postDeletion(message);
+      const corrected = {
+        ...(deleted === null ? {} : { deleted }),
+        ...(message.edited_at === null ? {} : { edited: message.edited_at }),
+      };
+      if (message.author.kind === "session" && message.author.id === sessionId) {
+        dispatch.push({
+          content,
+          createdAt,
+          id,
+          metadata: dispatchMetadata({ ...corrected, dispatch: true }),
+          role: "assistant",
+          status: { reason: "stop", type: "complete" },
+        });
+        continue;
+      }
+      place(
+        {
           content,
           createdAt,
           id,
           metadata: dispatchMetadata({ ...corrected, author: otherAuthor(message, viewer) }),
-          role: "user" as const,
-        };
-      });
-    return [...streamed, ...dispatch].sort(
+          role: "user",
+        },
+        message.id,
+        dispatch
+      );
+    }
+    // A local row occupies that same ordered slot with or without an authoritative copy.
+    // Build these in press order, apart from the streamed and stored timelines.
+    const sends = Array.from(
+      slots.values(),
+      (slot): KeyedMessage =>
+        local.get(slot.id) ?? {
+          content: [{ text: slot.body, type: "text" }],
+          createdAt: slot.createdAt,
+          id: slot.id,
+          metadata: dispatchMetadata({ heldSend: slot.held }),
+          role: "user",
+        }
+    );
+    return [...streamed, ...dispatch, ...sends].sort(
       (left, right) => (left.createdAt?.getTime() ?? 0) - (right.createdAt?.getTime() ?? 0)
     );
-  }, [conversation, sessionId, stored, viewer]);
+  }, [buffered, byMessage, posted, sessionId, slots, storedRows, stream, turns, viewer]);
 
   // `MountedLiveViews` keys each view by its session, so this component never outlives a move to
   // another session - the shell mounts one of it per session - and a view that sleeps is
