@@ -54,7 +54,6 @@ class _SameOriginRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class ReadOnlyDispatch:
-    """GET-only client of one Dispatch server."""
 
     def __init__(self, base=None, token=None, timeout=120.0, user_agent=None):
         base = base or os.environ.get("DISPATCH_URL")
@@ -67,11 +66,9 @@ class ReadOnlyDispatch:
         self.opener = urllib.request.build_opener(_SameOriginRedirect())
 
     def get(self, path, tries=5):
-        """GET path and decode its JSON, retrying a transport error or a 5xx."""
         return self._get(path, tries, json.load)
 
     def get_bytes(self, path, tries=5):
-        """GET path and return its response bytes without decoding them."""
         return self._get(path, tries, lambda answer: answer.read())
 
     def _get(self, path, tries, decode):
@@ -101,7 +98,6 @@ class ReadOnlyDispatch:
         raise DispatchUnanswered(path, status, last)
 
     def paged(self, path, key, limit=200):
-        """Every row of a route that pages with limit and offset."""
         rows, offset = [], 0
         joiner = "&" if "?" in path else "?"
         while True:
@@ -114,7 +110,6 @@ class ReadOnlyDispatch:
 
 
 class DispatchRefused(Exception):
-    """An HTTP response that the client will not retry."""
 
     def __init__(self, status, body):
         super().__init__(f"{status}: {body}")
