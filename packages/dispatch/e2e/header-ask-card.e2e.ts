@@ -111,6 +111,7 @@ import {
   TALL_DOCUMENT_STEPS,
   WORDS_AFTER_REFERENCE,
 } from "./header-ask-card-seed";
+import { openDrawerRow } from "./inbox-drawer";
 import {
   dragDividerTo,
   inboxPane,
@@ -238,19 +239,6 @@ async function openInboxItem(page: Page, askId: string): Promise<void> {
     askId,
     page.locator(`[data-ask-card="${askId}"] [data-ask-body]`).first()
   );
-}
-
-/** Opens the drawer's row `rowId` so it draws its card: in the drawer one row is open at a
- *  time, and every other row is the short row with its mark checkbox (the design's Part 2,
- *  9.1; row 58). The drawer itself is open before this is called. */
-async function openDrawerRow(page: Page, rowId: string): Promise<void> {
-  const row = page.locator(`[data-testid="inbox-drawer"] [data-inbox-row="${rowId}"]`).first();
-  await expect(row, `the drawer's row ${rowId}`).toBeVisible();
-  await row.locator("time").first().click();
-  await expect(
-    row.locator("[data-ask-card]").first(),
-    `the drawer's row ${rowId}, opened as its card`
-  ).toBeVisible();
 }
 
 /** The space above the ask body: from the item's surface (the reading view below 1280 px, the
@@ -586,6 +574,14 @@ const AUDITED = ROOTS.join(", ");
 
 /** What the audits count as a control: each a person presses or types into. */
 const CONTROLS = "button, a[role='button'], select, input, [role='button']";
+
+/** Besides the audited parts, the places the glue check reads for a space the words hold and the
+ *  layout drew as none: the approval link's "spec.md, version 22" inside a card, and the
+ *  Dashboard's "Show the next five · 29 left". Below 80 rem under a finger every link and button
+ *  is an inline flex box (`styles.css`), which drops the edge spaces of each child of it, and
+ *  both lines lost theirs (the triage's item 24). The check reads them for that loss alone, so
+ *  they are no roots: the other audits read the parts `ROOTS` names. */
+const GLUED_PARTS = "[data-ask-approval-link], [data-dashboard-more]";
 
 /** Every control the height audit reads: each design control, and each control inside the roots
  *  that is not one, so a control the part did not restyle is read too. */
@@ -2943,6 +2939,11 @@ interface Landmark {
 
 /** One surface of R1: how it is opened, and its landmarks at a width. */
 interface Surface {
+  /** Whether the glue check alone reads this surface: the Dashboard of real length is here for
+   *  the words its own control glues (the triage's item 24), and the parts the other audits
+   *  read - a card's head, a control's height, a box's content - they read on the fourteen
+   *  surfaces of R1, where each is this part's to answer for. */
+  glueOnly?: boolean;
   landmarks: (width: number) => Landmark[];
   name: string;
   /** Opens the surface at the window's width, and waits for what today's page draws there. */
@@ -2956,7 +2957,7 @@ interface Surface {
  *  block's card draws no head, since the block's own frame draws the kind and the question (the
  *  design's 9.1). */
 function surfaces(page: Page, seeds: R1Seeds): Surface[] {
-  const { anchored, approval, approvalOfTwo, decision, question, root } = seeds;
+  const { anchored, approval, approvalOfTwo, decision, longDashboard, question, root } = seeds;
   const head = "[data-ask-card-head]";
   const paneHead = (card: string, width: number) =>
     `${card} :is(${width < 768 ? `${head}, [data-ask-card-actions]` : head})`;
@@ -3089,6 +3090,18 @@ function surfaces(page: Page, seeds: R1Seeds): Surface[] {
       },
     },
     {
+      // A Dashboard of real length, as INFRA-481's own is: more waits on the reader there than
+      // the list draws at once, so it draws "Show the next five · N left" under the items.
+      // That control and the approval link above it are the two places of these surfaces where
+      // the page's own words meet a value, and below 80 rem under a finger their edge spaces
+      // were drawn as none (the triage's item 24), which the glue check reads here. Its
+      // landmark is the card the Dashboard draws, which every width draws.
+      glueOnly: true,
+      landmarks: () => [{ selector: `[data-testid^="dashboard-item-"] [data-ask-card] ${head}` }],
+      name: "a Dashboard of real length",
+      open: () => issuePage(`/issues/${longDashboard.issueKey}/dashboard?issue_page=new`),
+    },
+    {
       landmarks: () => [{ selector: `${block} [data-ask-card]` }],
       name: "an ask block in a document",
       open: async () => {
@@ -3112,7 +3125,7 @@ async function settle(page: Page, surface: Surface): Promise<void> {
 const LANDMARK_WAIT = 3_000;
 
 test("audit: the audits open every surface of R1 @phone", async ({ page }) => {
-  // Fourteen surfaces at each of three widths, each loaded and let go quiet, and each landmark a
+  // Fifteen surfaces at each of three widths, each loaded and let go quiet, and each landmark a
   // build has still to draw waits LANDMARK_WAIT: five times the work of a row of the budget.
   test.setTimeout(300_000);
   const seeds = await seedR1Shapes();
@@ -3143,12 +3156,13 @@ test("audit: the audits open every surface of R1 @phone", async ({ page }) => {
 /** A script check of the design's Part 5 (22.3) that reads every element of the audited parts. */
 type ScriptCheck = "dots" | "glued" | "icons" | "overflow" | "spacing" | "type";
 
-/** What `check` finds off the design language in the parts the audits read (`AUDITED`): one line
- *  for each element, naming it, the part of the page it stands in and the value it breaks the
- *  rule with; the same line found more than once says how many times. */
+/** What `check` finds off the design language in the parts the audits read (`AUDITED`, and
+ *  `GLUED_PARTS` for the glue check): one line for each element, naming it, the part of the page
+ *  it stands in and the value it breaks the rule with; the same line found more than once says
+ *  how many times. */
 async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
   return page.evaluate(
-    ({ check, controls, roots, scale, sizes }) => {
+    ({ check, controls, glued, roots, scale, sizes }) => {
       const counts = new Map<string, number>();
       const report = (line: string) => counts.set(line, (counts.get(line) ?? 0) + 1);
       // What a screen reader alone reads stands in a 1 px box that clips it (`sr-only`): it is in
@@ -3277,7 +3291,13 @@ async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
       if (check === "glued") {
         // A space, or a punctuation mark: "·", "…", a comma, a bracket, a dash.
         const spaced = /[\s\p{P}]/u;
-        for (const root of tops) {
+        // The audited parts, and beside them the places `GLUED_PARTS` names that stand outside
+        // them: the Dashboard's "Show the next five" is drawn under the list, in no root.
+        const walked = [...tops];
+        for (const part of document.querySelectorAll(glued)) {
+          if (part.closest(roots) === null) walked.push(part);
+        }
+        for (const root of walked) {
           let before: { node: Node; rect: DOMRect; text: string } | undefined;
           const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
           for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
@@ -3303,16 +3323,18 @@ async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
               const shared =
                 Math.min(first.bottom, before.rect.bottom) - Math.max(first.top, before.rect.top);
               const oneLine = shared > Math.min(first.height, before.rect.height) / 2;
-              // A space the byline's own words hold at a join, drawn as none: a flex item
-              // drops the white space at its own edges, and the card's byline read
-              // "INFRA-1196· asked6 hours ago" on every surface (step 9's review, fix 2). The
-              // words say there is a space there, so one must be drawn - by the space itself,
-              // or by the gap the line gives its parts. The same loss stands elsewhere on
-              // these surfaces (an approval's documents, a thread's "N replies", a reply's own
-              // byline), each its own fix, so the rule reads the card's byline alone until
-              // they are made.
+              // A space the words hold at a join, drawn as none: a flex item drops the white
+              // space at its own edges, and below 80 rem under a finger every link and button
+              // is one (`styles.css`). The card's byline read "INFRA-1196· asked6 hours ago"
+              // on every surface (step 9's review, fix 2), the approval link
+              // "spec.md, version22" and the Dashboard's control "Show the next five· 29 left"
+              // (the triage's item 24). The words say there is a space there, so one must be
+              // drawn - by the space itself, or by the gap the line gives its parts. The same
+              // loss stands elsewhere on these surfaces (an approval's documents, a thread's
+              // "N replies", a reply's own byline), each its own fix, so the rule reads these
+              // parts until they are made.
               const held =
-                parent.closest("[data-ask-byline]") !== null &&
+                parent.closest(`[data-ask-byline], ${glued}`) !== null &&
                 (/\s$/u.test(before.text) || /^\s/u.test(text));
               if (oneLine && Math.abs(gap) < 2 && held) {
                 report(
@@ -3460,7 +3482,7 @@ async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
       );
       return found.length > 40 ? [...found.slice(0, 40), `and ${found.length - 40} more`] : found;
     },
-    { check, controls: CONTROLS, roots: AUDITED, scale: SCALE, sizes: SIZES }
+    { check, controls: CONTROLS, glued: GLUED_PARTS, roots: AUDITED, scale: SCALE, sizes: SIZES }
   );
 }
 
@@ -3482,12 +3504,14 @@ for (const width of WIDTHS) {
   test(`audit: every control's height is the design language's control height for its width at ${width}${tags}`, async ({
     page,
   }) => {
-    // Fourteen surfaces, each loaded and let go quiet before it is read.
+    // The fourteen surfaces of R1, each loaded and let go quiet before it is read; the glue
+    // check's own fifteenth is not one of them (`Surface.glueOnly`).
     test.slow();
     const seeds = await seedR1Shapes();
     await at(page, width);
     const touch = test.info().project.use.hasTouch === true;
     for (const surface of surfaces(page, seeds)) {
+      if (surface.glueOnly === true) continue;
       await settle(page, surface);
       const off = (await controlsOf(page, AUDITED_CONTROLS))
         .filter((control) =>
@@ -3520,11 +3544,13 @@ for (const width of WIDTHS) {
 
   for (const [title, check] of SCRIPT_CHECKS) {
     test(`${title} at ${width}${tags}`, async ({ page }) => {
-      // Fourteen surfaces, each loaded and let go quiet before it is read.
+      // The fourteen surfaces of R1, and for the glue check the fifteenth beside them, each
+      // loaded and let go quiet before it is read.
       test.slow();
       const seeds = await seedR1Shapes();
       await at(page, width);
       for (const surface of surfaces(page, seeds)) {
+        if (surface.glueOnly === true && check !== "glued") continue;
         await settle(page, surface);
         expect.soft(await findings(page, check), `${surface.name} at ${width} px`).toEqual([]);
       }
@@ -3532,11 +3558,12 @@ for (const width of WIDTHS) {
   }
 
   test(`audit: no surface scrolls sideways at ${width}${tags}`, async ({ page }) => {
-    // Fourteen surfaces, each loaded and let go quiet before it is read.
+    // The fourteen surfaces of R1, each loaded and let go quiet before it is read.
     test.slow();
     const seeds = await seedR1Shapes();
     await at(page, width);
     for (const surface of surfaces(page, seeds)) {
+      if (surface.glueOnly === true) continue;
       await settle(page, surface);
       await assertFits(page);
     }
@@ -9187,6 +9214,21 @@ test("row 43: today's sidebar draws the claim as the row's value, uncut, with no
     }),
     "the claim leaves a · alone on a line"
   ).toEqual([]);
+  // The issue key the holder's title ends in is one run, which never breaks inside itself: the
+  // row wraps between the role's words and keeps " · HAC-2397" whole. The Claimed by row drew
+  // "INFRA-" over "4869" (`sidebar-1196-new-1440x900-whole-2.png`; the triage's item 25; the
+  // design's Part 2, 9.3, and Part 5, 22.4 fault 3).
+  expect(
+    await claim.evaluate((element) => {
+      const key = element.querySelector("[data-name-key]");
+      if (key === null) return "the holder's name draws no key of its own";
+      const range = document.createRange();
+      range.selectNodeContents(key);
+      const lines = [...range.getClientRects()].filter((rect) => rect.width > 0).length;
+      return lines === 1 ? "" : `the key stands on ${lines} lines: ${key.textContent ?? ""}`;
+    }),
+    "the claim breaks inside the issue key its holder's title ends in"
+  ).toBe("");
 });
 
 // Step 9's review, fix 13: the sidebar's Review group names every gated document of the tree,
@@ -10898,5 +10940,60 @@ test("row 72: a settled block ask draws Open in document @phone", async ({ page 
       "href",
       new RegExp(`/issues/${seed.issueKey}/artifacts/${seed.documentSlug}`)
     );
+  }
+});
+
+// The triage's item 23 (VIA 8 and VTA HINT, BLOCKING): at 390 px "Ctrl/⌘+Enter sends" was drawn
+// across the answer box's placeholder - "ask a question back" crossing the hint's words
+// (`conversation-1196-today-390x844-whole-2.png`). The design's Part 2, 9.2 row 10b keeps the
+// hint inside the box's own frame and 21.2 rule 10 keeps nothing over another's words: from
+// 768 px up the placeholder takes one line of the two-row box and the hint stands in the corner
+// it leaves; at 390 px the placeholder takes both rows, so the hint stands under the box.
+test("row 73: the answer box's hint never stands over its placeholder @phone", async ({ page }) => {
+  const seed = await seedOpenAsk({ replies: 0 });
+  // The widths of this run: the project's own name decides them, never the page.
+  for (const width of widths()) {
+    const named = `the open question at ${width} px`;
+    await at(page, width);
+    await openInboxItem(page, seed.askId);
+    const card = inboxCard(page, seed.askId);
+    await expect(
+      card.locator("[data-send-hint]").first(),
+      `${named}: the hint in the answer box`
+    ).toHaveText(ASK_FORM_WORDS.key_sends);
+    // The two boxes as they are drawn: the hint's own, and the box it belongs to.
+    const place = await card.evaluate((root) => {
+      const hint = root.querySelector("[data-send-hint]")?.getBoundingClientRect();
+      const box = root.querySelector("[data-ask-answer]")?.getBoundingClientRect();
+      if (hint === undefined || box === undefined) return undefined;
+      const edge = (one: DOMRect, other: DOMRect) => ({
+        across: Math.min(one.right, other.right) - Math.max(one.left, other.left),
+        down: Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top),
+      });
+      const shared = edge(hint, box);
+      const said = (rect: DOMRect) =>
+        `${Math.round(rect.left)}..${Math.round(rect.right)} by ${Math.round(rect.top)}..${Math.round(rect.bottom)}`;
+      return {
+        inside:
+          hint.left >= box.left - 1 &&
+          hint.right <= box.right + 1 &&
+          hint.top >= box.top - 1 &&
+          hint.bottom <= box.bottom + 1,
+        over: shared.across > 1 && shared.down > 1,
+        where: `the hint at ${said(hint)}, the box at ${said(box)}`,
+      };
+    });
+    if (place === undefined) throw new Error(`${named}: the answer box and its hint are drawn`);
+    if (width < 768) {
+      expect(
+        place.over,
+        `${named}: the hint is drawn over the box, where the placeholder's words stand; ${place.where}`
+      ).toBe(false);
+    } else {
+      expect(
+        place.inside,
+        `${named}: the hint stands in the box's own corner; ${place.where}`
+      ).toBe(true);
+    }
   }
 });

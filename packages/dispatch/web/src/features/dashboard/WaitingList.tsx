@@ -12,6 +12,7 @@ import {
 import {
   cardPaths,
   decisionPlace,
+  excerptWords,
   fromDecision,
   withStatementTexts,
 } from "../decision-card/adapters";
@@ -169,8 +170,12 @@ function DecisionItem({
   const { reads, tree: headingTree, words: name } = useDecisionHeadingWords(decision, source);
   const shown = useMemo(
     () =>
+      // The words of the stored excerpt, and where the server cut it at its cap, ending after a
+      // whole word with "…" (`excerptWords`): the statement read "…three routes o" on today's
+      // Dashboard, cut inside a word with no ellipsis (the triage's item 18; the design's Part
+      // 5, 21.2 rule 4).
       withStatementTexts(fromDecision(decision), (reference) => ({
-        text: names.excerptOf(reference),
+        text: excerptWords(names.excerptOf(reference)),
       })),
     [decision, names]
   );
@@ -342,6 +347,7 @@ export function WaitingList({
       {left > 0 ? (
         <button
           className={`rounded-lg border px-3 py-1 text-sm font-medium ${pageLineBorder} ${pageMutedText}`}
+          data-dashboard-more=""
           onClick={onMore}
           type="button"
           {...pageChrome}

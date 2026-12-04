@@ -83,6 +83,26 @@ export function blockWords(name: string): string {
   return lines.join("\n").trim();
 }
 
+/** How many runes the server cuts a stored excerpt at (`ReferenceTarget.name`;
+ *  `issue-page/target-naming.ts`). An excerpt as long as that was cut there, in the middle of
+ *  whatever word stood at the cap. */
+const EXCERPT_RUNES = 480;
+
+/**
+ * The words of a stored excerpt as a reader reads a cut: an excerpt the server cut at its cap
+ * ends after a whole word, with "…" (the design's Part 5, 21.2 rule 4, "it ends in '…' after
+ * whole words where it can"; the triage's item 18, a Dashboard statement drawn as "…three
+ * routes o"). An excerpt shorter than the cap is whole and is given back as it stands, and one
+ * holding no space is cut at the cap, since there is no whole word to end on.
+ */
+export function excerptWords(name: string): string {
+  const runes = [...name];
+  if (runes.length < EXCERPT_RUNES) return name;
+  const cut = runes.slice(0, EXCERPT_RUNES).join("");
+  const lastSpace = cut.search(/\s\S*$/u);
+  return `${(lastSpace > 0 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
+}
+
 /** The blocks of a decision's text below its heading, as the browser splits a text whose answer
  *  carried no reading of it - a pod of the build before this one serves none during a rolling
  *  deploy: by its blank lines, each block trimmed, an empty one and a heading left out. The

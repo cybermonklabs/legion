@@ -34,7 +34,7 @@ export function AskApprovalLink({ ask, marks }: { ask: Ask; marks?: TextMarks })
     { id: ask.id, kind: "ask" }
   );
   return (
-    <Link className="underline" to={route} {...marks?.pageChrome}>
+    <Link className="underline" data-ask-approval-link="" to={route} {...marks?.pageChrome}>
       {authored(marks, approval.name)}
       {/* `whitespace-pre`: below 80rem under a finger every link is an inline flex box
           (`styles.css`), so each child of it is a flex item and the edge spaces of this text

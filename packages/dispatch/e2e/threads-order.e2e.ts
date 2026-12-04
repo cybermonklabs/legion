@@ -1,7 +1,7 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts";
 import { openAgents } from "./agents";
 import { listMyReplies } from "./api";
-import { drawer } from "./inbox-drawer";
+import { drawer, openDrawerRow } from "./inbox-drawer";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
@@ -201,8 +201,9 @@ test("the Inbox's pane, its reading view and the drawer's card read a thread in 
       await verticalOrder(collapsedParts(body, 4, body.getByRole("textbox", { name: "Reply" })))
     ).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);
 
-    // Below the split width the row opens in place of the list, in the same pane, and the
-    // drawer's row is its own card; both read the same way.
+    // Below the split width the row opens in place of the list, in the same pane, and the row
+    // the drawer opens is its own card (the design's Part 2, 9.1: the drawer's closed rows are
+    // short rows with their mark checkboxes); both read the same way.
     await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await page.goto("/");
     await selectRow(page, id);
@@ -214,6 +215,7 @@ test("the Inbox's pane, its reading view and the drawer's card read a thread in 
     // The drawer's key is bound once sign-in answers, which `openAgents` waits for.
     await openAgents(page);
     await page.keyboard.press("i");
+    await openDrawerRow(page, id);
     const card = drawer(page).locator(`[data-inbox-row="${id}"] [data-inbox-thread-body]`);
     await expect(card).toBeVisible();
     expect(

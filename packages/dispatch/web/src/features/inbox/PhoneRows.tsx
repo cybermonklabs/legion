@@ -100,7 +100,11 @@ function PhoneRowFrame({
           {place === null ? null : (
             <PhoneRowKey onOpen={() => onSelect(rowId(row))} place={place} />
           )}
-          <span className="flex w-4 shrink-0 justify-center" data-inbox-row-urgency="">
+          {/* The urgency's column is as wide as its widest entry, "Blocking", as the list's own
+              row draws it (`Inbox.tsx`'s `ShortRowFrame`; the design's Part 2, 10.1 row 2): a
+              16 px column drew the "High" pill 14 px past its own box at 390 px, which the
+              audit of boxes reads. The name beside it is what gives way. */}
+          <span className="flex w-20 shrink-0 justify-center" data-inbox-row-urgency="">
             <RowUrgencyMark urgency={urgency !== null && isUrgent(urgency) ? urgency : null} />
           </span>
           <time

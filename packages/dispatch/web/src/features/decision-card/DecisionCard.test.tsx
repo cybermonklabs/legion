@@ -147,13 +147,16 @@ test("the text is drawn below its own heading by the caller's renderer", () => {
   }
 });
 
-test("the level of uncertainty and its reason stand under the text", () => {
+// The uncertainty goes with who decided and when, above the text: the design's Part 2, 9.7 row
+// 2 comes before row 3 (the triage's item 18, "A decision record draws its uncertainty after
+// its text").
+test("the level of uncertainty and its reason stand above the text", () => {
   const { card, view } = drawCard(WHOLE);
   try {
     const level = within(card).getByText(DECISION_LINE_WORDS.unsure);
     const reason = within(card).getByText("The index may be slow.");
-    expect(precedes(within(card).getByTestId("decision-words"), level)).toBe(true);
     expect(precedes(level, reason)).toBe(true);
+    expect(precedes(reason, within(card).getByTestId("decision-words"))).toBe(true);
   } finally {
     view.unmount();
   }

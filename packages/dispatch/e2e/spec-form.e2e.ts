@@ -16,7 +16,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { type CliRun, cliSession, runDispatch } from "./dispatch-cli";
-import { drawer, peekTrigger } from "./inbox-drawer";
+import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { inboxAt } from "./inbox-pane-scroll";
 import { watchWrites } from "./keyed-writes";
@@ -368,9 +368,11 @@ test("the person's Approve on the Inbox card of a broken statement under the roo
     await page.setViewportSize({ height: 900, width: CARD_WIDTH });
     // Since INFRA-575 the Inbox page's reading column shows the document under review, and the
     // question's own card - the options, the note field and the refusal - is the drawer's, at
-    // every width. So the card is read there, over another page.
+    // every width. So the card is read there, over another page, in the row a press opens: the
+    // drawer's other rows are short rows with their mark checkboxes (the design's Part 2, 9.1).
     await page.goto("/agents");
     await peekTrigger(page).click();
+    await openDrawerRow(page, tree.asks.card);
     const card = drawer(page).getByTestId(`ask-${tree.asks.card}`);
     await expect(card).toBeVisible();
     // The card answers an approval with its own two controls and no option rows and no Answer
@@ -836,6 +838,8 @@ test("the Inbox card's reason field at 390 px shows a refusal of three findings 
       [three, true],
       [many, false],
     ] as const) {
+      // The drawer opens one row at a time as its card, so each question is opened in turn.
+      await openDrawerRow(page, ask);
       const card = drawer(page).getByTestId(`ask-${ask}`);
       await expect(card).toBeVisible();
       await card.getByRole("button", { exact: true, name: "Approve" }).click();

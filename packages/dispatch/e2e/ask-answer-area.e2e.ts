@@ -9,7 +9,7 @@ import { answerAsk, createAsk, createComment, createIssue, createProject, resolv
 import { expectHosted } from "./ask-blocks-rows";
 import { recordClipboard } from "./clipboard";
 import { documentEditor, indexedBlockAsk } from "./editor";
-import { drawer } from "./inbox-drawer";
+import { drawer, openDrawerRow } from "./inbox-drawer";
 import { askCard, inboxRow, readingView } from "./inbox-pane";
 import { asSession } from "./inbox-threads";
 import { type KeyedWrite, keptWrites, watchWrites } from "./keyed-writes";
@@ -219,13 +219,16 @@ test("one ask header says the same of an open, an answered and a resolved ask wh
       state: ASK_SHARED_WORDS.urgency.med,
     });
 
-    // The Inbox drawer, over whatever page the reader is on, draws the same card.
+    // The Inbox drawer, over whatever page the reader is on, draws the same card in the row it
+    // opens: its closed rows are short rows with their mark checkboxes (the design's Part 2,
+    // 9.1), so the question's own row is pressed open first.
     await page.goto(`/issues/${issue.key}`);
     await page
       .getByRole("button", { name: /^(Open inbox|Peek at the inbox)/ })
       .first()
       .click();
     const inbox = drawer(page);
+    await openDrawerRow(page, open.id);
     await expect(inbox.getByTestId(`ask-${open.id}`)).toBeVisible();
     expect(
       await headerFacts(inbox.getByTestId(`ask-${open.id}`)),

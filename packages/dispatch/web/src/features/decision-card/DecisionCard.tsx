@@ -463,9 +463,11 @@ export function DecisionCard({
             )}
           </p>
         </div>
-        <div className="space-y-2" data-decision-text="">
-          {renderText(text)}
-        </div>
+        {/* The uncertainty stands with who decided and when, above the text: the design's Part
+            2, 9.7 row 2 ("Who decided …, when, and the uncertainty") comes before row 3 ("The
+            decision's text, whole"), and the Dashboard's card drew its level after the text
+            and its statements (`dashboard-2947-1440x900-whole-1.png`; the triage's item
+            18). */}
         {level === undefined && reason === "" ? null : (
           <p className="flex flex-wrap gap-x-2 text-sm" data-decision-level="">
             {level === undefined ? null : (
@@ -480,6 +482,9 @@ export function DecisionCard({
             )}
           </p>
         )}
+        <div className="space-y-2" data-decision-text="">
+          {renderText(text)}
+        </div>
         {decision.links.length === 0 ? null : (
           <ul className="space-y-1 text-sm" data-decision-statements="">
             {decision.links.map((link, index) => (

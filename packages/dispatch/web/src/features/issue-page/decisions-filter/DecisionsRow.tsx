@@ -5,7 +5,6 @@ import type { Actor, Artifact } from "../../../api/types";
 import {
   pageFocusedRow,
   pageKindBullet,
-  pageKindTag,
   pageOwnWordsRule,
   pageWordsText,
 } from "../../../theme/classes";
@@ -305,8 +304,12 @@ export function DecisionsRow({
                   {shape.path === undefined ? (
                     <span {...authorText}>{name}</span>
                   ) : (
+                    // The page's own link look, never the statement kind's teal: a kind is
+                    // said by its mark and its word, never by colour, and this line's link
+                    // read as the passed green's neighbour (the design's Part 5, 21.2 rule 7;
+                    // the triage's item 20).
                     <Link
-                      className={`dispatch-inline-link font-semibold hover:underline ${pageKindTag.statement}`}
+                      className={`dispatch-inline-link font-semibold underline hover:no-underline ${pageInkText}`}
                       tabIndex={-1}
                       to={shape.path}
                       {...authorText}
@@ -362,24 +365,26 @@ export function DecisionsRow({
               author, and an agent's whole session title where the margin names it by its role's
               word alone (ruling 5) - and the control that keeps the body open (R6). The open
               body also draws the rest of a cut text and what each option says beside its name,
-              in their own places above. */}
+              in their own places above.
+
+              Where the question's own card stands on the row, the card says who asked in its
+              byline and holds its own Reply and its "⋯" with the copy handles (the design's
+              Part 2, 9.2 row 4 and 9.3), so the row draws neither under it: the card's Reply
+              stood twice, once in the card and once as a 12 px text control beneath it (the
+              triage's item 19; 21.2 rule 8). The control that keeps the row open is the row's
+              own and stays. */}
           {body ? (
             <div
               className="mt-1 flex min-w-0 flex-col gap-1 text-sm"
               data-node-body=""
               data-pinned={pinned ? "" : undefined}
             >
-              <BodyAuthor author={author} />
+              {cardAsk === undefined ? <BodyAuthor author={author} /> : null}
               <KeepOpen onPin={onPin} pinned={pinned} tabStops={false} />
             </div>
           ) : null}
-          {focused && writer !== undefined ? (
-            <RowActs
-              answersInCard={cardAsk !== undefined}
-              node={node}
-              ownAnswer={ownAnswer}
-              writer={writer}
-            />
+          {focused && writer !== undefined && cardAsk === undefined ? (
+            <RowActs node={node} ownAnswer={ownAnswer} writer={writer} />
           ) : null}
           {report === undefined ? null : (
             <p

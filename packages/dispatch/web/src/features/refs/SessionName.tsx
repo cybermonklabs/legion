@@ -289,23 +289,33 @@ export function SessionAgentName({
   // The page's word for an agent nothing names is the page's own, so inside `NoTooltips` it
   // carries that mark and stands outside the mark of a name somebody was given.
   const fallbackMark = unnamed ? page?.pageChrome : undefined;
-  // On a line the host cuts, the role's words give way and the key stays whole: two parts in
-  // one link, the lead with the cut and the key beside it, each inside the link so the name is
-  // one control and one run of text (`splitKeyTail`). Everywhere else, and for the page's own
-  // word for a session nothing names, the name is one run as it was.
-  const parts = oneLine && fallbackMark === undefined ? splitKeyTail(name) : undefined;
+  // Wherever a title ends in an issue key, the key is a run of its own and never breaks inside
+  // itself: a host that cuts the name (`oneLine`) gives way in the role's words, two parts in
+  // one link, and a host that wraps it keeps " · HAC-1196" together on one line - the Claimed
+  // by row and History drew "INFRA-" over "1149" (`sidebar-1196-new-1440x900-whole-2.png`; the
+  // triage's item 25; the design's Part 2, 9.3 and Part 5, 22.4 fault 3). The page's own word
+  // for a session nothing names is one run as it was.
+  const parts = fallbackMark === undefined ? splitKeyTail(name) : undefined;
+  const cut = oneLine ? parts : undefined;
   const shownName =
     fallbackMark !== undefined ? (
       <span {...fallbackMark}>{name}</span>
     ) : parts === undefined ? (
       name
+    ) : cut === undefined ? (
+      <>
+        {parts.lead}
+        <span className="whitespace-nowrap" data-name-key="">
+          {parts.tail}
+        </span>
+      </>
     ) : (
       <>
         <span className="min-w-0 truncate" data-name-cut="">
-          {parts.lead}
+          {cut.lead}
         </span>
         <span className="shrink-0 whitespace-pre" data-name-key="">
-          {parts.tail}
+          {cut.tail}
         </span>
       </>
     );
@@ -338,7 +348,7 @@ export function SessionAgentName({
     named = (
       <Link
         className={`${inline ? `${linkClass} dispatch-inline-link underline` : linkClass}${
-          parts === undefined ? "" : " inline-flex min-w-0 max-w-full items-baseline align-bottom"
+          cut === undefined ? "" : " inline-flex min-w-0 max-w-full items-baseline align-bottom"
         }`}
         onClick={variant.onNavigate}
         replace={variant.replace === true}
@@ -359,7 +369,7 @@ export function SessionAgentName({
   return (
     <span
       className={`${className === undefined ? AGENT_SPAN_CLASS : `${AGENT_SPAN_CLASS} ${className}`}${
-        parts === undefined ? "" : " inline-flex max-w-full items-baseline"
+        cut === undefined ? "" : " inline-flex max-w-full items-baseline"
       }`}
       data-agent-name={sessionId}
       data-agent-state={state}

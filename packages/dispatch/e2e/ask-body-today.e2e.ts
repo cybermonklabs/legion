@@ -38,7 +38,7 @@ import {
 import { literal } from "./dashboard-support";
 import { documentEditor } from "./editor";
 import { focusLabel } from "./focus";
-import { drawer, peekTrigger } from "./inbox-drawer";
+import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import {
   backToList,
   inboxPane,
@@ -185,6 +185,9 @@ const SURFACES: readonly Surface[] = [
       await wide(page);
       await page.goto("/agents");
       await peekTrigger(page).click();
+      // The drawer draws one open row, its card, and every other row short with its mark
+      // checkbox (the design's Part 2, 9.1), so this question's row is pressed open.
+      await openDrawerRow(page, seed.asks.byOption.id);
       return ask(drawer(page), seed.asks.byOption.id);
     },
   },
@@ -547,6 +550,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
       await wide(page);
       await page.goto("/agents");
       await peekTrigger(page).click();
+      await openDrawerRow(page, long);
       return { card: ask(drawer(page), long), question: LONG_QUESTION };
     },
   },
@@ -928,10 +932,12 @@ test("the reading pane draws its approval in the card and the block draws the bo
   await expect(body.getByText(data.plannerName, { exact: true }).first()).toBeVisible();
   await expect(body.locator("time").first()).toHaveAttribute("datetime", /.+/);
 
-  // The drawer's card names the kind in its head, and the request's earlier approval and
-  // Show diff are drawn on its card in the drawer, not duplicated under the header chip.
+  // The card of the row the drawer opens names the kind in its head, and the request's earlier
+  // approval and Show diff are drawn on that card in the drawer, not duplicated under the
+  // header chip.
   await page.goto("/agents");
   await peekTrigger(page).click();
+  await openDrawerRow(page, data.asks.approval.id);
   const approval = ask(drawer(page), data.asks.approval.id).locator(BODY);
   // The card's head names the kind (the design's Part 2, 9.2 row 1), where the body's first line
   // said "Approval requested".
@@ -990,12 +996,13 @@ test("in the Inbox 1 to 9 pick only real options and Enter reaches the box", asy
   await page.keyboard.press("Enter");
   await expect(opened).toBeFocused();
 
-  // The drawer keeps a card in each row, and its keys act on the ask row that holds the focus
-  // itself: not the control that opened the drawer, nor a control inside the card.
+  // The drawer keeps a card in the row it opens, and its keys act on the ask row that holds the
+  // focus itself: not the control that opened the drawer, nor a control inside the card.
   await wide(page);
   await page.goto("/agents");
   await peekTrigger(page).click();
   const id = data.asks.byOption.id;
+  await openDrawerRow(page, id);
   const drawerRow = drawer(page).locator(`[data-inbox-row="${id}"]`);
   const drawerCard = ask(drawerRow, id);
   const drawerField = drawerCard.locator(ANSWER);
@@ -1484,7 +1491,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       if (surface === "Inbox reading view below the split width") {
         return path === askRead(data.asks.byOption.id);
       }
-      // Every row of the drawer holds its own card.
+      // The drawer's one open row holds its card, and the rows it closes are short rows.
       if (surface === "Inbox drawer") {
         return replyPaneReads.has(path) || askReads.has(path) || path === picture;
       }
@@ -1747,6 +1754,8 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   await button(drawer(page), "Filter by assignee").click();
   await page.getByRole("button", { name: "Clear assignee" }).click();
   for (const [part, id] of open) {
+    // One row of the drawer is open at a time, as its card (the design's Part 2, 9.1).
+    await openDrawerRow(page, id);
     await capture(
       `Inbox drawer/${part}`,
       ask(drawer(page).locator(`[data-inbox-row="${id}"]`), id),

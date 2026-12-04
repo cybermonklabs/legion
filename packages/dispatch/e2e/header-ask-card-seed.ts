@@ -766,12 +766,15 @@ export async function seedMarginCards(): Promise<OpenAskSeed & { decidedAskId: s
 /** R1's shapes at once, for the 1024 px row, the audits and the surface inventory: the root
  *  (INFRA-1196's shape), an open question with two replies (INFRA-672's), an approval with
  *  replies (INFRA-6366's), the approval of two documents (INFRA-481's sample), the decision block
- *  (LINUX-1622's sample) and the anchored question (INFRA-1196's margin card). */
+ *  (LINUX-1622's sample), the anchored question (INFRA-1196's margin card) and an issue whose
+ *  Dashboard holds more items than the list draws at once (INFRA-481's own), the one surface
+ *  that draws "Show the next five". */
 export interface R1Seeds {
   anchored: OpenAskSeed;
   approval: OpenAskSeed;
   approvalOfTwo: OpenAskSeed;
   decision: DecisionBlockSeed;
+  longDashboard: OpenAskSeed;
   question: OpenAskSeed;
   root: string;
 }
@@ -780,14 +783,15 @@ export async function seedR1Shapes(): Promise<R1Seeds> {
   // The root makes the project the others write into; each of the others writes an issue of its
   // own, so they go out together.
   const root = await seedRootIssue();
-  const [question, approval, approvalOfTwo, decision, anchored] = await Promise.all([
+  const [question, approval, approvalOfTwo, decision, anchored, longDashboard] = await Promise.all([
     seedOpenAsk({ replies: 2 }),
     seedApprovalWithReplies(3),
     seedApprovalOfTwo(),
     seedDecisionBlock({ replies: 2 }),
     seedAnchoredAsk(),
+    seedApprovalOnALongDashboard(),
   ]);
-  return { anchored, approval, approvalOfTwo, decision, question, root };
+  return { anchored, approval, approvalOfTwo, decision, longDashboard, question, root };
 }
 
 // ---------------------------------------------------------------------------
