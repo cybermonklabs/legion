@@ -63,7 +63,10 @@ It reads `pull_request_heads` without writing to it.
 
 `mergewindow` imports no Dispatch delivery code.
 It defines readiness (`Ready`), delivery rank (`CompareRank`), snapshot rules (`BuildSnapshot`), the conflict questions (`Needed`) and the verdict of each head (`Evaluate`).
-`Evaluate` holds a pull request whose merge would add a conflict to a ready pull request of higher delivery rank, and a pull request not in the merge queue whose merge would add a conflict to an entry already in the queue, whatever that entry's rank, until the entry leaves the queue; `Needed` asks the conflict worker about each queue entry, and each pull request whose queue place was not read, at any rank, and an entry whose queue place or head was not read, or whose head moved since the queue read found it, gives no new success.
+`Evaluate` holds a pull request whose merge would add a conflict to a ready pull request of higher delivery rank, and a pull request not in the merge queue whose merge would add a conflict to an entry already in the queue, whatever that entry's rank, until the entry leaves the queue.
+`Needed` lists the conflict questions the evaluator (`Evaluator.ask`) asks of the conflict worker for each queue entry, and each pull request whose queue place was not read, at any rank, including both the pull request's head and the last-read queue head where they differ.
+A conflict with either, or a question with no answer, about an entry whose queue place was not read gives no new success.
+An entry with no head commit gives no new success to any pull request outside its stack.
 `Evaluator` runs under the `merge-window` lease and wakes on a Dispatch event commit or `dispatch_merge_window`, not on `dispatch_merge_window_refresh`.
 It loads a snapshot through `LoadWindowSnapshot`, asks the conflict worker the questions the verdict needs, and posts the check run when a head's verdict changes.
 Each pass counts every GitHub request it makes for a repository, by endpoint, repository, installation and answer, through the same observer the reconcile uses (`githubapp.WithRequestObserver`), and logs the counts as `requests`: its token mints, its App identity read, its check-run reads and its check-run writes, refused ones included.

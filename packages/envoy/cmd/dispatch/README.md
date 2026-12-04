@@ -954,7 +954,9 @@ A conflict answer of another method than this build's (`conflicts.MethodVersion`
 A pull request waits while its merge would add a conflict to a ready pull request of higher delivery rank: its issue's resolved priority, then its board rank within one project; two issues of one priority in two projects rank equal, and a pull request with no issue ranks lowest.
 A pull request that is not in the merge queue also waits while its merge would add a conflict to an entry already in the queue, whatever that entry's rank, until that entry leaves the queue, and the check names that entry as the holder: the queue lands the entry first, so the pull request could not merge before it, and GitHub would only take it out of the queue later for the conflict.
 The window asks the worker that question of each queue entry, and of each pull request whose queue place it has not read, at any rank.
-The queue read records the head it found each entry at, and an entry whose queue place or head was not read, or whose head has moved since that read, gives no new success.
+The queue read records the head it found each entry at, and where that head differs from the pull request's head the window asks about both heads.
+A conflict with either, or a question with no answer, about an entry whose queue place was not read gives no new success.
+An entry with no head commit gives no new success to any pull request outside its stack.
 A head that several pull requests share is judged at its highest-ranked ready pull request.
 If ready pull requests tie at the top, the head is held only when every tied pull request is held.
 If a pull request at that head is already in the queue, the check stays successful until it leaves the queue.

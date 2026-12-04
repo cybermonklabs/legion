@@ -63,7 +63,7 @@ func TestAnUnreadPublicationStillPreservesTheConfirmedQueueStay(t *testing.T) {
 	s := newStay(t, false)
 	h := s.h
 	h.Issue("ACME-1", "ACME", 3, "M")
-	// Refuse both patches and both publication reads, P's and Q's, since P's rank change now
+	// Refuse both patches and both publication reads, P's and Q's, since P's rank change
 	// changes Q's held summary too.
 	h.GitHub.RefuseWrites(http.MethodPatch, http.StatusBadGateway, 2)
 	h.Pass()

@@ -49,7 +49,8 @@ type PullRequestReview struct {
 
 // WindowFacts is a pull request's facts as ReadWindow answers them, at the head its head row
 // holds. HeadSHA is the head the row's draft flag was read at. Queued is the newest read of the
-// merge queue's answer; a queue move no read has answered since adds mergewindow.UnreadQueue to
+// merge queue's answer, and QueueHead is the head the last queue read found it queued at, ""
+// where none did; a queue move no read has answered since adds mergewindow.UnreadQueue to
 // Unread, so Ready finds no queued basis on it. ChecksHead is the head row's head when a checks
 // settlement or a CI record of that head was read, and "" while none was; FailedChecks are every
 // failed check name there (window_checks.go), and Unread holds mergewindow.UnreadChecks while the
@@ -62,6 +63,7 @@ type WindowFacts struct {
 	HeadSHA              string
 	Draft                *bool
 	Queued               bool
+	QueueHead            string
 	queueStay            bool // unread place at this head on the repository's queue, with no pending move
 	FailedChecks         []string
 	ChecksHead           string
@@ -612,7 +614,7 @@ func readWindowPullRequests(ctx context.Context, q refs.Queryer, repo string) ([
 	rows, err := q.Query(ctx, `
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
 			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number),
-			f.head_sha, f.draft, coalesce(f.queued, false),
+			f.head_sha, f.draft, coalesce(f.queued, false), coalesce(f.queue_head, ''),
 			f.queue_request is not null or coalesce(f.queued and f.queue_head <> h.head_sha, false),
 			coalesce(f.queued and f.queue_head = h.head_sha and f.queue_request is null
 				and $2 = any(f.unread)
@@ -638,7 +640,7 @@ func readWindowPullRequests(ctx context.Context, q refs.Queryer, repo string) ([
 		var failed []string
 		if err := row.Scan(&p.Head.Repo, &p.Head.Number, &p.Head.HeadSHA, &p.Head.HeadRef, &p.Head.BaseRef, &p.Head.State,
 			&p.Head.IssueKey, &p.Head.AttributionSource, &p.Head.Title, &p.Head.URL,
-			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &queueWaits,
+			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &p.cross, &p.closedRead,
 			&checksHead, &failed, &checksUnread); err != nil {
