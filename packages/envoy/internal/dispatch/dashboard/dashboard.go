@@ -78,32 +78,33 @@ func BuildID(distDir string) (build, entry string, err error) {
 // Published is what a Publish stored.
 type Published struct {
 	Build, Entry string
-	// Assets is how many files the build's assets directory holds.
+	// Assets is how many files the build's assets and source-maps directories hold.
 	Assets int
 	// Written is how many of them this publish wrote the bytes of: none for a build already
 	// stored, and none for a file another build already stored under its path.
 	Written int
 }
 
-// asset is one file of a build's assets directory: its key (`assets/<relative path>`, what the
-// router asks the store for) and where it is on disk.
+// asset is one file of a build's assets or source-maps directory: its key (`assets/<relative path>`
+// or `source-maps/<relative path>`, the path under which it is stored) and where it is on disk.
 type asset struct {
 	key, file string
 }
 
-// Publish stores the build at distDir: every file below its assets directory under its key, the
-// build's row with commit (the image's stamped commit, or empty), and the build's link to each
-// file, in one transaction that holds lockName shared, so publishes run together and a prune waits
-// for them. A build already stored with all its files only has its last start renewed, and no
-// file of it is read or sent, so a restart writes no bytes. A file another build stored first is
-// linked, not written; one stored with other bytes than this build's is a content-hash collision,
-// logged at ERROR naming its path, and the stored bytes are kept. A compressed copy of an asset
-// (routes.CompressedCopyOf) is the exception: it is named for its asset, and another compressor
-// writes other bytes for the same asset, so a stored copy with other bytes, beside an asset stored
-// with this build's bytes, is kept with no log (storeAssets). A file over
-// routes.MaxRetainedAssetSize refuses the whole publish, naming it, since that is the most memory
-// the router reserves for one store read. Every time is the database's clock. A dist with no
-// index.html is ErrNoBuild and stores nothing.
+// Publish stores the build at distDir: every file below its assets and source-maps directories
+// under its key (`assets/<relative path>` or `source-maps/<relative path>`), the build's row with
+// commit (the image's stamped commit, or empty), and the build's link to each file, in one
+// transaction that holds lockName shared, so publishes run together and a prune waits for them. A
+// build already stored with all its files only has its last start renewed, and no file of it is
+// read or sent, so a restart writes no bytes. A file another build stored first is linked, not
+// written; one stored with other bytes than this build's is a content-hash collision, logged at
+// ERROR naming its path, and the stored bytes are kept. Two files named for an asset rather than
+// their own bytes are exceptions when that asset is stored with this build's bytes (storeAssets):
+// a compressed copy (routes.CompressedCopyOf), whose bytes differ by compressor, and a source map
+// (sourceMapOf), whose line mappings can differ even when the chunk's code does not; both keep
+// the stored bytes with no log. A file over routes.MaxRetainedAssetSize refuses the whole publish,
+// naming it, since that is the most memory the router reserves for one store read. Every time is
+// the database's clock. A dist with no index.html is ErrNoBuild and stores nothing.
 func Publish(ctx context.Context, pool *store.Pool, distDir, commit string) (Published, error) {
 	build, entry, err := BuildID(distDir)
 	if err != nil {
@@ -160,50 +161,73 @@ func Publish(ctx context.Context, pool *store.Pool, distDir, commit string) (Pub
 	return published, nil
 }
 
-// listAssets lists every file below distDir's assets directory in key order, and refuses one over
-// routes.MaxRetainedAssetSize by its size on disk, before anything is read or stored. A dist with
-// no assets directory has none.
+// listAssets lists every file below distDir's assets and source-maps directories in key order, and
+// refuses one over routes.MaxRetainedAssetSize by its size on disk, before anything is read or
+// stored. A dist missing either directory has no files from it.
 func listAssets(distDir string) ([]asset, error) {
-	root := filepath.Join(distDir, "assets")
 	var assets []asset
-	err := filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
-		if errors.Is(err, fs.ErrNotExist) && file == root {
-			return fs.SkipDir
-		}
-		if err != nil || entry.IsDir() {
-			return err
-		}
-		info, err := os.Stat(file)
-		if err != nil {
-			return err
-		}
-		if info.IsDir() {
+	for _, dir := range []string{"assets", "source-maps"} {
+		root := filepath.Join(distDir, dir)
+		err := filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
+			if errors.Is(err, fs.ErrNotExist) && file == root {
+				return fs.SkipDir
+			}
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			info, err := os.Stat(file)
+			if err != nil {
+				return err
+			}
+			if info.IsDir() {
+				return nil
+			}
+			relative, err := filepath.Rel(distDir, file)
+			if err != nil {
+				return err
+			}
+			if info.Size() > routes.MaxRetainedAssetSize {
+				return fmt.Errorf("dashboard asset %s is %d bytes, over the %d-byte limit the server serves", file, info.Size(), routes.MaxRetainedAssetSize)
+			}
+			assets = append(assets, asset{key: filepath.ToSlash(relative), file: file})
 			return nil
-		}
-		relative, err := filepath.Rel(distDir, file)
+		})
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("list the dashboard's assets: %w", err)
 		}
-		if info.Size() > routes.MaxRetainedAssetSize {
-			return fmt.Errorf("dashboard asset %s is %d bytes, over the %d-byte limit the server serves", file, info.Size(), routes.MaxRetainedAssetSize)
-		}
-		assets = append(assets, asset{key: filepath.ToSlash(relative), file: file})
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list the dashboard's assets: %w", err)
 	}
 	// Every publish inserts its paths in this one order, so two publishes of builds sharing paths
 	// wait on each other's inserts in turn and never each hold a path the other waits for.
+	// Path order also puts each chunk (`assets/<name>`) before its compressed copies
+	// (`assets/<name>.br`/`.gz`) and its source map (`source-maps/<name>.map`), which storeAssets
+	// relies on.
 	slices.SortFunc(assets, func(a, b asset) int { return strings.Compare(a.key, b.key) })
 	return assets, nil
 }
 
+// sourceMapOf reports whether key names a hidden source map (`source-maps/<chunk>.map`) and
+// returns the key of the asset it maps (`assets/<chunk>`). A map is named for its chunk, not for
+// its own bytes, so two builds sharing an unchanged chunk can hold different maps under one key.
+func sourceMapOf(key string) (asset string, ok bool) {
+	name, ok := strings.CutPrefix(key, "source-maps/")
+	if !ok {
+		return "", false
+	}
+	chunk, ok := strings.CutSuffix(name, ".map")
+	if !ok || chunk == "" {
+		return "", false
+	}
+	return "assets/" + chunk, true
+}
+
 // storeAssets stores each file of missing whose path no build has stored yet, checks the hash of
 // each one stored before, and links them all to build. It returns how many files it wrote. A file
-// stored with other bytes is logged as a collision, but for a compressed copy whose asset this
-// call found stored with this build's bytes: missing is in key order, so the asset comes before its
-// copies, and the stored copy, made from the same asset by another compressor, decodes to it too.
+// stored with other bytes is logged as a collision, except for two kinds of companion whose asset
+// this call found stored with this build's bytes: a compressed copy (routes.CompressedCopyOf),
+// made from the same asset by another compressor, and a source map (sourceMapOf), whose mappings
+// can change (for instance, from a comment changing line numbers) while the chunk's emitted code
+// and content hash do not. Because missing is in key order, every `assets/<name>` entry is
+// checked before its compressed copies and before `source-maps/<name>.map`.
 func storeAssets(ctx context.Context, tx pgx.Tx, build string, missing []asset) (int, error) {
 	keys := make([]string, len(missing))
 	for i, file := range missing {
@@ -257,6 +281,9 @@ func storeAssets(ctx context.Context, tx pgx.Tx, build string, missing []asset) 
 			continue
 		}
 		if asset, isCopy := routes.CompressedCopyOf(file.key); isCopy && sameAsStored[asset] {
+			continue
+		}
+		if asset, isMap := sourceMapOf(file.key); isMap && sameAsStored[asset] {
 			continue
 		}
 		slog.Error("dispatch: dashboard asset differs from the one stored under its path; keeping the stored bytes",

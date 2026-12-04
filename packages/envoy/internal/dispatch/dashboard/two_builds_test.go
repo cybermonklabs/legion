@@ -74,8 +74,8 @@ func TestEveryAssetOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 	// Vite hashes every asset name, so two builds share a name only where the bytes are the same.
 	// Of the names below, every asset carries its build's marker but two: the shared runtime
 	// chunk, the one path both builds publish, and the font, which the first build holds alone.
-	// index.html and the favicon stand outside assets/, which is all Publish stores (listAssets)
-	// and all the rows below read.
+	// index.html and the favicon stand outside assets/ and source-maps/, which Publish stores
+	// (listAssets), and the rows below read only assets/.
 	shared := []byte("export const shared = true")
 	firstFiles := map[string][]byte{
 		"index.html":               page("/assets/index-a1.js", "a1"),
