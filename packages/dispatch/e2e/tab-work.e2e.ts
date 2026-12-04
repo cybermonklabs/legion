@@ -38,8 +38,8 @@ import {
 import { listedSession, setLiveSessions } from "./agents";
 import * as api from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { openIssueDetails } from "./issue-details";
-import { openAgentFromRail } from "./rail";
+import { issueDetailsButton } from "./issue-details";
+import { railAgentRow } from "./rail";
 import { shapeNamed } from "./shapes";
 import { parseTabWorkArgs, stepsOf, type TabWorkOptions } from "./tab-work/args";
 import {
@@ -149,6 +149,11 @@ const QUIET_MS = 300;
  *  lost sign-in waits at most 30 s (`SIGN_IN_CHECK_MS`, web/src/api/live-socket.ts), and a
  *  reconnect spreads over 2 s more. */
 const SIGN_IN_SPAN_MS = 35_000;
+
+/** How long each step of the pages' load may take: at `production-10x` the issue page's reads of
+ *  A's references and asks keep its main thread busy for about 80 s a render pass, so the load
+ *  waits out several passes. */
+const LOAD_TIMEOUT_MS = 600_000;
 
 function text(value: unknown, key: string): string {
   const found = field(value, key);
@@ -748,12 +753,12 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       });
     });
   };
-  const settle = async (what: string) => {
+  const settle = async (what: string, timeoutMs = 180_000) => {
     await expect
       .poll(() => inFlight.size === 0 && Date.now() - lastActivity >= QUIET_MS, {
         intervals: [50, 100, 200],
         message: `${what}: a request is still in flight`,
-        timeout: 180_000,
+        timeout: timeoutMs,
       })
       .toBe(true);
   };
@@ -813,43 +818,58 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     });
     loadFrom.set(name, log.length);
     const entry = TAB_WORK_PAGES[name];
-    const opened = await page.goto(entry.address(pageSubjects));
+    const opened = await page.goto(entry.address(pageSubjects), { timeout: LOAD_TIMEOUT_MS });
     const html = (await opened?.text()) ?? "";
     const chunk = /<script\b[^>]*\btype="module"[^>]*\bsrc="([^"]+)"/u.exec(html)?.[1] ?? null;
+    // No step reads the page through `settledState` (`e2e/settled.ts`), whose poll ends at the
+    // project's 15 s expect timeout: at `production-10x` one render pass of the issue page blocks
+    // its main thread for about 80 s, so that poll fails before the page answers once.
     for (const step of entry.steps) {
       if (step === "open-issue-details") {
-        // A large shape keeps the issue page's main thread busy past one expect poll and one
-        // action, so the open is retried; it is idempotent, clicking only a shut Details.
-        await expect(async () => {
-          await openIssueDetails(page);
-        }, `the ${name} page's issue Details`).toPass({ timeout: 300_000 });
+        // Details is clicked only where it is shut: the reader's choice is read as the header
+        // mounts.
+        const button = issueDetailsButton(page);
+        await expect(button, `the ${name} page's Details button`).toHaveAttribute(
+          "aria-expanded",
+          /^(true|false)$/u,
+          { timeout: LOAD_TIMEOUT_MS }
+        );
+        if ((await button.getAttribute("aria-expanded", { timeout: LOAD_TIMEOUT_MS })) === "false")
+          await button.click({ timeout: LOAD_TIMEOUT_MS });
+        await expect(
+          page.getByTestId("issue-header").getByTestId("issue-details"),
+          `the ${name} page's Details panel`
+        ).toBeVisible({ timeout: LOAD_TIMEOUT_MS });
       }
       // At a large shape the projects page parses its whole issue list before it draws the
-      // Board button, and the agents page draws every agent before the rail reads settled.
+      // Board button, and the agents page draws every agent before the rail's row.
       if (step === "open-board-view")
-        await page.getByRole("button", { exact: true, name: "Board" }).click({ timeout: 300_000 });
-      if (step === "open-agent-from-rail") {
-        await expect(async () => {
-          await openAgentFromRail(page, viewed);
-        }, `the ${name} page's rail link`).toPass({ timeout: 300_000 });
-      }
+        await page
+          .getByRole("button", { exact: true, name: "Board" })
+          .click({ timeout: LOAD_TIMEOUT_MS });
+      // At `TAB_WORK_WIDTH` the rail is the page's column, never a sheet behind the Menu
+      // control, so its row's link is clicked with no `openRail`.
+      if (step === "open-agent-from-rail")
+        await railAgentRow(page, viewed).getByRole("link").click({ timeout: LOAD_TIMEOUT_MS });
     }
     await expect(
       markLocator(page, entry.mark(pageSubjects)),
       `the ${name} page's mark`
     ).toBeVisible({
-      timeout: 300_000,
+      timeout: LOAD_TIMEOUT_MS,
     });
     drewAt.set(name, new URL(page.url()).pathname + new URL(page.url()).search);
     let hash: string | null = null;
     if (chunk !== null) {
-      await expect.poll(() => assets.has(chunk), { message: `no answer to ${chunk}` }).toBe(true);
+      await expect
+        .poll(() => assets.has(chunk), { message: `no answer to ${chunk}`, timeout: 120_000 })
+        .toBe(true);
       const body = await assets.get(chunk)?.body();
       hash = body === undefined ? null : createHash("sha256").update(body).digest("hex");
     }
     entryChunks.set(name, { chunk, hash });
   }
-  await settle("the load");
+  await settle("the load", LOAD_TIMEOUT_MS);
   phase("the load");
   // Each page's copy of the context's clock catches up with real time on a timer of its own, so a
   // page whose main thread is busy reads behind the others (at `production` the first page read
@@ -863,7 +883,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   grid = { originMs: now + SETTLE_MS };
   await context.clock.pauseAt(grid.originMs);
   clockIndex = 0;
-  await settle("the pause after the load");
+  await settle("the pause after the load", LOAD_TIMEOUT_MS);
   const loadTo = log.length;
 
   // The shown reads of each tab, read again by the server as the tab's viewer.
