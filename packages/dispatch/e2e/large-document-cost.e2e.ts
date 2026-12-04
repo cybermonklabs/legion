@@ -41,7 +41,9 @@ const SETTINGS = [
 ] satisfies { rate: number; viewport: ViewportSize }[];
 const RUNS_PER_SETTING = 5;
 const PRESS_BUDGET_MS = 200;
-const OPEN_TIMEOUT_MS = 45_000;
+// The capped document's first open, on the profiled run, drew in 70.3 s on a builds node with no
+// gVisor (Job infra-7750-open-diag, 4 CPUs); a second reader's open of it drew in 13.1 s.
+const OPEN_TIMEOUT_MS = 180_000;
 const SERVER_DONE_TIMEOUT_MS = 240_000;
 const EDITOR = 'article[aria-label="Document"] [data-write-path="live"] [role="textbox"]';
 const FLOOR_EDITOR = "div[contenteditable]";
@@ -169,12 +171,16 @@ async function seedDocument(seed: LargeDocumentSeed): Promise<SeededDocument> {
   return { key: issue.key, document, marks };
 }
 
-async function openEditableSpec(page: Page, key: string, seed: LargeDocumentSeed) {
+async function openEditableSpec(page: Page, key: string, seed: LargeDocumentSeed, who: string) {
+  const started = performance.now();
   await page.goto(`/issues/${key}/spec`);
   await expect(page.locator('article[aria-label="Document"]')).toHaveAttribute(
     "data-document-drawn",
     "true",
     { timeout: OPEN_TIMEOUT_MS }
+  );
+  console.log(
+    `large document open (${who}): drawn in ${((performance.now() - started) / 1000).toFixed(1)} s`
   );
   await expect(connectedDot(page)).toHaveText("connected");
   await expect(page.locator(EDITOR)).toHaveAttribute("contenteditable", "true");
@@ -577,11 +583,17 @@ async function scrollAndType(page: Page) {
   let top = start.top;
   for (let step = 0; step < SCROLL_STEPS; step++) {
     const last = step === SCROLL_STEPS - 1;
-    const delta = await page.evaluate(
-      ({ step, steps }) => {
+    const delta = await editor.evaluate(
+      (editor, { step, steps }) => {
         const port = document.scrollingElement;
         if (!port) throw new Error("the document has no scroll port");
-        const remaining = port.scrollHeight - port.clientHeight - port.scrollTop;
+        // The page goes on below the document (the Spec tab's requirement list), so the phase
+        // scrolls to where the document's last block ends, not to the end of the page.
+        const end = Math.min(
+          editor.getBoundingClientRect().bottom + port.scrollTop - port.clientHeight,
+          port.scrollHeight - port.clientHeight
+        );
+        const remaining = end - port.scrollTop;
         // Reserve a little extra for the last wheel event; integer scroll positions round.
         return Math.ceil(remaining / (steps - step)) + (step === steps - 1 ? 1 : 0);
       },
@@ -844,7 +856,12 @@ async function measureApp(
     const page = await alice.newPage();
     await installMeasurement(page, EDITOR, remote.index);
     if (profileDir) await installReactCommitMeasurement(page, EDITOR);
-    await openEditableSpec(page, key, seed);
+    await openEditableSpec(
+      page,
+      key,
+      seed,
+      `${label}, measured reader${profileDir ? ", profiled" : ""}`
+    );
     const drawn = await page.locator(EDITOR).evaluate((editor) =>
       [...editor.querySelectorAll("span[data-id]")].map((span) => ({
         block: span.closest("p")?.getAttribute("data-block-id"),
@@ -859,7 +876,7 @@ async function measureApp(
     const bob = await asUser(browser, "bob", { viewport });
     try {
       const peer = await bob.newPage();
-      await openEditableSpec(peer, key, seed);
+      await openEditableSpec(peer, key, seed, `${label}, peer`);
       await placeCaretAtEnd(peer, remote);
       await page.bringToFront();
       const cpu = await alice.newCDPSession(page);
@@ -904,7 +921,9 @@ function assertPressBudget(label: string, sortedSlowest: number[]) {
 
 // SLOW(>=2s): seeds a capped document, then measures ten app and bare-element runs.
 test("a large marked document answers every press within 200 ms", async ({ browser }) => {
-  test.setTimeout(900_000);
+  // Ten runs at the capped size, each with two opens: the bound is set from the time measured
+  // at this size (dispatch://INFRA-7750/comment/3f18eef8-d99e-41e6-8167-d188be80ca7c).
+  test.setTimeout(3_600_000);
   expect(test.info().config.workers, "the timing row needs the machine to itself").toBe(1);
   await resetDatabase();
   const seed = buildLargeDocumentSeed();
