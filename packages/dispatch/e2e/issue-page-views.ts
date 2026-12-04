@@ -3287,8 +3287,8 @@ export function armAct(page: Page, kind: "enter" | "press", target: string): Pro
 }
 
 /** The armed act, once the page has answered it (the target view's first rows on the screen, or
- *  the editor's focus). */
-export async function actReading(page: Page): Promise<ActRecord> {
+ *  the editor's focus); `what` names the act and the size for a failure. */
+export async function actReading(page: Page, what: string): Promise<ActRecord> {
   await expect
     .poll(
       () =>
@@ -3298,7 +3298,7 @@ export async function actReading(page: Page): Promise<ActRecord> {
         }),
       {
         intervals: [100, 250, 500],
-        message: "the page never answered the act: no first rows of the view, or no editor focus",
+        message: `the page never answered ${what}: no first rows of the view, or no editor focus`,
         timeout: 120_000,
       }
     )

@@ -4966,7 +4966,10 @@ test("A30 each view's first screen at a cold load, Enter into the 12,000-word st
             await armAct(page, "enter", seed.long);
             await statement.press("Enter");
             // The act's record is frozen once the page answered it, which `actReading` waits for.
-            const act = await actReading(page);
+            const act = await actReading(
+              page,
+              `Enter in ${PRESET_NAMES[view]} at ${sizeName(size)}`
+            );
             take(
               `Enter in ${PRESET_NAMES[view]}`,
               size,
@@ -4986,11 +4989,14 @@ test("A30 each view's first screen at a cold load, Enter into the 12,000-word st
             await settleAfter(page, async () => {
               await armAct(page, "press", view);
               await pickPreset(page, PRESET_NAMES[view]);
-              await actReading(page);
+              await actReading(page, `the press of ${PRESET_NAMES[view]} at ${sizeName(size)}`);
             });
             await expectPageQuiet(page);
             // The act's record is frozen once the page answered it, which `actReading` waits for.
-            const act = await actReading(page);
+            const act = await actReading(
+              page,
+              `the press of ${PRESET_NAMES[view]} at ${sizeName(size)}`
+            );
             take(
               `press of ${PRESET_NAMES[view]}`,
               size,
