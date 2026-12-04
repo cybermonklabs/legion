@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
 # Tests for gh-read.sh: gh_wait_reset, which waits out a spent API budget when its reset falls
 # before the job's or the step's limit and fails by name when it does not, and gh_read's ladder,
-# which takes each attempt through it.
+# which takes each attempt through it and decides from the command's class and each attempt's
+# answer whether to make another.
 #
-# Every case runs the real gh against a stand-in GitHub, a local HTTP server
+# Every case runs the real gh, or the real git, against a stand-in GitHub, a local HTTP server
 # (.github/scripts/gh-read-stand-in.py), so the answers the helper reads, their status and
-# headers, are the ones gh gets. gh reaches it as GitHub's local host (GH_HOST=github.localhost,
-# which gh calls over plain http at api.github.localhost) through HTTP_PROXY. The server spends the
+# headers, are the ones gh and git get. gh reaches it as GitHub's local host
+# (GH_HOST=github.localhost, which gh calls over plain http at api.github.localhost) through
+# HTTP_PROXY, and git through http_proxy, at http://github.localhost/o/r.git, whose smart HTTP the
+# stand-in serves with the real `git http-backend`. The server spends the
 # repository's budget at the first route a case calls, for as many seconds as the case asks, so
 # the refusal does not hang on how fast gh starts on a loaded machine: until then it answers every
 # route 403 with x-ratelimit-remaining: 0, x-ratelimit-reset: that epoch and GitHub's own message,
 # and its rate_limit route reports the core budget at 0 with that reset; after it, a route answers
-# what the case asked for (a body, or a 404).
+# what the case asked for (a body, or a 404), or the answers the case planned for that route, one
+# a request. Each count is of the route's requests, the rate_limit reads apart.
 #
 # The helper reads the job's start and the step's start off the process tree, as the Runner.Worker
 # process GitHub's runner starts for each job and that process's child, the step's shell. A case
@@ -104,6 +108,7 @@ drive() {
     GH_READ="$script_dir/gh-read.sh" GH_HOST=github.localhost GH_TOKEN=t \
     GH_CONFIG_DIR="$work/gh-config" GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 \
     HTTP_PROXY="http://127.0.0.1:$port" http_proxy="http://127.0.0.1:$port" NO_PROXY= no_proxy= \
+    GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
     GH_RETRY_SECONDS=0 "${assignments[@]}" "${command[@]}" 2> "$work/err")
   status=$?
   set -e
@@ -135,8 +140,9 @@ logged_wait_names() {
 }
 
 # The stand-in clock (the stand-in GitHub's header says what it is). $work/clockbin holds a sleep
-# that waits one real second, then adds its whole seconds to the stand-in's clock-offset, and a date whose
-# `+%s` answers the real time plus that offset, every other form of it being the real date's.
+# that waits one real second, then adds its whole seconds less that one to the stand-in's
+# clock-offset, so the clock moves by the seconds it was asked for, and a date whose `+%s` answers
+# the real time plus that offset, every other form of it being the real date's.
 mkdir -p "$work/clockbin"
 {
   printf '#!/usr/bin/env bash\nset -euo pipefail\nstate=%q\nreal_sleep=%q\n' "$work/state" "$(command -v sleep)"
@@ -150,7 +156,7 @@ fi
 # moved, and the stand-in refuses it as a real GitHub would.
 "$real_sleep" 1
 offset=$(cat "$state/clock-offset" 2>/dev/null || echo 0)
-echo "$((offset + $1))" > "$state/clock-offset.next"
+echo "$((offset + $1 - 1))" > "$state/clock-offset.next"
 mv "$state/clock-offset.next" "$state/clock-offset"
 SH
 } > "$work/clockbin/sleep"
@@ -412,11 +418,13 @@ drive JOB_TIMEOUT_MINUTES=1 -- 'gh_read gh api repos/o/r/pulls/1'
 check "fails with the helper's status" "$(is "$status" 75)"
 check "calls the route once, not three times" "$(is "$(calls /repos/o/r/pulls/1)" 1)"
 
-echo "case: gh_read still climbs its ladder on any other refusal"
+echo "case: gh_read makes one request on a permanent 404"
+# A 404 is an answer a retry cannot change, so the ladder makes no further request.
 github never 404
-drive JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api repos/o/r/pulls/1'
+drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api repos/o/r/pulls/1'
 check "fails" "$(is "$status" 1)"
-check "after three attempts" "$(is "$(calls /repos/o/r/pulls/1)" 3)"
+check "after one request (made $(calls /repos/o/r/pulls/1))" "$(is "$(calls /repos/o/r/pulls/1)" 1)"
+check "with no sleep" "$(is "$(slept)" '')"
 
 # A secondary rate limit spends no budget: GitHub's answer names how long to wait in a retry-after
 # header. Its documentation asks for at least a minute where the answer names none, but such an
@@ -546,12 +554,14 @@ drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api repos/o/r/p
 own_failure /repos/o/r/pulls/1 '^gh: You have exceeded a secondary rate limit.* (HTTP 504)$'
 
 echo "case: gh_read climbs its ladder for a 504 whose message names the API budget"
+# A 504 is a fault of the network to the read ladder, whatever its message says: six attempts in
+# its two minutes, with GH_RETRY_SECONDS=10 here so the pauses it sleeps are the ladder's own.
 github never
 reply 504 "API rate limit exceeded for installation ID 1."
-drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api repos/o/r/pulls/1'
+drive_recording_sleep JOB_TIMEOUT_MINUTES=5 GH_RETRY_SECONDS=10 -- 'gh_read gh api repos/o/r/pulls/1'
 check "fails as gh does" "$(is "$status" 1)"
-check "after three attempts, one call each" "$(is "$(calls /repos/o/r/pulls/1)" 3)"
-check "sleeping only the ladder's pauses (0 s here)" "$(is "$(slept | tr '\n' ' ')" '0 0 ')"
+check "after six attempts, one call each" "$(is "$(calls /repos/o/r/pulls/1)" 6)"
+check "sleeping only the ladder's pauses" "$(is "$(slept | tr '\n' ' ')" '5 10 20 40 40 ')"
 check "and naming no rate limit" "$(is "$(warnings)|$(errors)" '0|0')"
 
 echo "case: a 403 with x-ratelimit-remaining: 0 is waited for, whatever its message says"

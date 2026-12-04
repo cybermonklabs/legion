@@ -782,7 +782,8 @@ check "names Pull test container images display name" \
 # into a cache as `read` keeps one, through step-limits.py's own cache writers, so limits and audit
 # read them by the code that reads a real reading. A stand-in gh first on PATH answers each call as
 # GitHub answers for a log it no longer holds, and records it: a case reads the cache alone but for
-# the logs it leaves out.
+# the logs it leaves out. Loading step-limits.py as a module writes no bytecode beside it.
+export PYTHONDONTWRITEBYTECODE=1
 t0=2026-12-04T17:00:00Z
 h_changes=cbfe6ae44b6ef48abf0ad95725b206ba8dde0dc2
 h_rerun=cc0bdda12255e27caa98c829c5e2e5f4e6c685cd

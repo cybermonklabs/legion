@@ -49,24 +49,52 @@ the files a case writes to <state dir>, read at each request:
                follows, before any refusal, with the text of redirect-body as its body.
   workflow     present: GET /repos/o/r/actions/workflows/ci.yaml answers that workflow, id 7, so
                gh workflow run goes on to its dispatch, which `answer` decides like any route.
+  answers      lines of `<route> <answer>...`: the n-th request for that route, by any method, takes
+               the n-th answer, the last one again for every later request. The route is the
+               request's path, with `?page=<n>` after it for a page past the first. An answer is a
+               status (a 200 is answered as the files below and above say; any other status with
+               its reason as the message, and a 401 with a Basic WWW-Authenticate header, as
+               GitHub answers git), `drop` (the request is logged and its connection closed with
+               no answer), `reset` (the same, closed with a reset), `stall` (it is held open with
+               no answer until the client closes it, or for stall-seconds, 300 by default) or
+               `serve` (a git route, below, served).
+               The count is kept in `routes`.
+  outage       `<seconds> <answer>`: every request but rate_limit's takes that answer until that
+               many seconds of the stand-in clock have passed since the first such request
+               (kept in outage-from), and is answered as without the file after.
+  pages        lines of `<path> <count>`: a 200 for that path answers its page n of count, the
+               list [{"page": n}], with a Link header to page n + 1 while n < count, which gh
+               api --paginate follows.
+  git-root     a directory: the git routes, `/<owner>/<name>.git/info/refs` and its
+               git-upload-pack and git-receive-pack, are served by the real `git http-backend`
+               from the bare repository <git-root>/<owner>/<name>.git, as GitHub serves git's
+               smart HTTP, unless `answers` or `outage` plans another answer for them.
 It appends `<epoch> <method> <path>` to `log` for every request it answers, and each request's
 body (gh sends one read from stdin chunked), a line of its own, to `bodies`.
 
 Its clock is the real one plus clock-offset, in whole seconds (0 while the file is absent). A case
 driven on the stand-in clock (gh-read.test.sh's drive_on_clock) runs the helper with a `sleep`
-that waits one real second and then adds its seconds to clock-offset, and with a `date +%s` that
-answers the same clock. So a wait the helper sleeps takes a second, and the helper, the stand-in's
-spends and resets and the time logged for each request all read one clock: a call the helper makes
-before a reset, or before its sleep has ended, reaches the stand-in before that reset. The server
+that waits one real second and then adds its seconds less that one to clock-offset, and with a
+`date +%s` that answers the same clock. So a wait the helper sleeps takes a second, and moves the
+clock by the seconds it was asked for; and the helper, the stand-in's spends and resets and the
+time logged for each request all read one clock: a call the helper makes before a reset, or
+before its sleep has ended, reaches the stand-in before that reset. The server
 answers each request in a thread of its own, and gh release view and edit send two at once, so the
-steps that read a state file and then write one (spent-until, secondary-done, refused-calls) run
-under one lock, and so does the read of spent-until each answer is made from. The two hold knobs
-make the interleavings that lock rules out certain, so a case can show each part of it is needed.
+steps that read a state file and then write one (spent-until, secondary-done, refused-calls, routes,
+outage-from) run under one lock, and so does the read of spent-until each answer is made from. The
+two hold knobs make the interleavings that lock rules out certain, so a case can show each part of
+it is needed.
 """
+import http
 import http.server
 import json
 import os
+import re
+import select
+import socket
 import socketserver
+import struct
+import subprocess
 import sys
 import threading
 import time
@@ -91,6 +119,8 @@ STATE_LOCK = threading.Lock()
 EVENTS = threading.Condition()
 arrivals = [0]
 held = {}
+# The connections a `reset` answer closes with a reset (Server.shutdown_request).
+RESETS = set()
 
 
 def read(name, default=""):
@@ -145,6 +175,41 @@ def read_spent_until(path, mine):
             note(hold, "read", True)
 
 
+# A git route: the ref advertisement and the two services of git's smart HTTP.
+GIT_ROUTE = re.compile(r"^/[^/]+/[^/]+\.git/(?:info/refs|git-upload-pack|git-receive-pack)$")
+
+
+def planned(path, route, now):
+    """The answer outage or answers plans for this request, or None, read under STATE_LOCK. The
+    rate_limit route is never planned: it is the helper's own read of the budget."""
+    if path == "/rate_limit":
+        return None
+    outage = read("outage").split()
+    if outage:
+        began = read("outage-from")
+        if not began:
+            began = f"{now:.3f}"
+            write("outage-from", began)
+        if now - float(began) < float(outage[0]):
+            return outage[1]
+    for line in read("answers").splitlines():
+        words = line.split()
+        if words and words[0] == route:
+            seen = read("routes").splitlines().count(route)
+            write("routes", route + "\n", "a")
+            return words[1:][min(seen, len(words) - 2)]
+    return None
+
+
+def pages_of(path):
+    """How many pages the pages file gives that path, or 0."""
+    for line in read("pages").splitlines():
+        words = line.split()
+        if len(words) == 2 and words[0] == path:
+            return int(words[1])
+    return 0
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def answer(self, status, body, headers=()):
         data = json.dumps(body, separators=(",", ":")).encode()
@@ -171,7 +236,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             data = self.rfile.read(length) if length else b""
         if data:
             write("bodies", data.decode(errors="replace") + "\n", "a")
-        path = urllib.parse.urlsplit(self.path).path
+        target = urllib.parse.urlsplit(self.path)
+        path = target.path
+        page = urllib.parse.parse_qs(target.query).get("page", ["1"])[0]
+        route = path if page == "1" else f"{path}?page={page}"
         now = clock()
         with open(os.path.join(state, "log"), "a") as log:
             log.write(f"{now:.3f} {self.command} {path}\n")
@@ -206,10 +274,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if secondary:
                 write("secondary-done", "1")
                 write("refused", f"{path}\n", "a")
+            plan = planned(path, route, now)
         spent = now < spent_until or os.path.exists(os.path.join(state, "always-spent"))
         if path != "/rate_limit":
             time.sleep(float(read("route-delay", "0")))
-        if path == "/rate_limit":
+        if plan is None and GIT_ROUTE.match(path):
+            plan = "serve"
+        if plan == "drop":
+            self.close_connection = True
+        elif plan == "reset":
+            RESETS.add(self.connection)
+            self.close_connection = True
+        elif plan == "stall":
+            self.stall()
+        elif plan == "serve":
+            self.serve_git(path, target.query, data)
+        elif plan is not None and plan != "200":
+            code = int(plan)
+            self.answer(code, {"message": http.HTTPStatus(code).phrase,
+                               "documentation_url": "https://docs.github.com/rest", "status": plan},
+                        [("WWW-Authenticate", 'Basic realm="GitHub"')] if code == 401 else [])
+        elif path == "/rate_limit":
             bucket = {"limit": 15000, "used": 15000 if spent else 0,
                       "remaining": 0 if spent else 15000,
                       "reset": spent_until if spent else int(now) + 3600}
@@ -277,8 +362,48 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif read("answer", "200") == "404":
             self.answer(404, {"message": "Not Found",
                               "documentation_url": "https://docs.github.com/rest", "status": "404"})
+        elif pages_of(path):
+            count = pages_of(path)
+            link = f'<http://api.github.localhost{path}?page={int(page) + 1}>; rel="next"'
+            self.answer(200, [{"page": int(page)}], [("Link", link)] if int(page) < count else [])
         else:
             self.answer(200, json.loads(read("body", "{}")))
+
+    def stall(self):
+        """Holds the request with no answer until the client closes its connection, or for
+        stall-seconds."""
+        end = time.time() + float(read("stall-seconds", "300"))
+        while time.time() < end:
+            readable, _, _ = select.select([self.connection], [], [], 0.2)
+            if readable and not self.connection.recv(1, socket.MSG_PEEK):
+                break
+        self.close_connection = True
+
+    def serve_git(self, path, query, data):
+        """One request of git's smart HTTP, answered by `git http-backend` over git-root."""
+        env = {"PATH": os.environ["PATH"], "GIT_PROJECT_ROOT": read("git-root"), "GIT_HTTP_EXPORT_ALL": "1",
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "PATH_INFO": path,
+               "QUERY_STRING": query, "REQUEST_METHOD": self.command, "REMOTE_ADDR": "127.0.0.1",
+               "CONTENT_TYPE": self.headers.get("Content-Type", ""), "CONTENT_LENGTH": str(len(data)),
+               "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", ""),
+               "GIT_PROTOCOL": self.headers.get("Git-Protocol", "")}
+        result = subprocess.run(["git", "http-backend"], input=data, env=env, capture_output=True, timeout=60)
+        head, _, body = result.stdout.partition(b"\r\n\r\n")
+        if not body and b"\r\n" not in head:
+            head, _, body = result.stdout.partition(b"\n\n")
+        status, headers = 200, []
+        for line in head.decode(errors="replace").splitlines():
+            name, _, value = line.partition(":")
+            if name.lower() == "status":
+                status = int(value.split()[0])
+            elif name:
+                headers.append((name.strip(), value.strip()))
+        self.send_response(status)
+        for name, value in headers:
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     do_GET = do_POST = do_PATCH = do_DELETE = handle_any
 
@@ -295,6 +420,16 @@ class Server(socketserver.ThreadingTCPServer):
     def handle_error(self, request, client_address):
         if not isinstance(sys.exc_info()[1], ConnectionError):
             super().handle_error(request, client_address)
+
+    # A `reset` answer's connection is closed with no FIN first, so the client reads a reset, not
+    # an end of the answer.
+    def shutdown_request(self, request):
+        if request in RESETS:
+            RESETS.discard(request)
+            request.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            request.close()
+        else:
+            super().shutdown_request(request)
 
 
 with Server(("127.0.0.1", 0), Handler) as httpd:

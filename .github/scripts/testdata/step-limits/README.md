@@ -26,15 +26,15 @@ The reading's cases of `step-limits.test.sh` read the runs below, each read on 2
 The harness lays the runs a case names out as a `read` cache, through `step-limits.py`'s own cache writers, so `limits` and `audit` read them by the code that reads a real reading.
 Each file is trimmed to the jobs the cases use.
 
-| Run | File, event, head | Jobs kept |
-| --- | --- | --- |
-| 47083137095 | `ci.yaml`, `merge_group`, `cbfe6ae4` | `changes` 144172037457 |
-| 47255381305 | `ci.yaml`, `merge_group`, `12794450` | `daemon-go / daemon-go-race (leg 2)` 144788370169 |
-| 46971203955 | `ci.yaml`, `merge_group`, `f8b63c43` | `claude-envoy / claude-envoy` 143792159756, `tool-fallback-arm / tool-fallback-arm` 143795553000, `dispatch-two-builds / dispatch-two-builds` 143792163343, `proof-sdk-offline / proof-sdk-offline` 143792162388, `tool-fallback / tool-fallback` 143795552985 (its steps up to 18) |
-| 47327819035 | `dispatch-unit-repeat.yaml`, `pull_request`, `1bd63079` | `harness lane, round 1` 145023424553, `web lane, round 1` 145023424831, `web-cold lane, round 1` 145023425012 |
-| 47270552711 | `codeql.yaml`, `pull_request`, `3b929cbf` | `Analyze` 144831857155 |
-| 47336879925 | `large-pr-lanes.yaml`, `pull_request_review`, `64c76929` | `approval / daemon-go / daemon-go-race (leg 4)` 145070187774 |
-| 47269265955 | `ci.yaml`, `pull_request` at attempt 2, `cc0bdda1` | `changes` 144833580061 (attempt 1) and 144874062531 (attempt 2) |
+| Run | Event | Head | File | Jobs kept |
+| --- | --- | --- | --- | --- |
+| 47083137095 | `merge_group` | `cbfe6ae4` | `ci.yaml` | `changes` 144172037457 |
+| 47255381305 | `merge_group` | `12794450` | `ci.yaml` | `daemon-go / daemon-go-race (leg 2)` 144788370169 |
+| 46971203955 | `merge_group` | `f8b63c43` | `ci.yaml` | `claude-envoy / claude-envoy` 143792159756, `tool-fallback-arm / tool-fallback-arm` 143795553000, `dispatch-two-builds / dispatch-two-builds` 143792163343, `proof-sdk-offline / proof-sdk-offline` 143792162388, `tool-fallback / tool-fallback` 143795552985 (its steps up to 18) |
+| 47327819035 | `pull_request` | `1bd63079` | `dispatch-unit-repeat.yaml` | `harness lane, round 1` 145023424553, `web lane, round 1` 145023424831, `web-cold lane, round 1` 145023425012 |
+| 47270552711 | `pull_request` | `3b929cbf` | `codeql.yaml` | `Analyze` 144831857155 |
+| 47336879925 | `pull_request_review` | `64c76929` | `large-pr-lanes.yaml` | `approval / daemon-go / daemon-go-race (leg 4)` 145070187774 |
+| 47269265955 | `pull_request`, attempt 2 | `cc0bdda1` | `ci.yaml` | `changes` 144833580061 (attempt 1) and 144874062531 (attempt 2) |
 
 Each run's files, and the command that captured each:
 
@@ -58,7 +58,9 @@ Job 143795552985 has 122 steps in its REST record and 100 in its GraphQL page (`
 The job logs, in `job-logs/<job>.txt` (the repository's `.gitignore` ignores a `logs` directory and `*.log`), each from `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/<job>/logs`, trimmed to the lines of one step:
 
 - `job-logs/143795552985.txt`: lines 910 to 960, its step 18 (`Run ./base/.github/actions/install-crane`, 21:30:29Z to 21:30:31Z), whose `##[error]` lines at 21:30:31.52Z drop that step's sample.
+
 - `job-logs/144172037457.txt`: lines 24305 to 24323, its step 8 (`Install dependencies`, 10:09:15Z to 10:12:27Z) up to its timeout's `##[error]` line at 10:12:27.55Z.
+
 - `job-logs/144833580061.txt`: lines 24493 to 24530, its step 8 (`Install dependencies`, 05:25:03Z to 05:25:07Z), which holds no `##[error]` line.
 
 `head-60502d9f/` holds files of commit `60502d9f`, from the local git store with `git show 60502d9f:<path>`: `.github/workflows/ci.yaml` trimmed to its jobs `claude-envoy` and `daemon-go`, `.github/workflows/ci-job-claude-envoy.yaml` to `claude-envoy`, `.github/workflows/ci-job-daemon-go.yaml` to `daemon-go-race-legs`, and `.github/actions/install-tmux/action.yml` and `.github/scripts/install-frozen-bun.sh` whole.
