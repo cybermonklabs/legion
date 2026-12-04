@@ -14,7 +14,10 @@ Among other cases, the runner refuses the whole migration set before anything ap
 The runner bounds each lock wait of a migration at five seconds (`pgmigrate.LockTimeout`), unless the migration sets another `lock_timeout` itself.
 `internal/pgmigrate` has a lexer of its own, a Go transcription of Postgres 18's `scan.l` (`scanl.go`).
 It reads migration and census SQL with that lexer.
-It also parses migration SQL with libpg_query, which has the lexer and grammar of Postgres 17 (`exempt.go`, `nontransactional.go`).
+It also parses migration SQL with libpg_query, which has the lexer and grammar of Postgres 17: `parse_tree.go` is the one reader of libpg_query's typed parse trees (`github.com/pganalyze/pg_query_go/v6`), and `exempt.go`, `exempt_first_pass.go`, `bounded_writes.go` and `nontransactional.go`'s `concurrentIndex` read each statement through it.
+Each node that a guard reads through a field allow-list (the lists of `parse_tree.go`) is refused where it sets a field outside its list, and the walk that collects the relations and functions a statement names cannot read a statement in which a message carries unknown fields.
+The reader refuses a text that is not valid UTF-8, which Postgres refuses too.
+Once a text makes go-pgquery's WebAssembly parser trap, the reader refuses every later text in that process as a text that does not parse, since go-pgquery puts the trapped instance back into its pool.
 
 `release_pass_receipts` (`20261203123505_release_pass_receipts`) records completion by pass and release build.
 `migrate` and step-off boot write the decisions phase 1 receipt even when the pass had no work.
