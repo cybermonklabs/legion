@@ -185,13 +185,13 @@ func TestReadForDisplayShowsADocumentPastTheElementLimitAsItsText(t *testing.T) 
 }
 
 // TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers holds the per-block answer: a
-// fenced code block whose language holds a backslash escape, which the browser's parser decodes
-// and goldmark keeps as written so no writer stores it, is shown as its own text, and the blocks
-// around it keep their formatting.
+// table one of whose body rows is a line the browser's parser reads as another block - an ordered
+// list item numbered other than 1, which cannot interrupt a paragraph and so is a row of
+// goldmark's table - so no writer stores it (blockRowAttr), is shown as its own text, and the
+// blocks around it keep their formatting.
 func TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers(t *testing.T) {
 	t.Parallel()
-	fence := "```"
-	markdown := "# A heading\n\n" + fence + "go&amp;x\nx := 1\n" + fence + "\n\n*emphasis* after\n"
+	markdown := "# A heading\n\n| a |\n| - |\n2. b\n\n*emphasis* after\n"
 	if _, err := Parse(markdown); err == nil {
 		t.Fatal("Parse() stored the document; this test wants one it refuses")
 	}
@@ -202,16 +202,45 @@ func TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers(t *testing.T
 	if got := BlockNames(doc.Children); got != "a heading and two paragraphs" {
 		t.Fatalf("the display read holds %s", got)
 	}
-	code := doc.Children[1]
-	want := []string{fence + "go&amp;x", "x := 1", fence}
+	table := doc.Children[1]
+	want := []string{"| a |", "| - |", "2. b"}
 	for index, line := range want {
-		node := code.Children[2*index]
-		if code.Type != "paragraph" || len(code.Children) != 5 || node.Text != line {
-			t.Fatalf("the refused block reads as %s holding %d nodes, want one paragraph of its three lines", code.Type, len(code.Children))
+		node := table.Children[2*index]
+		if table.Type != "paragraph" || len(table.Children) != 5 || node.Text != line {
+			t.Fatalf("the refused block reads as %s holding %d nodes, want one paragraph of its three lines", table.Type, len(table.Children))
 		}
 	}
 	last := doc.Children[2]
 	if len(last.Children) != 2 || len(last.Children[0].Marks) != 1 || last.Children[0].Marks[0].Type != "emphasis" {
+		t.Errorf("the paragraph after it lost its formatting: %+v", last.Children)
+	}
+}
+
+// TestReadForDisplayDrawsAFenceWhoseLanguageTheBrowserDecodes holds a refused block the display
+// read draws as both browser engines draw it: a fenced code block whose language holds a
+// character reference, which the browser's parser decodes and goldmark keeps as written, so no
+// writer stores it, is shown as the code block the browser shows, its language decoded, and the
+// blocks around it keep their formatting.
+func TestReadForDisplayDrawsAFenceWhoseLanguageTheBrowserDecodes(t *testing.T) {
+	t.Parallel()
+	fence := "```"
+	markdown := "# A heading\n\n" + fence + "go&amp;x\nx := 1\n" + fence + "\n\n*emphasis* after\n"
+	if _, err := Parse(markdown); err == nil {
+		t.Fatal("Parse() stored the document; this test wants one it refuses")
+	}
+	doc := ReadForDisplay(markdown, DisplayLatest)
+	if err := doc.Validate(); err != nil {
+		t.Fatalf("the display read is outside the schema: %v", err)
+	}
+	if len(doc.Children) != 3 || doc.Children[0].Type != "heading" {
+		t.Fatalf("the display read holds %s, want a heading, a code block and a paragraph", BlockNames(doc.Children))
+	}
+	code := doc.Children[1]
+	if code.Type != "code_block" || code.Attrs["language"] != "go&x" || len(code.Children) != 1 || code.Children[0].Text != "x := 1" {
+		t.Fatalf("the fence reads as %s %v holding %+v, want a code block of language go&x holding x := 1", code.Type, code.Attrs, code.Children)
+	}
+	last := doc.Children[2]
+	if last.Type != "paragraph" || len(last.Children) != 2 || len(last.Children[0].Marks) != 1 || last.Children[0].Marks[0].Type != "emphasis" {
 		t.Errorf("the paragraph after it lost its formatting: %+v", last.Children)
 	}
 }

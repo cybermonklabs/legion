@@ -980,6 +980,9 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 		return parseListItem(current, source, footnotes, depth)
 	case *ast.FencedCodeBlock:
 		language := string(current.Language(source))
+		if decoded, ok := current.Attribute(displayLanguageAttr); ok {
+			language = decoded.(string)
+		}
 		var value any
 		if language != "" {
 			value = language
@@ -1208,10 +1211,14 @@ func parseTableRow(row ast.Node, header bool, source []byte, footnotes map[int]s
 		// the cells it pads a short row with none, and the renderer writes a padded cell as a cell
 		// of its column, which reads back with the column's alignment. A column its delimiter row
 		// aligns nowhere (`---`) has no alignment, as the browser editor reads it; goldmark names
-		// that "none".
-		var alignment any
-		if column := columns[index]; column != extensionast.AlignNone {
-			alignment = column.String()
+		// that "none". A cell past the table's columns, which only the display read keeps
+		// (keepWideCells), has no column, and the browser editor gives it its schema's default.
+		alignment := any("left")
+		if index < len(columns) {
+			alignment = nil
+			if column := columns[index]; column != extensionast.AlignNone {
+				alignment = column.String()
+			}
 		}
 		children = append(children, &Node{
 			Type:  cellType,

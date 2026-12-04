@@ -91,6 +91,11 @@ func orderedCannotInterrupt(line []byte) bool {
 // while `    code\n>\n> -` is a quote holding a list with one empty item, its quote having opened a
 // line earlier. Where the code is parent's own last child instead, no container opened after it and
 // lines of markers and whitespace leave it open, so `>     code\n>  \n> -` is a quoted paragraph.
+// Held code with a line after its first that is not blank (codeAfterFirstLine) is two code blocks
+// to that parser, the second open to the line and held by nothing, and the display read draws that
+// split (drawHeldCode), so its parse (displayParseKey) decides as for that second block:
+// `-\n\n      code\n      more\n\n100. a` holds the paragraph `100. a`. The write parse refuses
+// such code (blockRefusal), so it decides as goldmark reads the code, one block.
 func interruptsOpenBlock(parent ast.Node, source []byte, start int, pc parser.Context) bool {
 	previous := parent.LastChild()
 	opensContainers := previous == nil
@@ -110,7 +115,7 @@ func interruptsOpenBlock(parent ast.Node, source []byte, start int, pc parser.Co
 		last := previous.Lines().At(previous.Lines().Len() - 1)
 		return bytes.Count(source[last.Start:start], []byte("\n")) <= 1
 	case *ast.CodeBlock:
-		if heldOpenBy(previous) != nil {
+		if heldOpenBy(previous) != nil && (pc.Get(displayParseKey) == nil || !codeAfterFirstLine(previous, source)) {
 			return false
 		}
 		if previous.Lines().Len() == 0 {
@@ -128,6 +133,20 @@ func interruptsOpenBlock(parent ast.Node, source []byte, start int, pc parser.Co
 			}
 		}
 		return true
+	}
+	return false
+}
+
+// codeAfterFirstLine reports whether indented code holds a line after its first that is not blank:
+// the line the browser editor's parser opens a second code block on where a list or a quote held
+// the first open (interruptsOpenBlock). Goldmark keeps the blank lines after the code among its
+// lines until the block closes, and a blank line opens no code block.
+func codeAfterFirstLine(code *ast.CodeBlock, source []byte) bool {
+	lines := code.Lines()
+	for index := 1; index < lines.Len(); index++ {
+		if segment := lines.At(index); !util.IsBlank(segment.Value(source)) {
+			return true
+		}
 	}
 	return false
 }

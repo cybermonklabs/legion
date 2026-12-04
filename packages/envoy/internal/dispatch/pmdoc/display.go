@@ -1,8 +1,10 @@
 package pmdoc
 
 import (
+	"bytes"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"runtime/debug"
 	"strings"
 	"unicode"
@@ -12,6 +14,7 @@ import (
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
 )
 
@@ -66,7 +69,15 @@ const (
 //     container it stood in is then read exactly as one written without it. Raw HTML inside a
 //     paragraph, a heading or a table cell is rewritten in the converted tree (readAsBody).
 //   - A block Parse refuses reads as one paragraph of its literal text, and every other block
-//     keeps its formatting.
+//     keeps its formatting, but for the refused blocks both browser engines draw alike, which it
+//     draws as they do: indented code right after a list or a quote, as the two code blocks they
+//     split it into (drawHeldCode); a fenced code block whose language holds a backslash escape
+//     or a character reference, with that language decoded (displayLanguageAttr); a table whose
+//     row holds more cells than the table, with every cell of each row (keepWideCells); a
+//     footnote definition inside a typed block, as the blocks it holds (displayDrawsRefusal);
+//     and a line of a quote or a list item the browser's parser reads as opening a block of HTML
+//     where goldmark reads a paragraph's text, as that block (displayHTMLFlow). A block of HTML
+//     keeps the line endings those engines keep in it (displayHTMLOf).
 //   - A block carries the id the markdown named for it and no other. A display tree is a thing
 //     to draw, never a thing to edit: no ask row, anchor or margin card is keyed on an id this
 //     read invented, because only a typed block's markdown writes an id (TypedBlockIDAttribute),
@@ -152,6 +163,7 @@ var displayReader = markdownReader{display: true, md: goldmark.New(
 		parser.WithBlockParsers(
 			util.Prioritized(elementBlockCounter{}, -1),
 			util.Prioritized(frontmatterAttempt{nestingGuard{BlockParser: &typedDirectiveParser{display: true}}}, 950),
+			util.Prioritized(tabIndented{displayHTMLFlow{parser.NewHTMLBlockParser()}, nil}, 901),
 			util.Prioritized(lineRecordingParagraph{parser.NewParagraphParser()}, 999),
 		),
 		parser.WithInlineParsers(util.Prioritized(elementInlineCounter{}, -1)),
@@ -431,6 +443,10 @@ func drawDisplayBlocks(parent ast.Node, source []byte, mode DisplayMode) {
 			drawDisplayDirective(parent, block, source)
 		case *ast.HTMLBlock:
 			drawDisplayHTML(parent, block, source, mode)
+		case *ast.CodeBlock:
+			drawHeldCode(parent, block, source)
+		case *ast.FencedCodeBlock:
+			drawDecodedLanguage(block, source)
 		default:
 			drawn := child.Kind() == kindDisplayText || child.Kind() == kindDisplayHTML
 			if child.Type() == ast.TypeBlock && !convertedBlocks[child.Kind()] && !drawn {
@@ -514,9 +530,62 @@ func displayTextOf(block ast.Node, source []byte) *displayText {
 	return node
 }
 
+// drawHeldCode puts the two code blocks the browser editor's parser reads in place of indented
+// code right after a list or a quote that parser holds open across the code's first line
+// (heldOpenBy), which the write parse refuses where the code holds more than that line
+// (blockRefusal): the first line alone, and the code that parser opens on the next line that is
+// not blank, held open by nothing. That second block keeps the blank lines after its last line of
+// text up to the last one holding four columns or more past its container, as codeColumns keeps
+// them for code no list or quote holds open; goldmark's Close dropped them, and its lines are
+// still past the end (codeKeptAttr).
+func drawHeldCode(parent ast.Node, code *ast.CodeBlock, source []byte) {
+	lines := code.Lines()
+	if lines.Len() <= 1 || heldOpenBy(code) == nil {
+		return
+	}
+	stop := lines.Len()
+	if kept, ok := code.Attribute(codeKeptAttr); ok {
+		stop = max(stop, kept.(int))
+	}
+	all := lines.Sliced(0, stop)
+	next := 1
+	for util.IsBlank(all[next].Value(source)) {
+		next++
+	}
+	first := ast.NewCodeBlock()
+	first.Lines().Append(all[0])
+	first.SetPos(code.Pos())
+	rest := ast.NewCodeBlock()
+	rest.Lines().AppendAll(all[next:])
+	rest.SetPos(all[next].Start)
+	parent.InsertBefore(parent, code, first)
+	parent.ReplaceChild(parent, code, rest)
+}
+
+// displayLanguageAttr holds, on a fenced code block whose language holds a backslash escape or a
+// character reference, the language the browser editor's parser reads there: the info string's
+// first word decoded (decodeMarkdownText), where goldmark keeps it as written. The write parse
+// refuses such a block (blockRefusal); only the display read sets the attribute, and the
+// conversion reads the language from it (parseBlock).
+var displayLanguageAttr = []byte("pmdoc-display-language")
+
+func drawDecodedLanguage(code *ast.FencedCodeBlock, source []byte) {
+	language := code.Language(source)
+	if decoded := decodeMarkdownText(language); decoded != string(language) {
+		code.SetAttribute(displayLanguageAttr, decoded)
+	}
+}
+
 // displayHTMLOf is one block of HTML as the schema's inline `html` node carries it: the block's
-// lines and the line that closes it, which goldmark records apart from them, with no line ending
-// after the last.
+// lines and the line that closes it, which goldmark records apart from them.
+//
+// A block of the kinds that end at a marker of their own (`</script>`, `-->`, `?>`, `>`, `]]>`)
+// that no line closes runs to the end of its container, and the browser editor's parser keeps
+// every line ending in it, the last line's among them, unless the line after that last one is
+// lazy, which ends the block before its line ending: a line no quote around the block continues,
+// or that ends a list item or a footnote definition, takes the line ending, as it takes a
+// fenced code block's last blank line (blankTaker). Every other block ends at a line that holds
+// its end - its marker, or the last line before a blank one - with no line ending after it.
 //
 // The up-to-three spaces a block of HTML may open with are block syntax and not content, and the
 // browser drops them (drawHtmlBlocks, proof-editor's html-blocks.ts), so keeping them here would
@@ -527,9 +596,67 @@ func displayHTMLOf(block *ast.HTMLBlock, source []byte) *displayHTML {
 	if block.HasClosure() {
 		value += string(block.ClosureLine.Value(source))
 	}
-	node := &displayHTML{value: strings.TrimLeft(strings.TrimRight(value, "\n"), " \t")}
+	if htmlBlockUnclosed(block, source) {
+		if blankTaker(block, source) != nil {
+			value = strings.TrimSuffix(value, "\n")
+		}
+	} else {
+		value = strings.TrimRight(value, "\n")
+	}
+	node := &displayHTML{value: strings.TrimLeft(value, " \t")}
 	node.SetPos(max(sourceStart(block), 0))
 	return node
+}
+
+// htmlBlockClose1 is goldmark's end of a block of HTML of kind 1 (parser/html_block.go,
+// htmlBlockType1CloseRegexp at v1.8.6), and htmlBlockCloses the markers of kinds 2 to 5.
+var (
+	htmlBlockClose1 = regexp.MustCompile(`(?i)^.*</(?:script|pre|style|textarea)>.*`)
+	htmlBlockCloses = map[ast.HTMLBlockType][]byte{
+		ast.HTMLBlockType2: []byte("-->"),
+		ast.HTMLBlockType3: []byte("?>"),
+		ast.HTMLBlockType4: []byte(">"),
+		ast.HTMLBlockType5: []byte("]]>"),
+	}
+)
+
+// htmlBlockUnclosed reports whether block is of a kind that ends at a marker of its own and no
+// line of it holds that marker, so it ran to its container's end. Goldmark records the line that
+// closes it apart from its lines (ClosureLine), except a first line that closes it, which it reads
+// again on the next line and leaves among the lines (parser/html_block.go Continue).
+func htmlBlockUnclosed(block *ast.HTMLBlock, source []byte) bool {
+	if block.HTMLBlockType > ast.HTMLBlockType5 || block.HasClosure() || block.Lines().Len() == 0 {
+		return false
+	}
+	line := block.Lines().At(0)
+	first := line.Value(source)
+	if block.HTMLBlockType == ast.HTMLBlockType1 {
+		return !htmlBlockClose1.Match(first)
+	}
+	return !bytes.Contains(first, htmlBlockCloses[block.HTMLBlockType])
+}
+
+// displayHTMLFlow opens a block of HTML on a line the browser editor's parser opens one on and
+// goldmark's patterns open none (htmlFlowKind): a tab in the line's indentation, inside the tag
+// or after it, or a closing tag of a raw text name, inside a quote or a list item, where a tab
+// spans fewer than four columns. Goldmark reads such a line as a paragraph's text, and the write
+// parse refuses it (htmlFlowRefusal); the browser draws the block it reads as a paragraph holding
+// it (drawDisplayHTML), and so does the display read. It stands after goldmark's own parser, so
+// it reads only a line that one declines, and it opens a block of one complete tag only where no
+// paragraph stands open, since such a block interrupts a paragraph in neither parser
+// (recordHTMLFlowLine). Goldmark's parser continues and closes the block from its kind alone.
+type displayHTMLFlow struct{ parser.BlockParser }
+
+func (p displayHTMLFlow) Open(parent ast.Node, reader text.Reader, pc parser.Context) (ast.Node, parser.State) {
+	line, segment := reader.PeekLine()
+	kind := htmlFlowKind(line, reader.LineOffset())
+	if kind == 0 || kind == ast.HTMLBlockType7 && ast.IsParagraph(pc.LastOpenedBlock().Node) {
+		return nil, parser.NoChildren
+	}
+	node := ast.NewHTMLBlock(kind)
+	reader.AdvanceToEOL()
+	node.Lines().Append(segment)
+	return node, parser.NoChildren
 }
 
 // drawDisplayHTML puts the paragraph a block of HTML is drawn as (displayHTMLOf) where block
@@ -682,7 +809,8 @@ func displayContentFit(name string, children []string) (fill, fits bool) {
 // this answers for is shown as its own text (ReadForDisplay). It differs from refuseBlocks in
 // what it leaves out, which is what the display read has already decided: a paragraph holding a
 // line that opens like a directive, which is the text the browser reads it as; a block shown as
-// its own text; and a typed block the drawing kept, whose own blocks it still holds.
+// its own text; a typed block the drawing kept, whose own blocks it still holds; and a block
+// whose refusal the display read draws as the browser does (displayDrawsRefusal).
 func displayRefusals(root ast.Node, source []byte) error {
 	htmlFlow := htmlFlowLines(root)
 	return ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -697,7 +825,7 @@ func displayRefusals(root ast.Node, source []byte) error {
 		case *typedDirective:
 			return ast.WalkContinue, nil
 		}
-		if err := blockRefusal(node, source, 1, htmlFlow); err != nil {
+		if err := blockRefusal(node, source, 1, htmlFlow); err != nil && !displayDrawsRefusal(node, err) {
 			return ast.WalkStop, err
 		}
 		switch node.(type) {
@@ -706,6 +834,23 @@ func displayRefusals(root ast.Node, source []byte) error {
 		}
 		return ast.WalkContinue, nil
 	})
+}
+
+// displayDrawsRefusal reports whether err, blockRefusal's verdict on node, is one the display
+// read draws as both browser engines draw the block: a fenced code block whose language the
+// drawing decoded (displayLanguageAttr), the one refusal of a fenced code block, and a footnote
+// definition inside a typed block (typedDefinitionRefusal), whose blocks the conversion reads as
+// both engines do.
+func displayDrawsRefusal(node ast.Node, err error) bool {
+	switch node := node.(type) {
+	case *ast.FencedCodeBlock:
+		_, decoded := node.Attribute(displayLanguageAttr)
+		return decoded
+	case *extensionast.Footnote:
+		typed := typedDefinitionRefusal(node)
+		return typed != nil && typed.Error() == err.Error()
+	}
+	return false
 }
 
 // parseDisplayDirectiveOpen reads a container directive's opening line as the browser's tokenizer

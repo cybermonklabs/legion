@@ -1,0 +1,49 @@
+{
+  "why": "An issue's comment list with one edited comment and one never edited, and the edited comment's GET /api/v1/comments/{id}/history answer: the shapes of production answers, with every id, login and body replaced by a neutral one. The test makes the newer page full and gives the older page's body its length past 32,000 UTF-16 units.",
+  "comments": [
+    {
+      "id": "comment-1",
+      "issue_key": "ACME-1",
+      "artifact_id": null,
+      "ask_id": null,
+      "author": { "kind": "session", "id": "session-1" },
+      "body": "The build passes on both runners.",
+      "created_at": "2026-11-20T10:00:00.000000Z",
+      "edited_at": "2026-11-20T12:00:00.000000Z",
+      "deleted_at": null,
+      "deleted_by": null,
+      "reply_to": null,
+      "resolved": false
+    },
+    {
+      "id": "comment-2",
+      "issue_key": "ACME-1",
+      "artifact_id": null,
+      "ask_id": null,
+      "author": { "kind": "session", "id": "session-1" },
+      "body": "No edit was made to this comment.",
+      "created_at": "2026-11-20T11:00:00.000000Z",
+      "edited_at": null,
+      "deleted_at": null,
+      "deleted_by": null,
+      "reply_to": null,
+      "resolved": false
+    }
+  ],
+  "history": {
+    "deleted_at": null,
+    "deleted_by": null,
+    "entries": [
+      {
+        "body": "The build passes on one runner.",
+        "edited_by": { "kind": "session", "id": "session-1" },
+        "edited_at": "2026-11-20T12:00:00.000000Z"
+      },
+      {
+        "body": "The build fails.",
+        "edited_by": { "kind": "session", "id": "session-1" },
+        "edited_at": "2026-11-20T11:30:00.000000Z"
+      }
+    ]
+  }
+}

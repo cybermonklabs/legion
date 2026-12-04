@@ -21,11 +21,15 @@
  *   reading changed is put to Go: `pmdoc.Parse` and `pmdoc.ParseForWrite` must both refuse it
  *   (the dump gen/differential.sh runs). Any other document the bound changed fails the run.
  *
- * The oracle is installed under `$TMPDIR`, at the versions this workspace resolves, and the
- * workspace's own `node_modules` is never written to. The run asserts that the oracle's sources
- * carry none of the four patches and that the workspace's carry all four, so a comparison of a
- * patched tree against itself cannot pass unnoticed, and that the bound, once installed, does
- * change the reading of a chain past it, so a wrap that reached no construct cannot pass either.
+ * The oracle is installed under `$TMPDIR`, with the whole tree this workspace resolves under
+ * remark-parse and remark-gfm pinned: every package of it at the version the workspace resolves,
+ * so the oracle differs from the workspace by the four patches alone. The workspace's own
+ * `node_modules` is never written to. The run asserts that every package of that tree resolves in
+ * the oracle at the workspace's version, so a difference it reports is a patch's; that the
+ * oracle's sources carry none of the four patches and that the workspace's carry all four, so a
+ * comparison of a patched tree against itself cannot pass unnoticed; and that the bound, once
+ * installed, does change the reading of a chain past it, so a wrap that reached no construct
+ * cannot pass either.
  *
  * The alphabet follows
  * docs/solutions/integration-patterns/replacing-a-micromark-construct-fuzzes-old-against-new-with-every-construct-its-lines-meet-pr2403.md:
@@ -140,18 +144,84 @@ function patchState(at: Tree): Record<string, boolean> {
   return state;
 }
 
+/** A package of a tree, as the package that depends on it resolves it. */
+interface Dependency {
+  /** The dependent's name, or `.` for the tree's root. */
+  dependent: string;
+  name: string;
+  version: string;
+}
+
 /**
- * Installs the unpatched packages under `$TMPDIR`, at the versions the workspace resolves, and
- * answers where they stand. A tree already there at those versions is kept.
+ * Every package the tree at `from` holds under remark-parse and remark-gfm: each package's
+ * `dependencies`, resolved from the directory of the package that depends on it, as `locate`
+ * resolves, at the version its `package.json` names. A package two dependents resolve to two
+ * versions is there at both.
  */
-function installOracle(directory: string, at: Tree): Tree {
-  const dependencies: Record<string, string> = {};
-  for (const name of ["remark-parse", "remark-gfm", ...packages.map((one) => one.name)]) {
-    dependencies[name] = JSON.parse(readFileSync(join(at[name], "package.json"), "utf8")).version;
+function dependencyTree(from: string): Dependency[] {
+  const tree: Dependency[] = [];
+  const walked = new Set<string>();
+  const walk = (directory: string, dependent: string, names: string[]): void => {
+    for (const name of names) {
+      // The manifest, not the entry point: a types-only package such as `@types/mdast` has none.
+      const at = dirname(Bun.resolveSync(`${name}/package.json`, directory));
+      const manifest = JSON.parse(readFileSync(join(at, "package.json"), "utf8"));
+      tree.push({ dependent, name, version: manifest.version });
+      if (walked.has(at)) continue;
+      walked.add(at);
+      walk(at, name, Object.keys(manifest.dependencies ?? {}));
+    }
+  };
+  walk(from, ".", ["remark-parse", "remark-gfm"]);
+  return tree;
+}
+
+/** The versions each dependent of a tree resolves each of its dependencies to. */
+function resolutions(tree: Dependency[]): Map<string, string> {
+  const versions = new Map<string, Set<string>>();
+  for (const { dependent, name, version } of tree) {
+    const key = `${name} under ${dependent}`;
+    versions.set(key, (versions.get(key) ?? new Set<string>()).add(version));
+  }
+  return new Map([...versions].map(([key, found]) => [key, [...found].sort().join(", ")]));
+}
+
+/**
+ * Installs the unpatched engine under `$TMPDIR` and answers where the packages the fuzz needs
+ * stand. Every package of the tree the workspace at `from` resolves under remark-parse and
+ * remark-gfm is pinned at the version the workspace resolves, so the oracle differs from the
+ * workspace by the four patches alone. A tree already there with that manifest is kept. Fails with
+ * every package the oracle resolves at another version than the workspace.
+ */
+function installOracle(directory: string, from: string): Tree {
+  const tree = dependencyTree(from);
+  const versions = new Map<string, Set<string>>();
+  for (const { name, version } of tree) {
+    versions.set(name, (versions.get(name) ?? new Set<string>()).add(version));
   }
   // The point of this tree: the same versions as the workspace resolves, none of them patched.
+  const dependencies: Record<string, string> = {};
+  const overrides: Record<string, string> = {};
+  for (const { dependent, name, version } of tree) {
+    if (versions.get(name)?.size === 1) {
+      dependencies[name] = version;
+      overrides[name] = version;
+    } else if (dependent === ".") {
+      dependencies[name] = version;
+    } else {
+      // Two dependents resolve this package to two versions, which one override cannot pin: each
+      // dependent pins its own in a rule scoped to it, the one parent level bun's overrides read.
+      const rule = `${dependent}>${name}`;
+      if (overrides[rule] !== undefined && overrides[rule] !== version) {
+        throw new Error(
+          `two copies of ${dependent} resolve ${name} to ${overrides[rule]} and ${version}, which bun's overrides cannot pin apart`
+        );
+      }
+      overrides[rule] = version;
+    }
+  }
   const manifest = `${JSON.stringify(
-    { name: "proof-editor-parity-oracle", private: true, dependencies, overrides: dependencies },
+    { name: "proof-editor-parity-oracle", private: true, dependencies, overrides },
     null,
     2
   )}\n`;
@@ -167,6 +237,13 @@ function installOracle(directory: string, at: Tree): Tree {
       stderr: "inherit",
     });
     if (install.exitCode !== 0) throw new Error(`bun install in ${directory} failed`);
+  }
+  const oracle = resolutions(dependencyTree(directory));
+  const astray = [...resolutions(tree)]
+    .filter(([key, version]) => oracle.get(key) !== version)
+    .map(([key, version]) => `${key}: ${version} here, ${oracle.get(key) ?? "none"} in the oracle`);
+  if (astray.length > 0) {
+    throw new Error(`the oracle resolves away from this workspace:\n  ${astray.join("\n  ")}`);
   }
   return locate(directory);
 }
@@ -601,7 +678,7 @@ interface Family {
 
 const settings = options();
 const patchedAt = locate(packageDirectory);
-const oracleAt = installOracle(settings.oracle, patchedAt);
+const oracleAt = installOracle(settings.oracle, packageDirectory);
 const patched = patchState(patchedAt);
 const unpatched = patchState(oracleAt);
 for (const { name } of packages) {

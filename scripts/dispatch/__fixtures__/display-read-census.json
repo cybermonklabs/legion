@@ -808,6 +808,462 @@
         ]
       },
       "class": "Go cannot read it"
+    },
+    {
+      "id": "an-html-node-whose-value-go-cuts",
+      "group": "comment",
+      "markdown": "<!a",
+      "from": "written",
+      "why": "the browser's inline html node holds `<!a` and Go's `<!`, the trees otherwise equal: the schema draws an html node as a span of its value, so the character Go drops is one the reader is no longer shown",
+      "go": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<!"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "browser": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "html",
+                "attrs": {
+                  "value": "<!a",
+                  "blockId": null
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "class": "Go loses text"
+    },
+    {
+      "id": "a-picture-whose-caption-go-drops",
+      "group": "document-version",
+      "markdown": "See ![caption](pictures/first.png) here.",
+      "from": "written",
+      "why": "Go drops a picture whose alt is `caption`, the rest unchanged: Dispatch draws a picture's caption from its alt beside its thumbnail, so the caption is shown text",
+      "go": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "See  here."
+              }
+            ]
+          }
+        ]
+      },
+      "browser": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "See "
+              },
+              {
+                "type": "image",
+                "attrs": {
+                  "src": "pictures/first.png",
+                  "alt": "caption",
+                  "title": null
+                }
+              },
+              {
+                "type": "text",
+                "text": " here."
+              }
+            ]
+          }
+        ]
+      },
+      "class": "Go loses text"
+    },
+    {
+      "id": "a-footnote-reference-go-drops",
+      "group": "document-version",
+      "markdown": "Text[^1] more.\n\n[^1]: Note.\n",
+      "from": "written",
+      "why": "Go drops a footnote reference, its definition and the text around it kept: the schema draws the reference's label, which no text node carries",
+      "go": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Text more."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "1"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Note."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "browser": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Text"
+              },
+              {
+                "type": "footnote_reference",
+                "attrs": {
+                  "label": "1"
+                }
+              },
+              {
+                "type": "text",
+                "text": " more."
+              }
+            ]
+          },
+          {
+            "type": "footnote_definition",
+            "attrs": {
+              "label": "1",
+              "blockId": "b-000002"
+            },
+            "content": [
+              {
+                "type": "paragraph",
+                "attrs": {
+                  "blockId": "b-000003"
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Note."
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "class": "Go loses text"
+    },
+    {
+      "id": "a-picture-go-points-elsewhere",
+      "group": "document-version",
+      "markdown": "See ![caption](pictures/first.png) here.",
+      "from": "written",
+      "why": "Go's picture has another src and the same alt: the visible text is the same, and the reader is shown another picture",
+      "go": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "See "
+              },
+              {
+                "type": "image",
+                "attrs": {
+                  "src": "pictures/second.png",
+                  "alt": "caption",
+                  "title": null
+                }
+              },
+              {
+                "type": "text",
+                "text": " here."
+              }
+            ]
+          }
+        ]
+      },
+      "browser": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "See "
+              },
+              {
+                "type": "image",
+                "attrs": {
+                  "src": "pictures/first.png",
+                  "alt": "caption",
+                  "title": null
+                }
+              },
+              {
+                "type": "text",
+                "text": " here."
+              }
+            ]
+          }
+        ]
+      },
+      "class": "a target differs"
+    },
+    {
+      "id": "a-link-go-points-elsewhere",
+      "group": "comment",
+      "markdown": "Read [the plan](docs/plan.md) first.",
+      "from": "written",
+      "why": "Go's link has another href over the same words: the visible text is the same, and the reader is sent elsewhere",
+      "go": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Read "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "docs/other-plan.md",
+                      "title": null
+                    }
+                  }
+                ],
+                "text": "the plan"
+              },
+              {
+                "type": "text",
+                "text": " first."
+              }
+            ]
+          }
+        ]
+      },
+      "browser": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Read "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "docs/plan.md",
+                      "title": null
+                    }
+                  }
+                ],
+                "text": "the plan"
+              },
+              {
+                "type": "text",
+                "text": " first."
+              }
+            ]
+          }
+        ]
+      },
+      "class": "a target differs"
+    },
+    {
+      "id": "a-link-go-moves-onto-the-comma",
+      "group": "document-version",
+      "markdown": "[ACME-294](dispatch://ACME-294),\n",
+      "from": "written",
+      "why": "both trees read `ACME-294,` with one link of the same href, the browser's over `ACME-294` and Go's over the comma in its place: the same href and the same characters, but other characters carry the link",
+      "go": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "ACME-294"
+              },
+              {
+                "type": "text",
+                "text": ",",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "dispatch://ACME-294",
+                      "title": null
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "browser": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "dispatch://ACME-294",
+                      "title": null
+                    }
+                  }
+                ],
+                "text": "ACME-294"
+              },
+              {
+                "type": "text",
+                "text": ","
+              }
+            ]
+          }
+        ]
+      },
+      "class": "a target differs"
+    },
+    {
+      "id": "a-link-go-moves-onto-an-earlier-copy-of-its-label",
+      "group": "document-version",
+      "markdown": "The roadmap, then the [roadmap](docs/roadmap.md).\n",
+      "from": "written",
+      "why": "the paragraph holds `roadmap` twice, the browser's link over the second and Go's over the first, the href and the visible text kept: each link covers the text `roadmap`, so only where that text starts tells the two apart",
+      "go": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "The "
+              },
+              {
+                "type": "text",
+                "text": "roadmap",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "docs/roadmap.md",
+                      "title": null
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": ", then the roadmap."
+              }
+            ]
+          }
+        ]
+      },
+      "browser": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "attrs": {
+              "blockId": "b-000001"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "The roadmap, then the "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "docs/roadmap.md",
+                      "title": null
+                    }
+                  }
+                ],
+                "text": "roadmap"
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          }
+        ]
+      },
+      "class": "a target differs"
     }
   ],
   "guard": {

@@ -1,0 +1,97 @@
+{
+  "why": "One ask edited once and answered twice, as GET /api/v1/issues/{key}/asks lists it and as GET /api/v1/asks/{id} reads it: the shapes of two production answers, one ask that was edited and one that was answered twice, with every id, login and text replaced by a neutral one. The list carries the current wording and the current answer alone; the read carries the wording the edit replaced, with its options, and both answers, oldest first, the second of which is the ask's own answer.",
+  "list": [
+    {
+      "id": "ask-1",
+      "issue_key": "ACME-1",
+      "artifact_id": null,
+      "block_id": "ask-build",
+      "kind": "question",
+      "state": "answered",
+      "question": "Which way does the build go once the queue is full?",
+      "options": [
+        { "id": "b2", "label": "Batch the pulls", "description": "One build for every batch." },
+        { "id": "b3", "label": "One build each" },
+        { "id": "b4", "label": "Hold the queue" }
+      ],
+      "multiple": false,
+      "urgency": "med",
+      "answer": {
+        "id": "b5",
+        "user": "person-1",
+        "selected": [],
+        "text": "Batch the pulls, and keep one build each for a revert.",
+        "at": "2026-12-03T00:13:28.782812Z"
+      },
+      "resolution": null,
+      "edited_at": "2026-12-03T00:07:02.120411Z",
+      "revision": 4,
+      "created_at": "2026-12-03T00:05:47.635322Z"
+    }
+  ],
+  "read": {
+    "ask": {
+      "id": "ask-1",
+      "issue_key": "ACME-1",
+      "artifact_id": null,
+      "block_id": "ask-build",
+      "kind": "question",
+      "state": "answered",
+      "question": "Which way does the build go once the queue is full?",
+      "options": [
+        { "id": "b2", "label": "Batch the pulls", "description": "One build for every batch." },
+        { "id": "b3", "label": "One build each" },
+        { "id": "b4", "label": "Hold the queue" }
+      ],
+      "multiple": false,
+      "urgency": "med",
+      "answer": {
+        "id": "b5",
+        "user": "person-1",
+        "selected": [],
+        "text": "Batch the pulls, and keep one build each for a revert.",
+        "at": "2026-12-03T00:13:28.782812Z"
+      },
+      "resolution": null,
+      "edited_at": "2026-12-03T00:07:02.120411Z",
+      "revision": 4,
+      "created_at": "2026-12-03T00:05:47.635322Z"
+    },
+    "replies": [],
+    "edits": [
+      {
+        "previous": {
+          "question": "Which way does the build run?",
+          "options": [
+            { "id": null, "label": "Batches", "description": "Several pulls in one build." },
+            { "id": null, "label": "Singles", "description": "Each pull in a build of its own." }
+          ],
+          "multiple": false,
+          "urgency": "med"
+        },
+        "edited_by": { "kind": "session", "id": "session-1" },
+        "at": "2026-12-03T00:07:02.120411Z"
+      }
+    ],
+    "answers": [
+      {
+        "user": "person-1",
+        "selected": ["Batch the pulls"],
+        "text": "Batch them until the queue drains.",
+        "at": "2026-12-03T00:09:22.885669Z"
+      },
+      {
+        "user": "person-1",
+        "selected": [],
+        "text": "Batch the pulls, and keep one build each for a revert.",
+        "at": "2026-12-03T00:13:28.782812Z"
+      }
+    ],
+    "followers": [],
+    "claimant": null,
+    "route": null,
+    "route_holder": null,
+    "route_status": null,
+    "route_status_reason": null
+  }
+}

@@ -52,7 +52,7 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     ]),
     # differential.sh builds a pmdoc test binary at each revision with the same command.
     pinned_step("envoy-go-build", PMDOC_DIFF_STEP, PMDOC,
-        'bash gen/differential.sh --base "$BASE" --out "$RUNNER_TEMP/pmdoc-differential" --rendering-reported', [
+        'bash gen/differential.sh --base "$BASE" --generated --out "$RUNNER_TEMP/pmdoc-differential" --rendering-reported', [
         (PMDOC, ["."], "differential.sh's GOWORK=off go test -c . at the base and head",
          {"env": {"GOWORK": "off"}}),
     ]),
@@ -88,9 +88,11 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
                     f"{at('envoy-go-build', PMDOC_DIFF_STEP)} and {at('envoy-go-build', PMDOC_TYPECHECK_STEP)}: "
                     "the editor's sources import @legion/contracts"),
     (f"{PMDOC}/gen/**", f"{at('envoy-go-build', PMDOC_FIXTURES_STEP)} runs gen.ts --check, "
-                       f"{at('envoy-go-build', PMDOC_DIFF_STEP)} runs differential.ts through differential.sh, and "
+                       f"{at('envoy-go-build', PMDOC_DIFF_STEP)} runs differential.ts and, under --generated, "
+                       "each gen/*-corpus.ts of its table through differential.sh, and "
                        f"{at('envoy-go-build', PMDOC_TYPECHECK_STEP)} reads gen/tsconfig.json and all gen/**/*.ts"),
-    (f"{PMDOC}/testdata/**", f"{at('envoy-go-build', PMDOC_DIFF_STEP)} reads corpus/*.md and corpus-display/*.md, "
+    (f"{PMDOC}/testdata/**", f"{at('envoy-go-build', PMDOC_DIFF_STEP)} reads corpus/*.md, corpus-display/*.md "
+                            "and engine-exceptions.json, "
                             f"and {at('envoy-go-build', PMDOC_FIXTURES_STEP)} reads engine-answers.json"),
     (f"{PMDOC}/schema/blocks.json", f"{at('envoy-go-build', PMDOC_DIFF_STEP)} and "
                                    f"{at('envoy-go-build', PMDOC_FIXTURES_STEP)}: gen/engine.ts reads the block schema"),
