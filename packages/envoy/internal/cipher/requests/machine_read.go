@@ -1753,12 +1753,10 @@ var reuseLookupQuery = `select r.id, g.id::text, n.names from grants g
 // afresh under the entry served now, and putting the old entry back does not revive the grant.
 // No live grant holds a withheld name, or a profile of a withheld source, nobody approved: the
 // withhold ended each one (withhold).
-// The lookup (reuseLookupQuery) reads the grants row's own enrollment_id, through
-// grants_enrollment_live_expiry, so an ask reads only the caller's live grants rather than every
-// granted request of the enrollment and a scan of all of grants to find their grants; it keeps a
-// grant only where the requests row names the same enrollment. An adoption rewrites both rows in
-// one transaction (enroll's moveHeld), so a session that enrolled on another box gets back the
-// grant that moved with it instead of asking a person a second time for names it already holds
+// The lookup (reuseLookupQuery) keeps a grant only where both its grants row and its requests row
+// name the caller's enrollment. An adoption rewrites both rows in one transaction (enroll's
+// moveHeld), so a session that enrolled on another box gets back the grant that moved with it
+// instead of asking a person a second time for names it already holds
 // (TestTheMovedSessionAsksAgainAndGetsTheSameGrantBack). No writer leaves the two rows naming
 // different enrollments: insertGrant is given the request's own enrollment (Create, and
 // ApplyDecision, whose attempt is abandoned when the request moved under it), and a grant whose own
