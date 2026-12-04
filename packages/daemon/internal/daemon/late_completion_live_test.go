@@ -271,11 +271,11 @@ func newLateCompletionLive(t *testing.T) *lateCompletionLive {
 	// moment the pane reports ready. The implementer's is held until step 1 has written the record
 	// it reads; the tester's until step 3 has; the reviewer's until step 5's approval has moved the
 	// issue to accepting.
-	r.implementerCall = r.panes[r.token(claim.RoleImplementer)].armPhase(t, phase.Implementing,
+	r.implementerCall = r.panes[r.token(claim.RoleImplementer)].arm(func(text string) bool { return isPhaseTask(text, phase.Implementing) },
 		map[string]any{"op": "handoff_complete", "summary": "Implemented the change at the head the implement record names, pushed to the branch."}, true)
-	r.testerCall = r.panes[r.token(claim.RoleTester)].armPhase(t, phase.Testing,
+	r.testerCall = r.panes[r.token(claim.RoleTester)].arm(func(text string) bool { return isPhaseTask(text, phase.Testing) },
 		map[string]any{"op": "handoff_complete", "summary": "Tested the head the test record names: it passes.", "verdict": "pass"}, true)
-	r.reviewerCall = r.panes[r.token(claim.RoleReviewer)].armPhase(t, phase.Reviewing,
+	r.reviewerCall = r.panes[r.token(claim.RoleReviewer)].arm(func(text string) bool { return isPhaseTask(text, phase.Reviewing) },
 		map[string]any{"op": "handoff_complete", "summary": "Reviewed the head the review record names and approved it."}, true)
 
 	r.seed()
@@ -716,7 +716,7 @@ func (r *lateCompletionLive) repeatCompletion(role claim.Role, marker string, in
 		state := r.claim(token).State
 		return state == string(supervise.StateIdle) || state == string(supervise.StateReady)
 	})
-	call := r.panes[token].arm(marker, input, false)
+	call := r.panes[token].arm(func(text string) bool { return strings.Contains(text, marker) }, input, false)
 	task := lateRepeatTask(marker)
 	mark := time.Now()
 	r.note("legion claims deliver --claim %s --task %q:\n%s", token, task,
@@ -882,14 +882,14 @@ func (r *lateCompletionLive) writeOverlays(work string) {
 // ---- the stand-in that calls the tool ----------------------------------------------------------------
 
 // completionStandin is the model endpoint of one pane that a step can have call the `legion` tool:
-// it answers the turn whose task carries the marker a step armed (arm) with one tool_use block
-// calling `legion` with that call's input, held first while the call is held; it answers the
-// next request, which carries the tool's result, with lateWaitingReply, handing that result to the
-// call; and it answers every other turn, and the plugin's own side question, with text alone, as
-// paneStandin does. A turn is matched on what starts it rather than on its count, because Oh My
-// Pi's own requests and the reminders a settle earns are turns too. What starts it is what the
-// request carries after its last assistant message (turnOf), since the host and the plugins may
-// put messages of their own beside the task or the tool's result.
+// it answers the turn a step armed a call on (arm) with one tool_use block calling `legion` with
+// that call's input, held first while the call is held; it answers the next request, which carries
+// the tool's result, with lateWaitingReply, handing that result to the call; and it answers every
+// other turn, and the plugin's own side question, with text alone, as paneStandin does. A turn is
+// matched on what starts it rather than on its count, because Oh My Pi's own requests and the
+// reminders a settle earns are turns too. What starts it is what the request carries after its
+// last assistant message (turnOf), since the host and the plugins may put messages of their own
+// beside the task or the tool's result.
 type completionStandin struct {
 	*modelStandin
 
@@ -899,21 +899,21 @@ type completionStandin struct {
 	armed, made []*paneCall
 }
 
-// paneCall is one call of the `legion` tool a stand-in makes: the marker of the task whose turn
-// makes it, the input it carries, its tool_use id, the name the turn's request offered the tool
-// under, the hold it waits on, and what the turn and the tool's result tell the step.
+// paneCall is one call of the `legion` tool a stand-in makes: match, which holds true of a text
+// block of the turn that makes it, the input it carries, its tool_use id, the name the turn's
+// request offered the tool under, the hold it waits on, and what the turn and the tool's result
+// tell the step.
 type paneCall struct {
-	pane   *completionStandin
-	marker string
-	match  func(string) bool
-	input  map[string]any
-	id     string
-	tool   string
+	pane  *completionStandin
+	match func(string) bool
+	input map[string]any
+	id    string
+	tool  string
 	// held, when not nil, holds the turn's answer until release closes it.
 	held    chan struct{}
 	release func()
 	// reached is closed when the turn that makes the call has asked for its answer, with task the
-	// text of the message that started it.
+	// text of that turn (blocksText).
 	reached chan struct{}
 	task    string
 	// result receives the tool's answer once.
@@ -934,13 +934,13 @@ func newCompletionStandin(t *testing.T, name string) *completionStandin {
 	return s
 }
 
-// arm has the next turn whose starting message carries marker, and that offers the `legion`
-// tool, call it with input; held holds that turn's answer until the call's release.
-func (s *completionStandin) arm(marker string, input map[string]any, held bool) *paneCall {
+// arm has the next turn that offers the `legion` tool and carries a text block that match holds
+// true of, call it with input; held holds that turn's answer until the call's release.
+func (s *completionStandin) arm(match func(string) bool, input map[string]any, held bool) *paneCall {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	call := &paneCall{
-		pane: s, marker: marker, input: input, id: fmt.Sprintf("toolu_%s_%d", s.name, len(s.armed)+len(s.made)+1),
+		pane: s, match: match, input: input, id: fmt.Sprintf("toolu_%s_%d", s.name, len(s.armed)+len(s.made)+1),
 		release: func() {}, reached: make(chan struct{}), result: make(chan toolResult, 1),
 	}
 	if held {
@@ -952,34 +952,16 @@ func (s *completionStandin) arm(marker string, input map[string]any, held bool) 
 	return call
 }
 
-// armPhase is arm for a phase task of p: it matches a turn carrying a text block whose first record
-// is a phase-assignment or phase-resume carrying phaseTaskLine(t, p) (isPhaseTask).
-func (s *completionStandin) armPhase(t testing.TB, p phase.Phase, input map[string]any, held bool) *paneCall {
-	t.Helper()
-	want := phaseTaskLine(t, p)
-	call := s.arm(want, input, held)
-	s.mu.Lock()
-	call.match = func(text string) bool { return isPhaseTask(text, want) }
-	s.mu.Unlock()
-	return call
-}
-
-// awaitReached waits for the turn that makes the call, and answers the line of that turn's text
-// that carries the marker: the task, among what the host and the plugins put beside it. A wait
-// that runs out names the last request the stand-in was asked, which is what says why no turn
-// matched.
+// awaitReached waits for the turn that makes the call, and answers that turn's text (blocksText):
+// the task, with whatever the host and the plugins put beside it. A wait that runs out names the
+// last request the stand-in was asked, which is what says why no turn matched.
 func (c *paneCall) awaitReached(t *testing.T, within time.Duration) string {
 	t.Helper()
 	select {
 	case <-c.reached:
-		for line := range strings.SplitSeq(c.task, "\n") {
-			if strings.Contains(line, c.marker) {
-				return line
-			}
-		}
 		return c.task
 	case <-time.After(within):
-		t.Fatalf("no turn whose task carries %q reached the stand-in %s within %s; %s", c.marker, c.pane.name, within, c.pane.lastRequest())
+		t.Fatalf("no turn with a text block the call %s matches reached the stand-in %s within %s; %s", c.id, c.pane.name, within, c.pane.lastRequest())
 		return ""
 	}
 }
@@ -1083,37 +1065,26 @@ func (s *completionStandin) resultIn(turn []requestBlock) (*paneCall, toolResult
 	return nil, toolResult{}, false
 }
 
-// callFor takes the first armed call whose marker the turn's text carries, when the request offers
-// the `legion` tool and the turn carries no tool's result, and records that text as the call's
-// task and the name the tool is offered under as the one it calls. Oh My Pi offers each tool to
-// an Anthropic Messages endpoint under a name of its own spelling, `_legion` on the build this
-// proof was measured on, and maps the call back to the tool by that name, so the call names it as
-// offered.
+// callFor takes the first armed call whose match holds true of a text block of the turn
+// (textBlocks), when the request offers the `legion` tool and the turn carries no tool's result,
+// and records the turn's text (blocksText) as the call's task and the name the tool is offered
+// under as the one it calls. Oh My Pi offers each tool to an Anthropic Messages endpoint under a
+// name of its own spelling, `_legion` on the build this proof was measured on, and maps the call
+// back to the tool by that name, so the call names it as offered.
 func (s *completionStandin) callFor(request messagesRequest, turn []requestBlock) *paneCall {
 	at := slices.IndexFunc(request.Tools, func(tool offeredTool) bool { return strings.TrimLeft(tool.Name, "_") == "legion" })
 	resumed := slices.ContainsFunc(turn, func(block requestBlock) bool { return block.Type == "tool_result" })
 	if at < 0 || resumed {
 		return nil
 	}
-	text := blocksText(turn)
+	blocks := textBlocks(turn)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, call := range s.armed {
-		matched := false
-		if call.match != nil {
-			for _, block := range turn {
-				if block.Type == "text" && call.match(block.Text) {
-					matched = true
-					break
-				}
-			}
-		} else {
-			matched = strings.Contains(text, call.marker)
-		}
-		if matched {
+		if slices.ContainsFunc(blocks, call.match) {
 			s.armed = slices.Delete(s.armed, i, i+1)
 			s.made = append(s.made, call)
-			call.task, call.tool = text, request.Tools[at].Name
+			call.task, call.tool = blocksText(turn), request.Tools[at].Name
 			return call
 		}
 	}
@@ -1171,13 +1142,18 @@ func contentBlocks(raw json.RawMessage) []requestBlock {
 	return blocks
 }
 
-// blocksText is the text of a message's text blocks, one per line.
-func blocksText(blocks []requestBlock) string {
+// textBlocks is the text of each of blocks that is a text block, in their order.
+func textBlocks(blocks []requestBlock) []string {
 	var texts []string
 	for _, block := range blocks {
 		if block.Type == "text" {
 			texts = append(texts, block.Text)
 		}
 	}
-	return strings.Join(texts, "\n")
+	return texts
+}
+
+// blocksText is the text of a message's text blocks, one per line (textBlocks).
+func blocksText(blocks []requestBlock) string {
+	return strings.Join(textBlocks(blocks), "\n")
 }

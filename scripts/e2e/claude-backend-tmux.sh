@@ -1007,12 +1007,14 @@ unprompted_turn() { implementer_claim | jq -e '.state == "working" and .pending 
 # implementing step, a user entry whose text carries a `kind: phase-assignment` or
 # `kind: phase-resume` record with a `phase: implementing` line: the task that starts the
 # implementer's second step, which the run's instructions.md has it answer with one line and no
-# tool.
+# tool. Each paragraph of the text, each part of it between blank lines, is read as a record, since
+# the daemon puts each note in front of a task joined to it by a blank line (a relaunch note among
+# them: supervise's Delivery.message), so the task is read behind them too.
 phase_task_reached() {
   transcript_since "$1" | jq -R -s -e '
     any(split("\n")[] | fromjson? | objects | select(.type == "user") | .message.content
       | (if type == "string" then [.] elif type == "array" then [.[]? | select(.type == "text") | .text] else [] end)[]
-      | split("\n\n")[0] | split("\n<")[0] | split("\n");
+      | split("\n\n")[] | split("\n<")[0] | split("\n");
       (.[0] == "kind: phase-assignment" or .[0] == "kind: phase-resume")
       and any(.[]; . == "phase: implementing"))' >/dev/null
 }

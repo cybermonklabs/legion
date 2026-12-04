@@ -204,8 +204,8 @@ const (
 // the record in one transaction, drops what no longer stands, and hands it the rest (News).
 //
 // It names no notice kind: a phase worker's session holds no notice. So a member's state is said
-// in the record's own words (texts.NewsTold, texts.NewsWhy), never as a NewsState, one of which is
-// spelled as a controller notice kind.
+// in the record's own words (texts.NewsTold, texts.NewsWhy), never as a NewsState, one of which
+// (`awaiting-children`) is spelled as an architect's notice kind.
 func RenderNews(news News) string {
 	return taskText(NewsRecord(news))
 }

@@ -1061,46 +1061,40 @@ func (c *handoffClaimant) endTurn() {
 }
 
 // awaitPrompt waits for the next task the daemon prompts this claim with whose message holds each
-// of want, and returns it. A prompt before it that does not is noted and passed over, so a caller
-// that names its round's task reads that task and no other message the daemon sent the claim; a
-// caller naming nothing takes the next prompt. It waits two minutes, or what is left of the test
-// binary's deadline less a second when that is sooner (testwait.Bounded), and its failure names
-// the bound it waited.
+// of want, and returns it (awaitPromptWhere). A caller that names its round's task reads that task
+// and no other message the daemon sent the claim; a caller naming nothing takes the next prompt.
 func (c *handoffClaimant) awaitPrompt(want ...string) shimwire.Prompt {
 	c.r.t.Helper()
-	bound := testwait.Bounded(c.r.t, 2*time.Minute, time.Second)
-	deadline := time.After(bound)
-	for {
-		select {
-		case prompt := <-c.prompts:
-			if holdsAll(prompt.Message, want) {
-				return prompt
-			}
-			c.r.note("%s was first prompted with another task: %q", c.token, prompt.Message)
-		case <-deadline:
-			c.r.t.Fatalf("%s was prompted with no task holding %q within %s", c.token, want, bound)
-			return shimwire.Prompt{}
-		}
-	}
+	return c.awaitPromptWhere(fmt.Sprintf("task holding %q", want), func(message string) bool { return holdsAll(message, want) })
 }
 
-// awaitPhasePrompt is awaitPrompt for a phase task of p: it holds the prompt to a first record of
-// kind phase-assignment or phase-resume carrying phaseTaskLine(c.r.t, p) (isPhaseTask), plus each
-// additional substring in want.
+// awaitPhasePrompt is awaitPrompt for a phase task of p: it holds the prompt to a phase-assignment
+// or phase-resume record of p (isPhaseTask), plus each additional substring in want.
 func (c *handoffClaimant) awaitPhasePrompt(p phase.Phase, want ...string) shimwire.Prompt {
 	c.r.t.Helper()
-	phaseLine := phaseTaskLine(c.r.t, p)
+	return c.awaitPromptWhere(fmt.Sprintf("%s phase task holding %q", p, want), func(message string) bool {
+		return isPhaseTask(message, p) && holdsAll(message, want)
+	})
+}
+
+// awaitPromptWhere waits for the next task the daemon prompts this claim with whose message match
+// holds true of, and returns it. A prompt before it that match refuses is noted and passed over.
+// It waits two minutes, or what is left of the test binary's deadline less a second when that is
+// sooner (testwait.Bounded), and its failure names the prompt it waited for (what) and the bound
+// it waited.
+func (c *handoffClaimant) awaitPromptWhere(what string, match func(string) bool) shimwire.Prompt {
+	c.r.t.Helper()
 	bound := testwait.Bounded(c.r.t, 2*time.Minute, time.Second)
 	deadline := time.After(bound)
 	for {
 		select {
 		case prompt := <-c.prompts:
-			if isPhaseTask(prompt.Message, phaseLine) && holdsAll(prompt.Message, want) {
+			if match(prompt.Message) {
 				return prompt
 			}
 			c.r.note("%s was first prompted with another task: %q", c.token, prompt.Message)
 		case <-deadline:
-			c.r.t.Fatalf("%s was prompted with no %s phase task holding %q within %s", c.token, p, want, bound)
+			c.r.t.Fatalf("%s was prompted with no %s within %s", c.token, what, bound)
 			return shimwire.Prompt{}
 		}
 	}

@@ -706,11 +706,10 @@ func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
 		t.Fatalf("the implementer was sent delivery %s, of row %d, at or below the deleted row %s%d, want a row the sweep wrote after the delete",
 			task.DeliveryID, row, outboxDeliveryPrefix, deleted.id)
 	}
-	reasonBlock := recordFieldKey[texts.PhaseAssignmentRecord](t, "Reason")
 	_, blocks := texts.FirstRecord(task.Message)
-	if !slices.ContainsFunc(blocks, func(b texts.Span) bool { return b.Name() == reasonBlock && b.Words == convergeReviewerReason }) {
-		t.Fatalf("the implementer was sent %q, want a %s block holding %q, the reason the reviewer's move back wrote for entry %d",
-			task.Message, reasonBlock, convergeReviewerReason, deleted.entry)
+	if !slices.ContainsFunc(blocks, func(b texts.Span) bool { return b.Name() == "reason" && b.Words == convergeReviewerReason }) {
+		t.Fatalf("the implementer was sent %q, want a reason block holding %q, the reason the reviewer's move back wrote for entry %d",
+			task.Message, convergeReviewerReason, deleted.entry)
 	}
 	testwait.Eventually(t, "the implementer given the entry its phases row names", func() bool {
 		phaseEntry, givenEntry = r.entries()

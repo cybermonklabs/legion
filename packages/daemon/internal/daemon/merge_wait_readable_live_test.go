@@ -60,7 +60,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -531,28 +530,13 @@ func (r *mergeWaitReadableLive) theWaitEnds() {
 		r.stuck, advanced.Phase, advanced.PullRequest.Number, advanced.PullRequest.MergeState)
 }
 
-// stuckNotices is every review-stuck notice the daemon has published to key's architect, decoded
-// into its texts.ReviewStuckRecord. The architect's role topic also takes role messages such as
-// ci-settled, each published as a JSON object with a kind field; messages of any other kind are
-// passed over.
+// stuckNotices is every review-stuck notice the daemon has published to key's architect
+// (liveProof.architectNotices), decoded into its texts.ReviewStuckRecord.
 func (r *mergeWaitReadableLive) stuckNotices(key string) []texts.ReviewStuckRecord {
 	t := r.t
 	t.Helper()
-	architect, err := claim.NewToken(r.project, key, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var notices []texts.ReviewStuckRecord
-	for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(architect)) {
-		var head struct {
-			Kind texts.Kind `json:"kind"`
-		}
-		if err := json.Unmarshal([]byte(published.Payload), &head); err != nil {
-			t.Fatalf("decode notice on %s's architect topic %q: %v", key, published.Payload, err)
-		}
-		if head.Kind != texts.ReviewStuck {
-			continue
-		}
+	for _, published := range r.architectNotices(key, string(texts.ReviewStuck)) {
 		var stuck texts.ReviewStuckRecord
 		if err := json.Unmarshal([]byte(published.Payload), &stuck); err != nil {
 			t.Fatalf("decode review-stuck notice %q: %v", published.Payload, err)

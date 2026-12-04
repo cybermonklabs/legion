@@ -170,7 +170,7 @@ type stepModelsStandin struct {
 	// what a transcript holds of a model that never answered serves another.
 	served, asked string
 	// match reports whether a text block of a turn starts a step: a phase task for the pane's own
-	// phase (phaseTaskMatcher), or the capture's one prompt.
+	// phase (isPhaseTask), or the capture's one prompt.
 	match func(string) bool
 	// subagentLine is what only an Oh My Pi subagent's own system prompt holds
 	// (deepWorkerSystemLine), empty for a Claude Code pane, whose subagent's request carries
@@ -505,11 +505,7 @@ func readStepModelsTurn(body []byte) stepModelsTurn {
 		}
 	}
 	blocks := turnOf(request)
-	for _, block := range blocks {
-		if block.Type == "text" {
-			turn.blocks = append(turn.blocks, block.Text)
-		}
-	}
+	turn.blocks = textBlocks(blocks)
 	turn.text = blocksText(blocks)
 	turn.continues = slices.ContainsFunc(blocks, func(block requestBlock) bool { return block.Type == "tool_result" })
 	turn.shape = stepModelsShape(request, blocks, turn.text)
@@ -1128,9 +1124,9 @@ func (r *stepModelsLive) serveStandins() {
 		lower := strings.ToLower(issue.name)
 		implementer := "smimplementer" + lower
 		r.panes[issue.implementer] = newStepModelsStandin(t, implementer, runtime.BackendOmp, subagentLine, implementer+standinModelID, implementer+standinModelID,
-			phaseTaskMatcher(t, phase.Implementing), issue.implementer, script[0], r.events, r.done)
+			func(s string) bool { return isPhaseTask(s, phase.Implementing) }, issue.implementer, script[0], r.events, r.done)
 		r.panes[issue.tester] = newStepModelsStandin(t, "smtester"+lower, runtime.BackendClaude, "", stepModelsClaudeModel, stepModelsClaudeModel,
-			phaseTaskMatcher(t, phase.Testing), issue.tester, script[1], r.events, r.done)
+			func(s string) bool { return isPhaseTask(s, phase.Testing) }, issue.tester, script[1], r.events, r.done)
 	}
 	r.spare = newPaneStandin(t, stepModelsSpareProvider)
 	// Registered after every stand-in's own close, so it runs first. An answer held for a record
