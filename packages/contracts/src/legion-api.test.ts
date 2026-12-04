@@ -3915,7 +3915,9 @@ test("the state reader preserves current and unread delivery rank decisions", ()
 // decision orders carries it, and the state with no current decision carries no such key, its
 // line saying the count waits for Dispatch's decision (the delivery-rank entry, 20261204042728).
 test("the state reader reads belowFirstWaiting under a current decision and its absence without one", () => {
-  expect(LegionStateResponse.parse(fixture("state.json")).admission?.slots?.belowFirstWaiting).toEqual({
+  expect(
+    LegionStateResponse.parse(fixture("state.json")).admission?.slots?.belowFirstWaiting
+  ).toEqual({
     count: 6,
     first: "LEGION-211",
   });
