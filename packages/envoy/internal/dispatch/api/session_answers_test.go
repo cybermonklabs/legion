@@ -967,6 +967,10 @@ func TestSessionAnswersListsACommentBothTheRouteAndAMentionHoldOnce(t *testing.T
 	if !f.sentCommentDelivery(t, comment, answersSession) {
 		t.Fatal("the mention was not delivered to the session")
 	}
+	// The relay settles the mention's attempt sent inside the batch that publishes the comment's
+	// event, and that batch records the event published only after it: the event is put back
+	// below once that record stands, or the batch's record would land on the event put back.
+	f.publishOutbox(t)
 	// At publish time the send is not known to have landed (a receipt timeout records it failed),
 	// so the outbox publishes the route copy to the session's topic. The relay beside the server
 	// published the event already, with that copy skipped behind a mention that read sent (D4),
