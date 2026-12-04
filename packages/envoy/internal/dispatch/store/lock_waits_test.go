@@ -350,8 +350,8 @@ func lockWaitTimeoutIn(t *testing.T, tx pgx.Tx) time.Duration {
 // A connection whose recorded default statement_timeout a `discard all` cleared
 // (pgmigrate.ResetSession) - or a connection opened without the connect hook - still lifts its
 // session's default for a lock wait and still keeps a bound its transaction set of its own:
-// LiftDefaultStatementTimeout reads pg_settings where defaultStatementTimeout is absent (” after
-// discard all, NULL when never recorded).
+// LiftDefaultStatementTimeout reads pg_settings where defaultStatementTimeout is absent (an empty
+// string after discard all, NULL when never recorded).
 func TestALockWaitFallsBackToPgSettingsWhenTheRecordedDefaultIsAbsent(t *testing.T) {
 	// Not parallel: every subtest measures waits against 200 ms and 300 ms bounds.
 	ctx := context.Background()
