@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -18,6 +19,7 @@ import (
 // is refused even with a publish deny entry beside it, since the user it would encode may publish
 // to every subject the deny does not name.
 func TestADenyEntryDoesNotCloseAnEmptyAllowList(t *testing.T) {
+	t.Parallel()
 	issuer, err := nkeys.CreateAccount()
 	require.NoError(t, err)
 	user, err := nkeys.CreateUser()
@@ -39,6 +41,7 @@ func TestADenyEntryDoesNotCloseAnEmptyAllowList(t *testing.T) {
 // in nats-server's own words, and still publishes elsewhere. The control is the same grant without
 // the deny, whose publish on Dispatch's lane is served, so the refusal is the deny's.
 func TestADenyEntryIsEncodedAndEnforced(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		deny   []string
@@ -70,22 +73,22 @@ func TestADenyEntryIsEncodedAndEnforced(t *testing.T) {
 			require.NoError(t, nc.Publish("notifications.other.x", []byte("other")))
 			require.NoError(t, nc.Flush())
 
+			// other is the allowed publish, sent after the one on Dispatch's lane, which the first
+			// row's grant denies, on the same connection. The server delivers one connection's
+			// messages to one subscriber in the order it read them, so anything it delivered of
+			// the publish on Dispatch's lane arrives before other, and the reads up to other
+			// hold it.
+			ctx := testwait.Context(t)
 			var got []string
-			for {
-				msg, err := lane.NextMsg(time.Second)
-				if err != nil {
-					break
-				}
+			for len(got) == 0 || got[len(got)-1] != "other" {
+				msg, err := lane.NextMsgWithContext(ctx)
+				require.NoError(t, err, "the lane received %q and then not the allowed publish", got)
 				got = append(got, string(msg.Data))
 			}
 			if row.denied {
 				require.Equal(t, []string{"other"}, got, "the denied publish reached the subscriber")
-				select {
-				case err := <-errs:
-					require.Contains(t, err.Error(), `Permissions Violation for Publish to "notifications.dispatch.x"`)
-				case <-time.After(5 * time.Second):
-					t.Fatal("the server sent no permissions violation for the denied publish")
-				}
+				err := testwait.Receive(t, "the server's permissions violation for the denied publish", errs)
+				require.Contains(t, err.Error(), `Permissions Violation for Publish to "notifications.dispatch.x"`)
 				return
 			}
 			require.ElementsMatch(t, []string{"dispatch", "other"}, got, "the control's publishes did not both arrive")

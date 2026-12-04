@@ -1,4 +1,4 @@
-package docstest
+package refstest
 
 import (
 	"context"
