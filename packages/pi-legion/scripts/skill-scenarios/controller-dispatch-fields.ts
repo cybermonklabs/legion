@@ -111,6 +111,32 @@ const SCOPED_BODY = [
     ]),
   },
   {
+    match: routes([
+      ["POST", "/api/v1/projects/{key}/evals"],
+      ["POST", "/api/v1/projects/{key}/evals/{slug}/readings"],
+      ["POST", "/api/v2/projects/{key}/evals"],
+      ["POST", "/api/v2/projects/{key}/evals/{slug}/readings"],
+    ]),
+    fields: exclusions(
+      [
+        "readings.[].col readings.[].row_key readings.[].row_kind readings.[].series series.[].series slug target_judges.[]",
+        "eval, series and row keys or statistic selectors",
+      ],
+      [
+        "doc_block issue_key readings.[].attributes.repo readings.[].replaces replaced_by",
+        "references to other records",
+      ],
+      ["owner_role person", "who answers for the eval"],
+      ["direction series.[].agg series.[].role", "enum choices for judging or folding the number"],
+      [
+        "links.[].href links.[].rel readings.[].links.[].href readings.[].links.[].rel series.[].links.[].href series.[].links.[].rel",
+        "link addresses and relations",
+      ],
+      ["readings.[].measured_at", "measurement timestamp"],
+      ["readings.[].source", "the tool that logged the reading"]
+    ),
+  },
+  {
     match: routes([["PATCH", "/api/v2/me/marks"]]),
     fields: exclusions(
       [

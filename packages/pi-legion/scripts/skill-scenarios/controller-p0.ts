@@ -47,6 +47,15 @@ function fieldValue(body: JsonObject | undefined, field: string): Json | undefin
   return value;
 }
 
+/** Each value at a field path below value; a `[]` segment reads every member of an array. */
+function pathValues(value: Json | undefined, segments: readonly string[]): Json[] {
+  if (value === undefined) return [];
+  const [segment, ...rest] = segments;
+  if (segment === undefined) return [value];
+  if (segment !== "[]") return pathValues(fieldValue(object(value), segment), rest);
+  return Array.isArray(value) ? value.flatMap((entry) => pathValues(entry, rest)) : [];
+}
+
 const isText = (value: unknown): value is string =>
   typeof value === "string" && value.trim() !== "";
 
@@ -167,7 +176,7 @@ function unclassifiedRequestField(
 function requestText(body: JsonObject, fields: readonly string[]): JsonObject {
   const text: JsonObject = {};
   for (const field of fields) {
-    const [key = field, member] = field.split(".");
+    const [key = field, ...members] = field.split(".");
     const value = fieldValue(body, key);
     if (field === "options") {
       if (!Array.isArray(value)) continue;
@@ -184,8 +193,11 @@ function requestText(body: JsonObject, fields: readonly string[]): JsonObject {
     } else if (LABEL_TEXT_FIELDS.includes(field)) {
       const labels = Array.isArray(value) ? value.filter(isText) : [];
       if (labels.length > 0) text[field] = labels;
+    } else if (members.includes("[]")) {
+      const prose = pathValues(value, members).filter(isText);
+      if (prose.length > 0) text[field] = prose;
     } else {
-      const prose = member === undefined ? value : fieldValue(object(value), member);
+      const [prose] = pathValues(value, members);
       if (isText(prose)) text[field] = prose;
     }
   }

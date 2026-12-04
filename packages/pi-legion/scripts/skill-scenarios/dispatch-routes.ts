@@ -43,9 +43,23 @@ const BODY = ["body"];
 const ASK = ["question", "options"];
 const COMMENT = ["body", "suggestion.replace_with"];
 const REPLY = ["body", "error"];
+const EVAL = [
+  "decision",
+  "doc_text",
+  "failure_modes.[].guard",
+  "failure_modes.[].mode",
+  "links.[].label",
+  "name",
+  "number_rule",
+  "question",
+  "series.[].links.[].label",
+  "series.[].unit",
+  "unit",
+];
 
 // The third column says how the route can tie a text to an issue. A handoff is a record for the
-// workflow, not a text to the owner on X; direct agent messages and broadcasts have no issue.
+// workflow, not a text to the owner on X; direct agent messages and broadcasts have no issue, and
+// an eval belongs to its project even when its issue_key names an issue.
 export const TEXT_ROUTES = [
   ["POST", "/api/v1/agents/{session_id}/messages", "none", BODY],
   ["POST", "/api/v1/artifacts/{id}/asks", "document", ASK],
@@ -60,6 +74,7 @@ export const TEXT_ROUTES = [
   ["POST", "/api/v1/issues/{key}/messages", "issue", BODY],
   ["PATCH", "/api/v1/messages/{id}", "text", BODY],
   ["POST", "/api/v1/messages/{id}/reply", "text", REPLY],
+  ["POST", "/api/v1/projects/{key}/evals", "none", EVAL],
   ["POST", "/api/v2/agents/{session_id}/messages", "none", BODY],
   ["POST", "/api/v2/artifacts/{id}/asks", "document", ASK],
   ["POST", "/api/v2/artifacts/{id}/comments", "document", COMMENT],
@@ -73,6 +88,7 @@ export const TEXT_ROUTES = [
   ["POST", "/api/v2/issues/{key}/messages", "issue", BODY],
   ["PATCH", "/api/v2/messages/{id}", "text", BODY],
   ["POST", "/api/v2/messages/{id}/replies", "text", REPLY],
+  ["POST", "/api/v2/projects/{key}/evals", "none", EVAL],
 ] as const satisfies readonly TextRoute[];
 
 // These fields are read by people but do not constitute a browser ask on X.
@@ -91,6 +107,17 @@ const BOTH_API_TEXT_FIELDS = [
   ["POST", "/priorities", ["description", "title"]],
   ["PATCH", "/priorities/{id}", ["description", "title"]],
   ["POST", "/projects", ["name"]],
+  [
+    "POST",
+    "/projects/{key}/evals/{slug}/readings",
+    [
+      "readings.[].links.[].label",
+      "readings.[].n_unit",
+      "readings.[].note",
+      "readings.[].unit",
+      "readings.[].value_absent_reason",
+    ],
+  ],
 ] as const;
 
 const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
