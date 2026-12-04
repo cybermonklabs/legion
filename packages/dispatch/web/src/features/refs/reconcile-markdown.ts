@@ -352,13 +352,17 @@ export function* reconcileMarkdown(
           for (const id of evidence(live, previous)) {
             if (id !== undefined) {
               let index = byKind.get(shell);
-              if (index === undefined) byKind.set(shell, (index = new Map()));
+              if (index === undefined) {
+                index = new Map();
+                byKind.set(shell, index);
+              }
               const matches = index.get(id);
               if (matches === undefined) index.set(id, [live]);
               else if (matches.at(-1) !== live) {
                 matches.push(live);
                 if (matches.length === maxScoredShells + 1) {
-                  (common ??= new Set()).add(matches);
+                  common ??= new Set();
+                  common.add(matches);
                 }
               }
             }

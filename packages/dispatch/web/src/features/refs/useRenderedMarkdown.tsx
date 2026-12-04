@@ -643,8 +643,7 @@ export function useRenderedMarkdown(
       setIsFallback(false);
       const previous = blockPaint.current?.element === element ? blockPaint.current : undefined;
       const large = paintInSlices !== undefined && paintsAcrossTasks(parsed);
-      const inSlices =
-        paintInSlices !== undefined && first && (large || previous?.large === true);
+      const inSlices = paintInSlices !== undefined && first && (large || previous?.large === true);
       // Keep the reader's place if this paint lands after its own commit, including a cached
       // parse that paints in slices. A body that reaches the page in one task measures nothing.
       if (replacesPending || inSlices) {
@@ -797,21 +796,20 @@ export function useRenderedMarkdown(
     isFallback,
     isPending,
     portals: [
-      ...referenceAnchors.map(
-        ({ address, anchor, host, marked, reads, route, text, wordsKept }) =>
-          createPortal(
-            <RefLink
-              address={address}
-              anchor={anchor}
-              marked={marked}
-              reads={reads}
-              route={route}
-              text={text}
-              wordsKept={wordsKept}
-            />,
-            host,
-            `ref-${portalKey(host)}`
-          )
+      ...referenceAnchors.map(({ address, anchor, host, marked, reads, route, text, wordsKept }) =>
+        createPortal(
+          <RefLink
+            address={address}
+            anchor={anchor}
+            marked={marked}
+            reads={reads}
+            route={route}
+            text={text}
+            wordsKept={wordsKept}
+          />,
+          host,
+          `ref-${portalKey(host)}`
+        )
       ),
       ...pictureAnchors.map(({ anchor, caption, route }) =>
         createPortal(
@@ -822,9 +820,7 @@ export function useRenderedMarkdown(
       ),
       ...(Card === undefined
         ? []
-        : askHosts.map((host) => (
-            <Card host={host} key={`ask-${portalKey(host.header)}`} />
-          ))),
+        : askHosts.map((host) => <Card host={host} key={`ask-${portalKey(host.header)}`} />)),
     ],
   };
 }
