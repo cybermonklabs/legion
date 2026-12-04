@@ -280,9 +280,8 @@ function DecisionControls({
   // What a kept Change carried, read back from the request it was kept as, which its Send posts
   // again; none where that request is not a Change's.
   const keptInput = kept === undefined ? undefined : changeInputOf(kept.body);
-  // Whether a Change of this decision is out: a press of the form or of a kept Change's Send, or
-  // a kept Change of it that is out (`keptPending`) - made again by a Retry, these controls',
-  // another surface's or Pending changes', or resumed by a reload. Every Send holds while it is.
+  // Holds every Send while this surface's press or any kept Change of this decision is out
+  // (`keptPending`).
   const pending = send.isPending || send.keptPending;
   /** Posts `input` as a Change; `sent` runs once it lands. */
   const sendChange = (input: ChangeInput, sent?: () => void) => {
@@ -345,7 +344,10 @@ function DecisionControls({
         // what never went out; or not confirmed, with Send, a new comment, since the first may
         // have been posted. A line a reader acts on, as the open form is, so its controls take
         // the tab order while it is drawn.
-        <div className="flex min-w-0 flex-wrap items-baseline gap-2" role="alert">
+        <div
+          className="flex min-w-0 flex-wrap items-baseline gap-2"
+          role={kept.alert ? "alert" : undefined}
+        >
           <p className={`text-xs ${tones.failed}`} {...pageChrome}>
             {kept.refusal instanceof SendInterruptedError
               ? ANSWER_LINES.change_interrupted

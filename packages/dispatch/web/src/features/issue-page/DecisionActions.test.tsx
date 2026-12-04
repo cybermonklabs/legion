@@ -689,11 +689,13 @@ test("nothing went out: a Change a reload interrupted before its request went ou
     client.setQueryData(["decisions", KEY], read);
     const second = render(changePage(client));
     try {
-      const alert = await screen.findByRole("alert");
-      expect(alert.querySelector("p")?.textContent).toBe(
+      const note = await screen.findByText(
         "Not sent: this page was closed before your change went out."
       );
-      expect(within(alert).getByRole("button", { name: "Discard" })).toBeDefined();
+      const line = note.parentElement as HTMLElement;
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(within(line).getByRole("button", { name: "Discard" })).toBeDefined();
       const corner = screen.getByTestId("pending-writes");
       expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
       expect(
@@ -704,13 +706,17 @@ test("nothing went out: a Change a reload interrupted before its request went ou
       expect(within(corner).queryByRole("alert")).toBeNull();
       const landed = Promise.withResolvers<Comment>();
       posted.mockImplementation(() => landed.promise);
-      await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+      await userEvent.setup().click(within(line).getByRole("button", { name: "Retry" }));
       await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
       expect(posted.mock.calls[0]?.[0]).toBe(KEY);
       expect(posted.mock.calls[0]?.[1]).toEqual(CHANGE_INPUT);
       expect(posted.mock.calls[0]?.[2].key).toBe(key);
       await act(async () => landed.resolve({} as Comment));
-      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      await waitFor(() =>
+        expect(
+          screen.queryByText("Not sent: this page was closed before your change went out.")
+        ).toBeNull()
+      );
       expect(screen.queryByTestId("pending-writes")).toBeNull();
     } finally {
       second.unmount();
@@ -753,11 +759,13 @@ test("unknown outcome: a Change a reload interrupted after its request went out 
     client.setQueryData(["decisions", KEY], read);
     const second = render(changePage(client));
     try {
-      const alert = await screen.findByRole("alert");
-      expect(alert.querySelector("p")?.textContent).toBe(
+      const note = await screen.findByText(
         "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment."
       );
-      expect(within(alert).queryByRole("button", { name: "Retry" })).toBeNull();
+      const line = note.parentElement as HTMLElement;
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(within(line).queryByRole("button", { name: "Retry" })).toBeNull();
       const corner = screen.getByTestId("pending-writes");
       expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
       expect(
@@ -770,12 +778,18 @@ test("unknown outcome: a Change a reload interrupted after its request went out 
       posted.mockImplementation(() => landed.promise);
       await userEvent
         .setup()
-        .click(within(alert).getByRole("button", { name: CONTROL_LABELS.send_change }));
+        .click(within(line).getByRole("button", { name: CONTROL_LABELS.send_change }));
       await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
       expect(posted.mock.calls[1]?.[1]).toEqual(CHANGE_INPUT);
       expect(posted.mock.calls[1]?.[2].key).not.toBe(key);
       await act(async () => landed.resolve({} as Comment));
-      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      await waitFor(() =>
+        expect(
+          screen.queryByText(
+            "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment."
+          )
+        ).toBeNull()
+      );
       expect(screen.queryByTestId("pending-writes")).toBeNull();
       expect(writes.rows()).toEqual([]);
     } finally {
@@ -857,7 +871,12 @@ test("a kept Change's Send stopped while the form is open is said once, by the f
     client.setQueryData(["decisions", KEY], read);
     const second = render(changePage(client));
     try {
-      const line = await screen.findByRole("alert");
+      const line = (
+        await screen.findByText(
+          "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment."
+        )
+      ).parentElement as HTMLElement;
+      expect(screen.queryByRole("alert")).toBeNull();
       await user.click(screen.getByRole("button", { name: CONTROL_LABELS.change_decision }));
       await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Say where.");
       posted.mockRejectedValue(unreachable());
@@ -912,7 +931,10 @@ test("a kept Change's Retry holds the form's Send while it is out", async () => 
     const second = render(changePage(client));
     try {
       const user = userEvent.setup();
-      const line = await screen.findByRole("alert");
+      const line = (
+        await screen.findByText("Not sent: this page was closed before your change went out.")
+      ).parentElement as HTMLElement;
+      expect(screen.queryByRole("alert")).toBeNull();
       await user.click(screen.getByRole("button", { name: CONTROL_LABELS.change_decision }));
       await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Say where.");
       const send = screen.getByRole("button", { name: CONTROL_LABELS.send_change });

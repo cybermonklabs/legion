@@ -71,12 +71,12 @@ async function dismissRow(id: string): Promise<void> {
   await userEvent.setup().click(control);
 }
 
-/** The line the list says a kept dismissal in, which holds its alert. */
+/** The line the list says a kept dismissal in (plain text at load, with no alert or status role). */
 async function keptLine(): Promise<HTMLElement> {
   return waitFor(() => {
     const line = document.querySelector<HTMLElement>("[data-inbox-dismiss-kept]");
     if (line === null) throw new Error("the list says nothing of a kept dismissal");
-    return within(line).getByRole("alert");
+    return line;
   });
 }
 
@@ -109,8 +109,10 @@ test("nothing went out: a dismissal a reload interrupted before its request went
   const { client, writes } = reloadWith(key, kept);
   const second = renderInbox(seededPage(client), "/", <PendingWritesIndicator />);
   try {
-    const alert = await keptLine();
-    expect(alert.querySelector("p")?.textContent).toBe(S4_DISMISS);
+    const line = await keptLine();
+    expect(line.querySelector("p")?.textContent).toBe(S4_DISMISS);
+    expect(within(line).queryByRole("alert")).toBeNull();
+    expect(within(line).queryByRole("status")).toBeNull();
     const corner = screen.getByTestId("pending-writes");
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
     expect(
@@ -121,7 +123,7 @@ test("nothing went out: a dismissal a reload interrupted before its request went
     expect(within(corner).queryByRole("alert")).toBeNull();
     const landed = Promise.withResolvers<InboxDismissResponse>();
     dismissed.mockImplementation(() => landed.promise);
-    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+    await userEvent.setup().click(within(line).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
     expect(dismissed.mock.calls[0]?.[0]).toEqual({
       seen_replies: { "reply:c1": { version: replyRow("c1").version } },
@@ -162,15 +164,17 @@ test("unknown outcome: a dismissal a reload interrupted after its request went o
   const { client, writes } = reloadWith(key, kept);
   const second = renderInbox(seededPage(client), "/", <PendingWritesIndicator />);
   try {
-    const alert = await keptLine();
-    expect(alert.querySelector("p")?.textContent).toBe(S3_DISMISS);
+    const line = await keptLine();
+    expect(line.querySelector("p")?.textContent).toBe(S3_DISMISS);
+    expect(within(line).queryByRole("alert")).toBeNull();
+    expect(within(line).queryByRole("status")).toBeNull();
     const corner = screen.getByTestId("pending-writes");
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
     expect(within(corner).getByText(/^Not confirmed: Threads dismissed — /)).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
     const landed = Promise.withResolvers<InboxDismissResponse>();
     dismissed.mockImplementation(() => landed.promise);
-    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+    await userEvent.setup().click(within(line).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(2));
     expect(dismissed.mock.calls[1]?.[1].key).toBe(key);
     await act(async () => landed.resolve({ dismissed: 1 } as InboxDismissResponse));

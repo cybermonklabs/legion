@@ -581,12 +581,14 @@ function DecisionActs({
         <div className="flex flex-wrap items-center gap-3">
           {change.kept.refusal instanceof SendInterruptedError ? (
             <QueryError
+              alert={change.kept.alert}
               message={keptNote(change.kept, stopped.change, stopped.change_done)}
               onRetry={change.kept.retry}
             />
           ) : (
             <>
               <QueryError
+                alert={change.kept.alert}
                 message={stoppedWriteNote(stopped.change, stopped.change_done, {
                   anew: stopped.change_anew,
                   stopped: change.kept.refusal,

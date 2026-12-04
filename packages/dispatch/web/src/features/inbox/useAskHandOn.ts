@@ -18,7 +18,12 @@ export interface AskHandOnWrite {
    *  what it says - not sent, or not confirmed - and its Retry, under its own key, and Discard;
    *  `undefined` while none is kept. */
   kept:
-    | { readonly discard: () => void; readonly note: string; readonly retry: () => void }
+    | {
+        readonly alert: boolean;
+        readonly discard: () => void;
+        readonly note: string;
+        readonly retry: () => void;
+      }
     | undefined;
   /** The ask the newest hand-on is of while that write is in flight or failed, which the list
    *  around the card holds (`hand-on-live.ts`, `useLiveRegistration`); `undefined` while none
@@ -142,14 +147,12 @@ export function useAskHandOn(ask: Ask): AskHandOnWrite {
       kept === undefined
         ? undefined
         : {
+            alert: kept.alert,
             discard: kept.discard,
             note: keptNote(kept, HAND_ON_STOPPED_WORDS.what, HAND_ON_STOPPED_WORDS.made),
             retry: kept.retry,
           },
     liveAskId: livePress(mutation)?.ask.id,
-    // A kept hand-on of this ask that is out (`keptPending`) - made again by a Retry, the
-    // control's, another surface's or Pending changes', or resumed by a reload - holds it as its
-    // own press does while it is out.
     pending: mutation.isPending || mutation.keptPending,
     retry: mutation.retry,
     submit: (askedOf) => mutation.mutate({ ask, askedOf }),

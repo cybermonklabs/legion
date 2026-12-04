@@ -2053,6 +2053,7 @@ export function Inbox({
       )}
       {dismissWrite.kept === undefined ? null : (
         <KeptWriteNotice
+          alert={dismissWrite.kept.alert}
           data-inbox-dismiss-kept=""
           message={dismissWrite.kept.note}
           onDiscard={dismissWrite.kept.discard}

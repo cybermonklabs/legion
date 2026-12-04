@@ -929,8 +929,9 @@ test("nothing went out: a snooze a reload interrupted before its request went ou
   const { client, writes } = reloadWith(key, kept);
   const second = render(snoozePage(client));
   try {
-    const alert = await screen.findByRole("alert");
-    expect(alert.querySelector("p")?.textContent).toBe(S4_SNOOZE);
+    const note = await screen.findByText(S4_SNOOZE);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
     const corner = screen.getByTestId("pending-writes");
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
     expect(
@@ -941,7 +942,9 @@ test("nothing went out: a snooze a reload interrupted before its request went ou
     expect(within(corner).queryByRole("alert")).toBeNull();
     const landed = Promise.withResolvers<AskSnooze>();
     snoozed.mockImplementation(() => landed.promise);
-    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(1));
     const [id, body, bounds] = snoozed.mock.calls[0] ?? [];
     expect(id).toBe("ask-1");
@@ -949,7 +952,7 @@ test("nothing went out: a snooze a reload interrupted before its request went ou
     expect(bounds).toEqual(keyedAttempt);
     expect(bounds?.key).toBe(key);
     await act(async () => landed.resolve({ snoozed_until: UNTIL }));
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await waitFor(() => expect(screen.queryByText(S4_SNOOZE)).toBeNull());
     expect(screen.queryByTestId("pending-writes")).toBeNull();
   } finally {
     second.unmount();
@@ -982,8 +985,9 @@ test("unknown outcome: a snooze a reload interrupted after its request went out 
   const { client, writes } = reloadWith(key, kept);
   const second = render(snoozePage(client));
   try {
-    const alert = await screen.findByRole("alert");
-    expect(alert.querySelector("p")?.textContent).toBe(S3_SNOOZE);
+    const note = await screen.findByText(S3_SNOOZE);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
     const corner = screen.getByTestId("pending-writes");
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
     expect(
@@ -992,11 +996,13 @@ test("unknown outcome: a snooze a reload interrupted after its request went out 
     expect(within(corner).queryByRole("alert")).toBeNull();
     const landed = Promise.withResolvers<AskSnooze>();
     snoozed.mockImplementation(() => landed.promise);
-    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(2));
     expect(snoozed.mock.calls[1]?.[2].key).toBe(key);
     await act(async () => landed.resolve({ snoozed_until: UNTIL }));
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await waitFor(() => expect(screen.queryByText(S3_SNOOZE)).toBeNull());
     expect(screen.queryByTestId("pending-writes")).toBeNull();
   } finally {
     second.unmount();

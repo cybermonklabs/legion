@@ -318,9 +318,7 @@ export function AskBody({
     ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`
     : ON_PAGE.filled;
   const answerLabel = changing ? ASK_FORM_WORDS.save_answer : ASK_FORM_WORDS.answer;
-  /** Whether this body's answer is out: its own press, or a kept answer of its ask that is out
-   *  (`keptPending`) - made again by a Retry, this body's, another surface's or Pending changes',
-   *  or resumed by a reload. */
+  /** Whether this body's answer is out (`isPending` or `keptPending`). */
   const answering = mutation.isPending || mutation.keptPending;
   /** Whether this body's question back is out, the same way. */
   const askingBack = clarification.isPending || clarification.keptPending;
@@ -504,6 +502,7 @@ export function AskBody({
   const keptClarification =
     clarification.kept === undefined ? null : (
       <KeptWriteNotice
+        alert={clarification.kept.alert}
         message={keptNote(
           clarification.kept,
           ASK_FORM_WORDS.stopped.clarification,
@@ -558,6 +557,7 @@ export function AskBody({
           />
         ) : mutation.kept === undefined ? null : (
           <KeptWriteNotice
+            alert={mutation.kept.alert}
             className="mt-3"
             message={stoppedWriteNote(
               ASK_FORM_WORDS.stopped.answer,
@@ -744,6 +744,7 @@ export function AskBody({
         {answerArea}
         {mutation.late === undefined ? null : (
           <LateStatus
+            live={mutation.late.live}
             marks={marks?.pageChrome}
             onStop={mutation.stop}
             stopping={mutation.late.stopping}
@@ -759,6 +760,7 @@ export function AskBody({
           />
         ) : mutation.kept === undefined ? null : (
           <KeptWriteNotice
+            alert={mutation.kept.alert}
             message={keptNote(
               mutation.kept,
               ASK_FORM_WORDS.stopped.answer,

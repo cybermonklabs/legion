@@ -283,7 +283,12 @@ export interface InboxDismiss {
    *  sent, or not confirmed - and its Retry, under its own key, and Discard; `undefined` while
    *  none is kept. */
   readonly kept:
-    | { readonly discard: () => void; readonly note: string; readonly retry: () => void }
+    | {
+        readonly alert: boolean;
+        readonly discard: () => void;
+        readonly note: string;
+        readonly retry: () => void;
+      }
     | undefined;
   /** Dismisses, or restores, the rows one press names, which are `pending` from the press until
    *  Dispatch has decided it. No press is dropped: one made while another of the list's presses,
@@ -450,6 +455,7 @@ export function useInboxDismiss({
       kept === undefined
         ? undefined
         : {
+            alert: kept.alert,
             discard: kept.discard,
             note: dismissKeptText(kept.body as Partial<InboxDismissRequest> | undefined, kept),
             retry: kept.retry,

@@ -206,36 +206,43 @@ test("unknown outcome: after a reload interrupted a sent answer, its card shows 
 
   const page = render(renderPage(true));
   try {
-    // The card shows S3, the one alert; Pending changes shows the same write as one row.
-    const alert = await screen.findByRole("alert");
-    expect(alert.querySelector("p")?.textContent).toBe(S3_ANSWER);
+    // The card shows S3 as plain text (no alert or status role at load); Pending changes shows
+    // the same write as one row with no alert.
+    const note = await screen.findByText(S3_ANSWER);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
     const corner = screen.getByTestId("pending-writes");
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
     expect(within(corner).getByText(/^Not confirmed: Answer to/)).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
     // Discard on the card's line and on the row: each drops the one write.
     expect(screen.getAllByRole("button", { name: "Discard" })).toHaveLength(2);
+    expect(note).toBeInTheDocument();
 
     // With the card gone, Pending changes still names it, and nothing on the page is an alert.
     page.rerender(renderPage(false));
     expect(within(screen.getByTestId("pending-writes")).getAllByRole("listitem")).toHaveLength(1);
     expect(screen.queryByRole("alert")).toBeNull();
 
-    // Drawn again, the card takes it up again, and Retry sends one request under the original key.
+    // Drawn again, the card takes it up again as plain text, and Retry sends one request under the
+    // original key.
     page.rerender(renderPage(true));
-    const again = await screen.findByRole("alert");
-    expect(again.querySelector("p")?.textContent).toBe(S3_ANSWER);
+    const again = await screen.findByText(S3_ANSWER);
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(within(screen.getByTestId("pending-writes")).getAllByRole("listitem")).toHaveLength(1);
 
     const retried = Promise.withResolvers<Ask>();
     answerAsk.mockImplementation(() => retried.promise);
-    await user.click(within(again).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(again.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
     expect(answerAsk.mock.calls[1]?.[2].key).toBe(originalKey);
     await act(async () => {
       retried.resolve(saved);
     });
     await waitFor(() => expect(screen.getByText(/Answered by/)).toBeInTheDocument());
+    expect(screen.queryByText(S3_ANSWER)).toBeNull();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByTestId("pending-writes")).toBeNull();
     expect(afterWrites.rows()).toEqual([]);
@@ -282,11 +289,13 @@ test("unknown outcome: a kept answer whose Retry Dispatch refuses shows the refu
     afterClient
   );
   try {
-    const alert = await within(after.view.container).findByRole("alert");
-    expect(alert.querySelector("p")?.textContent).toBe(S3_ANSWER);
+    const note = await within(after.view.container).findByText(S3_ANSWER);
+    expect(within(after.view.container).queryByRole("alert")).toBeNull();
     const retried = Promise.withResolvers<Ask>();
     answerAsk.mockImplementationOnce(() => retried.promise);
-    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
     await act(async () => {
       retried.reject(new ApiError(409, { code: "ASK_CLOSED", error: "ask is already answered" }));
     });
@@ -353,13 +362,16 @@ test("nothing went out: a kept answer interrupted before any request went out sa
   );
   const card = within(after.view.container);
   try {
-    const alert = await card.findByRole("alert");
-    expect(alert.querySelector("p")?.textContent).toBe(S4_ANSWER);
+    const note = await card.findByText(S4_ANSWER);
+    expect(card.queryByRole("alert")).toBeNull();
+    expect(card.queryByRole("status")).toBeNull();
     expect(card.getByRole("button", { name: "Discard" })).toBeInTheDocument();
 
     const retried = Promise.withResolvers<Ask>();
     answerAsk.mockImplementation(() => retried.promise);
-    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(answerAsk.mock.calls[0]?.[0]).toBe(open.id);
     expect(answerAsk.mock.calls[0]?.[1]).toEqual({ expected_edited_at: null, selected: ["Ship"] });
@@ -437,8 +449,9 @@ test("nothing went out: a question back a reload interrupted before its request 
   const { client, writes } = reloadWith(key, kept);
   const second = render(clarificationPage(client, open));
   try {
-    const alert = await screen.findByRole("alert");
-    expect(alert.querySelector("p")?.textContent).toBe(S4_CLARIFICATION);
+    const note = await screen.findByText(S4_CLARIFICATION);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
     const corner = screen.getByTestId("pending-writes");
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
     expect(
@@ -449,13 +462,15 @@ test("nothing went out: a question back a reload interrupted before its request 
     expect(within(corner).queryByRole("alert")).toBeNull();
     const landed = Promise.withResolvers<Comment>();
     posted.mockImplementation(() => landed.promise);
-    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
     expect(posted.mock.calls[0]?.[0]).toBe("CORE-1");
     expect(posted.mock.calls[0]?.[1]).toEqual({ ask_id: open.id, body: "Ship what, exactly?" });
     expect(posted.mock.calls[0]?.[2].key).toBe(key);
     await act(async () => landed.resolve({} as Comment));
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await waitFor(() => expect(screen.queryByText(S4_CLARIFICATION)).toBeNull());
     expect(screen.queryByTestId("pending-writes")).toBeNull();
   } finally {
     second.unmount();
@@ -489,19 +504,22 @@ test("unknown outcome: a question back a reload interrupted after its request we
   const { client, writes } = reloadWith(key, kept);
   const second = render(clarificationPage(client, open));
   try {
-    const alert = await screen.findByRole("alert");
-    expect(alert.querySelector("p")?.textContent).toBe(S3_CLARIFICATION);
+    const note = await screen.findByText(S3_CLARIFICATION);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
     const corner = screen.getByTestId("pending-writes");
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
     expect(within(corner).getByText(/^Not confirmed: Question back on /)).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
     const landed = Promise.withResolvers<Comment>();
     posted.mockImplementation(() => landed.promise);
-    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
     expect(posted.mock.calls[1]?.[2].key).toBe(key);
     await act(async () => landed.resolve({} as Comment));
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await waitFor(() => expect(screen.queryByText(S3_CLARIFICATION)).toBeNull());
     expect(screen.queryByTestId("pending-writes")).toBeNull();
   } finally {
     second.unmount();
@@ -563,15 +581,16 @@ test("a kept answer's Retry holds Answer as Answering… while it is out, and it
   const page = render(answerPage(client, open));
   try {
     const user = userEvent.setup();
-    const alert = await screen.findByRole("alert");
-    expect(alert.querySelector("p")?.textContent).toBe(S3_ANSWER);
+    const note = await screen.findByText(S3_ANSWER);
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByLabelText("Your answer")).toHaveValue("Ship it today.");
     const retried = Promise.withResolvers<Ask>();
     answerAsk.mockImplementation(() => retried.promise);
-    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(answerAsk.mock.calls[0]?.[2].key).toBe(key);
-
     const busy = screen.getByRole("button", { name: ASK_FORM_WORDS.answering });
     expect(busy).toHaveAttribute("aria-disabled", "true");
     await user.click(busy);
@@ -603,10 +622,13 @@ test("a kept answer that lands with no answer to give lets the box's words go wh
   const { client, writes } = reloadWith(key, kept);
   const page = render(answerPage(client, open));
   try {
-    const alert = await screen.findByRole("alert");
+    const note = await screen.findByText(S3_ANSWER);
+    expect(screen.queryByRole("alert")).toBeNull();
     const retried = Promise.withResolvers<Ask>();
     answerAsk.mockImplementation(() => retried.promise);
-    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(answerDraft(open.id)).toBe("Ship it today.");
     await act(async () => {
@@ -643,11 +665,13 @@ test("a kept question back's Retry holds Ask back as Sending… while it is out,
   const second = render(clarificationPage(client, open));
   try {
     const user = userEvent.setup();
-    const alert = await screen.findByRole("alert");
-    expect(alert.querySelector("p")?.textContent).toBe(S3_CLARIFICATION);
+    const note = await screen.findByText(S3_CLARIFICATION);
+    expect(screen.queryByRole("alert")).toBeNull();
     const landed = Promise.withResolvers<Comment>();
     posted.mockImplementation(() => landed.promise);
-    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
 
     const busy = screen.getByRole("button", { name: ASK_FORM_WORDS.sending });
@@ -678,11 +702,14 @@ test("a kept answer's Retry that Dispatch refuses is said once, by the card, bes
   const { client, writes } = reloadWith(key, kept);
   const page = render(answerPage(client, open));
   try {
-    const alert = await screen.findByRole("alert");
+    const note = await screen.findByText(S3_ANSWER);
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(within(screen.getByTestId("pending-writes")).getAllByRole("listitem")).toHaveLength(1);
     const retried = Promise.withResolvers<Ask>();
     answerAsk.mockImplementation(() => retried.promise);
-    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     await act(async () => {
       retried.reject(new ApiError(409, { code: "ASK_CLOSED", error: "ask is already answered" }));
@@ -712,11 +739,14 @@ test("a kept answer's Retry refused because the question changed says so and rea
   const { client, writes } = reloadWith(key, kept);
   const page = render(answerPage(client, open, getAskThread));
   try {
-    const alert = await screen.findByRole("alert");
+    const note = await screen.findByText(S3_ANSWER);
+    expect(screen.queryByRole("alert")).toBeNull();
     const reads = getAskThread.mock.calls.length;
     const retried = Promise.withResolvers<Ask>();
     answerAsk.mockImplementation(() => retried.promise);
-    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     await act(async () => {
       retried.reject(new ApiError(409, { code: "ASK_EDITED", error: "the question changed" }));
@@ -745,10 +775,13 @@ test("a kept approval's Retry refused for the form of The Spec picks Request cha
   const { client, writes } = reloadWith(key, kept);
   const page = render(answerPage(client, open));
   try {
-    const alert = await screen.findByRole("alert");
+    const note = await screen.findByText(S3_ANSWER);
+    expect(screen.queryByRole("alert")).toBeNull();
     const retried = Promise.withResolvers<Ask>();
     answerAsk.mockImplementation(() => retried.promise);
-    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     await act(async () => {
       retried.reject(specFormRefusal());
@@ -771,10 +804,11 @@ test("a kept approval's Retry refused for the form of The Spec picks Request cha
 });
 
 // The issue page draws an open ask twice on a desktop: its turn in the Conversation and its card
-// in the review margin. A kept answer that a reload interrupted after its request went out is one
-// write, so the page says it once, as the one alert, and Pending changes names it once with no
-// alert of its own. While the Retry of it is out, no card sends the answer again under a new key.
-test("unknown outcome: a kept answer on both cards the issue page draws for its ask is one alert, and while its Retry is out neither card sends it again", async () => {
+// in the review margin. After a reload, both cards show the kept answer's not-confirmed note with
+// Retry as plain text (no `alert` or `status` role), and Pending changes names it once with no
+// alert. While the Retry of it is out, both cards are busy and neither sends the answer again
+// under a new key; once it lands, both cards show the recorded answer and the store is empty.
+test("unknown outcome: a kept answer on both cards the issue page draws for its ask is shown as text with no alert, and while its Retry is out neither card sends it again", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const saved: Ask = { ...open, answer: firstAnswer, state: "answered" };
   const { key, kept } = await sentAnswer(open, "Ship", "");
@@ -810,36 +844,153 @@ test("unknown outcome: a kept answer on both cards the issue page draws for its 
     await waitFor(() =>
       expect(screen.getByTestId("pending-writes")).toHaveTextContent(/^Not confirmed: Answer to/)
     );
-    const said = () =>
-      screen.queryAllByRole("alert").filter((alert) => alert.textContent?.includes(S3_ANSWER));
-    await waitFor(() => expect(said().length).toBeGreaterThan(0));
-    expect(said()).toHaveLength(1);
+    const conversationNote = await within(conversation).findByText(S3_ANSWER);
+    const marginNote = await within(margin).findByText(S3_ANSWER);
+    expect(
+      within(conversationNote.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    ).toBeInTheDocument();
+    expect(
+      within(marginNote.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    ).toBeInTheDocument();
+    expect(screen.queryAllByRole("alert")).toEqual([]);
+    expect(screen.queryAllByRole("status")).toEqual([]);
     expect(within(screen.getByTestId("pending-writes")).queryByRole("alert")).toBeNull();
 
-    const alert = said()[0] as HTMLElement;
     const retried = Promise.withResolvers<Ask>();
     answerAsk.mockImplementation(() => retried.promise);
-    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(conversationNote.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(answerAsk.mock.calls[0]?.[2].key).toBe(key);
 
-    // Whichever card the reader turns to while the Retry is out, an answer pressed there sends
-    // nothing: the one kept answer is still out.
+    // Both cards are busy while the Retry is out; pressing Answer on either sends nothing.
     for (const card of [conversation, margin]) {
-      await user.click(within(card).getByRole("radio", { name: "Ship" }));
-      const answer = within(card).queryByRole("button", { name: "Answer" });
-      if (answer !== null) await user.click(answer);
+      const busy = within(card).getByRole("button", { name: ASK_FORM_WORDS.answering });
+      expect(busy).toHaveAttribute("aria-disabled", "true");
+      await user.click(busy);
     }
     expect(answerAsk).toHaveBeenCalledTimes(1);
 
     await act(async () => {
       retried.resolve(saved);
     });
-    await waitFor(() => expect(screen.getAllByText(/Answered by/).length).toBeGreaterThan(0));
+    await waitFor(() => {
+      expect(within(conversation).getByText(/Answered by/)).toBeInTheDocument();
+      expect(within(margin).getByText(/Answered by/)).toBeInTheDocument();
+    });
     expect(answerAsk).toHaveBeenCalledTimes(1);
     expect(writes.rows()).toEqual([]);
   } finally {
     page.unmount();
     writes.clear();
+  }
+});
+
+// Each surface reads the write's outcome from the store even when its tab is hidden while its
+// Retry is out: when shown again, a landing has cleared the draft and shows the recorded answer,
+// and a Dispatch refusal shows the refusal while keeping the draft.
+test("a kept answer whose card is hidden while its Retry is out shows the outcome when shown again", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const saved: Ask = {
+    ...open,
+    answer: { ...firstAnswer, text: "Ship it today." },
+    state: "answered",
+  };
+
+  // Case 1: landing while hidden clears the draft and updates the card to Answered.
+  {
+    const { key, kept } = await sentAnswer(open, "Ship", "Ship it today.");
+    const answerAsk = answerAskAnswers();
+    const { client, writes } = reloadWith(key, kept);
+    const renderTab = (hidden: boolean) => (
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <div data-testid="tab-panel" hidden={hidden}>
+            <AskCard
+              ask={open}
+              getAskThread={async () => thread(saved)}
+              initialThread={thread(open, [])}
+            />
+          </div>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const page = render(renderTab(false));
+    try {
+      const user = userEvent.setup();
+      const note = await screen.findByText(S3_ANSWER);
+      const retried = Promise.withResolvers<Ask>();
+      answerAsk.mockImplementation(() => retried.promise);
+      await user.click(
+        within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+      );
+      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+
+      page.rerender(renderTab(true));
+      await act(async () => {
+        retried.resolve(saved);
+      });
+      await waitFor(() => expect(writes.rows()).toEqual([]));
+
+      page.rerender(renderTab(false));
+      await waitFor(() => expect(screen.getByText(/Answered by/)).toBeInTheDocument());
+      expect(answerDraft(open.id)).toBe("");
+      expect(writes.rows()).toEqual([]);
+    } finally {
+      page.unmount();
+      writes.clear();
+    }
+  }
+
+  // Case 2: Dispatch refusal while hidden shows the refusal alert when shown again and keeps draft.
+  {
+    const { key, kept } = await sentAnswer(open, "Ship", "Keep this draft.");
+    const answerAsk = answerAskAnswers();
+    const { client, writes } = reloadWith(key, kept);
+    const renderTab = (hidden: boolean) => (
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <PendingWritesIndicator />
+          <div data-testid="tab-panel" hidden={hidden}>
+            <AskCard
+              ask={open}
+              getAskThread={async () => thread(open, [])}
+              initialThread={thread(open, [])}
+            />
+          </div>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const page = render(renderTab(false));
+    try {
+      const user = userEvent.setup();
+      const note = await screen.findByText(S3_ANSWER);
+      const retried = Promise.withResolvers<Ask>();
+      answerAsk.mockImplementation(() => retried.promise);
+      await user.click(
+        within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+      );
+      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+
+      page.rerender(renderTab(true));
+      await act(async () => {
+        retried.reject(new ApiError(409, { code: "ASK_CLOSED", error: "ask is already answered" }));
+      });
+      await waitFor(() => expect(writes.rows()).toEqual([]));
+
+      page.rerender(renderTab(false));
+      await waitFor(() =>
+        expect(screen.getByRole("alert").textContent).toContain(
+          "This ask was already answered, so your answer was not saved."
+        )
+      );
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(screen.getByLabelText("Your answer")).toHaveValue("Keep this draft.");
+      expect(writes.rows()).toEqual([]);
+    } finally {
+      page.unmount();
+      writes.clear();
+    }
   }
 });

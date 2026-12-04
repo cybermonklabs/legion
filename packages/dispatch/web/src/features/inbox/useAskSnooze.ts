@@ -21,13 +21,17 @@ export interface AskSnoozeWrite {
    *  it says - not sent, or not confirmed - and its Retry and Discard; `undefined` while none is
    *  kept. */
   kept:
-    | { readonly discard: () => void; readonly note: string; readonly retry: () => void }
+    | {
+        readonly alert: boolean;
+        readonly discard: () => void;
+        readonly note: string;
+        readonly retry: () => void;
+      }
     | undefined;
   /** The ask the newest save is of while that save is in flight or failed, which the list around
    *  the row holds (`useLiveRegistration`); `undefined` while none is. */
   liveAskId: string | undefined;
-  /** True while a save is out: the control's own press, or a kept one of this ask
-   *  (`KeyedWriteResult.keptPending`), whichever Retry made it again or a reload did. */
+  /** True while a save of this ask is out (`isPending` or `KeyedWriteResult.keptPending`). */
   pending: boolean;
   /** What the in-flight write is doing, and `undefined` when none is: the moment a snooze is
    *  saving, or `null` for an un-snooze - for a kept one, as its request says
@@ -142,6 +146,7 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
       kept === undefined
         ? undefined
         : {
+            alert: kept.alert,
             discard: kept.discard,
             // A kept write is read back as its request, whose method says which way it went.
             note: keptNote(
@@ -154,9 +159,7 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
             retry: kept.retry,
           },
     liveAskId: livePress(mutation)?.askId,
-    // A kept snooze that is out holds the control as its own press does, whichever Retry made it
-    // again or a reload did on its own, and its busy label says which way that write goes, read
-    // from its request (`keptPendingRequest`).
+    // Busy label for a kept write reads which way it goes from `keptPendingRequest`.
     pending: mutation.isPending || mutation.keptPending,
     pendingUntil: mutation.isPending
       ? mutation.variables?.until

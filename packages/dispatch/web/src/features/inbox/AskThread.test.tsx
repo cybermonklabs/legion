@@ -401,8 +401,9 @@ test("nothing went out: a reply a reload interrupted before its request went out
   const { client, writes } = reloadWith(key, kept);
   const second = render(replyPage(client));
   try {
-    const alert = await screen.findByRole("alert");
-    expect(alert.querySelector("p")?.textContent).toBe(S4_REPLY);
+    const note = await screen.findByText(S4_REPLY);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
     const corner = screen.getByTestId("pending-writes");
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
     expect(
@@ -415,13 +416,15 @@ test("nothing went out: a reply a reload interrupted before its request went out
     expect(within(second.container).getAllByRole("button", { name: "Discard" })).toHaveLength(2);
     const landed = Promise.withResolvers<Comment>();
     posted.mockImplementation(() => landed.promise);
-    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
     expect(posted.mock.calls[0]?.[0]).toBe("CORE-1");
     expect(posted.mock.calls[0]?.[1]).toEqual({ ask_id: "ask-1", body: "Shipped on Friday." });
     expect(posted.mock.calls[0]?.[2].key).toBe(key);
     await act(async () => landed.resolve({ ...reply, body: "Shipped on Friday." }));
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await waitFor(() => expect(screen.queryByText(S4_REPLY)).toBeNull());
     expect(screen.queryByTestId("pending-writes")).toBeNull();
   } finally {
     second.unmount();
@@ -454,19 +457,22 @@ test("unknown outcome: a reply a reload interrupted after its request went out s
   const { client, writes } = reloadWith(key, kept);
   const second = render(replyPage(client));
   try {
-    const alert = await screen.findByRole("alert");
-    expect(alert.querySelector("p")?.textContent).toBe(S3_REPLY);
+    const note = await screen.findByText(S3_REPLY);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
     const corner = screen.getByTestId("pending-writes");
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
     expect(within(corner).getByText(/^Not confirmed: Reply on /)).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
     const landed = Promise.withResolvers<Comment>();
     posted.mockImplementation(() => landed.promise);
-    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
     expect(posted.mock.calls[1]?.[2].key).toBe(key);
     await act(async () => landed.resolve({ ...reply, body: "Shipped on Friday." }));
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await waitFor(() => expect(screen.queryByText(S3_REPLY)).toBeNull());
     expect(screen.queryByTestId("pending-writes")).toBeNull();
     expect(writes.rows()).toEqual([]);
   } finally {
@@ -498,11 +504,13 @@ test("a kept reply's Retry holds the composer as Replying… while it is out, an
   const second = render(replyPage(client));
   try {
     const user = userEvent.setup();
-    const alert = await screen.findByRole("alert");
-    expect(alert.querySelector("p")?.textContent).toBe(S3_REPLY);
+    const note = await screen.findByText(S3_REPLY);
+    expect(screen.queryByRole("alert")).toBeNull();
     const landed = Promise.withResolvers<Comment>();
     posted.mockImplementation(() => landed.promise);
-    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
     expect(posted.mock.calls[1]?.[2].key).toBe(key);
 

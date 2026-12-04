@@ -258,9 +258,12 @@ test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve
 
   const page = render(renderPage(true));
   try {
-    // The review shows S3, the one alert; Pending changes shows the same write as one row.
-    const alert = await screen.findByRole("alert");
-    expect(alert.querySelector("p")?.textContent).toBe(S3_APPROVAL);
+    // The review shows S3 as plain text (no alert or status role at load); Pending changes shows
+    // the same write as one row with no alert.
+    const note = await screen.findByText(S3_APPROVAL);
+    expect(note).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
     const corner = screen.getByTestId("pending-writes");
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
     expect(
@@ -275,22 +278,25 @@ test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve
     expect(within(screen.getByTestId("pending-writes")).getAllByRole("listitem")).toHaveLength(1);
     expect(screen.queryByRole("alert")).toBeNull();
 
-    // Drawn again, the review takes it up again, and Retry sends one request under the original
-    // key.
+    // Drawn again, the review takes it up again as plain text, and Retry sends one request under
+    // the original key.
     page.rerender(renderPage(true));
-    const again = await screen.findByRole("alert");
-    expect(again.querySelector("p")?.textContent).toBe(S3_APPROVAL);
+    const again = await screen.findByText(S3_APPROVAL);
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(within(screen.getByTestId("pending-writes")).getAllByRole("listitem")).toHaveLength(1);
 
     const retried = Promise.withResolvers<Ask>();
     answerAsk.mockImplementation(() => retried.promise);
-    await user.click(within(again).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(again.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
     expect(answerAsk.mock.calls[1]?.[2].key).toBe(originalKey);
     await act(async () => {
       retried.resolve({} as Ask);
     });
     await waitFor(() => expect(answered).toEqual([ask.id]));
+    expect(screen.queryByText(S3_APPROVAL)).toBeNull();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByTestId("pending-writes")).toBeNull();
     expect(afterWrites.rows()).toEqual([]);
@@ -357,13 +363,16 @@ test("nothing went out: a kept approval interrupted before any request went out 
     </QueryClientProvider>
   );
   try {
-    const alert = await screen.findByRole("alert");
-    expect(alert.querySelector("p")?.textContent).toBe(S4_APPROVAL);
+    const note = await screen.findByText(S4_APPROVAL);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
     expect(screen.getByRole("button", { name: "Discard" })).toBeInTheDocument();
 
     const retried = Promise.withResolvers<Ask>();
     answerAsk.mockImplementation(() => retried.promise);
-    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(answerAsk.mock.calls[0]?.[0]).toBe(ask.id);
     expect(answerAsk.mock.calls[0]?.[1]).toEqual({
@@ -431,11 +440,13 @@ test("a kept approval's Retry holds Approve as Approving… while it is out, and
     </QueryClientProvider>
   );
   try {
-    const alert = await screen.findByRole("alert");
-    expect(alert.querySelector("p")?.textContent).toBe(S3_APPROVAL);
+    const note = await screen.findByText(S3_APPROVAL);
+    expect(screen.queryByRole("alert")).toBeNull();
     const retried = Promise.withResolvers<Ask>();
     answerAsk.mockImplementation(() => retried.promise);
-    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
     expect(answerAsk.mock.calls[1]?.[2].key).toBe(originalKey);
 

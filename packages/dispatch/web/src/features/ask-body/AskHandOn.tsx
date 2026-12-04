@@ -201,6 +201,7 @@ export function AskHandOn({
       {/* The body's own words, as the form's kept answer draws them (`AskBody`). */}
       {write.kept === undefined ? null : (
         <KeptWriteNotice
+          alert={write.kept.alert}
           className="basis-full"
           message={write.kept.note}
           onDiscard={write.kept.discard}

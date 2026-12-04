@@ -346,6 +346,7 @@ function RequestChangesDialog({
           />
           {late === undefined || onStop === undefined ? null : (
             <LateStatus
+              live={late.live}
               onStop={onStop}
               stopping={late.stopping}
               text={REVIEW_WORDS.late}
@@ -575,10 +576,8 @@ export function ApprovalChip({
       return Promise.all(rereads).then(() => setRequestChangesOpen(false));
     },
   });
-  // A kept review of this document that is out (`keptPending`) - made again by a Retry, the
-  // chip's, another surface's or Pending changes', or resumed by a reload - holds the chip's
-  // actions as its own press does while it is out: a press then would send a second review under
-  // a new key.
+  // Holds the chip's actions while its own press or any kept review of this document is out
+  // (`keptPending`), so a press then never sends a second review under a new key.
   const pending = review.isPending || review.keptPending;
 
   // Inside `NoTooltips` the review sent, by a press of Approve or by the Request changes dialog's
@@ -671,6 +670,7 @@ export function ApprovalChip({
     if (review.kept !== undefined) {
       return (
         <KeptWriteNotice
+          alert={review.kept.alert}
           className="basis-full min-w-0"
           message={keptNote(review.kept, REVIEW_WORDS.what, REVIEW_WORDS.made)}
           onDiscard={review.kept.discard}
@@ -785,6 +785,7 @@ export function ApprovalChip({
       {drawsActions && !requestChangesOpen && review.late !== undefined ? (
         <LateStatus
           className="basis-full"
+          live={review.late.live}
           onStop={review.stop}
           stopping={review.late.stopping}
           text={REVIEW_WORDS.late}

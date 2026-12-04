@@ -298,9 +298,8 @@ export function ApprovalRequestReview({
     ownRefusal === undefined
       ? undefined
       : stoppedNote(approve, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made);
-  // A kept Approve of this request that is out (`keptPending`) - made again by a Retry, the
-  // column's, another surface's or Pending changes', or resumed by a reload - holds Approve as its
-  // own press does while it is out: a press then would send a second approval under a new key.
+  // Holds Approve while this column's press or any kept Approve of this request is out
+  // (`keptPending`), so a press then never sends a second approval under a new key.
   const pending = approve.isPending || approve.keptPending;
   return (
     <>
@@ -347,6 +346,7 @@ export function ApprovalRequestReview({
       {approve.late === undefined ? null : (
         <LateStatus
           className="basis-full"
+          live={approve.late.live}
           onStop={approve.stop}
           stopping={approve.late.stopping}
           text={APPROVAL_REQUEST_WORDS.late}
@@ -367,6 +367,7 @@ export function ApprovalRequestReview({
         </p>
       ) : approve.kept === undefined ? null : (
         <KeptWriteNotice
+          alert={approve.kept.alert}
           className="basis-full min-w-0"
           message={keptNote(approve.kept, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made)}
           onDiscard={approve.kept.discard}
