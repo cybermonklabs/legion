@@ -19,7 +19,7 @@ import (
 // nothing to wait for. Holding them all back costs one extra batch for each comment that mentions
 // a role, and, while the relay's role lookup keeps failing, holds every session's copy of the
 // comment - and the owner's later events to those sessions - for as long as the intent retries
-// (intentMaxRetryAge, a day).
+// (model.IntentMaxRetryAge, a day).
 //
 // The role's lookup at the listener answers 503 here, so the mention's attempt stays pending and
 // named by no session for the whole test, which is the shape the finding is about. The outbox

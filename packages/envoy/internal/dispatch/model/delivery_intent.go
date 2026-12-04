@@ -65,7 +65,32 @@ type DeliveryIntent struct {
 	// CreatedAt is when the write committed the intent, and SettledAt when the relay settled it.
 	CreatedAt time.Time
 	SettledAt *time.Time
+	// PastBound is no column of delivery_intents: it is whether the intent's commit lies
+	// IntentMaxRetryAge or more behind the database's clock, which the outbox's intent pass reads
+	// beside the row (loadDuePassIntents in internal/dispatch/outbox). Every other reader of an
+	// intent leaves it false.
+	PastBound bool
 }
+
+// GivesUpUntried is whether the relay settles intent failed at once, with no send: it is past its
+// bound (PastBound) and the relay never tried it (AttemptCount 0) - one whose event the outbox did
+// not publish, or one held behind such an intent of its lane. An intent past its bound that the
+// relay did try is tried once more instead, and that try's answer settles it as any try's does: a
+// transport failure is not tried again past the bound (intentShouldRetry in
+// internal/dispatch/api), so it settles failed with the listener's answer and the receipt that
+// answer's resolution names, as the relay's give-up always did.
+func (intent DeliveryIntent) GivesUpUntried() bool {
+	return intent.PastBound && intent.AttemptCount == 0
+}
+
+// IntentMaxRetryAge is the relay's bound on one delivery intent, counted from the intent's commit
+// (DeliveryIntent.CreatedAt) whether or not the relay ever tried it (dispatch://INFRA-7343, R2's
+// Design: "The relay tries one intent for at most 24 hours"). A transport failure is tried again
+// only while the next try starts inside it, and an intent never tried within it settles failed
+// with no send (DeliveryIntent.GivesUpUntried): the relay's give-up and the intent pass's read of
+// a past-bound intent both read it here, so the two cannot differ. It lies inside the stream's
+// 72-hour duplicate window, so a send made after it stores no second copy of one made inside it.
+const IntentMaxRetryAge = 24 * time.Hour
 
 // The kinds of post a delivery intent delivers (DeliveryIntent.PostKind).
 const (
