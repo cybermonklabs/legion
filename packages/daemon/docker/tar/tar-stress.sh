@@ -71,7 +71,7 @@
 # whose mv failed. Then, in this order, come the result lines:
 #   tar-stress: LABEL runs RUNS
 #   tar-stress: LABEL renamers RENAMERS
-#   tar-stress: LABEL renames N        the renames that all renamers made
+#   tar-stress: LABEL renames N        the sum of the renamers' counts; a renamer that wrote no count adds none
 #   tar-stress: LABEL seconds N        the whole seconds that the RUNS runs took
 #   tar-stress: LABEL text "Invalid cross-device link" N
 #   tar-stress: LABEL text "Cross-device link" N
@@ -346,12 +346,12 @@ while [ "$i" -le "$renamers" ]; do
   renames=$((renames + count))
   i=$((i + 1))
 done
-if [ "$failed" -eq 0 ] && [ "$renames" -eq 0 ]; then
-  note "the renamers made no rename, so nothing raced the lookups: this run proves nothing"
-  exit 3
-fi
 if [ "$failed" -eq 0 ] && [ "$stopped" -eq 1 ]; then
   note "a renamer stopped early or wrote no count, so this run cannot show that renames raced every run: this run proves nothing"
+  exit 3
+fi
+if [ "$failed" -eq 0 ] && [ "$renames" -eq 0 ]; then
+  note "the renamers made no rename, so nothing raced the lookups: this run proves nothing"
   exit 3
 fi
 
