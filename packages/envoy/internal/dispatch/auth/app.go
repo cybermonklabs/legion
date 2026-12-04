@@ -1,10 +1,3 @@
-// Envoy GitHub App credentials, loaded from disk at startup.
-//
-// The App itself is created once at github.com/settings/apps/new (see
-// packages/envoy/cmd/dispatch/README.md for the setup checklist). The
-// resulting client ID and private key (PEM)
-// are written by hand into ~/.local/share/dispatch/app.json — dispatch only
-// reads this file, never creates or modifies it.
 package auth
 
 import (
