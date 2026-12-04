@@ -433,14 +433,14 @@ contracts gate takes the whole package. The Go the documents are
 emitted from is not named here: a change to it is judged by envoy-go-build's
 `openapi --check`, whose gate declares that Go and both documents.
 
-## guide_layout_files: The six guides and every docs/rollbacks/*.md file, the README among them,
+## guide_layout_files: The repository guides, every docs/testing/*.md rule and every docs/rollbacks/*.md file,
 
-The six guides and every docs/rollbacks/*.md file, the README among them,
-that scripts/semantic-line-breaks.guides.test.ts reads, the checker it spawns and the test
-itself: the guide-layout step's filter, guide_layout, is them, and the tooling-checks job's
-filter names them too, since a job's `if:` tests one changes output and that step runs in no
-job the tooling_checks filter did not select. No other step of the job reads one of them, so
-the step's own gate is what keeps it off every other change.
+The repository guides, every docs/testing/*.md rule and every docs/rollbacks/*.md file,
+the README among them, that scripts/semantic-line-breaks.guides.test.ts reads, the checker it
+spawns and the test itself: the guide-layout step's filter, guide_layout, is them, and the
+tooling-checks job's filter names them too, since a job's `if:` tests one changes output and that
+step runs in no job the tooling_checks filter did not select. No other step of the job reads one of
+them, so the step's own gate is what keeps it off every other change.
 
 ## release_push_test: One filter per `*.test.sh` step of the test job: that
 
@@ -3175,7 +3175,7 @@ times" (.github/actions/harness-times-upload, `if: always()`) keeps those files,
 entry's name, start, exact end (`.ended`), seconds, status and bound and the wait's count of what it judged, as the
 artifact `harness-times-<the job's check
 run id>` for 90 days, and .github/scripts/harness_case_times.py reads one run's cases out of
-them (docs/testing.md#when-each-shell-harness-ran-its-cases). The record decides nothing: the
+them (docs/testing/when-each-shell-harness-ran-its-cases.md#when-each-shell-harness-ran-its-cases). The record decides nothing: the
 stamper reads the log and never the harness, every file the record needs is written so that a
 failure to write it cannot end the recorder, the harness runs in a subshell of its own whose
 `times` is the harness's CPU alone (`?` where that cannot be read, never 0), and a stamper that
@@ -3741,7 +3741,7 @@ Two steps around each job's tests print what the rows add up to:
   runner's files in `cpu/` of the artifact `go-test-events-<job id>`, beside the `*.jsonl` events,
   so a reader of the events reads only `*.jsonl` and a reader of the record only `cpu/`.
   "Report the CPU time of each test binary" saves `cpu/runner/stat-end.txt` whether or not the start step ran, so `cpu/` holds a file in every job that reaches it, and the upload, which fails only on a directory with no file, would pass a job that kept no `*.jsonl`.
-  The step between the report and the upload, "Check the job kept go test events" (`.github/actions/go-test-events-check`), fails such a job (docs/testing.md#which-tests-a-ci-job-ran).
+  The step between the report and the upload, "Check the job kept go test events" (`.github/actions/go-test-events-check`), fails such a job (docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran).
 
 The report only measures: it runs under `if: always()`, so a failed or cancelled job is measured
 too, with `continue-on-error: true`, so it fails neither the job nor its ci-ok report, and with

@@ -1,0 +1,7 @@
+# A test in `packages/daemon/internal/runtime/sandbox` runs beside the others
+
+In `packages/daemon/internal/runtime/sandbox` [the rule of the section above](a-test-in-a-daemon-package-that-states-the-rule-runs-beside-the-others.md#a-test-in-a-daemon-package-that-states-the-rule-runs-beside-the-others) holds in the e2e build too.
+A sandbox test stays serial when it calls `t.Setenv` (`newSetupRig`), writes `gitHubRefreshInterval`, or needs a step to land inside a window of the wall clock, which the comment names.
+A test whose launches must not give up while the tests beside it load the runner builds its rig with `withWaitsToTheDeadline()`, which takes the boot timeout to the test binary's deadline.
+A second runtime of the same test (`secondRuntime`) builds its own options, so it needs the same timeout too, as `drift_test.go` gives it; #5651 makes `secondRuntime` take the rig's.
+A test that asserts which deadline a wait meets sets a `clocktest.Fake` as the runtime's clock (`g.r.clock = fc`) and moves it one recheck at a time (`step`), and runs beside the others.
