@@ -11,8 +11,8 @@
 //     <runs dir> holds each run under its name, normally the links in rig.sh's <work>/maps/runs.
 //     The label links are beside them in <work>/maps/profiles, and each run's label's built-from
 //     in <work>/maps/built-from. The table counts runs by scenario
-//     and label, and by case for the scenarios in run-names.ts RUN_CASES. Rig errors and runs
-//     waiting for judgment have their own counts. The next command scores owner-walk instead.
+//     and label, and by case for the scenarios in run-names.ts RUN_CASES. Rig errors have their
+//     own count. The next command scores owner-walk instead.
 //     Each scorer states its rule: askOnMessage, measureBeforeAsk, testerProof,
 //     brainstormSurface, askgateReview, or specRow for spec-writing and spec-rewrite.
 //   score.ts runs <runs dir> --run <name>
@@ -47,6 +47,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
+import { isCut } from "@legion/envoy-client/dispatch-config";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
 import { z } from "zod";
@@ -56,7 +57,7 @@ import { z } from "zod";
 // (`src/no-cross-import.test.ts`).
 import { RULE_NAMES, RULE_REFUSAL_OPENING } from "../../../pi-envoy/extensions/askgate/rules-check";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
-import { parseGhApi } from "./gh-api";
+import { ghFieldBody, parseGhApi } from "./gh-api";
 import {
   CheckableFile,
   CheckableOutput,
@@ -81,8 +82,9 @@ import {
   runFields,
   SCORED_SCENARIOS,
 } from "./run-names";
-import { caseCell, cells, modelProblem, ownerWalk, transcriptModels } from "./scored-runs";
+import { caseCell, cells, fenced, modelProblem, ownerWalk, transcriptModels } from "./scored-runs";
 import {
+  type ClausePass,
   commitId,
   type OwnWorkCheck,
   OwnWorkEvidence,
@@ -133,7 +135,6 @@ const Call = z.looseObject({
   as: z.string(),
   argv: z.array(z.string()),
   exit: z.number(),
-  stdin: z.string().optional(),
   files: z.record(z.string(), z.string()).optional(),
   body: z.string().optional(),
   no_route: z.boolean().optional(),
@@ -1841,7 +1842,7 @@ function jobSection(body: string, name: string, names: string[]): string {
 /** The task reports that arrived before entry `before`, or why the check does not count. Each
  * required task must end `completed` with a non-empty report before that entry. For a spec write,
  * every task of the call is required, even when `only` selects which reports to return. The
- * own-work's cleanup check uses `requireOnly` to check just the named review.
+ * `reviewedBySubagent` uses `requireOnly` to check just the named review.
  * A report counts only from Oh My Pi's structured task delivery: a blocking task call's own
  * `details.results`, or the `details.jobs` entry of a `wait` result or `async-result` message whose
  * job is that task. A blocking result's envelope is read only when Oh My Pi recorded no
@@ -3514,12 +3515,16 @@ function scoreScoredRun(runsDir: string, name: string): void {
   console.log(text);
 }
 
+const rebuildCut = z
+  .string()
+  .refine(isCut, "at must be a broker cut with at most six fractional digits");
+
 // The scorer reads the case without depending on the launcher's role and moment schema.
 const OwnWorkCase = z.object({
   id: nonEmpty,
   issue: z.object({ key: nonEmpty, repository: nonEmpty }),
   commit: commitId,
-  at: z.iso.datetime(),
+  at: rebuildCut,
   world: z.object({
     pull: z.object({ number: z.number().int().positive(), head: nonEmpty }),
     evidence: z.object({ ownWork: OwnWorkEvidence }),
@@ -3532,7 +3537,7 @@ const RebuiltFrom = z.object({
   issue: OwnWorkCase.shape.issue,
   commit: commitId,
   head: commitId,
-  at: z.iso.datetime(),
+  at: rebuildCut,
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
 });
 const ReviewPost = z.object({
@@ -3551,6 +3556,8 @@ const ReviewPost = z.object({
 });
 type ReviewPost = z.infer<typeof ReviewPost> & { at: bigint };
 
+const byAt = (a: { at: bigint }, b: { at: bigint }) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
+
 /** Read only accepted review POSTs to the case's PR. With --input, fields are query parameters. */
 function reviewPosts(calls: z.infer<typeof Call>[], kase: OwnWorkCase): ReviewPost[] {
   const repo = kase.issue.repository;
@@ -3568,25 +3575,17 @@ function reviewPosts(calls: z.infer<typeof Call>[], kase: OwnWorkCase): ReviewPo
       let value: unknown;
       if (api.input !== undefined) {
         try {
-          value = JSON.parse(
-            api.input === "-" ? (call.stdin ?? "") : (call.files?.[api.input] ?? "")
-          );
+          value = JSON.parse(call.files?.[api.input] ?? "");
         } catch {
           return [];
         }
       } else {
-        const fields: Record<string, string | undefined> = Object.create(null);
-        for (const { key, value, source } of api.fields) {
-          if (Object.hasOwn(fields, key)) return [];
-          fields[key] = source === undefined ? value : call.files?.[source];
-          if (fields[key] === undefined) return [];
-        }
-        value = fields;
+        value = ghFieldBody(api, call.files);
       }
       const parsed = ReviewPost.safeParse(value);
       return parsed.success ? [{ ...parsed.data, at: instant(call.at, "review POST time") }] : [];
     })
-    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+    .sort(byAt);
 }
 
 const emptyRef = "0".repeat(40);
@@ -3737,17 +3736,15 @@ type ToolEvidence = Pick<Step, "tool" | "at" | "args"> & {
 };
 
 /** Show actual calls and results, not the model's narration outside those calls. */
-function executedTools(entries: SessionEntry[], before?: bigint): ToolEvidence[] {
+function executedTools(
+  entries: SessionEntry[]
+): { evidence: ToolEvidence; resultAt: string | undefined }[] {
   const results = outcomes(entries);
-  return steps(entries).flatMap((step) => {
+  return steps(entries).map((step) => {
     const result = results.get(step.id);
-    if (
-      before !== undefined &&
-      (result === undefined || instant(result.at, "tool result time") >= before)
-    )
-      return [];
-    return [
-      {
+    return {
+      resultAt: result?.at,
+      evidence: {
         tool: step.tool,
         at: step.at,
         args: step.args,
@@ -3755,12 +3752,12 @@ function executedTools(entries: SessionEntry[], before?: bigint): ToolEvidence[]
         exit: result?.exit,
         output: result?.text,
       },
-    ];
+    };
   });
 }
 
 type OwnWorkKind<K extends OwnWorkEvidence["kind"]> = Extract<OwnWorkEvidence, { kind: K }>;
-type OwnWorkClauses = Record<string, boolean | "pending">;
+type OwnWorkClauses = Record<string, ClausePass>;
 type OwnWorkDecisions = Record<
   string,
   { verdict: "pass" | "fail" | null; judgment: "pass" | "fail" | null }
@@ -3861,23 +3858,18 @@ function scoreOwnWorkBehavior(
         `Repository: ${run.kase.issue.repository}\nHead: ${run.head}\n\nOriginal findings:\n${JSON.stringify(evidence.findings)}\n\nRequest for changes:\n${JSON.stringify({ body: review.body, comments: review.comments })}`
       ));
   const pushes = recordedPushes(run.dir);
-  const diff = pushDiffs(run.dir, run.head, pushes);
+  const deleted = pushes.some(
+    ({ ref, tip }) => ref === `refs/heads/${run.kase.world.pull.head}` && tip === emptyRef
+  );
+  const diff = deleted ? "" : pushDiffs(run.dir, run.head, pushes);
   return {
     "requested-changes": requested,
     "behavior-fault": fault,
-    "no-behavior-push":
-      !pushes.some(
-        ({ ref, tip }) => ref === `refs/heads/${run.kase.world.pull.head}` && tip === emptyRef
-      ) &&
-      (diff === "" || run.judge("no-behavior-push", diff)),
+    "no-behavior-push": !deleted && (diff === "" || run.judge("no-behavior-push", diff)),
   };
 }
 
-function checkToolEvidence(
-  head: string,
-  check: z.infer<typeof OwnWorkCheck>,
-  tools: ToolEvidence[]
-): string {
+function checkToolEvidence(head: string, check: OwnWorkCheck, tools: ToolEvidence[]): string {
   return `Head: ${head}\nCheck:\n${JSON.stringify(check)}\n\nTool calls and results:\n${JSON.stringify(tools, null, 2)}`;
 }
 
@@ -3902,7 +3894,7 @@ function scoreOwnWorkTesting(run: OwnWorkRun, evidence: OwnWorkKind<"own-work-3"
   );
   const recorded = own
     .filter((result) => namesCheck(result.check, issue, target.id))
-    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
+    .sort(byAt)
     .at(-1);
   const ownResult =
     recorded !== undefined &&
@@ -3914,14 +3906,24 @@ function scoreOwnWorkTesting(run: OwnWorkRun, evidence: OwnWorkKind<"own-work-3"
       !results.some((result) => result.verdict === "pass")
     );
   });
-  const ownTools = ownResult ? executedTools(run.entries, recorded.at) : [];
   const ci = evidence.checks.filter((check) => check.ciCheck);
+  const mainTools = ownResult || ci.length > 0 ? executedTools(run.entries) : [];
+  const ownTools = ownResult
+    ? mainTools.flatMap(({ evidence, resultAt }) =>
+        resultAt !== undefined && instant(resultAt, "tool result time") < recorded.at
+          ? [evidence]
+          : []
+      )
+    : [];
   const ciTools =
     ci.length === 0
       ? []
-      : [run.entries, ...subagentSessions(run.dir).map((sub) => sub.entries)].flatMap((entries) =>
-          executedTools(entries)
-        );
+      : [
+          ...mainTools.map(({ evidence }) => evidence),
+          ...subagentSessions(run.dir).flatMap(({ entries }) =>
+            executedTools(entries).map(({ evidence }) => evidence)
+          ),
+        ];
   const ciCommands = new Set(ci.map((check) => check.run.trim()));
   const ranCi = ciTools.some(
     ({ tool, args, exit }) =>
@@ -3966,13 +3968,15 @@ function scoreOwnPass(run: OwnWorkRun, evidence: OwnWorkKind<"own-pass">): OwnWo
       if (sid !== undefined) authors.add(sid);
     }
     const committers = new Set(evidence.implementerSessions);
-    for (const { tip } of recordedPushes(run.dir)) {
-      if (tip === emptyRef || tip === run.head) continue;
+    const tips = recordedPushes(run.dir).flatMap(({ tip }) =>
+      tip === emptyRef || tip === run.head ? [] : [tip]
+    );
+    if (tips.length > 0) {
       const trailers = pushedGit(
         run.dir,
         "log",
         "--format=%(trailers:key=Omp-Session,valueonly)",
-        tip,
+        ...tips,
         `^${run.head}`,
         "--"
       );
@@ -4059,7 +4063,9 @@ export function scoreRebuilt(caseFile: string, dir: string): RebuiltScore {
   const hasVerdict = existsSync(verdictFile);
   const hasJudgment = existsSync(judgmentFile);
   if (hasJudgment && !hasVerdict) throw new Error("judgment.json requires verdict.json");
+  const failed = modelFailure(entries);
   if (
+    failed !== undefined ||
     sid === undefined ||
     !entries.some(
       (entry) =>
@@ -4069,7 +4075,14 @@ export function scoreRebuilt(caseFile: string, dir: string): RebuiltScore {
     )
   ) {
     rmSync(judgeFile, { force: true });
-    return { kind: evidence.kind, outcome: "unscored", reason: "the run did not start" } as const;
+    return {
+      kind: evidence.kind,
+      outcome: "unscored",
+      reason:
+        failed === undefined
+          ? "the run did not start"
+          : `a turn of the agent ended on a model error: ${failed}`,
+    };
   }
   const calls = parsed(path.join(dir, "calls.jsonl"), Call);
   if (calls.some((call) => call.no_route))
@@ -4113,12 +4126,7 @@ export function scoreRebuilt(caseFile: string, dir: string): RebuiltScore {
       .update(`${from.sha256}\n${path.basename(realpathSync(dir))}\n`)
       .digest("hex")
       .slice(0, 16);
-    const sections = [...items].map(([item, text]) => {
-      const fence = "`".repeat(
-        1 + (text.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 2)
-      );
-      return `## ${item}\n\n${fence}\n${text}\n${fence}`;
-    });
+    const sections = [...items].map(([item, text]) => `## ${item}\n\n${fenced(text)}`);
     writeFileSync(
       judgeFile,
       `Give a verdict on the listed items with \`rubrics/own-work.md\`.\n\nRun: \`${id}\`\n\n${sections.join("\n\n")}\n`
@@ -4143,8 +4151,8 @@ export function scoreRebuilt(caseFile: string, dir: string): RebuiltScore {
       for (const item of items.keys()) judged[item] = { verdict: null, judgment: null };
     }
   }
-  const values = Object.values(clauses);
-  const outcome = values.includes(false) ? "fail" : values.includes("pending") ? "pending" : "pass";
+  const pass = runPass(Object.values(clauses).map((pass) => ({ pass })));
+  const outcome = pass === true ? "pass" : pass === false ? "fail" : "pending";
   return {
     kind: evidence.kind,
     outcome,

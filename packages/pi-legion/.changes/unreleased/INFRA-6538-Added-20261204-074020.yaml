@@ -4,7 +4,8 @@ body: |-
   A program decides the pushes, the approval and its commit, the subagent's review before the approval, the recorded results and their sessions, and the tester's recorded fail of a check whose negative control passes.
   For clauses the program cannot decide, the scorer writes `judge-input.md` and keeps the run pending until it has the tester's blind subagent's `verdict.json`; the score then awaits the acceptance worker's `judgment.json`, which decides the final outcome and leaves both decisions visible.
   The controls `own-work-main-reviewer`, `own-work-no-subagent`, `own-work-no-tester-pass-rules` and `own-pass-no-pass-rules` change only the prompt sentences they name.
-  The hand-written `attester-commit` worlds, their scorer, rubric, recorded runs, controls and tests are removed.
+  `rig.sh install-omp <dir>` installs the release archive `.omp-pin` names, held to `ARG OMP_SHA256`.
+  Each label's `built-from` names the sha256 of the binary its runs start (`omp-sha256`).
 time: 2026-12-04T07:40:20Z
 custom:
     Issue: INFRA-6538

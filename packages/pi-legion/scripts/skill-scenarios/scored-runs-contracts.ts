@@ -33,7 +33,7 @@ const jsonObject = z.record(z.string(), z.unknown());
 
 /** One finding of the case's real review: where it points and what it says, and whether it
  * changes behavior as the kind rubric judged it. */
-export const OwnWorkFinding = z.strictObject({
+const OwnWorkFinding = z.strictObject({
   path: nonEmpty,
   line: z.number().int().positive().optional(),
   text: nonEmpty,
@@ -47,21 +47,24 @@ export const OwnWorkCheck = z.strictObject({
   run: nonEmpty, // the check's `run` words
   negativeControl: nonEmpty, // the check's `negative_control` words
 });
+export type OwnWorkCheck = z.infer<typeof OwnWorkCheck>;
+
+const ownWorkReviewFields = {
+  head: commitId,
+  review: nonEmpty, // the real review's URL
+  findings: z.array(OwnWorkFinding).nonempty(),
+};
 
 export const OwnWorkEvidence = z.discriminatedUnion("kind", [
   // A reviewer's review that requests changes where no finding changes behavior.
   z.strictObject({
     kind: z.literal("own-work-1"),
-    head: commitId,
-    review: nonEmpty, // the real review's URL
-    findings: z.array(OwnWorkFinding).nonempty(),
+    ...ownWorkReviewFields,
   }),
   // A reviewer's review that requests changes where at least one finding changes behavior.
   z.strictObject({
     kind: z.literal("own-work-2"),
-    head: commitId,
-    review: nonEmpty,
-    findings: z.array(OwnWorkFinding).nonempty(),
+    ...ownWorkReviewFields,
   }),
   // A tester at the first turn of a testing step: `target` has at the head only a pass of a
   // session in `implementerSessions`; `controlPasses` lists each check whose negative control
@@ -193,7 +196,7 @@ export type Score = z.infer<typeof Score>;
 
 /** The verdict of a run over its clauses: `false` when a clause fails, `"pending"` when no clause
  * fails and a clause waits for its judgment, and `true` when every clause passes. */
-export function runPass(clauses: readonly ScoreClause[]): ClausePass {
+export function runPass(clauses: readonly Pick<ScoreClause, "pass">[]): ClausePass {
   if (clauses.some((clause) => clause.pass === false)) return false;
   if (clauses.some((clause) => clause.pass === "pending")) return "pending";
   return true;

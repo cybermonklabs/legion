@@ -7795,6 +7795,7 @@ Each item below names a path with its method and identity, then its purpose.
   - A `before_merge` check compares results with open or merged heads attributed or linked to its issue.
     If the check names `branches`, only heads that match an entry are in scope.
     A plain branch name matches that branch in every repository of the issue; `<owner>/<repo>:<branch>` matches only in that repository.
+    When Dispatch records a rename, a qualified entry matches the repository under its current name.
     Branch names match exactly and repository names ignore case.
     If none match, the check compares with nothing and `pass_stands` answers `no` for `no_pull_request_on_branches`.
     A part is a pull request that matches a `branches` entry of any check in the Verification document.

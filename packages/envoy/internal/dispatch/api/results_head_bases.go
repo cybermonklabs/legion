@@ -95,11 +95,10 @@ func (c *comparisonReader) learnPartBranches(checks []model.CheckBlock) {
 	}
 }
 
-// canonicalCheckBranch names a qualified entry's repository as heads are stored, under the
-// current name of a renamed repository, lowercased as CheckBranchSet.Matches compares it.
+// canonicalCheckBranch resolves a qualified entry to the repository's current lowercase name.
 func (c *comparisonReader) canonicalCheckBranch(branch model.CheckBranch) model.CheckBranch {
 	if branch.Repo != "" {
-		branch.Repo = strings.ToLower(c.server.deps.Renames.Canonical(branch.Repo))
+		branch.Repo = c.server.deps.Renames.Canonical(branch.Repo)
 	}
 	return branch
 }

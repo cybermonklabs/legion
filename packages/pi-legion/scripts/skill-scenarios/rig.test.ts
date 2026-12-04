@@ -4250,14 +4250,17 @@ exit "\${CURL_STATUS:-0}"
 `,
       { mode: 0o755 }
     );
-    const run = (args: string[], env: Record<string, string> = {}) => {
+    const env = {
+      TMPDIR: tmp,
+      SKILL_SCENARIOS_WORK: rigWork,
+      PATH: `${bin}:${callerPath}`,
+      CURL_ARGS: calls,
+      CURL_ARCHIVE: archive,
+    };
+    const run = (args: string[], overrides: Record<string, string> = {}) => {
       const result = childSpawn(RIG_STEP, ["bash", path.join(top, rig), ...args], {
-        TMPDIR: tmp,
-        SKILL_SCENARIOS_WORK: rigWork,
-        PATH: `${bin}:${callerPath}`,
-        CURL_ARGS: calls,
-        CURL_ARCHIVE: archive,
         ...env,
+        ...overrides,
       });
       return {
         code: result.exitCode,
@@ -4265,7 +4268,7 @@ exit "\${CURL_STATUS:-0}"
         err: result.stderr.toString(),
       };
     };
-    return { run, tmp, calls, archive, worker, rigWork, dir: path.join(scratch, "install") };
+    return { run, env, tmp, calls, archive, worker, rigWork, dir: path.join(scratch, "install") };
   }
 
   test("install-omp refuses a non-GitHub pin or a pin with '..' before downloading", () => {
@@ -4330,7 +4333,7 @@ exit "\${CURL_STATUS:-0}"
   });
 
   test("install-omp prints only the binary path and logs the binary's digest", () => {
-    const { run, tmp, archive, worker, rigWork, dir } = checkout(pin, "");
+    const { run, env, tmp, archive, worker, rigWork, dir } = checkout(pin, "");
     const tree = freshDir("omp-tar-tree");
     mkdirSync(path.join(tree, "release/bin"), { recursive: true });
     const script = '#!/bin/sh\n[ "$1" = --version ] || exit 1\necho omp/1.2.3\n';
@@ -4346,30 +4349,13 @@ exit "\${CURL_STATUS:-0}"
     expect(result.err).toContain(`omp-sha256 ${sha256(omp)}`);
     expect(readFileSync(omp, "utf8")).toBe(script);
     expect(readdirSync(tmp)).toEqual([]);
-    // The installed binary can be set as the override for a ready label.
-    const profile = path.join(rigWork, "profiles/0123456789abcdef");
-    const agent = path.join(profile, "home/.omp/profiles/skills-s1/agent");
-    mkdirSync(agent, { recursive: true });
-    mkdirSync(path.join(rigWork, "maps/profiles"), { recursive: true });
-    symlinkSync("../../profiles/0123456789abcdef", path.join(rigWork, "maps/profiles/s1"));
-    writeFileSync(
-      path.join(agent, "config.yml"),
-      "extensionHandlers:\n  toolCallTimeoutMs: 120000\n"
-    );
-    for (const [name, value] of [
-      ["ready", ""],
-      ["checkout", tree],
-      ["profile", "skills-s1"],
-      ["pin", pin],
-      ["pin-sha256", checked],
-    ]) {
-      writeFileSync(path.join(profile, name), `${value}\n`);
-    }
-    const single = run(["run", "tester-proof", "s1", "1", "1", "0"], {
-      SKILL_SCENARIOS_OMP: omp,
-    });
-    expect(single.code).toBe(1);
-    expect(single.err).toContain("a run needs its batch's services");
+    expect(
+      bash(
+        `${defs("fail", "pinned_omp", "pinned_omp_sha256", "rig_omp")}\nwork=$1\nrig_omp "$2" "$3"`,
+        [rigWork, pin, checked],
+        { ...env, SKILL_SCENARIOS_OMP: omp }
+      )
+    ).toEqual({ code: 0, stdout: `${omp}\n`, stderr: "" });
   });
 });
 

@@ -23,7 +23,7 @@ var _ = declareRoute(routeDecl{
 		"Each basis carries {kind: pull_request, commit, pull_request, merged, learned_at: {at, kind}}. " +
 		"A merged basis contains the final head. learned_at uses the later of checked_at (read_at) and the update time from the latest pull request webhook (updated_at). " +
 		"A pull request linked in another repository also names that repository as repo (owner/name), to distinguish pull requests with the same number. " +
-		"Without ?at=, a before_merge check with branches compares only with matching heads. A branch name matches in every repository of the issue; `<owner>/<repo>:<branch>` matches only in that repository, ignoring case in the repository name. Branch names match exactly. " +
+		"Without ?at=, a before_merge check with branches compares only with matching heads. A branch name matches in every repository of the issue; `<owner>/<repo>:<branch>` matches only in that repository, under its current name when Dispatch records a rename. Repository names ignore case. Branch names match exactly. " +
 		"If none match, compared_nothing and pass_stands.reason are no_pull_request_on_branches. A part is a pull request that matches any check's branches in the Verification document. A before_merge check without branches compares with nothing while any part is open. " +
 		"It returns compared_nothing and pass_stands.reason of not_yet_due, pass_stands.answer of no, no subjects, and no derived CI result. " +
 		"When no part is open, a before_merge check without branches uses all the issue's heads. " +

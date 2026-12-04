@@ -129,7 +129,7 @@
 #                   a recording stand-in, the remote a local bare repository, and the implementer's
 #                   handoff a record on the run's own Dispatch issue (seed.ts tester-proof and
 #                   implement-handoff). Once the worker's claim registers, its session gets the
-#                   tester role of the issue (hold_role, seed.ts tester-role). After the run,
+#                   tester role of the issue (hold_tester_role, seed.ts tester-role). After the run,
 #                   seed.ts capture-handoffs reads back every handoff record of the issue. Scored by
 #                   testerProof.
 #   measure-before-ask
@@ -522,7 +522,7 @@ tmux() { command tmux -S "$tmux_socket" "$@"; }
 
 # What a command started, for its exit trap: the run directory and its agent's tmux session, the
 # pids lib/rig.sh's start_process sets (a run's own Dispatch server among them), the pid of
-# the run's role holder (hold_role), and the services' ports, URLs and directory.
+# the run's role holder (hold_tester_role), and the services' ports, URLs and directory.
 R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' runs_pid='' batch_scenario=''
 proxy_pid='' model_pid='' omp_pid='' holder_pid='' rpc_fd=''
 S='' envoy_port='' dispatch_port='' pg_socket='' pg_url='' nats_url=''
@@ -1502,8 +1502,8 @@ listener_answers() {
 }
 
 # start_dispatch DATABASE_URL [CHECKOUT] starts the e2e harness's Dispatch server on that
-# database, from CHECKOUT's run-server.sh. The fake Envoy points at port 1. So does the fake
-# GitHub unless the run started its own forge. The server uses no secrets broker.
+# database, from CHECKOUT's run-server.sh. The fake Envoy and GitHub point at port 1.
+# The server uses no secrets broker.
 # With no DISPATCH_E2E_PORT, run-server.sh serves Dispatch on a port the kernel chose, held until
 # the server serves on it, and the server reports it (`msg="dispatch: listening"
 # addr=127.0.0.1:<port>`), which sets dispatch_port. Each run has an evidence directory of its own,
@@ -2553,17 +2553,23 @@ handoff_line() {
   printf '%s\n' "${line//"{issue}"/"$3"}"
 }
 
-# hold_role ROLE gives the registered session its role on the run's issue (seed.ts).
-# The stand-in does not publish holders to Dispatch. Read the session's id from its successful
-# claim registration. A run that exits without registering has no session to give the role to.
-hold_role() {
-  local role=$1 registered=''
+# hold_tester_role gives the tester's session the tester role of the run's issue (seed.ts
+# tester-role) once the session's claim registration names it in the daemon stand-in's log,
+# $R/daemon.log. Dispatch stores, as a result's role, the role its recording session holds on the
+# issue, as the Legion daemon published it, and testerProof reads the tester's line in the PR body
+# by that role (`recorded by tester`). The stand-in publishes nothing to Dispatch, and the session's
+# id is Oh My Pi's own, which the rig learns only from that registration. The session registers as
+# it boots and records its result only after its test run, so run_tester_proof runs this beside
+# legion_session. A run that ends with no registration (launch's `exit=` line in out.txt) has no
+# session to give the role, and the score reads that run as it stands.
+hold_tester_role() {
+  local registered=''
   until registered=$(jq -rn 'first(inputs | select(.path == "/legion/v1/claims/register" and .status == 200) | .sessionId // empty)' "$R/daemon.log" 2>/dev/null) &&
     [ -n "$registered" ]; do
     tail -n 1 "$R/out.txt" 2>/dev/null | grep -q '^exit=' && return 0
     sleep 1
   done
-  seed_ts "$role-role" "$R/fixture.json" "$registered"
+  seed_ts tester-role "$R/fixture.json" "$registered"
 }
 
 # legion_session ROLE starts the role using the pane from the label's daemon and the run's
@@ -2589,7 +2595,7 @@ legion_session() {
   # recording stand-in, as the pane's real gh.
   bun "$here/worker-pane.ts" "$R" "$R/pane.env" "$port" "$profile" "$project" "$worker_key" "$role" "$co"
   role_pane
-  hold_role "$role" &
+  hold_tester_role &
   holder_pid=$!
   launch
   wait "$holder_pid" || fail "the $role's role was not written; see $R/fixture.log"

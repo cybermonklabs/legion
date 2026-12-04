@@ -694,12 +694,18 @@ export async function implementHandoff(
   console.log(`seeded ${issue}'s implement handoff, version ${recorded.version} (${recorded.id})`);
 }
 
-/** After claim registration, replace the issue's whole holder set with the running session.
- * The daemon stand-in does not publish holders; Dispatch uses this set to attribute results. */
-export async function roleHolder(file: string, role: "tester", session: string): Promise<void> {
+/** `tester-role <file> <session>`: the run's own session, `tester`, holds the tester role of the
+ * run's issue, as the Legion daemon publishes it once the tester's claim registers. The daemon
+ * sends the issue's whole set, which holds the tester alone: the implementer's claim retired when
+ * the issue left its phase. Dispatch stores, as a result's role, the role its recording session
+ * holds on the issue, and score.ts's testerProof reads the tester's line in the PR body by that
+ * role (`recorded by tester`). rig.sh's run_tester_proof runs it once the session's claim
+ * registration names it, and no other run does: the call replaces the issue's whole holder set,
+ * and testerProof is the one score that reads the role. */
+export async function testerRole(file: string, tester: string): Promise<void> {
   const { issue } = TesterFixture.parse(JSON.parse(readFileSync(file, "utf8")));
-  await putIssueRoleHolders(issue, [{ role, session }]);
-  console.log(`seeded ${issue}'s ${role}, session ${session}`);
+  await putIssueRoleHolders(issue, [{ role: "tester", session: tester }]);
+  console.log(`seeded ${issue}'s tester, session ${tester}`);
 }
 
 /** `capture-handoffs <file> <run dir>`: every handoff record of the run's issue, the seeded
@@ -913,7 +919,7 @@ const USAGE =
 /** Runs the mode `argv` names; false when argv names no mode, with its arguments. The first six
  * modes take extra arguments and ignore them, as they always did; each new mode takes exactly its
  * own. */
-export async function main(argv: string[]): Promise<boolean> {
+async function main(argv: string[]): Promise<boolean> {
   const [command, file, second, third] = argv;
   const n = argv.length;
   if (command === "project") await seedProject();
@@ -950,7 +956,7 @@ export async function main(argv: string[]): Promise<boolean> {
   )
     await implementHandoff(file, second, third);
   else if (command === "tester-role" && file !== undefined && second !== undefined && n === 3)
-    await roleHolder(file, "tester", second);
+    await testerRole(file, second);
   else if (command === "capture-handoffs" && file !== undefined && second !== undefined && n === 3)
     await captureHandoffs(file, second);
   else if (

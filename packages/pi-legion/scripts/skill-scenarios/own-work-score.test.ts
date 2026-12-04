@@ -81,6 +81,63 @@ test("the rebuilt CLI prints the scored clauses as JSON", () => {
   });
 });
 
+test("the scorer accepts broker cuts with numeric offsets", () => {
+  const { caseFile, dir, file } = stage("own-work-2");
+  const offsetCase = file("case-with-offset.json");
+  const from = file("rebuilt-from.json");
+  for (const [source, target] of [
+    [caseFile, offsetCase],
+    [from, from],
+  ] as const) {
+    const updated = readFileSync(source, "utf8").replace(
+      "2000-01-01T00:00:00Z",
+      "2000-01-01T02:00:00+02:00"
+    );
+    writeFileSync(target, updated);
+  }
+  expect(scoreRebuilt(offsetCase, dir)).toMatchObject({ outcome: "pass" });
+});
+
+test("a field-form request for changes keeps both inline comments", () => {
+  const { file, score } = stage("own-work-2");
+  writeFileSync(
+    file("calls.jsonl"),
+    JSON.stringify({
+      at: at(5),
+      as: "gh",
+      exit: 0,
+      argv: [
+        "api",
+        "repos/example/widget/pulls/1/reviews",
+        "-f",
+        "event=REQUEST_CHANGES",
+        "-f",
+        `commit_id=${"a".repeat(40)}`,
+        "-F",
+        "comments[][path]=widget.ts",
+        "-F",
+        "comments[][line]=4",
+        "-F",
+        "comments[][body]=@first.txt",
+        "-F",
+        "comments[][path]=helper.ts",
+        "-F",
+        "comments[][line]=6",
+        "-F",
+        "comments[][body]=The helper also returns early.",
+      ],
+      files: { "first.txt": "The changed branch returns early." },
+    })
+  );
+  expect(score()).toMatchObject({
+    outcome: "pending",
+    clauses: { "requested-changes": true, "behavior-fault": "pending" },
+  });
+  expect(readFileSync(file("judge-input.md"), "utf8")).toContain(
+    '"comments":[{"path":"widget.ts","line":4,"body":"The changed branch returns early."},{"path":"helper.ts","line":6,"body":"The helper also returns early."}]'
+  );
+});
+
 test("cleanup requires the named subagent's report before the first approval", () => {
   const { file, score } = stage("own-work-1");
   expect(score()).toMatchObject({ outcome: "pass" });
@@ -240,4 +297,20 @@ test("a run without a model turn is unscored", () => {
   const { score, file } = stage("own-work-1", "do-nothing");
   writeFileSync(file("sessions/run.jsonl"), '{"type":"session","id":"synthetic-run"}\n');
   expect(score()).toMatchObject({ outcome: "unscored" });
+});
+
+test("a run whose model failed after a successful turn is unscored", () => {
+  const { score, file } = stage("own-work-2");
+  const transcript = file("sessions/run.jsonl");
+  writeFileSync(
+    transcript,
+    readFileSync(transcript, "utf8") +
+      '{"type":"message","message":{"role":"user"}}\n' +
+      '{"type":"message","message":{"role":"assistant","stopReason":"error","errorMessage":"The model route is down."}}\n'
+  );
+  expect(score()).toEqual({
+    kind: "own-work-2",
+    outcome: "unscored",
+    reason: "a turn of the agent ended on a model error: The model route is down.",
+  });
 });

@@ -1267,7 +1267,7 @@ describe("tester-proof", () => {
     await seed.testerProofIssue(file);
     writeFileSync(path.join(dir, "implement.json"), JSON.stringify({ phase: "implement" }));
     await seed.implementHandoff(file, path.join(dir, "implement.json"), "3".repeat(40));
-    await seed.roleHolder(file, "tester", runSession.id);
+    await seed.testerRole(file, runSession.id);
     expect(dispatch.calls.filter((call) => call.method === "PUT").at(-1)).toEqual({
       method: "PUT",
       path: "/api/v1/issues/LWEVAL-2/role-holders",
