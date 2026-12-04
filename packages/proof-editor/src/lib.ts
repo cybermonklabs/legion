@@ -117,6 +117,13 @@ import { caretAfterTypingPlugin } from './caret-after-typing';
 import { trailingNewlineInputPlugin } from './trailing-newline-input';
 import { recordMarkHistoryPlugin } from './record-mark-history';
 import {
+  createEditorUndoManager,
+  type EditorUndoManager,
+  sharedUndoBatchPlugin,
+  sharedUndoBeforeInput,
+  sharedUndoKeyDown,
+} from './shared-undo';
+import {
   editorHighlightsPlugin,
   pulseHighlight,
   setActiveHighlights,
@@ -196,6 +203,9 @@ export interface CreateProofEditorOptions {
    *  and reports a `quote-comment` action, for a host whose server anchors the comment by its
    *  quote - or only `'read'` it. Defaults to `'edit'`. */
   access?: ProofEditorAccess;
+  /** Defaults to `'local'` (ProseMirror history). `'shared'` undoes this editor's own
+   *  changes through Yjs after the live binding connects. */
+  undo?: 'shared' | 'local';
   /** Fired for every mark-affecting user action: Comment/Suggest/Ask on the
    *  selection bar (the editor has already applied the mark locally with a
    *  fresh markId over [from,to]; a rejected promise removes it), Comment on
@@ -611,6 +621,8 @@ async function theConstruction(
   let alive = true;
   const heatMapMode: HeatMapMode = opts.heatMapMode ?? 'background';
   const proofMarks = opts.proofMarks ?? true;
+  const sharedUndo = opts.undo === 'shared';
+  let undoManager: EditorUndoManager | undefined;
 
   const builder = Editor.make()
     .config((ctx) => {
@@ -705,6 +717,7 @@ async function theConstruction(
     .use(referencePickerPlugin)
     .use(placeholderPlugin)
     .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content.ts)
+    .use(sharedUndo ? sharedUndoBatchPlugin : [])
     .config((ctx) => {
       ctx.update(remarkStringifyOptionsCtx, (prev) => ({
         ...prev,
@@ -727,7 +740,20 @@ async function theConstruction(
   const view = editor.ctx.get(editorViewCtx);
   keepTheEditableInItsBox(editor.ctx, view); // a plugin change leaves the editable in its box (./view-container.ts)
 
-  view.setProps(brokenAskInputGuards); // no input throws in an off-rule ask (./ask-content.ts)
+  view.setProps({
+    ...brokenAskInputGuards,
+    handleKeyDown(view, event) {
+      if (sharedUndo && sharedUndoKeyDown(view, event)) return true;
+      return brokenAskInputGuards.handleKeyDown?.(view, event) ?? false;
+    },
+    handleDOMEvents: {
+      ...brokenAskInputGuards.handleDOMEvents,
+      beforeinput(view, event) {
+        if (sharedUndo && sharedUndoBeforeInput(view, event)) return true;
+        return brokenAskInputGuards.handleDOMEvents?.beforeinput?.(view, event) ?? false;
+      },
+    },
+  });
   let currentAccess: ProofEditorAccess = opts.access ?? 'edit';
   const applyAccess = (access: ProofEditorAccess) => {
     currentAccess = access;
@@ -933,6 +959,7 @@ async function theConstruction(
         const collabService = ctx.get(collabServiceCtx);
         collabService.disconnect();
       });
+      undoManager?.release();
       // The view goes before the ctx. `editor.destroy()` runs every plugin's cleanup first -
       // which removes each `$ctx` slice, the commonmark presets' node and mark attributes among
       // them - and only then destroys the ProseMirror view, so between the two the view is live
@@ -974,7 +1001,19 @@ async function theConstruction(
           // CollabService passes the whole object through to the plugin (`#createPlugins`).
           const ySyncOpts: YSyncOpts & { mapping: ProsemirrorMapping } = { mapping };
           collabService.mergeOptions({ ySyncOpts });
+          const beforeConnect = sharedUndo ? editor.ctx.get(prosePluginsCtx) : undefined;
+          if (sharedUndo) {
+            undoManager = createEditorUndoManager(opts.ydoc.getXmlFragment('prosemirror'));
+            collabService.mergeOptions({ yUndoOpts: { undoManager } });
+          }
           collabService.connect();
+          if (beforeConnect) {
+            // Write edits to Yjs before plugin views dispatch their own non-history updates.
+            const collabPlugins = view.state.plugins.filter((plugin) => !beforeConnect.includes(plugin));
+            const plugins = [...collabPlugins, ...beforeConnect];
+            editor.ctx.set(prosePluginsCtx, plugins);
+            view.updateState(view.state.reconfigure({ plugins }));
+          }
         },
         betweenBatches: opts.betweenBatches,
         fragment: opts.ydoc.getXmlFragment('prosemirror'),

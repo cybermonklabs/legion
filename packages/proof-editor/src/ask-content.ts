@@ -69,7 +69,9 @@ function guardBrokenAskKeys(view: EditorView, event: KeyboardEvent): boolean {
   try {
     return (
       view.someProp("handleKeyDown", (handleKeyDown) =>
-        handleKeyDown === guardBrokenAskKeys ? undefined : handleKeyDown(view, event)
+        handleKeyDown === guardBrokenAskKeys || handleKeyDown === view.props.handleKeyDown
+          ? undefined
+          : handleKeyDown(view, event)
       ) ?? false
     );
   } catch {

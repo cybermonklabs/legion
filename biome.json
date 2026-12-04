@@ -105,6 +105,7 @@
         "!packages/proof-editor/src/caret-after-typing.ts",
         "!packages/proof-editor/src/trailing-newline-input.ts",
         "!packages/proof-editor/src/record-mark-history.ts",
+        "!packages/proof-editor/src/shared-undo.ts",
         "!packages/proof-editor/src/record-mark-retype.ts",
         "!packages/proof-editor/src/record-mark-target.ts",
         "!packages/proof-editor/src/block-pointers.ts",

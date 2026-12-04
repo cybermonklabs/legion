@@ -703,30 +703,33 @@ for (const [kind, refused] of [
   });
 }
 
-test("undo and redo of a letter typed in the second option list apply with the selection in the question", async () => {
-  await withMarksEditor(
-    ASK_DOC,
-    ({ press, view, ydoc }) => {
-      peerAppendsList(ydoc, true);
-      const option = textblockStart(view.state.doc, "Option B") + "Option ".length;
-      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, option)));
-      view.dispatch(view.state.tr.insertText("x"));
-      expect(blocks(requireAsk(view.state.doc))[2]).toEqual(["bullet_list", "Option xB"]);
+for (const undo of ["local", "shared"] as const) {
+  test(`undo and redo of a letter typed in the second option list apply with the selection in the question (${undo})`, async () => {
+    await withMarksEditor(
+      ASK_DOC,
+      ({ depths, press, view, ydoc }) => {
+        peerAppendsList(ydoc, true);
+        const option = textblockStart(view.state.doc, "Option B") + "Option ".length;
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, option)));
+        view.dispatch(view.state.tr.insertText("x"));
+        expect(blocks(requireAsk(view.state.doc))[2]).toEqual(["bullet_list", "Option xB"]);
 
-      const question = textblockStart(view.state.doc, "Which one?") + 2;
-      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, question)));
-      press("Mod-z");
-      expectTwoListAsk(view, ydoc);
-      expect(ydoc.getXmlFragment("prosemirror").toString()).not.toContain("Option xB");
+        const question = textblockStart(view.state.doc, "Which one?") + 2;
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, question)));
+        press("Mod-z");
+        expectTwoListAsk(view, ydoc);
+        expect(ydoc.getXmlFragment("prosemirror").toString()).not.toContain("Option xB");
+        if (undo === "shared") expect(depths()).toEqual({ history: 1, yjs: 0 });
 
-      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, question)));
-      press("Mod-Shift-z");
-      expect(blocks(requireAsk(view.state.doc))[2]).toEqual(["bullet_list", "Option xB"]);
-      expect(ydoc.getXmlFragment("prosemirror").toString()).toContain("Option xB");
-    },
-    { blockSchema }
-  );
-});
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, question)));
+        press("Mod-Shift-z");
+        expect(blocks(requireAsk(view.state.doc))[2]).toEqual(["bullet_list", "Option xB"]);
+        expect(ydoc.getXmlFragment("prosemirror").toString()).toContain("Option xB");
+      },
+      { blockSchema, undo }
+    );
+  });
+}
 
 /** A reading reading `text`, as y-prosemirror stores one: its element holding one paragraph. */
 function yReading(text: string): Y.XmlElement {
