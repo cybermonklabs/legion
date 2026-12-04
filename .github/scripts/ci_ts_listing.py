@@ -238,9 +238,12 @@ def bundle_files(entry: str, problems: list) -> list | None:
 
 def listing(kind: str, path: str) -> tuple:
     """A program's files or a bundle's, by the kind ci_ts_programs.py pairs it as, with the
-    refusals its command raised; it records nothing."""
+    refusals its command raised; it records no resolution (RESOLVED), only when it ended (ENDS)."""
     refused: list = []
-    files = program_files(path, refused) if kind == "program" else bundle_files(path, refused)
+    try:
+        files = program_files(path, refused) if kind == "program" else bundle_files(path, refused)
+    finally:
+        ENDS.append(time.monotonic())
     return files, refused
 
 
@@ -262,8 +265,11 @@ def pairs() -> list:
 
 # The listings start() began, each the future of a listing()'s answer, by (kind, path).
 STARTED: dict = {}
-# When start() began the listings (time.monotonic()), for the generate step's phase log.
+# When start() began the listings, and when each listing ended, begun by start() or not
+# (time.monotonic()), for the generate step's phase log: the TypeScript listing's phase runs from
+# the one to the last of the others.
 STARTED_AT: float = 0.0
+ENDS: list = []
 
 
 def started_summary() -> str:

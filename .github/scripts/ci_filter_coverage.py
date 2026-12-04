@@ -6523,7 +6523,9 @@ def check() -> int:
             ts_wait = time.monotonic()
             listed = listing.result()
             ts_end = time.monotonic()
-            record_phase("the TypeScript listing", ci_ts_listing.STARTED_AT, ts_end)
+            # The listing's own window: from start() to the end of its last listing (ENDS), which
+            # can come well before the walk ends and the wait above returns.
+            record_phase("the TypeScript listing", ci_ts_listing.STARTED_AT, max(ci_ts_listing.ENDS, default=ts_end))
             record_phase("the wait for the TypeScript listing", ts_wait, ts_end)
             problems += listed_problems
     excluded = {name: list(kept.patterns) for name, kept in data.EXCLUDED.items()}
@@ -6621,6 +6623,8 @@ def check() -> int:
     # Rule 27: what ci-results.yaml and ci-results-push.yaml, the workflow that calls it, hold, and
     # that each program check of .dispatch/spec names a job of ci-results.yaml that reports.
     rules.check_ci_results_workflow(problems)
+    # Rule 30: a step of a legs job runs its test in one leg, and needs no path another leg fills.
+    report += rules.check_leg_steps(problems)
     # Rule 26: a job that runs the results action runs go test only as a line of its list. Its
     # line says what it read of the jobs that run the action, zero included.
     report += ci_report_rule.check_report_steps(rules.directory_workflows(), problems)
