@@ -74,7 +74,11 @@ func hookCount(hook Hook, counts map[string]int) int {
 
 // fireHook writes one firing, in the move's own transaction: one record.HookPrompt for each role
 // the hook names, in the hook's own order with repeats dropped, and then one message on the issue
-// naming what fired and whom it reached. Each row is written under the key of s's issue.
+// naming what fired and whom it reached. Each row is written under the key of s's issue. Each
+// prompt names the claim of the worker on its role's step as the move's transaction reads it
+// (workerNamed), where that claim is not the role's own token, so a keyed agent hears the words
+// written for its round; a row naming none goes to the role's own claim (the daemon's hookPrompt,
+// record.ClaimOrOwn).
 //
 // Whether a role has a session is not read here. A role that has run no phase holds no topic, and
 // the outbox's row for it waits an hour for a session to hold the role (internal/daemon's
@@ -99,7 +103,11 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 			continue
 		}
 		prompted = append(prompted, string(role))
-		if err := e.enqueue(ctx, tx, s.issue.Key, record.HookPrompt{Hook: hook.Name, Role: role, From: from, To: to,
+		worker, err := e.workerNamed(ctx, tx, s.issue, role, nil)
+		if err != nil {
+			return err
+		}
+		if err := e.enqueue(ctx, tx, s.issue.Key, record.HookPrompt{Hook: hook.Name, Role: role, Claim: worker, From: from, To: to,
 			Count: count, Counts: counts, PullRequest: pull, Prompt: hook.Prompt}); err != nil {
 			return err
 		}

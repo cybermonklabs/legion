@@ -87,6 +87,16 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		if err != nil {
 			return intake.Result{}, err
 		}
+		// Two claims of one issue can hold one role: only the ready of the claim of the worker on
+		// the role's step (intake.ClaimReady.Claim, the role's own claim where it names none) asks
+		// that step's merge forward again, holds its worker and gives it its phase's task.
+		ready, err := claimOf(*issue, fact.Role, fact.Claim)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if ready != token {
+			return intake.Result{}, nil
+		}
 		// The plan of the run is read once, for the scope of the ready's step (scopeOfStepOn).
 		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
@@ -389,9 +399,14 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		resume = namingTheReviewRound(resume, claim.RoleReviewer, stood, row)
 	}
 	// The level claim's resume is enqueued directly (StartOrOwe says why), built by the one builder
-	// of a phase worker's start (startRequest); a reviewer's carries its round named, so the queue
-	// adds none (startMarks.roundNamed).
-	if err := e.enqueue(ctx, tx, issue.Key, startRequest(scope, role, resume, 0, startMarks{resumeTask: true, roundNamed: named})); err != nil {
+	// of a phase worker's start (startRequest), naming the ready's claim, the worker on the step,
+	// where it is not the role's own token (claimNamed); a reviewer's carries its round named, so
+	// the queue adds none (startMarks.roundNamed).
+	worker, err := claimNamed(issue, role, token)
+	if err != nil {
+		return err
+	}
+	if err := e.enqueue(ctx, tx, issue.Key, startRequest(scope, role, worker, resume, 0, startMarks{resumeTask: true, roundNamed: named})); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a ready worker that holds its issue's phase with no work pending is given its phase's task",
