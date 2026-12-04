@@ -8,4 +8,4 @@ body: |-
   the removed API layout-adoption script.
 time: 2026-12-04T12:09:16Z
 custom:
-  Issue: contracts-command
+  Issue: pr7161

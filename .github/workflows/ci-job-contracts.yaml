@@ -1,19 +1,7 @@
 name: CI job contracts
 
-# The steps of `.github/workflows/ci.yaml#contracts` job, in a file of its own: the package's own
-# type check, tests and build (job contracts), and the check that every generated contract file is
-# what `bun run contracts` writes (job check). ci.yaml's job of the same id calls this file, and
-# that caller keeps `needs: changes` and the whole `if:` that decides whether the file runs, on the
-# contracts filter, which takes what either job reads. Job contracts also runs behind the input
-# contracts_package, the filter of its own reads (.github/ci-gates/contracts.contracts_package.py),
-# so a change only the check reads runs the check alone.
-#
 # The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
 # these steps selects this job alone, where a change to ci.yaml selects every job.
-#
-# Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
-# decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
-# ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
     inputs:
@@ -52,7 +40,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # The step gate of contracts_package is read off this step's if:, the job's own if: aside.
       - name: Typecheck contracts
         if: inputs.contracts_package == 'true'
         run: bun run typecheck
@@ -78,8 +65,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # `bun run contracts:check` runs on the checkout as it came, so a hand-edited or stale committed
-  # file fails it. The command's own tests build their own trees and read none of this one.
   check:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15

@@ -26,7 +26,7 @@ A TypeScript file a step's command names is its `ts_closure`, so its imports are
 | --- | --- | --- | --- |
 | swaggest openapi-go, through `go run ./cmd/dispatch openapi` | v0.2.61 | a `require` of `packages/envoy/go.mod` | the `/api/v1` and `/api/v2` documents |
 | swaggest jsonschema-go, which openapi-go builds on | v0.3.78 | a `require` of `packages/envoy/go.mod` | the schemas of those documents |
-| gofmt | Go 1.27.3 | the `go` line of `packages/envoy/go.mod`: `bun run contracts` and `bun run contracts:check` format with the gofmt of the toolchain that module's `go.work` and `go.mod` select, and refuse when that toolchain cannot run there | the formatting of every generated Go file |
+| gofmt | Go 1.27.3 or newer | the `go` line of `packages/envoy/go.mod`, a minimum: `bun run contracts` and `bun run contracts:check` format with the gofmt of the toolchain that module's `go.work` and `go.mod` select, which is that version or a newer one, and refuse when no such toolchain can run there; CI's contracts jobs install exactly that version | the formatting of every generated Go file |
 | `packages/contracts/scripts/gen-go.ts` | this repository's | the script itself | the Go copies of TypeScript constants and schemas, until the children named above end them |
 | `packages/contracts/scripts/gen-api.ts` with openapi-typescript | 7.13.0 | an exact version in `packages/contracts/package.json` | the Dispatch API's TypeScript types |
 

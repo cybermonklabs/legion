@@ -110,8 +110,6 @@ function renderOwnedUnion(document: OpenAPIDocument) {
   return `/** Every schema name whose exported type the hand-written split owns, which\n * \`dispatch-api-owned.ts\` holds to the shape this module declares for it. */\nexport type SplitOwnedSchemaName = ${union};`;
 }
 
-// A flag that is missing its value, or an unknown one, throws here before anything is written,
-// so a mistyped call never falls back to writing both modules into the tree.
 const { values: flags } = parseArgs({
   args: process.argv.slice(2),
   options: {
@@ -124,16 +122,11 @@ const { values: flags } = parseArgs({
   allowPositionals: false,
 });
 
-// `--list-outputs` prints every module this script can write, repository-relative, so
-// `bun run contracts:check` finds one no register entry names.
 if (flags["list-outputs"]) {
   console.log(MODULES.map((module) => `packages/contracts/${module.output}`).join("\n"));
   process.exit(0);
 }
 
-// The register's steps (scripts/contracts.ts) run one module at a time: `--module v1|v2` picks
-// it, `--document <path>` reads that document instead of the tree's (the one the step before
-// emitted), and `--out-root <dir>` writes the module at its repository-relative path under it.
 const selected = flags.module;
 const documentPath = flags.document;
 const outRoot = flags["out-root"];

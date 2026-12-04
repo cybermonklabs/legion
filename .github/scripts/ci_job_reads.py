@@ -440,11 +440,6 @@ def go_test_events(job, workflow=""):
 
 
 # ---------------------------------------------------------------- the contracts jobs
-# ci-job-contracts.yaml holds two jobs: contracts, the package's own type check, tests and build,
-# and check, which runs `bun run contracts:check`. The contracts gate starts the file on what
-# either reads; the contracts_package step gate holds the first job to its own reads, so a change
-# only the check reads (the Dispatch server's Go, a workflow, a path the register names) runs the
-# check alone.
 CONTRACTS_FILE = ".github/workflows/ci-job-contracts.yaml"
 CONTRACTS_CHECK = "Check every generated contract file"
 CONTRACTS_REGISTER = "contracts/register"

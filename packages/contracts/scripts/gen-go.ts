@@ -1794,8 +1794,6 @@ function moduleGofmt(): string | null {
 // formats in the two cases above alone: a tree without `packages/envoy/go.mod`, which is the
 // Envoy image's web stage today, and a host with no `go`.
 const fmt = moduleGofmt() ?? Bun.which("gofmt");
-// A flag that is missing its value, or an unknown one, throws here before anything is written,
-// so a mistyped call never falls back to writing every output into the tree.
 const { values: flags } = parseArgs({
   args: process.argv.slice(2),
   options: {
@@ -1807,19 +1805,11 @@ const { values: flags } = parseArgs({
   allowPositionals: false,
 });
 
-// `--list-outputs` prints every file this generator can write, repository-relative, whatever a
-// caller selects, so `bun run contracts:check` finds an output no register entry names.
 if (flags["list-outputs"]) {
   console.log(outputs.map(({ path }) => relative(repoRoot, path)).join("\n"));
   process.exit(0);
 }
 
-// `--only a,b` writes those outputs alone, and `--out-root <dir>` writes each at its
-// repository-relative path under that directory: the register's steps (scripts/contracts.ts) run
-// this way, into the tree or a scratch directory, and need gofmt. With neither, every output is
-// written into the tree, formatted when gofmt is installed. Each Go output is formatted before it
-// is written, and each file is written to a temporary name and renamed into place, so no reader
-// sees half a file.
 const outRoot = flags["out-root"];
 const only = flags.only?.split(",");
 const known = new Set(outputs.map(({ path }) => relative(repoRoot, path)));
