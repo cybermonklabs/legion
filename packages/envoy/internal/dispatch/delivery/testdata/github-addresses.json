@@ -1,0 +1,149 @@
+[
+  {
+    "value": "https://github.com/o/r/issues/7",
+    "address": {
+      "kind": "issue",
+      "owner": "o",
+      "name": "r",
+      "number": 7
+    }
+  },
+  {
+    "value": "https://github.com/o/r/pull/7",
+    "address": {
+      "kind": "pull",
+      "owner": "o",
+      "name": "r",
+      "number": 7
+    }
+  },
+  {
+    "value": "http://github.com/o/r/issues/7",
+    "address": {
+      "kind": "issue",
+      "owner": "o",
+      "name": "r",
+      "number": 7
+    }
+  },
+  {
+    "value": "https://github.com/o/r/pull/7/",
+    "address": {
+      "kind": "pull",
+      "owner": "o",
+      "name": "r",
+      "number": 7
+    }
+  },
+  {
+    "value": "https://github.com/o/r/issues/7/",
+    "address": {
+      "kind": "issue",
+      "owner": "o",
+      "name": "r",
+      "number": 7
+    }
+  },
+  {
+    "value": "https://github.com/o/r/issues/7?x=1",
+    "address": {
+      "kind": "issue",
+      "owner": "o",
+      "name": "r",
+      "number": 7
+    }
+  },
+  {
+    "value": "https://github.com/o/r/issues/7#issuecomment-1",
+    "address": {
+      "kind": "issue",
+      "owner": "o",
+      "name": "r",
+      "number": 7
+    }
+  },
+  {
+    "value": "https://GitHub.com/O/R/issues/7",
+    "address": {
+      "kind": "issue",
+      "owner": "O",
+      "name": "R",
+      "number": 7
+    }
+  },
+  {
+    "value": "https://github.com:443/o/r/issues/7",
+    "address": {
+      "kind": "issue",
+      "owner": "o",
+      "name": "r",
+      "number": 7
+    }
+  },
+  {
+    "value": "https://user@github.com/o/r/issues/7",
+    "address": {
+      "kind": "issue",
+      "owner": "o",
+      "name": "r",
+      "number": 7
+    }
+  },
+  {
+    "value": "https://github.com/o/my.repo-name_2/issues/1234",
+    "address": {
+      "kind": "issue",
+      "owner": "o",
+      "name": "my.repo-name_2",
+      "number": 1234
+    }
+  },
+  {
+    "value": "https://example.com/o/r/issues/7",
+    "address": null
+  },
+  {
+    "value": "https://github.com.evil.test/o/r/issues/7",
+    "address": null
+  },
+  {
+    "value": "https://evilgithub.com/o/r/issues/7",
+    "address": null
+  },
+  {
+    "value": "https://www.github.com/o/r/issues/7",
+    "address": null
+  },
+  {
+    "value": "https://github.com@evil.test/o/r/issues/7",
+    "address": null
+  },
+  {
+    "value": "https://github.com/o/r/issues/0",
+    "address": null
+  },
+  {
+    "value": "https://github.com/o/r/issues/07",
+    "address": null
+  },
+  {
+    "value": "https://github.com/o/r/issues/x",
+    "address": null
+  },
+  {
+    "value": "https://github.com/o/r/issues/",
+    "address": null
+  },
+  {
+    "value": "https://github.com/o/issues/7",
+    "address": null
+  },
+  {
+    "value": "https://github.com/o/r/discussions/7",
+    "address": null
+  },
+  {
+    "value": "https://github.com/o/r/pull/7/files",
+    "address": null
+  }
+]
