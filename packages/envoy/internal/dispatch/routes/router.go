@@ -182,6 +182,9 @@ type AppContextOptions struct {
 	// Renames is the rename pairs main read once at boot (store.ReadRepoRenames). See
 	// api.DepsInput.
 	Renames refs.Renames
+	// MergeWindowRepos is the repositories the merge window runs for, none where it does not run;
+	// see api.DepsInput.
+	MergeWindowRepos []string
 	// AgentSecretsURL/AgentSecretsTokenFile configure the credential-request UI's secrets broker
 	// client; empty URL means the feature is off. See api.DepsInput.
 	AgentSecretsURL       string
@@ -289,6 +292,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Answerer:               opts.Answerer,
 		Events:                 opts.Events,
 		Renames:                opts.Renames,
+		MergeWindowRepos:       opts.MergeWindowRepos,
 		App:                    opts.App,
 		GitHubAPIBase:          opts.GitHubAPIBase,
 		GitHubRate:             opts.GitHubRate,

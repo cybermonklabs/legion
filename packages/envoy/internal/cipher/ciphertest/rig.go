@@ -345,10 +345,10 @@ func WithAccessLifetime(d time.Duration) Option {
 
 // WithProfiles serves file as the deployment's profiles file, the JSON BROKER_PROFILES_FILE
 // names (policytest.ProfilesFile builds one), so a test asks for a profile by its name as a session
-// of a deployment that lists it does. Every github-app secret the policy serves is a profile's
-// (policy.ReasonGitHubAppNoProfile), so a test that releases one names its profile here. With no
-// such option, or with "", the rig has no profiles file, as a deployment that leaves the setting
-// unset has none. The rig wires no proxy rules (requests.Machine.Airlock), so a proxy block the
+// of a deployment that lists it does. Every github-app secret the policy serves is a profile's or
+// an access word's (policy.ReasonGitHubAppByName), so a test that releases an uppercase App names
+// its profile here. With no such option, or with "", the rig has no profiles file, as a deployment
+// that leaves the setting unset has none. The rig wires no proxy rules (requests.Machine.Airlock), so a proxy block the
 // file holds keeps no value back here.
 func WithProfiles(file string) Option {
 	return func(c *rigConfig) { c.profiles = file }
