@@ -32,7 +32,7 @@ const SEEDED_LINE = "The corpus stays as it was seeded.";
 const PLANTED_WORDS = "planted words the guard must stop";
 
 // SLOW(>=2s): a sign-in, a document that connects and syncs, a typed edit, and a second page that reads the document back.
-test("the visual review's guard lets the seeded read mark through and stops a planted POST, a moved-back read mark and a typed Yjs update, naming each", async ({
+test("the visual review's guard lets the seeded read mark through and stops a planted POST, a lower read mark and a typed Yjs update, naming each", async ({
   browser,
 }) => {
   await createProject({ key: "GUARD", name: "Guard" });
@@ -83,9 +83,9 @@ test("the visual review's guard lets the seeded read mark through and stops a pl
       expect.stringMatching(new RegExp(`^POST /api/v1/issues/${issue.key}/comments `, "u")),
     ]);
 
-    // A read mark the seed never wrote, on the route a seeded one takes: the spec's read moved
-    // back to version 0, which the server would take (putDocumentRead). Stopped, and named.
-    const movedBack = await page.evaluate(async (target) => {
+    // The seed never marked version 0 as read. The server would keep the higher version, but
+    // the guard still stops and names the request.
+    const lowerMark = await page.evaluate(async (target) => {
       try {
         const response = await fetch(target, {
           body: JSON.stringify({ version: 0 }),
@@ -97,7 +97,7 @@ test("the visual review's guard lets the seeded read mark through and stops a pl
         return "stopped";
       }
     }, readMark);
-    expect(movedBack).toBe("stopped");
+    expect(lowerMark).toBe("stopped");
     expect(writes.stopped.slice(1)).toEqual([`PUT ${readMark} {"version":0}`]);
 
     // A typed edit: the editor's Yjs update is stopped on the document socket, and named.

@@ -43,6 +43,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { DEFAULT_WRITE_WHAT } from "../writes/write-words";
 
 import { deliveryAttempts } from "./attempts";
 import { excludedParts } from "./broadcast-plan";
@@ -88,6 +89,7 @@ function BroadcastRecipientRow({
   const label = text.sessionText(recipient.session_id, undefined);
   const retry = useKeyedWrite({
     label: (mode: MessageDeliveryMode) => `Delivery to ${label} again, as ${MODE_LABELS[mode]}`,
+    what: DEFAULT_WRITE_WHAT,
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["broadcast"] }),
     method: "POST",
     write: (mode, bounds) => api.createMessageDelivery(recipient.message.id, mode, bounds),

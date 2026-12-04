@@ -39,6 +39,7 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
   // that press marked.
   const markRead = useKeyedWrite<UserAgentState | undefined, MyReplyRow>({
     label: () => "Thread marked read",
+    what: "this thread's read mark",
     // Either mark is a `PUT`.
     method: "PUT",
     // An Agent row is read by id, as every read of one is: its session's own read mark covers

@@ -297,14 +297,14 @@ export function DeclineControl({
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const [open, setOpen] = useState(false);
-  // The dialog shows a refused decline itself, over the note it keeps, so the write is inline:
-  // the shell's indicator carries it only while it is out. Each press carries the ask it
-  // declines (`AskPress`), so its landing reads again the ask it was made on, whichever ask the
-  // card is drawn for by then. Its label holds the question's plain-text projection, the words
-  // the card draws: the reading list's `write-label` (`DISPATCH_READING_SURFACES`) says why. The
-  // press carries that line as it reads at the press, so it names its own ask's question too.
+  // The write is inline: the dialog shows a refused decline over the note it keeps. Pending
+  // changes also shows a stopped decline. Each press carries the ask it declines (`AskPress`),
+  // so its landing reads that ask again, whichever ask the card draws by then. The press takes
+  // its label from the question's plain-text projection as drawn at the time of the press
+  // (`DISPATCH_READING_SURFACES`, `write-label`).
   const options: OutstandingAnswerWriteOptions<Ask, DeclinePress> = {
     label: (press) => `Decline of “${press.questionWords}”`,
+    what: ASK_DECLINE_WORDS.stopped.what,
     method: "POST",
     write: (press, bounds) => decline(press.ask.id, press.input, bounds),
     onSettled: () => submitGuard.release(),

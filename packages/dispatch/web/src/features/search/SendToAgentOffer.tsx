@@ -8,13 +8,13 @@ import { claimHoldingFromRead } from "../issue/ClaimChip";
 import { AgentParts, useAgentText } from "../refs/AgentName";
 import { type AgentRegistry, useAgentRegistry } from "../refs/agent-registry";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { useWrites } from "../writes/write-store";
+import { useHeldStops, useWrites } from "../writes/write-store";
 import {
   barNoteClassName,
   type Offer,
   type UnconfirmedPress,
   unconfirmedPress,
-  useWordsState,
+  useHeldOfferState,
 } from "./offer";
 import { type SendToAgent, type SendToAgentOutcome, sendToAgent } from "./send-to-agent";
 
@@ -25,7 +25,7 @@ export const SEND_TO_AGENT_OPTION_ID = "search-option-send-to-agent";
 
 /** Where the offer stands once a press has been made: the send out, the message sent or queued
  *  for a session that has stopped, a refusal in the person's words, or a send the person stopped
- *  before Dispatch confirmed it. Nothing pressed is no state at all (`useWordsState`). */
+ *  before Dispatch confirmed it. Nothing pressed is no state at all (`useHeldOfferState`). */
 type OfferState =
   | { readonly kind: "sending"; readonly words: string }
   | {
@@ -89,7 +89,8 @@ export function useSendToAgentOffer({
   const claim = detail.data?.claim;
   const registry = useAgentRegistry(claim?.actor.kind === "session");
   const text = useAgentText();
-  const [here, setState] = useWordsState<OfferState>(words);
+  const held = useHeldStops();
+  const [here, setState] = useHeldOfferState<OfferState>(words, held);
   const holder = liveHolderOf(detail.data, registry);
   // Nothing to offer and nothing to say: no words, or no live agent on the issue. Once a press
   // has been made the offer stays, so a poll that finds the agent gone does not take back the

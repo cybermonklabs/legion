@@ -1,17 +1,23 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import { File as PlatformFile } from "node:buffer";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
+import { until } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { act } from "@testing-library/react";
 
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import {
   type KeptTab,
   keptTab,
+  keptWrites,
   keyMinted,
   type MemoryFiles,
   memoryFiles,
   UnloadTarget,
 } from "../../__tests__/kept-sends-harness";
+import { renderOnQueue } from "../../__tests__/query-provider";
 import { answerSends, type SendAnswers } from "../../__tests__/send-answers";
+import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import {
   ApiError,
   api,
@@ -21,6 +27,10 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { reachable, routeOf, unreachable } from "../../api/reachability";
+import { useAskSnoozeMany } from "../inbox/useAskSnooze";
+import { useIssueAssignee } from "../issue/useIssueAssignee";
+import { press as pressOffer } from "../search/offer";
+import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
   KEYED_SEND_ATTEMPT_MS,
   OneRequestPerWriteError,
@@ -30,8 +40,9 @@ import {
   SendStoppedError,
   WriteDiscardedError,
 } from "./keyed-write";
-import { KEPT_SEND_RESUME_MS, type KeptState } from "./write-storage";
-import { defineWriteKind, plainWrite, type Write, Writes } from "./write-store";
+import { useKeyedWrite } from "./useKeyedWrite";
+import { KEPT_SEND_RESUME_MS, type KeptState, type KeptWrite, WriteStorage } from "./write-storage";
+import { defineWriteKind, plainWrite, type Write, Writes, writesOf } from "./write-store";
 
 /** A page's query client, signed in: the store stamps every write with this login at its press
  *  and resumes only this login's, as the app's does. */
@@ -114,7 +125,12 @@ function uploadOf(file: File): WriteRequest {
 }
 
 /** Presses an upload of `file` in `writes`, its attempts answered by `answer`. */
-function uploadWrite(writes: Writes, file: File, answer: () => Promise<unknown>): Promise<unknown> {
+function uploadWrite(
+  writes: Writes,
+  file: File,
+  answer: () => Promise<unknown>,
+  retry?: { key?: string; replaces: number }
+): Promise<unknown> {
   return writes.run({
     detail: null,
     file,
@@ -122,6 +138,7 @@ function uploadWrite(writes: Writes, file: File, answer: () => Promise<unknown>)
     label: `Upload of ${file.name}`,
     method: "POST",
     presentation: "indicator",
+    ...retry,
     write: attemptOf(uploadOf(file), answer),
   });
 }
@@ -172,6 +189,70 @@ function storeOf(tab = keptTab(), login = "alice", files = memoryFiles()) {
 
 /** The write `writes` holds now, at `index` in press order. */
 const row = (writes: Writes, index = 0): Write | undefined => writes.rows()[index];
+
+const slot = (key: string) => `dispatch.write:${key}`;
+const stopped = { refusal: { kind: "stopped" }, status: "refused" } as const;
+
+function revise(tab: KeptTab, key: string, change: object): void {
+  tab.storage.setItem(slot(key), JSON.stringify({ ...(tab.kept(key) as object), ...change }));
+}
+
+function keptUpload(tab: KeptTab, key: string, state: KeptState = { status: "sending" }): void {
+  keptEntry(tab, key, state);
+  revise(tab, key, {
+    label: "Upload of once.bin",
+    request: { form: [{ file: true, name: "file" }], method: "POST", path: uploadOf(once).path },
+  });
+}
+
+const refuseKeep = () => {
+  throw new DOMException("Storage refused the write", "QuotaExceededError");
+};
+
+const noAnswer = new Promise<never>(() => {});
+
+interface StopOptions {
+  readonly inline?: boolean | (() => boolean | "claim");
+  readonly file?: File;
+  readonly key?: string;
+  readonly endsWithSession?: boolean;
+  /** Awaited once the press is made, before the clock moves: a file keep a test releases. */
+  readonly ready?: () => Promise<void>;
+}
+
+/** Presses a write in `writes` that is out past its deadline, stops it as Stop trying does, and
+ *  answers the write as it stood when stopped. A press of `file` is an upload. Needs the fake clock. */
+async function stopInline(writes: Writes, options: StopOptions = {}): Promise<Write> {
+  const answer = Promise.withResolvers<never>();
+  const request = options.file === undefined ? patch : uploadOf(options.file);
+  const write = writes.run({
+    detail: null,
+    endsWithSession: options.endsWithSession,
+    file: options.file,
+    inline: options.inline ?? true,
+    key: options.key,
+    keyed: options.endsWithSession ? false : undefined,
+    kind: plainWrite,
+    label: "Change",
+    method: options.file === undefined ? "PATCH" : "POST",
+    presentation: "indicator",
+    write: attemptOf(request, () => answer.promise),
+  });
+  const outcome = write.then(
+    () => undefined,
+    (error: unknown) => error
+  );
+  await settle();
+  await options.ready?.();
+  await settle();
+  await tick(SEND_DEADLINE_MS);
+  const held = writes.rows()[0];
+  if (held === undefined) throw new Error("No write to stop");
+  expect(writes.stop(held.id)).toBe(true);
+  answer.reject(dropped());
+  expect(await outcome).toBeInstanceOf(SendStoppedError);
+  return held;
+}
 
 /** One write on CORE-1 kept in `tab` under `key` as it stood (`state`) when the page that pressed
  *  it went away, as the request it last went out as: a status pick unless a row names another, a
@@ -893,10 +974,8 @@ test("an upload whose file is not kept is sent, kept nowhere, and still confirme
   });
 });
 
-// W25. The same answer at a Retry: the key moves and the old record and old file go, as they do
-// when the file is kept, and no record is written under the new key, so nothing of the page ever
-// names a file this browser did not keep.
-test("a retried upload whose file is not kept moves its key and is kept nowhere", async () => {
+// A new-key Retry whose file was not kept leaves the earlier record and file until it settles.
+test("a retried upload whose file is not kept moves its key but keeps its earlier record and file", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
     const files = heldFiles();
@@ -919,9 +998,9 @@ test("a retried upload whose file is not kept moves its key and is kept nowhere"
       await settle();
       expect(row(writes)?.key).toBe(next);
       expect(attempts).toBe(2);
-      expect(tab.kept(old)).toBeUndefined();
+      expect(tab.kept(old)).toMatchObject({ key: old, state: { status: "refused" } });
       expect(tab.kept(next)).toBeUndefined();
-      expect(files.rows.has(old)).toBe(false);
+      expect(files.rows.get(old)).toBe(once);
       expect(files.rows.has(next)).toBe(false);
     } finally {
       tab.close();
@@ -1556,9 +1635,7 @@ test("writes to one target go in press order, and a refused one does not hold th
   });
 });
 
-// A write the reader never sees - a read mark - is tried and kept like any other, its refusal is
-// never shown, and it is let go once five minutes pass without Dispatch confirming it.
-test("a quiet write is never shown refused and is let go after five minutes", async () => {
+test("an old quiet write in the page stays out and kept past KEPT_SEND_RESUME_MS and lands once Dispatch answers", async () => {
   await onFakeClock(async () => {
     const { tab, writes } = storeOf();
     const quiet = (answer: () => Promise<unknown>) =>
@@ -1577,12 +1654,16 @@ test("a quiet write is never shown refused and is let go after five minutes", as
     expect(await refused).toBe(verdict);
     expect(writes.rows()).toEqual([]);
 
-    const unconfirmed = quiet(() => Promise.reject(dropped()));
+    const answer = Promise.withResolvers<unknown>();
+    const unconfirmed = quiet(() => answer.promise);
     await settle();
     const key = row(writes)?.key ?? "";
     expect(tab.kept(key)).toMatchObject({ presentation: "quiet" });
     await tick(KEPT_SEND_RESUME_MS + 1_000);
-    expect(await unconfirmed).toBeInstanceOf(SendStoppedError);
+    expect(row(writes)).toMatchObject({ key, status: "late" });
+    expect(tab.kept(key)).toMatchObject({ presentation: "quiet" });
+    answer.resolve({ read: true });
+    expect(await unconfirmed).toEqual({ read: true });
     expect(writes.rows()).toEqual([]);
     expect(tab.kept(key)).toBeUndefined();
   });
@@ -1726,9 +1807,7 @@ test("a landing with no answer tells its outcome before it reads every query aga
   });
 });
 
-// The reader was stopping a write when the page reloaded, so its last attempt went with the page.
-// The reload asks once more under its key and makes no attempt after that one.
-test("a write the reader was stopping resumes with exactly one attempt", async () => {
+test("a stopped write stays kept as stopped when the page reloads while its record is late with stopping, with Retry and Discard and no request", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
     const send = spyOn(api, "send").mockRejectedValue(unavailable);
@@ -1742,9 +1821,8 @@ test("a write the reader was stopping resumes with exactly one attempt", async (
 
       const after = new Writes(signedIn(), tab.page(), memoryFiles());
       after.resume("alice");
-      await tick(30 * 60_000);
-      expect(send).toHaveBeenCalledTimes(1);
-      expect(send.mock.calls[0]?.[1]?.key).toBe(key);
+      await settle();
+      expect(send).not.toHaveBeenCalled();
       const resumed = row(after);
       expect(resumed?.status).toBe("refused");
       expect(resumed?.status === "refused" && resumed.refusal).toBeInstanceOf(SendStoppedError);
@@ -2887,4 +2965,1245 @@ test("a write its kind makes in place of one refused while a lapse held it waits
       tab.close();
     }
   });
+});
+
+test("a kept write of a kind this build cannot read stays in storage until Discard", () => {
+  const { tab, writes } = storeOf();
+  const key = keyMinted(Date.now());
+  keptEntry(tab, key, { status: "sending" }, patch, { detail: null, kind: "removed-kind" });
+  const raw = tab.storage.getItem(slot(key));
+  const send = spyOn(api, "send");
+  try {
+    writes.resume("alice");
+    expect(tab.storage.getItem(slot(key))).toBe(raw);
+    expect(writes.rows()).toEqual([]);
+    const unread = writes.unreadable();
+    expect(writes.unreadable()).toBe(unread);
+    expect(unread).toMatchObject([{ key, label: "CORE-1 set to done", reloadable: true }]);
+    const changed = jest.fn();
+    const unsubscribe = writes.subscribe(changed);
+    try {
+      expect(writes.discardUnreadable(slot(key))).toBe(true);
+      expect(tab.storage.getItem(slot(key))).toBeNull();
+      expect(writes.unreadable()).toEqual([]);
+      expect(changed).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    send.mockRestore();
+  }
+});
+
+test("resume announces unreadable entries together without replacing the write rows", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    const { key } = await stopInline(writes);
+    const rows = writes.rows();
+    expect(rows).toMatchObject([{ key, status: "refused" }]);
+    const unknownKind = keyMinted(Date.now() - 2);
+    const wrongVersion = keyMinted(Date.now() - 1);
+    keptEntry(tab, unknownKind, { status: "sending" }, patch, {
+      detail: null,
+      kind: "removed-kind",
+    });
+    keptEntry(tab, wrongVersion, { status: "sending" });
+    revise(tab, wrongVersion, { version: 42 });
+    const snapshots: (readonly string[])[] = [];
+    const unsubscribe = writes.subscribe(() => {
+      snapshots.push(writes.unreadable().map((row) => row.key));
+    });
+    try {
+      writes.resume("alice");
+      expect(writes.rows()).toBe(rows);
+      expect(snapshots).toEqual([[wrongVersion, unknownKind]]);
+      expect(writes.discardUnreadable(slot(unknownKind))).toBe(true);
+      expect(writes.rows()).toBe(rows);
+      expect(snapshots).toEqual([[wrongVersion, unknownKind], [wrongVersion]]);
+    } finally {
+      unsubscribe();
+      tab.close();
+    }
+  });
+});
+
+test("a kept write whose record its kind rejects stays in storage and runs no kind callbacks", async () => {
+  const restore = jest.fn(() => null);
+  const resume = jest.fn(() => undefined);
+  const started = jest.fn();
+  const undone = jest.fn();
+  const draft = jest.fn();
+  const kind = defineWriteKind<null>({
+    draft,
+    kept: (value): value is null => value === null,
+    name: "rejects-kept",
+    restore,
+    resume,
+    started,
+    undone,
+  });
+  const { tab, writes } = storeOf();
+  const key = keyMinted(Date.now() - 1);
+  keptEntry(tab, key, { status: "sending" }, patch, { detail: "invalid", kind: kind.name });
+  const sibling = keyMinted(Date.now());
+  keptEntry(tab, sibling, { status: "sending" }, put);
+  const send = spyOn(api, "send").mockResolvedValue({} as never);
+  const raw = tab.storage.getItem(slot(key));
+  writes.resume("alice");
+  expect(tab.storage.getItem(slot(key))).toBe(raw);
+  expect(send.mock.calls.map(([, bounds]) => bounds.key)).toEqual([sibling]);
+  expect(writes.rows().every((write) => write.key !== key)).toBe(true);
+  expect(writes.unreadable()).toMatchObject([{ key, reloadable: true }]);
+  expect(writes.discardUnreadable(slot(key))).toBe(true);
+  for (const callback of [restore, resume, started, undone, draft]) {
+    expect(callback).not.toHaveBeenCalled();
+  }
+  await settle();
+});
+
+test("a kept write of another format version stays shown with Reload and Discard", () => {
+  const { tab, writes } = storeOf();
+  const key = keyMinted(Date.now());
+  keptEntry(tab, key, { status: "sending" });
+  revise(tab, key, { version: 42 });
+  const raw = tab.storage.getItem(slot(key));
+  const send = spyOn(api, "send");
+  try {
+    writes.resume("alice");
+    expect(tab.storage.getItem(slot(key))).toBe(raw);
+    expect(writes.unreadable()).toMatchObject([{ key, reloadable: true }]);
+    expect(writes.discardUnreadable(slot(key))).toBe(true);
+    expect(tab.storage.getItem(slot(key))).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    send.mockRestore();
+  }
+});
+
+test("an entry with no login stays across another login sign-in and leaves on dropLogin and clear", () => {
+  const tab = keptTab();
+  const key = keyMinted(Date.now());
+  keptEntry(tab, key, { status: "sending" });
+  revise(tab, key, { label: "private-label-7698", login: undefined });
+  const raw = tab.storage.getItem(slot(key));
+  const send = spyOn(api, "send");
+  try {
+    const alice = storeOf(tab).writes;
+    alice.resume("alice");
+    alice.signedIn("bob");
+    expect(tab.storage.getItem(slot(key))).toBe(raw);
+    const bob = storeOf(tab, "bob").writes;
+    bob.resume("bob");
+    expect(tab.storage.getItem(slot(key))).toBe(raw);
+    expect(bob.unreadable()).toMatchObject([{ key, label: undefined, login: undefined }]);
+    bob.dropLogin("alice");
+    expect(tab.storage.getItem(slot(key))).toBeNull();
+    expect(bob.unreadable()).toEqual([]);
+    tab.storage.setItem(slot(key), raw ?? "");
+    const after = storeOf(tab).writes;
+    after.resume("alice");
+    after.clear();
+    expect(tab.storage.getItem(slot(key))).toBeNull();
+    expect(after.unreadable()).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    send.mockRestore();
+  }
+});
+
+test("a kept write of another login is dropped on resume and signedIn (cannot read)", () => {
+  const { tab, writes } = storeOf();
+  const key = keyMinted(Date.now());
+  keptEntry(tab, key, { status: "sending" });
+  revise(tab, key, { login: "bob", version: 42 });
+  const send = spyOn(api, "send");
+  try {
+    writes.resume("alice");
+    expect(tab.storage.getItem(slot(key))).toBeNull();
+    keptEntry(tab, key, stopped);
+    revise(tab, key, { version: 42 });
+    const sameLogin = storeOf(tab).writes;
+    sameLogin.resume("alice");
+    expect(tab.storage.getItem(slot(key))).not.toBeNull();
+    sameLogin.signedIn("bob");
+    expect(tab.storage.getItem(slot(key))).toBeNull();
+    expect(sameLogin.unreadable()).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    send.mockRestore();
+  }
+});
+
+test("a kept upload whose file this build cannot read stays shown with Discard and sends nothing", async () => {
+  const resume = jest.fn(() => undefined);
+  defineWriteKind<null>({
+    kept: (value): value is null => value === null,
+    name: "missing-file",
+    resume,
+  });
+  const { tab, writes } = storeOf();
+  const key = keyMinted(Date.now());
+  keptUpload(tab, key);
+  revise(tab, key, { kind: "missing-file" });
+  const raw = tab.storage.getItem(slot(key));
+  const send = spyOn(api, "send");
+  try {
+    writes.resume("alice");
+    await settle();
+    expect(tab.storage.getItem(slot(key))).toBe(raw);
+    expect(resume).not.toHaveBeenCalled();
+    expect(writes.unreadable()).toMatchObject([{ key, reloadable: false }]);
+    expect(writes.discardUnreadable(slot(key))).toBe(true);
+    expect(tab.storage.getItem(slot(key))).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    send.mockRestore();
+  }
+});
+
+function delayedUpload() {
+  const tab = keptTab();
+  const key = keyMinted(Date.now());
+  const lookup = Promise.withResolvers<File | undefined>();
+  const files = { ...memoryFiles(), get: () => lookup.promise };
+  const client = signedIn();
+  const writes = new Writes(client, tab.page(), files);
+  keptUpload(tab, key);
+  writes.resume("alice");
+  return { client, files, key, lookup, tab, writes };
+}
+
+test("a delayed kept-file lookup across sign-out or login change never resurrects or sends (cannot read)", async () => {
+  for (const leave of [
+    (writes: Writes) => writes.clear(),
+    (writes: Writes) => writes.dropLogin("alice"),
+    (writes: Writes) => writes.signedIn("bob"),
+  ]) {
+    const send = spyOn(api, "send");
+    try {
+      const { files, key, lookup, tab, writes } = delayedUpload();
+      leave(writes);
+      lookup.resolve(once);
+      await settle();
+      expect(writes.rows()).toEqual([]);
+      expect(tab.storage.getItem(slot(key))).toBeNull();
+      expect(send).not.toHaveBeenCalled();
+      const fresh = new Writes(signedIn(), tab.page(), files);
+      fresh.resume("alice");
+      await settle();
+      expect(fresh.rows()).toEqual([]);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      send.mockRestore();
+    }
+  }
+});
+
+test("a delayed kept-file lookup sends nothing after a 409 LOGIN_CHANGED for its login, before whoami answers (cannot read)", async () => {
+  const send = spyOn(api, "send");
+  try {
+    const { client, key, lookup, tab, writes } = delayedUpload();
+    const whoami = spyOn(client, "invalidateQueries").mockReturnValue(noAnswer);
+    try {
+      const refused = new ApiError(409, { code: "LOGIN_CHANGED" });
+      await expect(statusWrite(writes, () => Promise.reject(refused))).rejects.toBe(refused);
+      expect(whoami).toHaveBeenCalled();
+      lookup.resolve(once);
+      await settle();
+      expect(writes.rows()).toEqual([]);
+      expect(tab.storage.getItem(slot(key))).toBeNull();
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      whoami.mockRestore();
+    }
+  } finally {
+    send.mockRestore();
+  }
+});
+
+test("a delayed kept-file lookup survives another login's sign-out notice and keeps the upload reachable (cannot read)", async () => {
+  const { key, lookup, writes } = delayedUpload();
+  const send = spyOn(api, "send").mockReturnValue(noAnswer);
+  writes.dropLogin("bob");
+  lookup.resolve(once);
+  await settle();
+  expect(send.mock.calls.map(([, bounds]) => bounds?.key)).toEqual([key]);
+  expect(row(writes)).toMatchObject({ key, status: "sending" });
+});
+
+test("a delayed kept-file lookup across a lapse and the same login's return keeps the upload reachable (cannot read)", async () => {
+  const send = spyOn(api, "send").mockReturnValue(noAnswer);
+  for (const file of [once, undefined]) {
+    send.mockClear();
+    const { key, lookup, tab, writes } = delayedUpload();
+    writes.signedIn(undefined);
+    lookup.resolve(file);
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+    writes.signedIn("alice");
+    expect(tab.storage.getItem(slot(key))).not.toBeNull();
+    expect(send.mock.calls.map(([, bounds]) => bounds?.key)).toEqual(
+      file === undefined ? [] : [key]
+    );
+    if (file === undefined) expect(writes.unreadable()).toMatchObject([{ key, reloadable: false }]);
+  }
+});
+
+test("a delayed kept-file lookup holds later writes to its target in press order", async () => {
+  const tab = keptTab();
+  const first = keyMinted(Date.now() - 1);
+  const second = keyMinted(Date.now());
+  const lookup = Promise.withResolvers<File | undefined>();
+  const send = spyOn(api, "send").mockResolvedValue({} as never);
+  const writes = new Writes(signedIn(), tab.page(), {
+    ...memoryFiles(),
+    get: () => lookup.promise,
+  });
+  keptUpload(tab, first);
+  revise(tab, first, { pressedAt: Date.now() - 1, target: "issue:CORE-1" });
+  keptEntry(tab, second, { status: "queued" });
+  revise(tab, second, { target: "issue:CORE-1" });
+  writes.resume("alice");
+  expect(send).not.toHaveBeenCalled();
+  lookup.resolve(once);
+  await settle();
+  expect(send.mock.calls.map(([, bounds]) => bounds?.key)).toEqual([first, second]);
+});
+
+test("a write whose storage or file put fails sets storageRefused at once and will not survive a reload", async () => {
+  for (const mode of ["setItem", "no storage", "file put"] as const) {
+    const tab = keptTab();
+    const unload = new UnloadTarget();
+    const page = mode === "no storage" ? new WriteStorage(undefined, unload) : tab.page(unload);
+    const files = heldFiles();
+    if (mode === "setItem") spyOn(tab.storage, "setItem").mockImplementation(refuseKeep);
+    const writes = new Writes(signedIn(), page, files);
+    const attempt = Promise.withResolvers<never>();
+    const pressed = (
+      mode === "file put"
+        ? uploadWrite(writes, once, () => attempt.promise)
+        : statusWrite(writes, () => attempt.promise)
+    ).catch((error: unknown) => error);
+    if (mode === "file put") {
+      expect(unload.asks()).toBe(true);
+      expect(row(writes)?.storageRefused).toBe(false);
+      await files.release(row(writes)?.key ?? "", false);
+    }
+    await settle();
+    attempt.reject(verdict);
+    expect(await pressed).toBe(verdict);
+    expect(unload.asks()).toBe(true);
+    expect(page.holdsUnconfirmed()).toBe(true);
+    expect(row(writes)).toMatchObject({ status: "refused", storageRefused: true });
+  }
+});
+
+test("an inline write whose storage refused ends at Dispatch refusal and stops asking on leave (will not survive a reload)", async () => {
+  const unload = new UnloadTarget();
+  const page = new WriteStorage(undefined, unload);
+  const writes = new Writes(signedIn(), page, memoryFiles());
+  const answer = Promise.withResolvers<never>();
+  const pressed = writes
+    .run({
+      detail: null,
+      inline: true,
+      kind: plainWrite,
+      label: "Change",
+      method: "PATCH",
+      presentation: "indicator",
+      write: attemptOf(patch, () => answer.promise),
+    })
+    .catch((error: unknown) => error);
+  expect(unload.asks()).toBe(true);
+  expect(row(writes)?.storageRefused).toBe(true);
+  answer.reject(verdict);
+  expect(await pressed).toBe(verdict);
+  expect(writes.rows()).toEqual([]);
+  expect(unload.asks()).toBe(false);
+});
+
+test("a write whose first keep fails and a later keep succeeds stops saying it will not survive a reload", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    const keep = spyOn(tab.storage, "setItem").mockImplementation(refuseKeep);
+    void statusWrite(writes, () => noAnswer).catch(() => {});
+    const key = row(writes)?.key ?? "";
+    expect(tab.storage.getItem(slot(key))).toBeNull();
+    expect(row(writes)?.storageRefused).toBe(true);
+    keep.mockRestore();
+    await tick(SEND_DEADLINE_MS);
+    expect(tab.kept(key)).toMatchObject({ state: { status: "late" } });
+    expect(row(writes)?.storageRefused).toBe(false);
+  });
+});
+
+test("a write whose later keep fails keeps its earlier record, shows no storage warning, and a reload recovers it", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    void statusWrite(writes, () => noAnswer).catch(() => {});
+    const key = row(writes)?.key ?? "";
+    const raw = tab.storage.getItem(slot(key));
+    spyOn(tab.storage, "setItem").mockImplementation(refuseKeep);
+    await tick(SEND_DEADLINE_MS);
+    expect(tab.storage.getItem(slot(key))).toBe(raw);
+    expect(row(writes)?.storageRefused).toBe(false);
+    const send = spyOn(api, "send").mockReturnValue(noAnswer);
+    storeOf(tab).writes.resume("alice");
+    expect(send.mock.calls.map(([, bounds]) => bounds?.key)).toEqual([key]);
+  });
+});
+
+test("a stopped write stays kept in the page and leaving asks", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const unload = new UnloadTarget();
+    const writes = new Writes(signedIn(), tab.page(unload), memoryFiles());
+    const inline = jest.fn(() => "claim" as const);
+    const { key } = await stopInline(writes, { inline });
+    expect(tab.kept(key)).toMatchObject({ state: stopped });
+    expect(unload.asks()).toBe(true);
+    expect(row(writes)).toMatchObject({ claimed: false, key, status: "refused" });
+    expect(inline).not.toHaveBeenCalled();
+  });
+});
+
+test("an inline write retried from Pending changes stays kept when Dispatch refuses it", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    const answer = Promise.withResolvers<never>();
+    const attempt = jest.fn(() => answer.promise);
+    const press = writes
+      .run({
+        detail: null,
+        inline: true,
+        kind: plainWrite,
+        label: "Change",
+        presentation: "indicator",
+        request: sends.answer({ ...patch }, attempt),
+      })
+      .catch((error: unknown) => error);
+    await settle();
+    await tick(SEND_DEADLINE_MS + 1);
+    const late = row(writes);
+    if (late?.status !== "late") throw new Error("No late write to stop");
+    const { id, key } = late;
+    expect(writes.stop(id)).toBe(true);
+    answer.reject(dropped());
+    expect(await press).toBeInstanceOf(SendStoppedError);
+    expect(tab.kept(key)).toMatchObject({ state: stopped });
+
+    attempt.mockRejectedValue(verdict);
+    writes.retry(id);
+    await settle();
+
+    expect(attempt).toHaveBeenCalledTimes(2);
+    expect(writes.rows()).toMatchObject([{ claimed: false, id, key, status: "refused" }]);
+    const [refused] = writes.rows();
+    expect(refused?.status === "refused" && refused.refusal).toBe(verdict);
+    expect(tab.kept(key)).toMatchObject({
+      state: { refusal: { kind: "api", status: 422 }, status: "refused" },
+    });
+  });
+});
+
+test("a stopped write stays kept for every inline caller and shows in Pending changes from the stop on", async () => {
+  await onFakeClock(async () => {
+    const send = spyOn(api, "send").mockImplementation((request, bounds) => {
+      bounds?.sent?.(request);
+      return Promise.reject(dropped(request.path));
+    });
+    const callers = [
+      "useKeyedWrite with inline true",
+      "useKeyedWrite with an inline function",
+      "useIssueFieldWrite",
+      "useAskSnoozeMany",
+      "search offer",
+    ] as const;
+    for (const caller of callers) {
+      const { client, hook } = renderOnQueue(() => {
+        const keyed = useKeyedWrite({
+          inline: caller === "useKeyedWrite with inline true" ? true : () => true,
+          label: () => "Update status",
+          request: () => patch,
+          target: () => "issue:CORE-1",
+        });
+        const assignee = useIssueAssignee("CORE-1", null);
+        const snooze = useAskSnoozeMany();
+        return { assignee, keyed, snooze };
+      });
+      const writes = writesOf(client);
+      try {
+        act(() => {
+          const { assignee, keyed, snooze } = hook.result.current;
+          switch (caller) {
+            case "useKeyedWrite with inline true":
+            case "useKeyedWrite with an inline function":
+              keyed.mutate();
+              break;
+            case "useIssueFieldWrite":
+              assignee.submit("alice");
+              break;
+            case "useAskSnoozeMany":
+              void snooze.submit(["ask-1"], "2026-12-05T09:00:00Z");
+              break;
+            case "search offer":
+              void pressOffer(writes, "Search offer", "this change", "PATCH", (bounds) =>
+                api.send(patch, bounds)
+              ).catch(() => {});
+              break;
+          }
+        });
+        await stopTheLateWrite(client);
+        const [stopped] = writes.rows();
+        expect(writes.rows(), caller).toEqual([
+          expect.objectContaining({
+            claimed: false,
+            presentation: "indicator",
+            refusal: expect.any(SendStoppedError),
+            status: "refused",
+          }),
+        ]);
+        const key = stopped?.key ?? "";
+        const storageKey = `dispatch.write:${key}`;
+        expect(keptWrites(), caller).toEqual([storageKey]);
+        expect(JSON.parse(sessionStorage.getItem(storageKey) ?? "null"), caller).toMatchObject({
+          state: { refusal: { kind: "stopped" }, status: "refused" },
+        });
+        const before = new Event("beforeunload", { cancelable: true });
+        window.dispatchEvent(before);
+        expect(before.defaultPrevented, caller).toBe(true);
+
+        const attempts = send.mock.calls.length;
+        await act(async () => writes.retry(stopped?.id ?? 0));
+        expect(send.mock.calls[attempts]?.[1]?.key, caller).toBe(key);
+        await stopTheLateWrite(client);
+        const [retried] = writes.rows();
+        expect(retried?.status, caller).toBe("refused");
+        act(() => expect(writes.discard(retried?.id ?? 0), caller).toBe(true));
+        expect(keptWrites(), caller).toEqual([]);
+        const after = new Event("beforeunload", { cancelable: true });
+        window.dispatchEvent(after);
+        expect(after.defaultPrevented, caller).toBe(false);
+      } finally {
+        hook.unmount();
+      }
+    }
+  });
+});
+
+test("a stopped write stays kept across a reload with Retry and Discard", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    const { key } = await stopInline(writes);
+    expect(tab.kept(key)).toMatchObject({ state: stopped });
+    const reloaded = storeOf(tab).writes;
+    const send = spyOn(api, "send");
+    try {
+      reloaded.resume("alice");
+      expect(row(reloaded)).toMatchObject({
+        claimed: false,
+        key,
+        refusal: new SendStoppedError(),
+        status: "refused",
+      });
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      send.mockRestore();
+    }
+  });
+});
+
+test("a stopped write stays kept and its Retry after a reload goes under its key", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    const { key } = await stopInline(writes);
+    expect(tab.kept(key)).toMatchObject({ state: stopped });
+    const send = spyOn(api, "send").mockResolvedValue({} as never);
+    const reloaded = storeOf(tab).writes;
+    reloaded.resume("alice");
+    reloaded.retry(row(reloaded)?.id ?? 0);
+    await settle();
+    expect(send.mock.calls.map(([, bounds]) => bounds?.key)).toEqual([key]);
+    expect(tab.storage.getItem(slot(key))).toBeNull();
+  });
+});
+
+test("a stopped write stays kept until Discard after a reload", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    const { key } = await stopInline(writes);
+    expect(tab.kept(key)).toMatchObject({ state: stopped });
+    const unload = new UnloadTarget();
+    const reloaded = new Writes(signedIn(), tab.page(unload), memoryFiles());
+    reloaded.resume("alice");
+    expect(unload.asks()).toBe(true);
+    expect(reloaded.discard(row(reloaded)?.id ?? 0)).toBe(true);
+    expect(tab.storage.getItem(slot(key))).toBeNull();
+    expect(unload.asks()).toBe(false);
+  });
+});
+
+test("a stopped write stays kept and says at once it will not survive a reload when storage refused it", async () => {
+  await onFakeClock(async () => {
+    const unload = new UnloadTarget();
+    const writes = new Writes(signedIn(), new WriteStorage(undefined, unload), memoryFiles());
+    await stopInline(writes);
+    expect(unload.asks()).toBe(true);
+    expect(row(writes)).toMatchObject({ claimed: false, status: "refused", storageRefused: true });
+  });
+});
+
+test("a stopped write stays kept when its Retry from Pending changes fails to keep, and a reload before the answer brings it back under its key", async () => {
+  await onFakeClock(async () => {
+    const send = spyOn(api, "send").mockReturnValue(noAnswer);
+    for (const file of [undefined, once]) {
+      const { files, tab, writes } = storeOf();
+      const { key } = await stopInline(writes, { file });
+      expect(tab.kept(key)).toMatchObject({ state: stopped });
+      const page = new Writes(signedIn(), tab.page(), files);
+      page.resume("alice");
+      await settle();
+      spyOn(tab.storage, "setItem").mockImplementation(refuseKeep);
+      page.retry(row(page)?.id ?? 0);
+      expect(send.mock.lastCall?.[1]?.key).toBe(key);
+      expect(tab.kept(key)).toMatchObject({ state: stopped });
+      expect(row(page)?.storageRefused).toBe(false);
+      const reloaded = new Writes(signedIn(), tab.page(), files);
+      reloaded.resume("alice");
+      await settle();
+      expect(row(reloaded)).toMatchObject({ key, status: "refused" });
+      if (file !== undefined) expect(files.rows.get(key)).toBe(file);
+    }
+  });
+});
+
+/** The file of the upload that the first call of `send` made. */
+function uploadedBy(send: { readonly mock: { readonly calls: readonly unknown[][] } }): File {
+  const [request] = send.mock.calls[0] ?? [];
+  return ((request as WriteRequest).body as FormData).get("file") as File;
+}
+
+test("a stopped write stays kept when storage refuses both saves of the stop, and a reload within KEPT_SEND_RESUME_MS sends exactly one request under the original key", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    const save = tab.storage.setItem.bind(tab.storage);
+    spyOn(tab.storage, "setItem").mockImplementation((key, value) => {
+      const { state } = JSON.parse(value) as KeptWrite;
+      if (state.status === "refused" || (state.status === "late" && state.stopping)) refuseKeep();
+      save(key, value);
+    });
+    const { key } = await stopInline(writes);
+    expect(tab.kept(key)).toMatchObject({ state: { status: "late", stopping: false } });
+    const send = spyOn(api, "send").mockResolvedValue({} as never);
+    storeOf(tab).writes.resume("alice");
+    await settle();
+    expect(send.mock.calls.map(([, bounds]) => bounds?.key)).toEqual([key]);
+  });
+});
+
+test("a stopped write stays kept and the sign-in link of a lapse still asks before leaving", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const unload = new UnloadTarget();
+    const writes = new Writes(signedIn(), tab.page(unload), memoryFiles());
+    const { key } = await stopInline(writes);
+    expect(tab.kept(key)).toMatchObject({ state: stopped });
+    writes.signedIn(undefined);
+    writes.leavingToSignIn();
+    expect(unload.asks()).toBe(true);
+  });
+});
+
+test("a sign-out is never kept, and leaving does not ask for it once stopped", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const unload = new UnloadTarget();
+    const writes = new Writes(signedIn(), tab.page(unload), memoryFiles());
+    const { key } = await stopInline(writes, { endsWithSession: true });
+    expect(tab.storage.getItem(slot(key))).toBeNull();
+    expect(writes.rows()).toEqual([]);
+    expect(unload.asks()).toBe(false);
+  });
+});
+
+/** `files` that count every key put to them. */
+function countingFiles(
+  files: MemoryFiles = memoryFiles()
+): MemoryFiles & { readonly puts: string[] } {
+  const puts: string[] = [];
+  return {
+    ...files,
+    put: (key, login, file) => {
+      puts.push(key);
+      return files.put(key, login, file);
+    },
+    puts,
+  };
+}
+
+/** A page whose upload of `once` the reader stopped: its kept entry and its file stand. */
+async function stoppedUpload(files: MemoryFiles = memoryFiles(), options: StopOptions = {}) {
+  const tab = keptTab();
+  const writes = new Writes(signedIn(), tab.page(), files);
+  const held = await stopInline(writes, { file: once, ...options });
+  return { held, tab, writes };
+}
+
+/** A surface's Retry of the stopped upload `held`, which takes its place: under its key where one
+ *  is named, else under a new one. */
+function retryUpload(
+  writes: Writes,
+  held: Write,
+  key?: string,
+  answer: () => Promise<unknown> = () => noAnswer
+) {
+  return uploadWrite(writes, once, answer, { key, replaces: held.id }).catch(() => {});
+}
+
+test("a stopped write stays kept as an upload across a reload during its surface Retry under the same key", async () => {
+  await onFakeClock(async () => {
+    const files = countingFiles();
+    const { held, tab, writes } = await stoppedUpload(files);
+    const puts = files.puts.length;
+    void retryUpload(writes, held, held.key);
+    await settle();
+    expect(files.puts).toHaveLength(puts);
+    expect(writes.rows()).toMatchObject([{ key: held.key, status: "sending" }]);
+    expect(tab.kept(held.key)).toMatchObject({ state: { status: "sending" } });
+
+    const send = spyOn(api, "send").mockReturnValue(noAnswer);
+    new Writes(signedIn(), tab.page(), files).resume("alice");
+    await settle();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]?.[1].key).toBe(held.key);
+    expect(uploadedBy(send)).toMatchObject({ name: once.name });
+  });
+});
+
+test("a stopped write stays kept as an upload across a reload during its surface Retry under a new key", async () => {
+  await onFakeClock(async () => {
+    const files = heldFiles();
+    const { held, tab, writes } = await stoppedUpload(files, {
+      ready: () => files.release(files.pending()[0] ?? ""),
+    });
+    void retryUpload(writes, held);
+    await settle();
+    const next = files.pending()[0] ?? "";
+    expect(next).not.toBe(held.key);
+
+    const send = spyOn(api, "send").mockReturnValue(noAnswer);
+    const reloaded = new Writes(signedIn(), tab.page(), files);
+    reloaded.resume("alice");
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+    expect(tab.kept(next)).toBeUndefined();
+    expect(reloaded.rows()).toMatchObject([{ key: held.key, status: "refused" }]);
+    expect(files.rows.get(held.key)).toBe(once);
+  });
+});
+
+test("a stopped write stays kept as an upload whose replacement's file put fails, and once the replacement lands a reload finds neither record nor file", async () => {
+  await onFakeClock(async () => {
+    const files = heldFiles();
+    const { held, tab, writes } = await stoppedUpload(files, {
+      ready: () => files.release(files.pending()[0] ?? ""),
+    });
+    const answer = Promise.withResolvers<unknown>();
+    void retryUpload(writes, held, undefined, () => answer.promise);
+    await settle();
+    await files.release(files.pending()[0] ?? "", false);
+    await settle();
+    expect(tab.kept(held.key)).toMatchObject({ state: stopped });
+    expect(files.rows.get(held.key)).toBe(once);
+
+    answer.resolve({});
+    await settle();
+    expect(writes.rows()).toEqual([]);
+    expect(tab.kept(held.key)).toBeUndefined();
+    expect(files.rows.has(held.key)).toBe(false);
+    const reloaded = new Writes(signedIn(), tab.page(), files);
+    reloaded.resume("alice");
+    await settle();
+    expect([reloaded.rows(), reloaded.unreadable()]).toEqual([[], []]);
+  });
+});
+
+test("a stopped write stays kept as an upload whose same-key Retry has recorded no request yet when storage refuses the save of its request: after a reload the old record comes back and its Retry sends the original file's bytes under the original key", async () => {
+  await onFakeClock(async () => {
+    const files = memoryFiles();
+    const { held, tab, writes } = await stoppedUpload(files);
+    const before = tab.storage.getItem(slot(held.key));
+    const save = tab.storage.setItem.bind(tab.storage);
+    spyOn(tab.storage, "setItem").mockImplementation((name, value) => {
+      if ((JSON.parse(value) as KeptWrite).request !== null) refuseKeep();
+      save(name, value);
+    });
+    void retryUpload(writes, held, held.key);
+    await settle();
+    expect(writes.rows()).toMatchObject([
+      { key: held.key, status: "sending", storageRefused: false },
+    ]);
+    expect(tab.storage.getItem(slot(held.key))).toBe(before);
+
+    const send = spyOn(api, "send").mockResolvedValue({} as never);
+    const reloaded = new Writes(signedIn(), tab.page(), files);
+    reloaded.resume("alice");
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+    reloaded.retry(row(reloaded)?.id ?? 0);
+    await settle();
+    expect(send.mock.calls[0]?.[1].key).toBe(held.key);
+    expect(await uploadedBy(send).text()).toBe(await once.text());
+  });
+});
+
+test("a stopped write stays kept as an upload when its same-key Retry's keep fails, and a reload before the Retry lands brings it back under its key with its file", async () => {
+  await onFakeClock(async () => {
+    const files = memoryFiles();
+    const { held, tab, writes } = await stoppedUpload(files);
+    const before = tab.storage.getItem(slot(held.key));
+    spyOn(tab.storage, "setItem").mockImplementation(refuseKeep);
+    void retryUpload(writes, held, held.key);
+    await settle();
+    expect(writes.rows()).toMatchObject([
+      { key: held.key, status: "sending", storageRefused: false },
+    ]);
+    expect(tab.storage.getItem(slot(held.key))).toBe(before);
+    expect(files.rows.get(held.key)).toBe(once);
+
+    const send = spyOn(api, "send").mockReturnValue(noAnswer);
+    const reloaded = new Writes(signedIn(), tab.page(), files);
+    reloaded.resume("alice");
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+    expect(reloaded.rows()).toMatchObject([{ key: held.key, status: "refused" }]);
+  });
+});
+
+test("a stopped write stays kept as an upload whose new-key Retry went out but whose request could not be saved: the row says at once a reload loses it, and after a reload before the answer one row stands, the old one, with its body and its spent key", async () => {
+  await onFakeClock(async () => {
+    const files = memoryFiles();
+    const key = keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS + 3 * SEND_DEADLINE_MS);
+    const { held, tab, writes } = await stoppedUpload(files, { key });
+    await tick(3 * SEND_DEADLINE_MS);
+    const before = tab.storage.getItem(slot(key));
+    spyOn(tab.storage, "setItem").mockImplementation(refuseKeep);
+    void retryUpload(writes, held);
+    await settle();
+    expect(writes.rows()).toMatchObject([{ status: "sending", storageRefused: true }]);
+    expect(tab.storage.getItem(slot(key))).toBe(before);
+
+    const send = spyOn(api, "send").mockReturnValue(noAnswer);
+    const reloaded = new Writes(signedIn(), tab.page(), files);
+    reloaded.resume("alice");
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+    const [old] = reloaded.rows();
+    expect(reloaded.rows()).toHaveLength(1);
+    expect(old).toMatchObject({ key, status: "refused" });
+    expect(old?.status === "refused" && old.refusal).toBeInstanceOf(SendExpiredError);
+    expect(files.rows.get(key)).toBe(once);
+  });
+});
+
+test("a stopped write stays kept and a surface Retry under its key leaves one row", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    const held = await stopInline(writes);
+    void writes
+      .run({
+        detail: null,
+        key: held.key,
+        kind: plainWrite,
+        label: "Change",
+        method: "PATCH",
+        presentation: "indicator",
+        write: attemptOf(patch, () => noAnswer),
+      })
+      .catch(() => {});
+    await settle();
+    expect(writes.rows()).toMatchObject([{ key: held.key, sent: true, status: "sending" }]);
+    expect(tab.kept(held.key)).toMatchObject({ state: { status: "sending" } });
+  });
+});
+
+test("a stopped write stays kept and shows in Pending changes with Retry and Discard when its surface unmounts before the stop settles", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    const answer = Promise.withResolvers<never>();
+    // The surface that pressed it is gone: nothing awaits the press.
+    void writes
+      .run({
+        detail: null,
+        inline: true,
+        kind: plainWrite,
+        label: "Change",
+        method: "PATCH",
+        presentation: "indicator",
+        write: attemptOf(patch, () => answer.promise),
+      })
+      .catch(() => {});
+    await settle();
+    await tick(SEND_DEADLINE_MS);
+    const [late] = writes.rows();
+    expect(writes.stop(late?.id ?? 0)).toBe(true);
+    answer.reject(dropped());
+    await settle();
+    const key = late?.key ?? "";
+    expect(writes.rows()).toMatchObject([{ claimed: false, key, status: "refused" }]);
+    expect(tab.kept(key)).toMatchObject({ state: stopped });
+    expect(writes.discard(late?.id ?? 0)).toBe(true);
+    expect(tab.kept(key)).toBeUndefined();
+  });
+});
+
+test("an upload shows no storage-refused warning until its file put answers false (will not survive a reload)", async () => {
+  const tab = keptTab();
+  const unload = new UnloadTarget();
+  const files = heldFiles();
+  const writes = new Writes(signedIn(), tab.page(unload), files);
+  void uploadWrite(writes, once, () => noAnswer).catch(() => {});
+  await settle();
+  expect(row(writes)).toMatchObject({ status: "sending", storageRefused: false });
+  expect(unload.asks()).toBe(true);
+  await files.release(row(writes)?.key ?? "", false);
+  await settle();
+  expect(row(writes)).toMatchObject({ storageRefused: true });
+  expect(unload.asks()).toBe(true);
+});
+
+test("an upload whose first save holds no request and whose request cannot be saved says at once it will not survive a reload, and after a reload it shows with Discard and sends nothing", async () => {
+  const { files, tab, writes } = storeOf();
+  const save = tab.storage.setItem.bind(tab.storage);
+  spyOn(tab.storage, "setItem").mockImplementation((name, value) => {
+    if ((JSON.parse(value) as KeptWrite).request !== null) refuseKeep();
+    save(name, value);
+  });
+  void uploadWrite(writes, once, () => noAnswer).catch(() => {});
+  await settle();
+  const key = row(writes)?.key ?? "";
+  expect(tab.kept(key)).toMatchObject({ request: null });
+  expect(row(writes)).toMatchObject({ storageRefused: true });
+
+  const send = spyOn(api, "send").mockReturnValue(noAnswer);
+  const reloaded = new Writes(signedIn(), tab.page(), files);
+  reloaded.resume("alice");
+  await settle();
+  expect(send).not.toHaveBeenCalled();
+  expect(reloaded.rows()).toEqual([]);
+  expect(reloaded.unreadable()).toMatchObject([{ key }]);
+});
+
+test("beforeunload asks for confirmation while any storage-refused write is out or refused and stops after the last lands or is discarded (will not survive a reload)", async () => {
+  const unload = new UnloadTarget();
+  const writes = new Writes(signedIn(), new WriteStorage(undefined, unload), memoryFiles());
+  const first = Promise.withResolvers<unknown>();
+  const second = Promise.withResolvers<unknown>();
+  void statusWrite(writes, () => first.promise).catch(() => {});
+  const landed = statusWrite(writes, () => second.promise);
+  await settle();
+  expect(unload.asks()).toBe(true);
+  first.reject(verdict);
+  await settle();
+  expect(row(writes)).toMatchObject({ status: "refused", storageRefused: true });
+  expect(unload.asks()).toBe(true);
+  expect(writes.discard(row(writes)?.id ?? 0)).toBe(true);
+  expect(unload.asks()).toBe(true);
+  second.resolve({});
+  await landed;
+  expect(unload.asks()).toBe(false);
+});
+
+test("an inline write that Dispatch refuses after its surface unmounted ends with no row and no leave prompt", async () => {
+  const tab = keptTab();
+  const unload = new UnloadTarget();
+  const writes = new Writes(signedIn(), tab.page(unload), memoryFiles());
+  const refused = writes
+    .run({
+      detail: null,
+      inline: true,
+      kind: plainWrite,
+      label: "Change",
+      method: "PATCH",
+      presentation: "indicator",
+      write: attemptOf(patch, () => Promise.reject(verdict)),
+    })
+    .catch((error: unknown) => error);
+  await settle();
+  expect(await refused).toBe(verdict);
+  expect(writes.rows()).toEqual([]);
+  expect(unload.asks()).toBe(false);
+});
+
+const fieldWrite = defineWriteKind<{ readonly field: string }>({
+  kept: (value): value is { readonly field: string } =>
+    typeof value === "object" && value !== null && typeof Reflect.get(value, "field") === "string",
+  name: "test-field",
+  outdates: (carrier, earlier) => carrier.detail.field === earlier.detail.field,
+});
+
+test("a newer landed write of the same field carries an earlier stopped write out of storage, and leaving stops asking for it", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const unload = new UnloadTarget();
+    const writes = new Writes(signedIn(), tab.page(unload), memoryFiles());
+    const press = (answer: () => Promise<unknown>) =>
+      writes.run({
+        detail: { field: "title" },
+        inline: true,
+        kind: fieldWrite,
+        label: "Title",
+        method: "PATCH",
+        presentation: "indicator",
+        write: attemptOf(patch, answer),
+      });
+    const answer = Promise.withResolvers<never>();
+    const first = press(() => answer.promise).catch(() => {});
+    await settle();
+    await tick(SEND_DEADLINE_MS);
+    const [late] = writes.rows();
+    expect(writes.stop(late?.id ?? 0)).toBe(true);
+    answer.reject(dropped());
+    await first;
+    const key = late?.key ?? "";
+    expect(tab.kept(key)).toMatchObject({ state: stopped });
+    expect(unload.asks()).toBe(true);
+
+    await press(async () => ({}));
+    expect(tab.kept(key)).toBeUndefined();
+    expect(unload.asks()).toBe(false);
+    const reloaded = new Writes(signedIn(), tab.page(), memoryFiles());
+    reloaded.resume("alice");
+    await settle();
+    expect([reloaded.rows(), reloaded.unreadable()]).toEqual([[], []]);
+    writes.retry(row(writes)?.id ?? 0);
+    expect(writes.rows()).toEqual([]);
+  });
+});
+
+test("an entry that does not parse stays in storage and shows with Discard", () => {
+  const { tab, writes } = storeOf();
+  const key = keyMinted(Date.now());
+  tab.storage.setItem(slot(key), "{ not json");
+  const send = spyOn(api, "send");
+  try {
+    writes.resume("alice");
+    expect(tab.storage.getItem(slot(key))).toBe("{ not json");
+    expect(writes.unreadable()).toMatchObject([{ key, label: undefined, login: undefined }]);
+    expect(writes.discardUnreadable(slot(key))).toBe(true);
+    expect(tab.storage.getItem(slot(key))).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    send.mockRestore();
+  }
+});
+
+/** Puts an upload of `old.bin` under `key` into `files` as a page did more than
+ *  `IDEMPOTENCY_KEY_TTL_MS` ago, old enough for earlier builds to sweep. */
+async function keepAged(files: KeptFiles, key: string): Promise<void> {
+  const clock = spyOn(Date, "now").mockReturnValue(Date.now() - IDEMPOTENCY_KEY_TTL_MS - 1_000);
+  try {
+    const file = new PlatformFile([Uint8Array.of(0x6b, 0x00, 0xff)], "old.bin", {
+      type: "application/octet-stream",
+    });
+    expect(await files.put(key, "alice", file as unknown as File)).toBe(true);
+  } finally {
+    clock.mockRestore();
+  }
+}
+
+test("an unregistered upload with an old file keeps both until Discard (old file)", async () => {
+  const files = indexedDbFiles();
+  const tab = keptTab();
+  const key = keyMinted(Date.now());
+  try {
+    await keepAged(files, key);
+    keptUpload(tab, key);
+    revise(tab, key, { kind: "retired-kind" });
+    const writes = new Writes(signedIn(), tab.page(), files);
+    writes.resume("alice");
+    await files.keepOnly("alice");
+    expect(tab.storage.getItem(slot(key))).not.toBeNull();
+    expect((await files.get(key))?.name).toBe("old.bin");
+    expect(writes.unreadable()).toMatchObject([{ key, reloadable: true }]);
+
+    expect(writes.discardUnreadable(slot(key))).toBe(true);
+    await until(
+      "the discarded upload's file to go",
+      async () => (await files.get(key)) === undefined
+    );
+    expect(tab.storage.getItem(slot(key))).toBeNull();
+  } finally {
+    await files.keepOnly(undefined);
+  }
+});
+
+test("a readable upload with an old file keeps its file across keepOnly and sends its bytes on Retry (old file)", async () => {
+  const files = indexedDbFiles();
+  const tab = keptTab();
+  const key = keyMinted(Date.now());
+  try {
+    await keepAged(files, key);
+    keptUpload(tab, key);
+    revise(tab, key, { pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1_000 });
+    const send = spyOn(api, "send").mockResolvedValue({} as never);
+    const writes = new Writes(signedIn(), tab.page(), files);
+    writes.resume("alice");
+    await until("the upload to be taken up", () => writes.rows().length === 1);
+    await files.keepOnly("alice");
+    expect(await files.get(key)).toBeDefined();
+    expect(send).not.toHaveBeenCalled();
+
+    writes.retry(row(writes)?.id ?? 0);
+    await until("the Retry to be sent", () => send.mock.calls.length === 1);
+    expect(send.mock.calls[0]?.[1].key).toBe(key);
+    expect([...new Uint8Array(await uploadedBy(send).arrayBuffer())]).toEqual([0x6b, 0x00, 0xff]);
+  } finally {
+    await files.keepOnly(undefined);
+  }
+});
+
+test("a second tab of the same login sweeps no old file that the first tab's kept write names (old file)", async () => {
+  const files = indexedDbFiles();
+  const first = keptTab();
+  const key = keyMinted(Date.now());
+  try {
+    await keepAged(files, key);
+    keptUpload(first, key);
+    revise(first, key, { pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1_000 });
+    const second = new Writes(signedIn(), keptTab().page(), files);
+    second.resume("alice");
+    await files.keepOnly("alice");
+    expect(await files.get(key)).toBeDefined();
+
+    const writes = new Writes(signedIn(), first.page(), files);
+    writes.resume("alice");
+    await until("the first tab's upload to be taken up", () => writes.rows().length === 1);
+    expect(writes.rows()).toMatchObject([{ key, status: "refused" }]);
+  } finally {
+    await files.keepOnly(undefined);
+  }
+});
+
+/** A quiet read mark pressed in `writes` whose attempts go through `attempt`, under `key` where
+ *  one is named. */
+function quietMark(
+  writes: Writes,
+  attempt: (bounds: WriteBounds) => Promise<unknown>,
+  key?: string
+) {
+  return writes.run({
+    detail: null,
+    key,
+    kind: plainWrite,
+    label: "Read mark",
+    method: "PATCH",
+    presentation: "quiet",
+    write: (bounds) => {
+      bounds.sent?.(patch);
+      return attempt(bounds);
+    },
+  });
+}
+
+test("an old quiet write resumes and sends once under its key", async () => {
+  const tab = keptTab();
+  const key = keyMinted(Date.now());
+  keptEntry(tab, key, { status: "sending" });
+  revise(tab, key, {
+    presentation: "quiet",
+    pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 60_000,
+  });
+  const send = spyOn(api, "send").mockResolvedValue({} as never);
+  const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+  writes.resume("alice");
+  await settle();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0]?.[1].key).toBe(key);
+  expect(writes.rows()).toEqual([]);
+  expect(tab.kept(key)).toBeUndefined();
+});
+
+test("an old quiet write in the page past IDEMPOTENCY_KEY_TTL_MS goes on under a new key and lands once", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    // A key that Dispatch forgets five seconds after the press.
+    const old = keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS + 5_000);
+    const keys: string[] = [];
+    const second = Promise.withResolvers<unknown>();
+    const landed = quietMark(
+      writes,
+      (bounds) => {
+        keys.push(bounds.key);
+        return bounds.key === old ? Promise.reject(dropped()) : second.promise;
+      },
+      old
+    );
+    await settle();
+    expect(tab.kept(old)).toMatchObject({ presentation: "quiet" });
+
+    await tick(10_000);
+    const next = keys.at(-1) ?? "";
+    expect(next).not.toBe(old);
+    expect(tab.kept(old)).toBeUndefined();
+    expect(tab.kept(next)).toMatchObject({ presentation: "quiet" });
+    expect(writes.rows()).toMatchObject([{ key: next }]);
+
+    second.resolve({ read: true });
+    expect(await landed).toEqual({ read: true });
+    expect(writes.rows()).toEqual([]);
+    expect(tab.kept(next)).toBeUndefined();
+    const send = spyOn(api, "send").mockResolvedValue({} as never);
+    storeOf(tab).writes.resume("alice");
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+test("an old quiet write whose move to a new key cannot be saved keeps its old record, and a reload before the answer takes it up", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const unload = new UnloadTarget();
+    const writes = new Writes(signedIn(), tab.page(unload), memoryFiles());
+    const old = keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS + 5_000);
+    const keys: string[] = [];
+    void quietMark(
+      writes,
+      (bounds) => {
+        keys.push(bounds.key);
+        return bounds.key === old ? Promise.reject(dropped()) : noAnswer;
+      },
+      old
+    ).catch(() => {});
+    await settle();
+    const before = tab.storage.getItem(slot(old));
+    spyOn(tab.storage, "setItem").mockImplementation(refuseKeep);
+    await tick(10_000);
+    expect(keys.at(-1)).not.toBe(old);
+    expect(tab.storage.getItem(slot(old))).toBe(before);
+    expect(row(writes)).toMatchObject({ storageRefused: false });
+    expect(unload.asks()).toBe(false);
+
+    const send = spyOn(api, "send").mockReturnValue(noAnswer);
+    new Writes(signedIn(), tab.page(), memoryFiles()).resume("alice");
+    await settle();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]?.[1].key).not.toBe(old);
+  });
+});
+
+test("an old quiet write resumed after IDEMPOTENCY_KEY_TTL_MS goes on under a new key and lands once", async () => {
+  const tab = keptTab();
+  const old = keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS - 1_000);
+  keptEntry(tab, old, { status: "sending" });
+  revise(tab, old, { carried: "PATCH", presentation: "quiet" });
+  const send = spyOn(api, "send").mockResolvedValue({} as never);
+  const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+  writes.resume("alice");
+  await settle();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0]?.[1].key).not.toBe(old);
+  expect(writes.rows()).toEqual([]);
+  expect(tab.kept(old)).toBeUndefined();
 });

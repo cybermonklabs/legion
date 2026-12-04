@@ -93,6 +93,7 @@ function AnswerSurface({
 }): ReactNode {
   const write = useInboxAnswerWrite(writes, ASK.id, {
     label: () => "Answer",
+    what: "your answer",
     method: "POST",
     write: () => answered,
   });

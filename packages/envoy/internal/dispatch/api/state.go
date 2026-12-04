@@ -165,11 +165,11 @@ func (s *server) writeUserIssueState(ctx context.Context, actor model.Actor, key
 	return value, nil
 }
 
-// writeUserIssueStateIn writes, in tx, the fields input names onto actor's state for the issue key
-// names, each replacing the stored one, and answers the state as it now stands and the
-// user_state.updated the write announces, for its caller to append: the work of PUT
-// /api/v1/me/issues/{key}/state and of an issue mark's write under /api/v2 once each has read its
-// body and its caller. A seq that is not above the stored one is a *userStateStale.
+// writeUserIssueStateIn updates the fields input names on actor's state for the issue key names,
+// advancing last_read_seq only when input moves it forward. It returns the updated state and the
+// user_state.updated event for its caller to append. PUT /api/v1/me/issues/{key}/state and the issue
+// mark under /api/v2 call it after reading the body and identifying the caller. An input seq at or
+// below the stored seq returns *userStateStale.
 func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput) (userIssueState, model.Event, error) {
 	// The read phase holds no transaction id (INFRA-636). The issue's project is read first and
 	// plainly: it names the owner whose lock the event's append would otherwise be the first to
@@ -216,7 +216,7 @@ func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	if input.Pinned != nil {
 		value.Pinned = *input.Pinned
 	}
-	if input.LastReadSeq != nil {
+	if input.LastReadSeq != nil && *input.LastReadSeq > value.LastReadSeq {
 		value.LastReadSeq = *input.LastReadSeq
 	}
 	if input.Dismissed != nil {
@@ -249,7 +249,8 @@ func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 		insert into user_issue_state (login, issue_key, pinned, last_read_seq, dismissed, seq)
 		values ($1, $2, $3, $4, $5, $6)
 		on conflict (login, issue_key) do update set
-			pinned = excluded.pinned, last_read_seq = excluded.last_read_seq,
+			pinned = excluded.pinned,
+			last_read_seq = greatest(user_issue_state.last_read_seq, excluded.last_read_seq),
 			dismissed = excluded.dismissed, seq = excluded.seq
 	`, actor.ID, key, value.Pinned, value.LastReadSeq, encodedDismissed, value.Seq); err != nil {
 		return userIssueState{}, model.Event{}, err

@@ -23,6 +23,7 @@ import type {
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
 import { ProjectsSection } from "./ProjectsSection";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -738,7 +739,7 @@ test("a new project the reader stopped says Retry makes it again, not that it fa
 // The row reads its refusal from the mutation cache, not from the write's own result, so a save
 // the reader stopped reaches it by that road: the row says the save may have been made and what
 // its Retry does, not that it failed.
-test("a default assignee save the reader stopped says Retry makes it again, not that it failed", async () => {
+async function checkStoppedAssigneeSave(action?: "discard" | "retry") {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
@@ -770,6 +771,33 @@ test("a default assignee save the reader stopped says Retry makes it again, not 
         stopped: new SendStoppedError(),
       })
     );
+    if (action === undefined) return;
+    const writes = writesOf(queryClient);
+    const [stopped] = writes.rows();
+    if (stopped?.status !== "refused") throw new Error("No stopped assignee save");
+    expect(stopped.claimed).toBe(false);
+    expect(stopped.refusal).toBeInstanceOf(SendStoppedError);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+
+    if (action === "discard") {
+      act(() => expect(writes.discard(stopped.id)).toBe(true));
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(writes.rows()).toEqual([]);
+    } else {
+      const answer = Promise.withResolvers<ProjectDefaultAssignee>();
+      const before = putDefault.mock.calls.length;
+      putDefault.mockReturnValueOnce(answer.promise);
+      act(() => writes.retry(stopped.id));
+      await tick(0);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(writes.rows()).toEqual([
+        expect.objectContaining({ id: stopped.id, status: "sending" }),
+      ]);
+      expect(putDefault).toHaveBeenCalledTimes(before + 1);
+      await act(async () => answer.resolve({ assignee: "alice@example.com", project: "CORE" }));
+    }
   } finally {
     realClock();
     cleanup();
@@ -779,4 +807,11 @@ test("a default assignee save the reader stopped says Retry makes it again, not 
     listUsers.mockRestore();
     putDefault.mockRestore();
   }
-});
+}
+
+test("a default assignee save the reader stopped says Retry makes it again, not that it failed", () =>
+  checkStoppedAssigneeSave());
+test("a stopped write stays kept and Discard in Pending changes ends the project setting's note", () =>
+  checkStoppedAssigneeSave("discard"));
+test("a stopped write stays kept and a Retry in Pending changes ends the project setting's note before its answer arrives", () =>
+  checkStoppedAssigneeSave("retry"));

@@ -86,14 +86,18 @@ const markText = "A mark is the caller's own state on one object, a field that i
 	"message (id the root of a direct conversation); ask snoozed_until"
 
 // markWriteText is what mark writes say of the fields a kind takes and their rules.
-const markWriteText = "issue: each field replaces the stored " +
-	"one (last_read_seq from 0 to 2147483647, the largest event position the store holds), and a seq not above the " +
-	"stored one is 409 STATE_STALE with the stored mark as " +
-	"state; every write appends user_state.updated. agent, " +
+const markWriteText = "issue: last_read_seq moves forward only and ranges from 0 to 2147483647 " +
+	"(the largest event position the store holds). A lower mark keeps the stored position. " +
+	"Other fields replace their stored values. A seq not above the stored one is 409 STATE_STALE with the stored mark as state. " +
+	"Every issue write appends user_state.updated. A mark that moves no position leaves last_read_seq out of the " +
+	"changed list of its user_state.updated event. agent, " +
 	"at least one: cleared_before replaces, read_through moves forward only, each RFC3339 and no more than a minute " +
 	"ahead of the server, read_replies marks the session's own replies read by id, and pinned pins the session to the " +
-	"caller's sidebar or unpins it. document read_version: replaces, from 0 to 2147483647 (the largest version " +
-	"number the store holds). thread, at least one of " +
+	"caller's sidebar or unpins it. document: read_version moves forward only and ranges from 0 to 2147483647 " +
+	"(the largest version number the store holds). A lower mark keeps the stored version and its read_at. " +
+	"A mark at or above the stored version refreshes read_at. " +
+	"For issue and document marks, the single-target PATCH returns the stored mark. " +
+	"After a bulk PATCH, GET /api/v2/me/marks/{kind}/{id} returns it. thread, at least one of " +
 	"read_through and dismissed: read_through moves forward only, and dismissed true, which takes the version " +
 	"GET /api/v2/me/threads answered for the thread, takes it out of the Inbox and marks it read only while that " +
 	"version is still the thread's, so a dismissal buries no write nobody has read; dismissed false puts it back. " +

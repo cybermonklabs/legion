@@ -322,6 +322,7 @@ export function AskRecipients({
     write: (press: { askId: string; sessionId: string }, bounds) =>
       removedEvenIfGone(removeFollower(press.askId, press.sessionId, bounds), isFollowerNotFound),
     label: (press) => `${text.sessionText(press.sessionId, undefined)} taken off this ask`,
+    what: "the unfollow",
     onMutate: pressOfWrite,
     onSuccess: (_result, press, writePress: WritePress) =>
       holdUnfollowThrough(
@@ -345,6 +346,7 @@ export function AskRecipients({
     },
     label: (press) =>
       `${text.sessionText(press.sessionId, subscribers.find((row) => row.session_id === press.sessionId)?.title)} unsubscribed from ${press.subscription?.label ?? "this ask"}`,
+    what: "the unsubscribe",
     onMutate: pressOfWrite,
     onSuccess: (_result, press, writePress: WritePress) =>
       holdUnsubscribeThrough(

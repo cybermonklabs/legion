@@ -6,10 +6,10 @@ import {
   QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
-import { act, render, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
-import { onFakeClock, settle } from "../../__tests__/fake-clock";
+import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { type KeptTab, keptTab, keyMinted, UnloadTarget } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -23,9 +23,10 @@ import {
   SendExpiredError,
   SendStoppedError,
 } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { carriedIdsOf } from "./block-spans";
-import { type HeldSend, type HeldSends, heldSends, stoppable } from "./held-sends";
+import { type HeldSend, type HeldSends, heldSends, stoppable, useHeldSend } from "./held-sends";
 import { agentKey, agentSend, heldOf, request, signedIn, verdict } from "./held-sends-fixture";
 import { PendingSendTurn } from "./PendingSendTurn";
 import { type SentRequest, saveCommentEdit } from "./send-request";
@@ -393,9 +394,10 @@ test("a send kept with its edit as a bare comment id still restores", async () =
 // A comment on a statement keeps the statement's row beside its document and its words across a
 // reload, so the issue page's box that mounts again over the send lands the comment on that row.
 // A record whose statement is no statement - a document that is no string, or no row - is
-// dropped as every malformed record is, rather than restored and sent again with an anchor the
-// server cannot read, or held on a statement the page cannot land on.
-test("a held statement keeps its row across a reload, and a record with a malformed statement is dropped", async () => {
+// no write this build can take up, as every record its kind rejects is: it is not restored or
+// sent again with an anchor the server cannot read, or held on a statement the page cannot land
+// on, and stays in storage under the store's unreadable writes until the reader discards it.
+test("a held statement keeps its row across a reload, and a record with a malformed statement stays in storage unreadable", async () => {
   const tab = keptTab();
   const createComment = spyOn(api, "createComment").mockReturnValue(
     Promise.withResolvers<Comment>().promise
@@ -429,9 +431,15 @@ test("a held statement keeps its row across a reload, and a record with a malfor
     expect(after.get(keyOf("send-whole"))?.request.statement).toEqual(statement);
     for (const sendKey of Object.keys(malformed)) {
       expect(after.get(keyOf(sendKey)), sendKey).toBeUndefined();
-      expect(tab.kept(sendKey), sendKey).toBeUndefined();
+      expect(tab.kept(sendKey), sendKey).toBeDefined();
     }
-    // Each press went out once, and no dropped record went out again.
+    expect(
+      writes
+        .unreadable()
+        .map((unread) => unread.key)
+        .sort()
+    ).toEqual(Object.keys(malformed).sort());
+    // Each press went out once, and no unreadable record went out again.
     expect(createComment).toHaveBeenCalledTimes(3);
   } finally {
     createComment.mockRestore();
@@ -443,9 +451,9 @@ test("a held statement keeps its row across a reload, and a record with a malfor
 // box that mounts again over the send after a reload takes those out when the reply ends, and no
 // link the reader wrote; the request goes out with the body alone. A record kept before the box
 // kept them holds none and loads with none. A record whose mentions are not mentions - a target
-// that is no string - is dropped as every malformed record is, rather than restored for the box
-// to read.
-test("a held reply keeps the mentions its box wrote across a reload, one kept without them loads with none, and one with malformed ones is dropped", async () => {
+// that is no string - is no write this build can take up, as every record its kind rejects is:
+// it is not restored for the box to read, and stays in storage unreadable.
+test("a held reply keeps the mentions its box wrote across a reload, one kept without them loads with none, and one with malformed ones stays in storage unreadable", async () => {
   const tab = keptTab();
   const createComment = spyOn(api, "createComment").mockReturnValue(
     Promise.withResolvers<Comment>().promise
@@ -487,7 +495,8 @@ test("a held reply keeps the mentions its box wrote across a reload, one kept wi
     expect(after.get(keyOf("send-unseeded"))?.status).toBe("refused");
     expect(after.get(keyOf("send-unseeded"))?.request.seeds).toBeUndefined();
     expect(after.get(keyOf("send-malformed"))).toBeUndefined();
-    expect(tab.kept("send-malformed")).toBeUndefined();
+    expect(tab.kept("send-malformed")).toBeDefined();
+    expect(writes.unreadable().map((unread) => unread.key)).toEqual(["send-malformed"]);
     // Each press went out once, with the body alone: the mentions are the page's own.
     expect(createComment).toHaveBeenCalledTimes(3);
     expect(createComment.mock.calls[0]?.[1]).toEqual({
@@ -1071,8 +1080,8 @@ test("a send whose key has run out says so on its turn, with Retry and Discard",
   });
 });
 
-// A Retry under the refused send's key is a press of its own: the entry that carried the first
-// request is gone (`Writes.supersede`), and the one that replaces it has sent nothing and holds
+// A Retry under the refused send's key is a press of its own that takes the refused send's place
+// (`WriteSpec.replaces`): it starts as a write that has sent what the refused one sent, and holds
 // no request of its own, so nothing in that entry says its key has already carried a message. The
 // store keeps what the key carried beside the write (`KeptWrite.carried`), so a page a reload
 // brings back decides as the page that pressed it does: a Retry still waiting its turn when the
@@ -1152,9 +1161,194 @@ test("a send re-pressed under its key sends nothing under it after a reload", as
       // on the Retry the reader pressed over that refusal, which goes under a key of its own.
       expect(sentAfterTheWait).toBe(0);
       expect(refused?.status === "refused" && refused.refusal).toBeInstanceOf(SendExpiredError);
-      // The Retry is kept as a write that has sent nothing and holds no request of its own, and
-      // with the method its key carried all the same.
-      expect(kept).toMatchObject({ carried: "POST", request: null, sent: false });
+      // The Retry is kept as a write that holds no request of its own, with what the refused one
+      // sent and the method its key carried.
+      expect(kept).toMatchObject({ carried: "POST", request: null, sent: true });
     }
   });
+});
+
+/** A page of `tab` that sent `agentSend` while every attempt ends without Dispatch's verdict, left
+ *  it out past its deadline and stopped it, as Stop trying does. Needs the fake clock. */
+async function stoppedSend(tab: KeptTab, unload?: EventTarget) {
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(
+    new ApiError(503, { code: "UNAVAILABLE", error: "down" })
+  );
+  const page = heldOf(tab, signedIn(), unload);
+  page.held.send(agentKey, agentSend);
+  for (let left = SEND_DEADLINE_MS + 1_000; left > 0; left -= 500) {
+    jest.advanceTimersByTime(500);
+    await settle();
+  }
+  expect(page.held.stop(agentKey)).toBe(true);
+  await settle();
+  jest.advanceTimersByTime(60_000);
+  await settle();
+  return { ...page, createAgentMessage };
+}
+
+const refusedByStop = { refusal: { kind: "stopped" }, status: "refused" };
+
+/** A `setItem` that the browser refuses, as a full or blocked storage does. */
+function refuseKeep(): never {
+  throw new DOMException("Storage refused the write", "QuotaExceededError");
+}
+
+// The reader stopped a send, so it may have been delivered: it stays kept under its key, never
+// claimed, and a reload brings it back refused for the shell's Retry, which sends it under its
+// own key, or its Discard.
+test("a stopped write stays kept as a composer send and after a reload shows in the indicator with Retry under its key and Discard", async () => {
+  await onFakeClock(async () => {
+    for (const action of ["Retry", "Discard"] as const) {
+      const tab = keptTab();
+      const unload = new UnloadTarget();
+      const first = await stoppedSend(tab, unload);
+      try {
+        const { sendKey: key } = agentSend;
+        expect(first.writes.rows()).toMatchObject([{ claimed: false, key, status: "refused" }]);
+        expect(tab.kept(key)).toMatchObject({ state: refusedByStop });
+        expect(unload.asks()).toBe(true);
+
+        const calls = first.createAgentMessage.mock.calls.length;
+        const afterUnload = new UnloadTarget();
+        const reloaded = heldOf(tab, signedIn(), afterUnload);
+        reloaded.writes.resume("alice");
+        await settle();
+        expect(first.createAgentMessage).toHaveBeenCalledTimes(calls);
+        const [stopped] = reloaded.writes.rows();
+        expect(stopped).toMatchObject({ claimed: false, key, kind: "composer", status: "refused" });
+        expect(stopped?.status === "refused" && stopped.refusal).toBeInstanceOf(SendStoppedError);
+        expect(afterUnload.asks()).toBe(true);
+
+        if (action === "Retry") {
+          first.createAgentMessage.mockResolvedValue(sentMessage);
+          reloaded.writes.retry(stopped?.id ?? 0);
+          await settle();
+          expect(first.createAgentMessage).toHaveBeenCalledTimes(calls + 1);
+          expect(first.createAgentMessage.mock.calls.at(-1)?.[2].key).toBe(key);
+          expect(reloaded.writes.rows()).toEqual([]);
+        } else {
+          expect(reloaded.writes.discard(stopped?.id ?? 0)).toBe(true);
+          expect(afterUnload.asks()).toBe(false);
+        }
+        expect(tab.kept(key)).toBeUndefined();
+      } finally {
+        first.createAgentMessage.mockRestore();
+        tab.close();
+      }
+    }
+  });
+});
+
+// The composer that pressed the send need not be there when the stop settles: the store holds the
+// send, so the shell's line shows it with Retry and Discard whatever its composer does.
+test("a stopped write stays kept as a composer send whose composer went before the stop settled, and shows in Pending changes with Retry and Discard", async () => {
+  await onFakeClock(async () => {
+    const answer = Promise.withResolvers<Message>();
+    const createAgentMessage = spyOn(api, "createAgentMessage").mockReturnValue(answer.promise);
+    const client = signedIn();
+    const held = heldSends(client);
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children);
+    let unmountComposer: (() => void) | undefined;
+    let unmountIndicator: (() => void) | undefined;
+    try {
+      const composer = renderHook(() => useHeldSend(agentKey), { wrapper });
+      unmountComposer = composer.unmount;
+      const indicator = render(createElement(PendingWritesIndicator), { wrapper });
+      unmountIndicator = indicator.unmount;
+      act(() => expect(held.send(agentKey, agentSend)).toBe(true));
+      await tick(SEND_DEADLINE_MS + 1_000);
+      expect(composer.result.current?.status).toBe("late");
+      act(() => expect(held.stop(agentKey)).toBe(true));
+      // The composer goes while the attempt in flight is still out.
+      unmountComposer();
+      unmountComposer = undefined;
+      await act(async () =>
+        answer.reject(
+          new NetworkError("/api/v1/agents/planner-session/messages", new TypeError("x"))
+        )
+      );
+      await tick(0);
+      const slot = `dispatch.write:${agentSend.sendKey}`;
+      expect(JSON.parse(sessionStorage.getItem(slot) ?? "null")).toMatchObject({
+        state: refusedByStop,
+      });
+      expect(held.get(agentKey)?.status).toBe("refused");
+      expect(screen.getByRole("button", { name: "Discard" })).toBeVisible();
+      const retry = screen.getByRole("button", { name: "Retry" });
+      const attempts = createAgentMessage.mock.calls.length;
+      createAgentMessage.mockResolvedValue(sentMessage);
+      act(() => retry.click());
+      await tick(0);
+      expect(createAgentMessage).toHaveBeenCalledTimes(attempts + 1);
+      expect(createAgentMessage.mock.calls.at(-1)?.[2].key).toBe(agentSend.sendKey);
+      expect(held.get(agentKey)).toBeUndefined();
+      expect(sessionStorage.getItem(slot)).toBeNull();
+    } finally {
+      unmountComposer?.();
+      unmountIndicator?.();
+      createAgentMessage.mockRestore();
+    }
+  });
+});
+
+// A Retry takes the refused send's place (`WriteSpec.replaces`) and never forgets its record first:
+// where the browser refuses to keep the Retry, the stopped record stays, shows no "a reload loses
+// it", and a reload before the answer brings the send back under its key. The refused send's row
+// goes with no outcome told, since the reader discarded nothing.
+test("a stopped write stays kept as a composer send when its unedited Retry fails to keep, and a reload before the answer brings it back under its key", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const first = await stoppedSend(tab);
+    try {
+      const { sendKey: key } = agentSend;
+      const outcomes: string[] = [];
+      first.held.onOutcome(({ kind }) => outcomes.push(kind));
+      const setItem = spyOn(tab.storage, "setItem").mockImplementation(refuseKeep);
+      first.createAgentMessage.mockReturnValue(Promise.withResolvers<Message>().promise);
+      retryHeld(first.held, agentKey);
+      await settle();
+      expect(first.createAgentMessage.mock.calls.at(-1)?.[2].key).toBe(key);
+      expect(outcomes).toEqual([]);
+      expect(tab.kept(key)).toMatchObject({ state: refusedByStop });
+      expect(first.writes.rows()).toMatchObject([{ key, storageRefused: false }]);
+      setItem.mockRestore();
+
+      const calls = first.createAgentMessage.mock.calls.length;
+      const reloaded = heldOf(tab);
+      reloaded.writes.resume("alice");
+      await settle();
+      expect(first.createAgentMessage).toHaveBeenCalledTimes(calls);
+      expect(reloaded.writes.rows()).toMatchObject([{ claimed: false, key, status: "refused" }]);
+    } finally {
+      first.createAgentMessage.mockRestore();
+      tab.close();
+    }
+  });
+});
+
+// The shell's Retry of a composer send is the composer's own Retry body: it sends the draft the
+// composer kept over the refusal, under a key of its own, since Dispatch's verdict is on the old one.
+test("the shell's Retry of a composer send carries the draft the composer kept over the refusal", async () => {
+  const tab = keptTab();
+  const createAgentMessage = spyOn(api, "createAgentMessage")
+    .mockRejectedValueOnce(verdict)
+    .mockResolvedValue(sentMessage);
+  const { held, writes } = heldOf(tab);
+  try {
+    held.send(agentKey, agentSend);
+    await waitFor(() => expect(held.get(agentKey)?.status).toBe("refused"));
+    held.keep(agentKey, {
+      ask: agentSend.ask,
+      draft: { ...agentSend.draft, body: "Status, now" },
+    });
+    writes.retry(writes.rows()[0]?.id ?? 0);
+    await waitFor(() => expect(writes.rows()).toEqual([]));
+    expect(createAgentMessage.mock.calls[1]?.[1].body).toBe("Status, now");
+    expect(createAgentMessage.mock.calls[1]?.[2].key).not.toBe(agentSend.sendKey);
+  } finally {
+    createAgentMessage.mockRestore();
+    tab.close();
+  }
 });

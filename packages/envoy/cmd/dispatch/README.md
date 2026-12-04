@@ -6705,6 +6705,40 @@ Each item below names a path with its method and identity, then its purpose.
   it never moves back, a value more than a minute ahead of the server is `400 INVALID_STATE`, and a non-uuid id is `400 THREAD_ID_INPUT`.
   Answers `204`, writing nothing for a thread the caller never wrote in.
 
+- `/api/v1/me/issues/{key}/state` (PUT; cookie, trusted header, or bearer; needs the `person` scope)
+
+  The caller's `last_read_seq` moves forward only.
+  A lower mark keeps the stored position and returns it.
+  A mark that moves no position leaves `last_read_seq` out of the `changed` list of its `user_state.updated` event.
+  The rules for `pinned`, `dismissed` and `seq` are the same whether or not the position moves.
+
+- `/api/v1/me/documents/{id}/read` (PUT; cookie, trusted header, or bearer; needs the `person` scope)
+
+  The caller's `version` moves forward only.
+  A lower mark keeps the stored version and its `read_at`.
+  A mark at or above the stored version refreshes `read_at`.
+  The response returns the stored read.
+
+- `/api/v2/me/marks/{kind}/{id}` (PATCH; cookie, trusted header, or bearer; needs the `person` scope)
+
+  An issue's `last_read_seq` moves forward only.
+  A lower mark keeps the stored position.
+  An issue mark that moves no position leaves `last_read_seq` out of the `changed` list of its `user_state.updated` event.
+  A document's `read_version` moves forward only.
+  A lower mark keeps the stored version and its `read_at`.
+  A mark at or above the stored version refreshes `read_at`.
+  The PATCH returns the stored mark.
+
+- `/api/v2/me/marks` (PATCH; cookie, trusted header, or bearer; needs the `person` scope)
+
+  An issue item's `last_read_seq` moves forward only.
+  A lower mark keeps the stored position.
+  An issue mark that moves no position leaves `last_read_seq` out of the `changed` list of its `user_state.updated` event.
+  A document item's `read_version` moves forward only.
+  A lower mark keeps the stored version and its `read_at`.
+  A mark at or above the stored version refreshes `read_at`.
+  The PATCH returns the number of items written as `updated`, and `GET /api/v2/me/marks/{kind}/{id}` returns the stored mark for an item.
+
 - `/api/v1/me/inbox/read` (POST; cookie, trusted header, or bearer; needs the `person` scope)
 
   Mark every unread Inbox thread read in one write:

@@ -1,16 +1,25 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the pastes below carry a file, which user-event has no form for
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { endAsAReload } from "../../__tests__/draft-matrix-fixture";
+import { jump, realClock, tick } from "../../__tests__/fake-clock";
+import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import {
+  SEND_DEADLINE_MS,
+  SendExpiredError,
+  SendStoppedError,
+  stoppedWriteNote,
+} from "../writes/keyed-write";
+import { resetWriteStorage } from "../writes/write-storage";
 import { writesOf } from "../writes/write-store";
 import {
   ArtifactDropZone,
@@ -171,6 +180,20 @@ function expectTheStoppedPressAgain(
   expect(ownerArtifactText).toHaveBeenCalledTimes(1);
 }
 
+/** Holds the answer until the press has sent its request, then gives it inside `act`. */
+async function answerNextUpload(
+  upload: Mock<typeof api.uploadArtifact>,
+  press: () => Promise<void> | void
+): Promise<void> {
+  const calls = upload.mock.calls.length;
+  const answer = Promise.withResolvers<typeof UPLOADED>();
+  upload.mockReturnValueOnce(answer.promise);
+  await press();
+  await untilAttempted(upload, calls + 1);
+  await act(async () => answer.resolve(UPLOADED));
+  await tick(0);
+}
+
 // A press the reader stopped is no verdict: it may have reached Dispatch, which answers its key
 // with what it did there. So the press made again goes under that key, and the key covers the
 // whole body, the `precondition` field included - a press that read the token afresh would read
@@ -205,10 +228,9 @@ test("pressing Upload again after a stopped press sends that press's base under 
     expect(screen.getByRole("alert")).not.toBeNull();
     const stopped = uploadArtifact.mock.calls.length;
 
-    uploadArtifact.mockResolvedValue(UPLOADED);
-    await user.click(screen.getByRole("button", { name: "Upload" }));
-    await untilAttempted(uploadArtifact, stopped + 1);
-    await tick(1_000);
+    await answerNextUpload(uploadArtifact, () =>
+      user.click(screen.getByRole("button", { name: "Upload" }))
+    );
 
     expectTheStoppedPressAgain(uploadArtifact, ownerArtifactText, stopped);
   } finally {
@@ -248,10 +270,9 @@ test("pressing Upload again after a stopped press sends that press's summary, no
     await stopTheLateWrite(view.queryClient);
     const stopped = uploadArtifact.mock.calls.length;
 
-    uploadArtifact.mockResolvedValue(UPLOADED);
-    await user.click(screen.getByRole("button", { name: "Upload" }));
-    await untilAttempted(uploadArtifact, stopped + 1);
-    await tick(1_000);
+    await answerNextUpload(uploadArtifact, () =>
+      user.click(screen.getByRole("button", { name: "Upload" }))
+    );
 
     expect(uploadArtifact).toHaveBeenCalledTimes(stopped + 1);
     const first = uploadArtifact.mock.calls[0];
@@ -296,10 +317,9 @@ test("a stopped press holds the summary field at its own summary, and Upload sen
     expect(summary).toHaveValue("First draft");
     expect(summary).toBeDisabled();
 
-    uploadArtifact.mockResolvedValue(UPLOADED);
-    await user.click(screen.getByRole("button", { name: "Upload" }));
-    await untilAttempted(uploadArtifact, stopped + 1);
-    await tick(1_000);
+    await answerNextUpload(uploadArtifact, () =>
+      user.click(screen.getByRole("button", { name: "Upload" }))
+    );
 
     expect(uploadArtifact).toHaveBeenCalledTimes(stopped + 1);
     const first = uploadArtifact.mock.calls[0];
@@ -360,13 +380,12 @@ test("pressing Upload again after a stopped press sends that press's summary, wh
     await stopTheLateWrite(view.queryClient);
     const stopped = uploadArtifact.mock.calls.length;
 
-    uploadArtifact.mockResolvedValue(UPLOADED);
-    act(() => {
-      upload?.confirm();
-      upload?.setSummary("Second thoughts");
+    await answerNextUpload(uploadArtifact, async () => {
+      await act(async () => {
+        upload?.confirm();
+        upload?.setSummary("Second thoughts");
+      });
     });
-    await untilAttempted(uploadArtifact, stopped + 1);
-    await tick(1_000);
 
     expect(uploadArtifact).toHaveBeenCalledTimes(stopped + 1);
     const first = uploadArtifact.mock.calls[0];
@@ -417,15 +436,14 @@ test("pressing Upload again after a stopped press sends the name that press sent
     await stopTheLateWrite(view.queryClient);
     const stopped = uploadArtifact.mock.calls.length;
 
-    uploadArtifact.mockResolvedValue(UPLOADED);
     view.rerender(
       <QueryClientProvider client={view.queryClient}>
         <NamedHarness name="Release notes" />
       </QueryClientProvider>
     );
-    await user.click(screen.getByRole("button", { name: "Upload" }));
-    await untilAttempted(uploadArtifact, stopped + 1);
-    await tick(1_000);
+    await answerNextUpload(uploadArtifact, () =>
+      user.click(screen.getByRole("button", { name: "Upload" }))
+    );
 
     expect(uploadArtifact).toHaveBeenCalledTimes(stopped + 1);
     const first = uploadArtifact.mock.calls[0];
@@ -587,14 +605,13 @@ test("a draft's Retry after a stopped upload sends that press's base under its k
     const file = new File(["content"], "notes.md", { type: "text/markdown" });
     // user-event's paste carries text, never the file this field uploads.
     fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [file] } });
-    // The base is read before the write is made, so the write's own deadline starts here.
-    await tick(1_000);
+    await untilAttempted(uploadArtifact, 1);
     await stopTheLateWrite(view.queryClient);
     const stopped = uploadArtifact.mock.calls.length;
 
-    uploadArtifact.mockResolvedValue(UPLOADED);
-    await user.click(screen.getByRole("button", { name: "Retry" }));
-    await tick(1_000);
+    await answerNextUpload(uploadArtifact, () =>
+      user.click(screen.getByRole("button", { name: "Retry" }))
+    );
 
     expectTheStoppedPressAgain(uploadArtifact, ownerArtifactText, stopped);
   } finally {
@@ -604,6 +621,115 @@ test("a draft's Retry after a stopped upload sends that press's base under its k
     realClock();
   }
 });
+
+test.each([
+  ["whose key is spent", false],
+  ["whose attempt ends with its key spent", true],
+] as const)(
+  "a stopped draft upload %s is replaced by the Retry its expired note offers: after the Retry lands and the page reloads, no old row stays and nothing is sent again",
+  async (_name, expiresWhileOut) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const ownerArtifactText = spyOn(api, "ownerArtifactText")
+      .mockResolvedValueOnce({
+        markdown: "# Notes\n",
+        token: "sha256:chosen",
+        version: 1,
+        unsettled: false,
+      })
+      .mockResolvedValue({
+        markdown: "# Notes\n",
+        token: "sha256:current",
+        version: 2,
+        unsettled: false,
+      });
+    const send = spyOn(api, "send").mockResolvedValue(UPLOADED as never);
+    const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(
+      (_owner, _input, bounds) => {
+        bounds.sent?.({ method: "POST", path: "/api/v1/issues/CORE-1/artifacts" });
+        return Promise.reject(unreachable);
+      }
+    );
+    let view = renderWith(<DraftHarness />);
+    try {
+      const file = new File(["content"], "notes.md", { type: "text/markdown" });
+      await act(async () => {
+        // user-event's paste carries text, never the file this field uploads.
+        fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [file] } });
+      });
+      await untilAttempted(uploadArtifact, 1);
+      const firstKey = uploadArtifact.mock.calls[0]?.[2].key;
+      if (expiresWhileOut) {
+        await jump(IDEMPOTENCY_KEY_TTL_MS);
+      } else {
+        await stopTheLateWrite(view.queryClient);
+        jest.setSystemTime(Date.now() + IDEMPOTENCY_KEY_TTL_MS);
+      }
+
+      expect(writesOf(view.queryClient).rows()).toEqual([
+        expect.objectContaining({
+          claimed: false,
+          key: firstKey,
+          refusal: expect.any(expiresWhileOut ? SendExpiredError : SendStoppedError),
+          status: "refused",
+        }),
+      ]);
+      expect(keptWrites()).toEqual([`dispatch.write:${firstKey}`]);
+      const attempts = uploadArtifact.mock.calls.length;
+      if (!expiresWhileOut) {
+        await user.click(screen.getByRole("button", { name: "Retry" }));
+        // The write asks the file store once, then Dispatch's key refuses it without a request.
+        await waitFor(() =>
+          expect(writesOf(view.queryClient).rows()).toEqual([
+            expect.objectContaining({
+              claimed: false,
+              key: firstKey,
+              refusal: expect.any(SendExpiredError),
+              status: "refused",
+            }),
+          ])
+        );
+        expect(uploadArtifact).toHaveBeenCalledTimes(attempts);
+        expect(ownerArtifactText).toHaveBeenCalledTimes(1);
+        expect(keptWrites()).toEqual([`dispatch.write:${firstKey}`]);
+      }
+      expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
+        stoppedWriteNote("the upload", "stored", {
+          method: "POST",
+          stopped: new SendExpiredError(),
+        })
+      );
+      await answerNextUpload(uploadArtifact, () =>
+        user.click(screen.getByRole("button", { name: "Retry" }))
+      );
+      await tick(0);
+      const retry = uploadArtifact.mock.calls.at(-1);
+      expect(retry?.[2].key).not.toBe(firstKey);
+      expect(retry?.[1].precondition).toEqual({ document: "sha256:current" });
+      expect(screen.getByTestId("draft")).toHaveTextContent("dispatch://CORE-1/artifact/notes-md");
+      expect(keptWrites()).toEqual([]);
+      expect(writesOf(view.queryClient).rows()).toEqual([]);
+
+      endAsAReload(() => {
+        view.unmount();
+        resetWriteStorage();
+      });
+      view = renderWith(<DraftHarness />);
+      act(() => writesOf(view.queryClient).resume("alice"));
+      await tick(0);
+      expect(writesOf(view.queryClient).rows()).toEqual([]);
+      expect(writesOf(view.queryClient).unreadable()).toEqual([]);
+      expect(uploadArtifact).toHaveBeenCalledTimes(attempts + 1);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      uploadArtifact.mockRestore();
+      ownerArtifactText.mockRestore();
+      send.mockRestore();
+      realClock();
+    }
+  }
+);
 
 // A press the reader stopped may have stored the file, so the row does not say the upload failed.
 // While that file is the staged one, Upload makes the stopped press again (`confirm`), and the
@@ -667,8 +793,7 @@ test("a draft's upload the reader stopped says Retry makes it again, not that it
     const file = new File(["content"], "notes.md", { type: "text/markdown" });
     // user-event's paste carries text, never the file this field uploads.
     fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [file] } });
-    // The base is read before the write is made, so the write's own deadline starts here.
-    await tick(1_000);
+    await untilAttempted(uploadArtifact, 1);
     await stopTheLateWrite(view.queryClient);
 
     // The alert's paragraph, without its Retry button's name.
@@ -712,10 +837,7 @@ test("a draft's Retry with two presses stopped sends the file whose refusal it s
     // their text as well as in their files.
     const chart = new File(["bytes"], "chart.png", { type: "image/png" });
     fireEvent.paste(screen.getByTestId("draft"), { clipboardData: { files: [notes, chart] } });
-    // Each press's deadline starts once its file is kept, and the second file is kept behind the
-    // first, so the window is crossed once for each of them.
-    await tick(1_000);
-    await tick(SEND_DEADLINE_MS + 1_000);
+    await untilAttempted(uploadArtifact, 2);
     await tick(SEND_DEADLINE_MS + 1_000);
     const rows = writesOf(view.queryClient).rows();
     expect(rows.map((row) => row.status)).toEqual(["late", "late"]);
@@ -732,9 +854,9 @@ test("a draft's Retry with two presses stopped sends the file whose refusal it s
     const key = uploadArtifact.mock.calls.find((call) => fileSent(call[1]) === chart)?.[2].key;
     const stopped = uploadArtifact.mock.calls.length;
 
-    uploadArtifact.mockResolvedValue(UPLOADED);
-    await user.click(screen.getByRole("button", { name: "Retry" }));
-    await tick(1_000);
+    await answerNextUpload(uploadArtifact, () =>
+      user.click(screen.getByRole("button", { name: "Retry" }))
+    );
 
     expect(uploadArtifact).toHaveBeenCalledTimes(stopped + 1);
     const again = uploadArtifact.mock.calls.at(-1);

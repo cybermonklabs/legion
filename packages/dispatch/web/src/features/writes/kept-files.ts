@@ -5,13 +5,9 @@
  * reload resumes the upload with it. A row holds the file's bytes, not the `File` itself - WebKit
  * stores no `File` and fails the write of a row holding one - with its name, type and
  * last-modified time beside them, from which `get` makes the `File` again. IndexedDB is the
- * origin's, not the tab's, so a row also names the login that pressed it and when: another
- * person's rows, and any older than a day (Dispatch forgets a key after `IDEMPOTENCY_KEY_TTL_MS`,
- * and a tab closed with an upload still kept leaves its row behind), are deleted as the page
- * resumes.
+ * origin's, not the tab's. The page sweeps other logins' rows, but cannot tell whether another
+ * tab of the same login still holds the write for an old file.
  */
-import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
-
 const DATABASE = "dispatch-kept-files";
 const STORE = "files";
 
@@ -20,7 +16,6 @@ const STORE = "files";
 interface KeptFileRow {
   readonly key: string;
   readonly login: string;
-  readonly at: number;
   readonly bytes: ArrayBuffer;
   readonly name: string;
   readonly type: string;
@@ -29,18 +24,11 @@ interface KeptFileRow {
 
 /** A row the release before this one wrote, holding the `File` itself. Rows of this shape are
  *  still in the stores of readers who loaded that release, so they are read - a reader whose page
- *  reloads across the deploy resumes their upload - but none is ever written again.
- *
- *  This shape has an end, and `keepOnly` is what ends it: every load of the page sweeps each row
- *  of the signed-in person older than `IDEMPOTENCY_KEY_TTL_MS`, and every row of anyone else
- *  whatever its age. So the last row of this shape is gone one key lifetime after the release
- *  reaches a reader, at that reader's next load - and a store nobody opens again is read by
- *  nobody either. Once every reader has loaded the page once a day after the deploy, this
- *  interface, `fileFrom`'s `file` branch and `EitherKeptFileRow` can go together. */
+ *  reloads across the deploy resumes their upload - but none is ever written again. A tab can
+ *  keep naming one of these rows at any age. */
 interface KeptFileRowBefore {
   readonly key: string;
   readonly login: string;
-  readonly at: number;
   readonly file: File;
 }
 
@@ -71,13 +59,13 @@ export interface KeptFiles {
    *  written - a browser with no IndexedDB, an open it refused (a private window, a storage
    *  policy, a quota), a file it can no longer read, and a put a `delete` of its key or a sweep
    *  marked on the way past. The write's own record waits on this answer, since a record naming
-   *  a file that is not there is one a reload drops with nothing shown and nothing sent
+   *  a file that is not there is one a reload shows as unreadable and never sends
    *  (`write-store.ts`). */
   put(key: string, login: string, file: File): Promise<boolean>;
   get(key: string): Promise<File | undefined>;
   delete(key: string): Promise<void>;
-  /** Deletes every row but `login`'s from within the last day; every row, for `undefined`. */
-  keepOnly(login: string | undefined, now?: number): Promise<void>;
+  /** Deletes other logins' rows, or every row for `undefined`. */
+  keepOnly(login: string | undefined): Promise<void>;
 }
 
 function settled<T>(request: IDBRequest<T>): Promise<T> {
@@ -143,18 +131,11 @@ export function indexedDbFiles(): KeptFiles {
       database.close();
     }
   };
-  // The puts whose row is not written yet, each with the key, the person and the time its row
-  // would hold. A `put` must read its file's bytes before it can open a transaction - the await
-  // of `File.arrayBuffer()` would end one - so a `delete` of that key, and the sweep that ends
-  // a person's rows, mark every put of theirs on the way past, and a marked put writes nothing.
-  // The sweep reads the person and the time off the put itself, since a put that has written no
-  // row has none to be found by. The mark is read inside the put's own transaction, so a
-  // removal made before that moment is seen here and one made after opens its transaction later
-  // and takes the row out again: either way the row is gone. It answers for this page's
-  // removals, the only ones ordered against its puts at all; another tab's rows are
-  // `keepOnly`'s to reap, as they were.
+  // A put reads the bytes before it can open a transaction. A delete or sweep marks the
+  // pending puts it covers so they cannot write a row back. The put checks the mark inside its
+  // own transaction: a removal before the check is seen there; a later removal opens its
+  // transaction after the put and takes the row out again.
   const putting = new Set<{
-    readonly at: number;
     readonly key: string;
     readonly login: string;
     discarded: boolean;
@@ -167,14 +148,12 @@ export function indexedDbFiles(): KeptFiles {
       await run("readwrite", (store) => settled(store.delete(key)));
     },
     get: async (key) => fileFrom(await run("readonly", (store) => settled(store.get(key)))),
-    keepOnly: async (login, now = Date.now()) => {
-      // What this sweep takes out: a file of another person, or one older than the day a key
-      // lives. One rule, asked of the rows and of the puts still on their way.
-      const sweeps = (file: { readonly at: number; readonly login: string }): boolean =>
-        file.login !== login || now - file.at > IDEMPOTENCY_KEY_TTL_MS;
+    keepOnly: async (login) => {
+      const sweeps = (file: { readonly login: string }): boolean =>
+        login === undefined || file.login !== login;
       await run("readwrite", async (store) => {
-        // Both shapes name the three fields this reads, so a row of either answers for them.
-        const rows = (await settled(store.getAll())) as Pick<KeptFileRow, "at" | "key" | "login">[];
+        // Both shapes hold a key and a login.
+        const rows = (await settled(store.getAll())) as Pick<KeptFileRow, "key" | "login">[];
         const swept = rows.filter(sweeps);
         // A put still reading its bytes would write its row back behind the sweep, as it would
         // behind a `delete`, so the sweep marks every put its own rule covers. A pending put has
@@ -188,16 +167,12 @@ export function indexedDbFiles(): KeptFiles {
     },
     // Reading the bytes comes before the row is written, so a row lands later than it did in the
     // release before this one, which stored the `File` and read nothing; a `delete` of the key
-    // in that window leaves the file let go rather than kept, since a put that wrote its row
-    // back would keep the file of a write that has landed or been discarded until `keepOnly`
-    // reaps it. The answer says whether the row is there: the write that waits on it is kept
-    // only where it is, and sent either way. A browser with no IndexedDB is answered before the
-    // bytes are read, since there is nothing to read them for and the write would pay the whole
-    // file for an answer that is already known.
+    // in that window must not let the put recreate the file of a write that landed or was
+    // discarded. The write is kept only when its file is, and is sent either way. If there is
+    // no IndexedDB, answer before reading the bytes: there is nowhere to keep them.
     put: async (key, login, file) => {
       if (globalThis.indexedDB === undefined) return false;
-      const at = Date.now();
-      const pending = { at, discarded: false, key, login };
+      const pending = { discarded: false, key, login };
       putting.add(pending);
       try {
         let bytes: ArrayBuffer;
@@ -207,7 +182,6 @@ export function indexedDbFiles(): KeptFiles {
           return false;
         }
         const row: KeptFileRow = {
-          at,
           bytes,
           key,
           lastModified: file.lastModified,

@@ -386,10 +386,10 @@ export function useAskAnswerForm({
   // carries the line as it reads at the press, while the form is drawn for that ask: a Retry
   // made once a host has drawn the form for the next one names the question it answers.
   const question = useQuestionLabel(ask);
-  // The card says why an answer was refused, in the ask's own words, beside the draft it holds;
-  // the shell's indicator shows the answer only while it is out. The row's removal from the
-  // Inbox and its restore on a refusal are the decline's too, and are written once, beside the
-  // Inbox's own hold on the row while the write is out (`outstanding-answers.ts`). Each press
+  // The card says why an answer was refused, in the ask's own words, beside the draft it holds.
+  // Pending changes also shows a stopped answer. The row's removal from the Inbox and its
+  // restore on a refusal are the decline's too, and are written once, beside the Inbox's
+  // own hold on the row while the write is out (`outstanding-answers.ts`). Each press
   // carries the ask it answers: `retry()` runs the newest render's `write` and callbacks with the
   // press's own values (`useKeyedWrite`), and a host may draw this card for one ask after
   // another, so a Retry sends the stopped answer to its own ask under its key, and its landing
@@ -398,6 +398,7 @@ export function useAskAnswerForm({
     // A write's label is one line the Writes indicator reads as text, so it holds the question's
     // plain-text projection: the reading list's `write-label` (`DISPATCH_READING_SURFACES`).
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
+    what: "your answer",
     method: "POST",
     write: (press: AnswerPress, bounds) => answer(press.ask.id, press.input, bounds),
     // A change to an answer the server has already recorded leaves the Inbox alone: the ask has
@@ -482,6 +483,7 @@ export function useAskAnswerForm({
   const clarification = useOutstandingAnswerWrite(AskClarificationWritesContext, ask.id, {
     // The same line of the Writes indicator: `write-label` again (see above).
     label: (press: ClarificationPress) => `Question back on “${press.questionWords}”`,
+    what: ASK_FORM_WORDS.stopped.clarification,
     method: "POST",
     // The clarification is a comment, so a session the reader mentioned in its words is
     // delivered it; the words are frozen with the attempt.

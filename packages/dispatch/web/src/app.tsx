@@ -99,8 +99,10 @@ import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
 import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
 import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
+import { shownWhenUnsent } from "./features/writes/shown-writes";
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
-import { type Write, writesOf } from "./features/writes/write-store";
+import { type Writes, writesOf } from "./features/writes/write-store";
+import { UNREADABLE_KEEP_LABEL } from "./features/writes/write-words";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { pagePaperBg } from "./theme/classes";
 import {
@@ -1006,7 +1008,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           setAskingTabs(false);
           const unsent = new Map<string, string>();
           for (const { key, label } of [
-            ...unsentChanges(writesOf(queryClient).rows(), login),
+            ...unsentChanges(writesOf(queryClient), login),
             ...elsewhere.unsent,
           ]) {
             if (!unsent.has(key)) unsent.set(key, label);
@@ -1327,13 +1329,21 @@ const signIns = new SignInChannel(
   typeof navigator === "undefined" ? undefined : (navigator.locks ?? undefined)
 );
 
-/** What of `login`'s a sign-out would discard here: every write of theirs they can see that
- *  Dispatch has not made - out, waiting its turn, or refused and holding their draft - by its key
- *  and name. A read mark is never shown, and is no change of theirs to lose. */
-export function unsentChanges(rows: readonly Write[], login: string): UnsentChange[] {
-  return rows
-    .filter((row) => row.login === login && row.presentation !== "quiet" && row.status !== "made")
-    .map((row) => ({ key: row.key, label: row.label }));
+/** What of `login`'s a sign-out would discard here. A kept read mark is not shown, nor is an
+ *  unreadable entry that cannot be attributed to this login. */
+export function unsentChanges(writes: Writes, login: string): UnsentChange[] {
+  const changes: UnsentChange[] = [];
+  for (const row of writes.rows()) {
+    if (row.login === login && shownWhenUnsent(row)) {
+      changes.push({ key: row.key, label: row.label });
+    }
+  }
+  for (const item of writes.unreadable()) {
+    if (item.login === login) {
+      changes.push({ key: item.key, label: item.label ?? UNREADABLE_KEEP_LABEL });
+    }
+  }
+  return changes;
 }
 
 /** What signing out asks while `unsent` changes - this tab's and the other tabs' - would be
@@ -1451,7 +1461,7 @@ export function AuthGate(): ReactNode {
       // Their sign-out there is out: nothing of theirs goes out here until Dispatch answers it.
       signingOut: (signingOut) => writes.holdFor(signingOut),
       stillSignedIn: (still) => writes.release(still),
-      unsent: (of) => unsentChanges(writes.rows(), of),
+      unsent: (of) => unsentChanges(writes, of),
     });
   }, [queryClient]);
 

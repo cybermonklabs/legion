@@ -1,7 +1,9 @@
 import { type Context, useCallback, useContext, useMemo, useState } from "react";
 
 import type { Ask } from "../../api/types";
+import { stillShown } from "../writes/keyed-write";
 import { type KeyedWriteOptions, useKeyedWrite } from "../writes/useKeyedWrite";
+import { useHeldStops } from "../writes/write-store";
 
 /** What every press a card makes of an ask carries - a hand-on, an answer, a decline, a reply, a
  *  question back: the ask it is of. `retry()` runs the newest render's `write` and callbacks with
@@ -73,9 +75,9 @@ function without<V>(entries: ReadonlyMap<string, V>, askId: string): Map<string,
  * one can be out at once. Each press carries the ask it is of (`askIdOf`), and a Retry runs the
  * newest render's `write` with the press's own values, so every byte a Retry sends rides in the
  * press. A refusal stays with its ask until the ask's next press, or until a control lets it go
- * (`forget`). `options.onError` runs before the press is decided failed, so a rollback is in the
- * cache before the Inbox lets go of the row, and the render that lets go of it draws the row as
- * the rollback left it.
+ * (`forget`). Pending changes retrying or discarding a stopped write also ends its note here.
+ * `options.onError` runs before the press is decided failed, so a rollback is in the cache
+ * before the Inbox lets go of the row, and that render draws the row as the rollback left it.
  *
  * A press that lands is let go of as it lands, unless `keepsLanded` answers true for its ask:
  * then it stays, `landed`, until `forgetLanded` or the ask's next press. A kind whose surfaces
@@ -90,6 +92,7 @@ export function useAskWrites<TData, P, TContext = unknown>(
   keepsLanded?: (askId: string) => boolean
 ): AskWrites<P> {
   const [newest, setNewest] = useState<ReadonlyMap<string, AskPressState<P>>>(() => new Map());
+  const held = useHeldStops();
   // Dispatch's decision on `press`: a landing (`failure` undefined) or a refusal or a stop. Where
   // a newer press of the same ask has taken this press's place, the decision changes nothing.
   const decide = (press: P, failure: Error | undefined) =>
@@ -121,13 +124,22 @@ export function useAskWrites<TData, P, TContext = unknown>(
       ),
     []
   );
-  return useMemo(() => {
+  const result = useMemo(() => {
+    // Hide a stop even if Pending changes removed it before this hook received the failure.
+    let filtered: Map<string, AskPressState<P>> | undefined;
     const out = new Set<string>();
     const live = new Set<string>();
-    for (const [askId, { state }] of newest) {
+    for (const [askId, entry] of newest) {
+      const { state } = entry;
+      if (state === "failed" && !stillShown(held, entry.failure)) {
+        filtered ??= new Map(newest);
+        filtered.delete(askId);
+        continue;
+      }
       if (state === "out") out.add(askId);
       if (state !== "landed") live.add(askId);
     }
+    const shown = filtered ?? newest;
     const holdOut = (press: P) =>
       setNewest((current) =>
         new Map(current).set(askIdOf(press), { at: Date.now(), press, state: "out" })
@@ -140,14 +152,14 @@ export function useAskWrites<TData, P, TContext = unknown>(
         }),
       forgetLanded,
       live,
-      newest,
+      newest: shown,
       out,
       press: (press: P) => {
         holdOut(press);
         mutate(press);
       },
       retry: (askId: string) => {
-        const entry = newest.get(askId);
+        const entry = shown.get(askId);
         if (entry?.state !== "failed") return;
         const { press } = entry;
         holdOut(press);
@@ -155,7 +167,10 @@ export function useAskWrites<TData, P, TContext = unknown>(
         if (kept === undefined || !again(kept)) mutate(press);
       },
     };
-  }, [again, askIdOf, forgetLanded, mutate, newest, stopped]);
+  }, [again, askIdOf, forgetLanded, held, mutate, newest, stopped]);
+  // Drop stopped presses the store no longer holds, rather than keeping their drafts in this map.
+  if (result.newest !== newest) setNewest(result.newest);
+  return result;
 }
 
 /** The writes of one kind of the Inbox around the caller, which provides every kind of its ask

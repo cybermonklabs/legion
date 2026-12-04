@@ -8,12 +8,13 @@ import { MemoryRouter } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { runningPage } from "../../__tests__/running-page";
-import { api, REQUEST_DEADLINE_MS } from "../../api/client";
+import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
 import { CreateIssueDialog } from "../issue/CreateIssueDialog";
 import * as markdownEngine from "../refs/markdown-engine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { writeStorage } from "../writes/write-storage";
+import { plainWrite, writesOf } from "../writes/write-store";
 import {
   DeploymentResilience,
   importWhenOnline,
@@ -790,6 +791,57 @@ test("a hidden retired page whose storage refuses the write offers Reload and re
     if (own === undefined) Reflect.deleteProperty(window, "sessionStorage");
     else Object.defineProperty(window, "sessionStorage", own);
     real.clear();
+  }
+});
+
+test("a hidden retired tab does not auto-reload while a storage-refused refused write exists (will not survive a reload)", async () => {
+  const storage = window.sessionStorage;
+  const setItem = storage.setItem;
+  Object.defineProperty(storage, "setItem", {
+    configurable: true,
+    value: (key: string, value: string) => {
+      if (key.startsWith("dispatch.write:")) throw new Error("Storage refused");
+      setItem(key, value);
+    },
+    writable: true,
+  });
+  const client = new QueryClient();
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const writes = writesOf(client);
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const view = render(<DeploymentResilience />);
+  try {
+    await act(async () => {
+      await writes
+        .run({
+          detail: null,
+          kind: plainWrite,
+          label: "Update CORE-1",
+          method: "PATCH",
+          presentation: "indicator",
+          write: async () => {
+            throw new ApiError(422, { error: "Dispatch refused the change" });
+          },
+        })
+        .catch(() => undefined);
+    });
+    const row = writes.rows()[0];
+    expect(row).toMatchObject({ status: "refused", storageRefused: true });
+    expect(storage.getItem(`dispatch.write:${row?.key}`)).toBeNull();
+
+    setPageHidden(true);
+    act(() => requireBuildReload());
+    expect(reload).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Reload" })).toBeVisible();
+  } finally {
+    restorePageVisibility();
+    view.unmount();
+    reload.mockRestore();
+    Object.defineProperty(storage, "setItem", {
+      configurable: true,
+      value: setItem,
+      writable: true,
+    });
   }
 });
 

@@ -123,6 +123,7 @@ export function MessageBox({
     kind: threadMessageWrite,
     label: (press) =>
       press.input.in_reply_to === undefined ? THREADS_WORDS.new_thread : CONTROL_LABELS.reply,
+    what: "your message",
     method: "POST",
     mutationKey: sendKey,
     onSuccess: (message, press) => {

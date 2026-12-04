@@ -1,12 +1,12 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { IssueClaimHolderState } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { realClock } from "../../__tests__/fake-clock";
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api, NetworkError } from "../../api/client";
@@ -14,7 +14,8 @@ import type { IssueClaim, IssueDetails, Message } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
 import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
 import { handoffBody } from "./send-to-agent";
@@ -309,7 +310,7 @@ test("Tab narrows the chip to the block, and the message names that block before
 // A send the person stopped may have reached the agent: the line says so, and that pressing the
 // row again sends a new message, rather than "Could not send it" in the stopped write's own
 // words, which promise a Retry the bar does not offer.
-test("a send the person stopped says it may have been sent, not that it could not be", async () => {
+async function checkStoppedAgentOffer(action?: "discard" | "retry") {
   const user = userEvent.setup();
   const bar = openBar(sessionClaim, "live");
   try {
@@ -326,8 +327,41 @@ test("a send the person stopped says it may have been sent, not that it could no
         anew: "Pressing Send this to the agent again sends it as a new message.",
       })
     );
+    if (action === undefined) return;
+    const writes = writesOf(bar.queryClient);
+    const [stopped] = writes.rows();
+    if (stopped?.status !== "refused") throw new Error("No stopped agent message");
+    expect(stopped.claimed).toBe(false);
+    expect(stopped.refusal).toBeInstanceOf(SendStoppedError);
+
+    if (action === "discard") {
+      act(() => expect(writes.discard(stopped.id)).toBe(true));
+      expect(screen.queryByTestId("search-send-to-agent-said")).toBeNull();
+      expect(screen.getByText(offerLabel)).toBeInTheDocument();
+      expect(writes.rows()).toEqual([]);
+    } else {
+      const answer = Promise.withResolvers<Message>();
+      const before = bar.createAgentMessage.mock.calls.length;
+      bar.createAgentMessage.mockReturnValueOnce(answer.promise);
+      act(() => writes.retry(stopped.id));
+      await tick(0);
+      expect(screen.queryByTestId("search-send-to-agent-said")).toBeNull();
+      expect(screen.getByText(offerLabel)).toBeInTheDocument();
+      expect(writes.rows()).toEqual([
+        expect.objectContaining({ id: stopped.id, key: stopped.key, status: "sending" }),
+      ]);
+      expect(bar.createAgentMessage).toHaveBeenCalledTimes(before + 1);
+      await act(async () => answer.resolve({} as Message));
+    }
   } finally {
     realClock();
     bar.restore();
   }
-});
+}
+
+test("a send the person stopped says it may have been sent, not that it could not be", () =>
+  checkStoppedAgentOffer());
+test("a stopped write stays kept and Discard in Pending changes ends the offer's stopped note", () =>
+  checkStoppedAgentOffer("discard"));
+test("a stopped write stays kept and a Retry in Pending changes ends the offer's stopped note before its answer arrives", () =>
+  checkStoppedAgentOffer("retry"));

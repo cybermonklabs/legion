@@ -55,3 +55,22 @@ export const STOPPING_REASON = "The attempt already sent is still out.";
 /** The control's words: before the reader stops the write, and once they have. */
 export const STOP_TRYING_LABEL = "Stop trying";
 export const STOPPING_LABEL = "Stopping…";
+
+/** The label for an unreadable entry that cannot show its own. */
+export const UNREADABLE_KEEP_LABEL = "A change kept by another version of Dispatch";
+
+/** What the storage-refused note names when a write has no words of its own. */
+export const DEFAULT_WRITE_WHAT = "this change";
+
+/** The words of `storageRefusedNote` around what the browser could not keep. */
+export const STORAGE_REFUSED_WORDS = {
+  after: ", so a reload loses it.",
+  before: "This browser refused to keep ",
+  sending: "It is still being sent.",
+} as const;
+
+/** What a write says when browser storage could not keep it across a reload. */
+export function storageRefusedNote(what: string, sending: boolean): string {
+  const { after, before, sending: stillSending } = STORAGE_REFUSED_WORDS;
+  return `${before}${what}${after}${sending ? ` ${stillSending}` : ""}`;
+}

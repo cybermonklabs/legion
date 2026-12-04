@@ -69,11 +69,7 @@ function ChoiceRow({
       <button
         aria-describedby={sentenceId}
         className={secondaryButton}
-        disabled={
-          check.state !== "ready" ||
-          question.writing !== undefined ||
-          question.refusal !== undefined
-        }
+        disabled={check.state !== "ready" || question.writing !== undefined || question.choiceEnded}
         onClick={() => question.choose(option)}
         type="button"
       >

@@ -1,4 +1,4 @@
-import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { hashKey, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the presses that end a title edit go inside one act, so React commits what they change after them as a browser does; user-event commits inside each event; and a key that ends an IME composition is marked as the input method's, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -6,7 +6,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { settle } from "../../__tests__/fake-clock";
+import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import {
   COMPOSING,
@@ -15,9 +15,14 @@ import {
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
+import { pickIn } from "../../__tests__/issue-picks";
+import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { pickNamed } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { api, type WriteBounds } from "../../api/client";
+import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -31,6 +36,8 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { patchAnswer } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { SendStoppedError } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
 import { dueDateControlName } from "./DueDateControl";
 import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
 import { IssueHeader } from "./IssueHeader";
@@ -876,5 +883,72 @@ test("Details holds Due date directly after Repository, and a closed issue's is 
     } finally {
       view.unmount();
     }
+  }
+});
+
+test.each([
+  ["the issue Status picker, which leaves it to Pending changes while still mounted", "status"],
+  [
+    "the labels save, which gives no inline and leaves it to Pending changes while its popover is mounted",
+    "labels",
+  ],
+] as const)("a stopped write stays kept for %s", async (_name, field) => {
+  jest.useFakeTimers();
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
+  const patchIssue = answerIssuePatches().mockRejectedValue(
+    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+  );
+  const view = renderHeader(client, <Header state={unpinnedState} />);
+  const user = userOnFakeClock();
+  const writes = writesOf(client);
+  try {
+    if (field === "status") {
+      await pickIn(user, () => view.q.getByRole("button", { name: pickNamed("Status") }), "Todo");
+    } else {
+      await user.click(view.q.getByRole("button", { name: "Edit labels" }));
+      const search = screen.getByRole("combobox", { name: "Search or create label" });
+      await user.type(search, "reviewed");
+      await user.click(screen.getByRole("option", { name: 'Create "reviewed"' }));
+      await user.keyboard("{Escape}");
+    }
+    await stopTheLateWrite(client);
+    const [row] = writes.rows();
+    expect(row).toMatchObject({
+      claimed: false,
+      status: "refused",
+    });
+    expect(row?.status === "refused" && row.refusal).toBeInstanceOf(SendStoppedError);
+    expect(keptWrites()).toEqual([`dispatch.write:${row?.key}`]);
+    expect(patchIssue.mock.calls[0]?.[1]).toEqual(
+      field === "status" ? { status: "todo" } : { labels: ["reviewed"] }
+    );
+    if (field === "status") {
+      expect(view.q.getByRole("button", { name: "Status In progress" })).toBeInTheDocument();
+    } else {
+      // Closing the popover submitted the save; the same control can open it again after the stop.
+      await user.click(view.q.getByRole("button", { name: "Edit labels" }));
+      expect(screen.getByRole("combobox", { name: "Search or create label" })).toBeInTheDocument();
+    }
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    const refused = new ApiError(422, { code: "ISSUE_INPUT", error: "refused" });
+    patchIssue.mockRejectedValue(refused);
+    const attempts = patchIssue.mock.calls.length;
+    act(() => writes.retry(row?.id ?? 0));
+    await tick(0);
+    expect(patchIssue).toHaveBeenCalledTimes(attempts + 1);
+    expect(patchIssue.mock.calls.at(-1)?.[2].key).toBe(row?.key);
+    const [retried] = writes.rows();
+    expect(retried?.status === "refused" && retried.refusal).toBe(refused);
+    act(() => expect(writes.discard(retried?.id ?? 0)).toBe(true));
+    expect(keptWrites()).toEqual([]);
+  } finally {
+    view.unmount();
+    listIssues.mockRestore();
+    patchIssue.mockRestore();
+    realClock();
   }
 });

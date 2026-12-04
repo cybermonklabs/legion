@@ -250,8 +250,8 @@ async function verifyGapDetection(
   for (let index = 0; index < 20; index += 1) {
     await createComment(issue.key, { body: `Gap comment ${index}` }, session);
   }
-  // Far beyond the issue's head, so nothing is unread and no card carries the mark yet.
-  await putIssueState(issue.key, { last_read_seq: 10_000 });
+  // Seed below the head so every comment starts unread.
+  let readMark = await putIssueState(issue.key, { last_read_seq: 0 });
 
   const context = await asUser(browser, "alice");
   try {
@@ -259,10 +259,19 @@ async function verifyGapDetection(
     if (viewport !== undefined) {
       await page.setViewportSize(viewport);
     }
+    // Keep the tab's own dwell from moving the mark before the reader is parked. The test
+    // writes the next mark from outside the page.
+    await page.route(`**/api/v1/me/issues/${issue.key}/state`, async (route) => {
+      if (route.request().method() !== "PUT") {
+        await route.fallback();
+        return;
+      }
+      await route.fulfill({ json: readMark });
+    });
     await page.goto(`/issues/${issue.key}/conversation`);
     await expect(page.getByText("Gap comment 19")).toBeVisible();
     const turns = page.getByRole("list", { name: "Conversation turns" });
-    await expect(turns.getByText("New", { exact: true })).toHaveCount(0);
+    await expect(turns.getByText("New", { exact: true })).toHaveCount(20);
     await expect(turns.locator(":scope > li").filter({ hasText: /Gap comment \d+/ })).toHaveCount(
       20
     );
@@ -329,9 +338,9 @@ async function verifyGapDetection(
 
     const lowerCard = page.locator(`[data-turn="${gap.lowerId}"]`);
     const before = (await lowerCard.boundingBox())?.y;
-    // The reader's mark moves back to the start of the issue, so every card above them gains a
-    // `New` row. Only a refocus re-reads it, as a tab left open overnight would.
-    await putIssueState(issue.key, { last_read_seq: 0 });
+    expect(before, "the card below the gap has no box").toBeDefined();
+    // Move the mark past the head, so the `New` rows go. Refocus makes the page read the mark.
+    readMark = await putIssueState(issue.key, { last_read_seq: 10_000 });
     await page.evaluate(() => {
       const now = Date.now();
       Date.now = () => now + 31_000;
@@ -339,7 +348,7 @@ async function verifyGapDetection(
       window.dispatchEvent(new Event("focus"));
     });
 
-    await expect(lowerCard.getByText("New", { exact: true })).toHaveCount(1);
+    await expect(turns.getByText("New", { exact: true })).toHaveCount(0);
     await expect.poll(async () => (await lowerCard.boundingBox())?.y).toBe(before);
   } finally {
     await context.close();

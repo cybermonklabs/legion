@@ -331,6 +331,7 @@ export function AskReplyComposer({
     // it reads at the press, while the composer is drawn for that ask, so a Retry made once a host
     // has drawn the composer for the next one names the question it answers.
     label: (press) => `Reply on “${press.questionWords}”`,
+    what: "your reply",
     method: "POST",
     removesRow: () => false,
     write: (press, bounds) => postAskComment(press.ask, press.text, bounds, reply),
@@ -343,6 +344,7 @@ export function AskReplyComposer({
     inline: true,
     label: options.label,
     method: options.method,
+    what: options.what,
     mutationKey,
     write: options.write,
     onSuccess: options.onSuccess,

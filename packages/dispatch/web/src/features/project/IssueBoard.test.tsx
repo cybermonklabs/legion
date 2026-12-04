@@ -44,7 +44,8 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
 import { userPreferenceStorageKey } from "../shell/userPreference";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
 import { issueStatuses } from "./board-model";
 import { staleBoardMessage, useBoardMoves } from "./board-moves";
 import { IssueBoard } from "./IssueBoard";
@@ -1891,7 +1892,7 @@ test("nothing but the reader's open and close writes the stored choice: not a pr
 
 // A move the reader stopped may have been made: the board goes back to where the page read it,
 // reads itself again, and says so, rather than a failure it cannot know of.
-test("a move the reader stopped says it may have been made, not that it failed", async () => {
+async function checkStoppedBoardMove(action?: "discard" | "retry") {
   jest.useFakeTimers();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
@@ -1913,6 +1914,30 @@ test("a move the reader stopped says it may have been made, not that it failed",
         anew: "The board is read again from Dispatch, and moving the card again sends a new move.",
       })
     );
+    if (action === undefined) return;
+    const writes = writesOf(queryClient);
+    const [stopped] = writes.rows();
+    if (stopped?.status !== "refused") throw new Error("No stopped board move");
+    expect(stopped.claimed).toBe(false);
+    expect(stopped.refusal).toBeInstanceOf(SendStoppedError);
+
+    if (action === "discard") {
+      act(() => expect(writes.discard(stopped.id)).toBe(true));
+      expect(hook.result.current.error).toBeUndefined();
+      expect(writes.rows()).toEqual([]);
+    } else {
+      const answer = Promise.withResolvers<Issue>();
+      const before = patchIssue.mock.calls.length;
+      patchIssue.mockReturnValueOnce(answer.promise);
+      act(() => writes.retry(stopped.id));
+      await tick(0);
+      expect(hook.result.current.error).toBeUndefined();
+      expect(writes.rows()).toEqual([
+        expect.objectContaining({ id: stopped.id, status: "sending" }),
+      ]);
+      expect(patchIssue).toHaveBeenCalledTimes(before + 1);
+      await act(async () => answer.resolve(patched));
+    }
   } finally {
     realClock();
     hook.unmount();
@@ -1920,7 +1945,14 @@ test("a move the reader stopped says it may have been made, not that it failed",
     patchIssue.mockRestore();
     listIssues.mockRestore();
   }
-});
+}
+
+test("a move the reader stopped says it may have been made, not that it failed", () =>
+  checkStoppedBoardMove());
+test("a stopped write stays kept and Discard in Pending changes ends the board's move note", () =>
+  checkStoppedBoardMove("discard"));
+test("a stopped write stays kept and a Retry in Pending changes ends the board's move note before its answer arrives", () =>
+  checkStoppedBoardMove("retry"));
 
 // The board's rows of the parent-status question's state table (INFRA-4731's plan, "Lists named
 // before code"). A card with a parent or an open child (`progress.children`) moves to another

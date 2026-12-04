@@ -447,6 +447,10 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
   }),
   resume: ({ request }, wire) =>
     wire === null ? sendAttempt(request) : (bounds) => api.send(wire, bounds),
+  retry: (_client, write, writes) => {
+    const held = heldSend(write);
+    if (held?.status === "refused") sendAgain(new HeldSends(writes), held);
+  },
   started: (client, write, settled, late) => {
     const name = write.detail.mutationKey;
     if (late) {
@@ -624,17 +628,19 @@ export class HeldSends {
 
   /** Sends `request` under `mutationKey` and holds it until it lands - unless a send under that
    *  name is out already, which refuses this one: a composer holds one draft. A refused send's
-   *  entry gives way to the new one, its Retry, which is no Discard (`Writes.supersede`): a
-   *  margin compose's mark stays in the document for it. The refused draft lives at its send's
-   *  address, or at the one the reader carried it to (`carry`), so only a request to that address
-   *  is its Retry (`sameAddress`): one from a composer its host has moved to another - another
-   *  row's or thread's address, a Reply on a message - is refused too, and the refusal stands. */
+   *  entry gives way to the new one, its Retry, which takes its place (`WriteSpec.replaces`) and
+   *  is no Discard: a margin compose's mark stays in the document for it, and what is kept of the
+   *  refused send stays in storage until the new send's own record is written. The refused draft
+   *  lives at its send's address, or at the one the reader carried it to (`carry`), so only a
+   *  request to that address is its Retry (`sameAddress`): one from a composer its host has moved
+   *  to another - another row's or thread's address, a Reply on a message - is refused too, and
+   *  the refusal stands. */
   send(mutationKey: MutationKey, request: SentRequest): boolean {
     const held = this.get(mutationKey);
     if (held !== undefined && (held.status !== "refused" || !sameAddress(held.request, request))) {
       return false;
     }
-    if (held !== undefined) this.#writes.supersede(held.id);
+    const replaces = held?.id;
     const { owner } = request;
     this.#writes
       .run({
@@ -647,7 +653,14 @@ export class HeldSends {
         key: request.sendKey,
         kind: composerSend,
         label: "Message",
+        what:
+          owner.kind === "session" || request.replyTo?.parentKind === "message"
+            ? "your message"
+            : request.replyTo !== null
+              ? "your reply"
+              : "your comment",
         presentation: "composer",
+        replaces,
         target:
           owner.kind === "session" && request.edit === undefined
             ? `session:${owner.sessionId}`
@@ -759,31 +772,36 @@ export class HeldSends {
   }
 
   /** Sends the refused send under `mutationKey` again as a press of its own. Every Retry but a
-   *  mounted composer's is this one body - a session row's, and the margin's own re-send once it
-   *  has written a refused compose's mark again and re-addressed the send to it - so what those
-   *  carry is decided in one place: the request the store holds now, so the retry names the mark
-   *  the margin wrote, and the draft the store holds, which the composer writes what the reader
-   *  wrote over the refusal into. A composer on screen builds its own Retry from the fields the
-   *  reader has in front of them instead (`MentionComposer`'s `sentRequest`), through the same
-   *  `requestFor`. Unedited, that is the refused request itself, picked delivery mode included:
-   *  it goes under its own key where the send ended without Dispatch's verdict, so Dispatch
-   *  makes one message of the two. Edited, it is another message, in the mode this one went in,
-   *  under a key of its own. A refusal Dispatch gave is its verdict on that send's key, so that
-   *  attempt too goes out under a key of its own (`requestFor`): a second body under the
-   *  answered key would be replayed that verdict or refused outright. */
+   *  mounted composer's is this one body (`sendAgain`) - a session row's, the shell's Retry of a
+   *  composer send (`composerSend.retry`), and the margin's own re-send once it has written a
+   *  refused compose's mark again and re-addressed the send to it. A composer on screen builds
+   *  its own Retry from the fields the reader has in front of them instead (`MentionComposer`'s
+   *  `sentRequest`), through the same `requestFor`. */
   retry(mutationKey: MutationKey): void {
     const held = this.get(mutationKey);
-    if (held?.status !== "refused") return;
-    const { sendKey: _refused, ...addressed } = held.request;
-    this.send(
-      mutationKey,
-      requestFor(held.request, held.refusal, {
-        ...addressed,
-        ask: held.draft.ask,
-        draft: held.draft.draft,
-      })
-    );
+    if (held?.status === "refused") sendAgain(this, held);
   }
+}
+
+/** Sends the refused send `held` again as a press of its own, so what a Retry carries is decided
+ *  in one place: the request the store holds now, so the retry names the mark the margin wrote,
+ *  and the draft the store holds, which the composer writes what the reader wrote over the
+ *  refusal into (`HeldSends.keep`). Unedited, that is the refused request itself, picked delivery
+ *  mode included: it goes under its own key where the send ended without Dispatch's verdict, so
+ *  Dispatch makes one message of the two. Edited, it is another message, in the mode this one
+ *  went in, under a key of its own. A refusal Dispatch gave is its verdict on that send's key, so
+ *  that attempt too goes out under a key of its own (`requestFor`): a second body under the
+ *  answered key would be replayed that verdict or refused outright. */
+function sendAgain(sends: HeldSends, held: Extract<HeldSend, { status: "refused" }>): void {
+  const { sendKey: _refused, ...addressed } = held.request;
+  sends.send(
+    held.mutationKey,
+    requestFor(held.request, held.refusal, {
+      ...addressed,
+      ask: held.draft.ask,
+      draft: held.draft.draft,
+    })
+  );
 }
 
 const facades = new WeakMap<Writes, HeldSends>();

@@ -92,6 +92,7 @@ export function RevocableList<Row>({
   const mutation = useKeyedWrite({
     inline: true,
     label: (row: Row) => `${heading}: revoke ${rowKey(row)}`,
+    what: (row) => `the revoke of ${rowName(row)}`,
     onSettled: () => submitGuard.release(),
     onSuccess: onRevoked,
     method: "POST",

@@ -41,9 +41,10 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { Timestamp } from "../refs/Timestamp";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stillShown, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { type KeyedPress, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { useHeldStops } from "../writes/write-store";
 import {
   NOT_OWNER_NAME,
   ownerRepoPattern,
@@ -84,6 +85,7 @@ export function ProjectsSection(): ReactNode {
   const createProject = useKeyedWrite({
     inline: true,
     label: (input: CreateProjectInput) => `New project ${input.key}`,
+    what: "the new project",
     method: "POST",
     write: (input, bounds) => api.createProject(input, bounds),
     onSettled: () => projectSubmitGuard.release(),
@@ -430,6 +432,7 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
   // the sentence of a stopped save names this one.
   const method = "PUT";
   const queryClient = useQueryClient();
+  const held = useHeldStops();
   const mutationKey = [`project-${setting}`, project];
   const mutation = useKeyedWrite<TAnswer | SettingSuperseded, SettingPick<TValue>>({
     mutationKey,
@@ -440,15 +443,18 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
     // The row shows its newest save's refusal itself, beside the control it was refused over.
     inline: true,
     label: (pick) => label(pick.value),
+    what,
     method,
     write: async (pick, bounds): Promise<TAnswer | SettingSuperseded> => {
-      // The cache lists mutations in the order they were made, so the last pending one is the
-      // newest pick. Any other is waiting behind this save, and only it need reach the server.
+      // Only presses in TanStack's scope can be superseded there. Pending changes retries
+      // directly in the write store, without a new mutation for this pick.
       const waiting = queryClient
         .getMutationCache()
-        .findAll({ exact: true, mutationKey, status: "pending" });
-      const last = waiting.at(-1) as SettingSave<TAnswer, TValue> | undefined;
-      if (last?.state.variables?.variables !== pick) {
+        .findAll({ exact: true, mutationKey, status: "pending" }) as SettingSave<TAnswer, TValue>[];
+      if (
+        waiting.at(-1)?.state.variables?.variables !== pick &&
+        waiting.some((entry) => entry.state.variables?.variables === pick)
+      ) {
         return { superseded: true };
       }
       return save(pick.value, bounds);
@@ -506,7 +512,7 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
   return {
     pending: pendingPicks.length > 0,
     refusal:
-      error === null
+      error === null || !stillShown(held, error)
         ? null
         : error instanceof SendStoppedError
           ? stoppedWriteNote(what, "saved", { method, stopped: error })

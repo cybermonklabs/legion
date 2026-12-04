@@ -366,6 +366,7 @@ export function AgentConversationPage({
       request.kind === "model"
         ? `Switch ${label}'s model to ${request.value}`
         : `Switch ${label}'s thinking level to ${request.value}`,
+    what: "the switch",
     onSuccess: (_message, { session }) => {
       if (session === sessionId) setOwnSendCount((previous) => previous + 1);
       void queryClient.invalidateQueries({ queryKey: agentMessagesQuery(session).queryKey });

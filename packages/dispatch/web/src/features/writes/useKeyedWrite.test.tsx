@@ -1,18 +1,19 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { onlineManager, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
-import { keptTab } from "../../__tests__/kept-sends-harness";
+import { keptTab, keptWrites } from "../../__tests__/kept-sends-harness";
 import { renderOnQueue } from "../../__tests__/query-provider";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, type WriteBounds, type WriteRequest } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
-import { useKeyedWrite } from "./useKeyedWrite";
+import { stoppedNote, useKeyedWrite } from "./useKeyedWrite";
 import { defineWriteKind, writesOf } from "./write-store";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -31,18 +32,20 @@ interface AnswerWriteSettled {
   readonly onSuccess?: (data: unknown) => void;
 }
 
-/** A surface's write of an answer, as `AskCard`'s form makes it, over one app's queue. */
+/** A surface's write of an answer, as `AskCard`'s form makes it. */
+function useAnswerWrite(settled: AnswerWriteSettled = {}) {
+  return useKeyedWrite({
+    inline: true,
+    label: () => "Answer to “Ship?”",
+    ...settled,
+    method: "POST",
+    write: (input: { selected: string[] }, bounds) =>
+      api.answerAsk("ask-1", { expected_edited_at: null, ...input }, bounds),
+  });
+}
+
 function renderAnswerWrite(settled: AnswerWriteSettled = {}) {
-  return renderOnQueue(() =>
-    useKeyedWrite({
-      inline: true,
-      label: () => "Answer to “Ship?”",
-      ...settled,
-      method: "POST",
-      write: (input: { selected: string[] }, bounds) =>
-        api.answerAsk("ask-1", { expected_edited_at: null, ...input }, bounds),
-    })
-  );
+  return renderOnQueue(() => useAnswerWrite(settled));
 }
 
 /** The same write of an answer, but one the shell's pending writes show, with their Retry, once
@@ -217,6 +220,159 @@ test("a stopped press the store's Retry lands is the hook's stopped press no lon
     hook.unmount();
     answerAsk.mockRestore();
     tab.close();
+    realClock();
+  }
+});
+
+test("a stopped write stays kept and Discard in Pending changes ends the surface's stopped note", async () => {
+  function Surface() {
+    const write = useAnswerWrite();
+    const note = stoppedNote(write, "the answer", "sent");
+    return (
+      <>
+        <button onClick={() => write.mutate({ selected: ["Ship"] })} type="button">
+          Answer
+        </button>
+        {note === undefined ? null : (
+          <p role="alert">
+            {note}{" "}
+            <button onClick={write.retry} type="button">
+              Retry
+            </button>
+          </p>
+        )}
+      </>
+    );
+  }
+  jest.useFakeTimers();
+  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(refusal);
+  const client = new DispatchQueryClient();
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Surface />
+    </QueryClientProvider>
+  );
+  try {
+    await userOnFakeClock().click(screen.getByRole("button", { name: "Answer" }));
+    await stopTheLateWrite(client);
+    const writes = writesOf(client);
+    const [row] = writes.rows();
+    expect(row).toMatchObject({
+      claimed: false,
+      status: "refused",
+    });
+    expect(row?.status === "refused" && row.refusal).toBeInstanceOf(SendStoppedError);
+    expect(keptWrites()).toEqual([`dispatch.write:${row?.key}`]);
+    expect(screen.getByRole("alert")).toHaveTextContent("Dispatch has not confirmed");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+
+    act(() => expect(writes.discard(row?.id ?? 0)).toBe(true));
+    await tick(0);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(keptWrites()).toEqual([]);
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+test("a stopped write stays kept and Discard in Pending changes resets the hook that made it", async () => {
+  jest.useFakeTimers();
+  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(refusal);
+  const { client, hook } = renderAnswerWrite();
+  const writes = writesOf(client);
+  try {
+    act(() => hook.result.current.mutate({ selected: ["Ship"] }));
+    await stopTheLateWrite(client);
+    const [row] = writes.rows();
+    expect(row).toMatchObject({ claimed: false, status: "refused" });
+    expect(keptWrites()).toEqual([`dispatch.write:${row?.key}`]);
+    expect(hook.result.current.error).toBeInstanceOf(SendStoppedError);
+    expect(hook.result.current.stopped(() => true)).toBeDefined();
+
+    act(() => expect(writes.discard(row?.id ?? 0)).toBe(true));
+    await tick(0);
+    expect(hook.result.current.status).toBe("idle");
+    expect(hook.result.current.stopped(() => true)).toBeUndefined();
+    expect(keptWrites()).toEqual([]);
+  } finally {
+    hook.unmount();
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+test("a stopped write stays kept and a Retry in Pending changes resets the hook that made it before its answer arrives", async () => {
+  jest.useFakeTimers();
+  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(refusal);
+  const { client, hook } = renderAnswerWrite();
+  const writes = writesOf(client);
+  try {
+    act(() => hook.result.current.mutate({ selected: ["Ship"] }));
+    await stopTheLateWrite(client);
+    const [row] = writes.rows();
+    expect(row).toMatchObject({ claimed: false, status: "refused" });
+    expect(keptWrites()).toEqual([`dispatch.write:${row?.key}`]);
+    expect(hook.result.current.error).toBeInstanceOf(SendStoppedError);
+    expect(hook.result.current.stopped(() => true)).toBeDefined();
+
+    const answer = Promise.withResolvers<never>();
+    answerAsk.mockReturnValueOnce(answer.promise);
+    act(() => writes.retry(row?.id ?? 0));
+    await tick(0);
+    expect(answerAsk.mock.calls.at(-1)?.[2]?.key).toBe(row?.key);
+    expect(writes.rows()).toEqual([expect.objectContaining({ key: row?.key, status: "sending" })]);
+    expect(hook.result.current.status).toBe("idle");
+    expect(hook.result.current.stopped(() => true)).toBeUndefined();
+    await act(async () => answer.reject(verdict));
+  } finally {
+    hook.unmount();
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+test("a stopped write stays kept and shows in Pending changes with Retry and Discard when its surface resets before the stop settles", async () => {
+  jest.useFakeTimers();
+  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(refusal);
+  const { client, hook } = renderAnswerWrite();
+  const writes = writesOf(client);
+  try {
+    act(() => hook.result.current.mutate({ selected: ["Ship"] }));
+    await tick(SEND_DEADLINE_MS + 1_000);
+    const [late] = writes.rows();
+    expect(late?.status).toBe("late");
+    act(() => {
+      expect(writes.stop(late?.id ?? 0)).toBe(true);
+      hook.result.current.reset();
+    });
+    await tick(60_000);
+    const [stopped] = writes.rows();
+    expect(stopped).toMatchObject({
+      claimed: false,
+      id: late?.id,
+      status: "refused",
+    });
+    expect(stopped?.status === "refused" && stopped.refusal).toBeInstanceOf(SendStoppedError);
+    expect(keptWrites()).toEqual([`dispatch.write:${late?.key}`]);
+    expect(hook.result.current.status).toBe("idle");
+
+    const attempts = answerAsk.mock.calls.length;
+    act(() => writes.retry(stopped?.id ?? 0));
+    expect(writes.rows()[0]?.key).toBe(late?.key);
+    await tick(0);
+    expect(answerAsk.mock.calls[attempts]?.[2]?.key).toBe(late?.key);
+    await stopTheLateWrite(client);
+    const [retried] = writes.rows();
+    expect(retried?.status).toBe("refused");
+    act(() => expect(writes.discard(retried?.id ?? 0)).toBe(true));
+    expect(keptWrites()).toEqual([]);
+  } finally {
+    hook.unmount();
+    answerAsk.mockRestore();
     realClock();
   }
 });

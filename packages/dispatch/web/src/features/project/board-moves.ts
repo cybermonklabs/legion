@@ -10,8 +10,9 @@ import {
   type ParentStatusQuestion,
   useParentStatusMove,
 } from "../issue/parent-status/useParentStatusMove";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stillShown, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { useHeldStops } from "../writes/write-store";
 import { type IssueStatus, moveIssue, moveIssueToLane, type PriorityLane } from "./board-model";
 
 export const staleBoardMessage =
@@ -130,7 +131,8 @@ export function useBoardMoves(
   question: ParentStatusQuestion | undefined;
 } {
   const queryClient = useQueryClient();
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<{ text: string; refusal: unknown }>();
+  const held = useHeldStops();
   const parentStatus = useParentStatusMove();
   const { ask, move } = parentStatus;
   // The board says why a move was refused, over the card it rolled back. A move is one write to
@@ -139,6 +141,7 @@ export function useBoardMoves(
   const write = {
     inline: true,
     label: ({ key }: BoardMoveVariables) => `${key} moved on the board`,
+    what: ({ key }: BoardMoveVariables) => `the move of ${key}`,
     target: ({ key }: BoardMoveVariables) => `issue:${key}`,
     request: ({ input, key }: BoardMoveVariables) => issuePatchRequest(key, input),
     mutationKey: boardMoveMutationKey(project),
@@ -197,7 +200,8 @@ export function useBoardMoves(
         return { landed: true };
       } catch (cause) {
         queryClient.setQueryData(queryKey, previous);
-        if (!isParentStatusConflict(cause)) setError(moveFailure(cause, key));
+        if (!isParentStatusConflict(cause))
+          setError({ text: moveFailure(cause, key), refusal: cause });
         return { landed: false, refusal: cause };
       }
     },
@@ -256,7 +260,9 @@ export function useBoardMoves(
         related: true,
         status,
       });
-      if (end.kind === "refused") setError(moveFailure(end.refusal, key));
+      if (end.kind === "refused") {
+        setError({ text: moveFailure(end.refusal, key), refusal: end.refusal });
+      }
       if (end.kind === "changed") await placeAfterChange(key, plan, end.answer, onPlaced);
     },
     [asked, move, place, placeAfterChange, placedMove, refetch]
@@ -313,5 +319,10 @@ export function useBoardMoves(
       ),
     [commit, isVisible]
   );
-  return { error, moveCard, moveCardToLane, question: parentStatus.question };
+  return {
+    error: stillShown(held, error?.refusal) ? error?.text : undefined,
+    moveCard,
+    moveCardToLane,
+    question: parentStatus.question,
+  };
 }

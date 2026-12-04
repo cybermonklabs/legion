@@ -67,6 +67,7 @@ import { buildDispatchReference } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { DEFAULT_WRITE_WHAT } from "../writes/write-words";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
 import { ClaimChip } from "./ClaimChip";
@@ -189,6 +190,7 @@ export function IssueHeader({
     inline: true,
     label: (sessionId) =>
       `${agentText.sessionText(sessionId, subscriberList.find((row) => row.session_id === sessionId)?.title)} unsubscribed from ${issue.key}`,
+    what: "this agent's unsubscribe",
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["subscribers", issue.key] });
     },
@@ -200,6 +202,7 @@ export function IssueHeader({
     write: (_variables, bounds) => api.releaseIssueClaim(issue.key, bounds),
     inline: true,
     label: () => `Claim on ${issue.key} released`,
+    what: "the release of this claim",
     onSuccess: (next) => {
       if (next !== null) mergeIssue(queryClient, next);
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
@@ -228,6 +231,7 @@ export function IssueHeader({
   const updateIssue = useKeyedWrite({
     inline: (input) => !statusPickOnly(input),
     label: (input) => issueUpdateLabel(issue.key, input),
+    what: (input) => (input.parent === undefined ? "this change to the issue" : "the new parent"),
     target: () => `issue:${issue.key}`,
     request: (input: IssueUpdateInput) => issuePatchRequest(issue.key, input),
     // A status the page took for one the rule could not refuse, which Dispatch refused under it
@@ -253,6 +257,7 @@ export function IssueHeader({
   });
   const labelsMutation = useKeyedWrite({
     label: () => `Labels of ${issue.key}`,
+    what: DEFAULT_WRITE_WHAT,
     target: () => `issue:${issue.key}`,
     request: (labels: string[]) => issuePatchRequest(issue.key, { labels }),
     onSuccess: (next) => {
@@ -365,6 +370,7 @@ export function IssueHeader({
     // is the viewer's alone, so the wait keeps back nobody else's change.
     holds: () => ({ keys: [userStateQuery().queryKey] }),
     label: (pinned: boolean) => `${issue.key} ${pinned ? "pinned" : "unpinned"}`,
+    what: "the pin status",
     method: "PUT",
     write: (pinned: boolean, bounds) => api.putIssueState(issue.key, { pinned }, bounds),
     onSettled: () => {

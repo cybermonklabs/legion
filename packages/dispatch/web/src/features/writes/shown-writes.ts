@@ -1,5 +1,10 @@
 import type { Write } from "./write-store";
 
+/** Whether a write still shows among unsent changes. A quiet write shows only if storage refused it. */
+export function shownWhenUnsent(row: Write): boolean {
+  return row.status !== "made" && (row.presentation !== "quiet" || row.storageRefused);
+}
+
 // How the pending-writes indicator (`PendingWritesIndicator.tsx`) reads each write it lists:
 // whether the write waits its turn, whether it waits for a sign-out in another tab, and how much
 // of its upload has gone up. Another surface shares the first of them: the issue header's writes

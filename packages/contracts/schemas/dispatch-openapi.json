@@ -10063,7 +10063,7 @@
         ]
       },
       "put": {
-        "description": "Record the caller's last read version of a document {version}: the Spec tab marks each block that changed since it. Answers the stored read; a version that is missing, negative or above 2147483647 (the largest version number the store holds) is 400 INVALID_STATE.",
+        "description": "Record the caller's last read version of a document {version}: the Spec tab marks each block that changed since it. version moves forward only. A lower mark keeps the stored version and its read_at. A mark at or above the stored version refreshes read_at. The response returns the stored read. A version that is missing, negative or above 2147483647 (the largest version number the store holds) is 400 INVALID_STATE.",
         "operationId": "putApiV1MeDocumentsByIdRead",
         "parameters": [
           {
@@ -10230,7 +10230,7 @@
     },
     "/api/v1/me/issues/{key}/state": {
       "put": {
-        "description": "Update the caller's read state for an issue. last_read_seq is from 0 to 2147483647 (the largest event position the store holds); any other is 400 INVALID_STATE.",
+        "description": "Update the caller's read state for an issue. last_read_seq moves forward only. A lower mark keeps the stored position and returns it. A mark that moves no position leaves last_read_seq out of the changed list of its user_state.updated event. last_read_seq ranges from 0 to 2147483647 (the largest event position the store holds). Any other value is 400 INVALID_STATE.",
         "operationId": "putApiV1MeIssuesByKeyState",
         "parameters": [
           {

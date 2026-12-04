@@ -29,6 +29,8 @@ type InboxRowsBefore = { readonly rows: InboxRow[] | undefined } | undefined;
 export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPress> {
   /** What the shell's pending-writes indicator names this write, in the reader's words. */
   readonly label: (variables: TVariables) => string;
+  /** What the storage-refused note names the write as. */
+  readonly what: string | ((variables: TVariables) => string);
   /** The method of the request `write` makes (`KeyedWriteMade`). */
   readonly method: WriteMethod;
   readonly write: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
@@ -70,8 +72,8 @@ export interface OutstandingAnswerWrite<TVariables> {
  * the row still in it. The Inbox lists the asks other people open, so the hold ends on the event
  * rather than wait out an answer that is late. A write that leaves the row alone - a change to a
  * recorded answer, a question back, a reply - takes nothing out and holds no read. The write is
- * inline: the surface shows a refusal itself, over what the reader wrote, so the shell's
- * indicator carries the write only while it is out.
+ * inline: the surface shows Dispatch's refusal over what the reader wrote. Pending changes
+ * also shows a stopped write.
  */
 function outstandingAnswerWrite<TData, TVariables extends AskPress>(
   queryClient: QueryClient,
@@ -86,6 +88,10 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
     inline: true,
     label: (press) => surfaceOf(press).label(press),
     method: (press) => surfaceOf(press).method,
+    what: (press) => {
+      const { what } = surfaceOf(press);
+      return typeof what === "function" ? what(press) : what;
+    },
     write: (press, bounds) => surfaceOf(press).write(press, bounds),
     onMutate: async (press) => {
       if (!removes(press)) return undefined;

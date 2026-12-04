@@ -219,8 +219,9 @@ test("a comment whose answer the browser cannot read is written once @webkit @fi
 // tell. Two writes are held at the network and never answered: a status change the shell's
 // indicator names, and a comment the composer holds. The tab's own clock then passes that
 // lifetime, which costs this row no real time. Neither write goes out again - an attempt under a
-// key Dispatch has forgotten would be a second write of the person's action - and each surface
-// says so in the reader's words and offers Retry and Discard, the Retry being a new write.
+// key Dispatch has forgotten would be a second write of the person's action. Pending changes
+// offers both writes Retry and Discard; the composer does too for its comment. A Retry starts a
+// new write.
 // SLOW(>=2s): a Conversation page load with its header and composer, and the attempts two
 // writes make at the network before their keys run out, are what is left: the jump past the key
 // lifetime and the straggler window after it are the page's own clock and cost no real time.
@@ -264,14 +265,15 @@ test("a write whose key has expired stops and offers a new write @webkit @firefo
     // waiting out a backoff on a page timer the jump fires; the one that follows it is refused
     // before it goes out, so this count is the last.
     const spent = attempts.length;
-    await runClockUntil(
-      page,
-      expect(indicator).toContainText(`Not saved: ${issue.key} set to todo`)
-    );
-
-    await expect(indicator).toContainText(expiredRetryNote("saved"));
-    await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
-    await expect(indicator.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
+    const status = indicator.getByRole("listitem").filter({
+      hasText: `Not saved: ${issue.key} set to todo`,
+    });
+    const comment = indicator.getByRole("listitem").filter({ hasText: "Not saved: Message" });
+    for (const row of [status, comment]) {
+      await runClockUntil(page, expect(row).toContainText(expiredRetryNote("saved")));
+      await expect(row.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+      await expect(row.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
+    }
     await expect(composer).toContainText(expiredRetryNote("delivered"));
     await expect(composer.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     await expect(composer.getByRole("button", { name: "Discard draft" })).toBeVisible();
@@ -333,6 +335,75 @@ test("a status change whose answer is lost survives a reload, lands once, and th
     expect(await statusEvents(issue.key, "todo")).toHaveLength(1);
     // A landed write leaves the tab's queue, so the next load resumes nothing.
     await expect.poll(() => keptWrites(page)).toBe(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// @webkit @firefox: each engine must preserve the tab's sessionStorage bytes across the row's
+// Reload and must not restore the entry after Discard.
+test("a kept write that this build cannot read stays across a reload until Discard @webkit @firefox", async ({
+  browser,
+}) => {
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const path = "/api/v1/issues/KW-1";
+    const attempts = watchWrites(page, "PATCH", path);
+    const key = crypto.randomUUID();
+    const slot = `dispatch.write:${key}`;
+    const label = "Change from an earlier build";
+    const bytes = JSON.stringify({
+      carried: "PATCH",
+      detail: null,
+      key,
+      keyed: true,
+      kind: "retired-kind",
+      label,
+      login: "alice",
+      presentation: "indicator",
+      pressedAt: Date.now(),
+      request: { body: { status: "done" }, method: "PATCH", path },
+      sent: true,
+      state: { status: "sending" },
+      target: null,
+      version: 1,
+    });
+    // A blank page of the same origin seeds this tab once before Dispatch starts.
+    await page.route(
+      "**/kept-write-seed",
+      (route) => route.fulfill({ contentType: "text/html", body: "" }),
+      { times: 1 }
+    );
+    await page.goto("/kept-write-seed");
+    await page.evaluate(({ slot, bytes }) => sessionStorage.setItem(slot, bytes), { slot, bytes });
+    const stored = () => page.evaluate((slot) => sessionStorage.getItem(slot), slot);
+    expect(await stored()).toBe(bytes);
+
+    await page.goto("/");
+    const indicator = pendingWrites(page);
+    const row = indicator.getByRole("listitem").filter({ hasText: label });
+    const reload = row.getByRole("button", { name: "Reload" });
+    const discard = row.getByRole("button", { name: "Discard" });
+    const checkKept = async () => {
+      await expect(row).toHaveCount(1);
+      await expect(reload).toBeVisible();
+      await expect(discard).toBeVisible();
+      expect(await stored()).toBe(bytes);
+      expect(attempts).toEqual([]);
+    };
+    await checkKept();
+    await Promise.all([page.waitForEvent("load"), reload.click()]);
+    await checkKept();
+
+    await discard.click();
+    await expect(row).toHaveCount(0);
+    expect(await stored()).toBeNull();
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Inbox", exact: true })).toBeVisible();
+    await expect(row).toHaveCount(0);
+    expect(await stored()).toBeNull();
+    expect(attempts).toEqual([]);
   } finally {
     await alice.close();
   }

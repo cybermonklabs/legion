@@ -6,6 +6,7 @@ import type { Subscriber } from "../../api/types";
 import { useAgentText } from "../refs/AgentName";
 import { standsFailed } from "../refs/reference-target";
 import { type KeyedWriteResult, useKeyedWrite } from "../writes/useKeyedWrite";
+import { DEFAULT_WRITE_WHAT } from "../writes/write-words";
 import { retryRead } from "./details-error";
 import { CONTROL_LABELS } from "./page-words";
 
@@ -49,6 +50,7 @@ export function useIssueSubscribers(issueKey: string): IssueSubscribers {
     write: (sessionId: string, bounds) => api.unsubscribeIssueSession(issueKey, sessionId, bounds),
     method: "DELETE",
     inline: true,
+    what: DEFAULT_WRITE_WHAT,
     label: (sessionId) =>
       `${agentText.sessionText(sessionId, rows.find((row) => row.session_id === sessionId)?.title)} ${CONTROL_LABELS.unsubscribed_from} ${issueKey}`,
     onSuccess: () => {

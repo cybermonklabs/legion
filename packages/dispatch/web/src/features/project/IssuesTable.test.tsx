@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+import { until } from "@legion/test-fixtures/wait";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -14,8 +15,15 @@ import { drawOver, type FocusMove, layRowsOut, watchMoves } from "../../__tests_
 import { optionNames, pick, pickNamed } from "../../__tests__/list-picks";
 import { endWindowScroll, installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
+import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, issuePatchRequest, REQUEST_DEADLINE_MS } from "../../api/client";
+import {
+  ApiError,
+  api,
+  issuePatchRequest,
+  NetworkError,
+  REQUEST_DEADLINE_MS,
+} from "../../api/client";
 import { boardMoveMutationKey, projectIssuesQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, CreateIssueInput, Issue, IssueDetails, IssueSummary } from "../../api/types";
@@ -33,6 +41,7 @@ import { readSelectedIssues } from "../search/bar-scope";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { SendExpiredError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { IssuesTable } from "./IssuesTable";
 import { tableStorageKey } from "./issues-table-action-storage";
@@ -500,7 +509,7 @@ test("a stopped epic creation retries its committed request under the same key",
     .find((write) => write.status === "refused");
   expect(refused).toBeDefined();
   if (!refused) throw new Error("The stopped creation was dropped");
-  writesOf(client).retry(refused.id);
+  act(() => writesOf(client).retry(refused.id));
   await waitFor(() => expect(keys).toHaveLength(2));
   expect(keys[1]).toBe(keys[0]);
   expect(created.size).toBe(1);
@@ -1039,6 +1048,101 @@ test("Start next names a stopped step as unconfirmed, not as an issue that did n
     `Did not move up: CORE-2. 0 of 1 changes saved. ${stoppedStep("CORE-3")} Retry each failed change in Pending changes.`
   );
   expect(said).not.toContain("CORE-3, CORE-2");
+});
+
+for (const { title, retry } of [
+  {
+    title: "a stopped write stays kept and Discard in Pending changes ends the table's note of it",
+    retry: false,
+  },
+  {
+    title:
+      "a stopped write stays kept and a Retry in Pending changes ends the table's note of it before its answer arrives",
+    retry: true,
+  },
+]) {
+  test(title, async () => {
+    const patch = answerIssuePatches().mockRejectedValue(
+      new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed to fetch"))
+    );
+    const { client } = table([
+      issue("CORE-1", { labels: ["legion"], rank: "A" }),
+      issue("CORE-2", { labels: ["legion"], rank: "B" }),
+    ]);
+    await userEvent.setup().click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
+    jest.useFakeTimers();
+    try {
+      await userOnFakeClock().click(
+        within(screen.getByRole("toolbar")).getByRole("button", { name: "Start next" })
+      );
+      await stopTheLateWrite(client);
+      expect(screen.getByRole("alert")).toHaveTextContent(stoppedStep("CORE-2"));
+      const writes = writesOf(client);
+      const [stopped] = writes.rows();
+      if (stopped?.status !== "refused") throw new Error("No stopped rank change");
+      expect(stopped.claimed).toBe(false);
+      expect(stopped.refusal).toBeInstanceOf(SendStoppedError);
+
+      if (retry) {
+        const answer = Promise.withResolvers<Issue>();
+        const before = patch.mock.calls.length;
+        patch.mockReturnValueOnce(answer.promise);
+        act(() => writes.retry(stopped.id));
+        await tick(0);
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(writes.rows()).toEqual([
+          expect.objectContaining({ id: stopped.id, key: stopped.key, status: "sending" }),
+        ]);
+        expect(patch).toHaveBeenCalledTimes(before + 1);
+        await act(async () => answer.resolve(savedIssue("CORE-2")));
+      } else {
+        act(() => expect(writes.discard(stopped.id)).toBe(true));
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(writes.rows()).toEqual([]);
+      }
+    } finally {
+      realClock();
+    }
+  });
+}
+
+test("a batch does not show a stopped note for a change retried while another answer was out", async () => {
+  const other = Promise.withResolvers<Issue>();
+  const answer = Promise.withResolvers<Issue>();
+  let retrying = false;
+  const patch = answerIssuePatches().mockImplementation((key) =>
+    key === "CORE-2"
+      ? other.promise
+      : retrying
+        ? answer.promise
+        : Promise.reject(new SendStoppedError())
+  );
+  const { client } = table([issue("CORE-1"), issue("CORE-2")]);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
+  await user.click(screen.getByRole("checkbox", { name: "Select CORE-2" }));
+  const takeOut = screen.getByRole("button", { name: "Take out of epic" });
+  await user.click(takeOut);
+  const writes = writesOf(client);
+  const stopped = await until("the first change to stop", () =>
+    writes.rows().find((row) => row.status === "refused" && row.target === "issue:CORE-1")
+  );
+  expect(takeOut).toHaveAttribute("aria-disabled", "true");
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  retrying = true;
+  act(() => writes.retry(stopped.id));
+  await until(
+    "the stopped change to go out again",
+    () => patch.mock.calls.filter(([key]) => key === "CORE-1").length === 2
+  );
+  await act(async () => other.resolve(savedIssue("CORE-2")));
+  await until("the table action to finish", () => takeOut.getAttribute("aria-disabled") !== "true");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(writes.rows()).toEqual([
+    expect.objectContaining({ id: stopped.id, key: stopped.key, status: "sending" }),
+  ]);
+  await act(async () => answer.resolve(savedIssue("CORE-1")));
 });
 
 // A move of a merge the reader stopped may have been made: the table says so of it, and that the
@@ -2868,20 +2972,21 @@ test("a bulk action keeps at most eight writes in flight", async () => {
 
 /** Puts what `replacement` makes of the page storage's own `name` method in place of that
  *  method, and returns what puts the real one back. `replacement` is handed the real method, so
- *  it never reads `localStorage[name]` itself, which would find the replacement and call itself.
- *  happy-dom's `localStorage` is a Proxy that copies each method of `Storage.prototype` onto
+ *  it never reads `storage[name]` itself, which would find the replacement and call itself.
+ *  happy-dom's storage is a Proxy that copies each method of `Storage.prototype` onto
  *  itself, bound, the first time anything reads it: a spy on the prototype reaches the storage
  *  only when nothing in the process has read that method yet, and then stays its method after
  *  `mockRestore`, a mock that no longer reaches the real method. `Object.defineProperty` passes
  *  the Proxy's trap onto the storage itself, where every later read finds it. */
-function onLocalStorage<Name extends "getItem" | "setItem">(
+function onStorage<Name extends "getItem" | "setItem">(
+  storage: Storage,
   name: Name,
   replacement: (real: Storage[Name]) => Storage[Name]
 ): () => void {
-  const real = localStorage[name];
+  const real = storage[name];
   const descriptor = { configurable: true, writable: true };
-  Object.defineProperty(localStorage, name, { ...descriptor, value: replacement(real) });
-  return () => Object.defineProperty(localStorage, name, { ...descriptor, value: real });
+  Object.defineProperty(storage, name, { ...descriptor, value: replacement(real) });
+  return () => Object.defineProperty(storage, name, { ...descriptor, value: real });
 }
 
 // A browser that refuses local storage loses the saved layout and the interrupted-action
@@ -2891,11 +2996,11 @@ test("a browser that refuses storage still renders the table and runs an action"
   const refuse = (key: string) => {
     if (key.startsWith("dispatch.project-table.")) throw new Error("Storage refused");
   };
-  const restoreRead = onLocalStorage("getItem", (read) => (key) => {
+  const restoreRead = onStorage(localStorage, "getItem", (read) => (key) => {
     refuse(key);
     return read(key);
   });
-  const restoreWrite = onLocalStorage("setItem", (write) => (key, value) => {
+  const restoreWrite = onStorage(localStorage, "setItem", (write) => (key, value) => {
     refuse(key);
     write(key, value);
   });
@@ -2916,6 +3021,57 @@ test("a browser that refuses storage still renders the table and runs an action"
       within(screen.getByRole("region", { name: "Project issues" })).getByRole("status").textContent
     ).toContain("now starts next")
   );
+});
+
+test("an issues-table change whose storage refused says at once it will not survive a reload, naming its own issue while another write of the batch is still out (will not survive a reload)", async () => {
+  const user = userEvent.setup();
+  restores.push(
+    onStorage(sessionStorage, "setItem", (write) => (key, value) => {
+      if (key.startsWith("dispatch.write:") && JSON.parse(value).issue === "CORE-1") {
+        throw new Error("Storage refused");
+      }
+      write(key, value);
+    })
+  );
+  const answer = Promise.withResolvers<void>();
+  const send = spyOn(api, "send").mockImplementation(async (request) => {
+    await answer.promise;
+    return savedIssue(request.path.endsWith("/CORE-1") ? "CORE-1" : "CORE-2") as never;
+  });
+  restores.push(() => send.mockRestore());
+  const { client } = table([issue("CORE-1"), issue("CORE-2")]);
+  const indicator = render(
+    <QueryClientProvider client={client}>
+      <PendingWritesIndicator />
+    </QueryClientProvider>
+  );
+  try {
+    await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select CORE-2" }));
+    await user.click(screen.getByRole("button", { name: "Take out of epic" }));
+    await until("both issue changes to go out", () => send.mock.calls.length === 2);
+
+    const rows = writesOf(client).rows();
+    expect(rows).toHaveLength(2);
+    expect(rows.find(({ issue }) => issue === "CORE-1")).toMatchObject({
+      status: "sending",
+      storageRefused: true,
+      what: "the change to CORE-1",
+    });
+    expect(rows.find(({ issue }) => issue === "CORE-2")).toMatchObject({
+      status: "sending",
+      storageRefused: false,
+      what: "the change to CORE-2",
+    });
+    const changes = within(indicator.getByRole("region", { name: "Pending changes" }));
+    expect(changes.getByRole("listitem")).toHaveTextContent(
+      "Update CORE-1 from the issues table — This browser refused to keep the change to CORE-1, so a reload loses it. It is still being sent."
+    );
+    expect(changes.queryByText(/the change to CORE-2/)).not.toBeInTheDocument();
+  } finally {
+    await act(async () => answer.resolve());
+    indicator.unmount();
+  }
 });
 
 // The box is measured when its contents change height. A scroll alone must read no layout: the
@@ -5360,7 +5516,7 @@ test("Start next writes the store once for the whole batch", async () => {
     await user.click(screen.getByRole("checkbox", { name: `Select ${key}` }));
   const written: string[] = [];
   restores.push(
-    onLocalStorage("setItem", (write) => (key, value) => {
+    onStorage(localStorage, "setItem", (write) => (key, value) => {
       written.push(value);
       write(key, value);
     })

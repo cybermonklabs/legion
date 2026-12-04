@@ -19,6 +19,7 @@ import {
   type KeyedWriteResult,
   useKeyedWrite,
 } from "../writes/useKeyedWrite";
+import { DEFAULT_WRITE_WHAT } from "../writes/write-words";
 import { PROPERTY_LABELS } from "./page-structure";
 import { CONTROL_LABELS, issueStatusWord } from "./page-words";
 
@@ -172,6 +173,7 @@ export function useIssueHeaderWrites(
     write: (issueKey: string, bounds) => api.releaseIssueClaim(issueKey, bounds),
     inline: true,
     label: (issueKey) => `Claim on ${issueKey} released`,
+    what: "the release of this claim",
     onSuccess: (next) => {
       if (next !== null) mergeIssue(queryClient, next);
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
@@ -204,6 +206,8 @@ export function useIssueHeaderWrites(
   const statusMove = useIssueStatusMove(issue);
   const updateIssue = useKeyedWrite({
     ...fieldWrite,
+    what: ({ input }) =>
+      input.parent === undefined ? "this change to the issue" : "the new parent",
     inline: ({ input }) => !statusPickOnly(input),
     onError: (error, { input, issueKey }) => {
       statusMove.onError(error, issueKey, input);
@@ -220,6 +224,7 @@ export function useIssueHeaderWrites(
   // after a title Dispatch refused, would send that title again.
   const statusWrite = useKeyedWrite({
     ...fieldWrite,
+    what: DEFAULT_WRITE_WHAT,
     inline: false,
     onError: (error, { input, issueKey }) => {
       statusMove.onError(error, issueKey, input);
@@ -230,6 +235,7 @@ export function useIssueHeaderWrites(
   // (`landIssueWrite`).
   const labels = useKeyedWrite({
     label: ({ issueKey }: IssueLabelsSave) => `Labels of ${issueKey}`,
+    what: DEFAULT_WRITE_WHAT,
     target: ({ issueKey }) => `issue:${issueKey}`,
     request: ({ issueKey, labels: next }) => issuePatchRequest(issueKey, { labels: next }),
     onSuccess: (next, { issueKey }) => {
@@ -250,6 +256,7 @@ export function useIssueHeaderWrites(
     // is the viewer's alone, so the wait keeps back nobody else's change.
     holds: () => ({ keys: [userStateQuery().queryKey] }),
     label: ({ issueKey, pinned }: IssuePinSave) => `${issueKey} ${pinned ? "pinned" : "unpinned"}`,
+    what: "the pin status",
     method: "PUT",
     write: ({ issueKey, pinned }, bounds) => api.putIssueState(issueKey, { pinned }, bounds),
     onSettled: () => {

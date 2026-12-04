@@ -2389,14 +2389,10 @@ function longTurnBody(parts: number): string {
   return Array.from({ length: parts }, (_, part) => `Part ${part}: ${TURN_PARAGRAPH}`).join("\n\n");
 }
 
-// The read mark draws one line in the history, "New since you last read", where the mark falls
-// among its entries (`history-model.ts`): a mark that moves back adds that line under the
-// entries the reader has not read, above the reader's place, so the reader's own entry has to
-// stay where it was. The reader is parked over a gap between two entries, where
-// `ViewportAnchor`'s probe has to fall back to the entry below. One day's entries are drawn flush,
-// one rule down their left (the prototype's `.hev`), so the gap between two entries is where one
-// day ends and the next opens with its line: the first ten comments and the issue's creation are
-// a day old, drawn open in a day of their own.
+// The history draws "New since you last read" where the mark stood when the visit started.
+// A forward mark from outside the page moves neither the divider nor the entry below the gap
+// where the reader is parked. Each day's entries are flush, so the gap is between days. The
+// first ten comments and the issue's creation are a day old and drawn open in their own day.
 async function verifyGapDetection(
   browser: Browser,
   viewport?: { height: number; width: number }
@@ -2435,14 +2431,12 @@ async function verifyGapDetection(
       return at === undefined ? [] : [setEventCreatedAt(event.id, at)];
     }),
   ]);
-  // Far beyond the issue's head, so nothing is unread and the history draws no line yet.
-  await putIssueState(issue.key, { last_read_seq: 10_000 }, { login: "alice" });
-  // The mark moves back to the twelfth comment below: the eight after it are unread, so the line
-  // comes in today's list, two entries above the gap the reader is parked on.
+  // The last eight comments start unread, so the divider is in today's list.
   const twelfth = events.find(
     (event) => event.type === "comment.created" && event.payload.id === comments[11]?.id
   )?.seq;
   if (twelfth === undefined) throw new Error("the seed recorded no twelfth comment");
+  await putIssueState(issue.key, { last_read_seq: twelfth }, { login: "alice" });
 
   const context = await reader(browser, "alice");
   try {
@@ -2454,7 +2448,7 @@ async function verifyGapDetection(
     const divider = historyPanel(page).getByRole("listitem", {
       name: CONTROL_LABELS.history_unread,
     });
-    await expect(divider).toHaveCount(0);
+    await expect(divider).toHaveCount(1);
     // The back-dated day, named as the page names the day it files those comments under, drawn
     // open under the reader's today.
     const backDated = await historyDayOf(page, yesterday);
@@ -2533,12 +2527,23 @@ async function verifyGapDetection(
     const lowerEntry = historyPanel(page).locator(`[data-history-entry="${gap.lowerEntry}"]`);
     const before = (await lowerEntry.boundingBox())?.y;
     expect(before, `the entry below the gap, ${gap.lowerEntry}, has no box`).toBeDefined();
-    // The reader's mark moves back, so the history gains its line under the unread entries,
-    // above the reader. Only a refocus re-reads it, as a tab left open overnight would.
-    await putIssueState(issue.key, { last_read_seq: twelfth }, { login: "alice" });
+    const dividerBefore = (await divider.boundingBox())?.y;
+    expect(dividerBefore, "the visit's unread divider has no box").toBeDefined();
+    // Refocus reads the forward mark, but the history keeps the divider for this visit.
+    await putIssueState(issue.key, { last_read_seq: 10_000 }, { login: "alice" });
+    const reread = page.waitForResponse(
+      (response) =>
+        response.ok() &&
+        response.request().method() === "GET" &&
+        new URL(response.url()).pathname === "/api/v1/me/state"
+    );
     await focusAfterStaleness(page);
+    const state = await (await reread).json();
+    expect(state[issue.key]?.last_read_seq).toBe(10_000);
+    await nextFrames(page);
 
     await expect(divider).toHaveCount(1);
+    await expect.poll(async () => (await divider.boundingBox())?.y).toBe(dividerBefore);
     await expect.poll(async () => (await lowerEntry.boundingBox())?.y).toBe(before);
   } finally {
     await context.close();
