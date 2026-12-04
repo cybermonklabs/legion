@@ -1,7 +1,7 @@
 /**
  * The draft matrix, the new issue page's box.
  *
- * Every composer host is held to one rule (`.dispatch/architecture/dispatch-web.md`, "A composer's
+ * Every composer host follows one rule (`features/conversation/composer-drafts.md`, "A composer's
  * draft - typed, refused or stopped - goes where the person takes it, and stays where the host
  * moved away from"): the reader's own move with the composer's own control takes the draft with
  * it, and a move of the host's carries nothing: the text stays with the address it was written
@@ -605,7 +605,7 @@ for (const { end, name } of OWN_ENDS) {
 const ISSUE_WORDS = "A comment kept for the issue";
 
 // The reader's own move onto an address that keeps a draft of its own carries nothing, so
-// neither draft is written over (`.dispatch/architecture/dispatch-web.md`): the box's own end of
+// neither draft is written over (`features/conversation/composer-drafts.md`): the box's own end of
 // a reply while the issue keeps a comment of the reader's brings that comment back in the field,
 // and the reply stays with bob's comment - typed, kept for it with its line; refused or stopped,
 // in its held send, which Send names as written for a reply. Bob's Reply brings the reply back,

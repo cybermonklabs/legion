@@ -1,7 +1,7 @@
 /**
  * The draft matrix, Agents row (INFRA-1503).
  *
- * Every composer host is held to one rule (`.dispatch/architecture/dispatch-web.md`, "A composer's
+ * Every composer host follows one rule (`features/conversation/composer-drafts.md`, "A composer's
  * draft - typed, refused or stopped - goes where the person takes it, and stays where the host
  * moved away from"): the reader's own move with the composer's own control takes the draft with
  * it, and a move of the host's carries nothing: the text stays with the address it was written
@@ -511,9 +511,8 @@ async function leaveTheAgentsPageAndComeBack(user: UserEvent): Promise<void> {
 
 // The Agents page is the route element of `/agents` (`app.tsx`), so leaving it for another page
 // unmounts the page, its rows and the composer, and the reader's way back opens the row again.
-// `.dispatch/architecture/dispatch-web.md` holds it to "a composer its host moves from reply to
-// reply, or takes off the page ... keeps what the field holds for the reply it answers, or for
-// none."
+// `features/conversation/composer-drafts.md` holds it to "A composer that has a send name keeps a
+// typed draft for the address where the person wrote it", and its host can "take it off the page".
 for (const held of HELD) {
   test(`${HOST} · the Agents page left, then back · ${held}`, async () => {
     const page = await openAgents();

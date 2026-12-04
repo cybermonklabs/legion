@@ -1,7 +1,7 @@
 /**
  * The draft matrix, comment edit row (INFRA-1503).
  *
- * Every composer host is held to one rule (`.dispatch/architecture/dispatch-web.md`, "A composer's
+ * Every composer host follows one rule (`features/conversation/composer-drafts.md`, "A composer's
  * draft - typed, refused or stopped - goes where the person takes it, and stays where the host
  * moved away from"): a move of the host's carries nothing: the text stays with the address it
  * was written for, and is there when the reader comes back to it. An edit's address
