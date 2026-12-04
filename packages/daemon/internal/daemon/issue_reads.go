@@ -194,14 +194,6 @@ func (w *workflowRuntime) tellMissing(ctx context.Context, recorded issueRecords
 		}
 		return
 	}
-	// The commit is that of the row the workflow compares it with (pullRequestMissing, on the
-	// task's walk): of a plan, the row of the judged task's implementer's step, above which another
-	// task's implementer's row can stand where that task's implementer started since; of a run with
-	// no plan rows, the implementer's row now. The start's list of what to read
-	// (Store.HandedOffWithoutOpenOrMergedPullRequest) lists each task of a plan of several at that
-	// same row, and a run with no plan rows or a plan of one task at the implementer's row now, which
-	// for a plan of one task is its implementer's step's row while the task stands there: the step's
-	// entry raised that row above every row of the role.
 	implementer := record.PhaseRowOf(rows, claim.RoleImplementer)
 	if recorded.planned {
 		implementer, _ = record.StepRowOf(rows, claim.RoleImplementer, step.Task, step.Place.Position)
@@ -461,7 +453,7 @@ func (w *workflowRuntime) ladderAtStart(ctx context.Context, issue string) {
 // task's may be open (record.Store.HandedOffWithoutOpenOrMergedPullRequest), whose pull request
 // GitHub may hold open with its opened lost: of a plan of several tasks that task by its id, read
 // off its own implementer's step's row, and of a run with no plan rows or a plan of one task the
-// task the record judges (""), which is the task of the implementer's row now. An issue with
+// task the record judges (""): the plan's one task, or the issue's own work. An issue with
 // neither - one still being planned - has no pull request to read, and costs no GitHub call.
 func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]taskRead, error) {
 	var open []record.PullRequest

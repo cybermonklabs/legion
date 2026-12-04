@@ -211,11 +211,16 @@ func TestAnIssueHandedOffIsReadFromItsImplementersRowNow(t *testing.T) {
 // awaiting_children, where it has no running step (RunningOf), and is never listed.
 //
 // The faults it catches are a task of a plan of several read off the implementer's row now, which
-// lists the issue at another task's commit, or not at all (its control: handedOffSQL reading the
-// implementer's row now for every issue, as it read at 16335da8, under which LEGION-298 is not
-// listed); and a task listed while its issue stands at no step, whose read tells nothing (its
-// control: handedOffTasksSQL without its line `" and " + issueStandsAtStepSQL +`, under which
-// LEGION-299 is listed for task b at b-head).
+// lists the issue at another task's commit, or not at all (its control: handedOffSQL as the one
+// lateral read of every issue's implementer's row now, `order by phaseRowNowOrder limit 1`, with
+// its filter `phase = implementing`: its join
+// `" join lateral (" + handedOffNowSQL + ") handed (handed_commit, handed_task)" +`
+// and handedOffNowSQL's line
+// `" where issues.phase = '" + string(phase.Implementing) + "'" +`
+// in place of the join of handedOffNowSQL `union all` handedOffTasksSQL and of that line's count
+// of the tasks, under which LEGION-298 is not listed); and a task listed while its issue stands at
+// no step, whose read tells nothing (its control: handedOffTasksSQL without its line
+// `" and " + issueStandsAtStepSQL +`, under which LEGION-299 is listed for task b at b-head).
 func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

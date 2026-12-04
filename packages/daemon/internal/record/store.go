@@ -705,9 +705,11 @@ var handedOffNowSQL = "select now_row.handoff_commit, '' from (select f.handoff_
 
 // handedOffTasksSQL lists each task of a plan of several tasks that runs, unheld and waiting for no
 // agent, at its implementer's step while its issue stands at a step (issueStandsAtStepSQL), at the
-// commit of that step's row as StepRowOf finds it (the row of the task's step, else the
-// implementer's row of no step), where no pull request on the task's branch is open or merged,
-// every pull request of the issue for a task with no branch of its own.
+// commit of that step's row, where no pull request on the task's branch is open or merged, every
+// pull request of the issue for a task with no branch of its own. The row is StepRowOf's, whose
+// rule its lateral read states in SQL: the row of the task's step, else the implementer's row of
+// no step, which its `order by` puts after it, on whether the row names no step. A change of that
+// rule changes StepRowOf and this statement together.
 var handedOffTasksSQL = "select own.handoff_commit, t.task from plan_tasks t" +
 	" join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position" +
 	" and s.role = '" + string(claim.RoleImplementer) + "'" +
