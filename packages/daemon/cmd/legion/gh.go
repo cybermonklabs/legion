@@ -733,10 +733,9 @@ func runGhChild(ctx context.Context, gh string, args, env []string, buffered []b
 	return status
 }
 
-// ghRunStatus is the status of a run of the real gh at gh that err, exec's answer to Wait, ended,
-// for each caller that runs gh with the caller's own output (runGhChild, answerParentLookup): gh's
-// own exit status, and with it nil; or, where err is no exit of gh's, 1 and the refusal naming gh
-// (ghRunError), which the caller prints. exec answers ErrWaitDelay only for a gh that exited 0
+// ghRunStatus is the status of a run of the real gh at gh that err, exec's answer to Wait, ended:
+// gh's own exit status, and with it nil; or, where err is no exit of gh's, 1 and the refusal naming
+// gh (ghRunError), which the caller prints. exec answers ErrWaitDelay only for a gh that exited 0
 // while something it started still held one of its streams WaitDelay later: gh's own status is 0.
 func ghRunStatus(gh string, err error) (int, error) {
 	var exited *exec.ExitError

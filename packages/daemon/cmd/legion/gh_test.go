@@ -1841,8 +1841,6 @@ func TestLegionGhAnswersTheSharedChecksParentLookup(t *testing.T) {
 			t.Errorf("legion gh %q under a check that cannot run = exit %d, stdout %q, stderr %q; want exit 0 and gh's %q", lookup, got.code, got.stdout, got.stderr, answer)
 		}
 		answered(t, got, lookup, defaultDir, noTokens)
-		env = pane(root, defaultDir)
-		env[leakguard.CheckerVar] = another
 		refusedBeforeGh(t, run(t, env, fork, "", "", 0), fork, 2, "LEAK CHECK SETUP ERROR")
 	})
 

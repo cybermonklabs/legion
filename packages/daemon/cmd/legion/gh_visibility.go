@@ -298,7 +298,7 @@ func answerVisibilityRead(ctx context.Context, env map[string]string, repo ghrep
 // SIGTERM and then a SIGKILL after its grace, and what gh wrote before the stop has reached the
 // caller as gh wrote it. Either way this says so in one line on standard error, writes nothing on
 // standard output, and exits 1. A start that fails otherwise exits 1 naming gh and why (ghRunError),
-// and gh's exit is read as runGhChild reads it (ghRunStatus). A signal that ends ctx,
+// and gh's exit is read by ghRunStatus. A signal that ends ctx,
 // runGh's beforeGh, before or during the run stops the group the same way and ends this command
 // with 128+<signal> (signalled, endedBySignal). Nothing is tried again: the check owns its two
 // tries.

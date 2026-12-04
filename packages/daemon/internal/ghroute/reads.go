@@ -25,7 +25,11 @@ import (
 // (parentLookupUnset, GH_HOST, PUBLIC_LEAK_CHECK_VISIBILITY_READ), and move them with any change:
 // `legion gh` answers those two reads by their exact words and variables, every test builds the
 // call from those functions, and a call that differs in one word or one variable is guarded whole,
-// where a private-name rule naming the push's destination refuses the check's own read; run
+// where a private-name rule naming the push's destination refuses the check's own read; read the
+// time each of those two gives one try of its gh call (PARENT_LOOKUP_SECONDS, _read_visibility's
+// timeout) against cmd/legion's visibilityAnswerBound, which with procgroup's grace must end every
+// gh it starts for them before the check stops waiting, and move docs/deployment.md's lines that
+// spell the lookup out with any change of its words, its variables or that time; run
 // INFRA-3562's xcheck4069 harness against it with 0 mismatching rows; then write its tag here and
 // the sha256 of its public_leak_check.py, `git show <tag>:leak-check/public_leak_check.py |
 // sha256sum` in the shared check's own repository.
