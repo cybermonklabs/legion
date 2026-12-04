@@ -2142,7 +2142,7 @@ It needs Go, Python 3 and libpq; building the base also needs Git and tar, and t
 The hosted proof runs only on request, since a nightly run at `main` has no distinct merge base:
 
 ```sh
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref legion/INFRA-7639 -f script=dispatch-openapi-document
+gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=dispatch-openapi-document
 ```
 
 A pass has `--- PASS: TestOpenAPIDocumentLive` and its three named subtest pass lines in the job log, followed by `dispatch openapi document e2e: PASS in <n>s: TestOpenAPIDocumentLive passed`.
@@ -5502,10 +5502,10 @@ LOG reaches awk on stdin, never as an operand: awk reads an operand of `-` as it
 On any other answer it returns 1 with the status and the first 500 bytes of the response on stderr.
 It does not parse a non-`200` body.
 
-[`lib/merge-base.test.ts`](lib/merge-base.test.ts) reads the [captured comparisons](testdata/github-compare/) for the pushed head and an unknown commit:
+[`lib/merge-base.test.ts`](lib/merge-base.test.ts) reads the [captured comparisons](testdata/github-compare/) for a branch head whose diff from `main` contains no files, and for an unknown commit:
 
 ```sh
-curl -sS -D pushed-head.headers -o pushed-head.json -H 'Accept: application/vnd.github+json' 'https://api.github.com/repos/cybermonklabs/legion/compare/main...ae27747919382aa9de5cae24718d9aec9a810bad'
+curl -sS -D pushed-head.headers -o pushed-head.json -H 'Accept: application/vnd.github+json' 'https://api.github.com/repos/cybermonklabs/legion/compare/main...7036b1cf0892c61f6e93dfdfac343c0361b3d4b7'
 curl -sS -D unknown-commit.headers -o unknown-commit.json -H 'Accept: application/vnd.github+json' 'https://api.github.com/repos/cybermonklabs/legion/compare/main...0000000000000000000000000000000000000001'
 ```
 

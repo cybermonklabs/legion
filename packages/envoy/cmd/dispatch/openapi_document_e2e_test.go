@@ -173,7 +173,8 @@ func openAPILiveProof(t *testing.T, caller *ciphertokentest.Caller, method, targ
 	return http.Header{"Authorization": {signed.Header.Get("Authorization")}, "Dpop": {signed.Header.Get("DPoP")}}
 }
 
-// proveOpenAPIDocument drives c-document for both mount sets, then checks a fresh process's tags.
+// proveOpenAPIDocument checks that each /api/v2 answer links the document once, checks the
+// document for both mount sets, and checks that a fresh process serves the same entity tags.
 func proveOpenAPIDocument(t *testing.T, head string) {
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
@@ -742,9 +743,9 @@ func compareOpenAPILiveRefusals(t *testing.T, client *http.Client, head, base *d
 }
 
 // proveOpenAPIIndexDocs compares the head and base v1 bodies with the same settings and mounts.
-// It also holds the base to the answers the change replaces, the negative control of c-document
-// and c-index-docs: the base's GET /api/v2 names the repository path as its docs and carries no
-// service-desc link, and the base answers GET /api/v2/openapi 404 NO_ROUTE.
+// It also checks the base's answers that this change replaces: the base's GET /api/v2 names the
+// repository path as its docs and carries no service-desc link, and the base answers
+// GET /api/v2/openapi 404 NO_ROUTE.
 func proveOpenAPIIndexDocs(t *testing.T, head, base string) {
 	dispatchSlots.reserve(t, 2)
 	settings := map[string]string{"DISPATCH_IDENTITY": "cookie", "DISPATCH_SERVER_URL": devSignInOrigin}

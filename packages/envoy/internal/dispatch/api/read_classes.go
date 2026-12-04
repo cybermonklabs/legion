@@ -84,9 +84,9 @@ func asOfCallerRows(name string) bool {
 
 // callerIntrospectionRoutes reports whether the route name, "<method> <pattern>" as mounted, may
 // state CallerIntrospection (readClassRefusals): only the routes that tell a caller what its own
-// credential may do, which every credential class must reach (dispatch://INFRA-7639/spec, R2).
-// They are the OpenAPI document, the capability checks of dispatch://INFRA-7640 and the invocation
-// read of dispatch://INFRA-7352; a route of the three that is not mounted yet is no fault.
+// credential may do, which every credential class must reach. They are the OpenAPI document,
+// the capability checks and the invocation read; a route of the three that is not mounted yet
+// is no fault.
 func callerIntrospectionRoutes(name string) bool {
 	switch name {
 	case "GET " + OpenAPIV2Path, "POST /api/v2/me/capability-checks", "GET /api/v2/me/invocations/{id}":

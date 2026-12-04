@@ -322,14 +322,14 @@ type routeDecl struct {
 
 	// ResultsScope is a route a results token may call: a token the secrets broker minted from a
 	// result entry for one CI run, which holds the scope results alone and names a person, one
-	// project and the run (model.Credential.ResultsOnly). Every route that does not state
-	// ResultsScope, and GET /ws/live beside them, answers such a token 403 RESULTS_ONLY_TOKEN
-	// before anything else the route does (refuseLimitedToken), so a route added later stays
-	// closed to it until its file states it. It is no value of OAuthScopes: a scope there is one
-	// the caller must hold, and no person holds results, so ResultsScope says what a credential
-	// that holds results alone may still call rather than what a route requires; for the same
-	// reason the route index (GET /api/v1), the OpenAPI document and the reference generated from
-	// it do not carry it.
+	// project and the run (model.Credential.ResultsOnly). Every route that states neither
+	// ResultsScope nor CallerIntrospection, and GET /ws/live beside them, answers such a token
+	// 403 RESULTS_ONLY_TOKEN before anything else the route does (refuseLimitedToken), so a
+	// route added later stays closed to it until its declaration admits it. It is no value of
+	// OAuthScopes: a scope there is one the caller must hold, and no person holds results, so
+	// ResultsScope says what a credential that holds results alone may still call rather than
+	// what a route requires; for the same reason the route index (GET /api/v1), the OpenAPI
+	// document and the reference generated from it do not carry it.
 	ResultsScope bool
 
 	// CreatesCredential marks a route that a box sign-in with approve cannot call
@@ -339,10 +339,10 @@ type routeDecl struct {
 	// ApproveOnly is a route an approve-only token may call: the token the secrets broker mints
 	// for a person's approve grant, binds to its own pod's key and spends through its proxy, never
 	// released (model.Credential.ApproveOnly). It acts as its person with the scopes person and
-	// approve (brokerApproveOnlyScopes), and every route that does not state ApproveOnly, and GET
-	// /ws/live beside them, answers it 403 APPROVE_ONLY_TOKEN before anything else the route does
-	// (refuseLimitedToken), so a route added later stays closed to it until its file states
-	// it.
+	// approve (brokerApproveOnlyScopes). Every route that states neither ApproveOnly nor
+	// CallerIntrospection, and GET /ws/live beside them, answers it 403 APPROVE_ONLY_TOKEN
+	// before anything else the route does (refuseLimitedToken), so a route added later stays
+	// closed to it until its declaration admits it.
 	//
 	// The routes that state it are the routes whose OAuthScopes name approve, the routes that
 	// settle what a person settles, less two: the mint and the change of a personal token, since a
@@ -409,13 +409,13 @@ func declaredRoute(name string) (routeDecl, bool) {
 	return routeDecl{}, false
 }
 
-// readClassRefusals names, sorted, every way the table's declarations fail to class their reads,
-// each line naming its route: a GET route stating no class, one whose Writes is no class at all, a
-// GET that writes (readWritesState) stating no WriteNote to name what it writes, a GET route
-// stating no as_of kind (AsOf) or one that is no kind at all, asOfCaller on a route but GET
-// /api/v1/whoami and GET /api/v2/me (asOfCallerRows), a route of kind answers stating no AtACut,
-// a route of another kind stating one, and a route that is not a GET stating any of it, which
-// would open a write to a credential minted only to read. It also names a route stating
+// readClassRefusals names, sorted, the table's invalid read classes and caller-introspection
+// marks, each line naming its route. For read classes it names a GET route stating no class, one
+// whose Writes is no class at all, a GET that writes (readWritesState) stating no WriteNote to
+// name what it writes, a GET route stating no as_of kind (AsOf) or one that is no kind at all,
+// asOfCaller on a route but GET /api/v1/whoami and GET /api/v2/me (asOfCallerRows), a route of
+// kind answers stating no AtACut, a route of another kind stating one, and a route that is not a
+// GET stating any of it, which would open a write to a credential minted only to read. It also names a route stating
 // CallerIntrospection that callerIntrospectionRoutes does not name, and one stating it beside
 // CreatesCredential or CreatesCredentialStates, since the mark admits every credential class past
 // the limited-token gate (refuseLimitedToken); it does not refuse one of those routes without the

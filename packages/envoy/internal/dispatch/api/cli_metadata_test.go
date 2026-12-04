@@ -124,6 +124,12 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 			}, `state "missing"`},
 			{"other-kind-arm", func(r *routeRow) { selectCLIArm(r, partPath, "kind", "open", "reason") }, `body input "reason"`},
 			{"selected-kind-arm", func(r *routeRow) { selectCLIArm(r, partPath, "kind", "closed", "reason") }, ""},
+			{"other-body-kind-arm", func(r *routeRow) { selectCLIArm(r, partBody, "kind", "open", "reason") }, `body input "reason"`},
+			{"selected-body-kind-arm", func(r *routeRow) { selectCLIArm(r, partBody, "kind", "closed", "reason") }, ""},
+			{"unknown-body-kind", func(r *routeRow) {
+				selectCLIArm(r, partBody, "kind", "missing", "reason")
+				r.CLI[0].Bind = nil
+			}, `kind "missing"`},
 			{"data-check", func(r *routeRow) {
 				r.DataChecks = []dataCheck{{"author only", cliInput{partPath, "key"}, apicode.NotAuthor.Name()}}
 			}, `path input "key"`},
@@ -218,8 +224,10 @@ func cliInputRow() routeRow {
 // can give the same member to the arm that declares it and to an arm that does not.
 func selectCLIArm(row *routeRow, in requestPart, name, value, member string) {
 	kind := bodyStateUnion
-	if in == partPath {
+	if name == "kind" {
 		kind = bodyKindUnion
+	}
+	if in == partPath {
 		row.Pattern += "/{kind}"
 	}
 	row.Body = requestBody{Kind: kind, Arms: map[string]any{

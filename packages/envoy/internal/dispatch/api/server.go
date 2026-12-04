@@ -946,13 +946,13 @@ type RouteMux interface {
 // one decoder, from the types its row declares, and holds each value its row gives an authority to
 // that authority before its handler runs (decode_v2.go, authorities_v2.go).
 //
-// Every route outside the read class (routeDecl.Read), GET /ws/live among them, answers a read-only
-// token 403 READ_ONLY_TOKEN before anything else it does. A read-only token that carries a cut is
-// answered as of its cut on every row of kind answers, and GET /api/v1/whoami and GET /api/v2/me
-// name its cut; every other read and GET /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED (asOfGate).
-// Every route whose declaration does not state ResultsScope (routeDecl.ResultsScope), every
-// /api/v2 route among them, answers a results token 403 RESULTS_ONLY_TOKEN the same way
-// (refuseLimitedToken).
+// Every route outside the read class (routeDecl.Read) but the caller-introspection routes,
+// and GET /ws/live, answers a read-only token 403 READ_ONLY_TOKEN. A read-only token that carries a
+// cut is answered as of its cut on every row of kind answers; GET /api/v1/whoami and GET /api/v2/me
+// name its cut, and caller-introspection routes answer with no cut. Every other read and GET
+// /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. Every route that states neither ResultsScope
+// (routeDecl.ResultsScope) nor CallerIntrospection answers a results token 403 RESULTS_ONLY_TOKEN.
+// These refusals come before anything else the route does (refuseLimitedToken).
 //
 // The server holds the delivery hub (LEGION-690), which starts its goroutines on the first
 // subscription and runs them until lifetime ends, and mounts GET /ws/live beside the document
@@ -1227,10 +1227,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if refused := readClassRefusals(routes); len(refused) > 0 {
 		// A GET route with no class is one nobody has read for what it writes, a GET route stating
 		// no as_of kind is one nobody has decided an as_of for, a route that is not a GET stating
-		// one would open a write to a token minted only to read, so the table is refused rather
-		// than mounted with a read-only token or an as_of served or refused by nothing anyone
-		// decided (routeDecl.Read, routeRow.Read).
-		panic("api.Register: the route table's read class does not class every GET route exactly once with its as_of kind: " + strings.Join(refused, "; "))
+		// one would open a write to a token minted only to read, and a caller-introspection mark on
+		// any route but the three callerIntrospectionRoutes names would let every limited token
+		// past the gate there, so the table is refused rather than mounted with a credential served
+		// or refused by nothing anyone decided (routeDecl.Read, routeRow.Read,
+		// routeRow.CallerIntrospection).
+		panic("api.Register: the route table has invalid read classes or caller-introspection marks: " + strings.Join(refused, "; "))
 	}
 	// The route table carries both lists and the introspection routes the server will mount.
 	s.resultsRefusal = resultsOnlyRefusal(routes)
@@ -1352,9 +1354,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// has nothing to tell it: such a token is held to no one project (broker_token.go). A
 		// job's token names a service and no person too, under the project scope named or public,
 		// and an account entry's token naming no person does under named; each passes this check
-		// to the two inside it, recorded under its service. A read-only token, which may name a
-		// service and no person as well, never reaches here: the limited-token gate further out
-		// has answered it on every write (refuseLimitedToken).
+		// to the two inside it, recorded under its service. The limited-token gate further out
+		// refuses a read-only token on writes (refuseLimitedToken), except on a caller-introspection
+		// route, whose handler applies the credential's own limits.
 		handler = s.writeNeedsASignedInPerson(handler)
 		handler = s.refuseChangedLogin(handler)
 	}
@@ -2293,16 +2295,17 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 // of the table in it, with the mounted route, whose "<method> <pattern>" names it and whose read
 // class (routeRow.Read) holds its as_of kind, the zero kind on every row that is not a GET row.
 // It runs just inside the limited-token gate (refuseLimitedToken), which has resolved the caller
-// (resolvedCallerKey) and refused a read-only token on every row outside the read class, and
-// outside the row's scopes, the prefix layer, the stored-text check and the keyed layer.
+// (resolvedCallerKey) and refused a read-only token outside the read class except on
+// caller-introspection routes. It runs outside the row's scopes, the prefix layer, the
+// stored-text check and the keyed layer.
 //
 // A caller whose credential carries a cut (model.Credential.Cut) reads at that cut, whatever
 // as_of it sends, so the layer reads no as_of for it: on a row that answers as_of it runs next
 // under the token's cut (serveAtCut), as it runs next under an as_of below, and on every other
-// row it runs next as it is. The limited-token gate has already refused such a caller every row
-// but whoami, GET /api/v2/me and the rows that answer as_of. The caller is already resolved: only
-// a broker-issued token carries a cut, and decideBrokerToken resolves it before the limited-token
-// gate.
+// row it runs next without a cut. The limited-token gate has already refused such a caller every
+// row but whoami, GET /api/v2/me, the rows that answer as_of and caller-introspection routes.
+// The caller is already resolved: only a broker-issued token carries a cut, and decideBrokerToken
+// resolves it before the limited-token gate.
 //
 // A row whose query the decoder reads (apiRoute.decoded: a /api/v2 row outside the INFRA-979
 // tree) declares its query keys, and as_of is none of them: /api/v2 stands at main's freeze,

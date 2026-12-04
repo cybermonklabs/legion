@@ -124,14 +124,14 @@ func validateCLIMetadata(routes []apiRoute) []string {
 			if len(binding.Examples) < 2 || slices.ContainsFunc(binding.Examples, emptyCLIText) {
 				fault("binding %q must have at least two nonempty examples", binding.Path)
 			}
-			body := cliBodyType(route.Body, binding.Fixed)
+			body := inputs.bodyType(route.Body, binding.Fixed)
 			for _, fixed := range binding.Fixed {
 				if !inputs.declares(fixed.cliInput, body) {
 					fault("binding %q fixes undeclared %s input %q", binding.Path, fixed.In, fixed.Name)
-				} else if route.Body.Kind == bodyStateUnion && fixed.In == partBody && fixed.Name == "state" {
-					state, text := fixed.Value.(string)
-					if _, declared := route.Body.Arms[state]; !text || !declared {
-						fault("binding %q fixes undeclared state %#v", binding.Path, fixed.Value)
+				} else if fixed.cliInput == inputs.discriminator {
+					arm, text := fixed.Value.(string)
+					if _, declared := route.Body.Arms[arm]; !text || !declared {
+						fault("binding %q fixes undeclared %s %#v", binding.Path, fixed.Name, fixed.Value)
 					}
 				}
 			}
@@ -148,7 +148,7 @@ func validateCLIMetadata(routes []apiRoute) []string {
 		if len(route.DataChecks) == 0 {
 			continue
 		}
-		body := cliBodyType(route.Body, nil)
+		body := inputs.bodyType(route.Body, nil)
 		for _, check := range route.DataChecks {
 			if emptyCLIText(check.Check) {
 				fault("a data check has an empty check")
@@ -190,12 +190,24 @@ type cliOperationInputs struct {
 	legacyQuery reflect.Type
 	// bodyKind says which body inputs are available beside the selected JSON type's members.
 	bodyKind bodyKind
+	// discriminator is the input that selects a union arm, or zero for a non-union body.
+	discriminator cliInput
 }
 
 // cliInputsOf reads the path and query the same way the OpenAPI emitter does. The query's
 // declaration is compiled once per row, so each binding reads the same set of keys.
 func cliInputsOf(route apiRoute) (cliOperationInputs, error) {
 	inputs := cliOperationInputs{path: openAPIPathParameters(route.Pattern), bodyKind: route.Body.Kind}
+	switch route.Body.Kind {
+	case bodyStateUnion:
+		inputs.discriminator = cliInput{partBody, "state"}
+	case bodyKindUnion:
+		if patternNames(route.Pattern, "kind") {
+			inputs.discriminator = cliInput{partPath, "kind"}
+		} else {
+			inputs.discriminator = cliInput{partBody, "kind"}
+		}
+	}
 	if route.decoded() {
 		query, err := compileV2Query(route.Query)
 		inputs.query = query
@@ -226,7 +238,7 @@ func (inputs cliOperationInputs) declares(input cliInput, body reflect.Type) boo
 			}
 		}
 	case partBody:
-		if inputs.bodyKind == bodyStateUnion && input.Name == "state" {
+		if input == inputs.discriminator {
 			return true
 		}
 		if inputs.bodyKind == bodyUpload {
@@ -242,22 +254,18 @@ func (inputs cliOperationInputs) declares(input cliInput, body reflect.Type) boo
 	return false
 }
 
-// cliBodyType is the JSON body type this binding can fill, or nil if it has no typed body.
+// bodyType is the JSON body type this binding can fill, or nil if it has no typed body.
 // For a union, only the fixed discriminator selects an arm's members.
-func cliBodyType(body requestBody, fixed []cliFixed) reflect.Type {
-	var discriminator cliInput
+func (inputs cliOperationInputs) bodyType(body requestBody, fixed []cliFixed) reflect.Type {
 	switch body.Kind {
 	case bodyJSON, bodyUpload:
 		return reflect.TypeOf(body.Type)
-	case bodyStateUnion:
-		discriminator = cliInput{partBody, "state"}
-	case bodyKindUnion:
-		discriminator = cliInput{partPath, "kind"}
+	case bodyStateUnion, bodyKindUnion:
 	default:
 		return nil
 	}
 	for _, value := range fixed {
-		if value.cliInput == discriminator {
+		if value.cliInput == inputs.discriminator {
 			if name, ok := value.Value.(string); ok {
 				return reflect.TypeOf(body.Arms[name])
 			}

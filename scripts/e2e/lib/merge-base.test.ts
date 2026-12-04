@@ -32,7 +32,7 @@ function mergeBase(status: string, body: string) {
   return { code: run.exitCode, out: run.stdout.toString(), err: run.stderr.toString() };
 }
 
-/** S-1: a successful compare prints the merge-base SHA, not the head SHA. */
+/** A successful compare prints the merge-base SHA, not the head SHA. */
 test("prints the merge base from the pushed head's compare", () => {
   const { file, status, body } = capture("pushed-head");
   const answer: Compare = JSON.parse(body);
@@ -44,7 +44,7 @@ test("prints the merge base from the pushed head's compare", () => {
   });
 });
 
-/** S-2: the unknown commit's actual error appears on stderr, with no SHA. */
+/** The unknown commit's actual error appears on stderr, with no SHA. */
 test("refuses the unknown commit's 404", () => {
   const { file, status, body } = capture("unknown-commit");
   expect(status).toBe("404");
@@ -54,7 +54,7 @@ test("refuses the unknown commit's 404", () => {
   expect(result.err).toContain(`HTTP 404: ${body.trimEnd()}`);
 });
 
-/** S-3: HTTP 200 alone cannot pass a compare with an invalid or absent SHA. */
+/** HTTP 200 alone cannot pass a compare with an invalid or absent SHA. */
 test("refuses a shortened or missing SHA in a 200 response", () => {
   const fixture = capture("pushed-head");
   const answer: Compare = JSON.parse(fixture.body);
@@ -75,7 +75,7 @@ test("refuses a shortened or missing SHA in a 200 response", () => {
   }
 });
 
-/** S-4: a valid body does not rescue a non-200 status or reach the JSON parser. */
+/** A valid body does not rescue a non-200 status or reach the JSON parser. */
 test("reports a non-200 status before parsing the SHA", () => {
   const { file, body } = capture("pushed-head");
   for (const status of ["201", "403", "429", "500"]) {
