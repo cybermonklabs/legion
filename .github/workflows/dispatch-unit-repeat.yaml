@@ -115,11 +115,12 @@ jobs:
         # Three legs a lane, each under a seed of its own. The head says why three.
         round: [1, 2, 3]
         # Each lane's reruns; its slowest test step and its slowest other steps, each the largest
-        # reading over the 31 runs the notes list, with the run and round that gave it (the harness
-        # slowest leaves out the legs of branches that add harness rows of their own, #4236's and
-        # #4790's, as the notes say); and the deadline, the test step's budget and the job's budget
-        # set from them, with a margin of twice the slowest, each line's arithmetic beside it. The
-        # job takes the other steps twice too, where dispatch-browser.yaml's rule takes them once:
+        # reading over the 68 runs the notes list, with the run and round that gave it (the harness
+        # slowest of the first 31 leaves out the legs of branches that add harness rows of their
+        # own, #4236's and #4790's, as the notes say); and the deadline, the test step's budget and
+        # the job's budget set from them, with a margin of twice the slowest, each line's
+        # arithmetic beside it. The job takes the other steps twice too, where dispatch-browser.yaml's
+        # rule takes them once:
         # a margin of this file's own, which the notes measure. The step's 60 s of slack, for the
         # step's own start around `timeout`, rests on no reading: it sits behind the deadline and
         # the kill-after, so it decides nothing. A budget is a hang guard only, and decides no
@@ -130,30 +131,30 @@ jobs:
             script: test:web
             target: web/src
             reruns: 20
-            slowest_seconds: 1954 # run 44759854373, round 1
-            other_steps_seconds: 37 # run 44751162563, round 3
-            deadline_seconds: 3960 # 2 x 1,954 = 3,908 s, up to the next whole minute
-            step_minutes: 68 # 3,960 + 60 s kill-after + 60 s of slack = 4,080 s
-            job_minutes: 70 # 68 + 2 x 37 s = 74 s, up to the next whole minute, 2
+            slowest_seconds: 3965 # run 47388205746, round 2, stopped at 3,961 s and estimated (the notes)
+            other_steps_seconds: 66 # run 47374902933, round 1
+            deadline_seconds: 7980 # 2 x 3,965 = 7,930 s, up to the next whole minute
+            step_minutes: 135 # 7,980 + 60 s kill-after + 60 s of slack = 8,100 s
+            job_minutes: 138 # 135 + 2 x 66 s = 132 s, up to the next whole minute, 3
           - lane: web-cold
             script: test:web
             preload: --preload ./web/src/__tests__/hold-lazy-loads.ts
             target: web/src
             reruns: 1
-            slowest_seconds: 175 # run 44956324879, round 3
-            other_steps_seconds: 44 # run 44814644776, round 1
-            deadline_seconds: 360 # 2 x 175 = 350 s, up to the next whole minute
-            step_minutes: 8 # 360 + 60 s kill-after + 60 s of slack = 480 s
-            job_minutes: 10 # 8 + 2 x 44 s = 88 s, up to the next whole minute, 2
+            slowest_seconds: 361 # run 47384859122, round 3, stopped at 360 s and estimated (the notes)
+            other_steps_seconds: 106 # run 47192319971, round 2
+            deadline_seconds: 780 # 2 x 361 = 722 s, up to the next whole minute
+            step_minutes: 15 # 780 + 60 s kill-after + 60 s of slack = 900 s
+            job_minutes: 19 # 15 + 2 x 106 s = 212 s, up to the next whole minute, 4
           - lane: harness
             script: test:harness
             target: e2e/__tests__
             reruns: 20
-            slowest_seconds: 3882 # run 44963607247, round 3, stopped at 3,300 s and estimated (the notes)
+            slowest_seconds: 5005 # run 47388205746, round 1
             other_steps_seconds: 229 # run 44709413418, round 1, whose zsh install is most of it
-            deadline_seconds: 7800 # 2 x 3,882 = 7,764 s, up to the next whole minute
-            step_minutes: 132 # 7,800 + 60 s kill-after + 60 s of slack = 7,920 s
-            job_minutes: 140 # 132 + 2 x 229 s = 458 s, up to the next whole minute, 8
+            deadline_seconds: 10020 # 2 x 5,005 = 10,010 s, up to the next whole minute
+            step_minutes: 169 # 10,020 + 60 s kill-after + 60 s of slack = 10,140 s
+            job_minutes: 177 # 169 + 2 x 229 s = 458 s, up to the next whole minute, 8
     env:
       LANE_COMMAND: bun run ${{ matrix.script }} ${{ matrix.preload }} --randomize
     steps:

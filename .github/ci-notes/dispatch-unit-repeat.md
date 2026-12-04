@@ -26,10 +26,11 @@ measurement beside the budgets:
 The job's rule is this file's own. `.github/ci-notes/dispatch-browser.md`'s rule for
 `dispatch-browser.yaml` adds the measured maximum of the steps without a budget once; this one
 adds it twice, the same margin of 2 as the deadline, because the other steps vary from runner to
-runner as the test step does. Over the 31 runs below, a leg's other steps took 15 to 37 s in the
-web lane, 13 to 44 s in the web-cold lane and 28 to 229 s in the harness lane: 2.5, 3.4 and 8.2
-times the fastest. Taken once, those maxima would give 69, 9 and 136 minutes in place of 70, 10
-and 140. The job budget stays a backstop behind the step's, and decides no verdict.
+runner as the test step does. Over the first 31 runs below, a leg's other steps took 15 to 37 s in
+the web lane, 13 to 44 s in the web-cold lane and 28 to 229 s in the harness lane: 2.5, 3.4 and 8.2
+times the fastest. Over the 37 runs of 2026-12-03 and 2026-12-04, they took at most 66 s, 106 s
+and 85 s. Taken once, the maxima of all 68 runs would give 137, 17 and 173 minutes in place of
+138, 19 and 177. The job budget stays a backstop behind the step's, and decides no verdict.
 
 No test checks these budgets against their rules.
 When a budget or a measurement changes, work out the budget again by hand from the readings below.
@@ -153,12 +154,40 @@ it kept them all: 2 × 1,649 s is 3,298 s, which rounds up to the same 3,300 s. 
 2 × 175 s is 350 s, which rounds up to the same 360 s. The ninth set the harness budgets again, to
 7,800 s, 132 minutes and 140 minutes, from 2 × 3,882 s.
 
-The largest job budget, 140 minutes for a harness leg, is far inside GitHub's own limit for a job
+The largest job budget, 177 minutes for a harness leg, is inside GitHub's own limit for a job
 on a GitHub-hosted runner. GitHub's "Actions limits" page
 (https://docs.github.com/en/actions/reference/limits, read on 2026-11-20) says: "Each job in a
 workflow can run for up to 6 hours of execution time." Each step's budget is inside its job's,
 and each deadline inside its step's, so `timeout` fires first, then the step budget, then the job
 budget, and GitHub's limit never decides.
+
+### What was measured again, on 2026-12-03 and 2026-12-04
+
+Main's suite had grown again, and the deadlines stopped legs whose rows passed: a web leg of
+INFRA-7720's head `904935ae` (run 47388205746, round 2) at 3,961 s, after 285,815 of a whole
+leg's 286,100 results, and a web-cold leg of its head `1faef936` (run 47384859122, round 3) at
+360 s, after 14,266 of 14,305. Their reports name no failed row. So the legs were read again, as
+"When to measure again" says, from `gh api repos/cybermonklabs/legion/actions/runs/<id>/jobs`:
+every leg of the 37 runs with an ended leg among the workflow's 40 newest on 2026-12-04 at 19:10Z,
+from run 47192319971 (2026-12-03T20:06Z) to run 47403887582 (2026-12-04T19:01Z), pull requests
+and hand-started runs on eight branches. Their legs run main's runner or INFRA-7720's; both
+steps' names start "Run the lane under one seed". A stopped leg of INFRA-7720's runner, whose
+step log holds a line for each result, is estimated as above, from its results against a whole
+leg of its own run; main's runner prints no such line, so its stopped legs give only the time
+they were stopped at.
+
+| Lane | Legs whose Bun ended by itself | Legs stopped before Bun ended | Slowest |
+| --- | --- | --- | --- |
+| web | 77, 2,179 to 3,924 s | 2: run 47388205746, round 2, at 3,961 s, estimated 3,961 × 286,100 ÷ 285,815 = 3,965 s; and run 47243624869, round 2, at 3,964 s, main's runner | 3,965 s, estimated, run 47388205746, round 2 |
+| web-cold | 91, 205 to 355 s | 2: run 47384859122, round 3, at 360 s, estimated 360 × 14,305 ÷ 14,266 = 361 s; and run 47400152324, round 1, at 361 s, main's runner | 361 s, estimated, run 47384859122, round 3 |
+| harness | 81, 961 to 5,005 s | none | 5,005 s, run 47388205746, round 1 |
+
+The 37 legs whose step GitHub reports cancelled are left out: a cancelled leg has no time of its
+own and no report. The harness lane's slowest, 5,005 s, is a leg of INFRA-7720's own head, which
+carries the census tests of #7097 that it is stacked on; the window's legs of other branches took
+less. The budgets rest on
+all 68 runs: each lane's `slowest_seconds` and `other_steps_seconds` are the larger of the two
+windows' readings, so the harness lane keeps the 229 s of its zsh install.
 
 ### Why the old budgets stopped legs that were passing
 
@@ -173,10 +202,10 @@ budget failed the step. No row was running long; the lane was.
 
 ### What a run costs now
 
-A run that passes takes what its rows take: the 31 runs read cost 115 to 242 billed minutes each
-(each leg's job rounded up to a whole minute; run 44963607247 cost 242), and $0,
-since standard runners are free for a public repository. The budgets bound only a leg that hangs:
-at most 70 minutes for a web leg, 10 for a web-cold leg and 140 for a harness leg.
+A run that passes takes what its rows take: the first 31 runs read cost 115 to 242 billed minutes
+each (each leg's job rounded up to a whole minute; run 44963607247 cost 242), and $0, since
+standard runners are free for a public repository. The budgets bound only a leg that hangs: at
+most 138 minutes for a web leg, 19 for a web-cold leg and 177 for a harness leg.
 
 ### When to measure again
 
