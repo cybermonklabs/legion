@@ -26,8 +26,9 @@ import {
 
 const scratch = temporaryDirectories("ratchets");
 
-/** The new directory of a move, and the one the base already holds. */
-const move = { "tools/moves/registry/zz-probe/README.md": "A move.\n" };
+/** The file of a move's new directory, that move, and a move whose directory the base holds. */
+const movePath = "tools/moves/registry/zz-probe/README.md";
+const move = { [movePath]: "A move.\n" };
 const heldMove = { "tools/moves/registry/held/README.md": "A move the base holds.\n" };
 
 /** A reader named `name`, which gives `entries/<name>.json` of the tree it reads, or null where
@@ -104,7 +105,7 @@ test(
     repository.write(entries("counts", of("A/k1", "A/k2", "A/k3")));
     const outsideMove = await repository.ratchets();
     repository.write(move);
-    await repository.git("add", "tools/moves/registry/zz-probe/README.md");
+    await repository.git("add", movePath);
     const onMove = await repository.ratchets();
     const count = "fail (count above the base): counts | r | A: base 2, head 3";
     expect([outsideMove, onMove].map((run) => [run.code, tableOf(run.stdout)])).toEqual([
@@ -147,7 +148,7 @@ test(
     repository.write({ "tools/moves/registry/held/NOTES.md": "More.\n", ...move });
     await repository.git("add", "tools/moves/registry/held/NOTES.md");
     const untracked = await repository.ratchets();
-    await repository.git("add", "tools/moves/registry/zz-probe/README.md");
+    await repository.git("add", movePath);
     const onMove = await repository.ratchets();
     const noEqual = "fail (entry with no equal at the base): counts | r | k3: base 0, head 1";
     expect(
@@ -185,7 +186,7 @@ test(
     repository.write(entries("counts", of("none/a/401")));
     const raised = await repository.ratchets();
     repository.write(move);
-    await repository.git("add", "tools/moves/registry/zz-probe/README.md");
+    await repository.git("add", movePath);
     const raisedOnMove = await repository.ratchets();
     repository.write(entries("counts", of("none/a/400")));
     const equal = await repository.ratchets();

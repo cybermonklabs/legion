@@ -68,7 +68,8 @@ interface RatchetRepository {
   ratchets(args?: readonly string[]): Promise<RatchetsRun>;
 }
 
-function writeInto(root: string, files: Files): void {
+/** Writes `files` under `root`: each text at its path, its directories made; each null removed. */
+export function writeInto(root: string, files: Files): void {
   for (const [path, text] of Object.entries(files)) {
     const file = join(root, path);
     if (text === null) {

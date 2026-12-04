@@ -31,7 +31,7 @@
  * that does not load or default-exports no reader; on a reader that throws; and on a git command
  * that fails.
  */
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { type Dirent, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -58,6 +58,9 @@ const READERS = "packages/dispatch/web/scripts/ratchets/readers";
 const REGISTRY = "tools/moves/registry/";
 
 const USAGE = "usage: bun run ratchets -- --base <ref>";
+
+/** The two trees the command reads: the base commit's, and the head's. */
+type Side = "base" | "head";
 
 /** What one reader gave over each tree. */
 interface Read {
@@ -131,14 +134,20 @@ function isReader(value: unknown): value is RatchetReader {
   return typeof name === "string" && typeof read === "function";
 }
 
-/** The reader of each `*.ts` file directly in `directory`, in name order. */
+/** The reader of each `*.ts` file directly in `directory`, in name order; none where there is no
+ *  such directory. */
 async function readersOf(directory: string): Promise<RatchetReader[]> {
-  const files = existsSync(directory)
-    ? readdirSync(directory, { withFileTypes: true })
-        .filter((file) => file.isFile() && file.name.endsWith(".ts"))
-        .map((file) => join(directory, file.name))
-        .sort()
-    : [];
+  let listed: Dirent[];
+  try {
+    listed = readdirSync(directory, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  const files = listed
+    .filter((file) => file.isFile() && file.name.endsWith(".ts"))
+    .map((file) => join(directory, file.name))
+    .sort();
   const readers: RatchetReader[] = [];
   for (const file of files) {
     let loaded: { default?: unknown };
@@ -159,7 +168,7 @@ async function readersOf(directory: string): Promise<RatchetReader[]> {
 }
 
 /** What `reader` gives over the tree at `root`, the `side`. */
-async function entriesOf(reader: RatchetReader, root: string, side: string) {
+async function entriesOf(reader: RatchetReader, root: string, side: Side) {
   try {
     return await reader.read(root);
   } catch (error) {
@@ -183,10 +192,10 @@ function movesOf(head: string, base: string): string[] {
   return [...added].sort();
 }
 
-/** The rows of one reader, over both sides. */
+/** The rows of one reader, over both sides, in the table's order. */
 function rowsOf({ name, base, head }: Read): Row[] {
   const rows = new Map<string, Row>();
-  const tally = (entries: readonly RatchetEntry[] | null, side: "base" | "head") => {
+  const tally = (entries: readonly RatchetEntry[] | null, side: Side) => {
     for (const { rule, owner } of entries ?? []) {
       const group = JSON.stringify([rule, owner]);
       const row = rows.get(group) ?? {
@@ -203,7 +212,7 @@ function rowsOf({ name, base, head }: Read): Row[] {
   };
   tally(base, "base");
   tally(head, "head");
-  return [...rows.values()];
+  return [...rows.values()].sort(byRow);
 }
 
 /** The order of the table: by reader, then rule, then owner. */
@@ -227,7 +236,8 @@ function keyed(entries: readonly RatchetEntry[]): Map<string, Keyed> {
   return new Map([...keys].sort(([one], [other]) => (one < other ? -1 : one > other ? 1 : 0)));
 }
 
-/** Each failure of one reader, whose rows are `rows`; `moved` where a move applies. */
+/** Each failure of one reader, whose rows, in the table's order, are `rows`; `moved` where a move
+ *  applies. */
 function failuresOf({ name, base, head }: Read, rows: readonly Row[], moved: boolean): string[] {
   if (base === null) return [];
   if (head === null) {
@@ -258,30 +268,32 @@ function failuresOf({ name, base, head }: Read, rows: readonly Row[], moved: boo
   return failures;
 }
 
+/** The status a row prints: `new` where its reader gave null at the base, else how its head count
+ *  stands to its base count. */
+function statusOf({ fresh, base, head }: Row): string {
+  if (fresh) return "new";
+  if (head === base) return "same";
+  return head < base ? "fewer" : "more";
+}
+
 function tableOf(rows: readonly Row[]): string[] {
   const cells = (texts: readonly (string | number)[]) =>
     `| ${texts.map((text) => String(text).replaceAll("|", "\\|")).join(" | ")} |`;
   return [
     cells(["reader", "rule", "owner", "base", "head", "status"]),
     cells(["---", "---", "---", "---", "---", "---"]),
-    ...rows.map(({ reader, rule, owner, fresh, base, head }) => {
-      const status = fresh ? "new" : head === base ? "same" : head < base ? "fewer" : "more";
-      return cells([reader, rule, owner, fresh ? "-" : base, head, status]);
-    }),
+    ...rows.map((row) =>
+      cells([row.reader, row.rule, row.owner, row.fresh ? "-" : row.base, row.head, statusOf(row)])
+    ),
   ];
 }
 
 /** Prints the moves, the table, the failures and the summary, and answers the exit status. */
 function report(reads: readonly Read[], moves: readonly string[]): number {
   const moved = moves.length > 0;
-  const rows = reads.flatMap(rowsOf).sort(byRow);
-  const failures = reads.flatMap((read) =>
-    failuresOf(
-      read,
-      rows.filter((row) => row.reader === read.name),
-      moved
-    )
-  );
+  const perReader = reads.map((read) => ({ read, rows: rowsOf(read) }));
+  const rows = perReader.flatMap((each) => each.rows).sort(byRow);
+  const failures = perReader.flatMap((each) => failuresOf(each.read, each.rows, moved));
   const readers = counted(reads.length, "reader", "readers");
   const counts = `${counted(rows.length, "row", "rows")} of ${readers}`;
   const status = rows.length === 0 ? 2 : failures.length > 0 ? 1 : 0;

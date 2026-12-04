@@ -20,7 +20,7 @@
 
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
@@ -32,6 +32,7 @@ import {
   ratchetRepository,
   readersDirectory,
   tableOf,
+  writeInto,
 } from "./ratchet-repository";
 
 const dispatchPackage = fileURLToPath(new URL("../../", import.meta.url));
@@ -45,6 +46,8 @@ const lengthsFile = "packages/dispatch/biome-lengths.json";
 const suppressionsFile = "packages/dispatch/eslint-suppressions.json";
 const web = "packages/dispatch/web/src";
 const issuePage = `${web}/features/issue-page`;
+const issueContents = `${issuePage}/IssueContents.tsx`;
+const issueTree = `${issuePage}/useIssueTree.ts`;
 const proofDocument = `${web}/features/doc/ProofDocument.tsx`;
 const complexityRule = "sonarjs/cognitive-complexity";
 const refsRule = "react-hooks/refs";
@@ -101,10 +104,7 @@ function linesOf(count: number): string {
 /** A tree that holds `files` (path from the tree's root, text) and nothing else. */
 function treeOf(files: Readonly<Record<string, string>>): string {
   const tree = realpathSync(scratch());
-  for (const [path, text] of Object.entries(files)) {
-    mkdirSync(dirname(join(tree, path)), { recursive: true });
-    writeFileSync(join(tree, path), text);
-  }
+  writeInto(tree, files);
   return tree;
 }
 
@@ -273,7 +273,7 @@ test("the biome-lengths reader gives each per-file entry with its ceiling as its
     overrides: [
       ...capsAt(400, 1000),
       ceiling("packages/dispatch/e2e/long-helper.ts", 402),
-      ceiling(`${issuePage}/IssueContents.tsx`, 430),
+      ceiling(issueContents, 430),
       ceiling("packages/proof-editor/tests/long-editor.test.ts", 1007),
     ],
   };
@@ -286,7 +286,7 @@ test("the biome-lengths reader gives each per-file entry with its ceiling as its
         key: "packages/dispatch/e2e/long-helper.ts",
         size: 402,
       },
-      { rule: "biome-lengths", owner: null, key: `${issuePage}/IssueContents.tsx`, size: 430 },
+      { rule: "biome-lengths", owner: null, key: issueContents, size: 430 },
       {
         rule: "biome-lengths",
         owner: null,
@@ -303,7 +303,7 @@ test("the biome-lengths reader refuses a cap above 400 or 1000", async () => {
   const { default: reader } = await import("../../web/scripts/ratchets/readers/biome-lengths");
   const withCaps = (production: number, tests: number) =>
     treeOf({
-      [lengthsFile]: `${JSON.stringify({ overrides: [...capsAt(production, tests), ceiling(`${issuePage}/IssueContents.tsx`, 430)] }, null, 2)}\n`,
+      [lengthsFile]: `${JSON.stringify({ overrides: [...capsAt(production, tests), ceiling(issueContents, 430)] }, null, 2)}\n`,
     });
   expect({
     atTheCaps: await refused(() => reader.read(withCaps(400, 1000))),
@@ -325,8 +325,8 @@ test("the eslint-suppressions reader gives one entry for each counted breach", a
       ...counted(proofDocument, switchRule, 1, "INFRA-7133"),
       ...counted(proofDocument, refsRule, 1, "INFRA-7133"),
       ...counted(`${issuePage}/IssueTree.test.tsx`, refsRule, 1, "INFRA-7736"),
-      ...counted(`${issuePage}/useIssueTree.ts`, refsRule, 2, "INFRA-7106"),
-      ...counted(`${issuePage}/useIssueTree.ts`, complexityRule, 1, null),
+      ...counted(issueTree, refsRule, 2, "INFRA-7106"),
+      ...counted(issueTree, complexityRule, 1, null),
       ...counted(
         `${web}/features/margin/MarginNote.tsx`,
         "react-hooks/set-state-in-effect",
@@ -344,7 +344,7 @@ test("the eslint-suppressions reader gives one entry for each counted breach", a
 test("cognitive-complexity has no owner, in useIssueTree.ts and in ProofDocument.tsx too", async () => {
   expect(
     await suppressionEntries({
-      [`${issuePage}/useIssueTree.ts`]: { [complexityRule]: { count: 2 } },
+      [issueTree]: { [complexityRule]: { count: 2 } },
       [proofDocument]: { [complexityRule]: { count: 1 } },
       [`${issuePage}/IssueContents.test.ts`]: { [complexityRule]: { count: 1 } },
       "packages/dispatch/e2e/flow-steps.ts": { [complexityRule]: { count: 1 } },
@@ -352,7 +352,7 @@ test("cognitive-complexity has no owner, in useIssueTree.ts and in ProofDocument
     })
   ).toEqual(
     [
-      ...counted(`${issuePage}/useIssueTree.ts`, complexityRule, 2, null),
+      ...counted(issueTree, complexityRule, 2, null),
       ...counted(proofDocument, complexityRule, 1, null),
       ...counted(`${issuePage}/IssueContents.test.ts`, complexityRule, 1, null),
       ...counted("packages/dispatch/e2e/flow-steps.ts", complexityRule, 1, null),
@@ -364,14 +364,14 @@ test("cognitive-complexity has no owner, in useIssueTree.ts and in ProofDocument
 test("react-hooks/refs in a production file of features/issue-page is INFRA-7106's, in useIssueTree.ts and in another file", async () => {
   expect(
     await suppressionEntries({
-      [`${issuePage}/useIssueTree.ts`]: { [refsRule]: { count: 6 } },
-      [`${issuePage}/IssueContents.tsx`]: { [refsRule]: { count: 2 } },
+      [issueTree]: { [refsRule]: { count: 6 } },
+      [issueContents]: { [refsRule]: { count: 2 } },
       [`${issuePage}/contents/ContentsList.tsx`]: { [refsRule]: { count: 1 } },
     })
   ).toEqual(
     [
-      ...counted(`${issuePage}/useIssueTree.ts`, refsRule, 6, "INFRA-7106"),
-      ...counted(`${issuePage}/IssueContents.tsx`, refsRule, 2, "INFRA-7106"),
+      ...counted(issueTree, refsRule, 6, "INFRA-7106"),
+      ...counted(issueContents, refsRule, 2, "INFRA-7106"),
       ...counted(`${issuePage}/contents/ContentsList.tsx`, refsRule, 1, "INFRA-7106"),
     ].sort(byKey)
   );
@@ -390,7 +390,7 @@ test("react-hooks/refs in a test file of features/issue-page, and another hook r
   expect(
     await suppressionEntries({
       ...Object.fromEntries(testFiles.map((path) => [path, { [refsRule]: { count: 1 } }])),
-      [`${issuePage}/useIssueTree.ts`]: {
+      [issueTree]: {
         "react-hooks/set-state-in-effect": { count: 1 },
         "react-hooks/immutability": { count: 2 },
       },
@@ -398,13 +398,8 @@ test("react-hooks/refs in a test file of features/issue-page, and another hook r
   ).toEqual(
     [
       ...testFiles.flatMap((path) => counted(path, refsRule, 1, "INFRA-7736")),
-      ...counted(
-        `${issuePage}/useIssueTree.ts`,
-        "react-hooks/set-state-in-effect",
-        1,
-        "INFRA-7736"
-      ),
-      ...counted(`${issuePage}/useIssueTree.ts`, "react-hooks/immutability", 2, "INFRA-7736"),
+      ...counted(issueTree, "react-hooks/set-state-in-effect", 1, "INFRA-7736"),
+      ...counted(issueTree, "react-hooks/immutability", 2, "INFRA-7736"),
     ].sort(byKey)
   );
 });
@@ -464,7 +459,7 @@ function realReaders(): Files {
   return Object.fromEntries(
     ["biome-lengths.ts", "eslint-suppressions.ts"].map((name) => [
       `${readersDirectory}/${name}`,
-      readFileSync(join(dispatchPackage, "web/scripts/ratchets/readers", name), "utf8"),
+      readFileSync(join(repositoryRoot, readersDirectory, name), "utf8"),
     ])
   );
 }
@@ -495,9 +490,6 @@ async function baselineRepository(base: Files, head: Files) {
   repository.write(head);
   return repository;
 }
-
-const issueContents = `${issuePage}/IssueContents.tsx`;
-const issueTree = `${issuePage}/useIssueTree.ts`;
 
 test(
   "ratchets prints both readers as new when the base has neither file",
