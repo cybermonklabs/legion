@@ -20,17 +20,31 @@ import (
 const documentRebuiltCloseReason = "the document was rebuilt after this page loaded it"
 
 // rebuildUpload stores op, an upload whose live state refuseUndecodable refused, as a fresh history
-// of the document in place of an append: one seed update that holds what the upload left in the
-// fork - tree, the fork's tree with every block id and anchor mark, and the fork's margin records -
-// and none of the items the document's earlier versions deleted. Those deleted items are what take
-// the live state past the decode cap. Each version an upload writes deletes the items of the tree
-// before it and adds the items of its own, and the live state keeps both, so a document rewritten
-// often enough refuses its next version whatever its size: a 12 KB document of 4,096 paragraphs
-// does at its 127th version (TestAnUploadPastTheDecodeCapRebuildsTheDocument). The seed holds one
-// version's items, which fit wherever that version's text does, and RebuildTx refuses a seed that
-// does not as too large to store. It returns the seed and the version RebuildTx stores it at, which
-// the record keeps as the operation's update and version, so the write's version, its credit and
-// its publish follow as an append's do, and it seats the write on the fresh history
+// of the document in place of an append (rebuildWrite).
+func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pmdoc.Node) ([]byte, persistence.Version, error) {
+	return s.rebuildWrite(ctx, op, tree, capRebuildUpload)
+}
+
+// rebuildEdit stores op, an edit whose live state refuseUndecodable refused, as a fresh history of
+// the document in place of an append (rebuildWrite).
+func (s *Service) rebuildEdit(ctx context.Context, op *liveOperation, tree *pmdoc.Node) ([]byte, persistence.Version, error) {
+	return s.rebuildWrite(ctx, op, tree, capRebuildEdit)
+}
+
+// rebuildWrite stores op, an upload or an edit (kind) whose live state refuseUndecodable refused,
+// as a fresh history of the document in place of an append: one seed update that holds what the
+// write left in the fork - tree, the fork's tree with every block id and anchor mark, and the
+// fork's margin records - and none of the items the document's earlier versions deleted. Those
+// deleted items are what take the live state past the decode cap. Each version an upload writes
+// deletes the items of the tree before it and adds the items of its own, and the live state keeps
+// both, so a document rewritten often enough refuses its next version whatever its size: a 12 KB
+// document of 4,096 paragraphs does at its 127th version
+// (TestAnUploadPastTheDecodeCapRebuildsTheDocument). An edit of such a document is refused for the
+// same items (TestAnEditPastTheDecodeCapRebuildsTheDocument). The seed holds one version's items,
+// which fit wherever that version's text does, and RebuildTx refuses a seed that does not as too
+// large to store. It returns the seed and the version RebuildTx stores it at, which the record
+// keeps as the operation's update and version, so the write's version, its credit and its publish
+// follow as an append's do, and it seats the write on the fresh history
 // (liveWrite.reseatRebuilt).
 //
 // It is a rebuild, so it first takes what a person's rebuild takes (holdRoomForRebuild), with
@@ -39,7 +53,7 @@ const documentRebuiltCloseReason = "the document was rebuilt after this page loa
 // could not ask or that did not answer, and a live process of another build each refuse it. A
 // rebuild under an open room would leave that room serving the replaced history, whose edits no
 // store would then take. Such a refusal is still the decode cap's, ErrDocumentTooLarge, and says
-// what works next (uploadRebuildRefused). holdRoomForRebuild names the cases it does not fence: a
+// what works next (capRebuildRefused). holdRoomForRebuild names the cases it does not fence: a
 // room that starts to load elsewhere after its process answered, and a member that no longer
 // counts as live hiding a live process that is no member. A fork the write read warm is
 // refused first: a room stood when the write read, which roomHeld finds too unless it has closed
@@ -52,24 +66,31 @@ const documentRebuiltCloseReason = "the document was rebuilt after this page loa
 // again after it cannot hand the old history back (refuseRetiredClients).
 //
 // A rebuild deletes the document's stored edit history, which on the rebuild route only a person
-// may ask for. An upload's rebuild needs no person: the history it deletes holds nothing the upload
-// keeps, since the upload replaces every word of the document, and every saved version stays, as
-// do the block ids, anchors and margin records an append would have kept. api's rebuildArtifact
-// says on what that rests.
-func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pmdoc.Node) ([]byte, persistence.Version, error) {
+// may ask for. A write's rebuild needs no person. The seed holds the document as the write left
+// it, every live word, block id, anchor and margin record the fork holds, an edit's unsettled
+// browser edits among them, and what the rebuild deletes is the items the document's earlier
+// versions deleted, with the stored rows that held them. An upload replaces every word of the
+// document besides. Every saved version stays. api's rebuildArtifact says on what that rests.
+//
+// The write's record of the text it inserted (liveWrite.loss) names the replaced history's client
+// and clocks, which the seed no longer holds, so a check against the rebuilt document would find
+// every run lost. It goes with the history it described: no room held the document when the
+// rebuild was taken, in this process or in another that answered, so no concurrent change is
+// there for the check to find.
+func (s *Service) rebuildWrite(ctx context.Context, op *liveOperation, tree *pmdoc.Node, kind capRebuildKind) ([]byte, persistence.Version, error) {
 	artifactID := op.write.artifactID
 	if !op.write.cold {
-		return nil, 0, uploadRebuildRefused(roomOpenHere)
+		return nil, 0, capRebuildRefused(kind, roomOpenHere)
 	}
 	cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld, true)
 	if errors.Is(err, ErrDocumentLive) {
-		return nil, 0, uploadRebuildRefused(roomRebuilding)
+		return nil, 0, capRebuildRefused(kind, roomRebuilding)
 	}
 	if err != nil {
 		return nil, 0, err
 	}
 	if cause != "" {
-		return nil, 0, uploadRebuildRefused(cause)
+		return nil, 0, capRebuildRefused(kind, cause)
 	}
 	retired := op.fork.StateVector()
 	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName).Entries())
@@ -101,24 +122,44 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 		return nil, 0, err
 	}
 	op.fork = fork
-	s.log().Info("dispatch: an upload past the decode cap rebuilt its document's history",
+	op.write.loss = nil
+	s.log().Info("dispatch: an "+kind.words().noun+" past the decode cap rebuilt its document's history",
 		"room", artifactID, "removed_updates", report.RemovedUpdates, "removed_snapshots", report.RemovedSnapshots,
 		"head", report.Head, "replaced_history_clients", len(retired))
 	return seed, persistence.Version(report.Head), nil
 }
 
-func uploadRebuildRefused(cause string) error {
-	next := closeThenUpload
+// capRebuildWords is what capRebuildRefused says in the words of the write it refuses, and the
+// next step it names for each cause.
+type capRebuildWords struct {
+	noun                                          string
+	closeThen, afterAnswer, afterDeploy, readThen string
+}
+
+// words is the wording of a rebuild refusal of a write of this kind, an upload's unless it is an
+// edit's: only a write that may rebuild is refused by one.
+func (kind capRebuildKind) words() capRebuildWords {
+	if kind == capRebuildEdit {
+		return capRebuildWords{"edit", closeThenEdit, editAfterAnswer, editAfterDeploy, readThenEdit}
+	}
+	return capRebuildWords{"upload", closeThenUpload, uploadAfterAnswer, uploadAfterDeploy, readThenUpload}
+}
+
+// capRebuildRefused is the decode cap's refusal of a write (kind) whose rebuild a room of the
+// document may hold off, for cause, with the next step that cause calls for.
+func capRebuildRefused(kind capRebuildKind, cause string) error {
+	words := kind.words()
+	next := words.closeThen
 	switch cause {
 	case roomUnanswered:
-		next = uploadAfterAnswer
+		next = words.afterAnswer
 	case roomOtherBuild:
-		next = uploadAfterDeploy
+		next = words.afterDeploy
 	case roomRebuilding:
-		next = readThenUpload
+		next = words.readThen
 	}
-	return fmt.Errorf("%w: this upload would leave the document's live state past the %d items ygo decodes in one update, because that state keeps every item the document's earlier versions deleted. An upload removes those items only while no Dispatch process may hold a room of the document, and the document %s. %s",
-		ErrDocumentTooLarge, maxUpdateItems, cause, next)
+	return fmt.Errorf("%w: this %s would leave the document's live state past the %d items ygo decodes in one update, because that state keeps every item the document's earlier versions deleted. An %s removes those items only while no Dispatch process may hold a room of the document, and the document %s. %s",
+		ErrDocumentTooLarge, words.noun, maxUpdateItems, words.noun, cause, next)
 }
 
 func readRetiredClients(ctx context.Context, q Queryer, artifactID string) (map[crdt.ClientID]struct{}, error) {
