@@ -144,7 +144,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 				continue
 			}
 		}
-		from, moved, err := e.arrive(ctx, tx, &s, trigger, steps[0], nil, record.PhaseRow{}, nil, "")
+		from, moved, err := e.arrive(ctx, tx, &s, trigger, steps[0], record.TaskPlace{Kind: record.PlaceStep, Position: 1}, nil, record.PhaseRow{}, nil, "")
 		if err != nil {
 			return err
 		}
@@ -193,7 +193,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // task stood at no act.
 func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, first phase.Phase, cause string, open []record.OpenChild) error {
 	moved := s
-	if err := e.moveTask(ctx, tx, &moved, first, record.TaskRunning); err != nil {
+	if err := e.moveTask(ctx, tx, &moved, first, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 		return err
 	}
 	at, err := e.standingPart(ctx, tx, moved, nil)

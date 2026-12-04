@@ -331,7 +331,7 @@ func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.
 	}
 	for i := range scopes {
 		s := &scopes[i]
-		if err := e.moveTask(ctx, tx, s, phase.Done, leaveState(s.walk, status)); err != nil {
+		if err := e.moveTask(ctx, tx, s, phase.Done, s.walk.Place, leaveState(s.walk, status)); err != nil {
 			return err
 		}
 		// The issue stands where the last move left its running steps, read fresh after it.
