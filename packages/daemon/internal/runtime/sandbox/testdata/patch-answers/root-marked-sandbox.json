@@ -85,9 +85,7 @@
             "securityContext": {
               "allowPrivilegeEscalation": false,
               "capabilities": {
-                "drop": [
-                  "ALL"
-                ]
+                "drop": ["ALL"]
               },
               "seccompProfile": {
                 "type": "RuntimeDefault"
@@ -296,9 +294,7 @@
             "securityContext": {
               "allowPrivilegeEscalation": false,
               "capabilities": {
-                "drop": [
-                  "ALL"
-                ]
+                "drop": ["ALL"]
               },
               "seccompProfile": {
                 "type": "RuntimeDefault"
@@ -343,9 +339,7 @@
               "volumeClaimTemplate": {
                 "metadata": {},
                 "spec": {
-                  "accessModes": [
-                    "ReadWriteOnce"
-                  ],
+                  "accessModes": ["ReadWriteOnce"],
                   "resources": {
                     "requests": {
                       "storage": "20Gi"

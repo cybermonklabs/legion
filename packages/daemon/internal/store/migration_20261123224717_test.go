@@ -64,6 +64,16 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
+	// PutIssue also reads and writes issues.gateway_class_seq, which 20261204093820 adds beside an
+	// insert into outbox_kinds, a table that a migration above this one makes, so the seed's schema
+	// takes the column alone. Migrate then applies that migration, whose add column is guarded for
+	// the column it finds.
+	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `alter table issues add column gateway_class_seq bigint not null default 1`)
+		return err
+	}); err != nil {
+		t.Fatalf("add the gateway-class counter the seed's PutIssue reads: %v", err)
+	}
 	records := record.NewStore()
 	root := func(key, status string, generation uint64, at phase.Phase, linger *time.Time) record.Issue {
 		return record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: at, Generation: generation, Status: status,

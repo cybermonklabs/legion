@@ -10,6 +10,8 @@
 -- raise it under the row's lock: record.Postgres.PutIssue when a write moves an issue's class, and
 -- store.Store.RaiseGatewayClass when a template carries a counter no write of the record put
 -- there. A daemon of an earlier release names the column in no write and leaves it as it stands.
+-- The column is added only where it is missing, so a schema that already holds it, as a test's
+-- seed does for the PutIssue it writes through, takes this migration all the same.
 --
 -- The outbox kind `gateway_class` is inserted into outbox_kinds so the outbox's foreign key
 -- (20261203030347_outbox_kinds) admits its rows, which run on their own lane (LaneGatewayClass)
@@ -29,5 +31,5 @@
 -- alter table issues drop column if exists gateway_class_seq;
 -- delete from schema_version where version = 20261204093820;
 -- commit;
-alter table issues add column gateway_class_seq bigint not null default 1;
+alter table issues add column if not exists gateway_class_seq bigint not null default 1;
 insert into outbox_kinds (kind) values ('gateway_class') on conflict do nothing;
