@@ -17,7 +17,7 @@ import (
 // sizingProject is the project the documents of the sizing fixture belong to.
 const sizingProject = "SIZE"
 
-// R1's sizes of document_blocks a block, block_refs a link and document_search a document, on a
+// The sizes of document_blocks a block, block_refs a link and document_search a document, on a
 // fixture of production's shape: the rule tests beside it (block_rules_test.go,
 // document_search_rule_test.go) hold one document each, which would charge a whole table's pages
 // and index pages to it. 300 project documents, written through the API with the markdown of the

@@ -340,7 +340,7 @@ func requireSameSizing(t *testing.T, phase string, got, want sizedAnswers) {
 }
 
 // The sizing of the census's window reads the block history after the block-text rule as main's
-// statements read the same history before it (check c-block-texts-reads), refs'
+// statements read the same history before it, refs'
 // TestEachBlockTextReadAnswersAsBeforeTheRule for this package's reads. Two databases are built by
 // the same steps, each its own storetest.Open database (sizedHistory), the window opening between
 // the design document's third and fourth versions. The oracle stops there and is read through

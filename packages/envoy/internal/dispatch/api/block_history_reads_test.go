@@ -37,9 +37,9 @@ const blockHistoryReadsKeyword = "Multi-Legion Support"
 var blockHistoryReader = model.Actor{Kind: "user", ID: "alice"}
 
 // The document at a cut, the covered block of a meaning hit and a keyword hit answer after the
-// block-text rule as main's statements answer the same history before it (check
-// c-block-texts-reads), refs' TestEachBlockTextReadAnswersAsBeforeTheRule for this package's
-// reads. Two databases are built by the same steps, each its own storetest.Open database: the
+// block-text rule as main's statements answer the same history before it, refs'
+// TestEachBlockTextReadAnswersAsBeforeTheRule for this package's reads. Two databases are built
+// by the same steps, each its own storetest.Open database: the
 // block-text fixture (blocktexttest.History) in main's shape (refstest.AsMainLeavesThem), a later
 // version this build writes, and one embeddings window over two blocks of a document. The oracle
 // stops there; the subject runs the copy to its end (docs.Service.CopyBlockTextsToTheEndForTest)

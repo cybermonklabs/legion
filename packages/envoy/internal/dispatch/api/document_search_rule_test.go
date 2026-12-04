@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// R4's rule of document_search: one row for each document, holding its latest version, however
+// The rule of document_search: one row for each document, holding its latest version, however
 // many versions it has. A project document written in 30 versions, each holding a word of its own
 // that no other version holds, leaves one document_search row, at version 30. The keyword search
 // (keywords_only, whose document arm reads document_search at this build: searchDocumentKeywordLeg)

@@ -34,7 +34,7 @@ func (noCompactionStore) compactRoom(context.Context, string, compactRule, bool)
 	return compactResult{}, nil
 }
 
-// R4's rule of doc_updates: once its compaction queue reaches a document due a compaction, the
+// The rule of doc_updates: once its compaction queue reaches a document due a compaction, the
 // document holds one folded row and the rows of the last compactTail. Each row of the table is one
 // due condition of checkCompaction: compactMinRows rows after the first past compactTail, and two
 // rows after the first, one past compactMaxTailAge. Each document also has 3 rows younger than
@@ -177,7 +177,7 @@ func requireRowsAsWritten(t *testing.T, got, want []updateRow) {
 // for 63,029 documents, 121 of them owed a compaction.
 const productionDocUpdatesRowsPerDocument = 63178.0 / 63029
 
-// R1's size of doc_updates a row and a document, on a fixture of production's mix: the rule test
+// The size of doc_updates a row and a document, on a fixture of production's mix: the rule test
 // above keeps four rows a document. 1,000 documents with the markdown of the block-text fixture
 // (blocktexttest.SizingDocument), each written through the service's Yjs path in production's
 // versions a document (blocktexttest.SizingVersions) and compacted to one folded row; then 2 of

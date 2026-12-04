@@ -64,7 +64,7 @@ func TestTheFixtureIsShapedLikeProductionsVersions(t *testing.T) {
 	share := float64(heldBytes) / float64(storedBytes)
 	t.Logf("block-text fixture: %d documents, %d text rows, %d held (%.1f %%), %d stored text bytes, %d held (%.1f %%)",
 		len(fixture.Documents), textRows, heldRows, 100*float64(heldRows)/float64(textRows), storedBytes, heldBytes, 100*share)
-	t.Logf("block-text fixture: document_block_texts holds %.0f bytes a row, production's %.0f (13,160,087,552 bytes for 10,441,877 rows at 2026-12-01T23:58:40Z)",
+	t.Logf("block-text fixture: document_block_texts holds %.0f bytes a row, production's %.0f (13,160,087,552 bytes for 10,441,877 rows)",
 		tableBytesARow, blocktexttest.ProductionTableBytesARow)
 	for _, measure := range []struct {
 		what            string

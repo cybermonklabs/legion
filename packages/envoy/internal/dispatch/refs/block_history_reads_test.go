@@ -49,7 +49,7 @@ var historyOrigins = text.NewOrigins("https://dispatch.example")
 const historyCopyTicks = 100
 
 // The block-text history's readers in refs answer after the block-text rule as main's statements
-// answer the same history before it (check c-block-texts-reads). Two databases are built by the
+// answer the same history before it. Two databases are built by the
 // same steps, each its own storetest.Open database, neither cloned from the other: the block-text
 // fixture (blocktexttest.History) and two hand-made documents, the prefixed one, whose block ids
 // are short ids, and the respelled one, whose first version another renderer spelled; the history
@@ -359,7 +359,7 @@ func readDocuments(t *testing.T, oracle *store.Store) []readDocument {
 	return documents
 }
 
-// blockHistoryRows are the rows of the inventory, one for each read R3 names in refs.
+// blockHistoryRows are the rows of the inventory, one for each of the history's readers in refs.
 func blockHistoryRows() []historyRow {
 	return []historyRow{
 		{"BlockTextAt", subjectBlockTextAt, oracleBlockTextAt},

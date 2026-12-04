@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// R4's rule of document_blocks and block_refs: the tables hold the blocks and the links of a
+// The rule of document_blocks and block_refs: the tables hold the blocks and the links of a
 // document's latest version and nothing of the versions before it. A version of notes.md drops a
 // list nested in a list item, whose paragraph holds a link, and a link of a paragraph it keeps;
 // document_blocks then holds exactly the blocks GET …/blocks lists for the version, none of the

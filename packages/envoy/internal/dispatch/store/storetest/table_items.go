@@ -1,11 +1,11 @@
 package storetest
 
-// The inventories of the tables: each table and item whose size R1 asks for, with the fixture of
-// production's shape that measures it (IssueTableItems), and each of R4's tables, with the test
-// that holds its rule and its restore (IssueTableCases). A measuring test records each size
-// through TableSizes and a rule test each case through RuleCases, and the recorder fails the test,
-// naming the table, for an entry it left out. So a table that drops out of a test fails that test
-// rather than leaving a hole in the measurements.
+// The inventories of the tables: each table and item whose size the tests measure, with the
+// fixture of production's shape that measures it (IssueTableItems), and each table that keeps its
+// rows by a rule, with the test that holds the rule and its restore (IssueTableCases). A measuring
+// test records each size through TableSizes and a rule test each case through RuleCases, and the
+// recorder fails the test, naming the table, for an entry it left out. So a table that drops out
+// of a test fails that test rather than leaving a hole in the measurements.
 
 import (
 	"context"
@@ -42,8 +42,8 @@ const (
 	ItemDocument          = "document"
 )
 
-// TableItem is one size R1 asks for: a table's bytes divided by an item, measured on Fixture by
-// the test Test.
+// TableItem is one size the tests measure: a table's bytes divided by an item, measured on Fixture
+// by the test Test.
 type TableItem struct {
 	Table   string
 	Item    string
@@ -51,9 +51,9 @@ type TableItem struct {
 	Test    string
 }
 
-// IssueTableItems is each table and item of the check c-index-measure, with the fixture that
-// measures it: R1's five tables and document_block_spans, which holds the block texts under the
-// rule.
+// IssueTableItems is each table and item whose size the tests measure, with the fixture that
+// measures it: document_block_texts, document_blocks, block_refs, document_search and doc_updates,
+// and document_block_spans, which holds the block texts under the rule.
 var IssueTableItems = []TableItem{
 	{"document_block_texts", ItemRow, FixtureBlockTexts, "TestTheBlockTextRuleHoldsTheStatedBytesPerItem"},
 	{"document_block_texts", ItemDocumentBlockPair, FixtureBlockTexts, "TestTheBlockTextRuleHoldsTheStatedBytesPerItem"},
@@ -73,22 +73,24 @@ var IssueTableItems = []TableItem{
 	{"doc_updates", ItemDocument, FixtureDocUpdates, "TestTheDocUpdatesFixtureIsShapedLikeProductions"},
 }
 
-// The two cases each of R4's tables is tested by: its rule, the table's rows after the change as
-// R4 states them, and its restore, the same reads answered from the database Restore made.
+// The two cases each table that keeps its rows by a rule is tested by: its rule, the table's rows
+// after the change as the rule states them, and its restore, the same reads answered from the
+// database Restore made.
 const (
 	CaseRule    = "rule"
 	CaseRestore = "restore"
 )
 
-// TableCases is one of R4's tables, the test that holds its rule and its restore, and the cases
-// that test marks.
+// TableCases is one table that keeps its rows by a rule, the test that holds its rule and its
+// restore, and the cases that test marks.
 type TableCases struct {
 	Table string
 	Test  string
 	Cases []string
 }
 
-// IssueTableCases is each of R4's four tables, with the test that holds its rule and its restore.
+// IssueTableCases is each of the four tables that keep their rows by a rule, with the test that
+// holds its rule and its restore.
 var IssueTableCases = []TableCases{
 	{"document_blocks", "TestAVersionThatDropsABlockAndALinkDeletesTheirRows", []string{CaseRule, CaseRestore}},
 	{"block_refs", "TestAVersionThatDropsABlockAndALinkDeletesTheirRows", []string{CaseRule, CaseRestore}},
@@ -96,8 +98,8 @@ var IssueTableCases = []TableCases{
 	{"doc_updates", "TestACompactedDocumentKeepsOneFoldedRowAndItsYoungRows", []string{CaseRule, CaseRestore}},
 }
 
-// LogTableSize logs one table-size: line, the form R1's measurements are read from: the fixture,
-// the table and its rows, the item and how many of them, the table's bytes (its
+// LogTableSize logs one table-size: line, the form the tables' measurements are read from: the
+// fixture, the table and its rows, the item and how many of them, the table's bytes (its
 // pg_total_relation_size, heap, TOAST and indexes) and those bytes a row and an item.
 func LogTableSize(t testing.TB, fixture, table, item string, rows, items, bytes int64) {
 	t.Helper()
@@ -202,7 +204,7 @@ func fixtureNames(fixture, table, item string) bool {
 	})
 }
 
-// RuleCaseRecorder records the cases one of R4's tests has passed (RuleCases).
+// RuleCaseRecorder records the cases one rule test has passed (RuleCases).
 type RuleCaseRecorder struct {
 	t      testing.TB
 	tables map[string][]string
@@ -210,10 +212,10 @@ type RuleCaseRecorder struct {
 	passed map[tableItem]bool
 }
 
-// RuleCases is the recorder of the cases a test of R4's tables passes: the test marks each case
-// of each of tables (Pass) once its assertion has passed, and when the test ends the recorder
-// fails it, naming the table and the case, for each case of IssueTableCases of those tables that
-// it did not mark. A table IssueTableCases does not name fails the test at once.
+// RuleCases is the recorder of the cases a rule test passes: the test marks each case of each of
+// tables (Pass) once its assertion has passed, and when the test ends the recorder fails it, naming
+// the table and the case, for each case of IssueTableCases of those tables that it did not mark.
+// A table IssueTableCases does not name fails the test at once.
 func RuleCases(t testing.TB, tables ...string) *RuleCaseRecorder {
 	t.Helper()
 	recorder := &RuleCaseRecorder{t: t, tables: map[string][]string{}, passed: map[tableItem]bool{}}
