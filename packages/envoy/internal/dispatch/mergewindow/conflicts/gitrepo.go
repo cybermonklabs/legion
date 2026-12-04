@@ -285,15 +285,15 @@ func (h *handler) repository(repo string) (*repository, error) {
 		return r, nil
 	}
 	owner, name, _ := strings.Cut(repo, "/")
-	// parseRepo holds each part to one path element that starts with no dot, so filepath.Base
-	// changes neither. It is there for CodeQL's go/path-injection query, which takes Base as a
-	// sanitizer and does not take the Rel check below as one for dir: every path of the clone
-	// (the maintenance pass's trash and loose-object directories among them) is built from dir.
-	owner, name = filepath.Base(owner), filepath.Base(name)
-	dir := filepath.Join(h.gitDir, owner, name)
-	if rel, err := filepath.Rel(h.gitDir, dir); err != nil || !filepath.IsLocal(rel) || rel != filepath.Join(owner, name) {
+	rel, err := filepath.Rel(h.gitDir, filepath.Join(h.gitDir, owner, name))
+	if err != nil || !filepath.IsLocal(rel) || rel != filepath.Join(owner, name) {
 		return nil, errors.New("repo's clone directory would leave the worker's git directory")
 	}
+	// dir is built from rel, which the check above holds equal to owner/name, so it is the same
+	// path; CodeQL's go/path-injection query takes filepath.Rel's result as sanitized, and every
+	// path of the clone (the maintenance pass's trash and loose-object directories among them) is
+	// built from dir.
+	dir := filepath.Join(h.gitDir, rel)
 	r := &repository{
 		dir:              dir,
 		scratch:          filepath.Join(h.gitDir, ".comparisons"),
