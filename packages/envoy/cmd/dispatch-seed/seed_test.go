@@ -25,7 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
@@ -56,29 +59,46 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 	return runs
 }
 
-// testScale is the scale TestSeedAtASmallScale seeds its two databases at, and the scale of the
-// census each old-schema test holds its smaller seed to (oldSchemaScale): about 200 issues, which
-// is small enough that two whole runs fit in one test and large enough that every arm of the
-// graph, every size band and every anchor shape holds rows.
+// testScale is about 200 issues, at which every arm of the graph, every size band and every anchor
+// shape holds rows. TestSeedReplyPlansInheritTheirOwnersAndAskThreads builds its plan at it, and
+// TestSeedRefusesAFilledDatabaseWithoutMigratingIt passes it to the seeds it expects refused. The
+// census files (testdata/seed-shapes-<test>.txt) were captured from seeds at its value, 0.01; they
+// are static, so a change of testScale changes none of them.
 const testScale = 0.01
 
-// oldSchemaScale is the scale the two tests of an older schema seed at
-// (TestSeedBuildsTermStatisticsOnMainsSchema, TestSeedCommentsOnTheSchemaBeforeAnswers). A seed is
-// Postgres's work, so a smaller data set is what makes them fast; and at this scale every table,
-// graph arm, size band and anchor shape their seed holds at testScale still holds rows, which each
-// test asserts against the census of its seed at testScale (testdata/seed-shapes-<test>.txt,
-// assertSeedKeepsItsShapes).
+// pairScale is the scale TestSeedAtASmallScale seeds its two databases at. A seed is Postgres's
+// work, so a smaller data set is what makes the test fast. At this scale each of its subtests
+// passes, and every table, graph arm, size band and anchor shape of its census at 0.01 still holds
+// rows, which the test asserts (assertSeedKeepsItsShapes). The answers read's subtest also needs
+// facts the census does not name: a third session with a delivery in the answers window, and a
+// message delivered in it. Those come from the seed's draws at each scale. The seed is
+// deterministic, so a scale passes or fails the same way in every run, but a change of the plan's
+// draws can move them: at 0.0025 the window's sizes are those of 0.002 (sizes.go's floors), so
+// 0.0025 passes by its draws as 0.002 fails by its own. It is the smallest scale measured above
+// which every scale measured passes (0.0025, 0.003, 0.0035, 0.004, 0.005, 0.006, 0.008 and 0.01).
+// Below it, at 0.001 and 0.0012 the window holds a delivery to no third session, at 0.002 no
+// message delivered in the window, and 0.0015 passes.
+const pairScale = 0.0025
+
+// oldSchemaScale is the scale the three tests of an older schema seed at
+// (TestSeedBuildsTermStatisticsOnMainsSchema, TestSeedCommentsOnTheSchemaBeforeAnswers,
+// TestSeedOnTheSchemaBeforeTheSearchTable). At this scale every table, graph arm, size band and
+// anchor shape of the first two tests' censuses at 0.01 still holds rows, which each of them
+// asserts (assertSeedKeepsItsShapes), and the third's seed writes the issues it counts.
 const oldSchemaScale = 0.001
 
 // TestSeedAtASmallScale seeds two fresh databases and holds the pair, and then one of them, to
-// everything the seed promises. Both runs are in one test because each one takes most of a
-// minute: a test of its own for each check would seed six databases to read one data set. The two
-// seeds run at once, in this process (seedAtOnce), and so do the reads of the two databases that
-// the pair is compared on (readBothAtOnce).
+// everything the seed promises. Both runs are in one test so that the pair is seeded once: a test
+// of its own for each check would seed a database to read one data set each time. The two seeds
+// run at once, in this process (seedAtOnce), and so do the reads of the two databases that the pair
+// is compared on (readBothAtOnce). The first seed is held to its census at 0.01
+// (assertSeedKeepsItsShapes), so a smaller data set keeps every table, graph arm, size band and
+// anchor shape of that census; what else its subtests need of the data set, pairScale says.
 func TestSeedAtASmallScale(t *testing.T) {
 	t.Parallel()
 	first, second := storetest.Open(t), storetest.Open(t)
-	firstRun := seedAtOnce(t, testScale, first, second)[0]
+	firstRun := seedAtOnce(t, pairScale, first, second)[0]
+	assertSeedKeepsItsShapes(t, seedShapes(t, first, firstRun))
 
 	t.Run("two runs at one scale write the same rows", func(t *testing.T) {
 		assertSameRowCounts(t, first, second)
@@ -86,6 +106,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	})
 	t.Run("the seeded database owes no background work", func(t *testing.T) {
 		assertNoOwedWork(t, first)
+	})
+	t.Run("the search table holds one row of every searchable item", func(t *testing.T) {
+		assertSearchTableHoldsEveryItem(t, first)
 	})
 	t.Run("the event counters match the seeded events", func(t *testing.T) {
 		assertEventCountersMatch(t, first)
@@ -134,6 +157,10 @@ func TestSeedAtASmallScale(t *testing.T) {
 		if !strings.Contains(err.Error(), "projects rows") || !strings.Contains(err.Error(), "issues rows") {
 			t.Fatalf("the refusal does not name what it found: %v", err)
 		}
+	})
+	// Last, since the fill writes the keyword table, which no check above reads as the seed left it.
+	t.Run("the keyword fill reads the seeded log to its newest event", func(t *testing.T) {
+		assertKeywordFillReadsTheLog(t, first)
 	})
 }
 
@@ -278,6 +305,36 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	}
 	if replies == 0 {
 		t.Fatal("the old schema holds no comment replies")
+	}
+}
+
+// TestSeedOnTheSchemaBeforeTheSearchTable seeds a database whose schema has no search table, the
+// schema of a release before 20261201082431 and 20261201082432, which the measurement protocol
+// seeds with --no-migrate (Seed). The step that drains the search table's queue reads the
+// catalogue for it (searchItemsQueueTable), finds none and so nothing owed, and the seed runs to
+// its end. As TestSeedBuildsTermStatisticsOnMainsSchema does, the test drops what those migrations
+// made from a database migrated to the head, since a test process has no checkout of that release
+// to migrate from: their trigger functions, whose triggers go with them, and their three tables.
+//
+// Negative control: with settleOwedWork draining and counting the queue whatever the schema
+// holds, the seed fails on the search_items_queue the database does not hold.
+func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
+		              document_search_items_queue cascade;
+		drop table search_items_queue, search_items, search_items_fill`); err != nil {
+		t.Fatalf("drop what 20261201082431 and 20261201082432 made: %v", err)
+	}
+	seedAtOnce(t, oldSchemaScale, database)
+	var issues int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from issues`).Scan(&issues); err != nil {
+		t.Fatalf("count the seeded issues: %v", err)
+	}
+	if issues == 0 {
+		t.Fatal("the seed wrote no issue on the schema before the search table")
 	}
 }
 
@@ -587,6 +644,8 @@ var checksums = []struct {
 	{"embeddings", `kind, id, content_hash, embedded_hash, model, embedded_at, md5(embedding::text)`},
 	{"search_term_stats", `project_key, lexeme, ndoc`},
 	{"search_term_totals", `project_key, items`},
+	{"search_items", `kind, id, project_key, issue_key, author::text, written_at, node_kind, node_id, name,
+		md5(text), md5(search::text)`},
 }
 
 func assertSameChecksums(t *testing.T, first, second *store.Store) {
@@ -629,17 +688,23 @@ func checksumsOf(database *store.Store) ([]string, error) {
 	return sums, nil
 }
 
-// assertNoOwedWork holds the seeded database to the five counts settle.go's owedWorkCounts
-// leaves at zero, the stale-excerpt count included. A Dispatch server started on a database that
-// answered anything else would reindex the documents, rebuild the item blocks, count the tasks
-// again and rewrite the excerpts, and a measurement taken across that churn would read two
-// different data sets.
+// assertNoOwedWork holds the seeded database to the six counts settle.go's owedWorkCounts
+// leaves at zero, the stale-excerpt count and the document_search fill record included, and to
+// its count of the items owed a search table row (searchItemsOwed), since the test's database
+// carries the search table's queue. A Dispatch server started on a database that answered
+// anything else would rewrite every document's document_search row (queuing each document for
+// the search table again), reindex the documents, rebuild the item blocks, count the tasks
+// again, rewrite the excerpts and write the search table's rows, and a measurement taken across
+// that churn would read two different data sets.
 func assertNoOwedWork(t *testing.T, database *store.Store) {
 	t.Helper()
-	var blocks, grammar, items, excerpts, stale int
+	var blocks, grammar, items, excerpts, stale, docSearchFill, search int
 	if err := database.Pool.QueryRow(context.Background(), owedWorkCounts).
-		Scan(&blocks, &grammar, &items, &excerpts, &stale); err != nil {
+		Scan(&blocks, &grammar, &items, &excerpts, &stale, &docSearchFill); err != nil {
 		t.Fatalf("count the owed work: %v", err)
+	}
+	if err := database.Pool.QueryRow(context.Background(), searchItemsOwed).Scan(&search); err != nil {
+		t.Fatalf("count the items owed a search table row: %v", err)
 	}
 	for _, count := range []struct {
 		label string
@@ -650,11 +715,88 @@ func assertNoOwedWork(t *testing.T, database *store.Store) {
 		{"items owed a block index", items},
 		{"mentions owed an excerpt", excerpts},
 		{"mentions whose excerpt is older than their document's latest version", stale},
+		{"document_search fills not finished", docSearchFill},
+		{"items owed a search table row", search},
 	} {
 		if count.value != 0 {
 			t.Errorf("%s: %d, want 0", count.label, count.value)
 		}
 	}
+}
+
+// assertSearchTableHoldsEveryItem holds search_items to one row of each item today's five keyword
+// arms search, read from the live tables apart from the store's own read
+// (searchtest.ExpectedItemsQuery), and to no other row: the seed drains the queue its writes filled
+// with the server's own batch (settleSearchItems), so a server started on the seeded database
+// writes no row of the table.
+//
+// Negative control: with settleSearchItems emptying the queue (`delete from search_items_queue`)
+// rather than draining it with the server's batch, the table holds no row and every item is
+// reported missing.
+func assertSearchTableHoldsEveryItem(t *testing.T, database *store.Store) {
+	t.Helper()
+	var missing, extra, items int
+	if err := database.Pool.QueryRow(context.Background(), `
+		with expected as (select kind, id from (`+searchtest.ExpectedItemsQuery+`) e)
+		select (select count(*) from (select kind, id from expected except select kind, id from search_items) m),
+		       (select count(*) from (select kind, id from search_items except select kind, id from expected) x),
+		       (select count(*) from expected)`).Scan(&missing, &extra, &items); err != nil {
+		t.Fatalf("compare the search table with the searchable items: %v", err)
+	}
+	if items == 0 {
+		t.Fatal("the seeded database holds no searchable item, so this check examined nothing")
+	}
+	if missing != 0 || extra != 0 {
+		t.Errorf("of %d searchable items, %d have no search table row, and the table holds %d rows of no searchable item",
+			items, missing, extra)
+	}
+}
+
+// assertKeywordFillReadsTheLog runs the keyword fill (textversions) over the seeded log once, to
+// its horizon, as a server started on the seeded database runs it, and holds it to reading every
+// event: the fill returns no error, which it would at the first event whose payload its rules
+// cannot read, and its cursor stands at the newest event. Every version it wrote is of an item the
+// database holds, and no issue has two, since the seed writes each issue's title once: a version
+// of an item no row holds, or a second of an issue, would be one the filler events started of
+// nothing that happened to the item.
+//
+// Negative control: with the filler turns' types put back to `issue.created`, `issue.updated`,
+// `comment.created`, `message.created` and `artifact.version.created`, every filler event carrying
+// `{"seeded":true}`, the fill stops at event 1, whose payload has no title.
+func assertKeywordFillReadsTheLog(t *testing.T, database *store.Store) {
+	t.Helper()
+	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool)); err != nil {
+		t.Fatalf("the keyword fill refused the seeded log: %v", err)
+	}
+	var newest int64
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&newest); err != nil {
+		t.Fatalf("read the newest event: %v", err)
+	}
+	if cursor := textversionstest.Cursor(t, database); newest == 0 || cursor != newest {
+		t.Fatalf("the keyword fill's cursor stands at event %d, want the newest event %d", cursor, newest)
+	}
+	var versions, orphans, twice int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*),
+		       count(*) filter (where not case v.kind
+		         when 'issue' then exists (select 1 from issues i where i.key = v.id)
+		         when 'comment' then exists (select 1 from comments c where c.id::text = v.id)
+		         when 'message' then exists (select 1 from messages m where m.id::text = v.id and m.issue_key is not null)
+		         when 'ask' then exists (select 1 from asks k where k.id::text = v.id)
+		         else false end),
+		       (select count(*) from (select v.id from search_text_versions v where v.kind = 'issue'
+		                               group by v.id having count(*) > 1) i)
+		  from search_text_versions v`).Scan(&versions, &orphans, &twice); err != nil {
+		t.Fatalf("read the keyword versions: %v", err)
+	}
+	if versions == 0 {
+		t.Fatal("the keyword fill wrote no version, so this check examined nothing")
+	}
+	if orphans != 0 || twice != 0 {
+		t.Errorf("of the %d keyword versions, %d are of an item the database does not hold, and %d issues have more than one",
+			versions, orphans, twice)
+	}
+	t.Logf("the keyword fill read all %d events and wrote %d versions", newest, versions)
 }
 
 // assertEventCountersMatch holds every event owner's last_seq to the highest seq it carries, and

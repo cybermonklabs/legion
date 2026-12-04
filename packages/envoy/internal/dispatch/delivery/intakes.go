@@ -47,8 +47,6 @@ const (
 // 5 s is not one that is merely slow.
 const IntakeWriteDeadline = 5 * time.Second
 
-// IntakeLeases is the lease-pool reservation of each intake's callers (ReserveIntakeLeases),
-// which StartIntakes hands the intake it was taken for.
 type IntakeLeases struct {
 	events DurableLeases
 	jobs   DurableLeases
@@ -78,11 +76,6 @@ func ReserveIntakeLeases(callers *store.LeaseCallers) (IntakeLeases, error) {
 	return IntakeLeases{events: events, jobs: jobs}, nil
 }
 
-// ReserveDurableLeases reserves one held durable's three callers of the lease pool - its consumer
-// lease, its hold's statements and its hold's renewal, as ReserveIntakeLeases says - at once
-// (store.LeaseCallers.ForAll), and returns the lease pool they all take their connections from.
-// ReserveIntakeLeases reserves the intakes' two durables through it, and a held durable outside
-// this package (NewHeldDurable) its own.
 func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableLeases, error) {
 	leases, err := callers.ForAll(consumerLease(durable), intakeHoldName(durable), intakeHoldName(durable)+" renewal")
 	if err != nil {
@@ -134,14 +127,17 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 // every envoy-dispatch process one delivers from each durable at a time -- and so that neither
 // intake's take-over can block the other's, which one lease over both durables did (the
 // measurement is on consumerLease).
-func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor) (stop func(), err error) {
-	return startIntakes(ctx, newIntakeTuning(), connect, pool, leases, github, broker, settingsWake, pushes, attributor)
+//
+// windowRepos is the merge window's repositories (DISPATCH_MERGE_WINDOW_REPOS), whose envelopes
+// the event intake also records for the window (RecordWindowEnvelope); empty records none.
+func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string) (stop func(), err error) {
+	return startIntakes(ctx, newIntakeTuning(), connect, pool, leases, github, broker, settingsWake, pushes, attributor, windowRepos)
 }
 
 // startIntakes is StartIntakes with both intakes, and the settings cache they route by, timed by
 // tuning and logging to its logger (intakeTuning.log): production's values from StartIntakes, or a
 // test's.
-func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor) (stop func(), err error) {
+func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string) (stop func(), err error) {
 	if github == nil {
 		tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle")
 		return func() {}, nil
@@ -158,6 +154,7 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name s
 	settings := newSettingsCache(pool, settingsWake, tuning.log)
 	intake := newIntake(tuning, intakeClient, pool, leases.events, github, broker, settings, attributor)
 	intake.pushes = pushes
+	intake.windowRepos = windowRepos
 	job := newJobIntake(tuning, jobClient, pool, leases.jobs, github, realJobClock{}, settings)
 	var running sync.WaitGroup
 	running.Go(func() { settings.Run(ctx) })

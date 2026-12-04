@@ -35,7 +35,7 @@ func readmitsTheTree(t *testing.T, pool *pgxpool.Pool, engine *Engine, at time.T
 	t.Helper()
 	clockReads(engine, at)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.ClearTreeGeneration(ctx, tx, "LEGION-207", at)
+		return engine.ClearTreeGeneration(ctx, tx, "LEGION-207", 1, at)
 	})
 }
 

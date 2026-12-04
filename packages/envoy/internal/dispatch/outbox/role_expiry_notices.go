@@ -36,8 +36,9 @@ const keptExpiryNotices = bus.KeptExpiredSubjectPrefix + ">"
 // row and writes nothing - no expiry, no record, no cursor move - while instance does not hold it
 // (errNotTheHolder), and a pass past the hold's deadline reads nothing. So a process the hold has
 // left cannot record an expiry the holder's own pass is about to keep again.
-func readKeptExpiries(ctx context.Context, deps Deps, hold fence, instance uuid.UUID, stream *keptStreamRead) (full, failed bool) {
-	if deps.KeptLanes == nil || ctx.Err() != nil || !time.Now().Before(hold.Deadline()) {
+func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
+	deps, instance, stream := o.deps, o.instance, &o.keptStream
+	if deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
 		return false, false
 	}
 	after, proceed, failed := keptExpiryStart(ctx, deps, instance, stream)
@@ -285,24 +286,15 @@ func noticedCopy(ctx context.Context, reader KeptLaneReader, stored bus.StoredMe
 		notice.Role, notice.Sequence, first.Sequence), nil
 }
 
-// laneCopyState is what a role's kept lane holds at one stream sequence, read against the copy of
-// one event under one dedupe key (laneCopyAt).
 type laneCopyState int
 
 const (
-	// laneCopyNone: the lane holds no message at that sequence.
 	laneCopyNone laneCopyState = iota
-	// laneCopyUndecodable: the lane holds a message there that no read can decode.
 	laneCopyUndecodable
-	// laneCopyOther: the lane holds a decoded message there that is not the event's copy under
-	// the dedupe key.
 	laneCopyOther
-	// laneCopyOfEvent: the lane holds Dispatch's copy of the event under the dedupe key there.
 	laneCopyOfEvent
 )
 
-// laneCopy is what laneCopyAt read: its state, the message's envelope where it decodes, and why it
-// does not decode where it does not.
 type laneCopy struct {
 	state     laneCopyState
 	item      contracts.Envelope

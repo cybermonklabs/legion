@@ -1,4 +1,4 @@
-import { ISSUE_TITLE_MAX } from "@legion/contracts";
+import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type KeyboardEvent, type ReactNode, useId, useState } from "react";
 
@@ -24,32 +24,34 @@ import type {
 import { CappedGroup } from "../../components/CappedGroup";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { inputMethodKey } from "../../lib/input-method-key";
 import {
   badgePrimary,
   bgTransparent,
-  borderDefault,
   borderStrongHover,
+  focusBorder,
+  statusPill,
+  statusPillDot,
+  surfaceMutedStrongBg,
+  textPrimaryOnSurface,
+  textSecondaryHoverToPrimary,
+} from "../../theme/classes";
+import {
+  borderDefault,
   borderTransparent,
   calloutWarningBg,
   calloutWarningBorder,
   calloutWarningText,
   card,
   dangerText,
-  focusBorder,
   focusVisibleRing,
   secondaryButtonBorder,
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  statusPill,
-  statusPillDot,
-  surfaceMutedStrongBg,
   textMutedOnSurface,
-  textPrimaryOnSurface,
-  textSecondaryHoverToPrimary,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
@@ -64,6 +66,7 @@ import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
 import { ClaimChip } from "./ClaimChip";
+import { DueDateControl } from "./DueDateControl";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 import { gatedStepEntries, isProjectRoot } from "./gated-steps";
 import { HeaderDetails, type HeaderDetailsRow } from "./HeaderDetails";
@@ -240,8 +243,10 @@ export function IssueHeader({
   // Palette-only: closing and reopening an issue are too consequential for a single key, so they
   // are reachable from `$mod+k` alone, through the same handlers and the same guards as the
   // Close and Reopen buttons below. `IssuePage` pushes the `issue` scope these are offered under.
+  // Each is a write of the issue and moves nobody: the palette that offers it took the focus.
   useKeymap("issue", [
     {
+      effect: "moves nothing",
       id: "close",
       keys: [],
       label: "Close issue",
@@ -251,6 +256,7 @@ export function IssueHeader({
       when: () => !isClosed && !statusBusy,
     },
     {
+      effect: "moves nothing",
       id: "reopen",
       keys: [],
       label: "Reopen issue",
@@ -258,6 +264,7 @@ export function IssueHeader({
       when: () => isClosed && !statusBusy,
     },
     ...([0, 1, 2, 3] as const).map((level) => ({
+      effect: "moves nothing" as const,
       id: `set-p${level}`,
       keys: [],
       label: `Set priority P${level}`,
@@ -502,6 +509,13 @@ export function IssueHeader({
       ),
     },
     {
+      // The day the issue is due, beside the repository. Dispatch refuses it on a closed issue
+      // (`ISSUE_CLOSED`), as it refuses the repository there.
+      id: "due-date",
+      label: "Due date",
+      value: <DueDateControl disabled={isClosed} dueDate={issue.due_date} issueKey={issue.key} />,
+    },
+    {
       id: "components",
       label: "Components",
       value: <IssueComponentsLine issue={issue} />,
@@ -597,7 +611,7 @@ export function IssueHeader({
                   // composed, the Escape that drops it - is no key of the reader's: it neither
                   // writes the title nor closes its editor. Safari sends it after its
                   // compositionend, with `isComposing` false and keyCode 229 (`inputMethodKey`).
-                  if (inputMethodKey(event.nativeEvent)) return;
+                  if (inputMethodKey(event)) return;
                   if (event.key === "Escape") {
                     drafts.discardTitle();
                     setEditingTitle(false);
@@ -765,6 +779,7 @@ export function IssueHeader({
           <div className="min-w-0 max-w-full" data-testid="issue-labels-group">
             <IssueLabels
               disabled={isClosed}
+              externalLinks={issue.external_links ?? []}
               labels={issue.labels ?? []}
               onSave={(labels) => labelsMutation.mutateAsync(labels)}
               project={issue.project}

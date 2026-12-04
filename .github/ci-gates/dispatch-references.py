@@ -11,7 +11,7 @@ EXCLUDED = excluded('dispatch_references', "gates ci.yaml's dispatch-references 
     '.github/scripts/dispatch-browser-shard-suite.sh',
     '.github/scripts/dispatch-browser-reading-rows.sh',
     '.github/scripts/dispatch-browser-latest-blobs.sh',
-    '.github/scripts/dispatch-browser-fetch-binaries.sh',
+    '.github/scripts/dispatch-browser-fetch-artifact.sh',
     # why: .github/ci-notes/ci.md#dispatch_references-the-eleven-spec-files-and-the-helpers-only-they-share
     'packages/dispatch/e2e/bare-references.e2e.ts',
     'packages/dispatch/e2e/btw.e2e.ts',
@@ -30,6 +30,7 @@ EXCLUDED = excluded('dispatch_references', "gates ci.yaml's dispatch-references 
     'packages/dispatch/e2e/reference-surfaces.ts',
     'packages/dispatch/e2e/search.ts',
     'packages/dispatch/e2e/writing-boxes.ts',
+    'packages/dispatch/e2e/writing-drivers.ts',
     'packages/dispatch/web/src/features/refs/**',
     'packages/dispatch/web/src/features/conversation/MentionField.tsx',
     'packages/dispatch/web/src/features/conversation/MentionComposer.tsx',

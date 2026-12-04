@@ -220,9 +220,10 @@ func ghCheckWithProgram(t *testing.T, script, program string) string {
 // A call that writes nothing, a call of every leaf ghroute reads as a read among them
 // (ghroutetest.ReadCalls), runs the shared check and no visibility read: the stand-in check
 // records its run of the call and clears it, the stand-in gh records no visibility read, only the
-// call, which gets the run's standard input whole and whose status comes back. gh runs it with
-// GH_PAGER=cat and with neither GH_BROWSER nor BROWSER, though the caller set all three. Its line
-// in the call log says `visibility="checked-only"` and names the repository the call resolved.
+// call (with `--interval 60` added where the call is `run watch`, ghRunWatchArgs), which gets the
+// run's standard input whole and whose status comes back. gh runs it with GH_PAGER=cat and with
+// neither GH_BROWSER nor BROWSER, though the caller set all three. Its line in the call log says
+// `visibility="checked-only"` and names the repository the call resolved.
 func TestLegionGhChecksAReadAndReadsNoVisibility(t *testing.T) {
 	t.Parallel()
 	run := ghGuardRig(t, "")
@@ -239,7 +240,11 @@ func TestLegionGhChecksAReadAndReadsNoVisibility(t *testing.T) {
 			if strings.Contains(got.gh, "visibility ") {
 				t.Errorf("gh was asked the repository's visibility for a call that writes nothing: %q", got.gh)
 			}
-			if want := "gh " + strings.Join(args, " ") + "\n" + ghRigReadEnv + "stdin " + strings.TrimSuffix(stdin, "\n") + "\n"; got.gh != want {
+			wantCall := "gh " + strings.Join(args, " ")
+			if slices.Equal(args, ghroutetest.ReadLeafCalls["run watch"]) {
+				wantCall += " --interval 60"
+			}
+			if want := wantCall + "\n" + ghRigReadEnv + "stdin " + strings.TrimSuffix(stdin, "\n") + "\n"; got.gh != want {
 				t.Errorf("gh recorded %q, want %q", got.gh, want)
 			}
 			target, err := ghTargetOfKept(t, args, nil, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories)
