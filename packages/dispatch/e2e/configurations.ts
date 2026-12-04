@@ -218,8 +218,8 @@ export const stubProjectNames: readonly string[] = ["stub", "stub-phone"];
 
 /** The projects the pull-request lane runs, which is what
  *  `.github/workflows/dispatch-browser.yaml`'s shard job names for `lane: pull-request`. The
- *  lane is these four and the `@pr` tag; every other project, and every row without the tag,
- *  runs on the full lane at the merge queue and on the nightly. */
+ *  lane is these four and the `@pr` tag; the large-document cost project runs separately from
+ *  both lanes. */
 export const pullRequestLaneProjects: readonly string[] = [
   "chromium",
   "iphone",
@@ -249,8 +249,7 @@ export function tagged(tag: string): RegExp {
  *  project, so it is given the server and its stacks alike.
  *
  *  An empty list is a run that names no project, which is every DEFAULT project of its mode:
- *  the three wall-clock projects below carry `default: false` and are outside it, measured at
- *  this head as 1,373 rows in 191 files against the whole suite's 1,427 in 194. Every
+ *  projects in `nonDefaultProjectNames` carry `default: false` and are outside it. Every
  *  `--project` of the whole line is read, and the values of every OTHER option are skipped over
  *  (`e2e/playwright-argv.ts`), because a token that reads like a flag of this run may be some
  *  option's value: `--output --project=stub` hands Playwright `--project=stub` as the output
@@ -303,7 +302,6 @@ export const clockProjectNames: readonly string[] = [
 export const clockSpecNames: readonly string[] = [
   "agent-workspace-timing",
   "heavy-bodies",
-  "large-document-cost",
   "nested-directive",
 ];
 
@@ -314,6 +312,10 @@ export const clockSpecNames: readonly string[] = [
  *  `.e2e.ts` suffix is part of it, since `heavy-bodies.ts` and `heavy-bodies-page.ts` are
  *  modules those specs import and no project may select them as test files. */
 export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts`);
+
+/** The nightly cost project runs this one file outside the full lane. */
+export const largeDocumentCostProject = "chromium-large-document-cost";
+export const largeDocumentCostSpec = /(?:^|[/\\])large-document-cost\.e2e\.ts$/;
 
 /** The projects whose stack runs a bus: a JetStream server of its own (`natsd`, started by
  *  e2e/harness-bus.ts), which the stack's Dispatch server publishes its events through and its
@@ -328,11 +330,15 @@ export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\
  *
  *  A list of their own rather than entries of `clockProjectNames` above: their rows read no
  *  clock, and the readers of that list hold it to the wall-clock files and to `bun run
- *  e2e:clock`. The accountings that read the projects out of the default selection - the
- *  duplicate-row and ownership guard (`e2e/__tests__/row-configurations.test.ts`), the
- *  browser-row scan (`e2e/__tests__/no-browser-rows.test.ts`) and the row map
- *  (`e2e/tools/row-map.ts`) - name both lists in one listing. */
+ *  `e2e:clock`. */
 export const busProjectNames: readonly string[] = ["chromium-bus"];
+
+/** The out-of-default projects, named together when a listing accounts for the whole suite. */
+export const nonDefaultProjectNames: readonly string[] = [
+  ...clockProjectNames,
+  ...busProjectNames,
+  largeDocumentCostProject,
+];
 
 /** The specs the bus projects run, each by the part of its file name that is its own. Every row
  *  of these files reads what the fake listener took off the bus, and a bus project selects whole
@@ -373,9 +379,9 @@ export function busRunOf(projects: readonly string[]): boolean {
 
 /** The wall-clock spec file a Playwright command names as a positional filter while naming no
  *  project, or `undefined` for every other command line. The configuration throws on an answer:
- *  the three wall-clock projects are out of the default selection, so no run that names no
- *  project holds a row of the file such a command named, whatever Playwright then does with the
- *  rest of the line - for example, answer "No tests found", or run the whole default selection,
+ *  the wall-clock and large-document cost projects are out of the default selection, so no run
+ *  that names no project holds a row of the file such a command named, whatever Playwright does
+ *  with the rest of the line - for example, answer "No tests found", or run the whole default selection,
  *  which is what a filter dropped after a `--` leaves (the post-dash drop below). No such answer
  *  names a cure.
  *
@@ -503,7 +509,12 @@ export function clockFileOnCommandLine(argv: readonly string[]): string | undefi
     }
     if (word.startsWith("-")) continue;
     // The first such filter is held rather than answered, so that a `--ui` after it still wins.
-    if (file === undefined && clockSpecNames.some((name) => word.includes(name))) file = word;
+    if (
+      file === undefined &&
+      (clockSpecNames.some((name) => word.includes(name)) || largeDocumentCostSpec.test(word))
+    ) {
+      file = word;
+    }
   }
   return file;
 }

@@ -1281,10 +1281,9 @@ every recording no row writes any more.
 
 ## Projects
 
-The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs, the
-four the `-alone` projects below take (`aloneProjects` in `e2e/playwright.config.ts`), the one
-`chromium-bus` takes (below) and the stubbed layer's own ("The stubbed layer" above), which the
-last two projects of the list run.
+The suite has seventeen projects.
+`chromium` leaves the plain-HTTP specs, the timing specs, the bus spec and the stubbed
+layer's files to the projects below.
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
 test's or its `test.describe`'s title). A phone width is one under 768 px. A test takes the tag
 only where the phone can change what it asserts: its layout, touch (`e2e/touch.ts`), a surface
@@ -1296,7 +1295,7 @@ that loses its tag drops out of them with no failure: read a project's rows with
 `e2e/__tests__/row-configurations.test.ts` refuses a row that runs twice in one
 engine, viewport, origin and server-process count. The iPhone project uses Chromium with iPhone
 13 viewport, touch, and user-agent emulation. A deployed run (`bun run e2e:deployed`) uses the
-same projects but the two stubbed ones, the three `-alone` ones and `chromium-bus`, so its
+same default real-stack projects, so its
 `iphone` project also runs only the `@phone` tests, and it holds no wall-clock row: that command
 names no project, and the three wall-clock projects are out of the default selection. A deployed
 run holds every row of its projects but the wall-clock ones, which are a run of their own, under
@@ -1338,34 +1337,21 @@ upstream once a page has closed. `chromium-plain-http-sign-out` runs the sign-ou
 `e2e/keyed-writes.e2e.ts` on that same origin, where the browser has no `navigator.locks`, so a
 tab holds the person's writes for another tab's sign-out on a renewed lease rather than on that
 tab's lock.
-The last three projects run the rows whose claim is a wall-clock time, with the machine to
+Three `-alone` projects run wall-clock rows with the machine to
 themselves: `chromium-alone` runs `e2e/heavy-bodies.e2e.ts` and `e2e/nested-directive.e2e.ts`
 (a card draws without holding the main thread for a second)
 and `e2e/agent-workspace-timing.e2e.ts` (a sleeping live view of an ordinary conversation comes
 back inside half a second on the fastest of up to five fresh wakes, a sleeping view at the
 stream's worst case comes back inside 1.2 seconds on the fastest of up to eight fresh wakes, and
 the Agents page paints six hundred sessions inside 100 milliseconds while holding the main
-thread under 150 ms, the first load inside both of those bounds of up to twenty taken), and
-`e2e/large-document-cost.e2e.ts` (each press paints within 200 ms while typing, receiving a burst
-of remote edits, and scrolling through a marked document sized to the server's element limit).
+thread under 150 ms, the first load inside both of those bounds of up to twenty taken).
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
-Each sets `default: false`, so a run that names no project holds none of their 52 rows, and each
+Each sets `default: false`, so a run that names no project holds none of their rows, and each
 caps its own workers at one.
 What holds a reading to a quiet machine is the run being one worker wide.
 `e2e/main-thread-hold.ts` fails a measuring row of
 `e2e/heavy-bodies.e2e.ts` or `e2e/nested-directive.e2e.ts` in a run of more than one worker,
 since four workers on one machine make a second of wall clock unmeasurable.
-`e2e/large-document-cost.e2e.ts` checks the same worker count directly.
-`e2e/large-document-census.json` records the source block mix and the seed measured by the server;
-the row checks the generated markdown against that file before uploading it.
-The row takes five measurements with Chromium slowed 2× at 1440×900 and five at 4× at 390×844.
-Each run opens new pages, and measures 50 presses in a bare `contenteditable` with the same block
-sequence as the app document.
-The row prints the press count, 75th percentile, slowest press, and long tasks for each app phase
-and the bare element, followed by all five slowest presses and their fourth smallest for each setting and phase.
-Every app press must still meet the 200 ms bound; the bare element has no pass threshold.
-Set `LARGE_DOCUMENT_PROFILE=<directory>` to save Chromium CPU profiles for the first run at each
-setting, with press timestamps, requests by method and URL path, and app React root commits.
 `e2e/agent-workspace-timing.e2e.ts` takes that one worker from the command that runs it.
 `bun run e2e:clock` is the command that runs all three projects, and it names `--workers=1`
 beside them; one file in one engine is
@@ -1387,6 +1373,28 @@ server for every row of its stack, so the project sets `default: false`, `worker
 `retries: 0`, and a run that names it beside another project is refused before anything starts.
 `bun run e2e:bus` runs it; CI runs it as a leg of the alone job.
 `bun run e2e:install` installs all three browsers.
+
+### Large-document cost
+
+`e2e/large-document-cost.e2e.ts` runs only in `chromium-large-document-cost`, with one worker and no retry.
+Its `large-document-cost` job in `dispatch-browser-nightly.yaml` runs daily at 13:41 UTC, outside the full lane.
+To measure a pull request's head, dispatch the job on the pushed branch with one run per setting:
+
+```sh
+gh workflow run dispatch-browser-nightly.yaml --ref <branch> -f cost-only=true -f cost-runs=1
+```
+
+`cost-runs` takes 1 to 5.
+The scheduled job uses the row's default of five runs each at 2× CPU slowdown and 1440×900, and at 4× and 390×844.
+For a local run, name `--project=chromium-large-document-cost` and set `LARGE_DOCUMENT_RUNS` to change that count.
+
+The row checks its generated Markdown against `e2e/large-document-census.json` before uploading it.
+It measures presses while typing, receiving remote edits and scrolling through the document at the server's element limit.
+It also measures 50 presses in a bare `contenteditable` with the same block sequence.
+The row prints each phase's press count, 75th percentile, slowest press and long tasks, then the worst press across runs.
+Every app press must meet the 200 ms bound; the bare element has no pass threshold.
+Set `LARGE_DOCUMENT_PROFILE=<directory>` to save Chromium CPU profiles for the first run at each setting,
+with press timestamps, requests by method and URL path, and app React root commits.
 
 ## Accessibility and visual review
 

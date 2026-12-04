@@ -1,11 +1,11 @@
 name: Dispatch browser nightly
 
-# Two jobs on a schedule: the full browser lane, and the re-record of the stubbed layer's
-# recordings. ci.yaml calls the same workflow twice: its dispatch-browser-pr job runs the
-# pull-request lane on a pull request, the rows a pull request is held to, and its
-# dispatch-browser job runs the full lane - all eight parallel projects, the three `-alone` ones,
-# the two stub ones and the two-process job - in the merge queue, so the merge group runs it on
-# the tree a change lands as. This run covers a day with no such event, and is what runs the full
+# Both schedules run the full browser lane and re-record the stubbed layer's recordings.
+# One schedule also runs the large-document cost row in a separate job. ci.yaml calls the
+# browser suite twice: dispatch-browser-pr runs the pull-request lane, the rows a pull request
+# is held to, and dispatch-browser runs the full lane - all eight parallel projects, the three
+# `-alone` ones, the two stub ones and the two-process job - on the merge group's tree.
+# This run covers a day with no such event and is what runs the full
 # lane on main's tip (.github/workflows/dispatch-browser.yaml, which holds every step). The
 # re-record job's own head, below, says what it guards and why it is here rather than in a file
 # of its own.
@@ -21,9 +21,9 @@ name: Dispatch browser nightly
 #
 # GitHub starts a scheduled run from the default branch alone, so the nightly is main's copy of
 # this file and of the workflow it calls, never a pull request's (e2e.yaml's head comment states
-# the same of its own nightly). A change to either is proven before main by ci.yaml's two
-# callers of it: the pull-request lane on the pull request that makes it, and the full lane in the
-# merge group that lands it. It runs here only once it is on main.
+# the same of its own nightly). The pull-request and merge-group lanes in ci.yaml exercise
+# changes to the called workflow. Dispatch this workflow with `cost-only=true` to measure
+# the cost row on a branch before the change reaches main.
 
 on:
   schedule:
@@ -37,14 +37,25 @@ on:
     # the night had already moved on from. 13:41 is the far side of the day from both schedules
     # of this repository (02:17 here and e2e.yaml's 04:41), and it needs one runner rather than
     # the full lane's, so it never competes with a nightly for the account's capacity.
+    # The cost job uses 13:41 too, so the long measurement does not extend the 02:17
+    # workflow into e2e.yaml's 04:41 nightly or risk delaying that workflow's runner jobs.
     - cron: "41 13 * * *"
   workflow_dispatch:
+    inputs:
+      cost-only:
+        description: Run only the large-document cost row
+        type: boolean
+        default: false
+      cost-runs:
+        description: Runs per setting when cost-only is selected
+        type: choice
+        options: ['1', '2', '3', '4', '5']
+        default: '5'
 
-# One nightly at a time. A run that overran into the next night would otherwise run beside the
-# new one on the same runners; `cancel-in-progress: false` queues the new run instead of killing
-# the old one, so neither night's report is lost.
+# Do not overlap the scheduled runs. A cost-only dispatch has a group per ref instead,
+# so it can measure a branch without waiting for a running nightly.
 concurrency:
-  group: dispatch-browser-nightly
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.cost-only && format('dispatch-browser-cost-{0}', github.ref) || 'dispatch-browser-nightly' }}
   cancel-in-progress: false
 
 # The default for a job of this workflow that declares none. The one job below declares its own,
@@ -69,6 +80,7 @@ jobs:
   # packages/dispatch/e2e/tools/shard-weights.ts reads the merged report of both, by the artifact
   # name `dispatch-browser-report-1`.
   dispatch-browser:
+    if: github.event_name != 'workflow_dispatch' || !inputs.cost-only
     permissions:
       contents: read
       actions: read
@@ -97,7 +109,7 @@ jobs:
   # This file already stands on main with both triggers, so `gh workflow run
   # dispatch-browser-nightly.yaml --ref <branch>` runs the branch's own copy of this job.
   #
-  # Both crons start both jobs, since a schedule starts a workflow and not a job, so the 13:41
+  # Both crons start the full lane and re-record, so the 13:41
   # run also runs the full lane. That is a second full lane a day on a repository whose nightly
   # is one, which is the price of keeping this job dispatchable before its own merge; it is the
   # same runners for the same ten minutes, and `concurrency` keeps it from overlapping the
@@ -123,6 +135,7 @@ jobs:
   # this line. The Chromium install keeps the 4 minutes the multiprocess job's own gives it.
   # 22 + 4 = 26, and 200 s of unbudgeted steps round it to 30.
   re-record:
+    if: github.event_name != 'workflow_dispatch' || !inputs.cost-only
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # This job stays on the runner rather than in the browser image the shard and alone jobs
@@ -204,4 +217,71 @@ jobs:
       - name: Fail where a route no longer answers as its recording holds
         if: ${{ !cancelled() }}
         run: bun e2e/tools/compare-recordings.ts "$RUNNER_TEMP/fresh"
+        working-directory: packages/dispatch
+
+  large-document-cost:
+    name: Large-document cost
+    if: (github.event_name == 'schedule' && github.event.schedule == '41 13 * * *') || (github.event_name == 'workflow_dispatch' && inputs.cost-only)
+    runs-on: ubuntu-24.04
+    # why: .github/ci-notes/dispatch-browser.md#the-large-document-cost-job-and-its-budget
+    timeout-minutes: 140
+    container:
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:dfe68b2002b6c4d0e53dd51c89646ce058343f56b191a439559c0980b225d850
+      options: --user 1001 --ipc=host --init
+    env:
+      GOPROXY: https://proxy.golang.org|direct
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A cost-only dispatch has no full-lane build artifacts. Build the same binaries and
+      # dashboard here so every measurement serves the checkout it tests.
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-browser-binaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-browser-binaries-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Build the binaries the browser suite runs
+        run: |
+          mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
+        working-directory: packages/envoy
+      - id: connections
+        name: Read the connections each stack's Postgres must allow
+        shell: bash
+        run: |
+          connections=$(go run ./internal/dispatch/store/cmd/connections)
+          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+          echo "connections=$connections" >> "$GITHUB_OUTPUT"
+        working-directory: packages/envoy
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      - name: Build contracts for dispatch e2e
+        run: bun run build:dispatch
+        working-directory: packages/contracts
+      - name: Build dispatch dashboard
+        run: bun run build:web
+        working-directory: packages/dispatch
+      - name: Measure the large document
+        # 6,600 s x 1.15 = 7,590 s -> 127 min.
+        timeout-minutes: 127
+        env:
+          DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
+          LARGE_DOCUMENT_RUNS: ${{ github.event_name == 'workflow_dispatch' && inputs.cost-runs || '' }}
+        run: |
+          export TMPDIR="$RUNNER_TEMP"
+          export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
+          export DISPATCH_E2E_SERVER_BIN="$RUNNER_TEMP/dispatch-e2e-bin/dispatch"
+          export DISPATCH_E2E_BROKER_BIN_DIR="$RUNNER_TEMP/dispatch-e2e-bin"
+          bunx playwright test --config e2e/playwright.config.ts --project=chromium-large-document-cost --workers=1
         working-directory: packages/dispatch

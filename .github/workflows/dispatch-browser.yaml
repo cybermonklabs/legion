@@ -270,8 +270,8 @@ jobs:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:dfe68b2002b6c4d0e53dd51c89646ce058343f56b191a439559c0980b225d850
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-alone-jobs-measured-steps-and-its-budget
-    # 600 + 120 + 120 + 120 + 120 + 408 = 1,488 s, 24 min 48 s, rounded up to the 25 minutes below.
-    timeout-minutes: 25
+    # 180 + 120 + 120 + 120 + 120 + 408 = 1,068 s, 17 min 48 s, rounded up to the 18 minutes below.
+    timeout-minutes: 18
     strategy:
       fail-fast: false
       matrix:
@@ -344,8 +344,8 @@ jobs:
         run: .github/scripts/dispatch-browser-postgres.sh 1
       - name: Browser-test dispatch dashboard (${{ matrix.project }})
         # why: .github/ci-notes/dispatch-browser.md#why-the-alone-job-runs-one-stack-and-no-file-store-and-what-its-browser-steps-budget-is
-        # 483 x 1.15 = 556 s -> 10 min (141 s before + 342 s for large-document-cost.e2e.ts).
-        timeout-minutes: 10
+        # 141 x 1.15 = 162 s -> 3 min.
+        timeout-minutes: 3
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-alone-suite.sh" "${{ matrix.project }}" \
             "${{ needs.binaries.outputs.connections }}"

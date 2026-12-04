@@ -39,7 +39,6 @@ const SETTINGS = [
   { rate: 2, viewport: { width: 1440, height: 900 } },
   { rate: 4, viewport: { width: 390, height: 844 } },
 ] satisfies { rate: number; viewport: ViewportSize }[];
-const RUNS_PER_SETTING = 5;
 const PRESS_BUDGET_MS = 200;
 // The capped document's first open, on the profiled run, drew in 70.3 s on a builds node with no
 // gVisor (Job infra-7750-open-diag, 4 CPUs); a second reader's open of it drew in 13.1 s.
@@ -587,10 +586,13 @@ async function scrollAndType(page: Page) {
       (editor, { step, steps }) => {
         const port = document.scrollingElement;
         if (!port) throw new Error("the document has no scroll port");
-        // The page goes on below the document (the Spec tab's requirement list), so the phase
-        // scrolls to where the document's last block ends, not to the end of the page.
+        // The requirements list follows the editor. Stop with the last block at mid-viewport,
+        // above the phone's fixed bottom sheet, not at the page's end or under the sheet.
+        const block = editor.lastElementChild;
+        if (!block) throw new Error("the editor has no last block");
+        const rect = block.getBoundingClientRect();
         const end = Math.min(
-          editor.getBoundingClientRect().bottom + port.scrollTop - port.clientHeight,
+          port.scrollTop + rect.top + rect.height / 2 - port.clientHeight / 2,
           port.scrollHeight - port.clientHeight
         );
         const remaining = end - port.scrollTop;
@@ -912,18 +914,21 @@ async function measureApp(
   }
 }
 
-function assertPressBudget(label: string, sortedSlowest: number[]) {
+function assertPressBudget(label: string, worst: number) {
   // A setting passes only if every press in every run of this app phase meets the budget.
-  expect
-    .soft(sortedSlowest.at(-1), `${label}: worst press across runs`)
-    .toBeLessThanOrEqual(PRESS_BUDGET_MS);
+  expect.soft(worst, `${label}: worst press across runs`).toBeLessThanOrEqual(PRESS_BUDGET_MS);
 }
 
-// SLOW(>=2s): seeds a capped document, then measures ten app and bare-element runs.
+// SLOW(>=2s): seeds a capped document, then measures app and bare-element runs at two settings.
 test("a large marked document answers every press within 200 ms", async ({ browser }) => {
-  // Ten runs at the capped size, each with two opens: the bound is set from the time measured
-  // at this size (dispatch://INFRA-7750/comment/3f18eef8-d99e-41e6-8167-d188be80ca7c).
-  test.setTimeout(3_600_000);
+  const runCount = process.env.LARGE_DOCUMENT_RUNS || "5";
+  if (!/^[1-5]$/.test(runCount)) {
+    throw new Error("LARGE_DOCUMENT_RUNS must be an integer from 1 to 5");
+  }
+  const runsPerSetting = Number(runCount);
+  // Seed/reset: 70 s. A pair of runs: 476 s at 2x plus an estimated 825 s at 4x.
+  // Add 15 per cent, leaving harness setup and teardown to the CI step's larger budget.
+  test.setTimeout((70 + 1301 * runsPerSetting) * 1150);
   expect(test.info().config.workers, "the timing row needs the machine to itself").toBe(1);
   await resetDatabase();
   const seed = buildLargeDocumentSeed();
@@ -933,7 +938,7 @@ test("a large marked document answers every press within 200 ms", async ({ brows
     const { rate, viewport } = setting;
     const label = `${rate}x at ${viewport.width}x${viewport.height}`;
     const runs: Record<MeasuredPhase, number>[] = [];
-    for (let run = 1; run <= RUNS_PER_SETTING; run++) {
+    for (let run = 1; run <= runsPerSetting; run++) {
       const started = performance.now();
       if (run !== 1 || setting !== SETTINGS[0]) {
         // The last run's edits were real. Restore the same document, with its existing
@@ -945,7 +950,7 @@ test("a large marked document answers every press within 200 ms", async ({ brows
         });
         expect(restored.artifact.id, "restored the same document").toBe(world.document.id);
       }
-      const runLabel = `${label} run ${run}/${RUNS_PER_SETTING}`;
+      const runLabel = `${label} run ${run}/${runsPerSetting}`;
       const profileDir = profileRoot && run === 1 ? join(profileRoot, `${rate}x`) : undefined;
       if (profileDir) await mkdir(profileDir, { recursive: true });
       const bare = await measureBare(browser, setting, seed, runLabel, profileDir);
@@ -957,11 +962,11 @@ test("a large marked document answers every press within 200 ms", async ({ brows
     }
     for (const phase of MEASURED_PHASES) {
       const slowest = runs.map((run) => run[phase]);
-      const sortedSlowest = [...slowest].sort((a, b) => a - b);
+      const worst = Math.max(...slowest);
       console.log(
-        `large document ${label} ${phase}: runs' slowest presses ${slowest.map((ms) => ms.toFixed(1)).join(", ")} ms; fourth smallest ${sortedSlowest[3].toFixed(1)} ms`
+        `large document ${label} ${phase}: runs' slowest presses ${slowest.map((ms) => ms.toFixed(1)).join(", ")} ms; worst ${worst.toFixed(1)} ms`
       );
-      if (phase !== "bare element") assertPressBudget(`${label} ${phase}`, sortedSlowest);
+      if (phase !== "bare element") assertPressBudget(`${label} ${phase}`, worst);
     }
   }
 });

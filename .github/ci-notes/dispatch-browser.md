@@ -1005,12 +1005,12 @@ that budget plus the maxima above of every step without one, which summed to 137
 The shard job's note "THE TWO NETWORK READS, AT A BUSY HOUR" holds here too, and one of its
 two legs is this job's: in run 44213916667 alone (chromium-alone) spent 355 s pulling the
 image, and the 6-minute budget cancelled it 3 s into its checkout. The download carries the
-same budget and second attempt as there, and the pull is counted at that 355 s. With
-`large-document-cost.e2e.ts` added to `chromium-alone` (below, raising the browser step's budget
-from 180 s to 600 s), the job's budget counts the browser step (600 s), four bounded artifact
-attempts (120 s each), and 137 - 5 - 45 + 355 - 35 + 1 = 408 s for the steps without a budget.
-The total is 1,488 s, or 24 min 48 s, rounded up to 25 minutes. The browser step's own budget
-still fires first.
+same budget and second attempt as there, and the pull is counted at that 355 s. The job's
+budget counts the browser step (180 s), four bounded artifact attempts (120 s each), and
+137 - 5 - 45 + 355 - 35 + 1 = 408 s for the steps without a budget. The total is 1,068 s,
+or 17 min 48 s, rounded up to 18 minutes.
+The browser step's own budget is unchanged, and it still
+fires first.
 
 ## The bus leg, chromium-bus
 
@@ -1146,10 +1146,10 @@ beside the stack's own run directory: a file
 this step wrote into the checkout would leave it dirty afterwards. The blob report
 goes beside the list reporter's output, so a green run reports what it ran too.
 
-The step's budget, `timeout-minutes: 10`, adds `large-document-cost.e2e.ts` to the pooled 141 s
-maximum above: on a 4-CPU AMD EPYC node (`infra-7750-cost-row-lv4js`) the row took 282 s plus
-about 60 s for its bare-floor readings, giving 141 + 342 = 483 s, and 483 x 1.15 = 556 s -> 10 min
-(600 s). This will be updated from the CI runner's own reading once the leg runs at the final size.
+The step's budget, `timeout-minutes: 3`, is the 3 minutes the job's head derives from the sharded head's own
+run, and the containerised reading taken on sha256:ba003193 does not move it: the most
+this step took over the nine legs the job's head lists is 69 s, well under
+webkit-alone's 141 s there, so the pooled maximum the rule reads is still 141 s.
 
 ## Why the alone job's blob upload is always
 
@@ -1176,6 +1176,48 @@ The traces of the rows that failed, which the "What the run left behind" step do
 under the checkout, so this path needs no translation and stays as it was. A row that
 fails fails the leg, and the trace it carries is of its one attempt, which the config's
 `trace: 'retain-on-first-failure'` keeps. A green run's upload is small.
+
+## The large-document cost job and its budget
+
+The `large-document-cost` job runs at 13:41 UTC or by dispatch on a branch, outside the full lane.
+Its workflow is `.github/workflows/dispatch-browser-nightly.yaml`.
+It runs one `chromium-large-document-cost` worker in the alone job's image, with one stack,
+the image's Postgres, and no file store or retry.
+A branch dispatch can run without the full lane, so this job builds the same binaries, contracts
+and dashboard before it starts Playwright instead of downloading another job's artifacts.
+
+The sizing run was `infra-7750-cost-row-wmx5m` in `builds` on a 4-CPU Intel Xeon node, at
+the capped size (11,535 blocks, 65,533 elements with marks).
+The five 2× runs took 363, 400, 263, 476 and 410 seconds.
+The first 4× run started after the last 2× run at 18:12:19 UTC.
+Its bare-element phase ended at 18:12:44, the two readers opened by 18:14:59 and 18:15:16,
+typing ended at 18:17:46, and the remote burst ended at 18:21:14.
+It closed the tabs at 18:25:43 after missing the last scroll click, 804 seconds after it began.
+Allow 21 more seconds for the last click, press and phase readout (the run's slowest press was
+17.9 seconds), for an estimated 825 seconds per complete 4× run.
+No complete 4× run was measured.
+
+Sizing for five runs at each setting uses the 2× maximum and the 4× estimate:
+`5 × (476 + 825) + 95 = 6,600 s`.
+The 95 seconds cover the 59-second seed, database reset, harness boot and teardown:
+the dashboard build ended at 17:39:03, the first timed sample began at 17:40:28, and the harness
+stopped within two seconds of the last tabs closing.
+The rule in this file's head gives `6,600 × 1.15 = 7,590 s`, rounded up to 127 minutes for
+the browser step; one run at each setting takes about 23 minutes before that margin.
+For the job, add 363 seconds for setup and builds (the first 290 seconds of the builds log
+plus 73 seconds for contracts and dashboard), 3 seconds for the Go cache restore (job
+128520516081, the largest restore of the three runs in the binaries budget), 355 seconds for
+the alone job's maximum image pull, and 19 seconds for runner setup and cleanup from the shard
+census.
+`127 min + 740 s` rounds up to 140 minutes.
+
+That sizing estimate is 7,340 seconds from job start to end before the timeout margin, or
+123 billed minutes after rounding up.
+At [GitHub's standard Linux x64 rate](https://docs.github.com/en/billing/reference/actions-runner-pricing)
+of $0.006 per minute and one scheduled run per day, the gross estimate is $0.738 per day
+(about $0.74); GitHub charges nothing for standard runners on this public repository.
+Manual checks add one run per dispatch.
+The CI 45-minute limit does not apply to scheduled jobs.
 
 ## What the two-process job runs
 

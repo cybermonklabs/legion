@@ -6,6 +6,8 @@ import {
   clockFileOnCommandLine,
   clockProjectNames,
   clockSpecPattern,
+  largeDocumentCostProject,
+  largeDocumentCostSpec,
   stubProjectNames,
   tagged,
 } from "./configurations";
@@ -135,9 +137,9 @@ const stub = stubSelection({
 });
 
 // A command that names a wall-clock spec file as a filter while naming no project
-// (`clockFileOnCommandLine`, e2e/configurations.ts). The three wall-clock projects
-// (`clockProjectNames`, e2e/configurations.ts) are out of the default selection, so no run that
-// names no project holds a row of the file such a command named, whatever Playwright then does
+// (`clockFileOnCommandLine`, e2e/configurations.ts). The wall-clock and large-document cost
+// projects are out of the default selection, so a run that names no project holds no row of the
+// file such a command named, whatever Playwright then does
 // with the rest of the line - for example, answer "No tests found", or run the whole default
 // selection, which is what a filter dropped after a `--` leaves (e2e/configurations.ts). No such
 // answer names a cure; this says the command that does run the file. Throwing as this module
@@ -156,6 +158,12 @@ const stub = stubSelection({
 // layer alone as in any other.
 const clockFile = clockFileOnCommandLine(process.argv);
 if (clockFile !== undefined) {
+  if (largeDocumentCostSpec.test(clockFile)) {
+    throw new Error(
+      `bun run e2e -- --project=${largeDocumentCostProject} ${clockFile} --workers=1\n` +
+        `\n${clockFile} runs only in ${largeDocumentCostProject}; name that project explicitly.`
+    );
+  }
   throw new Error(
     `bun run e2e -- --project=chromium-alone ${clockFile} --workers=1\n` +
       `\nThat is how ${clockFile} is run, and this command named no project. The wall-clock ` +
@@ -304,6 +312,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      largeDocumentCostSpec,
       busSpecPattern,
       visualSpecs,
       stubSpecs,
@@ -317,6 +326,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      largeDocumentCostSpec,
       busSpecPattern,
       visualSpecs,
       stubSpecs,
@@ -483,6 +493,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      largeDocumentCostSpec,
       busSpecPattern,
       visualSpecs,
       stubSpecs,
@@ -641,6 +652,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      largeDocumentCostSpec,
       busSpecPattern,
       visualSpecs,
       stubSpecs,
@@ -773,6 +785,16 @@ const aloneProjects = [
     retries: 0,
   },
 ] satisfies Project[];
+
+// Only the scheduled cost job or an explicit project selection runs this measurement.
+const largeDocumentCost = {
+  name: largeDocumentCostProject,
+  default: false,
+  testMatch: largeDocumentCostSpec,
+  use: { ...devices["Desktop Chrome"] },
+  workers: 1,
+  retries: 0,
+} satisfies Project;
 
 /**
  * The project whose stack runs a bus (`busProjectNames`, e2e/configurations.ts): the rows whose
@@ -1079,6 +1101,7 @@ export default defineConfig({
           ...parallelProjects,
           ...aloneProjects,
           ...busProjects,
+          largeDocumentCost,
           // Both are declared in every run, as their comment says.
           ...visualProjects,
           ...(stub.declared ? stubProjects : []),

@@ -38,12 +38,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { listing, projectArguments } from "../__tests__/playwright-listing";
-import {
-  busProjectNames,
-  clockProjectNames,
-  rowsOfListing,
-  stubProjectNames,
-} from "../configurations";
+import { nonDefaultProjectNames, rowsOfListing, stubProjectNames } from "../configurations";
 import { movedRowNotes, newInTheStubbedLayer, unchangedByTheMove } from "../stub/moved-row-notes";
 import { realStackReasons } from "../stub/real-stack-reasons";
 import {
@@ -93,26 +88,19 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 // says. Each is a bounded child, so what it cost is in the line this generation prints on its
 // own stderr when that child ends (`e2e/__tests__/bounded-subprocess.ts`).
 //
-// The second names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts) and
-// the bus project (`busProjectNames`, the same module), in one listing.
-// They carry `default: false`, the three since dispatch://INFRA-1280, so a listing that names no
-// project holds no row of `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts`,
-// `nested-directive.e2e.ts` or `answer-parties.bus.e2e.ts` - 51 rows of the first three files in
-// this head's wall-clock listing - and with the default listing alone this generation refused
-// outright: "the listing names no real-stack row in them: heavy-bodies.e2e.ts,
-// nested-directive.e2e.ts", measured by running the tool before the second listing was added,
-// when those two were the whole of the set. Neither listing names a process count, so both run
-// one Dispatch process, which is the only mode whose project list declares these projects at all.
-const [defaultListing, clockListing] = await Promise.all([
+// The second names the projects that carry `default: false`: the three wall-clock projects,
+// the bus project and the large-document cost project. A listing that names no project holds
+// none of their rows. Both listings run in one-process mode, where those projects are declared.
+const [defaultListing, outOfDefaultListing] = await Promise.all([
   listing(import.meta.url, "e2e/playwright.config.ts", {}),
   listing(
     import.meta.url,
     "e2e/playwright.config.ts",
     {},
-    projectArguments([...clockProjectNames, ...busProjectNames])
+    projectArguments(nonDefaultProjectNames)
   ),
 ]);
-const rows = [...rowsOfListing(defaultListing), ...rowsOfListing(clockListing)];
+const rows = [...rowsOfListing(defaultListing), ...rowsOfListing(outOfDefaultListing)];
 const moved = rows.filter((row) => stubProjectNames.includes(row.project));
 const real = rows.filter((row) => !stubProjectNames.includes(row.project));
 
@@ -260,6 +248,8 @@ One line per file, which is the granularity the reasons are written at
 (\`e2e/stub/real-stack-reasons.ts\`, or the file's own header). Every row of these files that
 the last table does not name runs on the full lane alone: at the merge queue, which gates
 \`main\`, and on the nightly. What such a row loses is feedback on the pull request itself.
+The exception is \`e2e/large-document-cost.e2e.ts\`, which runs in its own scheduled or
+manually dispatched job, outside the full lane.
 
 ${table(["file", "the server behaviour its rows depend on"], realLines)}
 `;
