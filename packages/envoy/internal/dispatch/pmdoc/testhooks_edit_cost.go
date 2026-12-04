@@ -36,6 +36,13 @@ func (editCostPrimitives) VerbatimTextCause(block *Node, first bool) string {
 	return VerbatimTextCause(block, first)
 }
 
+// NarrowedVerbatimBlocks is the narrowed reading of P7's seventh case (verbatim_contained.go):
+// the top-level blocks of tree the narrowed flag marks, and whether the blocks' parses define
+// two footnote labels the parser reads as one.
+func (editCostPrimitives) NarrowedVerbatimBlocks(tree *Node) ([]int, bool, error) {
+	return NarrowedVerbatimBlocks(tree)
+}
+
 // StreamedToken is P1's document token of the tree fragment holds, with its top-level block
 // touched[i] replaced by blocks[i].
 func (editCostPrimitives) StreamedToken(doc *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (string, error) {

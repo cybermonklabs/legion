@@ -47,6 +47,34 @@ import (
 //	agent-edit-share: verdict <pass|fail|inconclusive>
 //	agent-edit-share: residue <each of the four cases the measurement cannot see, one line each>
 //	agent-edit-share: residue settlement duration: <the longest settlement of the window, or that no log of the server records one>
+//	agent-edit-share: narrowed agent edits=<A> flagged=<F> not_flagged=<N> uncertain=<U>
+//	agent-edit-share: narrowed uncertain states_differ=<n> unknown_state=<n> no_state=<n> caller_kind=<n> non_200=<n> reference=<n>
+//	agent-edit-share: narrowed share low=<F over A> high=<F plus U over A>
+//	agent-edit-share: narrowed flagged documents low=<n> high=<n>
+//	agent-edit-share: narrowed states exact=<n> exact_flagged=<n> markdown=<n> markdown_flagged=<n> unread=<n>
+//	agent-edit-share: narrowed states other_renderer flagged=<n>
+//	agent-edit-share: narrowed exact_class flagged_markdown_flagged=<n> flagged_markdown_not_flagged=<n> not_flagged_markdown_flagged=<n> not_flagged_markdown_not_flagged=<n>
+//	agent-edit-share: narrowed exact_class no_markdown=<n> refused=<n> dangerous=<n>
+//	agent-edit-share: narrowed current trees documents=<n> flagged=<n> not_flagged=<n> no_state=<n> refused=<n> share=<n>
+//	agent-edit-share: folded labels requests low=<n> high=<n> share low=<n> high=<n>
+//	agent-edit-share: folded labels documents low=<n> high=<n>
+//	agent-edit-share: folded labels undecided markdown_only=<n> no_state=<n> compacted=<n>
+//	agent-edit-share: folded labels above the bound high=<n>: … (only where that share passes 1%)
+//
+// The `narrowed` lines are the same agent edits read at the narrowed flag of R1's seventh case,
+// which the command posts before the diagnostic's own lines and which changes no line above
+// them and no verdict (dispatch://INFRA-7453's plan, section 19): a block holding text the
+// renderer writes as it stands is marked there only where the block's own rendering, read at
+// its place, is refused or does not read back as the block as written. Each class, reason and
+// share is the one the lines above write, read at that flag; `narrowed states` counts the
+// stored states behind them, each document's cursor once, by how each was read; `narrowed
+// exact_class` is the two-by-two of the stored version markdown's class against the exact
+// narrowed class over every state of each request the fold classes exactly, with the dangerous
+// cell - an exactly classed state flagged whose markdown is not - posted apart; and `narrowed
+// current trees` is the class of every edited document's state today. The `folded labels` lines
+// are the bracket of R1's first case, two labels the parser reads as one, which marks no block
+// of the seventh case: its low share is the requests proven folded and its high share adds
+// every request no reading can decide, counted by its reason.
 //
 // One `route` line per agent edit route with a line in the window and one `status` line per
 // status those lines hold, both over the window's edit lines alone, each in the order the route
@@ -345,6 +373,57 @@ func TestAgentEditShareCountsAndSharesTheFlaggedEdits(t *testing.T) {
 		"agent-edit-share: residue a settlement, which is no request and writes no line of its own",
 		"agent-edit-share: residue an update a room held unstored longer than 15 minutes after the request that saw it",
 		"agent-edit-share: residue a change one process saw that another process's stored change masked before it was stored",
+	} {
+		requireOutputLine(t, out, want)
+	}
+
+	// The same agent edits at the narrowed flag of R1's seventh case, which the command posts
+	// beside every line above and which changes none of them and no verdict
+	// (dispatch://INFRA-7453's plan, section 19). A block the writer rule marks is marked
+	// there only where the block's own rendering, read at its place, is refused or does not
+	// read back as the block as written:
+	//
+	//   - the `code-language` document's code block, whose language is `~note`, reads back
+	//     under the backtick fence the renderer chooses, so it is flagged above and not here;
+	//   - the `html` document's inline html `~~~` opens a fence its block does not close, and
+	//     the later front-matter node, the first front-matter node, the link title that opens
+	//     a fence and the code span across lines read back at no place either, so those five
+	//     documents are flagged in both;
+	//   - the mid-line `<span>x</span>` the `states-differ` edit inserts reads back, so both
+	//     that request's states are unflagged here and it leaves `states_differ`, which its
+	//     insert puts it under above.
+	//
+	// So six of the 28 agent edits are flagged: the no-op edit and the edit of the `html`
+	// document, and the edits of `later-front-matter`, `first-front-matter`, `link-title` and
+	// `code-span`. Five are not - the plain document's edit, the two lines across the window's
+	// ends, the `states-differ` edit and the `code-language` edit - and seventeen are
+	// uncertain, five of them because their states differ (the three browser and upload rows,
+	// the late-stored row, and `compacted-language`, whose markdown parse the round-trip class
+	// flags where the fold's tree holds the language " ~note" the writer rule does not mark).
+	//
+	// The states behind them: 29 the fold read as trees, 17 of them flagged; three read only
+	// as a version's stored markdown, one of which the round-trip class flags, and that one is
+	// a version no renderer stamped; and one the parse refused. Every state of the eleven
+	// requests the fold classes exactly at the narrowed flag stands in the table: twelve
+	// flagged states whose markdown class is not flagged, which is the dangerous cell, and
+	// nine unflagged states their markdown calls unflagged too. Ten of the seventeen
+	// documents' current stored trees are flagged. No state of the window holds two labels the
+	// parser reads as one, and the four compacted documents are the requests no reading can
+	// decide, which the bracket's high share adds and which puts it above 1%.
+	for _, want := range []string{
+		"agent-edit-share: narrowed agent edits=28 flagged=6 not_flagged=5 uncertain=17",
+		"agent-edit-share: narrowed uncertain states_differ=5 unknown_state=3 no_state=1 caller_kind=2 non_200=2 reference=4",
+		"agent-edit-share: narrowed share low=0.21 high=0.82",
+		"agent-edit-share: narrowed flagged documents low=5 high=19",
+		"agent-edit-share: narrowed states exact=29 exact_flagged=17 markdown=3 markdown_flagged=1 unread=1",
+		"agent-edit-share: narrowed states other_renderer flagged=1",
+		"agent-edit-share: narrowed exact_class flagged_markdown_flagged=0 flagged_markdown_not_flagged=12 not_flagged_markdown_flagged=0 not_flagged_markdown_not_flagged=9",
+		"agent-edit-share: narrowed exact_class no_markdown=0 refused=0 dangerous=12",
+		"agent-edit-share: narrowed current trees documents=17 flagged=10 not_flagged=6 no_state=1 refused=0 share=0.59",
+		"agent-edit-share: folded labels requests low=0 high=4 share low=0.00 high=0.14",
+		"agent-edit-share: folded labels documents low=0 high=4",
+		"agent-edit-share: folded labels undecided markdown_only=4 no_state=0 compacted=0",
+		"agent-edit-share: folded labels above the bound high=0.14: the counts go to the architect before R1's narrowed words go up",
 	} {
 		requireOutputLine(t, out, want)
 	}

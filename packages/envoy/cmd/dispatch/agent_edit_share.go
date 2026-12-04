@@ -269,6 +269,10 @@ type agentEditRequest struct {
 	states agentEditStates
 	// causes are the causes the request's flagged states hold, each once.
 	causes []string
+	// narrowed is the same reading at the narrowed flag of R1's seventh case, which changes no
+	// class, share or verdict above: the diagnostic the architect asked for before R1's
+	// narrowed words go up (dispatch://INFRA-7453's plan, section 19).
+	narrowed agentEditNarrowed
 }
 
 // uncertain reports whether anything left the request's class unknown.
@@ -305,6 +309,9 @@ type agentEditMeasurement struct {
 	// diagnostic is what the run's diagnostic counted of the requests whose states left their
 	// class unknown, and of the states behind the requests whose class is exact.
 	diagnostic agentEditDiagnostic
+	// narrowed is what the run counted at the narrowed flag of R1's seventh case, beside every
+	// count above and changing none of them.
+	narrowed agentEditNarrowedRun
 }
 
 func newAgentEditMeasurement(window agentEditWindow) *agentEditMeasurement {
@@ -393,6 +400,11 @@ func (m *agentEditMeasurement) classify(ctx context.Context, db agentEditDB) err
 		}
 		if request.document == "" {
 			request.reasons[agentEditReference] = true
+		}
+		// The reasons the line itself gives stand at the narrowed flag too: the narrowed
+		// reading differs in what it makes of a state, never in what the line says.
+		request.narrowed.reasons = request.reasons
+		if request.document == "" {
 			continue
 		}
 		ofDocument[request.document] = append(ofDocument[request.document], at)
@@ -409,8 +421,11 @@ func (m *agentEditMeasurement) classify(ctx context.Context, db agentEditDB) err
 	// table is of the requests the fold classes exactly, so it is complete once every
 	// document has been read, and the classes follow it.
 	markdownStands := !m.diagnostic.marksMarkdownUnsure()
+	// The same rule over the narrowed table, which the narrowed classes alone read.
+	narrowedStands := !m.narrowed.marksMarkdownUnsure()
 	for at := range m.requests {
 		m.requests[at].settle(markdownStands)
+		m.requests[at].settleNarrowed(narrowedStands)
 	}
 	return nil
 }
@@ -431,6 +446,7 @@ func (m *agentEditMeasurement) classifyDocument(ctx context.Context, db agentEdi
 		}
 	}
 	states := make(map[int64]agentEditState, len(asked))
+	narrowed := make(map[int64]agentEditNarrowedState, len(asked))
 	if len(asked) > 0 {
 		read, err := docs.TreesAtVersions(ctx, db, document, slices.Sorted(maps.Keys(asked)))
 		if err != nil {
@@ -440,12 +456,17 @@ func (m *agentEditMeasurement) classifyDocument(ctx context.Context, db agentEdi
 			flag := agentEditFlag(state)
 			states[state.Cursor] = flag
 			m.diagnostic.takeFlagged(flag, state.Tree)
+			narrowedFlag := agentEditNarrowedFlag(state)
+			narrowed[state.Cursor] = narrowedFlag
+			m.narrowed.take(narrowedFlag)
 		}
 	}
+	compacted := m.compactedInTheWindow(history)
 	for index, at := range requests {
 		m.requests[at].read(cursors[index], states)
+		m.requests[at].readNarrowed(cursors[index], narrowed, compacted)
 	}
-	return m.diagnose(ctx, db, document, history, requests, cursors, states)
+	return m.diagnose(ctx, db, document, history, requests, cursors, states, narrowed)
 }
 
 // agentEditDiagnosed is one request the diagnostic reads: the two states it reads of it, and
@@ -463,15 +484,27 @@ type agentEditDiagnosed struct {
 // could have read are known (agentEditDiagnostic): the three groups over the requests the fold
 // alone leaves unknown, and the two states of every request the fold classes exactly as two
 // rows of the table. It reads the stored version markdown at those states' cursors, and the
-// document's current stored state where the fold leaves any request of it unknown; each read
-// is its own read-only transaction over this document's rows.
+// document's current stored state; each read is its own read-only transaction over this
+// document's rows.
+//
+// It counts the narrowed flag's own table beside them, which the plan's section 19 asks of
+// every state of each exactly classed request - its before, every state inside its span and
+// its after - rather than of its two boundaries alone, and the document's current stored tree
+// at the narrowed flag, which the narrowed share by documents is of.
 func (m *agentEditMeasurement) diagnose(ctx context.Context, db agentEditDB, document string,
-	history agentEditHistory, requests []int, cursors [][]int64, states map[int64]agentEditState) error {
+	history agentEditHistory, requests []int, cursors [][]int64,
+	states map[int64]agentEditState, narrowed map[int64]agentEditNarrowedState) error {
 	read := make([]agentEditDiagnosed, 0, len(requests))
 	asked := make(map[int64]bool, 2*len(requests))
-	anyUnknown := false
+	narrowedExact := make([]int, 0, len(requests))
 	for index, at := range requests {
 		request := &m.requests[at]
+		if request.narrowedExactToTheFold() {
+			narrowedExact = append(narrowedExact, index)
+			for _, cursor := range cursors[index] {
+				asked[cursor] = true
+			}
+		}
 		// The diagnostic's two populations, which the states the fold read answer on their
 		// own, before the rule settles a markdown parse into a class: the requests the fold
 		// leaves unknown, which the three groups are of, and the requests it classes exactly,
@@ -483,26 +516,31 @@ func (m *agentEditMeasurement) diagnose(ctx context.Context, db agentEditDB, doc
 		before, after := history.boundaries(cursors[index])
 		read = append(read, agentEditDiagnosed{before: before, after: after, unknownState: unknownState})
 		asked[before], asked[after] = true, true
-		anyUnknown = anyUnknown || unknownState
 	}
-	if len(read) == 0 {
-		return nil
-	}
-	markdown, err := docs.MarkdownTreesAtVersions(ctx, db, document, slices.Sorted(maps.Keys(asked)))
-	if err != nil {
-		return err
-	}
-	parsed := make(map[int64]agentEditClass, len(markdown))
-	for _, state := range markdown {
-		parsed[state.Cursor] = agentEditClassOf(state)
-	}
-	current := agentEditNoStateRead
-	if anyUnknown {
-		state, err := docs.CurrentStoredTree(ctx, db, document)
+	parsed := make(map[int64]agentEditClass, len(asked))
+	narrowedParsed := make(map[int64]agentEditClass, len(asked))
+	if len(asked) > 0 {
+		markdown, err := docs.MarkdownTreesAtVersions(ctx, db, document, slices.Sorted(maps.Keys(asked)))
 		if err != nil {
 			return err
 		}
-		current = agentEditClassOf(state)
+		for _, state := range markdown {
+			parsed[state.Cursor] = agentEditClassOf(state)
+			narrowedParsed[state.Cursor] = agentEditNarrowedClassOf(state)
+		}
+	}
+	// The document's state today, which the three groups read where the fold leaves a request
+	// of it unknown and the narrowed share by documents reads of every document edited.
+	state, err := docs.CurrentStoredTree(ctx, db, document)
+	if err != nil {
+		return err
+	}
+	current := agentEditClassOf(state)
+	m.narrowed.takeCurrent(state)
+	for _, index := range narrowedExact {
+		for _, cursor := range cursors[index] {
+			m.narrowed.count(narrowed[cursor].flagged, narrowedParsed[cursor])
+		}
 	}
 	for _, row := range read {
 		if !row.unknownState {
@@ -609,6 +647,70 @@ func agentEditClassOf(state docs.StoredTree) agentEditClass {
 	return agentEditNotFlagged
 }
 
+// agentEditNarrowedState is what the narrowed flag made of one stored state: whether the
+// command could class it, how it was read, the flag, and what its footnote labels say.
+type agentEditNarrowedState struct {
+	known bool
+	// fromMarkdown says the state is the stored markdown of the version standing at its
+	// cursor, read by the round-trip class below rather than by the flag on a tree.
+	fromMarkdown bool
+	flagged      bool
+	// folded says the state's own labels hold two spellings the parser reads as one, which is
+	// R1's first case and marks no block, and undecided that no reading of the state proves
+	// its labels unfolded.
+	folded, undecided bool
+	// otherRenderer says the state is the markdown of a version another renderer version
+	// stored, or one no renderer stamped (docs.StoredTree.OtherRenderer), whose spelling of a
+	// marked node can differ from this build's with no misread behind it.
+	otherRenderer bool
+}
+
+// agentEditNarrowedFlag classes one stored state at the narrowed flag. A state the fold read as
+// a tree is classed by pmdoc.NarrowedVerbatimBlocks of that tree: the writer rule's mark, and
+// no read-back at the block's place. A state read only as its stored version's markdown M is
+// classed by the round-trip class (pmdoc.NarrowedMarkdownBlocks): M is the rendering of that
+// version's tree, and where the tree read back, rendering M's parse gives M again, so a block
+// the writer rule marks whose bytes that rendering changes flags the state. A tree the render
+// refuses, markdown the parse refuses and a state nothing read are uncertain.
+//
+// The folded answer is the state's own: a tree's blocks' parses, or M's parse, spelling two
+// labels the parser reads as one. No reading of a stored markdown proves its labels unfolded -
+// a misread can hide a definition, and another renderer can spell one with no literal `[^` -
+// so a markdown state that shows no folded pair is undecided, and so is a state nothing read.
+func agentEditNarrowedFlag(state docs.StoredTree) agentEditNarrowedState {
+	if state.FromMarkdown {
+		blocks, folded, err := pmdoc.NarrowedMarkdownBlocks(state.Markdown)
+		return agentEditNarrowedState{
+			known: err == nil, fromMarkdown: true, flagged: err == nil && len(blocks) > 0,
+			folded: folded, undecided: !folded, otherRenderer: state.OtherRenderer,
+		}
+	}
+	if state.Tree == nil {
+		return agentEditNarrowedState{undecided: true}
+	}
+	blocks, folded, err := pmdoc.NarrowedVerbatimBlocks(state.Tree)
+	if err != nil {
+		return agentEditNarrowedState{undecided: true}
+	}
+	return agentEditNarrowedState{known: true, flagged: len(blocks) > 0, folded: folded}
+}
+
+// agentEditNarrowedClassOf is the class of the stored version markdown at one cursor at the
+// narrowed flag, which is one column of the narrowed table: the round-trip class of that
+// markdown, the markdown the parse refuses, or no state where no version stands at the cursor.
+func agentEditNarrowedClassOf(state docs.StoredTree) agentEditClass {
+	if !state.FromMarkdown {
+		return agentEditNoStateRead
+	}
+	switch blocks, _, err := pmdoc.NarrowedMarkdownBlocks(state.Markdown); {
+	case err != nil:
+		return agentEditStateRefused
+	case len(blocks) > 0:
+		return agentEditFlagged
+	}
+	return agentEditNotFlagged
+}
+
 // agentEditStates is one request's stored states by how each was read and what the layout's
 // flag made of it: the states the fold read, the states read only as the markdown of the
 // version standing at their cursor, and the states nothing could read.
@@ -693,6 +795,146 @@ func (r *agentEditRequest) exactToTheFold() bool {
 		return false
 	}
 	if r.states.foldedFlagged > 0 && r.states.folded > r.states.foldedFlagged {
+		return false
+	}
+	return !r.reasons[agentEditCallerKind] && !r.reasons[agentEditNon200] && !r.reasons[agentEditReference]
+}
+
+// The reading at the narrowed flag of R1's seventh case, which stands beside the reading above
+// and changes no class, share or verdict of it (dispatch://INFRA-7453's plan, section 19). The
+// narrowing marks a block the writer rule marks only where that block's rendering, read at its
+// place, is refused or does not read back as the block as written, and the measurement posts
+// the share of the window's agent edits it would hold before R1's narrowed words go up.
+//
+// Every rule above holds here, over the narrowed classes: a request is flagged where every
+// state it could have read is flagged, not flagged where every state is classed and unflagged,
+// and uncertain otherwise; and a markdown class of not flagged counts as flagged for the high
+// share where the run's own narrowed table holds a state its exact narrowed class flags that
+// the same cursor's markdown does not.
+
+// agentEditNarrowed is one request's reading at the narrowed flag: the states it could have
+// read, the reasons its class is unknown, its class, and where it stands in the folded-label
+// bracket, which counts R1's first case - two labels the parser reads as one - outside the
+// seventh case's share.
+type agentEditNarrowed struct {
+	states  agentEditNarrowedStates
+	reasons [agentEditReasons]bool
+	flagged bool
+	// folded says a state of the request is proven to hold two labels the parser reads as one,
+	// which the bracket's low share counts.
+	folded bool
+	// undecided says no reading of the request can prove its labels unfolded, which the
+	// bracket's high share adds, and reason is the first reason it cannot.
+	undecided bool
+	reason    agentEditFoldReason
+}
+
+// agentEditNarrowedStates is one request's stored states at the narrowed flag, as
+// agentEditStates counts them: the states the fold read as trees, the states read only as the
+// markdown of the version standing at their cursor, and the states nothing could class.
+type agentEditNarrowedStates struct {
+	exact, exactFlagged       int
+	markdown, markdownFlagged int
+	unread                    int
+}
+
+// The reasons the folded-label bracket cannot decide a request, in the order the output names
+// them: a request undecided for more than one counts under the first of them.
+type agentEditFoldReason int
+
+const (
+	// agentEditFoldMarkdownOnly: a state read only as its stored version's markdown whose parse
+	// of that markdown shows no two labels the parser reads as one. No reading of a stored
+	// markdown proves its labels unfolded: a misread can hide a definition the live tree's
+	// blocks define, and another renderer can spell one with no literal `[^`.
+	agentEditFoldMarkdownOnly agentEditFoldReason = iota
+	// agentEditFoldNoState: a state with neither a tree nor a markdown, and a tree the render
+	// refuses, neither of which answers a label at all.
+	agentEditFoldNoState
+	// agentEditFoldCompacted: a request on a document whose rows standing in the window a
+	// compaction folded away, so the states it could have read are no longer all there.
+	agentEditFoldCompacted
+	agentEditFoldReasons
+)
+
+// agentEditFoldReasonNames name the reasons on the bracket's `undecided` line, in their order.
+var agentEditFoldReasonNames = [agentEditFoldReasons]string{"markdown_only", "no_state", "compacted"}
+
+// readNarrowed takes the states the request could have read at the narrowed flag, and whether a
+// compaction folded away rows of its document that stood in the window, which leaves the
+// bracket unable to decide it whatever its states say. Its class follows once the run's
+// narrowed table is complete (settleNarrowed).
+func (r *agentEditRequest) readNarrowed(cursors []int64, states map[int64]agentEditNarrowedState, compacted bool) {
+	var undecided [agentEditFoldReasons]bool
+	undecided[agentEditFoldCompacted] = compacted
+	if len(cursors) == 0 {
+		r.narrowed.reasons[agentEditNoState] = true
+	}
+	for _, cursor := range cursors {
+		state := states[cursor]
+		switch {
+		case !state.known:
+			r.narrowed.states.unread++
+		case state.fromMarkdown:
+			r.narrowed.states.markdown++
+			if state.flagged {
+				r.narrowed.states.markdownFlagged++
+			}
+		default:
+			r.narrowed.states.exact++
+			if state.flagged {
+				r.narrowed.states.exactFlagged++
+			}
+		}
+		r.narrowed.folded = r.narrowed.folded || state.folded
+		if state.undecided {
+			undecided[agentEditFoldMarkdownOnly] = undecided[agentEditFoldMarkdownOnly] || state.fromMarkdown
+			undecided[agentEditFoldNoState] = undecided[agentEditFoldNoState] || !state.fromMarkdown
+		}
+	}
+	if at := slices.Index(undecided[:], true); at >= 0 {
+		r.narrowed.undecided, r.narrowed.reason = true, agentEditFoldReason(at)
+	}
+}
+
+// settleNarrowed classifies the request at the narrowed flag, as settle classifies it at the
+// writer rule's: markdownStands is the run's own narrowed table's answer, taken in classify.
+func (r *agentEditRequest) settleNarrowed(markdownStands bool) {
+	flagged := r.narrowed.states.exactFlagged + r.narrowed.states.markdownFlagged
+	unflagged := r.narrowed.states.exact - r.narrowed.states.exactFlagged
+	unknown := r.narrowed.states.unread
+	if markdownStands {
+		unflagged += r.narrowed.states.markdown - r.narrowed.states.markdownFlagged
+	} else {
+		unknown += r.narrowed.states.markdown - r.narrowed.states.markdownFlagged
+	}
+	if unknown > 0 {
+		r.narrowed.reasons[agentEditUnknownState] = true
+	}
+	if flagged > 0 && unflagged > 0 {
+		r.narrowed.reasons[agentEditStatesDiffer] = true
+	}
+	r.narrowed.flagged = !r.narrowedUncertain() && flagged > 0
+}
+
+// narrowedUncertain reports whether anything left the request's narrowed class unknown.
+func (r *agentEditRequest) narrowedUncertain() bool {
+	return slices.Contains(r.narrowed.reasons[:], true)
+}
+
+// narrowedReason is the first reason the request's narrowed class is unknown.
+func (r *agentEditRequest) narrowedReason() agentEditReason {
+	return agentEditReason(slices.Index(r.narrowed.reasons[:], true))
+}
+
+// narrowedExactToTheFold reports whether the fold read every state the request could have read
+// and the narrowed flag makes one class of them, which is the exact class the narrowed table
+// stands on, as exactToTheFold is the one the table above stands on.
+func (r *agentEditRequest) narrowedExactToTheFold() bool {
+	if r.narrowed.states.markdown+r.narrowed.states.unread > 0 || r.narrowed.states.exact == 0 {
+		return false
+	}
+	if r.narrowed.states.exactFlagged > 0 && r.narrowed.states.exact > r.narrowed.states.exactFlagged {
 		return false
 	}
 	return !r.reasons[agentEditCallerKind] && !r.reasons[agentEditNon200] && !r.reasons[agentEditReference]
@@ -924,8 +1166,121 @@ func (m *agentEditMeasurement) report(out io.Writer) int {
 		fmt.Fprintf(out, "%s: residue %s\n", agentEditShareLabel, residue)
 	}
 	fmt.Fprintf(out, "%s: residue settlement duration: %s\n", agentEditShareLabel, agentEditSettlementDuration)
+	m.reportNarrowed(out, agentEdits)
 	m.diagnostic.report(out)
 	return code
+}
+
+// agentEditFoldedBound is the share of the window's agent edits the folded-label bracket passes
+// silently at or below: above it, the counts go to the architect before R1's narrowed words go
+// up, since R1's Design rests each of its earlier exceptions on its being rare.
+const agentEditFoldedBound = 0.01
+
+// compactedInTheWindow reports whether a compaction folded away rows of the document that stood
+// inside the window: the oldest stored update the history retains is above the document's
+// first, so a compaction folded the rows below it, and that update was stored after the window
+// opened, so the rows it folded stood in the window. The states such a request could have read
+// are no longer all there, so no reading of it can prove its labels unfolded.
+func (m *agentEditMeasurement) compactedInTheWindow(history agentEditHistory) bool {
+	return history.base > 1 && len(history.updates) > 0 && history.updates[0].createdAt.After(m.window.from)
+}
+
+// reportNarrowed prints what the run made of the same agent edits at the narrowed flag of R1's
+// seventh case, which changes no line above it and no verdict (dispatch://INFRA-7453's plan,
+// section 19): the edits and shares the narrowed flag gives, the states behind them, the
+// two-by-two of the stored markdown's class against the exact narrowed class with the
+// dangerous cell apart, the share by the documents' current stored trees, and, apart, the
+// folded-label bracket, which counts R1's first case - two labels the parser reads as one -
+// outside the seventh case's share. agentEdits is the window's agent edits, the whole every
+// share here is of. It holds counts alone, as every line before it does.
+func (m *agentEditMeasurement) reportNarrowed(out io.Writer, agentEdits int) {
+	var flagged, notFlagged, uncertain int
+	var reasons [agentEditReasons]int
+	var foldedRequests, undecidedRequests int
+	var foldReasons [agentEditFoldReasons]int
+	var references int
+	foldedDocuments, bracketDocuments := map[string]bool{}, map[string]bool{}
+	flaggedDocuments, uncertainDocuments := map[string]bool{}, map[string]bool{}
+	for at := range m.requests {
+		request := &m.requests[at]
+		switch {
+		case request.narrowedUncertain():
+			uncertain++
+			reasons[request.narrowedReason()]++
+		case request.narrowed.flagged:
+			flagged++
+		default:
+			notFlagged++
+		}
+		// The folded labels alone count in no share of the seventh case, and a request whose
+		// states hold both a marked block and two labels read as one counts in both, each
+		// independently.
+		if request.narrowed.folded {
+			foldedRequests++
+		}
+		if request.narrowed.folded || request.narrowed.undecided {
+			undecidedRequests++
+			if !request.narrowed.folded {
+				foldReasons[request.narrowed.reason]++
+			}
+		}
+		if request.document == "" {
+			references++
+			continue
+		}
+		switch {
+		case request.narrowed.flagged:
+			flaggedDocuments[request.document] = true
+			uncertainDocuments[request.document] = true
+		case request.narrowedUncertain():
+			uncertainDocuments[request.document] = true
+		}
+		if request.narrowed.folded {
+			foldedDocuments[request.document] = true
+		}
+		if request.narrowed.folded || request.narrowed.undecided {
+			bracketDocuments[request.document] = true
+		}
+	}
+	low, high := agentEditShareOf(flagged, agentEdits), agentEditShareOf(flagged+uncertain, agentEdits)
+	fmt.Fprintf(out, "%s: narrowed agent edits=%d flagged=%d not_flagged=%d uncertain=%d\n", agentEditShareLabel,
+		flagged+notFlagged+uncertain, flagged, notFlagged, uncertain)
+	counted := make([]string, 0, agentEditReasons)
+	for reason, name := range agentEditReasonNames {
+		counted = append(counted, fmt.Sprintf("%s=%d", name, reasons[reason]))
+	}
+	fmt.Fprintf(out, "%s: narrowed uncertain %s\n", agentEditShareLabel, strings.Join(counted, " "))
+	fmt.Fprintf(out, "%s: narrowed share low=%.2f high=%.2f\n", agentEditShareLabel, low, high)
+	fmt.Fprintf(out, "%s: narrowed flagged documents low=%d high=%d\n", agentEditShareLabel,
+		len(flaggedDocuments), len(uncertainDocuments)+references)
+	fmt.Fprintf(out, "%s: narrowed states exact=%d exact_flagged=%d markdown=%d markdown_flagged=%d unread=%d\n",
+		agentEditShareLabel, m.narrowed.exactStates, m.narrowed.exactFlagged,
+		m.narrowed.markdownStates, m.narrowed.markdownFlagged, m.narrowed.unreadStates)
+	fmt.Fprintf(out, "%s: narrowed states other_renderer flagged=%d\n", agentEditShareLabel, m.narrowed.otherRendererFlagged)
+	fmt.Fprintf(out, "%s: narrowed exact_class flagged_markdown_flagged=%d flagged_markdown_not_flagged=%d not_flagged_markdown_flagged=%d not_flagged_markdown_not_flagged=%d\n",
+		agentEditShareLabel, m.narrowed.exact[0][0], m.narrowed.exact[0][1], m.narrowed.exact[1][0], m.narrowed.exact[1][1])
+	fmt.Fprintf(out, "%s: narrowed exact_class no_markdown=%d refused=%d dangerous=%d\n", agentEditShareLabel,
+		m.narrowed.exactNoMarkdown, m.narrowed.exactRefused, m.narrowed.exact[agentEditTableAt(true)][agentEditTableAt(false)])
+	fmt.Fprintf(out, "%s: narrowed current trees documents=%d flagged=%d not_flagged=%d no_state=%d refused=%d share=%.2f\n",
+		agentEditShareLabel, m.narrowed.documents(), m.narrowed.current[agentEditFlagged],
+		m.narrowed.current[agentEditNotFlagged], m.narrowed.current[agentEditNoStateRead],
+		m.narrowed.current[agentEditStateRefused],
+		agentEditShareOf(m.narrowed.current[agentEditFlagged], m.narrowed.documents()))
+
+	foldedLow, foldedHigh := agentEditShareOf(foldedRequests, agentEdits), agentEditShareOf(undecidedRequests, agentEdits)
+	fmt.Fprintf(out, "%s: folded labels requests low=%d high=%d share low=%.2f high=%.2f\n", agentEditShareLabel,
+		foldedRequests, undecidedRequests, foldedLow, foldedHigh)
+	fmt.Fprintf(out, "%s: folded labels documents low=%d high=%d\n", agentEditShareLabel,
+		len(foldedDocuments), len(bracketDocuments))
+	undecided := make([]string, 0, agentEditFoldReasons)
+	for reason, name := range agentEditFoldReasonNames {
+		undecided = append(undecided, fmt.Sprintf("%s=%d", name, foldReasons[reason]))
+	}
+	fmt.Fprintf(out, "%s: folded labels undecided %s\n", agentEditShareLabel, strings.Join(undecided, " "))
+	if foldedHigh > agentEditFoldedBound {
+		fmt.Fprintf(out, "%s: folded labels above the bound high=%.2f: the counts go to the architect before R1's narrowed words go up\n",
+			agentEditShareLabel, foldedHigh)
+	}
 }
 
 // agentEditDiagnostic is what a run's diagnostic counted, which the architect's decisions on the
@@ -1100,6 +1455,108 @@ func (d agentEditDiagnostic) report(out io.Writer) {
 	}
 	fmt.Fprintf(out, "%s: diagnostic flagged inline_html complete_values=%d\n",
 		agentEditShareLabel, d.completeInlineHTML)
+}
+
+// agentEditNarrowedRun is what a run counted at the narrowed flag of R1's seventh case
+// (dispatch://INFRA-7453's plan, section 19), beside every count of the lines above and
+// changing none of them: the states it classed, the two-by-two of the stored markdown's class
+// against the exact narrowed class, and the documents' current stored trees.
+type agentEditNarrowedRun struct {
+	// exactStates and exactFlagged are the stored states the fold read as trees, each
+	// document's cursor once, and the ones the narrowed flag holds; markdownStates and
+	// markdownFlagged the same of the states read only as a version's stored markdown; and
+	// unreadStates the states no reading classed.
+	exactStates, exactFlagged       int
+	markdownStates, markdownFlagged int
+	unreadStates                    int
+	// otherRendererFlagged is how many of the flagged markdown states another renderer
+	// version stored, or none stamped: such a version can spell a marked node otherwise than
+	// this build does with no misread behind it, so it counts as flagged, which can only
+	// raise the high share.
+	otherRendererFlagged int
+	// exact is the 2x2 of a state's exact narrowed class against the class of the stored
+	// version markdown at the same cursor, over every state of each request the fold classes
+	// exactly at the narrowed flag. The first index is the exact class and the second the
+	// markdown's: 0 flagged, 1 not flagged (agentEditTableAt).
+	exact [2][2]int
+	// exactNoMarkdown and exactRefused are the states of those requests the table holds no
+	// cell for: a cursor no stored version stands at, and one whose markdown the parse
+	// refused.
+	exactNoMarkdown, exactRefused int
+	// current is the class of each edited document's current stored tree at the narrowed
+	// flag, one count per document.
+	current [agentEditClasses]int
+}
+
+// take counts one stored state the run read at the narrowed flag, each document's cursor once.
+func (n *agentEditNarrowedRun) take(state agentEditNarrowedState) {
+	switch {
+	case !state.known:
+		n.unreadStates++
+	case state.fromMarkdown:
+		n.markdownStates++
+		if state.flagged {
+			n.markdownFlagged++
+			if state.otherRenderer {
+				n.otherRendererFlagged++
+			}
+		}
+	default:
+		n.exactStates++
+		if state.flagged {
+			n.exactFlagged++
+		}
+	}
+}
+
+// takeCurrent counts one edited document's current stored tree at the narrowed flag.
+func (n *agentEditNarrowedRun) takeCurrent(state docs.StoredTree) {
+	switch {
+	case state.Refused != "":
+		n.current[agentEditStateRefused]++
+	case state.Tree == nil:
+		n.current[agentEditNoStateRead]++
+	default:
+		blocks, _, err := pmdoc.NarrowedVerbatimBlocks(state.Tree)
+		switch {
+		case err != nil:
+			n.current[agentEditStateRefused]++
+		case len(blocks) > 0:
+			n.current[agentEditFlagged]++
+		default:
+			n.current[agentEditNotFlagged]++
+		}
+	}
+}
+
+// count takes one state of a request the fold classes exactly at the narrowed flag into the
+// table, as the diagnostic's own count takes one into its table.
+func (n *agentEditNarrowedRun) count(flagged bool, markdown agentEditClass) {
+	switch markdown {
+	case agentEditNoStateRead:
+		n.exactNoMarkdown++
+	case agentEditStateRefused:
+		n.exactRefused++
+	default:
+		n.exact[agentEditTableAt(flagged)][agentEditTableAt(markdown == agentEditFlagged)]++
+	}
+}
+
+// marksMarkdownUnsure reports whether the narrowed table holds a state its exact narrowed class
+// flags that the stored version markdown at the same cursor calls not flagged: the dangerous
+// cell, which moves a markdown class of not flagged to the high share. The other disagreeing
+// cell moves nothing; the output posts all four and that cell's count apart.
+func (n agentEditNarrowedRun) marksMarkdownUnsure() bool {
+	return n.exact[agentEditTableAt(true)][agentEditTableAt(false)] > 0
+}
+
+// documents is how many edited documents the run read a current stored tree of.
+func (n agentEditNarrowedRun) documents() int {
+	count := 0
+	for _, class := range n.current {
+		count += class
+	}
+	return count
 }
 
 // agentEditShareOf is part over whole, and zero where nothing was counted.

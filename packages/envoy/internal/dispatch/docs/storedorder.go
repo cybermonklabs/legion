@@ -709,6 +709,17 @@ type StoredTree struct {
 	// refusal of a folded tree outside the schema, or the fold's refusal of an update that does
 	// not apply to the history before it. A refused state carries no tree.
 	Refused string
+	// Markdown is the stored rendering the state was read from, and "" where the state was
+	// folded from the stored updates, which reads no version's markdown. A reader that renders
+	// the state's own parse again and compares the two needs the bytes the version holds, which
+	// no render of the tree gives back: another renderer version may have spelled the same tree
+	// otherwise (the narrowed-share diagnostic of `envoy-dispatch agent-edit-share`,
+	// dispatch://INFRA-7453's plan, section 19).
+	Markdown string
+	// OtherRenderer says a renderer version other than this build's, or none, stamped that
+	// markdown (renderer_version, pmdoc.OtherRenderer), so its spelling of a node may differ
+	// from this build's with no misread behind it. It is false for a state the fold read.
+	OtherRenderer bool
 }
 
 // TreesAtVersions is the document's state at each of cursors, in the order they were asked for,
@@ -824,21 +835,25 @@ func foldTreesAtVersions(ctx context.Context, tx pgx.Tx, artifactID string, fold
 }
 
 // treeFromStoredMarkdown reads one state back from the stored markdown of the version recorded at
-// its cursor, the one reading left of a state the stored history no longer folds to. A cursor no
-// version stands at comes back with no tree, and so does markdown pmdoc refuses, which carries
-// its refusal instead.
+// its cursor, the one reading left of a state the stored history no longer folds to, and keeps
+// that markdown and the renderer version stamped on it beside the tree. A cursor no version
+// stands at comes back with no tree and no markdown, and markdown pmdoc refuses comes back
+// carrying its refusal and the bytes refused.
 func treeFromStoredMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, state *StoredTree) error {
 	var markdown string
+	var stamp *int
 	switch err := tx.QueryRow(ctx, `
-		select coalesce(markdown, '') from artifact_versions
+		select coalesce(markdown, ''), renderer_version from artifact_versions
 		where artifact_id = $1 and doc_update_version = $2 order by number limit 1
-	`, artifactID, state.Cursor).Scan(&markdown); {
+	`, artifactID, state.Cursor).Scan(&markdown, &stamp); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil
 	case err != nil:
 		return fmt.Errorf("read the version stored at update %d: %w", state.Cursor, err)
 	}
 	state.FromMarkdown = true
+	state.Markdown = markdown
+	state.OtherRenderer = pmdoc.OtherRenderer(stamp)
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
 		state.Refused = err.Error()
