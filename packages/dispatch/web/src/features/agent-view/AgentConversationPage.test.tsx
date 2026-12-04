@@ -1193,6 +1193,41 @@ test.each([
     ],
   ],
   [
+    "a new turn between POST and echo for a responder with no replay",
+    "cold",
+    [
+      "responding",
+      "read",
+      "early live history",
+      "press",
+      "post",
+      "MID",
+      "echo",
+      "streamed answer",
+      "read Send",
+    ],
+  ],
+  [
+    "a new turn between POST and echo before the first stored read",
+    "cold",
+    [
+      "responding",
+      "early live history",
+      "press",
+      "post",
+      "MID",
+      "read",
+      "echo",
+      "streamed answer",
+      "read Send",
+    ],
+  ],
+  [
+    "a binding read with a stored answer and an older streamed turn already drawn",
+    "cold",
+    ["responding", "read", "live history", "press", "post", "read Send and answer"],
+  ],
+  [
     "a failed first stored read and a later streamed answer",
     "cold",
     ["live history", "press", "read fails", "post", "echo", "streamed answer", "read Send"],
@@ -1246,6 +1281,7 @@ test.each([
   const storedOlder = "Older stored turn";
   const delayedOlder = "Another older turn from the delayed read";
   const streamedOlder = "Older streamed turn";
+  const middle = "New turn between POST and echo";
   const body = origin === "held" ? agentSend.draft.body : "Send while history loads";
   const reply = "The answer to this Send";
   const older = [{ message: message("before-send", storedOlder), replies: [] }];
@@ -1262,8 +1298,9 @@ test.each([
     const turn = assistantFrame(seq, host, streamedOlder, undefined, streaming);
     return { ...turn, message: { ...turn.message, id: "older-live-turn" } };
   };
-  const echo = userFrame(2, host, body, sent.id);
-  const streamedAnswer = assistantFrame(3, host, reply);
+  const middleFrame = userFrame(2, host - 1, middle);
+  const echo = userFrame(3, host, body, sent.id);
+  const streamedAnswer = assistantFrame(4, host, reply);
   mockDispatch({
     agentState: {},
     agents: [agent],
@@ -1308,6 +1345,7 @@ test.each([
   let captured = origin === "held" ? await captureSend() : undefined;
   const visibleOlder = new Set(origin === "cached" ? [storedOlder] : []);
   let visibleAnswer = false;
+  let visibleMiddle = false;
   for (const step of steps) {
     switch (step) {
       case "press":
@@ -1324,12 +1362,15 @@ test.each([
         act(() => socket.receive(errorFrame(sub, "OAUTH_SCOPE_REQUIRED", "person scope required")));
         await screen.findByTestId("agent-stream-unavailable");
         break;
+      case "early live history":
       case "live history":
       case "replay":
       case "replay with answer":
       case "replay then frame":
         if (step === "live history") {
           frame(olderLiveFrame(1, true));
+        } else if (step === "early live history") {
+          frame(olderFrame);
         } else if (step === "replay") {
           answer(socket, [olderFrame]);
         } else if (step === "replay with answer") {
@@ -1348,7 +1389,11 @@ test.each([
         }
         break;
       case "finish older turn":
-        frame(olderLiveFrame(4, false));
+        frame(olderLiveFrame(5, false));
+        break;
+      case "MID":
+        frame(middleFrame);
+        visibleMiddle = true;
         break;
       case "echo":
         frame(echo);
@@ -1417,6 +1462,12 @@ test.each([
     for (const olderTurn of visibleOlder) {
       expect(
         screen.getByText(olderTurn).compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+    }
+    if (visibleMiddle) {
+      const middleText = await screen.findByText(middle);
+      expect(
+        row.compareDocumentPosition(middleText) & Node.DOCUMENT_POSITION_FOLLOWING
       ).toBeTruthy();
     }
     if (visibleAnswer) {

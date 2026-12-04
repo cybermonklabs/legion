@@ -31,6 +31,22 @@ function isPostTo(response: Response, path: string): boolean {
   return new URL(response.url()).pathname === path && response.request().method() === "POST";
 }
 
+function isReadFrom(response: Response, path: string): boolean {
+  return (
+    new URL(response.url()).pathname === path &&
+    response.request().method() === "GET" &&
+    response.ok()
+  );
+}
+
+function afterPaint(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    return promise;
+  });
+}
+
 async function observeSend(page: Page, text: string) {
   return page.evaluateHandle((body) => {
     const viewport = document.querySelector<HTMLElement>('[data-testid="agent-thread"]');
@@ -165,6 +181,7 @@ test("a live Send keeps its original row and text from the press to the stored m
   page,
 }) => {
   test.setTimeout(180_000);
+  const suffix = crypto.randomUUID();
   // The host timestamps these turns, not the browser. Keep timers advancing normally, but
   // move the browser's clock ahead so it cannot provide a sensible sort key for a Send.
   await page.clock.install({ time: Date.now() + 60 * 60_000 });
@@ -188,8 +205,18 @@ test("a live Send keeps its original row and text from the press to the stored m
     ["Claude Code", input("SEND_ROW_CLAUDE")],
   ]) {
     const path = `/api/v1/agents/${encodeURIComponent(session)}/messages`;
+    const history = page.waitForResponse((response) => isReadFrom(response, path), {
+      timeout: 30_000,
+    });
     await page.goto(new URL(`/agents/${encodeURIComponent(session)}/live`, origin).href);
-    await expect(page.getByTestId("agent-thread")).toBeVisible({ timeout: 30_000 });
+    const historyRows: AgentConversationRead[] = await (await history).json();
+    const viewport = page.getByTestId("agent-thread");
+    await expect(viewport).toBeVisible({ timeout: 30_000 });
+    const lastRoot = historyRows.at(-1)?.message;
+    if (lastRoot !== undefined) {
+      await expect(viewport.locator(`[data-message-id="dispatch:${lastRoot.id}"]`)).toBeAttached();
+    }
+    await afterPaint(page);
     const held = page.getByTestId("agent-send-held");
     const stored = page.getByTestId("agent-message-user");
     for (let n = 0; n < 10; n++) {
@@ -197,7 +224,7 @@ test("a live Send keeps its original row and text from the press to the stored m
       const { promise: answering, resolve: answer } = Promise.withResolvers<void>();
       const { promise: postKey, resolve: identified } = Promise.withResolvers<string | null>();
       const matcher = `**${path}`;
-      const body = `Reply only OK. Send row check ${n === 9 ? 8 : n}.`;
+      const body = `Reply only OK. Send row check ${n === 9 ? 8 : n}. ${suffix}`;
       await page.route(matcher, async (route) => {
         if (route.request().method() !== "POST") return route.fallback();
         identified(await route.request().headerValue(IDEMPOTENCY_KEY_HEADER));
@@ -230,12 +257,7 @@ test("a live Send keeps its original row and text from the press to the stored m
         const readBeforeAnswer =
           n === 1
             ? page.waitForResponse(async (response) => {
-                if (
-                  new URL(response.url()).pathname !== path ||
-                  response.request().method() !== "GET" ||
-                  !response.ok()
-                )
-                  return false;
+                if (!isReadFrom(response, path)) return false;
                 const reads: AgentConversationRead[] = await response.json();
                 return reads.some(({ message }) => message.send_request_key === key);
               })
@@ -253,6 +275,7 @@ test("a live Send keeps its original row and text from the press to the stored m
         }
         await expect(stored.getByText(body, { exact: true })).toHaveCount(before + 1);
         await expect(held.getByText(body, { exact: true })).toHaveCount(0);
+        await afterPaint(page);
         expect(
           await probe.evaluate((watch) => watch.check(false)),
           `${label} Send ${n + 1}`
@@ -267,11 +290,7 @@ test("a live Send keeps its original row and text from the press to the stored m
             .toBe(true);
           // The socket event is network evidence. Give the page's message handler and
           // assistant-ui's later DOM commit a paint before inspecting the same nodes again.
-          await page.evaluate(() => {
-            const { promise, resolve } = Promise.withResolvers<void>();
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-            return promise;
-          });
+          await afterPaint(page);
           expect(
             await probe.evaluate((watch) => watch.check(false)),
             `${label} tagged turn`
@@ -292,7 +311,7 @@ test("a live Send keeps its original row and text from the press to the stored m
   const path = `/api/v1/agents/${encodeURIComponent(session)}/messages`;
   const matcher = `**${path}`;
   const held = page.getByTestId("agent-send-held");
-  const refusedText = "Refused Send row check.";
+  const refusedText = `Refused Send row check. ${suffix}`;
   const refuse = await refusePosts(page, matcher, MESSAGE_REFUSED);
   const refused = await observeSend(page, refusedText);
   await press(page, refusedText);
@@ -311,7 +330,7 @@ test("a live Send keeps its original row and text from the press to the stored m
   await expect(held).toHaveCount(0);
   await page.unroute(matcher);
 
-  const retryText = "Reply only OK. Refused Send that I retry.";
+  const retryText = `Reply only OK. Refused Send that I retry. ${suffix}`;
   const refuseRetry = await refusePosts(page, matcher, MESSAGE_REFUSED);
   const retried = await observeSend(page, retryText);
   try {
@@ -351,6 +370,7 @@ test("a live Send keeps its original row and text from the press to the stored m
       .getByTestId("agent-message-user")
       .and(page.locator(`[data-dispatch-turn="${turn}"]`));
     await expect(storedRetry.getByText(retryText, { exact: true })).toBeVisible();
+    await afterPaint(page);
     expect(
       await retried.evaluate((watch, dispatchTurn) => watch.check(false, dispatchTurn), turn),
       "the original row shows the message stored by the Retry"
@@ -362,7 +382,7 @@ test("a live Send keeps its original row and text from the press to the stored m
   }
   console.log("One refused Send kept its original row and text through Retry and storage");
 
-  const failedText = "Failed transport Send row check.";
+  const failedText = `Failed transport Send row check. ${suffix}`;
   await page.route(matcher, (route) =>
     route.request().method() === "POST" ? route.abort("failed") : route.fallback()
   );

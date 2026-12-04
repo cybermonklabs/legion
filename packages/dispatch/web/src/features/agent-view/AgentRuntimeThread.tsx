@@ -43,6 +43,7 @@ import {
   type SendRowsCommit,
   type SendSlot,
   sendMessageId,
+  sendSlotBody,
   type TranscriptMessage,
   type TranscriptSend,
   useSendRows,
@@ -86,7 +87,6 @@ function sendRow(
 ): TranscriptSend {
   const held = slot.kind === "held" || (slot.kind === "bound" && slot.held);
   return {
-    bound: slot.kind === "bound",
     message: {
       ...message,
       id: sendRowId(slot.rowKey),
@@ -136,14 +136,7 @@ function mergeTranscript(
     const waiting = deferred.get(message.id);
     const turn = turns.get(message.id);
     if (waiting !== undefined) {
-      const slot = slots.get(waiting.rowKey);
-      const body =
-        slot?.kind === "held"
-          ? slot.send.draft.draft.body
-          : slot?.kind === "acknowledged"
-            ? slot.body
-            : undefined;
-      if (turn !== undefined && body !== undefined && matchTurnBody(turn, body) !== undefined) {
+      if (turn !== undefined && matchTurnBody(turn, sendSlotBody(waiting)) !== undefined) {
         // The current holder and a single matching tag can suggest a position, not an identity.
         deferredPlaces.set(
           waiting.rowKey,
@@ -226,10 +219,9 @@ function mergeTranscript(
   for (const slot of slots.values()) {
     let row = local.get(slot.rowKey);
     if (row === undefined && (slot.kind === "held" || slot.kind === "acknowledged")) {
-      const body = slot.kind === "held" ? slot.send.draft.draft.body : slot.body;
       row = sendRow(
         slot,
-        { content: [{ text: body, type: "text" }], role: "user" },
+        { content: [{ text: sendSlotBody(slot), type: "text" }], role: "user" },
         {},
         undefined,
         deferredPlaces.get(slot.rowKey) ?? undefined
@@ -319,8 +311,7 @@ export function AgentRuntimeThread({
     () => mergeTranscript(stream, turns, storedRows, rows, sessionId, viewer),
     [rows, sessionId, storedRows, stream, turns, viewer]
   );
-  const streamUnavailable = streamStatus === "unavailable";
-  const initialReady = stored !== undefined && (replayCount > 0 || streamUnavailable);
+  const initialReady = stored !== undefined && (replayCount > 0 || streamStatus === "unavailable");
   const transcript = useMemo(
     () =>
       placeSendRows(
@@ -328,10 +319,9 @@ export function AgentRuntimeThread({
         merged.timeline,
         merged.sends,
         replayedIds,
-        initialReady,
-        streamUnavailable
+        initialReady
       ),
-    [initialReady, merged, replayedIds, streamUnavailable]
+    [initialReady, merged, replayedIds]
   );
   useLayoutEffect(() => {
     previous.current = { rows, transcript };
