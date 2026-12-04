@@ -5,8 +5,7 @@ import (
 	"testing"
 )
 
-// The window of c-lock-timers (dispatch://INFRA-7303/artifact/verification-md, #c-lock-timers):
-// of two waits at a lock, one took under 2 ms and the other between 1 s and 2 s. The 99th
+// Of two waits at a lock, one took under 2 ms and the other between 1 s and 2 s. The 99th
 // percentile is in the bucket of the slower wait, so the report's p99 is that bucket's bound,
 // 2,000 ms; a p99 of 2 ms would say that no wait of the window took longer than 2 ms.
 func TestTheP99OfTwoLockWaitsIsTheBucketOfTheSlowerOne(t *testing.T) {

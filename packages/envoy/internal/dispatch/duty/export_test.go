@@ -14,12 +14,15 @@ import (
 // names below are what they reach for across that boundary, and nothing more: they are part of no
 // package's surface but the test binary's.
 
-const (
-	// LeaseNamespace, TakeLease and FreeLease let a test hold and give back a loop's lease the
-	// way Exclusive does, from a session of its own.
+// LeaseNamespace, TakeLease and FreeLease let a test hold and give back a loop's lease the way
+// Exclusive does, from a session of its own.
+var (
 	LeaseNamespace = leaseNamespace
-	TakeLease      = advisorystore.DutyLeaseSQL
-	FreeLease      = advisorystore.DutyLeaseUnlock
+	TakeLease, _   = advisorystore.LockDutyLease("").SQL()
+	FreeLease, _   = advisorystore.LockDutyLease("").Unlock().SQL()
+)
+
+const (
 	// LeaseCallTimeout is the bound every statement on a lease's own connection gets.
 	LeaseCallTimeout = leaseCallTimeout
 	// RenewHold is a hold's renewal statement, so a test can pick it out among the statements

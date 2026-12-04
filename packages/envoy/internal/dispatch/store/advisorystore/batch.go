@@ -25,7 +25,7 @@ type Batch struct {
 // Queue adds one take. Close normally reads the result; use the returned item if consuming that
 // result manually. In particular, read a multi-owner result through QueuedTake.Query.
 func (b *Batch) Queue(batch *pgx.Batch, t Take) QueuedTake {
-	return b.Track(batch.Queue(t.statement.SQL, t.args...), t)
+	return b.Track(batch.Queue(t.statement.sql, t.args...), t)
 }
 
 // Track ties a take to a query already queued, preserving its existing callback. Its SQL and

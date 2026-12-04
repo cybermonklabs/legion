@@ -123,7 +123,7 @@ func HoldRow(t testing.TB, database *store.Store, hold *Hold, statement string, 
 
 // OwnerLockStatement is how the statement that takes an owner's lock starts, lower-cased with its
 // whitespace collapsed as RequireStoppedAt reads it: store.LockOwners' advisory lock.
-var OwnerLockStatement = strings.ToLower(store.OwnerLockStatement)
+var OwnerLockStatement = strings.ToLower(storetest.OwnerLockStatement)
 
 // HoldOwner holds owner's lock, the transaction advisory lock every writer of that owner takes
 // first (store.LockOwner), as one of those writers takes it.

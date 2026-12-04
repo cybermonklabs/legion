@@ -1014,7 +1014,7 @@ func waitForRenameBehind(t *testing.T, database *store.Store, holder pgx.Tx, wit
 			    select pid from pg_locks
 			    where locktype = 'advisory' and granted
 			      and not (objsubid = 2 and classid = $2::oid and objid = $3::oid))
-		`, store.OwnerLockStatement, int64(store.OwnerLockGateNamespace), int64(store.OwnerLockGateKey))
+		`, storetest.OwnerLockStatement, int64(store.OwnerLockGateNamespace), int64(store.OwnerLockGateKey))
 		if err != nil {
 			t.Fatalf("read the sessions waiting on an owner lock: %v", err)
 		}

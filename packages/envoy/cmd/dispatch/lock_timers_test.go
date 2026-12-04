@@ -17,12 +17,11 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// The registry times each advisory lock the server's Go code takes, by the lock's row name
-// (dispatch://INFRA-7303/spec#b-r-timers). Two creates in one project queue behind a rank lock
-// the test holds: the first takes the project's owner lock and waits at the rank lock, and the
-// second waits behind the first at the owner lock. The built server's own /metrics then counts
-// each of those waits, and the first create's hold of the owner lock, above one second, a bound of
-// the histograms' buckets, under the label lock alone.
+// The registry times each advisory lock the server's Go code takes, by the lock's row name. Two
+// creates in one project queue behind a rank lock the test holds: the first takes the project's
+// owner lock and waits at the rank lock, and the second waits behind the first at the owner lock.
+// The built server's own /metrics then counts each of those waits, and the first create's hold of
+// the owner lock, above one second, a bound of the histograms' buckets, under the label lock alone.
 func TestMetricsGiveALockWaitAndHoldByName(t *testing.T) {
 	// Not parallel: it holds a lock for a wall-clock span its assertions read.
 	database := storetest.Open(t)

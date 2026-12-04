@@ -24,7 +24,6 @@ type Leases interface {
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
 }
 
-// See advisorystore for the namespaces and session statements of loop leases.
 const leaseNamespace = advisorystore.LeaseNamespace
 
 // LeaseReader is what LeaseHeld reads through: the shared pool, or a transaction its caller

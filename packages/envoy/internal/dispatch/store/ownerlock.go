@@ -141,10 +141,10 @@ type OwnerLocker interface {
 	SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
 }
 
-// The owner lock statements (advisorystore.OwnerLockStatement, OwnersLockShared, OwnersTryLock and
-// OwnerWriteLock). Each names what it calls owner_lock and spells its keys' text type, so a session
-// waiting on one is told apart in pg_stat_activity from a wait on the copy lock
-// (advisorystore.ProjectCopiesSQL), and no scan of this module's SQL mistakes one for the other.
+// The owner lock statements (the statements advisorystore.OwnerLocks and advisorystore.OwnerWrite
+// take). Each names what it calls owner_lock and spells its keys' text type, so a session waiting on
+// one is told apart in pg_stat_activity from a wait on the copy lock
+// (advisorystore.LockProjectCopies), and no scan of this module's SQL mistakes one for the other.
 //
 // A read phase's owner lock is one call of public.owner_lock (migration
 // 20261115200014_owner_lock_legacy_gate), its arguments: $1 OwnerLockNamespace, $2
@@ -714,15 +714,6 @@ func (l ownerRowLock) take(results pgx.BatchResults, level *ownerLockLevel, take
 	}
 	return nil
 }
-
-// OwnersLockShared is the statement LockOwnersShared runs, exported so a test can watch for a
-// session waiting on it in pg_stat_activity (api/inbox_dismiss_race_test.go).
-const OwnersLockShared = advisorystore.OwnersLockShared
-
-// OwnerLockStatement is the statement LockOwner and LockOwners run in a read phase, for one owner
-// or several, exported so a test can find a session waiting on it in pg_stat_activity
-// (cmd/dispatch/shutdown_test.go).
-const OwnerLockStatement = advisorystore.OwnerLockStatement
 
 // LockOwnersShared takes the locks of every owner in owners in shared mode. A shared lock
 // conflicts with LockOwner's exclusive one exactly as `for share` conflicted with the

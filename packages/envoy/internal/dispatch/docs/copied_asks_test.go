@@ -1199,7 +1199,10 @@ func sharesOneAsk(t *testing.T, service *Service, copies []string, opener string
 }
 
 // copyLockWait is the LIKE pattern of a statement waiting on a project's copy lock.
-const copyLockWait = "%" + advisorystore.ProjectCopiesSQL + "%"
+var copyLockWait = func() string {
+	statement, _ := advisorystore.LockProjectCopies("").SQL()
+	return "%" + statement + "%"
+}()
 
 // settlementBarrier is a settlement hook (afterSettleLock, afterSettleReconcile) that holds each
 // settlement calling it until all n have called it or wait on their project's copy lock

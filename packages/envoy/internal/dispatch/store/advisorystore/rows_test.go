@@ -37,7 +37,7 @@ func rowProblems(rows []*Row) []string {
 			if row.ReachedBy == "" {
 				problem("SQL-only row has no ReachedBy")
 			}
-			if row.UnlockSQL != "" {
+			if row.unlockSQL != "" {
 				problem("SQL-only row exposes an unlock")
 			}
 			continue
@@ -48,7 +48,7 @@ func rowProblems(rows []*Row) []string {
 		var modes Mode
 		var scopes Scope
 		for _, s := range row.Statements {
-			if s.SQL == "" || s.Mode == 0 || s.Mode&(s.Mode-1) != 0 || s.Scope == 0 || s.Scope&(s.Scope-1) != 0 {
+			if s.sql == "" || s.Mode == 0 || s.Mode&(s.Mode-1) != 0 || s.Scope == 0 || s.Scope&(s.Scope-1) != 0 {
 				problem("each statement needs SQL, one mode and one scope")
 			}
 			modes |= s.Mode

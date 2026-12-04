@@ -41,9 +41,8 @@ import (
 // caller answers once every process it is waiting for has acknowledged, with the first error any
 // of them reported, or 504 TEST_HOOK_TIMEOUT after testHookTimeout naming those that did not.
 const (
-	testHooksChannel    = "dispatch_test_hooks"
-	testHookAcksChannel = "dispatch_test_hook_acks"
-	// See advisorystore for the test-hook lock's namespace and backend PID key.
+	testHooksChannel      = "dispatch_test_hooks"
+	testHookAcksChannel   = "dispatch_test_hook_acks"
 	testHookLockNamespace = advisorystore.TestHookNamespace
 	// testHookTimeout bounds a call: the wait for this process's own listener, and then for every
 	// other process's acknowledgement. A hook's own work - closing streams, or quiesce's flush of

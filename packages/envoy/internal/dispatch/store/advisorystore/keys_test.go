@@ -30,7 +30,7 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 	if err != nil {
 		t.Fatal("invalid advisory test database configuration")
 	}
-	config.ConnConfig.Tracer = Tracer()
+	TracePool(config)
 	pool, err := pgxpool.NewWithConfig(t.Context(), config)
 	must(t, err)
 	t.Cleanup(pool.Close)
@@ -130,7 +130,7 @@ func readFixture(t *testing.T) map[fixtureKey]fixture {
 
 const tieSessionFixtureSQL = `
 		with locked as (
-			` + SessionOwnerSharedFragment + `
+			` + sessionOwnerSharedFragment + `
 		), written as (
 			insert into session_owners (session_id, login)
 			select $1, $2 from locked
@@ -148,7 +148,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &OwnerIssue, &OwnerArtifact, &OwnerProject:
 		kind := strings.TrimPrefix(row.Name, "owner-lock/")
 		key := kind + ":" + in[kind]
-		if statement.SQL == OwnerWriteLock {
+		if statement.sql == ownerWriteLock {
 			return OwnerWrite(key)
 		}
 		return OwnerLocks(mode, []string{key}, 600, 3600)
@@ -200,7 +200,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &DutyLease:
 		return LockDutyLease(in["lease"])
 	case &SearchCoverageCounts:
-		return LockSearchCoverageCounts().Embed(`set local statement_timeout = '5s'; ` + SearchCoverageCountsSQL)
+		return LockSearchCoverageCounts().Embed(`set local statement_timeout = '5s'; ` + searchCoverageCountsSQL)
 	case &FilesBackfill:
 		return LockFilesBackfill()
 	case &PriorityRank:
@@ -222,7 +222,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &PullRequestLinkRead:
 		number, err := strconv.Atoi(in["number"])
 		must(t, err)
-		if statement.SQL == PullRequestLinkReadsSQL {
+		if statement.sql == pullRequestLinkReadsSQL {
 			return LockPullRequestLinkReads(in["repo"], []int64{int64(number)})
 		}
 		return LockPullRequestLinkRead(in["repo"], number)
@@ -272,9 +272,9 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 				t.Errorf("%+v: fixture capture commit %q, row capture commit %q (empty means the original base)", key, want.capturedAt, row.KeyCapturedAt)
 			}
 			name := key.row + "/" + key.mode + "/" + key.scope
-			if statement.SQL == OwnerWriteLock {
+			if statement.sql == ownerWriteLock {
 				name += "/write"
-			} else if row == &DeliveryChangeLog && statement.SQL == "" {
+			} else if row == &DeliveryChangeLog && statement.sql == "" {
 				name += "/trigger-function"
 			}
 			t.Run(name, func(t *testing.T) { checkBaseTake(t, pool, row, statement, want) })
@@ -323,7 +323,7 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 			_, err = q.Exec(ctx, `insert into public.dashboard_builds (build, entry, owner_lock_protocol) values ('fixture-build', 'index.html', 0)`)
 			must(t, err)
 		}
-	case row == &DeliveryChangeLog && statement.SQL == "":
+	case row == &DeliveryChangeLog && statement.sql == "":
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
 		must(t, err)
 	default:
@@ -372,7 +372,7 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	if !slices.Equal(got, []lockSnapshot{want.lock}) {
 		t.Errorf("locks: %+v, want %+v", got, want.lock)
 	}
-	if statement.Scope == Session && row.UnlockSQL != "" {
+	if statement.Scope == Session && row.unlockSQL != "" {
 		freed, err := take.Unlock().Try(ctx, conn)
 		must(t, err)
 		if !freed {

@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 )
 
-// The lock-order recorder (dispatch://INFRA-7303/spec#b-r-order). With DISPATCH_LOCK_ORDER_RECORD
+// The lock-order recorder. With DISPATCH_LOCK_ORDER_RECORD
 // (RecordEnv) naming a directory, each take that a traced connection is granted writes one JSON
 // line to <dir>/<test binary's base name>-<pid>.jsonl: the classes the statement took, with the
 // call site that took them, and each class the connection held at that moment, with the call site

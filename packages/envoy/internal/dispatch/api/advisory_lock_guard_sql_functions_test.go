@@ -12,10 +12,10 @@ import (
 )
 
 // The static check refuses, outside the registry, a call of each SQL function that the registry
-// lists as taking an advisory lock (advisorystore.SQLFunctions), as it refuses a pg_advisory call
-// (dispatch://INFRA-7303/spec#b-r-registry). A call of such a function in a handler takes its
-// lock untimed and unrecorded, as a bare pg_advisory call would: main's priority_members_lock
-// (migration 20261203101732) is called from Go as `select public.priority_members_lock()`.
+// lists as taking an advisory lock (advisorystore.SQLFunctions), as it refuses a pg_advisory call.
+// A call of such a function in a handler takes its lock untimed and unrecorded, as a bare
+// pg_advisory call would: main's priority_members_lock (migration 20261203101732) is called from Go
+// as `select public.priority_members_lock()`.
 func TestTheAdvisoryLockGuardRefusesACallOfEveryLockTakingSQLFunction(t *testing.T) {
 	t.Parallel()
 	const handler = "internal/dispatch/api/handler.go"

@@ -15,7 +15,7 @@ const (
 )
 
 // The store's architecture note states the order the registry publishes, one class a line
-// between its markers, each line "- `<class>`" (dispatch://INFRA-7303/spec#b-r-order).
+// between its markers, each line "- `<class>`".
 func TestTheStoreNoteStatesThePublishedOrder(t *testing.T) {
 	path := filepath.Join("..", "..", "..", "..", "..", "..", ".dispatch", "architecture", "dispatch-store.md")
 	note, err := os.ReadFile(path)

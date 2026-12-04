@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -428,8 +429,18 @@ func afterBlockComment(sql string) string {
 	return ""
 }
 
+// TracePool installs Tracer on every connection of config's pool, and ReportClosed as its
+// BeforeClose, so a connection the pool destroys in the middle of a transaction ends its holds:
+// pgx closes a connection whose rollback or commit failed, no tracer callback runs after that, and
+// pgxpool calls BeforeClose for every connection it destroys.
+func TracePool(config *pgxpool.Config) {
+	config.ConnConfig.Tracer = Tracer()
+	config.BeforeClose = ReportClosed
+}
+
 // Tracer marks a pgx connection as tracked and ends its transaction holds at transaction and
-// savepoint boundaries. Install it in the pgx tracer chain on every Dispatch pool configuration.
+// savepoint boundaries. Install it on every Dispatch connection configuration; a pool's through
+// TracePool.
 func Tracer() interface {
 	pgx.QueryTracer
 	pgx.BatchTracer
@@ -451,7 +462,7 @@ func tracked(conn *pgx.Conn) *connection {
 
 func (tracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	tracked(conn).querySQL = data.SQL
-	if a, _ := ctx.Value(attemptKey{}).(*attempt); a != nil && a.take.statement.SQL == data.SQL {
+	if a, _ := ctx.Value(attemptKey{}).(*attempt); a != nil && a.take.statement.sql == data.SQL {
 		a.traced = true
 		if a.metrics != nil {
 			a.started = time.Now()
@@ -462,13 +473,13 @@ func (tracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 
 func (tracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	s := tracked(conn)
-	if a, _ := ctx.Value(attemptKey{}).(*attempt); a != nil && a.take.statement.SQL == s.querySQL {
+	if a, _ := ctx.Value(attemptKey{}).(*attempt); a != nil && a.take.statement.sql == s.querySQL {
 		a.finish(ctx, conn, s, time.Now(), data.Err == nil, false)
 	}
 	if data.Err == nil {
 		s.command(s.querySQL, data.CommandTag.String())
 		if len(s.session) != 0 {
-			if result, ok := ctx.Value(unlockKey{}).(unlockResult); ok && s.querySQL == result.unlock.row.UnlockSQL && *result.freed {
+			if result, ok := ctx.Value(unlockKey{}).(unlockResult); ok && s.querySQL == result.unlock.row.unlockSQL && *result.freed {
 				s.unlock(result.unlock, time.Now())
 			}
 		}
