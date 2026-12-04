@@ -190,12 +190,12 @@ func OpenChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 // withoutHeldUnderAccepted is waits, the open children of started parents, with one child left
 // out of each, and a parent left with none dropped: a child of the parent's own tree that the
 // daemon holds at admitted under an accepted ancestor (HeldUnderAccepted). That child starts
-// nothing before the ancestor closes, and the ancestor's merge waits for the parent, so a parent
-// held on it would wait for ever; the sign-off of a parent in accepting leaves it out for the same
-// reason (OpenBeneath). records are the children's records the waits were judged by
-// (judgeChildren), and pass the chain of the pass (passChain): the records the parents are read
-// in and the records above them that the cycle walk crosses. It changes waits in place and
-// returns it.
+// nothing while the ancestor stands in retro or merging (AcceptedPhase), so a parent held on it
+// would wait on the daemon's own hold and not on work; the sign-off of a parent in accepting
+// leaves it out for the same reason (WorkBeneath, through OpenBeneath). records are the children's
+// records the waits were judged by (judgeChildren), and pass the chain of the pass (passChain):
+// the records the parents are read in and the records above them that the cycle walk crosses. It
+// changes waits in place and returns it.
 func withoutHeldUnderAccepted(waits map[string]ChildWait, records map[string]Issue, pass *passChain) map[string]ChildWait {
 	if len(waits) == 0 {
 		return waits

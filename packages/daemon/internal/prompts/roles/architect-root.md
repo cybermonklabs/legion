@@ -260,8 +260,9 @@ for another issue when neither its own architect nor an architect between it and
 role. You then read `dispatch results --issue <issue>` at the head that step passed, the tester's
 handoff where a tester step comes before yours, and the reviewer's approval of the head by SHA
 where a reviewer step comes before yours (the daemon refuses a sign-off while an issue beneath it
-is still in the workflow, `SIGNOFF_CHILD_IN_WORKFLOW`; a parent's passes must name a base commit that
-carries every needed child's merge, `skill://legion-architect`, section 4). A task with no `acceptance:owner` step has no `accepting`:
+is still in the workflow and not in `verifying`, `SIGNOFF_CHILD_IN_WORKFLOW`; a parent's passes
+must name a base commit that carries every needed child's merge, `skill://legion-architect`,
+section 4). A task with no `acceptance:owner` step has no `accepting`:
 its last step passing starts the retro, or holds a parent before its retro.
 A parent whose plan has no step `acceptance:owner` gets no reading of its finished whole from
 you: Legion holds it before its retro while what refuses its sign-off still holds

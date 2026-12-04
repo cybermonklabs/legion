@@ -30,10 +30,10 @@ Follow them there. This reference does not repeat them.
   On an issue whose experiment's group runs the project's default steps, Legion takes no later version (`PLAN_NOT_TAKEN`).
   To run such a child under your own issue again, restart it (`backlog`, then `rerun_child`): it starts the default steps at their first step.
 
-- **`retro-held`:** a parent's task passed its last step, which is not your `acceptance:owner` step, while issues beneath it are still in the workflow.
-  Legion holds it before its retro, so that it merges after them, and starts the retro when the last one leaves.
+- **`retro-held`:** a parent's task passed its last step, which is not your `acceptance:owner` step, while issues beneath it are still in the workflow and not in `verifying`.
+  Legion holds it before its retro, so that it merges after them, and starts the retro when the last one leaves the workflow or waits in `verifying`.
   Run each issue it names to done, or end it by your own status write in Dispatch, by the same rules.
-  `retry_or_escalate` refuses that hold, a retry and an escalation alike: while issues beneath it are in the workflow, `409 HELD_FOR_CHILDREN` names each of them; with none left, the answer says that its tree lingers or that its root waits in the admission line.
+  `retry_or_escalate` refuses that hold, a retry and an escalation alike: while issues beneath it are in the workflow and not in `verifying`, `409 HELD_FOR_CHILDREN` names each of them; with none left, the answer says that its tree lingers or that its root waits in the admission line.
   A `todo` on the root leaves it held.
 
 - **`plan-not-taken`:** Legion did not take a plan at the issue's first step, in one of two cases.

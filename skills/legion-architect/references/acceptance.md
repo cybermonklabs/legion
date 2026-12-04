@@ -30,7 +30,7 @@ Read, against the goal, every check and every requirement:
 
 - A `catch-up` naming an issue waiting for your acceptance, or its `owner-step`, is its wake: the `phase-finished` may never have reached you.
 
-- `SIGNOFF_CHILD_IN_WORKFLOW` names each issue beneath still in the workflow: run each to done, and sign off again.
+- `SIGNOFF_CHILD_IN_WORKFLOW` names issues beneath in the workflow and not in `verifying`; run each to done and sign off.
 
 - A finding ask holds the acceptance: one a worker sent you, or one `dispatch read` lists under `Open asks:` whose question opens `Finding from ` or `Clear defect from `.
   Follow it (`dispatch follow --ask <id>`) and publish its reference to the controller topic.

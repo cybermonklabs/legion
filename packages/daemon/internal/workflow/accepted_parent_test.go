@@ -37,11 +37,11 @@ func signOffNow(t *testing.T, pool *pgxpool.Pool, id, key string) intake.Result 
 }
 
 // A6. A parent is accepted after its children: sign_off is refused while any issue beneath the
-// one being accepted is still in the workflow, naming each of them, and is taken once the last
-// of them leaves, since a parent is accepted only once no issue beneath it is still in the
-// workflow. A parent is accepted once its checks pass on a base commit that carries its
-// children's merges, so accepting it first would send a head to the merge queue that no check ran
-// with that work.
+// one being accepted has work still to happen, in the workflow and not waiting in verifying
+// (record.WorkBeneath), naming each of them, and is taken once the last of them leaves, since a
+// parent is accepted only once the work of every issue beneath it has happened. A parent is
+// accepted once its checks pass on a base commit that carries its children's merges, so accepting
+// it first would send a head to the merge queue that no check ran with that work.
 func TestSignOffIsRefusedWhileAnIssueBeneathIsInTheWorkflow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -260,16 +260,17 @@ func leave(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, status 
 }
 
 // A6, the recorded departure. A child the daemon itself holds at admitted beneath an ancestor it
-// has already accepted does not refuse that ancestor's sign-off. Without the exclusion the rules
-// deadlock: the child is pinned at admitted while the ancestor is accepted, and the ancestor cannot
-// be accepted or closed while the child is in the workflow. Decided by this tree's architect on
-// dispatch://INFRA-980/comment/d642164a-31d2-4d6c-ae5e-4da5dd0b9104.
+// has already accepted does not refuse that ancestor's sign-off. The exclusion was made while a
+// root whose pull request merged waited in merging, when without it the rules deadlocked: the
+// child was pinned at admitted while the ancestor was accepted, and the ancestor could not be
+// accepted or closed while the child was in the workflow (record.OpenBeneath). Decided by this
+// tree's architect on dispatch://INFRA-980/comment/d642164a-31d2-4d6c-ae5e-4da5dd0b9104.
 func TestAChildHeldUnderAnAcceptedAncestorDoesNotRefuseThatAncestorsSignOff(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	// The root's own pull request has merged, and the root stands in merging, waiting for the
-	// rest of its tree. LEGION-209 is in accepting beneath it, and LEGION-300, a person's todo
-	// under LEGION-209, stands at admitted held by the root above it.
+	// The root stands in merging, a phase the daemon has accepted (record.AcceptedPhase).
+	// LEGION-209 is in accepting beneath it, and LEGION-300, a person's todo under LEGION-209,
+	// stands at admitted held by the root above it.
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 1, Status: "needs_review", Rank: "U"})
 	seedBeneath(t, pool, "LEGION-209", "LEGION-208", "LEGION-208", phase.Accepting, "needs_review")
@@ -285,7 +286,7 @@ func TestAChildHeldUnderAnAcceptedAncestorDoesNotRefuseThatAncestorsSignOff(t *t
 		t.Fatalf("LEGION-209 = %s, %v; want retro", at, err)
 	}
 	// The hold stands, and is now the nearer ancestor's: the sign-off put LEGION-209 in retro,
-	// so LEGION-300 waits for it as well as for the merged root above it. It is still in the
+	// so LEGION-300 waits for it as well as for the root in merging above it. It is still in the
 	// workflow for every other reading.
 	if got := record.AcceptedAncestor(*issueRecord(t, pool, "LEGION-300"), treeByKey(t, pool, "LEGION-208")); got != "LEGION-209" {
 		t.Fatalf("the accepted ancestor of LEGION-300 = %q, want the issue just accepted above it, LEGION-209", got)

@@ -67,10 +67,10 @@ func planChild(key, tree, parent, status string, stands phase.Phase) Issue {
 // The two holds an owner's plan makes each read a word of their own in the held list, in place
 // of unclassified, which C2 calls a gap in the words (HeldUnclassified). A parent held before
 // its retro for the issues beneath it (HoldForChildren) reads children_before_retro and names
-// each of them still in the workflow (OpenBeneath, over the chain the pass walks, so a grandchild
-// under a child already done is named and an issue beside the parent is not). A task its owner
-// stopped (HoldTaskStopped) reads task_stopped where it keeps no slot where it stands, and names
-// nobody.
+// each of them whose work has still to happen (WorkBeneath, over the chain the pass walks, so a
+// grandchild under a child already done is named and an issue beside the parent is not). A task
+// its owner stopped (HoldTaskStopped) reads task_stopped where it keeps no slot where it stands,
+// and names nobody.
 //
 // The controls read unclassified, as each reads it today: a hold of any other reason — a failed
 // claim, which is the only hold an issue with no plan rows has, and an escalation — and a

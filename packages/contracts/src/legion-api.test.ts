@@ -2033,9 +2033,9 @@ test("a state with a stopped task and a parent held for its children parses", ()
 
 // Contract 219 gives each of those two holds its own word in `admission.held`:
 // `children_before_retro`, a parent held before its retro, whose `heldBy` names each issue beneath
-// it still in the workflow, and `task_stopped`, a stopped task that keeps no slot, with no
-// `heldBy`. A state whose held rows carry them parses, each row kept as served; a word outside
-// `LEGION_HELD_REASONS` is refused.
+// it still in the workflow and not in `verifying`, and `task_stopped`, a stopped task that keeps no
+// slot, with no `heldBy`. A state whose held rows carry them parses, each row kept as served; a
+// word outside `LEGION_HELD_REASONS` is refused.
 test("a state whose held rows name a parent held before its retro and a stopped task parses", () => {
   const state = fixture("state.json") as {
     admission: { held: { issue: string; reason: string; heldBy?: string[] }[] };

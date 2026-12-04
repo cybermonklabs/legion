@@ -56,16 +56,16 @@ const (
 	HeldAcceptedAncestor HeldReason = "accepted_ancestor"
 	// HeldChildrenBeforeRetro is a parent whose task's last step is not the owner's acceptance,
 	// held before its retro while a hold on its acceptance holds it (HoldForChildren,
-	// HeldForChildren): issues beneath it still in the workflow, roots that rest on its approval
-	// still in the workflow, or open Dispatch children of it. heldBy names each issue of the first
-	// of them that holds it, in R8's order (retroHeldBy), as the retro-held notice and the refusal
-	// of a retry name them. Once none of them holds it in a tree that runs, the hold ends and the
-	// daemon starts the retro itself (workflow's StartHeldRetro). It stands below every
-	// word that speaks of the issue's tree, a Dispatch link or an ancestor, because each of those
-	// holds the issue whatever its own hold is, and above at_work and unclassified, which it read
-	// before it had a word of its own: at_work's sentence, that the issue's workers run, is false
-	// of an issue its hold stopped, and unclassified says that no rule names what the issue waits
-	// for, where this word names it.
+	// HeldForChildren): issues beneath it whose work has still to happen (WorkBeneath), roots that
+	// rest on its approval still in the workflow, or open Dispatch children of it. heldBy names
+	// each issue of the first of them that holds it, in R8's order (retroHeldBy), as the retro-held
+	// notice and the refusal of a retry name them. Once none of them holds it in a tree that runs,
+	// the hold ends and the daemon starts the retro itself (workflow's StartHeldRetro). It stands
+	// below every word that speaks of the issue's tree, a Dispatch link or an ancestor, because each
+	// of those holds the issue whatever its own hold is, and above at_work and unclassified, which
+	// it read before it had a word of its own: at_work's sentence, that the issue's workers run, is
+	// false of an issue its hold stopped, and unclassified says that no rule names what the issue
+	// waits for, where this word names it.
 	HeldChildrenBeforeRetro HeldReason = "children_before_retro"
 	// HeldTaskStopped is an issue whose task was stopped, by its owner or by a failed step with no
 	// step to return to (HoldTaskStopped), and that keeps no slot where it stands: one held from

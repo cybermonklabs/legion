@@ -1004,8 +1004,9 @@ export function createLegionTool(deps: {
         "(WAITING_ON_CHILDREN, naming its open Dispatch children and the start it holds: no phase of a parent starts while an open " +
         "child stands under it, and the parent goes back by itself once none is, to that start, a held test, review or acceptance " +
         "as the first step after the implementer's that its task runs, testing on the default steps, unless its pull request merged " +
-        "during the wait); it also refuses it while an issue beneath it is still in the workflow (SIGNOFF_CHILD_IN_WORKFLOW, naming " +
-        "each one), since a parent is accepted only once no issue beneath it is still in the workflow, on a head that need not carry " +
+        "during the wait); it also refuses it while an issue beneath it is still in the workflow and not in verifying " +
+        "(SIGNOFF_CHILD_IN_WORKFLOW, naming each one), since a parent is accepted only once no issue beneath it is still in the " +
+        "workflow and not in verifying, on a head that need not carry " +
         "its children's merges, once each check a role runs has a pass at that head whose observed line names a base commit carrying " +
         "every needed child's merge; send one whose pass names an older base commit, or none, back to testing (implementing " +
         "where no tester step comes before acceptance, with a reason that tells the implementer to run those checks on the head " +

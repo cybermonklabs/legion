@@ -266,7 +266,7 @@ func TestControllerStatusParksTheRecordWithoutWaitingForItsDispatchEvent(t *test
 // (record.EndChildRule), and never by an operation the daemon no longer serves (dispatch://INFRA-3178
 // R6). Each check that refuses it says so: the route's check of the issue the request names
 // (rootArchitectOf), and the workflow's check of the record the close fact reads (workflow's
-// closeRoot). Each row holds only that much of the wording.
+// closeRootRefusal, which closeRoot calls). Each row holds only that much of the wording.
 func TestTheRootRequiredRefusalNamesTheStatusWrite(t *testing.T) {
 	h, handlers, _ := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)

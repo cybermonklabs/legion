@@ -274,10 +274,10 @@ func (s *server) treeMembers(ctx context.Context, tree string) ([]record.Issue, 
 // childUnderAcceptedParent is what release_children and rerun_child answer for an issue whose
 // ancestor the daemon has already accepted, naming the ancestor and what undoes the refusal.
 // Both routes say one sentence, because they refuse for one reason: a parent is accepted only once
-// no issue beneath it is still in the workflow, so nothing enters the workflow beneath an issue
-// already accepted. The head is the one the last step of the ancestor's task passed, which is what
-// record.Accepted means for every plan (a plan with no reviewer step has no reviewed head).
-// operation is what the caller would do again once the ancestor has closed.
+// no issue beneath it has work still to happen (record.WorkBeneath), so nothing enters the workflow
+// beneath an issue already accepted. The head is the one the last step of the ancestor's task
+// passed, which is what record.Accepted means for every plan (a plan with no reviewer step has no
+// reviewed head). operation is what the caller would do again once the ancestor has closed.
 func childUnderAcceptedParent(child, ancestor, operation string) string {
 	return fmt.Sprintf("%[1]s is beneath %[2]s, whose head the last step of its task passed and the daemon has already accepted, and work entering the workflow beneath %[2]s now would let it merge a head that does not carry that work; %[3]s once %[2]s has closed, where %[2]s is not the tree's root",
 		child, ancestor, operation)

@@ -290,9 +290,9 @@ at each round, and before each completion, its retro's included, answers and res
 review thread still open, naming each one it declined to the architect. With no acceptance step,
 the last step passing starts the retro; a parent that gets there while something holds its
 acceptance is held before its retro, and its architect is told what holds it: an issue beneath it
-still in the workflow, a root of another tree whose design rests on its approval and is still in
-the workflow, or an open Dispatch child of it, one never released included. Legion starts the
-retro by itself once none of them holds it.
+still in the workflow and not in `verifying`, a root of another tree whose design rests on its
+approval and is still in the workflow, or an open Dispatch child of it, one never released
+included. Legion starts the retro by itself once none of them holds it.
 `dispatch steps --issue <KEY>` prints each run of each step of an issue.
 
 ## Admission and the `legion` label

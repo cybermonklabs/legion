@@ -46,7 +46,7 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // `POST /legion/v1/roots/close` gains one refusal, `409 CLOSE_AFTER_MERGE`: close_root of a root
 // whose work of this generation merged, which closes by the checks of its goal or by a person's
 // done: one that waits in verifying, one with a next change open in any phase, or one whose pull
-// request merged before it reached merging (workflow's closeRoot, mergedThisGeneration). It
+// request merged before it reached merging (workflow's closeRootRefusal, mergedThisGeneration). It
 // changes nothing, and its shape is the one every refusal has, so a caller below this entry is
 // answered the code as any other refusal code, which no plugin enumerates.
 // `GET /legion/v1/state` serves an `admission.held` entry for an issue in verifying with

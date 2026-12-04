@@ -247,8 +247,9 @@ func AcceptedPhase(p phase.Phase) bool {
 // A parent held before its retro for the issues beneath it (HoldForChildren, a parent whose task's
 // last step is not the owner's acceptance) is not accepted: the hold stands in place of its retro until those
 // issues have run, so each of them must start beneath it and be counted by its wait. Read as
-// accepted, it would hold a child at admitted until the parent closed (HeldUnderAccepted), leave
-// that child out of the wait (OpenBeneath), and start its retro and merge without the child's work.
+// accepted, it would hold a child at admitted until the parent left retro and merging
+// (HeldUnderAccepted, AcceptedPhase), leave that child out of the wait (OpenBeneath), and start its
+// retro and merge without the child's work.
 //
 // Every rule of the acceptance order asks this predicate, through the nearest accepted ancestor
 // (AcceptedAncestor): the waiting line's hold (HeldUnderAccepted), the doors' refusal (api's
@@ -501,13 +502,14 @@ func AcceptedAncestor(issue Issue, byKey map[string]Issue) string {
 // HeldUnderAccepted says whether the daemon is itself holding issue where it stands because an
 // ancestor of it has already been accepted (AcceptedAncestor): it stands at phase.Admitted, so
 // nothing of it has started, and the line will offer it no slot while that ancestor stands in
-// retro or merging (Waiting). It is one rule with two readers that must agree exactly: OpenBeneath leaves such an
-// issue out too, so the ancestor's own acceptance and close are not deadlocked by the issue its
-// hold stopped. The hold never outlives the ancestor that caused it: once that ancestor closes,
-// the line reads this rule again and finds no hold, so the issue starts in its running tree; and
-// the expiry of a closed root's linger hands it to Legion as a root of its own without reading
-// this rule (workflow's unfinishedHandOvers), since the expiry hands over every member that is in
-// the workflow and never started, whatever held it.
+// retro or merging (Waiting). It is one rule with two readers that must agree exactly: OpenBeneath
+// leaves such an issue out too, so the ancestor's own acceptance and close do not wait on the issue
+// its hold stopped. The hold never outlives the ancestor's stand in retro or merging
+// (AcceptedPhase): once that ancestor leaves both, as its merge into verifying does (workflow's
+// closeMerged), the line reads this rule again and finds no hold, so the issue starts in its
+// running tree; and the expiry of a closed root's linger hands it to Legion as a root of its own
+// without reading this rule (workflow's unfinishedHandOvers), since the expiry hands over every
+// member that is in the workflow and never started, whatever held it.
 func HeldUnderAccepted(issue Issue, byKey map[string]Issue) bool {
 	return acceptedAncestorHolding(issue, byKey) != ""
 }

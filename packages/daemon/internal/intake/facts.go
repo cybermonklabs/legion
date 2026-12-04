@@ -2696,7 +2696,7 @@ func HeldParentWaitsForChildren(issue, holding string) string {
 // settle of each fact and at each admission pass, with nobody acting (workflow's StartHeldRetro).
 // The reason beside a held root's set-back todo, the refusal of a release of the hold
 // (HeldParentWaitsForChildren) and the architect's retro-held notice say it in these words.
-const HeldParentRetroStarts = "Legion starts the retro by itself once nothing holds it any longer: no issue beneath it is still in the workflow, " +
+const HeldParentRetroStarts = "Legion starts the retro by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
 	"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
 
 // RetryOfHeldParentUntilTreeRuns is the 409 HELD_FOR_CHILDREN refusal of a release of issue's hold

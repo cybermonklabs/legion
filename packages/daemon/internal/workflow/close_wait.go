@@ -1124,7 +1124,7 @@ func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Iss
 // issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the issue: it moved no
 // phase, and its architect ends the issue with done (otherIssueBaseReason). It is the one
 // statement of the rule for a child's architect's done (closesByChecks) and a root's close_root
-// (closeRoot).
+// (closeRootRefusal, which closeRoot and the route's CloseRootRefusal both call).
 func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if issue.Phase == phase.Verifying || record.OnNextChange(issue) {
 		return true, nil
