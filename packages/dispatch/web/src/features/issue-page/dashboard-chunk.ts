@@ -6,7 +6,7 @@ import { lazy } from "react";
  * names, so both pages load the one chunk `DashboardTab-<hash>.js`. This module holds that
  * `import()` and no file of the chunk, so the issue page's chunk, which holds today's page and
  * this module, holds none of Dashboard's files (dispatch://INFRA-5702 R14). It is the new page's
- * one loader of that chunk: the view's `DashboardTab` below and the new page's own loader
+ * one loader of that chunk: the view's `DashboardTab` below and the new page's `lazy`
  * (`IssuePage.tsx`) both call it, so the two cannot fetch different chunks.
  */
 export const loadDashboard = () => import("../dashboard/DashboardTab");

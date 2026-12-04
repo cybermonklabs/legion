@@ -19,19 +19,20 @@ function addressDrawsDashboard(): boolean {
 /**
  * The new page, whose chunk `lazy` asks for as it first renders. Where the address it first
  * renders at draws the Dashboard view - opens it, the new page's opening view, and names no node
- * beside it - the loader starts Dashboard's chunk beside the page's own (`loadDashboard`) and
- * answers once both have arrived: the module is there when the view first mounts, so the view's
- * `lazy` waits on no fetch, and Dashboard's reads go out in the same wave as the outline's reads,
- * its names read among them. A Dashboard chunk that arrives late delays the outline's first draw
- * and adds no wave of reads (R9 of dispatch://INFRA-6276/spec). An address that opens Dashboard
- * and names a node (`/dashboard?comment=<id>`) draws the outline in the view's place
- * (`slots/stage.tsx`), so the outline waits for no Dashboard chunk there, and Dashboard does not
- * mount there only to send its reads and unmount. A Dashboard chunk that fails here is left to the
- * view: it asks for the same import again as it mounts, and a failure there reaches the page's
- * error boundary (`ErrorBoundary` in `app.tsx`) and is what `DeploymentResilience` already decides
- * about (`vite:preloadError`). An address that draws another view starts no Dashboard load here,
- * and the loader runs once, at the address the page first renders at: anywhere else the chunk is
- * fetched only when the reader opens Dashboard, as the view mounts (dispatch://INFRA-5702 R14).
+ * beside it - this `lazy` also calls Dashboard's loader (`loadDashboard`), so Dashboard's chunk
+ * comes down beside the page's own, and answers once both have arrived: the module is there when
+ * the view first mounts, so the view's `lazy` waits on no fetch, and Dashboard's reads go out in
+ * the same wave as the outline's reads, its names read among them. A Dashboard chunk that arrives
+ * late delays the outline's first draw and adds no wave of reads (R9 of
+ * dispatch://INFRA-6276/spec). An address that opens Dashboard and names a node
+ * (`/dashboard?comment=<id>`) draws the outline in the view's place (`slots/stage.tsx`), so the
+ * outline waits for no Dashboard chunk there, and Dashboard does not mount there only to send its
+ * reads and unmount. A Dashboard chunk that fails here is left to the view: it asks for the same
+ * import again as it mounts, and a failure there reaches the page's error boundary (`ErrorBoundary`
+ * in `app.tsx`) and is what `DeploymentResilience` already decides about (`vite:preloadError`).
+ * An address that draws another view starts no Dashboard load here, and this `lazy` runs once, at
+ * the address the page first renders at: anywhere else the chunk is fetched only when the reader
+ * opens Dashboard, as the view mounts (dispatch://INFRA-5702 R14).
  */
 const IssueOutlinePage = lazy(() =>
   Promise.all([
