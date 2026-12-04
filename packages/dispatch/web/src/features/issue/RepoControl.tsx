@@ -175,8 +175,7 @@ export type RepoControlFailure = {
  * holds. A value GitHub could hold no repository at - one the server's own rule refuses
  * (`parseGitHubRepository` in `@legion/contracts`, which is `refs.ParseGitHubRepo`'s rule, and
  * which the box's `pattern` states as well) - is refused here, at the box, with what was typed
- * still in it, and the write path (`useIssueRepo`, `useIssueFieldWrite`) is unchanged, so the
- * optimistic write, the rollback and a refusal of the server's own show as they did.
+ * still in it.
  *
  * The item renders whenever the issue can carry a repository, which is always: a project with no
  * default repository has nothing to suggest, and its issues still take any repository. The

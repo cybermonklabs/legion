@@ -247,7 +247,8 @@ test("another issue's short repo: label picked beside the 20 others is refused a
 // is held to, as the issue's one link, beside the `repo:` label of the repository it names (any
 // `repo:` label for a value that names none) and 19 others. A 21st label is taken exactly when
 // the `repo:` label is the issue's own, which is when the link is an issue's address exactly as
-// an import records it: the one link the server's `ownRepoLabel` exempts the label beside.
+// an import records it: the web exempts the label only beside an issue link in that import form,
+// a subset of the links beside which the server's `ownRepoLabel` exempts it.
 for (const { value, address } of GITHUB_ADDRESSES) {
   const own = address?.kind === "issue" && githubAddressURL(address) === value;
   test(`beside the link ${value}, the repo: label is ${own ? "the issue's own" : "an ordinary label"}`, async () => {

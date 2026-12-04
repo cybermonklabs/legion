@@ -166,10 +166,10 @@ test("a person sets a project's default repository in Settings, a new issue of t
 });
 
 // The box holds what it sends to the rule the server reads a repository by
-// (`parseGitHubRepository`), not to a looser shape of its own: `-owner/name` is one slash between
-// two halves, and GitHub holds no owner that begins with a hyphen, so the box refuses it and the
-// browser sends nothing. A name GitHub could hold, typed into the same box next, is sent, so the
-// watch below sees what this box writes: a write of the refused name would stand before it.
+// (`parseGitHubRepository`): `-owner/name` is one slash between two halves, and GitHub holds no
+// owner that begins with a hyphen, so the box refuses it and the browser sends nothing. A name
+// GitHub could hold, typed into the same box next, is sent, so the watch below sees what this box
+// writes: a write of the refused name would stand before it.
 // SLOW(>=2s): A load of Settings, each of whose sections reads its own settings, and a save.
 test("a default repository written -owner/name is refused at its box with no write sent, and acme/widgets typed next is the one write", async ({
   browser,

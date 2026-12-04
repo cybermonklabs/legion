@@ -98,10 +98,9 @@ function newestCheckRuns(checkRuns: CheckRun[], workflowRuns: WorkflowRun[]): Ch
   return [...newest.values()];
 }
 
-/** Whether `link` is a GitHub pull request, read from its address as `GitHubLink` draws it, by
- *  the web app's one reading of a GitHub address (`parseGitHubAddress`): the server stores a link
- *  the CLI or an agent sends with no kind as `url`, so a pull request linked that way is told by
- *  its address alone. */
+/** Whether `link` is a GitHub pull request, read from its address as `GitHubLink` draws it: the
+ *  server stores a link the CLI or an agent sends with no kind as `url`, so a pull request linked
+ *  that way is told by its address alone. */
 export function isPullRequestLink(link: ExternalLink): boolean {
   return parseGitHubAddress(link.url)?.kind === "pull";
 }

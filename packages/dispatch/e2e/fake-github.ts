@@ -291,7 +291,7 @@ const server = Bun.serve({
     // GitHub's issues read answers for a pull request too, as the issue every pull request is,
     // with a `pull_request` member that says so: a reference card asks it for a pull request's
     // address (`web/src/features/refs/Unfurl.tsx`) and reads its title and body. A seeded pull
-    // request answers here; any other number falls through to the 404 at the end, as before.
+    // request answers here; any other number falls through to the 404 at the end.
     const issue = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/);
     if (request.method === "GET" && issue !== null) {
       const fullName = `${issue[1]}/${issue[2]}`;
