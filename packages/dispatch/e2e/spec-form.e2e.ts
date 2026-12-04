@@ -28,6 +28,7 @@ import { liveUpdateTakesTheParentLink } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import { watchWrites } from "./keyed-writes";
 import { READING_PANE_WIDTH } from "./reading-pane";
+import { navigateInApp } from "./sends";
 import { expect, type Page, test } from "./test";
 
 /**
@@ -415,12 +416,15 @@ test("the person's Approve in the Inbox's reading column of a broken statement u
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto(inboxAt(askId));
     const pane = inboxPane(page);
-    await pane.getByRole("button", { exact: true, name: "Approve" }).click();
+    const approve = pane.getByRole("button", { exact: true, name: "Approve" });
+    await approve.click();
 
     const alert = pane.getByRole("alert");
     await expect(alert).toHaveCount(1);
     await expect(alert).toContainText(approvalRefusal);
     await expect(alert).toContainText(findingLine);
+    // Approve keeps the focus: `aria-disabled` while the answer is out, and the column stays drawn.
+    await expect(approve).toBeFocused();
     await pane.getByRole("button", { exact: true, name: "Request changes" }).click();
     const dialog = page.getByRole("dialog", { name: "Request changes" });
     await expect(dialog.getByLabel("Reason")).toHaveValue(changesReason);
@@ -818,6 +822,59 @@ test("the person's refused Approve on Dashboard that comes after a live update t
     await expect(card.getByRole("alert")).toContainText(
       "Dispatch refused this approval, because 1 text breaks the form of The Spec."
     );
+    await expect(card.getByRole("radio", { name: /^Request changes/ })).toBeChecked();
+    await expectStillOnBody(page, offsets, before, "the refusal came");
+  });
+});
+
+// The Inbox's reading column answers a request with its own Approve, whose press watches the
+// reader from then on (`pressOn`, `form-refusals.ts`). Here the person presses it and, while the
+// answer is out, goes to the issue's Dashboard in the app, which takes the column out of the page.
+// They move to the parent's link in Details, and the parent is then cleared in Dispatch: the page
+// reads the issue again through its live feed, the link goes, and the focus falls to the body.
+// Once the reader moved, a focus a live update left on the body is not the press's, so no surface
+// of the request drawn after the press takes it, the Dashboard's ask body included, which shows
+// the refusal and picks Request changes: the focus stays on the body, scrolling nothing. An ask
+// body that took any focus on the body for the press's own would move it to Answer. Dispatch
+// judges the answer as it comes, with the issue under the root, and the route holds its refusal
+// from the page until the parent is cleared: an issue outside the root is not judged. The body is
+// read again two frames later, so a late move fails the row too.
+// SLOW(>=2s): three cold `bun` starts of the real `dispatch` command around the Inbox and the new
+// issue page, and a refusal held across a write made in Dispatch, which the page reads through its
+// live feed.
+test("the person's refused Approve in the Inbox's reading column that comes after a live update took away the control they moved to leaves the focus on the body", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await withHome(async (home) => {
+    const tree = await seedTree(home);
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await withIssuePage(page.context(), "alice");
+    const { held } = await holdFirstRequest(page, /\/api\/v1\/asks\/[^/]+\/answer$/, {
+      method: "POST",
+    });
+    await page.goto(inboxAt(tree.asks.card));
+    const approve = inboxPane(page).locator("[data-approval-request-approve]");
+    await approve.click();
+    await expect(approve).toBeFocused();
+    const route = await held;
+    const refused = await route.fetch();
+    expect(refused.status(), "Dispatch did not refuse the approval").toBe(409);
+    expect(await refused.json()).toMatchObject({ code: "SPEC_FORM" });
+
+    // While the answer is out the person goes to the issue's Dashboard, which takes the reading
+    // column out of the page, then moves to the parent's link, and the parent is cleared.
+    await navigateInApp(page, presetPath(tree.card.key, "dashboard"));
+    const card = itemOf(waitingOf(issuePage(page)), { id: tree.asks.card, kind: "approval" });
+    await expect(card).toBeVisible();
+    await openDetails(page);
+    await liveUpdateTakesTheParentLink(page, tree.card.key, ROOT);
+    await nextFrames(page);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await route.fulfill({ response: refused });
+    await expect(card.getByRole("alert")).toContainText(approvalRefusal);
     await expect(card.getByRole("radio", { name: /^Request changes/ })).toBeChecked();
     await expectStillOnBody(page, offsets, before, "the refusal came");
   });
