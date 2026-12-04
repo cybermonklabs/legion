@@ -549,6 +549,7 @@ func TestAPhaseCompletionCarryingALookIDIsRefused(t *testing.T) {
 
 			req := HandoffCompleteRequest{Summary: "tests pass"}
 			if at == phase.Testing {
+				req.Commit = headSHA
 				req.HandoffID, req.HandoffVersion = tester.writeHandoff("test", 1), 1
 			}
 			withID := req

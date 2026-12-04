@@ -362,12 +362,16 @@ func wayBackBlockDifference(header, extract string) string {
 func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Token, issue string) {
 	t.Helper()
 	ctx := context.Background()
-	// A rollback past the phase entry runs, before the phase entry's own block, the way back of
-	// each migration recorded above it that docs/kubernetes.md lists for the rollback, the newest
-	// first: the phase verdict's removal's, which empties phases.verdict and drops
-	// phases.states_serial, so that the roll-forward adds it again at 0; then the reviewed
-	// commit's, which deletes the key this release writes on a reviewer's start row
-	// (`roundNamed`), which the release before decodes strictly and would refuse.
+	// Before the phase entry's own block, this runs two of the ways back docs/kubernetes.md lists
+	// above the phase entry, the newest first: 20261130205628_phase_verdict_gone's, which empties
+	// phases.verdict, a column the phases read below names, reopens each tester whose completion
+	// stands while its issue is in testing, and drops phases.states_serial; then
+	// 20261116234034_phase_reviewed_head's, which deletes `roundNamed` from each reviewer's start
+	// row, a key the release before decodes strictly and would refuse. Those two change what the
+	// reads below return. The others the runbook lists there, 20261130205629_phase_return_to and
+	// 20261130205627_check_state_serials among them, add a column or a table that no read below
+	// names, so the release before reads these rows with them standing, and their ways back are
+	// owed to the roll-forward, which this does not run.
 	verdictWayBack, err := migrations.WayBack(phaseVerdictGoneVersion)
 	if err != nil {
 		t.Fatalf("read the way back of migration %d: %v", phaseVerdictGoneVersion, err)

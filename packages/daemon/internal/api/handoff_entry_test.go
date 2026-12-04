@@ -269,8 +269,12 @@ func TestACompletionIsHeldToItsEntryOnlyWhenBothSidesNameOne(t *testing.T) {
 			if tc.serving != 0 {
 				takeTask(t, h, tester.token, "outbox:77", "test it again", tc.serving, 1)
 			}
-			recorder := h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass",
-				HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1})
+			req := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass",
+				HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}
+			if !tc.refused {
+				req.Commit = headSHA
+			}
+			recorder := h.complete(req)
 			if tc.refused {
 				message := refused(t, recorder, http.StatusConflict, "HANDOFF_STALE_ENTRY")
 				for _, want := range tc.says {

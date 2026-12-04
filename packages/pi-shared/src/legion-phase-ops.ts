@@ -388,7 +388,7 @@ export function legionToolDescription(host: {
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
     "architect). Use `verdict` only on a production check report: pass, pending, or fail. A step completion carries no verdict. " +
-    "Dispatch's check states at the tested commit decide the testing move. " +
+    "Dispatch's check states at the tested commit decide the testing move, so the tester's `test` handoff must name the tested head (TESTED_HEAD_REQUIRED). " +
     "A tester may name `return_to`, the position of an earlier step of the task, starting at 1. " +
     "The daemon uses it only if the checks fail. Without it, the task returns to the first implementation step before testing. " +
     "The daemon refuses a position below 1 (INVALID_RETURN_TO) or a step the task cannot return to (RETURN_REFUSED). " +

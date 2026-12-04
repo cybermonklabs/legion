@@ -1,6 +1,7 @@
 kind: Changed
 body: |-
     Call `handoff_complete` without a verdict to finish a phase. Use `verdict` only when you report a production check.
+    To complete testing, name the commit you tested under `head` in the `test` handoff (`TESTED_HEAD_REQUIRED`).
 time: 2026-12-01T01:09:03Z
 custom:
     Issue: testing-completion

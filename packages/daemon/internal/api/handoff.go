@@ -158,8 +158,10 @@ func (a *completionAnswer) answered() int {
 // (supervise.Claim.ServingRetro, or the retro's own turn that was running at the close:
 // servedRetroRun), since no field of the request names that retro, and a phase completion
 // otherwise. On the phase path, the claim supplies the run and entry, never the meaning of the
-// call. The phase completion is held to its commit, handoff record, role's verdict and entry; the
-// engine takes a late report only where this run's role actually started its step (workflow's
+// call. The phase completion is held to its commit (a tester's to the head it tested,
+// TESTED_HEAD_REQUIRED), its handoff record and its entry. It carries no verdict (VERDICT_NOT_TAKEN):
+// the route ignores one sent by a tester from a plugin below the testing completion contract.
+// The engine takes a late report only where this run's role actually started its step (workflow's
 // ranUnreported). A completion of a done issue, which runs no phase, that names no check and
 // comes from a session working no retro after the close is none of the three:
 // CHECK_LOOK_NOT_SERVED, naming whose report the issue takes (doneNotServed).
@@ -289,6 +291,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
+	// The testing move reads Dispatch's check states at the head the tester's record names and
+	// at no other. That record is the one witness of the head it tested: the same call cannot
+	// add it, so refuse before applying any fact. The entry fence above answers first where the
+	// issue moved past the completion's entry and the tester must not write the record again.
+	if grant.Role == claim.RoleTester && req.Commit == "" {
+		s.writeFailure(w, r, http.StatusBadRequest, "TESTED_HEAD_REQUIRED", testedHeadRequired(grant.Issue))
+		return
+	}
 	// The phase this completion is of is phase.Of's, and the issue's for the architect, which
 	// leaves none. The record a phase with a handoff ends with is read back and held to the
 	// completion before anything is recorded: always when the role works the issue's phase, and
@@ -411,6 +421,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 	return
+}
+
+func testedHeadRequired(issue string) string {
+	return fmt.Sprintf("the tester's completion of %s names no commit, and the testing move reads Dispatch's check states at the head the tester tested, "+
+		"which only its test record names: write a new `test` handoff whose body names under `head` the 40-character lower-case commit you tested "+
+		"(`dispatch handoff-write --issue %s --phase test --body-file <file>`), then complete again; nothing was recorded", issue, issue)
 }
 
 // returnToRefusal accepts a positive return step only on a testing completion that can

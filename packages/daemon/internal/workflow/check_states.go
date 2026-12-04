@@ -99,8 +99,8 @@ func judgeStates(head record.HeadStates, leaveCI bool, movedTo string) (testingJ
 // reported, the head its test record names, in the repository of the pull request on record. The
 // record is the one witness of the head the tester tested: the pull request's head can have moved
 // while the tester worked (a merge forward asked of the implementer while the issue stays in
-// testing, say), so a completion that reported no commit has no tested head, "", and the move
-// reads no state for it (decideTesting).
+// testing, say), so the move never substitutes that head for the one the tester recorded. The
+// route refuses a tester's completion of testing that names no commit.
 func testedHead(issue record.Issue, row record.PhaseRow, pr *record.PullRequest) (repo, head string) {
 	repo, head = issue.Repo, row.HandoffCommit
 	if pr != nil {
@@ -109,16 +109,15 @@ func testedHead(issue record.Issue, row record.PhaseRow, pr *record.PullRequest)
 	return repo, head
 }
 
-// completedTestAt is the head at which issue's testing move waits on Dispatch's check states
+// completedTestAt is the head at which the issue's testing move waits on Dispatch's check states
 // alone for role, and "" where it does not: role is the tester, the issue stands in testing, and
-// the tester's completion named the head it tested (testedHead), so each later state event decides
-// the move (checkState) and nothing more of the tester is owed. A tester with no completion is
-// still at its work, and one whose completion named no head is owed its completing again
-// (waitsForTestedHead), so either still works the phase. It is the one statement of that rule for
-// the two readers of a tester's claim that ended: the failure that holds nothing (claimFailed's
-// holdsNothingFor) and the report of the claims nothing will wake (Stranded). It reads the
-// tester's row only where role is the tester of an issue in testing, so a reader that asks it of
-// many claims reads a row for those alone.
+// the tester completed at the head it tested (testedHead). Each later state event decides the
+// move (checkState) and nothing more of the tester is owed. The route only takes a tester's
+// completion in testing if it names its head, so a tester with no completion still works the
+// phase. This is the rule for both readers of a tester's claim that ended: the failure that holds
+// nothing (claimFailed's holdsNothingFor) and the report of the claims nothing will wake
+// (Stranded). It reads the tester's row only where role is the tester of an issue in testing, so
+// a reader that asks it of many claims reads a row for those alone.
 func completedTestAt(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, role claim.Role) (string, error) {
 	if role != claim.RoleTester || issue.Phase != phase.Testing {
 		return "", nil
@@ -136,15 +135,15 @@ func completedTestAt(ctx context.Context, tx pgx.Tx, store record.Store, issue r
 // arrive as check.state_changed events (checkState), and the serial of the tester's test record
 // came with its completion (api's handoffRecord).
 //
-// A completion whose test record named no head (testedHead's "") holds the move and reads no
-// state, whatever any head holds: the tester's head is the record's to say, and the tester's
-// completing again with a record that names it decides the move then. Otherwise
-// it moves nothing until the daemon holds every state event of the issue from the lowest serial it
-// holds through the record's (record.Store.StatesFenceReached), since each event the tester's
-// results caused has a serial at or below it: below that fence the states held may be the ones from
-// before those results. At the fence it decides only once every check it reads holds a conclusive
-// state there (judgeStates with Config.TestingLeavesCI: every check, those a CI job runs among
-// them, as the daemon wires it; only the checks that no CI job runs where it is on): a head with no
+// The route refuses a completion of testing that names no head. If such a row reaches the move,
+// it reads no state, moves nothing and sends no notice; the completion's committed fact warns
+// once. With a tested head the move waits until the daemon holds every state event of the issue
+// from the lowest serial it holds through the record's (record.Store.StatesFenceReached), since
+// each event the tester's results caused has a serial at or below it: below that fence the states
+// held may be the ones from before those results. At the fence it decides only once every check
+// it reads holds a conclusive state there (judgeStates with Config.TestingLeavesCI: every check,
+// those a CI job runs among them, as the daemon wires it; only the checks that no CI job runs
+// where it is on): a head with no
 // set held, or a check the judgement waits for, a check with no state among them, moves nothing,
 // whatever the other checks read, since a later state of the waiting check changes what the task
 // must name. The move reads only the tested head, even when the pull request records a different
@@ -164,7 +163,10 @@ func completedTestAt(ctx context.Context, tx pgx.Tx, store record.Store, issue r
 func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest, atCompletion bool) error {
 	repo, head := testedHead(issue, row, pr)
 	if head == "" {
-		return e.testingWaits(ctx, tx, issue, row, atCompletion, testingMove{WaitsFor: waitsForTestedHead})
+		if atCompletion {
+			e.warnOnCommit(ctx, "workflow: the testing move has no tested head; the completion route refuses such a completion", "issue", issue.Key)
+		}
+		return nil
 	}
 	reached, err := e.store.StatesFenceReached(ctx, tx, issue.Key, row.StatesSerial)
 	if err != nil {
@@ -217,8 +219,6 @@ func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, issue record.Issu
 // What a testing move that waits waits for, as the tester's notice names it (record.Notice's
 // WaitsFor).
 const (
-	// waitsForTestedHead is the head the tester tested: its test record named none.
-	waitsForTestedHead = "tested_head"
 	// waitsForFence is Dispatch's events through the serial of the tester's test record, some of
 	// which the daemon does not hold yet.
 	waitsForFence = "fence"
@@ -245,9 +245,6 @@ type testingMove struct {
 // sentence is the move in words, written from its fields alone.
 func (m testingMove) sentence() string {
 	switch m.WaitsFor {
-	case waitsForTestedHead:
-		return "the move waits for a tested head: the tester's test record named none, so no check state can decide it; " +
-			"the tester writes a new test handoff naming under head the commit it tested and completes again"
 	case waitsForFence:
 		return fmt.Sprintf("the move waits for Dispatch's check states through serial %d at %s", m.Serial, m.Head)
 	case waitsForSet:

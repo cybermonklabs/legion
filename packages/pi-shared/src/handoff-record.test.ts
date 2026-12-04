@@ -101,9 +101,8 @@ test("every file-backed role reports the head its phase's record names", async (
   }
 });
 
-test("a record naming no head, or one of another shape, leaves those three without a commit", async () => {
-  // The record is the worker's own text, so a body this cannot read is no exception: the
-  // completion goes without a commit, and the daemon refuses a behind-entry one of theirs.
+test("an unreadable head leaves the planner, reviewer and tester of a left phase without a commit", async () => {
+  // These completions go without a commit, and the daemon refuses one of an earlier entry.
   const unreadable = [
     body(),
     body(HEAD.slice(0, 39)),
@@ -119,7 +118,7 @@ test("a record naming no head, or one of another shape, leaves those three witho
   for (const text of unreadable) {
     for (const [phase, role] of [
       ["planning", "planner"],
-      ["testing", "tester"],
+      ["reviewing", "tester"],
       ["reviewing", "reviewer"],
     ] as const) {
       const { jj, calls } = fakeJj();
@@ -691,6 +690,27 @@ test("an implementer whose record names no readable head is refused naming what 
       )
     );
     // Nothing of the workspace is read: the record is what has to change.
+    expect(calls).toEqual([]);
+  }
+});
+
+test("a tester whose record names no readable head is refused naming what to write", async () => {
+  for (const text of [
+    body(),
+    body(HEAD.slice(0, 39)),
+    body(HEAD.toUpperCase()),
+    "not json at all",
+  ]) {
+    const { jj, calls } = fakeJj();
+    const { latestHandoff, reads } = recordingDispatch({ ...RECORD, body: text });
+    await expect(
+      findHandoffReport({ phase: "testing", role: "tester", env, jj, latestHandoff })
+    ).rejects.toThrow(
+      new Error(
+        "TESTED_HEAD_REQUIRED: the newest test handoff of LEGION-208 (version 3) names no head: write the test handoff again with `head` set to the 40-character lower-case commit you tested (`dispatch handoff-write --issue LEGION-208 --phase test --body-file <file>`), then complete again"
+      )
+    );
+    expect(reads).toEqual(["LEGION-208 test"]);
     expect(calls).toEqual([]);
   }
 });

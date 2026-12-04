@@ -209,29 +209,6 @@ func TestTheMoveReadsTheStatesAtTheTestedHead(t *testing.T) {
 	})
 }
 
-// A tester's completion whose test record named no head holds the move and reads no state: the
-// head the tester tested is the record's alone, and the pull request's head, where every check
-// here reads yes, can be one the tester never tested. The completion tells the architect so in its
-// one notice, and a later state event at the pull request's head moves nothing either. A new
-// completion naming the tested head decides the move.
-func TestATestRecordNamingNoHeadHoldsTheMove(t *testing.T) {
-	t.Parallel()
-	r := newStatesRig(t, phase.Testing)
-	r.states(headOne, 1, passOf("k1", "tester"), passOf("k2", "tester"))
-	r.complete("", 2)
-	r.waitsFor("", "tested_head")
-	r.states(headOne, 3, ofSet(passOf("k1", "tester", "implementer"), "k1", "k2"))
-	r.waitsFor("", "tested_head")
-
-	if result, err := intake.ApplyFact(context.Background(), r.pool, "api", "test-again", intake.HandoffComplete{
-		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "Every check passes.",
-		Commit: headOne, HandoffRecord: "test-2", HandoffVersion: 2, StatesSerial: 3,
-	}, r.engine, admissionStub{}); err != nil || result.Refusal != nil {
-		t.Fatalf("apply the tester's completion naming %s: %+v, %v", headOne, result.Refusal, err)
-	}
-	assertPhase(t, r.pool, phase.Reviewing)
-}
-
 // The architect's one phase-finished notice of either testing move is the tester's, of testing,
 // carrying the summary the tester's completion gave, which the testing move's notice of a move back
 // carries beside the head and the failing checks (testingMove.notice). A pass starts the reviewer

@@ -36,9 +36,9 @@ type checkStatesIssue struct {
 
 // catchUpCheckStates catches up the check states of every issue of the project that the workflow
 // records, is not done and does not linger, one after another, before the durable consumers start.
-// An issue in any phase is read: the workflow's handler holds the state of an issue in any phase
-// it records, and moves none (workflow's checkState). A done or lingering issue has no head left
-// to test.
+// The workflow's handler holds the state of an issue in any phase it records; a state event can
+// move only an issue in testing whose tester completed (workflow's checkState and redecideTesting).
+// A done or lingering issue has no head left to test.
 //
 // It follows the retry rule of every boot catch-up (readWithRetries): an issue Dispatch refuses
 // is read again for an error Dispatch may stop giving, then passed over, logged, with its cursor

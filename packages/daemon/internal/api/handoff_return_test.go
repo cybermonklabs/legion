@@ -50,7 +50,7 @@ func TestATesterNamesTheStepItReturnsToIfChecksFail(t *testing.T) {
 	report := func(returnTo *int) *httptest.ResponseRecorder {
 		t.Helper()
 		return h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests finished",
-			HandoffID: written, HandoffVersion: 1, ReturnTo: returnTo})
+			Commit: headSHA, HandoffID: written, HandoffVersion: 1, ReturnTo: returnTo})
 	}
 	needsFail := returnToNeedsFail("this completion of phase testing of LEGION-208")
 

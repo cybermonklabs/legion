@@ -54,7 +54,7 @@ func TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed(t *testing.T) {
 	written := tester.writeHandoff("test", 1)
 	fail := func(returnTo *int) HandoffCompleteRequest {
 		return HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "the widget does not render",
-			HandoffID: written, HandoffVersion: 1, ReturnTo: returnTo}
+			Commit: headSHA, HandoffID: written, HandoffVersion: 1, ReturnTo: returnTo}
 	}
 
 	refusedSaying(t, h.complete(fail(new(1))), http.StatusConflict, "RETURN_REFUSED",

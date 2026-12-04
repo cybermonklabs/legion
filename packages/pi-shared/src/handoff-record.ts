@@ -30,10 +30,13 @@ import { staleGitLockNote } from "./git-lock";
  * entry only at the head the record holds. It is read from the record and never from the
  * workspace, because a sibling role's push moves `legion/<issue>@origin` under a worker whose
  * evidence is older. A record whose body does not parse, holds no `head`, or holds one of another
- * shape reports no commit for the planner, the tester and the reviewer, whose completion still
- * goes; the daemon refuses it `HANDOFF_STALE_ENTRY` when it is of an earlier phase entry, and
- * `HANDOFF_HEAD_MERGED_FORWARD` when it is of planning, testing or reviewing once a merge forward of the
- * issue's pull request has landed, since a completion naming no commit says nothing about a head.
+ * shape reports no commit for the planner and the reviewer and for a tester whose issue has left
+ * testing; the daemon refuses it `HANDOFF_STALE_ENTRY` when it is of an earlier phase entry, and
+ * `HANDOFF_HEAD_MERGED_FORWARD` when it is of planning, testing or reviewing once a merge forward
+ * of the issue's pull request has landed, since a completion naming no commit says nothing about
+ * a head. While the issue stands in testing, the tester's record must name the head it tested:
+ * the tool refuses a record naming no readable head and says what to write, since Dispatch's
+ * states at that head alone decide the testing move.
  *
  * While the issue stands in implementing, the phase the implementer works, its round is the
  * commit its workspace stands on, `@-`, so its record and its branch are held to that commit:
@@ -336,6 +339,11 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   }
   const report = { handoffId: record.id, handoffVersion: record.version };
   const head = recordHead(record.body);
+  if (role === "tester" && works && head === undefined) {
+    throw new Error(
+      `TESTED_HEAD_REQUIRED: the newest test handoff of ${issue} (version ${record.version}) names no head: write the test handoff again with \`head\` set to the 40-character lower-case commit you tested (\`dispatch handoff-write --issue ${issue} --phase test --body-file <file>\`), then complete again`
+    );
+  }
   // A left phase's record goes as it stands, and an implementer's left record that names no
   // readable head goes as `@-` alone (the module doc's left-phase rule). Only the implementer's
   // round, while the issue stands in implementing, runs the workspace checks.

@@ -130,7 +130,7 @@ func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
 			tc.seed(t)
 			tester := newLiveClaim(t, h, tc.issue, claim.RoleTester)
 			written := tester.writeHandoff("test", 1)
-			completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", HandoffID: written, HandoffVersion: 1}))
+			completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Commit: headSHA, HandoffID: written, HandoffVersion: 1}))
 			if got, want := completionKeys(t, h, tc.issue), tc.want(written); len(got) != 1 || got[0] != want {
 				t.Fatalf("the completion keys of %s = %q, want [%q]", tc.issue, got, want)
 			}

@@ -444,9 +444,9 @@ type Notice struct {
 	Topic   string      `json:"topic,omitempty"`
 	// Head, WaitsFor, Waiting and Failing are what the tester's phase-finished notice of the
 	// testing move names in its Reason, as fields, and no other notice carries them
-	// (validateOutboxPayload): the tested head, "" where the tester's record named none; on a wait,
-	// what the move waits for (tested_head, fence, set or checks) and the checks whose states it
-	// waits for; on a move back, each check that does not pass there, with its state and reason.
+	// (validateOutboxPayload): the tested head; on a wait, what the move waits for (fence, set or
+	// checks) and the checks whose states it waits for; on a move back, each check that does not
+	// pass there, with its state and reason.
 	// The move writes the Reason and these from one value (workflow's testingMove), so the architect
 	// reads each as a value and not only inside a sentence. A release before these keys decodes a
 	// notice strictly (DisallowUnknownFields), so the way back of 20261130205628_phase_verdict_gone

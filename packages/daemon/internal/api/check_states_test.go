@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -79,6 +80,59 @@ func TestATestersCompletionCarriesItsRecordsCheckStatesSerial(t *testing.T) {
 		Commit: headSHA, HandoffID: written, HandoffVersion: 1}))
 	if fact := lastCompletion(t, facts); fact.Role != claim.RoleTester || fact.HandoffRecord != written || fact.StatesSerial != 5 || fact.Commit != headSHA {
 		t.Fatalf("the completion = %+v, want the tester's naming %s at %s with the record's serial 5", fact, written, headSHA)
+	}
+}
+
+// A tester must complete testing at the head it tested, even on a contract that still sent
+// verdicts. Refusing the headless completion leaves the tester's row and the completion's fact
+// key untouched, so the same call with the head can still be taken.
+func TestATestersCompletionNamingNoHeadIsRefused(t *testing.T) {
+	const issue = "LEGION-208"
+	for _, tc := range []struct {
+		name   string
+		legacy bool
+	}{
+		{name: "current contract"},
+		{name: "previous contract", legacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			facts := &factRecorder{}
+			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, facts)
+			seedIssueAt(t, h, issue, phase.Testing)
+			seedEntry(t, h, issue, claim.RoleTester, 1)
+			tester := newLiveClaim(t, h, issue, claim.RoleTester)
+			written := tester.writeTestHandoff(1, 5)
+			req := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "Every check ran.",
+				HandoffID: written, HandoffVersion: 1}
+			if tc.legacy {
+				h.makeStale(t, tester.token, tester.session, tester.secret, entryNumber(testingCompletionContract)-1)
+				req.Verdict = "pass"
+			}
+			before := phaseRowOf(t, h, issue, claim.RoleTester)
+			if before == nil || before.Completed() {
+				t.Fatalf("the tester's row before the completion = %+v, want an open entry", before)
+			}
+
+			message := refused(t, h.complete(req), http.StatusBadRequest, "TESTED_HEAD_REQUIRED")
+			if !strings.Contains(message, "dispatch handoff-write --issue "+issue+" --phase test --body-file <file>") {
+				t.Fatalf("the refusal = %q, want the command that writes the test handoff", message)
+			}
+			if got := facts.recorded(); len(got) != 0 {
+				t.Fatalf("facts after the refusal = %#v, want none", got)
+			}
+			if after := phaseRowOf(t, h, issue, claim.RoleTester); !reflect.DeepEqual(after, before) {
+				t.Fatalf("the tester's row after the refusal = %+v, want it unchanged: %+v", after, before)
+			}
+
+			req.Commit = headSHA
+			completion(t, h.complete(req))
+			if fact := lastCompletion(t, facts); fact.Issue != issue || fact.Role != claim.RoleTester || fact.Commit != headSHA || fact.HandoffRecord != written {
+				t.Fatalf("the completion = %+v, want the tester's naming %s at %s", fact, written, headSHA)
+			}
+			if row := phaseRowOf(t, h, issue, claim.RoleTester); row == nil || !row.Completed() || row.HandoffCommit != headSHA || row.HandoffRecord != written {
+				t.Fatalf("the tester's row = %+v, want it completed with handoff %s at %s", row, written, headSHA)
+			}
+		})
 	}
 }
 

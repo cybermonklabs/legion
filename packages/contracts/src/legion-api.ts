@@ -2773,12 +2773,16 @@ export function legionPlanRatingLoneField(
  * against), which is what a completion of an earlier phase entry is taken at. The plugin refuses
  * the implementer's completion before it goes when its `implement` record names no head, when the
  * commit its workspace stands on (`@-`) is not on `legion/<issue>@origin`, and when the record's
- * head is not that pushed `@-`; a record naming no head leaves the planner's, the tester's and
- * the reviewer's completion without one. Retro and every completion of a phase its
- * role does not work report the commit the workspace stands on instead, the merger's reports the
- * head the merger merged, and a check report or a report of the retro after a close carries
- * neither commit nor record (nothing was pushed), so all three are optional here, and the daemon
- * requires each where it applies. A named check report with any of these phase fields is refused
+ * head is not that pushed `@-`. In testing the tester's `test` record must name the tested head;
+ * the daemon refuses a tester's phase completion that names no commit (`400 TESTED_HEAD_REQUIRED`)
+ * before recording anything, from a plugin of any contract. A record naming no head leaves the
+ * planner's and the reviewer's completion without one. A tester's record of a phase it left still
+ * goes as it stands for the daemon to decide, even if it names no head. Retro, a phase the role
+ * left with no record or with an `implement` record naming no head, and a phase that writes no
+ * record report the commit the workspace stands on instead; the merger's reports the head the
+ * merger merged. A check report or a report of the retro after a close carries neither commit nor
+ * record (nothing was pushed), so all three are optional here, and the daemon requires each where
+ * it applies. A named check report with any of these phase fields is refused
  * (`CHECK_PHASE_FIELDS_UNEXPECTED`).
  * A production check report names a `verdict` of `pass`, `pending` or `fail`.
  * A phase completion sends the empty string. The daemon ignores a tester's verdict from a plugin
