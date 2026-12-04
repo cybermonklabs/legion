@@ -1243,6 +1243,31 @@ test("a message Dispatch refuses offers Retry under a new key, Discard, and hold
   expect(createAgentMessage).toHaveBeenCalledTimes(3);
 });
 
+// LINUX-2620 R1: a message whose Send Dispatch refuses is still one element from the press until
+// its stored message is drawn. Its Retry goes under a key of its own, and the row it is drawn in
+// keeps its element and its text through that Retry and through storage.
+test("a refused Send that the person retries keeps its row through the Retry and storage", async () => {
+  const refused = new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused it" });
+  const createAgentMessage = spyOn(api, "createAgentMessage")
+    .mockRejectedValueOnce(refused)
+    .mockImplementationOnce(async (_session, input) => message("sent", input.body));
+  spies.push(createAgentMessage);
+  await renderSendingView();
+  const user = userEvent.setup();
+
+  await sendFromLiveView(user, "try the other branch");
+  await screen.findByTestId("agent-send-error");
+  const row = screen.getByTestId("agent-send-held");
+  const text = within(row).getByText("try the other branch");
+  await user.click(within(row).getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument());
+
+  expect(row.isConnected).toBe(true);
+  expect(row).toHaveAttribute("data-testid", "agent-message-user");
+  expect(screen.getByText("try the other branch")).toBe(text);
+});
+
 // A lasting outage would hold the message for good. Once it is late, Stop trying ends it after the
 // attempt out: nothing more is sent, the message stays with what a Retry does, and a Retry goes
 // under the same key, so it is delivered at most once.
