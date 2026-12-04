@@ -1,20 +1,65 @@
 import { expect, mock, test } from "bun:test";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 
+import { deliveryTimeline } from "../../__tests__/fake-answers/delivery";
 import { pickIn } from "../../__tests__/issue-picks";
 import { panelOf, rows, textBoxes } from "../../__tests__/list-picks";
+import {
+  type FakeLiveSocket,
+  type FakeLiveSockets,
+  installFakeLiveSockets,
+  snapshotFrame,
+} from "../../__tests__/live-socket-harness";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import { DeliveryPage } from "./DeliveryPage";
 import { WindowControl } from "./WindowControl";
 
-test("a preset calls back with that preset", async () => {
+/** The Delivery page, the control's one parent, which keeps the window the control picks in its
+ *  address and subscribes it, drawn as its List (the Timeline's chart needs a canvas) on the
+ *  28-day window it opens on. Answers its live socket as Dispatch does, the page's first
+ *  subscription with an empty day, once the page has opened it. */
+async function deliveryPage(sockets: FakeLiveSockets): Promise<FakeLiveSocket> {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <MemoryRouter initialEntries={["/delivery?mode=list"]}>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <DeliveryPage />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  await waitFor(() => expect(sockets.sockets.length).toBeGreaterThan(0));
+  const socket = sockets.latest();
+  act(() => socket.open());
+  const { sub } = await waitFor(() => socket.subscribed("timeline"));
+  act(() => socket.receive(snapshotFrame(sub, deliveryTimeline())));
+  return socket;
+}
+
+test("a preset picked on the Delivery page is the window the control shows, and the one the page subscribes", async () => {
   const user = userEvent.setup();
-  const onChange = mock();
-  render(<WindowControl onChange={onChange} value={{ kind: "preset", preset: "28d" }} />);
+  const sockets = installFakeLiveSockets();
   try {
+    const socket = await deliveryPage(sockets);
     await pickIn(user, () => screen.getByLabelText("Window"), "Last 7 days");
-    expect(onChange).toHaveBeenCalledWith({ kind: "preset", preset: "7d" });
+    await waitFor(() =>
+      expect(screen.getByLabelText("Window")).toHaveAccessibleName("Window Last 7 days")
+    );
+    await waitFor(() =>
+      expect(socket.subscribed("timeline").view).toEqual({
+        kind: "timeline",
+        query: "",
+        window: { preset: 7 },
+      })
+    );
   } finally {
+    // Inside the row, so the page's own timers stop before the event loop turns again.
     cleanup();
+    sockets.restore();
   }
 });
 
@@ -76,24 +121,32 @@ test("the Window list opens with a text box, a typed word narrows the windows, a
   }
 });
 
-test("a custom range applies its whole UTC days", async () => {
+test("a custom range of whole UTC days applied on the Delivery page is the window the control shows, and the one the page subscribes", async () => {
   const user = userEvent.setup();
-  const onChange = mock();
-  render(<WindowControl onChange={onChange} value={{ kind: "preset", preset: "28d" }} />);
+  const sockets = installFakeLiveSockets();
   try {
+    const socket = await deliveryPage(sockets);
     await pickIn(user, () => screen.getByLabelText("Window"), "Custom range…");
     await user.click(screen.getByLabelText("From"));
     await user.paste("2026-01-01");
     await user.click(screen.getByLabelText("To"));
     await user.paste("2026-01-07");
     await user.click(screen.getByRole("button", { name: "Apply" }));
-    expect(onChange).toHaveBeenCalledWith({
-      kind: "custom",
-      from: "2026-01-01T00:00:00.000Z",
-      to: "2026-01-08T00:00:00.000Z",
-    });
+    // The last day is whole: the window ends as the next one begins.
+    await waitFor(() =>
+      expect(socket.subscribed("timeline").view).toEqual({
+        kind: "timeline",
+        query: "",
+        window: { from: "2026-01-01T00:00:00.000Z", to: "2026-01-08T00:00:00.000Z" },
+      })
+    );
+    // The fields are drawn again from the window the page now holds, its last day the 7th.
+    expect(screen.getByLabelText("Window")).toHaveAccessibleName("Window Custom range…");
+    expect(screen.getByLabelText<HTMLInputElement>("From").value).toBe("2026-01-01");
+    expect(screen.getByLabelText<HTMLInputElement>("To").value).toBe("2026-01-07");
   } finally {
     cleanup();
+    sockets.restore();
   }
 });
 
