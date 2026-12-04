@@ -4,7 +4,7 @@ import {
   sessionLabel,
   shortSessionId,
 } from "@legion/contracts/actor-label";
-import type { ReactNode } from "react";
+import type { MouseEventHandler, ReactNode } from "react";
 
 import type { Actor } from "../../api/types";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
@@ -121,7 +121,7 @@ export type AgentVariant =
   | {
       kind?: "link" | "static";
       control?: never;
-      onNavigate?: () => void;
+      onNavigate?: MouseEventHandler<HTMLAnchorElement>;
       replace?: boolean;
     }
   /** `control`: the host keeps its own control around the name, and the live link renders

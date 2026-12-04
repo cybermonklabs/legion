@@ -269,7 +269,8 @@ Drag the column's left edge to change its width, or double-click it to restore t
 When two panes are open, the column stops growing before either pane would be narrower than 390 pixels.
 When you collapse or expand the column with the keyboard, focus moves to the control that reverses the change.
 On a narrow screen, **Open agents** in the header opens the list as a sheet.
-Press **Escape** to close the sheet and return focus to **Open agents** in the header.
+Press **Escape**, use **Close open agents**, or click outside the sheet to close it and return focus to **Open agents** in the header.
+Opening a conversation in this tab from the sheet closes it and moves focus to that conversation's pane instead.
 
 If a row holds focus when you use its **Close** button, by keyboard or pointer, focus moves to the next row.
 If there is no next row, focus moves to the previous row.

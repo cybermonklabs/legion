@@ -758,6 +758,16 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
     row(agent).getByRole("button", { name: `Close ${agent.name}`, exact: true });
   const closeLeft = left.getByRole("button", { name: "Close left pane", exact: true });
   const press = (key: string) => page.keyboard.press(key);
+  // Some browsers activate a control without focusing it on mousedown.
+  const preventMouseFocus = (control: Locator) =>
+    control.evaluate((node) => {
+      node.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
+    });
+  const blurCurrent = () =>
+    page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      return document.activeElement === document.body;
+    });
   const openFromRail = async (sessions: typeof agents) => {
     for (const agent of sessions) {
       await openAgentFromRail(page, agent.id);
@@ -817,9 +827,7 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
 
   // Keep the row focused when clicking Close, as in browsers that don't focus buttons on click.
   const closeThird = closeRow(third);
-  await closeThird.evaluate((button) => {
-    button.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
-  });
+  await preventMouseFocus(closeThird);
   await closeThird.click();
   await expectOrder(column, [first]);
   await expect(row(first), "Pointer Close must focus the previous row").toBeFocused();
@@ -883,8 +891,86 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
   await press("Escape");
   await expect(trigger, "The compact sheet must return focus to its trigger").toBeFocused();
 
+  const dismissals = [
+    ["Escape", () => press("Escape")],
+    ["Close", () => closeSheet.click()],
+    // The sheet is on the right. The left edge is still backdrop at this width.
+    ["backdrop", () => page.mouse.click(8, 100)],
+  ] as const;
+  for (const priorFocus of ["body", "pane"] as const) {
+    for (const [name, dismiss] of dismissals) {
+      await test.step(`${name} restores focus after opening from ${priorFocus}`, async () => {
+        if (priorFocus === "body") {
+          expect(await blurCurrent(), "Nothing must hold focus before opening").toBe(true);
+        } else {
+          await left.focus();
+          await expect(left).toBeFocused();
+        }
+        await preventMouseFocus(trigger);
+        await trigger.click();
+        await expect(closeSheet).toBeFocused();
+        await dismiss();
+        await expect(sheet).toHaveCount(0);
+        await expect(trigger).toBeFocused();
+      });
+    }
+  }
+
+  const expectSheetRowOpened = async (agent: typeof first) => {
+    await expect(sheet).toHaveCount(0);
+    await expectPane(left, agent);
+    await expect(left).toBeFocused();
+  };
+  await expect(
+    drawnLiveViews(page).and(page.locator(`[data-session-id="${first.id}"]`))
+  ).toHaveCount(0);
+  for (const input of ["Enter", "click", "click without focus"] as const) {
+    for (const key of ["o", "Enter"] as const) {
+      const agent = key === "o" ? first : second;
+      await test.step(`${key} on a row after ${input} on the header focuses its pane`, async () => {
+        if (input === "Enter") {
+          await trigger.press("Enter");
+        } else {
+          if (input === "click without focus") await preventMouseFocus(trigger);
+          await trigger.click();
+        }
+        await expect(closeSheet).toBeFocused();
+        await press("j");
+        if (agent === second) await press("j");
+        await expect(openRow(sheet, agent)).toBeFocused();
+        await press(key);
+        await expectSheetRowOpened(agent);
+      });
+    }
+  }
+
+  await test.step("Opening a sheet link in a separate tab leaves this tab's pane unchanged", async () => {
+    await trigger.press("Enter");
+    const context = page.context();
+    const opened = context.waitForEvent("page");
+    await agentLink(openRow(sheet, third), third).click({ modifiers: ["ControlOrMeta"] });
+    const separate = await opened;
+    try {
+      await expect(separate).toHaveURL(liveAddress(third));
+      await expectPane(left, second);
+      await expect(trigger).toBeFocused();
+    } finally {
+      await separate.close();
+    }
+  });
+
+  await test.step("Clicking a sheet row link focuses the conversation it opens", async () => {
+    await expect(
+      drawnLiveViews(page).and(page.locator(`[data-session-id="${third.id}"]`))
+    ).toHaveCount(0);
+    await trigger.click();
+    await expect(closeSheet).toBeFocused();
+    await agentLink(openRow(sheet, third), third).click();
+    await expectSheetRowOpened(third);
+  });
+
   await test.step("widening closes the Open agents dialog without taking focus back", async () => {
-    await press("Enter");
+    await trigger.press("Enter");
     const sheetRow = openRow(sheet, third);
     const focused = sheetRow.getByRole("button", { name: `Close ${third.name}`, exact: true });
     await expectOrder(sheet, agents);
@@ -942,15 +1028,8 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
 
   await openAgentFromRail(page, first.id);
   await expectPane(left, first);
-  // A browser can activate a link without focusing it on mousedown.
-  const preventMouseFocus = () =>
-    transcriptLink.evaluate((link) => {
-      link.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
-    });
-  await page.evaluate(() => {
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-  });
-  await preventMouseFocus();
+  await blurCurrent();
+  await preventMouseFocus(transcriptLink);
   await transcriptLink.click();
   await expectPane(left, second);
   await expect(left, "A pointer-opened live link must focus its destination too").toBeFocused();
@@ -958,7 +1037,7 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
   await openAgentFromRail(page, first.id);
   await expectPane(left, first);
   await row(second).focus();
-  await preventMouseFocus();
+  await preventMouseFocus(transcriptLink);
   await transcriptLink.click();
   await expectPane(left, second);
   await expect(row(second), "A surviving control must keep its focus").toBeFocused();
@@ -975,7 +1054,7 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
     await expect(source).toBeFocused();
     await expect(left).toHaveAttribute("data-active-pane", "true");
     if (input === "pointer") {
-      await preventMouseFocus();
+      await preventMouseFocus(transcriptLink);
       await transcriptLink.click();
     } else {
       await press("Enter");

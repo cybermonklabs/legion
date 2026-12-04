@@ -55,6 +55,7 @@ export interface AgentWorkspace {
   navigation: AgentWorkspaceLinkState;
   nextAgent: string | undefined;
   openAt: (sessionId: string, pane: AgentPane, move?: boolean) => void;
+  openFromSheet: (sessionId: string) => void;
   opened: readonly string[];
   paneOf: (sessionId: string) => AgentPane | undefined;
   pendingPaneFocus: Readonly<PaneFocusRequests>;
@@ -245,6 +246,14 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     },
     [besideUnavailable, focusPane, navigate, paneOf, sessionAt]
   );
+  const openFromSheet = useCallback(
+    (sessionId: string) => {
+      // The sheet closes in this update. Its destination can mount in a later commit.
+      pendingPaneFocus.paneEntry = sessionId;
+      if (paneOf(sessionId) === undefined) openAt(sessionId, active);
+    },
+    [active, openAt, paneOf, pendingPaneFocus]
+  );
   const navigation = useMemo(
     () => ({
       activeSession,
@@ -347,6 +356,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     navigation,
     nextAgent,
     openAt,
+    openFromSheet,
     opened,
     paneOf,
     pendingPaneFocus,

@@ -257,6 +257,8 @@ export function MountedLiveViews({
     useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } })
   );
 
+  const visibleSheetTrigger = () => availableFocus(sheetTriggerRef?.current ?? null);
+
   // Finish named requests after DOM refs are set, before the shared fallback may use them.
   useLayoutEffect(() => {
     workspace.focusOnEntry();
@@ -306,7 +308,7 @@ export function MountedLiveViews({
     const compactCss = (fromCompact || fromDesktopRow) && isCompactWorkspaceViewport();
     const widening = fromCompact && !compactCss;
     const narrowing = fromDesktopRow && compactCss;
-    const header = narrowing ? availableFocus(sheetTriggerRef?.current ?? null) : null;
+    const header = narrowing ? visibleSheetTrigger() : null;
     const layoutHandoff = (widening && compact) || (narrowing && header === null);
     const {
       paneClose,
@@ -342,7 +344,7 @@ export function MountedLiveViews({
     };
     if (widening) return visibleRow(row) ?? area.current;
     if (compact && sheetOpen) return visibleRow(row) ?? availableFocus(columnToggle.current);
-    if (surface === "sheet") return null; // Normal sheet closes return to their opener.
+    if (surface === "sheet") return null; // The sheet close or row navigation owns focus.
     if (narrowing) return header;
     const pane = lastPane === null ? null : paneElement(area.current, lastPane);
     return availableFocus(pane) ?? visibleRow(null) ?? area.current;
@@ -498,6 +500,7 @@ export function MountedLiveViews({
           {...column}
           empty={emptyInColumn}
           emptyLine={emptyLine}
+          getSheetTrigger={visibleSheetTrigger}
           onClose={close}
           onCollapsedChange={toggleColumn}
           onReorder={reorder}

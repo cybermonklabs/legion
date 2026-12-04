@@ -195,6 +195,8 @@ export interface UseDialogOptions {
   initialFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
   open: boolean;
+  /** Overrides the saved return target on close. Return null to leave focus alone. */
+  restoreFocusTo?: () => HTMLElement | null;
   /** Whether to return focus on close. Other open dialogs still keep their own focus. */
   shouldRestoreFocus?: () => boolean;
 }
@@ -213,19 +215,24 @@ export interface DialogHandle<T extends HTMLElement> {
  * for the innermost open dialog, whatever element holds focus; a descendant that owns its Escape
  * (the margin Composer dismissing its picker) stops propagation before the dispatcher sees it.
  * Tab trapping listens on the container.
- * At close the focus goes back to the element that held it at open, or to the target another
- * dialog handed it; where that element has gone, to the element marked `DIALOG_RETURN_ATTRIBUTE`
- * nearest around it as a dialog opened from it, while that one is on the page; else to the body.
+ * At close, an open dialog holding focus keeps it and can take over the saved target.
+ * Otherwise focus goes to the caller's override, if given, or back to the element that held
+ * it at open (or the target another dialog handed it). Where that element has gone, focus
+ * goes to its nearest marked `DIALOG_RETURN_ATTRIBUTE` ancestor while it is on the page,
+ * else to the body.
  */
 export function useDialog<T extends HTMLElement>({
   initialFocusRef,
   onClose,
   open,
+  restoreFocusTo,
   shouldRestoreFocus,
 }: UseDialogOptions): DialogHandle<T> {
   const containerRef = useRef<T>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const restoreFocusToRef = useRef(restoreFocusTo);
+  restoreFocusToRef.current = restoreFocusTo;
   const shouldRestoreFocusRef = useRef(shouldRestoreFocus);
   shouldRestoreFocusRef.current = shouldRestoreFocus;
   useKeymapScope(open ? DIALOG_SCOPE : null);
@@ -388,6 +395,11 @@ export function useDialog<T extends HTMLElement>({
       scrollLock.release();
       const giveBackTo = record?.giveBackTo ?? null;
       if (handOverFocus(container, giveBackTo) || shouldRestoreFocusRef.current?.() === false) {
+        return;
+      }
+      const restoreTo = restoreFocusToRef.current;
+      if (restoreTo !== undefined) {
+        restoreTo()?.focus({ preventScroll: true });
         return;
       }
       const returnTo = giveBackTo === null ? undefined : markedAncestors.get(giveBackTo);

@@ -2,6 +2,8 @@ import { DragOverlay, useDndContext, useDndMonitor } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { useQuery } from "@tanstack/react-query";
 import {
+  type MouseEvent,
+  type MouseEventHandler,
   type ReactNode,
   type Ref,
   type RefObject,
@@ -32,6 +34,7 @@ import {
 } from "../../theme/shell-classes";
 import { unreadRepliesLabel } from "../agents/unread";
 import { AgentName, useAgentText } from "../refs/AgentName";
+import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
 import { DIALOG_SCOPE, type KeyBinding, useKeymap } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
 import { type AgentWorkspace, otherPane, PANE_LABELS } from "./agent-workspace";
@@ -120,7 +123,7 @@ function OpenAgentRow({
 }: {
   compact: boolean;
   onClose: (sessionId: string) => void;
-  onNavigate: (() => void) | undefined;
+  onNavigate: MouseEventHandler<HTMLAnchorElement> | undefined;
   rowNodes: Map<string, HTMLLIElement>;
   sessionId: string;
   unread: number;
@@ -229,6 +232,7 @@ export function OpenAgentsColumn({
   compact,
   empty,
   emptyLine,
+  getSheetTrigger,
   onClose,
   onCollapsedChange,
   onReorder,
@@ -243,6 +247,7 @@ export function OpenAgentsColumn({
   compact: boolean;
   empty: boolean;
   emptyLine: Ref<HTMLParagraphElement>;
+  getSheetTrigger: () => HTMLElement | null;
   onClose: (sessionId: string) => void;
   onCollapsedChange: (collapsed: boolean) => void;
   onReorder: (sessionId: string, to: number) => void;
@@ -257,6 +262,7 @@ export function OpenAgentsColumn({
   const column = useRef<HTMLElement>(null);
   const { area, opened, shown } = workspace;
   const sheetShown = compact && rowsShown;
+  const navigatingFromSheet = useRef(false);
   const virtualRow = useRef<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const split = workspace.right !== null;
@@ -291,11 +297,26 @@ export function OpenAgentsColumn({
     const max = measureLimit();
     if (max >= MIN_COLUMN_WIDTH) onWidthChange(Math.min(next, max));
   };
+  const openSheetRow = (sessionId: string) => {
+    navigatingFromSheet.current = true;
+    workspace.openFromSheet(sessionId);
+    onSheetClose();
+  };
+  const followSheetRow = (event: MouseEvent<HTMLAnchorElement>, sessionId: string) => {
+    if (event.defaultPrevented) return;
+    if (isPlainClick(event.nativeEvent) && opensInThisTab(event.currentTarget)) {
+      event.preventDefault();
+      openSheetRow(sessionId);
+    } else {
+      onSheetClose();
+    }
+  };
   const dialog = useDialog<HTMLElement>({
     initialFocusRef: toggle,
     onClose: onSheetClose,
     open: sheetShown,
-    shouldRestoreFocus: isCompactWorkspaceViewport,
+    restoreFocusTo: getSheetTrigger,
+    shouldRestoreFocus: () => !navigatingFromSheet.current && isCompactWorkspaceViewport(),
   });
 
   const selectedRow = (): string | undefined => {
@@ -330,15 +351,18 @@ export function OpenAgentsColumn({
   const openSelected = (side: boolean) => {
     const session = selectedRow();
     if (session === undefined) return;
-    const pane = side ? otherPane(workspace.active) : workspace.active;
-    workspace.openAt(session, pane, side);
-    if (sheetShown) onSheetClose();
+    if (sheetShown) {
+      openSheetRow(session);
+    } else {
+      workspace.openAt(session, side ? otherPane(workspace.active) : workspace.active, side);
+    }
   };
 
   useLayoutEffect(() => {
+    if (sheetShown) navigatingFromSheet.current = false;
     if (!shown || rowsShown) virtualRow.current = null;
     if (!shown) setAnnouncement("");
-  }, [rowsShown, shown]);
+  }, [rowsShown, sheetShown, shown]);
   useDndMonitor({
     onDragEnd: ({ active, over }) => {
       const sessionId = active.data.current?.sessionId;
@@ -486,7 +510,7 @@ export function OpenAgentsColumn({
                 compact={compact}
                 key={sessionId}
                 onClose={onClose}
-                onNavigate={compact ? onSheetClose : undefined}
+                onNavigate={compact ? (event) => followSheetRow(event, sessionId) : undefined}
                 rowNodes={rowNodes}
                 sessionId={sessionId}
                 unread={agentState?.[sessionId]?.unread_replies ?? 0}
