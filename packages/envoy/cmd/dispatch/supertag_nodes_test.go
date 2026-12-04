@@ -268,6 +268,59 @@ func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *tes
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
 }
 
+// linkedImagesTypeMigration is the type migration that moves every block type to version 14, the
+// version that gives the image node its link and link title, and moves the staged types' and
+// attributes' creatable_since from 14 to 15. releaseBeforeLinkedImages is the newest migration of
+// the release before this one, which holds planRoleTypeMigration, the type migration that moved
+// every block type to 13, and meets linkedImagesTypeMigration as its one pending type migration.
+const (
+	linkedImagesTypeMigration = 20261204005611
+	releaseBeforeLinkedImages = 20261202061244
+)
+
+// TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs
+// 20261204005611_graph_supertags_linked_images over a backfilled store that the runner migrated
+// through releaseBeforeLinkedImages, 20261201075933_graph_supertags_plan_role among them: the store
+// of the release before, which meets it as its one pending type migration.
+// TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it with every type
+// migration after the backfill, in the steps a deployment meets them in (deploySteps), over a store
+// that holds none of them. The census over the store of the release before, at the one-byte limit
+// (censusLimit), must judge this migration alone among the type migrations numbered through it and
+// admit it for bounded writes of graph_nodes and graph_tuples. The runner then applies it and every
+// later migration in version order, and the store must build the file's schema and keep what the
+// backfill wrote, as in that test: every block type at version 14, and decision, reading,
+// plan_role, decision's eight attributes and ask's shaped created from 15. A later type migration
+// runs after this one, as it does on a deployment, so the store ends at the file's version whatever
+// the later one moves the types to. The control is a linked images migration that moves the
+// version alone: run over the store of the release before, it leaves the staged nodes created from
+// 14, below the file's 15, and this test fails while no later type migration moves them again.
+func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
+	t.Parallel()
+	database := openAtTheBackfill(t)
+	ctx := context.Background()
+	pool := database.Pool
+
+	writeRowsBeforeTheStore(t, ctx, pool)
+	runTheBackfill(t, ctx, database)
+	backfilled := backfilledRows(t, ctx, pool)
+	if err := database.MigrateThrough(ctx, releaseBeforeLinkedImages); err != nil {
+		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeLinkedImages, err)
+	}
+	migrations, err := pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
+	if err != nil {
+		t.Fatalf("load the store's migrations: %v", err)
+	}
+	over := fmt.Sprintf("the store of the release before, migrated through %d", releaseBeforeLinkedImages)
+	if judged := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, migrations, linkedImagesTypeMigration); judged != 1 {
+		t.Fatalf("the census judged %d type migrations numbered through %d over %s; want %d alone, the one type migration the release before does not hold", judged, linkedImagesTypeMigration, over, linkedImagesTypeMigration)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply %d and the migrations after it over %s: %v", linkedImagesTypeMigration, over, err)
+	}
+
+	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
+}
+
 // backfillComments is how many comments writeRowsBeforeTheStore writes, each a node and its tuples
 // once the backfill states them.
 const backfillComments = 20

@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -2036,10 +2037,10 @@ func (p *dispatchProcess) openEditorAs(t *testing.T, login, artifactID, want str
 	return editor
 }
 
-// documentURL is the address of the document's socket on this process, at the schema version the
-// dashboard presents.
+// documentURL is the address of the document's socket on this process, at the schema version and
+// creatable version the dashboard presents (schemapage.Query).
 func (p *dispatchProcess) documentURL(artifactID string) string {
-	return "ws://127.0.0.1:" + strconv.Itoa(p.port) + "/ws/doc/" + artifactID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	return "ws://127.0.0.1:" + strconv.Itoa(p.port) + "/ws/doc/" + artifactID + "?" + schemapage.Query()
 }
 
 // markdown renders the editor's copy of the document, read under its lock while the room's updates

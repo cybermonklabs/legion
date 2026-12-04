@@ -42,6 +42,7 @@ import { dispatchMarkPlugins, remarkDispatchMarks, dispatchMarkHandler } from '.
 import remarkInlineLinks from 'remark-inline-links';
 import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from './dispatch-soft-breaks.js';
 import { remarkHoistNestedLinks } from './nested-links.js';
+import { linkedImageSchemas, remarkLinkedImages } from './editor/schema/linked-image';
 import { remarkKeepAddressesWhole } from './whole-addresses.js';
 import { remarkWithoutEmptyTexts } from './without-empty-texts.js';
 import { remarkContainerDirectives } from './lib-remark-directive-plugin.js';
@@ -200,6 +201,10 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
     // too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go).
     ...linkSchema,
     ...commonmarkSchema,
+    // After commonmark's, whose image and link schemas these two replace in place, so `link` keeps
+    // rank 0: the image gains `link` and `linkTitle`, the link around a whole image
+    // (./editor/schema/linked-image.ts).
+    ...linkedImageSchemas,
     ...gfmSchema,
     // Frontmatter must be registered after commonmark so `---` parses as YAML.
     ...frontmatterSchema,
@@ -273,6 +278,11 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
       // so without this the parse throws and the whole body falls back to its literal source.
       // The live editor's commonmark preset installs the same plugin on its own import parser.
       .use(remarkInlineLinks)
+      // After remark-inline-links, so a reference-style link around an image is a link already, and
+      // before the hoist below, which splits a label holding another link: a link whose label is one
+      // whole image becomes that image, holding the link (./editor/schema/linked-image.ts), as Go's
+      // reader reads it.
+      .use(remarkLinkedImages)
       // After remark-inline-links, so a reference-style link inside a label is already the link
       // this splits out: a link inside a link label is hoisted beside the runs around it, each of
       // them wrapped in a copy of the label's link, which is the tree Go's reader reads.
@@ -319,6 +329,10 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
 
   const serializeProcessor = unified()
     .use(remarkGfm)
+    // For its writer, as remark-gfm is here for its own: the link of a linked image whose title
+    // holds a line ending is written with `&#10;` or `&#13;` in its place
+    // (./editor/schema/linked-image.ts). Its transformer runs on a parse alone.
+    .use(remarkLinkedImages)
     .use(remarkFrontmatter, ['yaml'])
     .use(remarkContainerDirectives)
     .use(remarkStringify, {

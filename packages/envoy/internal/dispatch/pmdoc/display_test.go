@@ -36,7 +36,7 @@ func displayCorpusDocuments(t *testing.T) []string {
 		paths = append(paths, filepath.Join("testdata", "corpus", name+".md"))
 	}
 	for _, name := range []string{
-		"list-nested-33-deep", "mention", "reply-quoting-a-block",
+		"linked-images", "list-nested-33-deep", "mention", "reply-quoting-a-block",
 		"typed-block-with-a-server-attribute", "typed-blocks-of-every-type",
 	} {
 		paths = append(paths, filepath.Join("testdata", "corpus", name+".md"))
@@ -185,34 +185,47 @@ func TestReadForDisplayShowsADocumentPastTheElementLimitAsItsText(t *testing.T) 
 }
 
 // TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers holds the per-block answer: a
-// fenced code block whose language holds a backslash escape, which the browser's parser decodes
-// and goldmark keeps as written so no writer stores it, is shown as its own text, and the blocks
-// around it keep their formatting.
+// block of HTML, which the Proof schema holds nothing like so no writer stores it, is shown as its
+// own text, a paragraph holding its HTML as written (drawDisplayHTML), and the blocks around it keep
+// their formatting. A fenced code block whose language holds a character reference is read decoded
+// in a document's modes, as the browser's engines read it (INFRA-7437 R4-2), and is shown as its
+// own text in a body's, whose readers keep goldmark's reading and refuse it.
 func TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers(t *testing.T) {
 	t.Parallel()
-	fence := "```"
-	markdown := "# A heading\n\n" + fence + "go&amp;x\nx := 1\n" + fence + "\n\n*emphasis* after\n"
+	markdown := "# A heading\n\n<div>\nhtml block\n</div>\n\n*emphasis* after\n"
 	if _, err := Parse(markdown); err == nil {
 		t.Fatal("Parse() stored the document; this test wants one it refuses")
 	}
-	doc := ReadForDisplay(markdown, DisplayLatest)
-	if err := doc.Validate(); err != nil {
-		t.Fatalf("the display read is outside the schema: %v", err)
-	}
-	if got := BlockNames(doc.Children); got != "a heading and two paragraphs" {
-		t.Fatalf("the display read holds %s", got)
-	}
-	code := doc.Children[1]
-	want := []string{fence + "go&amp;x", "x := 1", fence}
-	for index, line := range want {
-		node := code.Children[2*index]
-		if code.Type != "paragraph" || len(code.Children) != 5 || node.Text != line {
-			t.Fatalf("the refused block reads as %s holding %d nodes, want one paragraph of its three lines", code.Type, len(code.Children))
+	for _, mode := range []DisplayMode{DisplayLatest, DisplayVersion} {
+		doc := ReadForDisplay(markdown, mode)
+		if err := doc.Validate(); err != nil {
+			t.Fatalf("the display read is outside the schema: %v", err)
+		}
+		if got := BlockNames(doc.Children); got != "a heading and two paragraphs" {
+			t.Fatalf("the display read holds %s", got)
+		}
+		html := doc.Children[1]
+		if html.Type != "paragraph" || len(html.Children) != 1 || html.Children[0].Type != "html" || html.Children[0].Attrs["value"] != "<div>\nhtml block\n</div>" {
+			got, _ := html.JSON()
+			t.Fatalf("the refused block reads as %s, want one paragraph of its HTML as written", got)
+		}
+		last := doc.Children[2]
+		if len(last.Children) != 2 || len(last.Children[0].Marks) != 1 || last.Children[0].Marks[0].Type != "emphasis" {
+			t.Errorf("the paragraph after it lost its formatting: %+v", last.Children)
 		}
 	}
-	last := doc.Children[2]
-	if len(last.Children) != 2 || len(last.Children[0].Marks) != 1 || last.Children[0].Marks[0].Type != "emphasis" {
-		t.Errorf("the paragraph after it lost its formatting: %+v", last.Children)
+	fence := "```"
+	language := "# A heading\n\n" + fence + "go&amp;x\nx := 1\n" + fence + "\n\n*emphasis* after\n"
+	if doc := ReadForDisplay(language, DisplayLatest); BlockNames(doc.Children) != "a heading, a code block and a paragraph" ||
+		doc.Children[1].Attrs["language"] != "go&x" {
+		t.Fatalf("a document's display read holds %s, want the code block's language decoded", BlockNames(doc.Children))
+	}
+	doc := ReadForDisplay(language, DisplayBody)
+	code := doc.Children[1]
+	for index, line := range []string{fence + "go&amp;x", "x := 1", fence} {
+		if code.Type != "paragraph" || len(code.Children) != 5 || code.Children[2*index].Text != line {
+			t.Fatalf("a body's refused block reads as %s holding %d nodes, want one paragraph of its three lines", code.Type, len(code.Children))
+		}
 	}
 }
 
@@ -350,4 +363,56 @@ func nulsHeld(doc *Node) []string {
 	}
 	walk(doc, "")
 	return held
+}
+
+// TestTheDisplayReadDrawsADefinitionAsNothingInADocument holds decision 4: DisplayLatest and
+// DisplayVersion draw nothing for a link reference definition and a link for its use, while
+// DisplayBody keeps drawing the definition as a paragraph of its literal text beside the link.
+func TestTheDisplayReadDrawsADefinitionAsNothingInADocument(t *testing.T) {
+	t.Parallel()
+	markdown := "See [text][ref].\n\n[ref]: https://example.com/a\n"
+	wantUseParagraph := &Node{
+		Type: "paragraph",
+		Children: []*Node{
+			{Type: "text", Text: "See "},
+			{Type: "text", Text: "text", Marks: []Mark{{Type: "link", Attrs: Attrs{"href": "https://example.com/a", "title": nil}}}},
+			{Type: "text", Text: "."},
+		},
+	}
+
+	for _, mode := range []struct {
+		name string
+		mode DisplayMode
+	}{
+		{"DisplayLatest", DisplayLatest},
+		{"DisplayVersion", DisplayVersion},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			got := ReadForDisplay(markdown, mode.mode)
+			if err := got.Validate(); err != nil {
+				t.Fatalf("ReadForDisplay(%s) invalid: %v", mode.name, err)
+			}
+			want := &Node{Type: "doc", Children: []*Node{wantUseParagraph}}
+			if !got.Equal(want) {
+				t.Errorf("ReadForDisplay(%s) =\n%#v\nwant only the resolved link paragraph (no definition):\n%#v", mode.name, got, want)
+			}
+		})
+	}
+
+	t.Run("DisplayBody", func(t *testing.T) {
+		got := ReadForDisplay(markdown, DisplayBody)
+		if err := got.Validate(); err != nil {
+			t.Fatalf("ReadForDisplay(DisplayBody) invalid: %v", err)
+		}
+		want := &Node{
+			Type: "doc",
+			Children: []*Node{
+				wantUseParagraph,
+				{Type: "paragraph", Children: []*Node{{Type: "text", Text: "[ref]: https://example.com/a"}}},
+			},
+		}
+		if !got.Equal(want) {
+			t.Errorf("ReadForDisplay(DisplayBody) =\n%#v\nwant link paragraph plus literal definition paragraph:\n%#v", got, want)
+		}
+	})
 }

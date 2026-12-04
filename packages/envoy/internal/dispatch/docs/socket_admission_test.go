@@ -19,6 +19,7 @@ import (
 
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -33,11 +34,11 @@ import (
 // it decides the caps without walking every room, and that the one read of the issue it keeps still
 // sees an issue closed while the socket loads.
 
-// socketURL is id's document socket on serverURL, at the schema version the dashboard presents, so
-// the only thing that can make the socket read-only is the document's issue.
+// socketURL is id's document socket on serverURL, at the schema version and creatable version the
+// dashboard presents (schemapage.Query), so the only thing that can make the socket read-only is
+// the document's issue.
 func socketURL(serverURL, id string) string {
-	return "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + id +
-		"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	return "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + id + "?" + schemapage.Query()
 }
 
 // admitSocket opens id's document socket as alice's browser does and returns it once the room has

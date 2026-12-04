@@ -7,10 +7,15 @@ package pmdoc
 // Among what TestDifferentialCompare counts: a document the head reads as the engine but its
 // writer refuses, because of the rendering it would store, is reported ("refused by the writer")
 // and gates where the base stores it ("newly refused by the writer"); any other document the base
-// stores and the head does not is reported ("newly refused"). A document the engine itself threw
-// on is reported ("engine cannot read"), the throw being the engine's own; one whose reading Go's
-// schema refuses gates ("engine reading Go's schema refuses"), since no other gate can judge a
-// document Go cannot hold.
+// stores and the head does not gates too ("newly refused"), since no write the base takes may be
+// refused. A document the engine itself threw on is reported ("engine cannot read"), the throw
+// being the engine's own; one whose reading Go's schema refuses gates ("engine reading Go's schema
+// refuses"), since no other gate can judge a document Go cannot hold. A document Parse refuses
+// and the write takes is judged by the write's tree (diffDump.TreeFrom), and the head's count of
+// them is reported ("judged by the write's tree"). A link around one whole image gates unless the
+// head stores its document correctly ("head loses a whole-image link"), and the images, not the
+// documents, are counted: each the engine reads with a link of its own ("engine links a whole
+// image") and each of those the head keeps ("linked image kept").
 
 import (
 	"bufio"
@@ -18,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -26,6 +32,8 @@ import (
 // diffSide is what one revision does with one document.
 type diffSide struct {
 	dump diffDump
+	// tree: dump's tree, the one judged; nil where the revision reads none.
+	tree *Node
 	// stores: the write is taken and the tree renders, with nothing panicking.
 	stores bool
 	// correct: it stores the document as the engine reads it, in markdown both readers read back
@@ -48,11 +56,11 @@ type diffRenderings struct {
 }
 
 func judge(dump diffDump, source *Node, reading diffRenderings) diffSide {
-	side := diffSide{dump: dump}
 	var tree *Node
 	if dump.Tree != nil {
 		tree, _ = FromJSON(dump.Tree)
 	}
+	side := diffSide{dump: dump, tree: tree}
 	side.stores = dump.Write == "" && tree != nil && dump.Render != nil && len(dump.Panics) == 0
 	engineBack := diffTree(reading.Render)
 	side.EngineReadsBack = tree != nil && engineBack != nil && StripAnchorMarks(tree).Equal(engineBack)
@@ -67,6 +75,27 @@ func judge(dump diffDump, source *Node, reading diffRenderings) diffSide {
 // differs reports whether two renderings differ, one missing counting as a difference.
 func differs(base, head *string) bool {
 	return base == nil || head == nil || *base != *head
+}
+
+// linkedImages is each image under doc that holds a link of its own (imageLink), a link around
+// one whole image, in document order.
+func linkedImages(doc *Node) []*Node {
+	var images []*Node
+	if doc == nil {
+		return nil
+	}
+	Walk(doc, func(node *Node) bool {
+		if _, _, linked := imageLink(node); linked {
+			images = append(images, node)
+		}
+		return true
+	})
+	return images
+}
+
+// keepsLink reports whether kept holds image's `link` and `linkTitle`, each as image holds it.
+func keepsLink(image, kept *Node) bool {
+	return reflect.DeepEqual(image.Attrs["link"], kept.Attrs["link"]) && reflect.DeepEqual(image.Attrs["linkTitle"], kept.Attrs["linkTitle"])
 }
 
 // refusesItsRendering reports whether this revision refuses the write of markdown for the
@@ -213,6 +242,9 @@ func TestDifferentialCompare(t *testing.T) {
 			if len(side.dump.Panics) > 0 {
 				counts[name+" panics"]++
 			}
+			if side.dump.TreeFrom == "write" {
+				counts[name+" judged by the write's tree"]++
+			}
 		}
 		switch {
 		case base.correct && !head.correct:
@@ -221,6 +253,24 @@ func TestDifferentialCompare(t *testing.T) {
 			flag("misread", sides)
 		case !base.correct && head.correct:
 			flag("fixed", sides)
+		}
+		// The base reads a link around one whole image as the image alone, so it stores none of
+		// these documents correctly, and no gate that holds the head to the base sees a head that
+		// loses the link as the base does: such a document gates unless the head stores it
+		// correctly. Each image the engine reads with a link of its own is counted, and counted kept
+		// where the head stores its document correctly with that image's link and link title.
+		engineLinks := linkedImages(source)
+		counts["engine links a whole image"] += len(engineLinks)
+		if len(engineLinks) > 0 && !head.correct {
+			flag("head loses a whole-image link", sides)
+		}
+		if head.correct {
+			kept := linkedImages(head.tree)
+			for index, image := range engineLinks {
+				if index < len(kept) && keepsLink(image, kept[index]) {
+					counts["linked image kept"]++
+				}
+			}
 		}
 		// A fixed point base kept of a document it read otherwise than the editor is a misread kept
 		// stable; it is counted apart, and only one of a document base read as the editor gates.
@@ -292,9 +342,11 @@ func TestDifferentialCompare(t *testing.T) {
 		{"head panics in the gate's re-read of a refused write", "head panic in the gate's re-read", false},
 		{"lost fixed points (base reads the markdown as the engine and writes it back as read, head does not)", "lost fixed point", true},
 		{"newly refused by the writer (base stores, head refuses the rendering it would store)", "newly refused by the writer", false},
+		{"newly refused (base stores, head does not, other than newly refused by the writer)", "newly refused", false},
 		{"engine readings Go's schema refuses (FromJSON cannot hold what the engine read)", "engine reading Go's schema refuses", false},
 		{"display readings unlike the read-only engine's (the head alone, block ids ignored)", "display differs from the read-only engine", false},
 		{"version readings unlike the editing engine's (the head alone, block ids ignored)", "version differs from the editing engine", false},
+		{"head loses a whole-image link (the engine reads an image with a link of its own, the head does not store the document correctly)", "head loses a whole-image link", false},
 	}
 	for _, line := range gates {
 		if renderingReported && line.rendering {
@@ -309,7 +361,9 @@ func TestDifferentialCompare(t *testing.T) {
 	}
 	for _, line := range []struct{ label, key string }{
 		{"refused by the writer (head reads it as the engine, and refuses the rendering it would store)", "refused by the writer"},
-		{"newly refused (base stores, head does not, other than newly refused by the writer)", "newly refused"},
+		{"judged by the write's tree (documents Parse refuses and the head's ParseForWrite takes, judged by what it reads)", "head judged by the write's tree"},
+		{"engine links a whole image (images, not documents: each the engine reads with a link of its own)", "engine links a whole image"},
+		{"linked image kept (images: each of those in a document the head stores correctly, with its link and link title)", "linked image kept"},
 	} {
 		reportCount(line.label, line.key)
 	}

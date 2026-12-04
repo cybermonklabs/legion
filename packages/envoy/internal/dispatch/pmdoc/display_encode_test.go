@@ -80,6 +80,33 @@ func TestTheDisplayEncodingWritesATypedBlockWhole(t *testing.T) {
 	}
 }
 
+// The display wire of an image (INFRA-7437 decision 8): a picture no link holds whole carries
+// neither `link` nor `linkTitle`, so its bytes are those the base (18e1543c) answers for the same
+// text, captured there; a linked one carries its `link`, and its `linkTitle` where it has one.
+// Both readings of a document, the latest and a past version's, are held to it.
+func TestTheDisplayWireOfAnImage(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ markdown, want string }{
+		{"![x](i.png)\n", `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"image","attrs":{"alt":"x","src":"i.png","title":null}}]}]}`},
+		{"![x](i.png \"t\")\n", `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"image","attrs":{"alt":"x","src":"i.png","title":"t"}}]}]}`},
+		{"[![x](i.png \"t\")](https://u.com \"lt\")\n", `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"image","attrs":{"alt":"x","link":"https://u.com","linkTitle":"lt","src":"i.png","title":"t"}}]}]}`},
+		{"[![x](i.png)](https://u.com)\n", `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"image","attrs":{"alt":"x","link":"https://u.com","src":"i.png","title":null}}]}]}`},
+	} {
+		for _, mode := range []DisplayMode{DisplayLatest, DisplayVersion} {
+			encoded, err := json.Marshal(ReadForDisplay(test.markdown, mode).toDisplayJSON())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(encoded) != test.want {
+				t.Errorf("the display wire of %q in mode %d is\n\t%s\nwant\n\t%s", test.markdown, mode, encoded, test.want)
+			}
+		}
+		if wire := DisplayJSON(test.markdown, DisplayLatest); string(wire) != test.want {
+			t.Errorf("DisplayJSON(%q) = %s, want %s", test.markdown, wire, test.want)
+		}
+	}
+}
+
 // displayEncodingCorpus is every document both corpora hold: the writer's and the display
 // read's own.
 func displayEncodingCorpus(t *testing.T) []string {

@@ -1,8 +1,9 @@
-import { beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import type { OfferedReference } from "@legion/proof-editor";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { Window as HappyDOMWindow } from "happy-dom";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -682,6 +683,143 @@ test("a click on a person in a document opens nothing and keeps the reader's pla
     await user.click(anchor);
     expect(within(view.container).getByTestId("current-location").textContent).toBe(at);
   } finally {
+    view.unmount();
+  }
+});
+
+/** The past version with `html` drawn in its editor, as the editor draws a linked picture: the
+ *  schema's anchor around the picture, or around a Dispatch picture's wrapper. */
+async function versionDrawing(html: string) {
+  const rendered = renderVersion();
+  await waitFor(() => expect(rendered.editors).toHaveLength(1));
+  const root = rendered.editors[0]?.root;
+  if (root === undefined) throw new Error("editor root missing");
+  act(() => {
+    root.innerHTML = html;
+  });
+  const route = () => within(rendered.view.container).getByTestId("current-route").textContent;
+  return { ...rendered, root, route };
+}
+
+/**
+ * A click dispatched as the browser dispatches it after a press and a release on `target`, which
+ * leaves the page's selection as the press made it; answers whether the page's handlers took it
+ * (`defaultPrevented`). happy-dom follows a link as the click passes its anchor on the way up
+ * (`HTMLAnchorElement.dispatchEvent`, `window.open(href, "_self")`), before a handler above the
+ * anchor - React's, at the root - can take it, where a browser follows one only once the whole
+ * dispatch is done. So the test window is put back where it was, or every later row would run
+ * off the origin its answers are for.
+ */
+function click(target: Element, modifiers: MouseEventInit = {}): boolean {
+  const event = new MouseEvent("click", {
+    bubbles: true,
+    button: 0,
+    cancelable: true,
+    ...modifiers,
+  });
+  const page = window.location.href;
+  try {
+    act(() => {
+      target.dispatchEvent(event);
+    });
+  } finally {
+    if (window.location.href !== page) {
+      (window as unknown as HappyDOMWindow).happyDOM.setURL(page);
+    }
+  }
+  return event.defaultPrevented;
+}
+
+/** Selects `node` whole, as ProseMirror's node selection of a picture leaves the page's selection. */
+function selectWhole(node: Node): void {
+  const range = document.createRange();
+  range.selectNode(node);
+  window.getSelection()?.removeAllRanges();
+  window.getSelection()?.addRange(range);
+}
+
+const LINKED_PICTURES =
+  '<p><a href="" data-dispatch-href="dispatch://CORE-2"><img alt="badge" src="https://example.com/b.png"></a> ' +
+  '<a href="" data-dispatch-href="dispatch://CORE-2"><span data-dispatch-doc-picture="dispatch://CORE-1/artifact/shot-png@v1"><span>CORE-1 shot-png</span></span></a> ' +
+  '<a href="https://u.com"><img alt="web" src="https://example.com/w.png"></a> ' +
+  'See <a href="" data-dispatch-href="dispatch://CORE-2">the issue</a>.</p>';
+
+test("a plain click on a picture inside a dispatch:// link opens it though the press selected the picture", async () => {
+  for (const selector of ['img[alt="badge"]', "[data-dispatch-doc-picture] span"]) {
+    const { root, route, view } = await versionDrawing(LINKED_PICTURES);
+    try {
+      const picture = root.querySelector(selector);
+      if (picture === null) throw new Error(`no ${selector}`);
+      selectWhole(picture.closest("a") ?? picture);
+      expect(window.getSelection()?.isCollapsed).toBe(false);
+      expect(click(picture), selector).toBe(true);
+      await waitFor(() => expect(route(), selector).toBe("/issues/CORE-2"));
+    } finally {
+      window.getSelection()?.removeAllRanges();
+      view.unmount();
+    }
+  }
+});
+
+test("a Ctrl or Cmd click on a picture inside a dispatch:// link opens the issue in a new tab and leaves the page where it is", async () => {
+  const open = spyOn(window, "open").mockImplementation(() => null);
+  const { root, route, view } = await versionDrawing(LINKED_PICTURES);
+  try {
+    const picture = root.querySelector('img[alt="badge"]');
+    if (picture === null) throw new Error("no picture");
+    for (const modifiers of [{ ctrlKey: true }, { metaKey: true }]) {
+      expect(click(picture, modifiers)).toBe(true);
+    }
+    expect(open.mock.calls).toEqual([
+      ["/issues/CORE-2", "_blank", "noopener,noreferrer"],
+      ["/issues/CORE-2", "_blank", "noopener,noreferrer"],
+    ]);
+    expect(route()).toBe("/");
+  } finally {
+    open.mockRestore();
+    view.unmount();
+  }
+});
+
+test("a plain click on a picture inside a web link follows nothing: the page's link handler has it", async () => {
+  const open = spyOn(window, "open").mockImplementation(() => null);
+  const { root, route, view } = await versionDrawing(LINKED_PICTURES);
+  try {
+    const picture = root.querySelector('img[alt="web"]');
+    if (picture === null) throw new Error("no picture");
+    expect(click(picture)).toBe(true);
+    expect(open).not.toHaveBeenCalled();
+    expect(route()).toBe("/");
+  } finally {
+    open.mockRestore();
+    view.unmount();
+  }
+});
+
+test("a dispatch:// text link keeps its handling: a drag that ends on it and a modified click on it open nothing here", async () => {
+  const open = spyOn(window, "open").mockImplementation(() => null);
+  const { root, route, view } = await versionDrawing(LINKED_PICTURES);
+  try {
+    const words = root.querySelector(
+      'a[data-dispatch-href="dispatch://CORE-2"]:not(:has(img, span))'
+    );
+    if (words === null) throw new Error("no text link");
+    // A drag selection from the words before the link into its own words.
+    const range = document.createRange();
+    range.setStart(words.previousSibling ?? root, 1);
+    range.setEnd(words.firstChild ?? words, 3);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    expect(click(words)).toBe(false);
+    window.getSelection()?.removeAllRanges();
+    for (const modifiers of [{ ctrlKey: true }, { metaKey: true }]) {
+      expect(click(words, modifiers)).toBe(false);
+    }
+    expect(open).not.toHaveBeenCalled();
+    expect(route()).toBe("/");
+  } finally {
+    window.getSelection()?.removeAllRanges();
+    open.mockRestore();
     view.unmount();
   }
 });

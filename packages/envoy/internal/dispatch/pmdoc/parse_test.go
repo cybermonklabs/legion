@@ -181,28 +181,88 @@ func TestParseReadsAFootnoteDefinitionInsideATypedBlockAsTheBrowserDoes(t *testi
 	}
 }
 
-// A linked image is read as the browser editor stores it: the image without the link, which the
-// editor's store keeps on text alone (LEGION-365). A refusal would leave a document the editor
-// holds unsavable, so the link's text around the image keeps its link and the write is taken.
-func TestParseReadsALinkedImageAsTheEditorStoresIt(t *testing.T) {
+// A link around one whole image, a README badge, is read as the browser editor stores it
+// (INFRA-7437 decision 7, linkedImage): the image, holding the link's address and title as its own
+// `link` and `linkTitle`, with no link mark, rendered back as it was written. A mark around the
+// link keeps the link and drops the mark. Every other shape of a link and an image is stored as
+// the base stores it, the image without the link: each such row's bytes were captured by running
+// it at the base (18e1543c). The rule holds in every parse, so Parse and the display read read
+// what the write reads.
+func TestParseKeepsALinkedImagesLink(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct{ linked, stored string }{
-		{"[![x](i.png)](https://u.com)\n", "![x](i.png)\n"},
-		{"see [a ![x](i.png) b](https://u.com \"t\") now\n", "see [a ](https://u.com \"t\")![x](i.png)[ b](https://u.com \"t\") now\n"},
-		{"- **[![x](i.png)](https://u.com)**\n", "- ![x](i.png)\n"},
+	images := func(doc *Node) []*Node {
+		var found []*Node
+		Walk(doc, func(node *Node) bool {
+			if node.Type == "image" {
+				found = append(found, node)
+			}
+			return true
+		})
+		return found
+	}
+	for _, test := range []struct {
+		markdown, stored       string
+		link, linkTitle, title any
+	}{
+		{"[![x](i.png)](https://u.com \"t\")\n", "[![x](i.png)](https://u.com \"t\")\n", "https://u.com", "t", nil},
+		{"[![x](i.png)](https://u.com)\n", "[![x](i.png)](https://u.com)\n", "https://u.com", nil, nil},
+		{"[![x](i.png \"it\")](https://u.com)\n", "[![x](i.png \"it\")](https://u.com)\n", "https://u.com", nil, "it"},
+		{"[![x](i.png)](https://u.com \"lt\")\n", "[![x](i.png)](https://u.com \"lt\")\n", "https://u.com", "lt", nil},
+		{"[![x](i.png \"it\")](https://u.com \"lt\")\n", "[![x](i.png \"it\")](https://u.com \"lt\")\n", "https://u.com", "lt", "it"},
+		// The destination is decoded as a text link's href is.
+		{"[![x](i.png)](https://u.com/a\\_b?c=1&amp;d)\n", "[![x](i.png)](https://u.com/a_b?c=1&d)\n", "https://u.com/a_b?c=1&d", nil, nil},
+		{"- **[![x](i.png)](https://u.com)**\n", "- [![x](i.png)](https://u.com)\n", "https://u.com", nil, nil},
 	} {
-		got, err := ParseForWrite(test.linked, nil)
+		got, err := ParseForWrite(test.markdown, nil)
 		if err != nil {
-			t.Errorf("ParseForWrite(%q) = %v, want the write taken", test.linked, err)
+			t.Errorf("ParseForWrite(%q) = %v, want the write taken", test.markdown, err)
 			continue
 		}
-		want, err := Parse(test.stored)
-		if err != nil {
-			t.Fatalf("Parse(%q): %v", test.stored, err)
+		found := images(got)
+		if len(found) != 1 {
+			t.Errorf("ParseForWrite(%q) holds %d images, want 1", test.markdown, len(found))
+			continue
 		}
-		if !got.Equal(want) {
-			markdown, _ := Render(got)
-			t.Errorf("ParseForWrite(%q) reads as %q, want what %q reads as", test.linked, markdown, test.stored)
+		image := found[0]
+		for name, want := range map[string]any{"link": test.link, "linkTitle": test.linkTitle, "title": test.title} {
+			if value := image.Attrs[name]; value != want {
+				t.Errorf("ParseForWrite(%q): the image's %s is %#v, want %#v", test.markdown, name, value, want)
+			}
+		}
+		if hasMark(got, "link") {
+			t.Errorf("ParseForWrite(%q) holds a link mark, want the link on the image alone", test.markdown)
+		}
+		if markdown, err := Render(got); err != nil || markdown != test.stored {
+			t.Errorf("Render(ParseForWrite(%q)) = %q, %v, want %q", test.markdown, markdown, err, test.stored)
+		}
+		if parsed, err := Parse(test.markdown); err != nil || !parsed.Equal(got) {
+			t.Errorf("Parse(%q) = %v, want what the write reads", test.markdown, err)
+		}
+		if shown := images(ReadForDisplay(test.markdown, DisplayLatest)); len(shown) != 1 || !attrsEqual(shown[0].Attrs, image.Attrs) {
+			t.Errorf("ReadForDisplay(%q) does not show the image the write reads", test.markdown)
+		}
+	}
+	for _, test := range []struct{ markdown, stored string }{
+		{"[a ![x](i.png) b](https://u.com)\n", "[a ](https://u.com)![x](i.png)[ b](https://u.com)\n"},
+		{"[ ![x](i.png) ](https://u.com)\n", "[ ](https://u.com)![x](i.png)[ ](https://u.com)\n"},
+		{"[**![x](i.png)**](https://u.com)\n", "![x](i.png)\n"},
+		{"[![x](i.png)]()\n", "![x](i.png)\n"},
+		{"[![x](i.png)](<>)\n", "![x](i.png)\n"},
+		{"![a [![x](i.png)](https://u.com) b](j.png)\n", "![a x b](j.png)\n"},
+		{"[![x](i.png)<https://u.test>](https://u.com)\n", "![x](i.png)https://u.test\n"},
+	} {
+		got, err := ParseForWrite(test.markdown, nil)
+		if err != nil {
+			t.Errorf("ParseForWrite(%q) = %v, want the write taken", test.markdown, err)
+			continue
+		}
+		for _, image := range images(got) {
+			if image.Attrs["link"] != nil || image.Attrs["linkTitle"] != nil {
+				t.Errorf("ParseForWrite(%q) reads an image with a link, %#v, want it as the base stores it", test.markdown, image.Attrs)
+			}
+		}
+		if markdown, err := Render(got); err != nil || markdown != test.stored {
+			t.Errorf("Render(ParseForWrite(%q)) = %q, %v, want the base's %q", test.markdown, markdown, err, test.stored)
 		}
 	}
 }

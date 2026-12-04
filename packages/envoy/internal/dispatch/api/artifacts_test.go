@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -245,6 +247,302 @@ func TestUploadArtifactJSONReturnsCanonicalMarkdown(t *testing.T) {
 	if document.Markdown != "# Architect spec\n" {
 		t.Fatalf("stored Markdown = %q, want canonical heading", document.Markdown)
 	}
+}
+
+// TestUploadArtifactJSONSpellsAReferenceLinkInline holds INFRA-7437 R1: an upload holding a
+// reference-style link and its definition answers 201 and stores the link spelled inline; the
+// stored document's markdown_tree and a comment's body_tree on the same text each draw a link
+// mark with the same href; and both the replacement round-trip and a replacement upload of the
+// same document with the same text produce the same canonical markdown.
+func TestUploadArtifactJSONSpellsAReferenceLinkInline(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createArtifactIssue(t, handler)
+	const (
+		content   = "See [text][ref].\n\n[ref]: https://example.com/a\n"
+		canonical = "See [text](https://example.com/a).\n"
+		wantHref  = "https://example.com/a"
+	)
+
+	uploadResponse := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+		"name": "ref-links.md", "content": content,
+	}, "alice")
+	if uploadResponse.Code != http.StatusCreated {
+		t.Fatalf("upload reference-link document: status=%d body=%s, want 201", uploadResponse.Code, uploadResponse.Body.String())
+	}
+	upload := decodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, uploadResponse)
+
+	textResponse := treesRequest(t, handler, "/api/v1/artifacts/"+upload.Artifact.ID+"/text", true)
+	document := decodeBody[struct {
+		Markdown string `json:"markdown"`
+	}](t, textResponse)
+	if document.Markdown != canonical {
+		t.Fatalf("stored Markdown = %q, want %q", document.Markdown, canonical)
+	}
+	docTreeRaw, ok := valueAt(t, textResponse, "markdown_tree")
+	if !ok {
+		t.Fatalf("GET /text with Dispatch-Trees: 1 carries no markdown_tree: %s", textResponse.Body.String())
+	}
+	assertTreeHasLink(t, "markdown_tree", docTreeRaw, "text", wantHref)
+
+	commentBody, err := json.Marshal(map[string]string{"body": content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	commentReq := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", bytes.NewReader(commentBody))
+	commentReq.Header.Set("Content-Type", "application/json")
+	commentReq.Header.Set("X-Dispatch-User", "alice")
+	commentReq.Header.Set("Dispatch-Trees", "1")
+	commentResponse := httptest.NewRecorder()
+	handler.ServeHTTP(commentResponse, commentReq)
+	if commentResponse.Code != http.StatusCreated {
+		t.Fatalf("POST comment: status=%d body=%s, want 201", commentResponse.Code, commentResponse.Body.String())
+	}
+	commentTreeRaw, ok := valueAt(t, commentResponse, "body_tree")
+	if !ok {
+		t.Fatalf("POST comment with Dispatch-Trees: 1 carries no body_tree: %s", commentResponse.Body.String())
+	}
+	assertTreeHasLink(t, "body_tree", commentTreeRaw, "text", wantHref)
+
+	roundTrip := dispatchRequest(t, handler, http.MethodPost, "/api/v1/markdown/round-trip", map[string]any{
+		"markdown": content,
+	}, "alice")
+	if roundTrip.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/markdown/round-trip: status=%d body=%s, want 200", roundTrip.Code, roundTrip.Body.String())
+	}
+	if got := decodeBody[struct {
+		Markdown string `json:"markdown"`
+	}](t, roundTrip).Markdown; got != canonical {
+		t.Fatalf("round-trip replacement markdown = %q, want %q", got, canonical)
+	}
+
+	artifactsPath := "/api/v1/issues/" + issue.Key + "/artifacts"
+	replacement := dispatchRequest(t, handler, http.MethodPost, artifactsPath, map[string]any{
+		"name":         "ref-links.md",
+		"content":      content,
+		"precondition": uploadBaseNamed(t, handler, artifactsPath, "ref-links.md"),
+	}, "alice")
+	if replacement.Code != http.StatusCreated {
+		t.Fatalf("replacement upload of ref-links.md: status=%d body=%s, want 201", replacement.Code, replacement.Body.String())
+	}
+	afterReplace := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+upload.Artifact.ID+"/text", nil, "alice")
+	if afterReplace.Code != http.StatusOK {
+		t.Fatalf("GET /text after replacement: status=%d body=%s, want 200", afterReplace.Code, afterReplace.Body.String())
+	}
+	if got := decodeBody[struct {
+		Markdown string `json:"markdown"`
+	}](t, afterReplace).Markdown; got != canonical {
+		t.Fatalf("stored Markdown after replacement = %q, want %q", got, canonical)
+	}
+}
+
+func assertTreeHasLink(t *testing.T, label string, raw json.RawMessage, text, wantHref string) {
+	t.Helper()
+	type treeMark struct {
+		Type  string         `json:"type"`
+		Attrs map[string]any `json:"attrs"`
+	}
+	type treeNode struct {
+		Type    string     `json:"type"`
+		Text    string     `json:"text"`
+		Marks   []treeMark `json:"marks"`
+		Content []treeNode `json:"content"`
+	}
+	var root treeNode
+	if err := json.Unmarshal(raw, &root); err != nil {
+		t.Fatalf("%s: decode tree %s: %v", label, raw, err)
+	}
+	found := false
+	var walk func(treeNode)
+	walk = func(node treeNode) {
+		if node.Type == "text" && node.Text == text {
+			for _, mark := range node.Marks {
+				if mark.Type == "link" && mark.Attrs["href"] == wantHref {
+					found = true
+				}
+			}
+		}
+		for _, child := range node.Content {
+			walk(child)
+		}
+	}
+	walk(root)
+	if !found {
+		t.Fatalf("%s has no text node %q carrying a link mark with href %q: %s", label, text, wantHref, raw)
+	}
+}
+
+// TestUploadArtifactJSONKeepsALinkedImagesLink holds INFRA-7437 R2: an upload of a link around one
+// whole image reads back from /text unchanged, and the document's markdown_tree draws the image
+// with the link's address and title as its `link` and `linkTitle`. The control, a link around text
+// and an image, reads back as the base (18e1543c) reads it back, the image without the link; that
+// text was captured by running this row there. At the base the first upload reads back
+// `![x](i.png)`.
+func TestUploadArtifactJSONKeepsALinkedImagesLink(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createArtifactIssue(t, handler)
+	for _, test := range []struct{ name, content, stored string }{
+		{"linked-image.md", "[![x](i.png)](https://u.com \"t\")\n", "[![x](i.png)](https://u.com \"t\")\n"},
+		{"linked-text-and-image.md", "[a ![x](i.png) b](https://u.com)\n", "[a ](https://u.com)![x](i.png)[ b](https://u.com)\n"},
+	} {
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+			"name": test.name, "content": test.content,
+		}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("upload %s: status=%d body=%s, want 201", test.name, response.Code, response.Body.String())
+		}
+		upload := decodeBody[struct {
+			Artifact model.Artifact `json:"artifact"`
+		}](t, response)
+		text := treesRequest(t, handler, "/api/v1/artifacts/"+upload.Artifact.ID+"/text", true)
+		if text.Code != http.StatusOK {
+			t.Fatalf("read %s: status=%d body=%s", test.name, text.Code, text.Body.String())
+		}
+		if got := decodeBody[struct {
+			Markdown string `json:"markdown"`
+		}](t, text).Markdown; got != test.stored {
+			t.Errorf("%s: stored Markdown = %q, want %q", test.name, got, test.stored)
+		}
+		if test.name != "linked-image.md" {
+			continue
+		}
+		tree, ok := valueAt(t, text, "markdown_tree")
+		if !ok {
+			t.Fatalf("GET /text with Dispatch-Trees: 1 carries no markdown_tree: %s", text.Body.String())
+		}
+		if !strings.Contains(string(tree), `"link":"https://u.com"`) || !strings.Contains(string(tree), `"linkTitle":"t"`) {
+			t.Errorf("markdown_tree %s draws no image with link https://u.com and linkTitle t", tree)
+		}
+	}
+}
+
+// TestALargeDocumentThatKeepsItsLinksIsStoredAsTheBaseStoresIt holds INFRA-7437 decision 17: a
+// linked image now keeps its link, which the base (84720ebc) drops, and no write the base takes is
+// refused for it. A write whose rendering with its images' links passes what one document may hold,
+// by its bytes or by its elements, where its rendering without them fits, is stored as the base
+// stores it, every image without its link: an upload of a new document, an upload over a document,
+// and an edit. Each stored text is the head's own base form of the write (pmdoc.BaseForm) and the
+// text written in the row, which running each row's markdown through ParseForWrite and Render at
+// the base gives byte for byte. An upload past the bound in either form is refused 413
+// CAP_EXCEEDED in the base's words, and an upload of linked images that fits with its links keeps
+// every link. At the base every row but the last passes, since the base stores each image without
+// its link; at 2c510179 the bound refuses the first four 413, and refuses the fifth in the words of
+// its rendering with the link.
+func TestALargeDocumentThatKeepsItsLinksIsStoredAsTheBaseStoresIt(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createArtifactIssue(t, handler)
+	upload := func(t *testing.T, name, markdown string) *httptest.ResponseRecorder {
+		return multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": name}, name, "text/markdown", []byte(markdown), "alice")
+	}
+	uploaded := func(t *testing.T, name, markdown string) string {
+		t.Helper()
+		response := upload(t, name, markdown)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("upload %s of %d bytes: status=%d body=%.400s, want 201", name, len(markdown), response.Code, response.Body.String())
+		}
+		return decodeBody[struct {
+			Artifact model.Artifact `json:"artifact"`
+		}](t, response).Artifact.ID
+	}
+	// baseForm is the text the head's own base form of markdown renders: the tree its write parse
+	// reads without any image's link (pmdoc.BaseForm). It checks the bound the row turns on: the
+	// markdown is one an upload may send, its rendering with the links passes what a document may
+	// hold, and its rendering without them fits.
+	baseForm := func(t *testing.T, markdown string) string {
+		t.Helper()
+		tree, err := pmdoc.ParseForWrite(markdown, nil)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		head, err := pmdoc.Render(tree)
+		if err != nil {
+			t.Fatalf("render: %v", err)
+		}
+		base, err := pmdoc.Render(pmdoc.BaseForm.Tree(tree))
+		if err != nil {
+			t.Fatalf("render the base's form: %v", err)
+		}
+		sent, kept, dropped := pmdoc.MeasureDocument(markdown), pmdoc.MeasureDocument(head), pmdoc.MeasureDocument(base)
+		if sent.TooLong() || sent.TooHeavy() || !kept.TooLong() && !kept.TooHeavy() || dropped.TooLong() || dropped.TooHeavy() {
+			t.Fatalf("sent %+v, rendered %+v with its links and %+v without, want only the rendering with its links past a bound", sent, kept, dropped)
+		}
+		return base
+	}
+	// A destination's `\&amp;` is the text `&amp;`, which the renderer writes `&amp;amp;` so that it
+	// reads back as that text: six bytes sent are nine stored with the link.
+	escaped := strings.Repeat(`\&amp;`, 1000)
+	linkedImages := func(count int, destination string) string {
+		return strings.Repeat("[![](i)]("+destination+")\n\n", count)
+	}
+	pictures := func(count int) string { return strings.Repeat("![](i)\n\n", count) }
+	for _, test := range []struct {
+		name, markdown, stored string
+		over                   bool
+	}{
+		// 703,404 bytes sent, 1,054,403 rendered with the links, 935 without.
+		{"bytes.md", linkedImages(117, escaped), strings.TrimSuffix(pictures(117), "\n"), false},
+		// The same over a document that holds a line of text.
+		{"replaced.md", linkedImages(117, escaped), strings.TrimSuffix(pictures(117), "\n"), true},
+		// 9,320 linked images beside 64 paragraphs of `a_`, whose `_` the rendering escapes: 65,496
+		// elements sent, 65,560 rendered with the links, 56,240 without.
+		{"elements.md", linkedImages(9320, "v") + strings.Repeat("a_\n\n", 64), pictures(9320) + strings.TrimSuffix(strings.Repeat("a\\_\n\n", 64), "\n"), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if want := baseForm(t, test.markdown); want != test.stored {
+				t.Fatalf("the head's base form renders %d bytes, want the base's %d", len(want), len(test.stored))
+			}
+			if test.over {
+				uploaded(t, test.name, "A line of text.\n")
+			}
+			id := uploaded(t, test.name, test.markdown)
+			if got := documentMarkdown(t, handler, id); got != test.stored {
+				t.Errorf("/text reads %d bytes opening %.80q, want the base's %d bytes opening %.80q", len(got), got, len(test.stored), test.stored)
+			}
+		})
+	}
+
+	// 104 linked images take a document to 937,247 bytes with their links, which it holds; an edit
+	// adding 150,000 bytes of prose takes it to 1,087,248 with them and 150,832 without.
+	t.Run("an edit", func(t *testing.T) {
+		prose := strings.TrimSpace(strings.Repeat("word ", 30_000))
+		edited := uploaded(t, "edited.md", linkedImages(104, escaped))
+		if got, want := documentMarkdown(t, handler, edited), strings.TrimSuffix(linkedImages(104, strings.ReplaceAll(escaped, `\&amp;`, "&amp;amp;")), "\n"); got != want {
+			t.Fatalf("the document of linked images reads %d bytes, want its links' %d", len(got), len(want))
+		}
+		stored := pictures(104) + prose + "\n"
+		if want := baseForm(t, linkedImages(104, escaped)+prose+"\n"); want != stored {
+			t.Fatalf("the head's base form renders %d bytes, want the base's %d", len(want), len(stored))
+		}
+		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+edited+"/edits", map[string]any{
+			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": prose}},
+		}, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("the edit past the bound with the links: status=%d body=%.400s, want 200", response.Code, response.Body.String())
+		}
+		if got := documentMarkdown(t, handler, edited); got != stored {
+			t.Errorf("after the edit /text reads %d bytes opening %.80q, want the base's %d bytes opening %.80q", len(got), got, len(stored), stored)
+		}
+	})
+
+	// 16,000 headings and a linked image: 1,040,013 bytes sent, 1,056,012 rendered with the link and
+	// 1,056,007 without, which the base refuses in those words.
+	t.Run("past the bound either way", func(t *testing.T) {
+		heading := "# " + strings.Repeat("a", 62) + "\n"
+		if response := upload(t, "past.md", strings.Repeat(heading, 16_000)+"\n[![](i)](v)\n"); !refusedTooLarge(t, response) ||
+			!strings.Contains(response.Body.String(), "this change would make the document's markdown 1056007 bytes") {
+			t.Fatalf("status=%d body=%.400s, want 413 CAP_EXCEEDED naming the base's 1,056,007 bytes", response.Code, response.Body.String())
+		}
+	})
+
+	t.Run("linked images that fit", func(t *testing.T) {
+		kept := "[![x](i.png)](https://u.com/a \"t\")\n\n[![](j.png)](https://u.com/b)\n"
+		if got := documentMarkdown(t, handler, uploaded(t, "kept.md", kept)); got != kept {
+			t.Errorf("/text reads %q, want every link kept: %q", got, kept)
+		}
+	})
 }
 
 func TestUploadRejectsMarkdownOutsideProofSchema(t *testing.T) {

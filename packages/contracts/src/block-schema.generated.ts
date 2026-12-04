@@ -5,10 +5,10 @@
  * packages/envoy/internal/dispatch/pmdoc/schema/blocks.json, the one block schema the document
  * service embeds, serves at GET /api/v1/schema/blocks, and holds every stored document to: the
  * nodes and marks of the Proof schema and the typed blocks Dispatch adds to them. Every element of
- * it - a node, a mark, a typed block, a typed block's attribute, an enum attribute's choice - may
- * say from which schema version a build reads it (`since`) and from which a build may create it
- * (`creatable_since`). A build reads every element its manifest declares and creates those whose
- * `creatable_since` is at most `version`.
+ * it - a node, a node's attribute, a mark, a typed block, a typed block's attribute, an enum
+ * attribute's choice - may say from which schema version a build reads it (`since`) and from which
+ * a build may create it (`creatable_since`). A build reads every element its manifest declares and
+ * creates those whose `creatable_since` is at most `version`.
  */
 export interface BlockSchema {
   /**
@@ -18,7 +18,7 @@ export interface BlockSchema {
   /**
    * Nodes is every node of the Proof schema. A manifest that predates element versions names none.
    */
-  readonly nodes?: readonly BlockSchemaElement[];
+  readonly nodes?: readonly BlockSchemaNode[];
   /**
    * Marks is every mark of the Proof schema. A manifest that predates element versions names none.
    */
@@ -119,21 +119,49 @@ export interface BlockAttributeSchema {
 }
 
 /**
- * BlockSchemaElement is one node or one mark of the Proof schema, as the manifest names it.
+ * BlockSchemaNode is one node of the Proof schema, as the manifest names it.
  */
-export interface BlockSchemaElement {
+export interface BlockSchemaNode {
   /**
-   * Name is the node's or the mark's type name.
+   * Name is the node's type name.
    */
   readonly name: string;
   /**
-   * Since is the schema version from which a build reads the node or the mark; 1 when the manifest
-   * names none.
+   * Since is the schema version from which a build reads the node; 1 when the manifest names none.
    */
   readonly since?: number;
   /**
-   * CreatableSince is the schema version from which a build creates the node or the mark; 1 when the
-   * manifest names none.
+   * CreatableSince is the schema version from which a build creates the node; 1 when the manifest
+   * names none.
+   */
+  readonly creatable_since?: number;
+  /**
+   * AttributeVersions is the versions of each attribute of the node that has some, by the attribute's
+   * name, as an enum attribute's choices carry theirs: an attribute a later release adds to a node
+   * the Proof schema already has, which an editor built before it does not know and drops from its
+   * copy of a document. An attribute the manifest gives no versions is read and created with its
+   * node. A document holds such an attribute where one of its nodes holds a value for it that is
+   * neither null nor the empty string, so a document whose nodes hold none needs no later version
+   * than the node does.
+   */
+  readonly attribute_versions?: Readonly<Record<string, BlockElementVersions>>;
+}
+
+/**
+ * BlockSchemaElement is one mark of the Proof schema, as the manifest names it.
+ */
+export interface BlockSchemaElement {
+  /**
+   * Name is the mark's type name.
+   */
+  readonly name: string;
+  /**
+   * Since is the schema version from which a build reads the mark; 1 when the manifest names none.
+   */
+  readonly since?: number;
+  /**
+   * CreatableSince is the schema version from which a build creates the mark; 1 when the manifest
+   * names none.
    */
   readonly creatable_since?: number;
 }

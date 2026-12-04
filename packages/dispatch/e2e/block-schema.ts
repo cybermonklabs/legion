@@ -183,8 +183,9 @@ export async function processStartTimes(): Promise<string> {
 }
 
 /** The block type this build reads and does not create yet: blocks.json declares `plan_role`
- *  read from version 13 and created only from version 14, and migration 20261201075933 writes
- *  those numbers on its type node, so a write that adds one is refused at this build. */
+ *  read from version 13 and created only from version 15, and migrations 20261201075933 and
+ *  20261204005611 write those numbers on its type node, so a write that adds one is refused at
+ *  this build. */
 const STAGED_TYPE = "plan_role";
 
 /** What this build's Dispatch says of a write that adds a `plan_role` block to a document that
@@ -198,8 +199,8 @@ function stagedCreatableSince(schema: BlockSchema): number | undefined {
   return staged === undefined ? undefined : (staged.creatable_since ?? 1);
 }
 
-/** The creatable_since the store ships `plan_role` with: blocks.json's, which migration
- *  20261201075933 copies onto the type's node. */
+/** The creatable_since the store ships `plan_role` with: blocks.json's, which migrations
+ *  20261201075933 and 20261204005611 copy onto the type's node. */
 export function shippedStagedCreatableSince(): number {
   const since = stagedCreatableSince(shippedSchema);
   if (since === undefined) {

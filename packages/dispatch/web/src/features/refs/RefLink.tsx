@@ -726,9 +726,12 @@ function portalHost(link: HTMLElement): { host: HTMLElement; wordsKept: boolean 
  * keeps its words; one to another origin of this Dispatch - a project's board, say - opens on the
  * origin the page is on (`hereHref`), where the reader holds a session, and any other is left
  * untouched. So is a picture's link (`data-dispatch-picture`, the engine's
- * `pictureSerializer`), whose content is a `DispatchPicture` rather than a title. A person's
- * reference, which opens no page, becomes a `<span>` the portal draws their login into, or its
- * words where its author wrote their own.
+ * `pictureSerializer`), whose content is a `DispatchPicture` rather than a title. A link its
+ * author put around a picture - a picture on another website, or a Dispatch picture's placeholder
+ * - keeps the picture: it gets its route's path and `data-dispatch-ref` and no portal, and where
+ * its route opens no page it is the picture alone. A person's reference, which opens no page,
+ * becomes a `<span>` the portal draws their login into, or its words where its author wrote their
+ * own.
  *
  * Before it empties an anchor's words for the portal, it notes which of them a search mark inside
  * it covers (`ReferenceAnchor.marked`, `markedStretches`), so `RefLink` can draw the server's
@@ -789,6 +792,21 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
       const here = hereHref(shown);
       if (here !== shown) {
         anchor.setAttribute("href", here);
+      }
+      continue;
+    }
+    // A link around a picture (the engine's drawing of a linked image, `[![x](i.png)](dispatch://
+    // CORE-1)`, or the placeholder of a Dispatch picture inside one) is the picture: it has no
+    // words for a title to stand in, so it keeps what it holds and takes no portal. It opens what
+    // its address names, as every reference does, and where that is no page of this dashboard (a
+    // person) the picture stays with no link around it.
+    if (anchor.querySelector("img, [data-dispatch-picture]") !== null) {
+      const path = referenceHref(route);
+      if (path === undefined) {
+        anchor.replaceWith(...anchor.childNodes);
+      } else {
+        anchor.setAttribute("href", path);
+        anchor.setAttribute("data-dispatch-ref", buildDispatchReference(route));
       }
       continue;
     }

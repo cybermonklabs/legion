@@ -125,6 +125,7 @@
         "!packages/proof-editor/src/document-json.ts",
         "!packages/proof-editor/src/editor/schema/dom-attributes.ts",
         "!packages/proof-editor/src/editor/schema/leaf-marks.ts",
+        "!packages/proof-editor/src/editor/schema/linked-image.ts",
         "!packages/proof-editor/src/nested-links.ts",
         "!packages/proof-editor/src/whole-addresses.ts",
         "!packages/proof-editor/src/without-empty-texts.ts",

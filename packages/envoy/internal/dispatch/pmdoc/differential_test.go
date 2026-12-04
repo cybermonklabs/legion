@@ -22,9 +22,17 @@ import (
 // diffDump is one revision's record of one document.
 type diffDump struct {
 	ID string `json:"id"`
-	// Tree is what Parse reads the document as, block ids dropped; Parse is its refusal.
+	// Tree is the tree the document is judged by, block ids dropped, and TreeFrom the parse that
+	// gave it; Parse is Parse's refusal.
 	Tree  json.RawMessage `json:"tree,omitempty"`
 	Parse string          `json:"parse,omitempty"`
+	// TreeFrom is "parse" where Tree is what Parse reads the document as, and "write" where Parse
+	// refuses the document and Tree is what ParseForWrite reads it as. An upload stores what the
+	// write reads, and the document write parse alone takes some documents, one holding a link
+	// reference definition among them (it spells each use inline, INFRA-7437's plan, decision 2),
+	// so such a document is judged by what it is stored as, not as a document no revision stores.
+	// It is empty where neither parse reads the document.
+	TreeFrom string `json:"tree_from,omitempty"`
 	// Write is ParseForWrite's refusal: what an upload of the document is answered. Whether that
 	// refusal is of the rendering the document would be stored as is read from the error itself,
 	// by the head's own binary at the comparison (refusesItsRendering), since the dump is written
@@ -201,14 +209,20 @@ func TestDifferentialDump(t *testing.T) {
 			t.Fatalf("the engine's readings do not follow the corpus at %q", source.ID)
 		}
 		dump := diffDump{ID: source.ID}
-		var tree *Node
+		var tree, written *Node
 		SetBlockIDGenerator(counterBlockIDs())
 		if err := diffStep(&dump, "parse", func() (err error) { tree, err = Parse(source.MD); return err }); err != nil {
 			dump.Parse = err.Error()
 		}
 		SetBlockIDGenerator(counterBlockIDs())
-		if err := diffStep(&dump, "write", func() error { _, err := ParseForWrite(source.MD, nil); return err }); err != nil {
+		if err := diffStep(&dump, "write", func() (err error) { written, err = ParseForWrite(source.MD, nil); return err }); err != nil {
 			dump.Write = err.Error()
+		}
+		switch {
+		case tree != nil:
+			dump.TreeFrom = "parse"
+		case dump.Write == "" && written != nil:
+			tree, dump.TreeFrom = written, "write"
 		}
 		if tree != nil {
 			dump.Tree, _ = withoutBlockIDs(tree).JSON()

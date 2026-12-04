@@ -89,6 +89,46 @@ func TestParseRefusesACodeLanguageTheBrowserDecodes(t *testing.T) {
 			t.Errorf("Parse(%q) language = %v, want %q", markdown, got, language)
 		}
 	}
+	// A document's reads - the write parse and the read back of a rendering - read the language
+	// decoded, as the browser editor's parser does, and refuse none (INFRA-7437 R4-2).
+	for markdown, language := range map[string]string{
+		"```a\\*b\nx\n```\n":         "a*b",
+		"```a&amp;b\nx\n```\n":       "a&b",
+		"```a&#42;b\nx\n```\n":       "a*b",
+		"~~~a\\~b\nx\n~~~\n":         "a~b",
+		"```a&#10;b\nx\n```\n":       "a\nb",
+		"```a&#32;b\nx\n```\n":       "a b",
+		"~~~\\~~a`b\nx\n~~~\n":       "~~a`b",
+		"```&#9;go\nx\n```\n":        "\tgo",
+		"```a&#13;b\nx\n```\n":       "a\rb",
+		"```a\\\\*b\nx\n```\n":       `a\*b`,
+		"- ```q=1\\_x\n  y\n  ```\n": "q=1_x",
+	} {
+		for _, read := range []struct {
+			name  string
+			parse func(string) (*Node, error)
+		}{
+			{"ParseForWrite", func(markdown string) (*Node, error) { return ParseForWrite(markdown, nil) }},
+			{"ParseRendering", ParseRendering},
+		} {
+			doc, err := read.parse(markdown)
+			if err != nil {
+				t.Errorf("%s(%q) = %v, want it read", read.name, markdown, err)
+				continue
+			}
+			var got any
+			Walk(doc, func(node *Node) bool {
+				if node.Type == "code_block" {
+					got = node.Attrs["language"]
+					return false
+				}
+				return true
+			})
+			if got != language {
+				t.Errorf("%s(%q) language = %q, want %q", read.name, markdown, got, language)
+			}
+		}
+	}
 }
 
 // A paragraph line the browser editor's parser opens a block of HTML on, where goldmark's own

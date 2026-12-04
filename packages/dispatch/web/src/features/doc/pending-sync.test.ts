@@ -615,6 +615,100 @@ test("a stale row does not let a later row from the same lost history through", 
   expect(states.at(-1)?.rebuiltAt).toBeDefined();
 });
 
+/** A server document holding one paragraph: the text "See " and then a linked image, with its
+ *  link and link title as this build's editor writes them on the image element. */
+function serverWithLinkedImage(clientId: number): Y.Doc {
+  const server = new Y.Doc();
+  server.clientID = clientId;
+  const image = new Y.XmlElement("image");
+  image.setAttribute("src", "i.png");
+  image.setAttribute("alt", "x");
+  image.setAttribute("title", "t");
+  image.setAttribute("link", "https://u.com");
+  image.setAttribute("linkTitle", "lt");
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText("See "), image]);
+  server.getXmlFragment("prosemirror").insert(0, [paragraph]);
+  return server;
+}
+
+/** The image element of a document `serverWithLinkedImage` seeded. */
+function linkedImageOf(doc: Y.Doc): Y.XmlElement {
+  const paragraph = doc.getXmlFragment("prosemirror").get(0);
+  const image = paragraph instanceof Y.XmlElement ? paragraph.get(1) : undefined;
+  if (!(image instanceof Y.XmlElement) || image.nodeName !== "image") {
+    throw new Error("the document's paragraph holds its image second");
+  }
+  return image;
+}
+
+// An editor built before the image's link and link title, on Milkdown's stock image, builds the
+// image without either, and y-prosemirror (1.3.7, `updateYFragment`) removes from the element each
+// attribute its node lacks when it writes the paragraph back. Such a page is read-only once a
+// process of this build serves, but one that was writable can still save a row in the seconds
+// before the re-check closes its socket. A later writable page restores the rows other pages left:
+// it drops that row and reports it, and drops the row of the same client that builds on it, so
+// the stored link and link title stay. A row of this build's editor that edits the same paragraph
+// and keeps the link applies.
+test("a restored row that takes an image's link away is dropped with the rows built on it, and a row that keeps it applies", async () => {
+  const artifact = artifactId();
+  const server = serverWithLinkedImage(100);
+  const savedAt = Date.UTC(2026, 11, 4, 9, 15, 0, 0);
+  setSystemTime(savedAt);
+  try {
+    await savedChanges(
+      artifact,
+      server,
+      (browser) =>
+        browser.transact(() => {
+          paragraphText(browser).insert(4, "old ");
+          const image = linkedImageOf(browser);
+          image.removeAttribute("link");
+          image.removeAttribute("linkTitle");
+        }),
+      (browser) => paragraphText(browser).insert(8, "again ")
+    );
+  } finally {
+    setSystemTime();
+  }
+  await savedChanges(artifact, server, (browser) => paragraphText(browser).insert(4, "new "));
+  const { doc, states, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
+
+  await admit(sync, false);
+
+  const image = linkedImageOf(doc);
+  expect(image.getAttribute("link")).toBe("https://u.com");
+  expect(image.getAttribute("linkTitle")).toBe("lt");
+  expect(paragraphText(doc).toString()).toBe("See new ");
+  expect(doc.store.pendingStructs).toBeNull();
+  expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]]);
+  const reported = states.at(-1);
+  expect(reported?.count).toBe(1);
+  expect(reported?.rebuiltAt).toBe(savedAt);
+});
+
+// The judge refuses only the removal of a link from an image that still stands: a row that deletes a
+// linked image whole is a person's edit, and applies.
+test("a restored row that deletes a linked image whole applies", async () => {
+  const artifact = artifactId();
+  const server = serverWithLinkedImage(100);
+  await savedChanges(artifact, server, (browser) => {
+    const paragraph = browser.getXmlFragment("prosemirror").get(0);
+    if (!(paragraph instanceof Y.XmlElement)) {
+      throw new Error("the document's first block is a paragraph");
+    }
+    paragraph.delete(1, 1);
+  });
+  const { doc, states, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
+
+  await admit(sync, false);
+
+  const paragraph = doc.getXmlFragment("prosemirror").get(0);
+  expect(paragraph instanceof Y.XmlElement ? paragraph.toArray().length : -1).toBe(1);
+  expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]]);
+  expect(states.at(-1)?.rebuiltAt).toBeUndefined();
+});
+
 test("a first sync deletes every row it handled in one IndexedDB write", async () => {
   const artifact = artifactId();
   await savedEdit(artifact, serverWith("shared", 100), " stale");

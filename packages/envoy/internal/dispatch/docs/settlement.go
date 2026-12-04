@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/encoding"
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -104,6 +105,12 @@ type settlement struct {
 	snapshotCursor int64
 	// published are the events this settlement appended, published once its transaction commits.
 	published []model.Event
+	// repaired are the losses of each spelling repair this settlement wrote into the room
+	// (repairSpellings), capped those of the read it versions with no repair because the repair's
+	// update would pass the decode cap, and deferred says a read after its last repair round still
+	// held a loss, so it versions nothing and leaves the document owing a settlement.
+	repaired, capped []pmdoc.Loss
+	deferred         bool
 }
 
 // savedNothing reports whether this settlement wrote nothing that a later move of an approval
@@ -681,6 +688,14 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		}
 		st.versioned = versionRead.tree
 	}
+	// The read the version is rendered from writes each shape of the five writers that write
+	// their text as it stands, and that no markdown spells, in its nearest spelling (INFRA-7437
+	// R4): the room is brought to the tree that spelling reads back as before the version is
+	// rendered from it, and read again (repairSpellings).
+	versionRead, err := st.repairSpellings(ctx, versionRead)
+	if err != nil {
+		return settleDone, st.abandon(err)
+	}
 	// The version's authors, taken once the room's updates it holds are stored, and the head it
 	// records (doc_update_version), through which every one of them is stored. The head counts
 	// what this transaction has queued and not yet written (transactionHead): the settlement's
@@ -824,7 +839,10 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
-	versioning := contentChanged && !st.latest.holds(markdown)
+	// A settlement that deferred after its spelling repairs (repairSpellings) versions nothing: its
+	// read still holds a loss the room does not, and the settlement it arms after its commit
+	// versions the room once a read of it holds none.
+	versioning := contentChanged && !st.latest.holds(markdown) && !st.deferred
 	settledVersion := st.latest.Number
 	if versioning {
 		settledVersion++
@@ -861,12 +879,17 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	if st.issueClosed && !st.credit.actor.SameAs(SettlementActor) {
 		kept = &st.credit.actor
 	}
-	if st.issueClosed && kept == nil && st.savedNothing(versioning) {
+	switch {
+	case st.deferred:
+		// The document still owes the settlement this one leaves to the next.
+	case st.issueClosed && kept == nil && st.savedNothing(versioning):
 		if err := clearSettlementPendingRow(ctx, tx, room); err != nil {
 			return settleDone, st.abandon(err)
 		}
-	} else if err := clearSettlementPending(ctx, tx, room, kept); err != nil {
-		return settleDone, st.abandon(err)
+	default:
+		if err := clearSettlementPending(ctx, tx, room, kept); err != nil {
+			return settleDone, st.abandon(err)
+		}
 	}
 	if err := st.reconciliation.nameVersion(ctx, tx, room, st.owner, settledVersion); err != nil {
 		return settleDone, st.abandon(err)
@@ -982,6 +1005,17 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		s.events.Publish(event)
 	}
 	st.reconciliation.logCopiedBlocks(s.logger, room)
+	// One line for each loss the commit stored: each spelling repair's, and the read's it versioned
+	// with no repair where the repair's update would pass the decode cap (repairSpellings).
+	for _, loss := range st.repaired {
+		logLoss(s.logger, room, pathSettlementRepair, loss)
+	}
+	for _, loss := range st.capped {
+		logLoss(s.logger, room, pathSettlement, loss)
+	}
+	if st.deferred {
+		s.scheduleSettle(room)
+	}
 	// A copy of an ask this settlement retracted opens its own ask at its next settlement, which
 	// its pending row (reconcileAskBlocks, owedCopiesOf) also leaves to the resumption should this
 	// process stop first.
@@ -1012,4 +1046,252 @@ func (s *Service) settledEditNotice(ctx context.Context, tx pgx.Tx, room string,
 		return writeExec(ctx, tx, "delete the closed issue's document's edit notice", dropEditNotice, room)
 	}
 	return s.recordEditNotice(ctx, tx, room, version, authors, latest)
+}
+
+// settlementSpellingRounds is how many spelling repairs one settlement writes into its room before
+// it defers (repairSpellings).
+const settlementSpellingRounds = 2
+
+// repairSpellings brings the room to the tree the nearest spelling of read, the read its version is
+// rendered from, reads back as (INFRA-7437 R4): each shape of the five writers that write their
+// text as it stands that no markdown spells, and, where the rendering passes the document byte
+// bound and the fallbacks bring it within, each node a fallback took (settlementSpelling).
+// Settlement weighs nothing, so a rendering the fallbacks cannot bring within the bound is stored
+// in its faithful spelling, as the base stores its own past the bound. A read that holds no loss is
+// the read the version is rendered from. Otherwise the repair is computed, checked and written in
+// one transaction of the room's document (repairSpelling), stored, broadcast, and the room read
+// again, at an exact commit position, which a peer's edit can land in: that read is checked in turn.
+// Where the repair's update would pass the decode cap, it writes nothing, and the settlement
+// versions the read, whose rendering is its nearest spelling (capped). A round that finds a commit
+// landed after the state it read writes nothing and starts again from a read (restart). After
+// settlementSpellingRounds rounds whose following read still holds a loss, the settlement defers:
+// it versions nothing, commits the repairs it wrote, leaves the document owing a settlement and
+// arms one once it has committed (commitVersion).
+func (st *settlement) repairSpellings(ctx context.Context, read settlementRead) (settlementRead, error) {
+	s, room, tx, ledger := st.service, st.room, st.tx, st.ledger
+	for round := 0; ; round++ {
+		// A tree the renderer refuses is the version's own refusal (commitVersion).
+		if spelling, err := settlementSpelling(read.tree); err != nil || len(spelling.Losses) == 0 {
+			return read, nil
+		}
+		if round == settlementSpellingRounds {
+			st.deferred = true
+			return read, nil
+		}
+		var repair spellingRepair
+		slot, update, err := s.applySuppressed(ctx, room, st.doc, func(doc *crdt.Doc, origin any) error {
+			var repairErr error
+			repair, repairErr = st.repairSpelling(doc, origin)
+			return repairErr
+		})
+		st.keep(slot, update)
+		if err != nil {
+			return read, fmt.Errorf("write a document's spelling: %w", err)
+		}
+		if slot == nil && len(repair.capped) > 0 {
+			st.capped = repair.capped
+			return read, nil
+		}
+		if slot != nil {
+			if err := ledger.storeRepair(ctx, tx, room, st.cursor, update); err != nil {
+				return read, fmt.Errorf("store a document's spelling: %w", err)
+			}
+			if err := s.srv.BroadcastUpdate(ctx, room, update); err != nil {
+				return read, fmt.Errorf("broadcast a document's spelling: %w", err)
+			}
+			st.repaired = append(st.repaired, repair.written...)
+		}
+		if read, err = s.readSettlementTree(st.state, st.doc, room, s.afterSettleAuthorsTake, true); err != nil {
+			return read, err
+		}
+		if err := ledger.flushThrough(ctx, tx, room, read.point); err != nil {
+			return read, fmt.Errorf("store the room's updates through the settlement's spelled read: %w", err)
+		}
+		st.versioned = read.tree
+	}
+}
+
+// settlementSpelling is tree as settlement stores it (pmdoc.Spell): within the document byte bound
+// where the fallbacks bring it there, and in its faithful spelling otherwise.
+func settlementSpelling(tree *pmdoc.Node) (pmdoc.Spelling, error) {
+	valid, err := pmdoc.ValidateDocument(tree, "Spell")
+	if err != nil {
+		return pmdoc.Spelling{}, err
+	}
+	return pmdoc.Spell(valid, pmdoc.MaxDocumentBytes)
+}
+
+// spellingRepair is what one round of a settlement's spelling repair (repairSpelling) did: wrote
+// the repair (written, its losses), skipped it because its update would pass the decode cap
+// (capped, its losses, CauseDecodeCap), found a commit after the state it read and so wrote
+// nothing and starts again (restart), or found nothing to repair.
+type spellingRepair struct {
+	written, capped []pmdoc.Loss
+	restart         bool
+}
+
+// repairSpelling writes the spelling of doc's tree as it stands into doc, in one transaction, which
+// holds the document's lock that a peer's update takes too, so no peer lands between the read, the
+// check and the write: the tree is read inside it (treeOfTransaction) and spelled
+// (settlementSpelling).
+//
+// Before the transaction it opens an update log on doc (crdt.Doc.OpenUpdateLog) and then reads
+// doc's state vector and how many structs doc holds; inside it, it drains the log, which takes no
+// lock. The first transaction to commit after the log opened recorded doc's whole state just
+// before it as the log's base, and the log holds every update committed after it. A drain holding
+// any update says a commit landed after those reads, whose splits of runs the room already held no
+// count of its own structs shows: the round writes nothing and the settlement starts again from its
+// read (restart), a round of its two (repairSpellings). An empty drain says the reads are the
+// room's state at this transaction's start, the base itself, so the estimate is exact: the clock
+// sum plus the clocks a fresh write of each block the repair replaces takes (pmdoc.ItemCount),
+// which bounds the clocks after the repair from above. Where it is within the decode cap,
+// refuseUndecodable would pass the state without decoding it, and the repair is written
+// (pmdoc.Update). Where it passes the cap, the repair is judged by a sound bound of the structs the
+// room's next encode holds (repairBound) and written only where that is within the cap; otherwise
+// it writes nothing. The estimate never authorizes a loss: it only decides whether the bound is
+// computed. The log is closed as the round ends.
+func (st *settlement) repairSpelling(doc *crdt.Doc, origin any) (repair spellingRepair, err error) {
+	s, room := st.service, st.room
+	s.spellingRepairs.rounds.Add(1)
+	log := doc.OpenUpdateLog()
+	defer log.Close()
+	var clocks uint64
+	for _, clock := range doc.StateVector() {
+		clocks += clock
+	}
+	// The structs the room's own encoding writes (baseStructs): a whole V1 encode writes one struct
+	// for each the store holds (crdt encodeV1Locked), and merges each parked struct in beside it,
+	// with at most one skip struct before it.
+	structs := doc.StructCount() + 2*doc.PendingStats().Items
+	if s.afterSettleStateRead != nil {
+		s.afterSettleStateRead(room)
+	}
+	fragment := doc.GetXmlFragment(fragmentName)
+	err = doc.TransactE(func(txn *crdt.Transaction) error {
+		live, err := treeOfTransaction(txn, fragment)
+		if err != nil {
+			return err
+		}
+		spelling, err := settlementSpelling(live)
+		if err != nil || len(spelling.Losses) == 0 {
+			return nil
+		}
+		base, updates := log.Drain()
+		if len(updates) > 0 {
+			repair.restart = true
+			return nil
+		}
+		replaced := 0
+		for index, block := range spelling.Tree.Children {
+			if index < len(live.Children) && block == live.Children[index] {
+				continue
+			}
+			items, err := pmdoc.ItemCount(block)
+			if err != nil {
+				return err
+			}
+			replaced += items
+		}
+		if clocks+uint64(replaced) > maxUpdateItems {
+			s.spellingRepairs.bounds.Add(1)
+			bound, err := repairBound(base, structs, spelling.Tree)
+			if err != nil {
+				return err
+			}
+			if bound > maxUpdateItems {
+				repair.capped = repairPastTheEstimate(spelling)
+			}
+		}
+		if s.afterSettleRepairChecked != nil {
+			s.afterSettleRepairChecked(room)
+		}
+		if len(repair.capped) > 0 {
+			return nil
+		}
+		repair.written = spelling.Losses
+		return pmdoc.Update(txn, fragment, spelling.Tree)
+	}, origin)
+	return repair, err
+}
+
+// repairBound is a sound bound of the structs the room's next encode holds once the repair writing
+// tree is written, judged on base, the log's record of the room's own encoding at the repair's
+// transaction's start (crdt.UpdateLog), which an empty drain makes the room's state. It is the sum
+// of:
+//   - structs, the structs that encoding writes: the groups the decoder counts in it, which are
+//     the room's own and never a replay's - a replay joins runs the live document keeps apart (ygo
+//     crdt/clone.go);
+//   - the structs of the one update the repair writes into a probe holding base (newDocumentCopy),
+//     the same diff of the same tree on the same state the room's write makes (pmdoc.Update). The
+//     room writes it with its own client, which merges at least as many of those structs as the
+//     probe's fresh one does;
+//   - two for each range that update deletes, since a deletion inside a run splits it into at most
+//     three structs, and the update's delete set holds each range the repair deletes;
+//   - one for each place it inserts, since an insertion inside a run splits it once, and each place
+//     takes at least one of the update's structs, so that count bounds them.
+//
+// Neither a deleted range nor a place is checked for lying inside a run: ygo exposes no struct of a
+// document, so each is taken as splitting one, which the bound's slack holds.
+func repairBound(base []byte, structs int, tree *pmdoc.Node) (uint64, error) {
+	probe := newDocumentCopy()
+	if err := crdt.ApplyUpdateV1(probe, base, nil); err != nil {
+		return 0, fmt.Errorf("load the room's state into the repair's probe: %w", err)
+	}
+	var update []byte
+	stop := probe.OnUpdate(func(written []byte, _ any) { update = written })
+	fragment := probe.GetXmlFragment(fragmentName)
+	err := probe.TransactE(func(txn *crdt.Transaction) error {
+		return pmdoc.Update(txn, fragment, tree)
+	})
+	stop()
+	if err != nil {
+		return 0, fmt.Errorf("write the repair into its probe: %w", err)
+	}
+	if update == nil {
+		return uint64(structs), nil
+	}
+	written, err := updateStructs(update)
+	if err != nil {
+		return 0, err
+	}
+	ids, err := crdt.ContentIDsFromUpdateV1(update)
+	if err != nil {
+		return 0, fmt.Errorf("read the repair's delete set: %w", err)
+	}
+	var deleted uint64
+	for _, client := range ids.Deletes.Clients() {
+		deleted += uint64(len(ids.Deletes.Ranges(client)))
+	}
+	return uint64(structs) + 2*written + 2*deleted, nil
+}
+
+// updateStructs is the structs a V1 update of one client's local transaction holds: none where it
+// only deletes, and otherwise the count its one group's header declares.
+func updateStructs(update []byte) (uint64, error) {
+	decoder := encoding.NewDecoder(update)
+	clients, err := decoder.ReadVarUint()
+	if err != nil || clients > 1 {
+		return 0, fmt.Errorf("read the repair's structs: %d clients, %v", clients, err)
+	}
+	if clients == 0 {
+		return 0, nil
+	}
+	structs, err := decoder.ReadVarUint()
+	if err != nil {
+		return 0, fmt.Errorf("read the repair's structs: %w", err)
+	}
+	return structs, nil
+}
+
+// repairPastTheEstimate is the losses of a repair whose bound passes the decode cap (repairBound),
+// each CauseDecodeCap: the repair is not written, the settlement versions the read, whose rendering
+// is its nearest spelling, the history and the room keep the written tree, and the line is logged
+// with path=settlement.
+func repairPastTheEstimate(spelling pmdoc.Spelling) []pmdoc.Loss {
+	capped := make([]pmdoc.Loss, len(spelling.Losses))
+	for index, loss := range spelling.Losses {
+		loss.Cause = pmdoc.CauseDecodeCap
+		capped[index] = loss
+	}
+	return capped
 }

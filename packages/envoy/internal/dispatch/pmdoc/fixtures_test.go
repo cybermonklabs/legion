@@ -146,7 +146,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"item-opening-with-an-empty-definition-line", "item-unclosed-callout-code-ending-in-a-short-whitespace-line",
 		"item-unclosed-callout-paragraph-ending-in-a-blank-line", "items-spaced-around-callouts-holding-an-unclosed-fence",
 		"lazy-lines-holding-only-an-html-tag", "leaf-marks-in-one-document",
-		"link-addresses-after-a-bracket-no-link-opens", "link-delimiters",
+		"link-addresses-after-a-bracket-no-link-opens", "link-delimiters", "linked-images",
 		"links-after-an-address-written-in-full", "links-followed-by-a-word-or-an-email", "links-holding-an-autolink",
 		"links", "list-item-code-blank-lines",
 		"list-item-with-lazy-lines-and-brackets",
@@ -184,7 +184,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"typed-block-in-a-quote-ending-in-blank-lines", "typed-block-items-before-a-container",
 		"typed-block-list-ending-in-a-line-of-spaces", "typed-block-opening-a-list-item-then-blank-lines",
 		"typed-block-with-a-server-attribute", "typed-blocks-nested-32-deep", "typed-blocks-of-every-type",
-		"unclosed-fences-before-the-next-block", "unicode", "writer-spells-a-flanked-letter-after-a-backslash",
+		"unclosed-fences-before-the-next-block", "unicode", "writer-spellings", "writer-spells-a-flanked-letter-after-a-backslash",
 	}
 	if len(fixtures) != len(wantNames) {
 		t.Fatalf("fixture count = %d, want %d", len(fixtures), len(wantNames))

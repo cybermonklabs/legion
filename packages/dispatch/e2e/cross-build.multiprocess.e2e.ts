@@ -148,6 +148,18 @@ function pageNumbers(
   return { creatable: schemaCreatable(manifest), version: manifest.version };
 }
 
+/** Whether a build's server holds read-only a page that sends no `schema_creatable`: a build
+ *  whose manifest gives a node's attributes versions of their own (`attribute_versions`, the
+ *  image's link and link title, from manifest version 14 on), which carries that rule
+ *  (`docs.schemaPageOf`). An earlier build counts such a page as creating up to 1. A readable
+ *  element stays in every later manifest, so every build after the first that carries the rule
+ *  declares the field too. */
+function refusesAPageWithoutCreatable(process: DispatchProcess): boolean {
+  return (manifestOf(process).nodes ?? []).some(
+    (node) => Object.keys(node.attribute_versions ?? {}).length > 0
+  );
+}
+
 /** The numbers the live server processes register (`docs.readSchemaFleet`): the lowest V and the
  *  highest R among the rows whose heartbeat is inside the registry's 15 s live window, a copy of
  *  `processes.LiveWindow` (`packages/envoy/internal/dispatch/processes/processes.go`), which the
@@ -185,6 +197,10 @@ async function liveFleet(): Promise<LiveFleet> {
  *
  * With no previous build - both processes run this tree - the fleet is two processes of one
  * build, and a page of that build is writable on either.
+ *
+ * A page that carries no manifest sends no `schema_creatable`: a server that holds such a page
+ * read-only (`refusesAPageWithoutCreatable`) admits it read-only whatever the fleet, and an
+ * earlier one counts it as creating up to 1 (`pageNumbers`).
  */
 async function pageWritable(
   pageProcess: DispatchProcess,
@@ -197,6 +213,9 @@ async function pageWritable(
   const fleet = await liveFleet();
   if (server === "b" && fleet.minVersion === 0) {
     return page.version === manifestOf("b").version;
+  }
+  if (!pageCarriesManifest(pageProcess) && refusesAPageWithoutCreatable(server)) {
+    return false;
   }
   return (
     page.creatable <= Math.min(fleet.minVersion, fleet.maxCreatable) &&

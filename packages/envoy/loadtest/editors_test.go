@@ -13,6 +13,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygows "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -106,7 +107,7 @@ func TestEditorUpdateAppliesOnARoomAndRelays(t *testing.T) {
 	t.Cleanup(server.Close)
 	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
 
-	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + room + "?schema_version=" + schema
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + room + "?" + schemapage.Query()
 	d := &editorDoc{key: "LGA-0001", artifactID: room, editors: 2}
 	stats := newEditorStats()
 	ctx := context.Background()

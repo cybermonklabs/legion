@@ -29,6 +29,8 @@ const LEAF_IDENTITY: Record<string, string | undefined> = {
 };
 
 interface InlineReading {
+  /** An image's own link (its `link` attribute), where it holds one. */
+  readonly link?: string;
   /** Mark types in schema order; a link mark as `link(<href>)`, since the href is what moves. */
   readonly marks: readonly string[];
   readonly text: string;
@@ -59,6 +61,7 @@ function inlineReading(doc: ProseMirrorNode): InlineReading[] {
   doc.descendants((node) => {
     if (!node.isInline) return true;
     reading.push({
+      ...(node.type.name === "image" && node.attrs.link ? { link: String(node.attrs.link) } : {}),
       marks: node.marks.map((mark) =>
         mark.type.name === "link" ? link(String(mark.attrs.href)) : mark.type.name
       ),
@@ -85,10 +88,12 @@ const CHANGED_ROWS: readonly Row[] = [
   },
   {
     // The image is the paragraph's only inline node, and carries neither of the two marks
-    // wrapped around it: before this rule it read with both `strong` and the label's link.
+    // wrapped around it: before this rule it read with both `strong` and the label's link. The
+    // label is a link around the whole image, so the image holds that link as its own `link`
+    // attribute (src/editor/schema/linked-image.ts); before that attribute it held no link at all.
     markdown: "**[![x](i.png)](https://u.test)**",
     name: "an image inside a link inside strong",
-    reading: [leaf("image", "i.png")],
+    reading: [{ ...leaf("image", "i.png"), link: "https://u.test" }],
   },
   {
     markdown: "*[^d]*\n\n[^d]: note",

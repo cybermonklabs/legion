@@ -22,7 +22,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -31,6 +30,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -194,8 +194,9 @@ type stringList []string
 func (l *stringList) String() string     { return strings.Join(*l, ",") }
 func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 
-// roomURL is artifact's document websocket at base, at the schema version the dashboard presents,
-// so the room takes the peer's edits rather than holding it read-only.
+// roomURL is artifact's document websocket at base, at the schema version and creatable version
+// the dashboard presents (schemapage.Query), so the room takes the peer's edits rather than
+// holding it read-only.
 func roomURL(base *url.URL, artifact string) string {
 	room := *base
 	room.Scheme = "ws"
@@ -203,7 +204,7 @@ func roomURL(base *url.URL, artifact string) string {
 		room.Scheme = "wss"
 	}
 	room.Path = strings.TrimSuffix(base.Path, "/") + "/ws/doc/" + url.PathEscape(artifact)
-	room.RawQuery = url.Values{"schema_version": {strconv.Itoa(pmdoc.SchemaVersion())}}.Encode()
+	room.RawQuery = schemapage.Query()
 	return room.String()
 }
 

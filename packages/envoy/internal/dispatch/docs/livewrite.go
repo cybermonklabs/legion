@@ -191,8 +191,71 @@ type liveWrite struct {
 	// survival.
 	lost        []int
 	lostVerdict bool
-	done        chan struct{}
-	finished    bool
+	// spelled is what the operation running now spelled of the tree its callback writes
+	// (spellWrite), nil before it spells one: the tree as written, the spelling the fork takes,
+	// whose rendering the operation records, and the path its losses are logged under. The
+	// operation's record moves the losses to the ledger (recordLiveOperation), and an operation
+	// that does not reach it drops them (liveOperation.abandon).
+	spelled  *stagedSpelling
+	done     chan struct{}
+	finished bool
+}
+
+// stagedSpelling is one operation's spelling of the tree it writes (liveWrite.spelled).
+type stagedSpelling struct {
+	written  *pmdoc.Node
+	spelling pmdoc.Spelling
+	path     string
+}
+
+// changed reports whether the spelling wrote a tree other than the one written: a shape no markdown
+// spells, or a fallback the byte bound took, each of which is a loss.
+func (s *stagedSpelling) changed() bool {
+	return s != nil && len(s.spelling.Losses) > 0
+}
+
+// rendering is the spelling's rendering as a written rendering (writtenRendering) takes it, or nil
+// where the spelling rendered nothing (pmdoc.Spelling.Rendered).
+func (s *stagedSpelling) rendering() *renderedTree {
+	if s == nil || !s.spelling.Rendered {
+		return nil
+	}
+	return &renderedTree{tree: s.spelling.Tree, markdown: s.spelling.Markdown, offsets: s.spelling.Offsets, layout: s.spelling.Layout}
+}
+
+// The paths a write's losses are logged under (logLosses).
+const (
+	pathSeed             = "seed"
+	pathReplace          = "replace"
+	pathEdit             = "edit"
+	pathSuggestion       = "suggestion"
+	pathAskBlock         = "ask-block"
+	pathRebuild          = "rebuild"
+	pathSettlementRepair = "settlement-repair"
+	pathSettlement       = "settlement"
+)
+
+// spellWrite is tree as the write running in ctx on artifactID puts it in the document, in form
+// (pmdoc.Form.Spell): each shape of the five writers that write their text as it stands (INFRA-7437
+// R4) that no markdown spells written as its nearest spelling's tree, within the bytes form's room
+// gives, or the tree as written where form is unspelled. Every write of a live tree spells what it
+// writes here, inside its own callback and before it computes its answer, so the update the
+// operation captures, the answer and the store hold one tree (TestEveryWriteOfALiveTreeSpellsIt).
+// The spelling is staged on the transaction's live write of the document, path naming the write in
+// the line its losses are logged with once its transaction commits (Ledger.logLosses); a write that
+// runs in no live write stages nothing, and its caller takes the losses itself.
+func spellWrite(ctx context.Context, artifactID string, form pmdoc.Form, path string, tree *pmdoc.Node) (pmdoc.Spelling, error) {
+	spelling, err := form.Spell(tree)
+	if err != nil {
+		return pmdoc.Spelling{}, renderTreeError(err)
+	}
+	if spelling.Rendered {
+		countDocumentRender(spelling.Markdown)
+	}
+	if write := joinedLiveWrite(ctx, artifactID); write != nil {
+		write.spelled = &stagedSpelling{written: form.Tree(tree), spelling: spelling, path: path}
+	}
+	return spelling, nil
 }
 
 // forkReadMark is what a warm fork read found of the room replica (renderedReplica) just before it

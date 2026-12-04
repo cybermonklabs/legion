@@ -16,6 +16,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -120,7 +121,7 @@ func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	schemaVersion := strconv.Itoa(pmdoc.SchemaVersion())
-	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + room + "?schema_version=" + schemaVersion
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + room + "?" + schemapage.Query()
 	header := http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}}
 	for _, open := range []string{"a cold open", "a warm open"} {
 		since := counter.mark()

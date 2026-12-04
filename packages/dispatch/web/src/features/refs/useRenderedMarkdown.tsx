@@ -735,9 +735,9 @@ export function useRenderedMarkdown(
             key
           )
       ),
-      ...pictureAnchors.map(({ anchor, caption, key, route }) =>
+      ...pictureAnchors.map(({ anchor, caption, key, linked, route }) =>
         createPortal(
-          <DispatchPicture caption={caption} route={route} variant={pictures} />,
+          <DispatchPicture caption={caption} linked={linked} route={route} variant={pictures} />,
           anchor,
           key
         )

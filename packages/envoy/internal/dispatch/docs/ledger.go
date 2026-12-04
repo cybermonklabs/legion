@@ -185,6 +185,45 @@ type Ledger struct {
 	// phase has run, so a later change of the same ask in this transaction is planned from it
 	// (asks.PlanSettleAfter) rather than from the tables.
 	settledAsks map[string]asks.Settled
+	// losses are what the writes this transaction stored lose of the five writers that write their
+	// text as it stands (INFRA-7437 R4): each live write's operation moves its spelling's losses here
+	// as it records the write (recordLiveOperation), a seed and a rebuild theirs as they write, and
+	// the commit logs each once it has committed (logLosses). A transaction that rolls back logs
+	// nothing.
+	losses []stagedLoss
+}
+
+// stagedLoss is one loss a write stored (pmdoc.Loss), with its document and the path of the write
+// (spellWrite).
+type stagedLoss struct {
+	artifactID, path string
+	loss             pmdoc.Loss
+}
+
+// stageLosses records losses of a write of artifactID, path naming the write, for the commit to log.
+func (l *Ledger) stageLosses(artifactID, path string, losses []pmdoc.Loss) {
+	if l == nil {
+		return
+	}
+	for _, loss := range losses {
+		l.losses = append(l.losses, stagedLoss{artifactID: artifactID, path: path, loss: loss})
+	}
+}
+
+// logLosses logs each loss the committed transaction stored, one line each (logLoss).
+func (l *Ledger) logLosses() {
+	losses := l.losses
+	l.losses = nil
+	for _, staged := range losses {
+		logLoss(l.logger(), staged.artifactID, staged.path, staged.loss)
+	}
+}
+
+// logLoss is the line a stored loss is logged with, once the write that stored it has committed:
+// the document, the write's path, the loss's writer, shape and block, and its cause.
+func logLoss(logger *slog.Logger, artifactID, path string, loss pmdoc.Loss) {
+	logTo(logger).Warn("dispatch: a write stored a tree that no markdown spells, in its nearest spelling",
+		"artifact", artifactID, "path", path, "writer", loss.Writer, "shape", loss.Shape, "block", loss.BlockID, "cause", loss.Cause)
 }
 
 // logger is the logger of the service this ledger belongs to as that service holds it
@@ -1100,6 +1139,7 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	if err := l.commitReading(ctx, read); err != nil {
 		return err
 	}
+	l.logLosses()
 	l.publish()
 	l.publishEvents()
 	l.storeVersionTrees(ctx)
@@ -1416,6 +1456,8 @@ func (l *Ledger) Discard() {
 	l.versions = nil
 	l.versionTexts = nil
 	l.flushes = nil
+	// What a transaction that did not commit lost was never stored, so it is never logged.
+	l.losses = nil
 	// The read-backs serve the request that made them and nothing after it (ReadBackOf), while
 	// the ledger outlives the request by a long way: a pooled pgx connection keeps the context of
 	// the queries it last served (liveWrite.releaseFork says why that matters), and this ledger

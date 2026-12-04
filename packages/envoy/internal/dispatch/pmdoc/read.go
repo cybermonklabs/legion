@@ -291,6 +291,11 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 	return out, nil
 }
 
+// treeAttrs is attrs, an element's attributes as the live document holds them, as the tree holds
+// them: each value liveNulls writes for none reads back as null, an image's "" link and link title
+// among them. A key the element does not hold at all stays absent, as on an image element written
+// before those two attributes, and absent and null are one value to every comparison of trees
+// (attrsEqual) and to the renderer, so that image reads as one with no link.
 func treeAttrs(nodeName string, attrs map[string]any) Attrs {
 	for name, value := range liveNulls[nodeName] {
 		if attrs[name] == value {

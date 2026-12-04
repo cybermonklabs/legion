@@ -98,6 +98,8 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 
 32. `src/lib-headless.ts`'s markdown writer (`serializeProcessor`) installs `remarkWithoutEmptyTexts` from `./without-empty-texts` after `remarkStringify`, with a comment saying why, so the headless engine writes a link that opens a marked run back as the same words.
 
+33. `src/lib.ts` installs `linkedImageSchemas` from `./editor/schema/linked-image` right after `commonmark`, that module's `linkedImagePastePlugin` right after `clipboard` and its `libraryRemarkLinkedImagesPlugin` right before `libraryRemarkNestedLinksPlugin`, and `src/lib-headless.ts` puts `...linkedImageSchemas` right after `...commonmarkSchema` in its schema plugins and installs that module's `remarkLinkedImages` right after `remarkInlineLinks` in its parser and right after `remarkGfm` in its markdown writer (`serializeProcessor`), each importing from `./editor/schema/linked-image` and with a comment saying why, so a link around one whole image is read as an image that keeps the link in its `link` and `linkTitle` attributes, and is drawn, pasted and written back with it, by the headless engine and by the live editor's paste and `setMarkdown`, each line feed and carriage return of its link title written as `&#10;` or `&#13;`.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.
