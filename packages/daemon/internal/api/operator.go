@@ -189,10 +189,15 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	s.writeUnparsedAnswer(w, r, status, s.operatorAnswer(ctx, m.Claim()))
 }
 
-// waitsForPodRound reports whether the launch is waiting for the live pod's update round.
-// The operator's spawn takes built-in roles only but can wait for an exchange identity.
-// Supervision keeps the claim launching without charging the attempt and retries until the pod
-// can run it. Report a start under way only if the machine actually recorded the wait.
+// waitsForPodRound reports whether the runtime deferred the operator's spawn
+// (runtime.ErrAwaitingPodRound) and the claim recorded the pod it waits on
+// (supervise.Claim.AwaitsPod). The wait is the pod's state, not a failure of the launch: the machine charged
+// nothing, keeps the claim launching, tries the launch again every minute until the pod can run
+// it, and the daemon's update round opens over the pod the claim waits on (supervise's
+// startWaitsForPodRound). So the spawn is answered as a start under way, as the resume of such a
+// claim is (startUnderWay), never with the 500 of a launch that failed, and its task goes to the
+// claim that waits. A claim that records no such pod does not wait — the store refused the
+// claim's write and the machine was built again over its row — and the error is the answer.
 func waitsForPodRound(m *supervise.Machine, err error) bool {
 	pod, _ := m.AwaitsPod()
 	return pod != nil && errors.Is(err, runtime.ErrAwaitingPodRound)
