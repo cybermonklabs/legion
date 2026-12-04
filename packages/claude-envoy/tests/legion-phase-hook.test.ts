@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, jest, test } from "bun:test"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -14,6 +14,7 @@ import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder"
 import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity"
 import { answersNever } from "@legion/pi-shared/test/daemon-state"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import pkg from "../package.json" with { type: "json" }
 import {
   createPhaseHookEndpoint,
@@ -55,11 +56,15 @@ const owesNothing = () => Response.json({ owes: false, work: "" })
  * waits a production interval. The architect is held off at nine reminders so only the case that
  * drives the notice reaches it.
  *
- * The clock is the real one, as `waitFor`'s is: what the cases drive is the endpoint's own
- * `setTimeout`, whose callback then awaits a daemon read, so advancing a fake clock would settle
- * nothing on its own. Every case waits for the condition it is about; the few fixed waits are the
- * ones asserting that nothing happens, which have no condition to wait for, and each is a small
- * multiple of the interval above.
+ * A case about what the endpoint's own `setTimeout` does runs on Bun's fake clock: it turns
+ * `jest.useFakeTimers()` on before `harness()` builds the endpoint, moves the clock past the timer
+ * with `jest.advanceTimersByTime`, and turns the real clock back on in its `finally`. The timer's
+ * callback then asks the stand-in daemon, which reads the record from disk on real turns of the
+ * event loop, so the case waits on those turns: for the fact it is about with `turnsUntil`, or,
+ * where it asserts that nothing happens, until every request the endpoint made is answered
+ * (`drained`). A boot arms its resume timer one turn after `boot()` (`deps.booted.then`), so a
+ * case takes that turn before it moves the clock. The other cases wait on the real clock with
+ * `waitFor`, which refuses to start on a fake one.
  */
 const QUICK_LIMITS: Record<string, string> = {
   LEGION_STALL_REMINDER_MS: "20",
@@ -80,6 +85,10 @@ interface Harness {
   readonly record: () => Promise<unknown>
   /** The record as it stood when the daemon was asked what the claim owes. */
   readonly recordAtDaemonRead: () => unknown
+  /** Settles once every request this endpoint made of the stand-in daemon has been answered, and
+   *  one more turn has passed for what each answer set going: what a case on the fake clock waits
+   *  for before it asserts that a timer it moved past did nothing. */
+  readonly drained: () => Promise<void>
   /** Every route this endpoint asked the daemon for, in order. */
   readonly daemonPaths: readonly string[]
   /** The lines this endpoint wrote into the bridge's inbox, in order. */
@@ -134,19 +143,26 @@ async function harness(
   let owed = options.owed ?? owesWork
   const asked: unknown[] = []
   const paths: string[] = []
+  /** Requests the endpoint has made of the stand-in daemon that are not answered yet. */
+  let inFlight = 0
   // The reminder's owed check asks one route, never the whole project (dispatch://INFRA-2694).
   const fetchStub = (async (input, init) => {
-    const { pathname } = new URL(input.toString())
-    paths.push(pathname)
-    if (pathname === "/legion/v1/claims/owed") {
-      atRead = await record()
-      asked.push(JSON.parse(String(init?.body)))
-      return owed(init)
+    inFlight += 1
+    try {
+      const { pathname } = new URL(input.toString())
+      paths.push(pathname)
+      if (pathname === "/legion/v1/claims/owed") {
+        atRead = await record()
+        asked.push(JSON.parse(String(init?.body)))
+        return await owed(init)
+      }
+      if (pathname === "/legion/v1/claims/activity") {
+        return (await options.activity?.(init)) ?? new Response(null, { status: 204 })
+      }
+      return Response.json({ error: "no stand-in route" }, { status: 404 })
+    } finally {
+      inFlight -= 1
     }
-    if (pathname === "/legion/v1/claims/activity") {
-      return options.activity?.(init) ?? new Response(null, { status: 204 })
-    }
-    return Response.json({ error: "no stand-in route" }, { status: 404 })
   }) as typeof fetch
   const daemon = createLegionDaemonClient("http://daemon.test", {
     pluginContract: PLUGIN_CONTRACT,
@@ -192,6 +208,10 @@ async function harness(
     file,
     record,
     recordAtDaemonRead: () => atRead,
+    drained: async () => {
+      await turnsUntil(() => inFlight === 0, "every daemon request the endpoint made answered")
+      await turn()
+    },
     inbox,
     daemonPaths: paths,
     published,
@@ -210,6 +230,12 @@ async function harness(
     },
   }
 }
+
+// Each case on the fake clock turns the real one back on in its `finally`; this also covers one
+// whose `harness()` threw before its `try`, so no later case starts on a held clock.
+afterEach(() => {
+  jest.useRealTimers()
+})
 
 test("the tool is declared under its own name, describes itself with the refusal a model's call gets, and takes the hook events", () => {
   const definition = phaseHookToolDefinition()
@@ -283,7 +309,8 @@ test("a turn settling while the daemon says the claim owes work is blocked once,
 // Both ways on this host: the daemon's answer that the claim owes nothing blocks no `Stop`,
 // and its timer, which asks again when it is due, writes nothing into the session.
 test("a turn the daemon says owes nothing is blocked by nothing, from the Stop or its timer", async () => {
-  const { endpoint, record, inbox, asked, close } = await harness({
+  jest.useFakeTimers()
+  const { endpoint, record, inbox, asked, reports, close } = await harness({
     record: recorded("active", 1),
     claim: implementer,
     owed: owesNothing,
@@ -293,10 +320,11 @@ test("a turn the daemon says owes nothing is blocked by nothing, from the Stop o
       await endpoint.handle({ event: "Stop", lastAssistantMessage: "Completed the phase." }),
     ).toEqual({})
     // The restored count makes this settle's reminder a timer's; it asks the daemon when it is
-    // due, and the answer is the same. A case asserting that nothing happens has no condition to
-    // wait for, so this is one of the file's fixed waits, three times the reminder interval.
-    await waitFor(async () => asked.length === 1, "the timer to ask the daemon")
-    await Bun.sleep(60)
+    // due, and the answer is the same. The timer's check ends in the report that clears the
+    // wake, or in a reminder written into the session, which is what this case says never comes.
+    jest.advanceTimersByTime(20)
+    await turnsUntil(() => reports.length === 2 || inbox.length > 0, "the timer's check to end")
+    expect(asked).toHaveLength(1)
     expect(inbox).toEqual([])
     expect(await record()).toEqual({
       state: "active",
@@ -306,6 +334,7 @@ test("a turn the daemon says owes nothing is blocked by nothing, from the Stop o
     })
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
@@ -317,7 +346,8 @@ test("a daemon that does not say what the claim owes blocks no Stop and sends no
     ["a refusal", () => Response.json({ error: "the daemon is restarting" }, { status: 503 })],
     ["an answer the contract refuses", () => Response.json({ owes: true, work: "" })],
   ] as const) {
-    const { endpoint, inbox, asked, boot, lines, close } = await harness({
+    jest.useFakeTimers()
+    const { endpoint, inbox, reports, boot, lines, close } = await harness({
       record: recorded("active", 0),
       claim: implementer,
       owed: answer,
@@ -328,10 +358,14 @@ test("a daemon that does not say what the claim owes blocks no Stop and sends no
         failure,
       ).toEqual({})
       boot()
-      await waitFor(async () => asked.length === 2, "the resume timer to ask the daemon")
-      // A case asserting that nothing happens has no condition to wait for: one of the file's
-      // fixed waits, three times the reminder interval.
-      await Bun.sleep(60)
+      await turn()
+      // The resume timer's check ends in the report that clears the wake, or in a reminder
+      // written into the session, which is what this case says never comes.
+      jest.advanceTimersByTime(20)
+      await turnsUntil(
+        () => reports.length === 2 || inbox.length > 0,
+        `the resume timer's check to end (${failure})`,
+      )
       expect(inbox, failure).toEqual([])
       expect(
         lines.filter((line) =>
@@ -343,6 +377,7 @@ test("a daemon that does not say what the claim owes blocks no Stop and sends no
       ).toHaveLength(1)
     } finally {
       await close()
+      jest.useRealTimers()
     }
   }
 })
@@ -535,52 +570,53 @@ test("a timer that clears the wake after a Stop repeats the background work that
 
 // No handler waits for the report a timer sends after it clears the wake, so the `Stop`'s 3 s
 // bound does not cut it off: a daemon slower than that still takes it.
-test(
-  "the report a timer sends after clearing the wake is not cut off at the turn-end bound",
-  async () => {
-    // The `Stop`'s report is answered at once. The timer's is held until the case releases it,
-    // and fails as `fetch` does if its caller aborts it.
-    const signals: (AbortSignal | undefined)[] = []
-    let release: ((answer: Response) => void) | undefined
-    const activity = (init: RequestInit | undefined): Response | Promise<Response> => {
-      const signal = init?.signal ?? undefined
-      signals.push(signal)
-      if (signals.length === 1) return new Response(null, { status: 204 })
-      const answer = Promise.withResolvers<Response>()
-      signal?.addEventListener("abort", () => answer.reject(signal.reason), { once: true })
-      release = answer.resolve
-      return answer.promise
-    }
-    // The restored count makes the settle's reminder a timer's.
-    const { endpoint, reports, lines, close } = await harness({
-      record: recorded("active", 1),
-      claim: implementer,
-      owed: owesNothing,
-      activity,
-    })
-    try {
-      expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })).toEqual({})
-      await waitFor(async () => reports.length === 2, "the timer's report")
-      expect(reports[1]?.activity.phase).toEqual({ nextReminderAt: null })
+test("the report a timer sends after clearing the wake is not cut off at the turn-end bound", async () => {
+  // The `Stop`'s report is answered at once. The timer's is held until the case releases it,
+  // and fails as `fetch` does if its caller aborts it.
+  const signals: (AbortSignal | undefined)[] = []
+  let release: ((answer: Response) => void) | undefined
+  const activity = (init: RequestInit | undefined): Response | Promise<Response> => {
+    const signal = init?.signal ?? undefined
+    signals.push(signal)
+    if (signals.length === 1) return new Response(null, { status: 204 })
+    const answer = Promise.withResolvers<Response>()
+    signal?.addEventListener("abort", () => answer.reject(signal.reason), { once: true })
+    release = answer.resolve
+    return answer.promise
+  }
+  // The restored count makes the settle's reminder a timer's.
+  jest.useFakeTimers()
+  const { endpoint, reports, lines, close } = await harness({
+    record: recorded("active", 1),
+    claim: implementer,
+    owed: owesNothing,
+    activity,
+  })
+  try {
+    expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })).toEqual({})
+    jest.advanceTimersByTime(20)
+    await turnsUntil(() => signals.length === 2, "the timer's report to reach the daemon")
+    expect(reports[1]?.activity.phase).toEqual({ nextReminderAt: null })
 
-      // A real wait past the turn-end bound: the bound is a real `setTimeout` inside
-      // `withBound`, and a bound that does not fire gives nothing to await.
-      await Bun.sleep(ACTIVITY_REPORT_BOUND_MS + 300)
-      expect(signals).toHaveLength(2)
-      expect(signals[1]?.aborted).toBe(false)
+    // Past the turn-end bound: the bound is a `setTimeout` inside `withBound`, which the fake
+    // clock fires here, so a report sent under it is aborted by now.
+    jest.advanceTimersByTime(ACTIVITY_REPORT_BOUND_MS + 300)
+    await turn()
+    expect(signals).toHaveLength(2)
+    expect(signals[1]?.aborted).toBe(false)
 
-      release?.(new Response(null, { status: 204 }))
-      // A report that lands writes nothing, so this is one of the file's fixed waits.
-      await Bun.sleep(20)
-      expect(
-        lines.filter((line) => line.includes("activity report did not reach the daemon")),
-      ).toEqual([])
-    } finally {
-      await close()
-    }
-  },
-  ACTIVITY_REPORT_BOUND_MS + 10_000,
-)
+    release?.(new Response(null, { status: 204 }))
+    // A report that lands writes nothing; one that failed is logged within the turn its answer
+    // settles in.
+    await turn()
+    expect(
+      lines.filter((line) => line.includes("activity report did not reach the daemon")),
+    ).toEqual([])
+  } finally {
+    await close()
+    jest.useRealTimers()
+  }
+})
 
 // INFRA-945: every settle tells the daemon what this session is doing, so the idle rule can
 // decide whether the pane's pod may be released. A turn ending with a background task of the
@@ -705,7 +741,8 @@ test("a session holding no claim reports nothing", async () => {
 })
 
 test("a settle that says what it waits on buys the quiet wait, and is reminded once after it", async () => {
-  const { endpoint, record, inbox, close } = await harness({
+  jest.useFakeTimers()
+  const { endpoint, record, inbox, drained, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
   })
@@ -718,17 +755,22 @@ test("a settle that says what it waits on buys the quiet wait, and is reminded o
     ).toEqual({})
     const waiting = { reported: false, lastMessage: "WAITING on CI to go green on the branch." }
     expect(await record()).toEqual({ state: "waiting", count: 0, ...waiting })
-    // Nothing is sent into the wait itself.
-    await Bun.sleep(30)
+    // Nothing is sent into the wait itself: up to its last millisecond (`QUICK_LIMITS`' 80 ms),
+    // no timer has reminded.
+    jest.advanceTimersByTime(79)
+    await drained()
     expect(inbox).toEqual([])
-    await waitFor(async () => inbox.length > 0, "the reminder the wait earned")
+    jest.advanceTimersByTime(1)
+    await turnsUntil(() => inbox.length > 0, "the reminder the wait earned")
     expect(inbox).toEqual([REMINDER])
     expect(await record()).toEqual({ state: "active", count: 1, ...waiting })
-    // One reminder, not a second from the same wait.
-    await Bun.sleep(60)
+    // One reminder, not a second from the same wait, past every interval the harness sets.
+    jest.advanceTimersByTime(200)
+    await drained()
     expect(inbox).toEqual([REMINDER])
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
@@ -745,7 +787,8 @@ test("a settle that says what it waits on buys the quiet wait, and is reminded o
 // answers then that it owes nothing, and the test below this one holds that a failed claim's
 // session is reminded of nothing.
 test("a turn that ended on an API error carries no continuation, and is woken once by its timer", async () => {
-  const { endpoint, record, inbox, close } = await harness({
+  jest.useFakeTimers()
+  const { endpoint, record, inbox, drained, close } = await harness({
     record: recorded("active", 0, { lastMessage: "I pushed the branch." }),
     claim: implementer,
   })
@@ -766,12 +809,13 @@ test("a turn that ended on an API error carries no continuation, and is woken on
     })
     // Nothing is sent as the turn ends; the reminder comes from the timer instead.
     expect(inbox).toEqual([])
-    await waitFor(async () => inbox.length > 0, "the reminder the refused turn's timer carries")
+    jest.advanceTimersByTime(20)
+    await turnsUntil(() => inbox.length > 0, "the reminder the refused turn's timer carries")
     expect(inbox).toEqual([REMINDER])
-    // One wake, not a run of them: the next refusal arms the next one. An assertion that nothing
-    // more arrives has no signal to await, so this is one of the file's fixed waits, three times
-    // the reminder interval the harness sets above.
-    await Bun.sleep(60)
+    // One wake, not a run of them: the next refusal arms the next one. Three times the reminder
+    // interval the harness sets above brings nothing more.
+    jest.advanceTimersByTime(60)
+    await drained()
     expect(inbox).toEqual([REMINDER])
     expect(await record()).toEqual({
       state: "active",
@@ -781,6 +825,7 @@ test("a turn that ended on an API error carries no continuation, and is woken on
     })
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
@@ -790,7 +835,8 @@ test("a turn that ended on an API error carries no continuation, and is woken on
 // `StopFailure` of the turn it refused: the timer that turn arms asks the daemon, and reminds
 // nothing.
 test("a refused turn whose claim the daemon has failed is reminded of nothing", async () => {
-  const { endpoint, record, inbox, asked, lines, close } = await harness({
+  jest.useFakeTimers()
+  const { endpoint, record, inbox, reports, lines, close } = await harness({
     record: recorded("active", 1),
     claim: implementer,
     owed: owesNothing,
@@ -802,11 +848,14 @@ test("a refused turn whose claim the daemon has failed is reminded of nothing", 
         lastAssistantMessage: "API Error: Refusal (reasoning_extraction)",
       }),
     ).toEqual({})
-    await waitFor(async () => asked.length > 0, "the owed check the refused turn's timer runs")
-    // A case asserting that nothing happens has no condition to wait for, so this is one of the
-    // file's fixed waits (its header says why a fake clock settles nothing here), three times
-    // the reminder interval above.
-    await Bun.sleep(60)
+    // The timer the refused turn armed asks the daemon, and its check ends in the report that
+    // clears the wake, or in a reminder written into the session, which is what this case says
+    // never comes.
+    jest.advanceTimersByTime(20)
+    await turnsUntil(
+      () => reports.length === 1 || inbox.length > 0,
+      "the owed check the refused turn's timer runs to end",
+    )
     expect(inbox).toEqual([])
     expect(await record()).toEqual({ state: "active", count: 1, reported: false })
     expect(lines.some((line) => line.includes("the daemon says this claim owes nothing"))).toBe(
@@ -814,6 +863,7 @@ test("a refused turn whose claim the daemon has failed is reminded of nothing", 
     )
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
@@ -822,7 +872,8 @@ test("a refused turn whose claim the daemon has failed is reminded of nothing", 
 // answers in must still block nothing: a blocked `Stop` continues that same turn, so the work it
 // did would go with the pod, and before the round's bound the daemon waits for every turn to end.
 test("a ready_for_update answer blocks no Stop: the answering turn ends, and nothing is armed in the wait", async () => {
-  const { endpoint, record, inbox, close } = await harness({
+  jest.useFakeTimers()
+  const { endpoint, record, inbox, drained, close } = await harness({
     record: recorded("active", 1),
     claim: implementer,
   })
@@ -851,16 +902,16 @@ test("a ready_for_update answer blocks no Stop: the answering turn ends, and not
     // timer at all. The daemon's update round is its watchdog, and a reminder fired here would be
     // a prompt, which starts a turn of work the replacement throws away, and before the round's
     // bound a running turn holds that replacement back (INFRA-484, the `awaiting-update` state of
-    // `@legion/pi-shared/phase-stall`, which a record holds as the plain `waiting`). A case
-    // asserting that nothing happens has no condition to wait for, so this is one of the file's
-    // fixed waits, over the quiet wait itself and so over every wait this endpoint arms, and the
-    // endpoint's own `setTimeout` is what runs on the real clock. The WAITING reply's own wait
-    // keeps its reminder, which its own case holds.
-    await Bun.sleep(200)
+    // `@legion/pi-shared/phase-stall`, which a record holds as the plain `waiting`). The clock
+    // moves past the quiet wait itself, and so past every wait this endpoint arms. The WAITING
+    // reply's own wait keeps its reminder, which its own case holds.
+    jest.advanceTimersByTime(200)
+    await drained()
     expect(inbox).toEqual([])
     expect(await record()).toEqual({ state: "waiting", count: 0, ...said })
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
@@ -945,7 +996,8 @@ test("every other prompt is an inbound message, which starts the count again", a
 // can decide that a reminder goes out, so the daemon's answer that the claim owes nothing keeps it
 // quiet: no guard says so, the construction does.
 test("an update message sent to a role whose phase is closed produces no reminder", async () => {
-  const { endpoint, inbox, asked, close } = await harness({
+  jest.useFakeTimers()
+  const { endpoint, inbox, asked, drained, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
     owed: owesNothing,
@@ -970,13 +1022,15 @@ test("an update message sent to a role whose phase is closed produces no reminde
     expect(
       await endpoint.handle({ event: "Stop", lastAssistantMessage: "Still nothing." }),
     ).toEqual({})
-    // Each settle asked the daemon, and each answer was that nothing is owed.
+    // Past every interval the harness sets, no timer has asked again and nothing is written: each
+    // settle asked the daemon, and each answer was that nothing is owed.
+    jest.advanceTimersByTime(200)
+    await drained()
     expect(asked).toHaveLength(3)
-    // A case asserting that nothing happens has no condition to wait for.
-    await Bun.sleep(60)
     expect(inbox).toEqual([])
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
@@ -1128,7 +1182,8 @@ test("the architect notice of a child goes to the architect the daemon names as 
 })
 
 test("a timer whose turn has started again writes nothing", async () => {
-  const { endpoint, record, inbox, close } = await harness({
+  jest.useFakeTimers()
+  const { endpoint, record, inbox, drained, close } = await harness({
     record: recorded("active", 1),
     claim: implementer,
   })
@@ -1140,7 +1195,8 @@ test("a timer whose turn has started again writes nothing", async () => {
       await endpoint.handle({ event: "UserPromptSubmit", prompt: "Carry on with INFRA-220." }),
     ).toEqual({})
     // Three times the 20 ms the armed reminder was waiting for.
-    await Bun.sleep(60)
+    jest.advanceTimersByTime(60)
+    await drained()
     expect(inbox).toEqual([])
     expect(await record()).toEqual({
       state: "active",
@@ -1150,29 +1206,36 @@ test("a timer whose turn has started again writes nothing", async () => {
     })
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
 test("a resumed session the daemon says owes work is reminded once its claim has booted", async () => {
-  const { record, inbox, boot, close } = await harness({
+  jest.useFakeTimers()
+  const { record, inbox, boot, drained, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
   })
   try {
     // Nothing is armed before the claim has booted: the reminder needs the claim it gates on.
-    await Bun.sleep(40)
+    jest.advanceTimersByTime(40)
+    await drained()
     expect(inbox).toEqual([])
     boot()
-    await waitFor(async () => inbox.length > 0, "the resume reminder")
+    await turn()
+    jest.advanceTimersByTime(20)
+    await turnsUntil(() => inbox.length > 0, "the resume reminder")
     expect(inbox).toEqual([REMINDER])
     expect(await record()).toEqual({ state: "active", count: 1, reported: false })
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
 test("a resumed session whose task arrives first is not reminded on top of it", async () => {
-  const { endpoint, inbox, boot, close } = await harness({
+  jest.useFakeTimers()
+  const { endpoint, inbox, boot, drained, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
   })
@@ -1183,15 +1246,19 @@ test("a resumed session whose task arrives first is not reminded on top of it", 
       await endpoint.handle({ event: "UserPromptSubmit", prompt: "Carry on with INFRA-220." }),
     ).toEqual({})
     boot()
-    await Bun.sleep(60)
+    await turn()
+    jest.advanceTimersByTime(60)
+    await drained()
     expect(inbox).toEqual([])
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
 test("a worker whose workspace was recreated is told once, as a turn of its own", async () => {
-  const { endpoint, record, inbox, boot, close } = await harness({
+  jest.useFakeTimers()
+  const { endpoint, record, inbox, boot, drained, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
     env: { LEGION_WORKSPACE_RECREATED: "true" },
@@ -1199,7 +1266,8 @@ test("a worker whose workspace was recreated is told once, as a turn of its own"
   })
   try {
     boot()
-    await waitFor(async () => inbox.length > 0, "the recreated-workspace notice")
+    // The booted claim writes the notice one turn after the boot (`deps.booted.then`).
+    await turn()
     expect(inbox[0]).toContain("from what was pushed to legion/LEGION-208")
     // Recorded in the record the rhythm and count live in, so a server Claude Code restarts
     // inside the same process does not repeat it.
@@ -1217,15 +1285,19 @@ test("a worker whose workspace was recreated is told once, as a turn of its own"
       reported: false,
       recreatedNoticeSent: true,
     })
-    await Bun.sleep(40)
+    // The prompt dropped the resume timer, so nothing comes after the notice.
+    jest.advanceTimersByTime(40)
+    await drained()
     expect(inbox.length).toBe(1)
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
 test("a record that already says the recreated-workspace notice was sent earns no second one", async () => {
-  const { inbox, boot, close } = await harness({
+  jest.useFakeTimers()
+  const { inbox, reports, boot, close } = await harness({
     record: recorded("active", 0, { recreatedNoticeSent: true }),
     claim: implementer,
     env: { LEGION_WORKSPACE_RECREATED: "true" },
@@ -1233,10 +1305,18 @@ test("a record that already says the recreated-workspace notice was sent earns n
   })
   try {
     boot()
-    await Bun.sleep(40)
+    await turn()
+    // The resume timer's check ends in the report that clears the wake, or the boot has written
+    // a second notice into the session, which is what this case says never comes.
+    jest.advanceTimersByTime(20)
+    await turnsUntil(
+      () => reports.length === 1 || inbox.length > 0,
+      "the resume timer's check to end",
+    )
     expect(inbox).toEqual([])
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
@@ -1258,13 +1338,9 @@ test("a workspace recreated again, after a launch that recreated nothing, is tol
     })
     try {
       boot()
-      if (recreated === "true") {
-        await waitFor(async () => inbox.length > 0, "the recreated-workspace notice")
-      } else {
-        // Nothing is to happen, so there is no condition to wait for: the file's own small
-        // multiple of the 20 ms interval, as its other nothing-happens cases use.
-        await Bun.sleep(40)
-      }
+      // The booted claim writes the notice one turn after the boot (`deps.booted.then`), and the
+      // 600 s resume timer is not due before the launch is closed.
+      await turn()
       return { told: inbox.length, record: JSON.stringify(await written()) }
     } finally {
       await close()
@@ -1276,8 +1352,7 @@ test("a workspace recreated again, after a launch that recreated nothing, is tol
   expect(second.told).toBe(0)
   const third = await launch(second.record, "true")
   expect(third.told).toBe(1)
-  // Three launches, each of which may wait out `waitFor`'s own 5 s deadline.
-}, 20_000)
+})
 
 test("the architect notice a resumed worker's reminder earns names what the worker last said before its relaunch", async () => {
   const before = await harness({
@@ -1321,18 +1396,27 @@ test("the architect notice a resumed worker's reminder earns names what the work
 })
 
 test("a launcher that recreated nothing sends no notice and records no key", async () => {
-  const { record, inbox, boot, close } = await harness({
+  jest.useFakeTimers()
+  const { record, inbox, reports, boot, close } = await harness({
     record: recorded("active", 0),
     claim: implementer,
     owed: owesNothing,
   })
   try {
     boot()
-    await Bun.sleep(40)
+    await turn()
+    // The resume timer's check ends in the report that clears the wake, or the boot has written
+    // a notice into the session, which is what this case says never comes.
+    jest.advanceTimersByTime(20)
+    await turnsUntil(
+      () => reports.length === 1 || inbox.length > 0,
+      "the resume timer's check to end",
+    )
     expect(inbox).toEqual([])
     expect(await record()).toEqual({ state: "active", count: 0, reported: false })
   } finally {
     await close()
+    jest.useRealTimers()
   }
 })
 
@@ -1344,19 +1428,24 @@ test("a launcher that recreated nothing sends no notice and records no key", asy
 test("a reminder made afresh reports nothing while the daemon answers that the claim owes nothing", async () => {
   for (const record of [undefined, recorded("closed", 0), recorded("open", 3)]) {
     const label = record ?? "no record"
-    const { endpoint, inbox, asked, boot, answersOwed, close } = await harness({
+    jest.useFakeTimers()
+    const { endpoint, inbox, asked, boot, answersOwed, drained, close } = await harness({
       ...(record === undefined ? {} : { record }),
       claim: implementer,
       owed: owesNothing,
     })
     try {
       boot()
-      await waitFor(async () => asked.length === 1, `the resume timer to ask the daemon (${label})`)
+      await turn()
+      jest.advanceTimersByTime(20)
+      await turnsUntil(() => asked.length === 1, `the resume timer to ask the daemon (${label})`)
       expect(
         await endpoint.handle({ event: "Stop", lastAssistantMessage: "Idle." }),
         label,
       ).toEqual({})
-      await Bun.sleep(60)
+      // Three times the reminder interval: a timer the settle armed has asked the daemon by now.
+      jest.advanceTimersByTime(60)
+      await drained()
       expect(inbox, label).toEqual([])
 
       answersOwed(owesWork)
@@ -1370,6 +1459,7 @@ test("a reminder made afresh reports nothing while the daemon answers that the c
       ).toEqual({ decision: "block", reason: REMINDER })
     } finally {
       await close()
+      jest.useRealTimers()
     }
   }
 })

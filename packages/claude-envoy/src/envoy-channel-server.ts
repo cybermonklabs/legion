@@ -438,6 +438,11 @@ export interface ChannelSessionOptions {
    */
   readonly scheduleRetry?: (run: () => void, delayMs: number) => () => void
   /**
+   * Writes this session's role record (`writeRoleRecord`): `writePersistedRole` unless a test
+   * passes its own, so a test can see when a record write starts and wait for it to land.
+   */
+  readonly writePersistedRole?: typeof writePersistedRole
+  /**
    * `${CLAUDE_PLUGIN_DATA}`: role state per session id, the per-process handoff files, and the
    * delivery state per session id.
    */
@@ -1671,7 +1676,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    */
   const writeRoleRecord = async (file: string, role: string): Promise<void> => {
     if (shuttingDown) return
-    await writePersistedRole(file, {
+    await (options.writePersistedRole ?? writePersistedRole)(file, {
       session_id: identity.id,
       role,
       client_instance_id: options.clientInstanceID,
