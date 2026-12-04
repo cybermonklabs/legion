@@ -452,3 +452,122 @@ func TestACancelledFoldOfAWalksWholeSpanLeavesItToTheRefold(t *testing.T) {
 	r.expectRefoldedAfter(t, "the cancel")
 	t.Logf("the pass walked %d days of %s; the rollback's line: %v; the marks' line: %v", walked, deliveries.Project, rolled[0], marked[0])
 }
+
+// TestTheFirstPaintOfACutMarkWalkedMarksIsTheFiguresBeforeTheWalkUntilItsBatchCommits (part 4 of
+// choice C): over the settled delivery and Legion histories, a pass of the next UTC day writes the
+// new day's rows in its walks, and a person's write that waits holds its fold of the walked
+// figures back (as TestAPersonsWriteThatWaitsHoldsTheFoldOfTheWalkedFiguresBack has it), so
+// markWalked marks stale each cut whose stored figures the walks' rows moved, each mark owing its
+// first paint and pointing at no staging, and the pass, yielded, leaves the figures built through
+// the day they stood built through before it. Every read of the first paint of every stored cut
+// (flipPaintReads), each in one snapshot as the eval list reads (snapshotPaints), states every eval
+// from the stored figures, none from the day rows: before the pass, the fold of the day rows that
+// stood then; right after it, one committed state, the stored figures as they stand: each eval a
+// cut's mark names bit for bit as before the walk, though the fold of the rows that stand moved
+// some of those answers, and each other eval the fold of the rows that stand, since each write of
+// its rows folds its figures in its own transaction (the pass's write of the new day's unowned-P0
+// row among them, foldFiguresInTx) and no mark names it. Then the refold's first-paint batch of
+// each marked cut (FoldFirstPaint) is held open at its commit (foldFirstPaintsHeld): a read of the
+// cut begun then returns while the batch is open and states what it stated right after the pass;
+// once the batch has committed, the read states the fold of the rows that stand, and the change log
+// holds the batch's first_paint change of the cut, which has the cut's open pages read it again.
+// The batches are folded as the refold folds them, outside a pass, on the day the figures stand
+// built through: a pass of a later UTC day folds the new last end day of every cut, a marked one
+// among them, before its first-paint batches (walkFigures before refoldStaleCuts), which this
+// check does not cover. The pass after the batches folds the rest of each refold, and the stored
+// figures are the fold of the rows that stand. It logs the writes, marked cuts and reads it
+// compared, and fails where any is none. Red where a first paint of a cut whose mark owes it and
+// points at no staging folds the day rows of the evals the mark names, as choice A read it: right
+// after the pass, those answers are read from the day rows.
+func TestTheFirstPaintOfACutMarkWalkedMarksIsTheFiguresBeforeTheWalkUntilItsBatchCommits(t *testing.T) {
+	t.Parallel()
+	r := newWalkedFiguresRig(t)
+	plain := r.registry
+	projects, err := plain.Projects(t.Context())
+	if err != nil || len(projects) == 0 {
+		t.Fatalf("read the projects: %v (%v)", err, projects)
+	}
+	built := r.figuresFolded(t)
+	through := built[projects[0]]
+	for _, project := range projects {
+		if !built[project].Equal(through) {
+			t.Fatalf("%s's figures stand built through %s and %s's through %s, and the check reads one first paint of every cut",
+				project, built[project].Format(time.DateOnly), projects[0], through.Format(time.DateOnly))
+		}
+	}
+	cuts, reads := r.storedCuts(t), flipPaintReads(through)
+	entries := r.entriesOf(t, cuts)
+	before := snapshotPaints(t, "before the walk", plain, cuts, reads, entries)
+	expectPaints(t, "before the walk", before, nil)
+
+	last, unowned := projects[len(projects)-1], recordsWalk(walkUnowned)
+	r.writes = NewPersonWrites()
+	arrival := &writeArrival{writes: r.writes, after: true, guard: testwait.Context(t), at: func(data pgx.TraceQueryStartData) bool {
+		return unowned(data) && len(data.Args) > 1 && data.Args[1] == last
+	}}
+	r.registry = r.tracedStore(t, arrival)
+	report := r.passOf(t, refresherPage, &gapBatch{})
+	r.registry, r.writes = plain, nil
+	if !arrival.fired() || !report.yielded {
+		t.Fatalf("the write arrived at %s's record of its unowned-p0 row %t, and the pass left yielded %t; the check needs both", last, arrival.fired(), report.yielded)
+	}
+	marks := r.staleMarks(t)
+	var marked []staleCut
+	for _, cut := range slices.SortedFunc(maps.Keys(marks), compareStaleCuts) {
+		if mark := marks[cut]; mark.ready != nil {
+			t.Fatalf("markWalked marked %s's cut %q at %s, its first paint folded, and the check needs the mark to owe it", cut.project, cut.repo, mark)
+		}
+		if slices.Contains(cuts, cut) {
+			marked = append(marked, cut)
+		}
+	}
+	if len(marked) == 0 {
+		t.Fatalf("the pass whose fold of the walked figures a person's write held back marked %d cuts, none a cut of the stored figures, and the check needs the stored cuts markWalked marks", len(marks))
+	}
+	if staged := r.count(t, `select count(*) from eval_figure_cuts_stale where painted is not null or staged_rebuild is not null`); staged != 0 {
+		t.Fatalf("%d of markWalked's marks point at a staging, and it stages no first paint", staged)
+	}
+	for project, day := range r.figuresFolded(t) {
+		if !day.Equal(through) {
+			t.Fatalf("the yielded pass moved %s's figures on to %s, and the check needs them built through %s, the first paint read before the walk",
+				project, day.Format(time.DateOnly), through.Format(time.DateOnly))
+		}
+	}
+	walked := snapshotPaints(t, "right after the walk", plain, cuts, reads, entries)
+	// owed is what each stored cut's first paint states until its first-paint batch commits: of each
+	// eval its mark names, what it stated before the walk; of every other eval, the fold of the rows
+	// that stand.
+	owed := paintStates{stated: map[string]string{}}
+	moved, named := 0, 0
+	for _, cut := range cuts {
+		mark, held := marks[cut]
+		for _, read := range reads {
+			for _, entry := range entries[cut.project] {
+				id := entry.Definition.EvalID
+				key := paintStateKey(cut, read.name, id)
+				owed.stated[key] = walked.folded[key]
+				if held && (mark.evals == nil || slices.Contains(mark.evals, id)) {
+					owed.stated[key] = before.stated[key]
+					named++
+					if walked.folded[key] != before.stated[key] {
+						moved++
+					}
+				}
+			}
+		}
+	}
+	failures := paintFailures("right after the walk, its fold held back", walked, &owed)
+	if moved == 0 {
+		failures = append(failures, "the walk moved no answer of an eval a mark names, so the stored figures from before it are told from the fold of its rows nowhere")
+	}
+	batched, compared := r.foldFirstPaintsHeld(t, plain, marked, reads, entries, &owed)
+	failures = append(failures, batched...)
+	compared += len(before.stated) + len(walked.stated)
+	t.Logf("compared 1 write (the walks' rows, whose fold a person's write held back) and %d first-paint batches, %d cuts markWalked marked and %d answers of their reads, of %d cuts; %d answers of evals the marks name, %d of them moved by the walk",
+		len(marked), len(marked), compared, len(cuts), named, moved)
+	if len(failures) > 0 {
+		t.Fatalf("%d first paints of the cuts markWalked marked hold another state than the one they should:\n\t%s", len(failures),
+			strings.Join(failures[:min(len(failures), 24)], "\n\t"))
+	}
+	r.expectRefoldedAfter(t, "the first-paint batches")
+}

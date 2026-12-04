@@ -1,4 +1,4 @@
-import { itemFromSearch } from "@legion/contracts";
+import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
@@ -8,21 +8,18 @@ import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
+import { composerNameOf } from "../conversation/composer-names";
 import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
 import type { CarriedBlockIds } from "../conversation/send-request";
 import { type AwayDraft, useUnsentDrafts } from "../conversation/unsent-drafts";
-import { composerNameOf, keptForOtherWords, stoppedOfferOf } from "../conversation/useKeptDrafts";
+import { keptForOtherWords, stoppedOfferOf } from "../conversation/useKeptDrafts";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { writePin } from "../issue/pin-write";
 import { eventItemId } from "../issue/pins";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { useMarginDrawer } from "../issue-page/margin-slot";
-import {
-  DECISIONS_DOCUMENT_SLUG,
-  parseIssuePath,
-  parseProjectPath,
-  unknownToShell,
-} from "../refs/routes";
+import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
+import { DECISIONS_DOCUMENT_SLUG } from "../refs/routes";
 import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
 import type { MarginSheetModel } from "./MarginSheet";

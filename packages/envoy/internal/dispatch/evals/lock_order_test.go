@@ -306,7 +306,7 @@ func requireQueuedOnTheEvalLock(t *testing.T, holder pgx.Tx, evalID, what string
 // listDepth is a register write that lists or unlists the depth series of slug.
 func listDepth(r rig, slug string, listed bool) func(ctx context.Context) error {
 	return func(ctx context.Context) error {
-		_, err := r.registry.Register(ctx, Registration{Project: r.project, Slug: slug, Caller: alice,
+		_, err := r.registry.Register(ctx, Registration{Project: r.project, Slug: slug, Caller: alice, BuiltBy: testBuild,
 			Series: []SeriesChange{{Series: "depth", Listed: Set(listed)}}})
 		return err
 	}

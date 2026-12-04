@@ -784,10 +784,12 @@ const changedPullRequestsQuery = `
 //
 // No column of the change names the issue the pull request left, and its merge does: each merge
 // is a probe of issue_facts_merged (migration 20261117100000), which answers the rows stored with
-// that merge, and each of those a probe of delivery_pull_requests_merged_at (migration 0080) by
-// the same moment. A row whose issue still holds a pull request merged then keeps its merge and
-// is left out, and a row the change did not move is one the computation answers the same row for
-// and upsert writes nothing of.
+// that merge, and each of those a probe of delivery_pull_requests by the row's issue
+// (delivery_pull_requests_issue, migration 20261130131125) or by the same moment
+// (delivery_pull_requests_merged_at, migration 0080), whichever the planner prices lower. A row
+// whose issue still holds a pull request merged then keeps its merge and is left out, and a row
+// the change did not move is one the computation answers the same row for and upsert writes
+// nothing of.
 func lostMerges(ctx context.Context, q Querier, merges []time.Time) ([]touch, error) {
 	if len(merges) == 0 {
 		return nil, nil

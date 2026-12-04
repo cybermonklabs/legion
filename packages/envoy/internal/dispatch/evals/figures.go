@@ -74,11 +74,12 @@ import (
 // So a write that moved nothing, such as a new build's rebuild of rows whose values stood, reads
 // two short index ranges and writes nothing. A readings write whose days and series pass the most
 // one transaction folds (inlineFoldDaySeries) folds of them the first paint of each cut its rows
-// reach and marks those cuts stale, naming its eval, for the refold below (foldWrittenPaints).
-// A settings rewrite marks the cuts its changed and deleted rows reach for the same refold
-// (markMovedCuts), naming the evals that moved, and once its commit and its drain have published
-// it folds the first paints of the cuts whose marks name only computed evals, each cut in a
-// transaction of its own (foldMarkedFirstPaints, paintReached).
+// reach whose mark names that eval alone directly into the stored figures, and marks every reached
+// cut stale, naming its eval, for the refold below (foldWrittenPaints). A settings rewrite folds
+// and stages, inside its publishing transaction, the first paint of each cut its changed and
+// deleted rows reach whose mark names only computed evals (rewriteSettings, commitPaints.fold,
+// paintReached), marks those cuts stale pointing at the staging (painted, precommit.go), and
+// merges the staged rows into the stored figures after its commit and drain (mergeStagedPaints).
 //
 // A move of a project's default repository moves no day row, and moves what some of its cuts
 // fold: the old and the new default's (the rows stored under legionfacts.DefaultRepo), and, of
@@ -90,23 +91,28 @@ import (
 // So the move's own commit (publishDefaults) marks each cut it moves stale (eval_figure_cuts_stale,
 // with a generation each mark moves), the own cut among them, naming the evals whose rows it moved
 // there, read from the stored rows (staleMarksOf): at INFRA, 6 of its 40 evals hold rows under
-// legionfacts.DefaultRepo. Where a mark names only computed evals, the page folds their first
-// paint once that commit and its drain have published the move, each cut in a transaction of its
-// own (firstPaintOf, foldMarkedFirstPaints), so that paint reads the stored figures from that
-// fold's commit on. The refresher's pass folds the rest of them again,
-// every range and day, newest end day first, batch after batch, each batch a short transaction
-// (refoldCut, one function a transaction calls), and clears its mark in the transaction that
-// reaches the cut's first end day unless a later move marked it again (refoldStaleCuts); a mark
-// that owes a first paint, a new UTC day's, a rename's (store.markRenamedCuts), or one the fold
-// after its commit left owed, is folded first in a batch of its own. The pass that publishes the
-// move or commits the settings rewrite begins the refold. A pass stops it for an owed wake, whose
-// pass goes on with it, and a boot folds the first paint of every mark that owes one before it
-// serves (FoldFirstPaintsAtBoot). Until a mark's first paint is folded, a read of the stale cut
-// folds the day rows of the evals its mark names, which answer the same bytes; from then on it
-// reads their stored figures where every stored row it reads is one the mark's generation has
-// folded again, of its first paint or of the end days its refold has done, and folds their day
-// rows otherwise (figuresThrough). It reads every other eval's stored figures throughout, which
-// fold rows no move moved, and every other cut stays served.
+// legionfacts.DefaultRepo. Before that commit publishes the move, each marked cut whose mark names
+// no logged eval has its first paint folded under the new defaults and staged into
+// eval_rebuild_range_figures and eval_rebuild_day_figures under a `staged` eval_rebuilds row
+// (precommit.go, commitPaints.fold, firstPaintOf), each staged row recording the stored row it was
+// staged against (held, was_*); the commit points each painted mark at that staging (painted) and
+// takes no figures lock, and once the commit and its drain have published the move the page merges
+// the staged rows into the stored figures where each stored row still matches was_*
+// (mergeStagedPaints). The refresher's pass folds the rest of each marked cut again, every range
+// and day, newest end day first, batch after batch, each batch a short transaction (refoldCut, one
+// function a transaction calls), and clears its mark in the transaction that reaches the cut's
+// first end day unless a later write marked it again (refoldStaleCuts); any first paint still owed
+// (a mark naming a logged eval, a new UTC day's, a rename's from store.markRenamedCuts, a
+// cancelled walked-figures fold's from markWalked, or a moved-key mark from markMovedKeys) is
+// folded first in a batch of its own (FoldFirstPaint), and a boot folds every owed first paint
+// before it serves (FoldFirstPaintsAtBoot). No first paint of a cut whose figures are built folds
+// day rows, except when a mark stays owed across a UTC midnight and a first paint reads past
+// held_through (ReadStoredFiguresIn, logPastHeld): otherwise a first paint reads the stored
+// figures with any staged rows laid over them (commitStaging, flipStaging), which are the state
+// before an owed mark's write until its first paint commits and the new state from then on. A read
+// of an older window or compare range reads a marked eval's stored figures once the refold has
+// come down past it (builtCut.refolded), and folds its day rows until then; it reads every other
+// eval's stored figures throughout, and every other cut stays served.
 //
 // The writers are the refresher's writes of a project's day (writeProjectDay), its unowned-p0 row
 // (WriteUnownedP0Day), its logged zero fill (fillLoggedZeros) and its rewrite of a settings change
@@ -146,9 +152,11 @@ const FigureLead = 2
 // foldKeyOf is the fingerprint of what entry's definition folds its figures by (fold_key): the
 // eval's id and source, and each listed series' name, fold and role, in name order: the series the
 // folds read (listedAndHeadline), an unlisted one folding into no figure. A register write that
-// moves one of them, or lists or unlists a series, moves it, and a read whose eval no longer has
-// the key a stored row carries reads the day rows instead. The build is no part of it: two builds
-// whose folds agree fold one figure, which neither then writes again.
+// moves one of them, or lists or unlists a series, moves it. A read of an older range whose eval
+// no longer has the key a stored row carries reads the day rows instead, while a first paint reads
+// the stored rows by their own stored definition (StoredFigures.storedListing) until the flip or
+// refold folds them under the new one. The build is no part of it: two builds whose folds agree
+// fold one figure, which neither then writes again.
 func foldKeyOf(entry Entry) int64 {
 	hash := fnv.New64a()
 	write := func(value string) {
@@ -877,12 +885,22 @@ func spansOf(spans []map[string]daySpan, evalID string, last time.Time) []daySpa
 
 // figureWrites is what one fold writes of a project's stored figures: the range and day rows to
 // upsert where they moved, and the ranges and days that hold no row any more, whose stored rows
-// it deletes.
+// it deletes. A fold that stages them (stageWrites) asks too for each stored row it read of those
+// keys, as it stood (was, made before the fold: foldFigureEnds fills it), which the staging records
+// as what it was staged against.
 type figureWrites struct {
 	ranges     []rangeFigureRow
 	goneRanges []rangeFigureKey
 	days       []dayFigureRow
 	goneDays   []dayFigureKey
+	was        *storedWas
+}
+
+// storedWas is each stored range and day row a fold read, by its key, as it stood: the rows a
+// staged figure is staged against (figureWrites.was).
+type storedWas struct {
+	ranges map[rangeFigureKey]rangeFigureRow
+	days   map[dayFigureKey]dayFigureRow
 }
 
 // rangeFigureKey is one range row's key within its project; rangeFigureRow the row.
@@ -929,9 +947,8 @@ func movedSpans(moved map[figureGroupKey]map[time.Time]bool) map[string]daySpan 
 }
 
 // figureFoldWorkers is the usual limit on goroutines folding ranges and days in one transaction.
-// The settings rewrite folds its first paints on more (withFoldWorkers), since until each of
-// those folds commits a read of its cut folds day rows. Neither limit exceeds the CPUs the process
-// may use.
+// The settings rewrite folds its first paints on more (withFoldWorkers, rewriteWorkers) to keep
+// its publishing transaction short. Neither limit exceeds the CPUs the process may use.
 const figureFoldWorkers = 4
 
 // figurePlan is what one write of a project's stored figures folds of the days it moved, every row
@@ -1399,8 +1416,8 @@ func figureTimesIn(ctx context.Context) *figureTimes {
 type foldWorkersKey struct{}
 
 // withFoldWorkers is ctx carrying workers, the most goroutines a fold made under it folds on in
-// place of figureFoldWorkers: the fold of the first paints after a settings rewrite's commit
-// (rewriteSettings), until which a read of each cut it marked folds day rows.
+// place of figureFoldWorkers: the fold of the first paints inside a settings rewrite's publishing
+// transaction (rewriteSettings, commitPaints.fold).
 func withFoldWorkers(ctx context.Context, workers int) context.Context {
 	return context.WithValue(ctx, foldWorkersKey{}, workers)
 }
@@ -1766,22 +1783,26 @@ func buildFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries 
 	return writeFigures(ctx, tx, scope, writes)
 }
 
-// foldFigureEnds folds, in tx, what ends names of project's stored figures (figureEnds): every
+// foldFigureEnds folds, in q, what ends names of project's stored figures (figureEnds): every
 // range that ends on one of its end days and the day row of each of its days, of each eval of
 // entries in each cut the project's rows of the days those ranges and days span hold
 // (readFigureCuts), or in the one cut of repo where repo is not nil (a stale cut's refold,
-// refoldCut, its first-paint batch, foldFirstPaint, and each first paint of a readings write past
-// its bound, foldWrittenPaints), and adds to writes what a write of them writes where they moved
-// (writeFigures): one read of the rows of each cut over those days. It writes nothing and takes no
-// lock. Every stored row of those end days and days, of the cuts it folds, that no row holds any
-// more is among the rows to delete: one an earlier build folded, of an eval, a cut or a deploy
-// repository that holds none now, or one a move of a default repository left in a cut that no
-// longer holds its rows. Where every is set, entries being every eval of the project, every stored
-// range row of those end days is read for it, whatever eval it is of; where it is not (the refold
-// of the evals a stale mark names), only those of entries' evals are, so no stored row of another
-// eval is written or deleted. It is a batch of the figures walk, the whole of a new end day's
-// ranges once the walk stands at today, a batch of a stale cut's refold, a stale cut's first-paint
-// batch and a readings write's first paint of a cut.
+// refoldCut, its first-paint batch, foldFirstPaint, each first paint of a readings write past its
+// bound, foldWrittenPaints, and each first paint a publishing transaction stages, planPaint), and
+// adds to writes what a write of them writes where they moved (writeFigures): one read of the rows
+// of each cut over those days. It writes nothing and takes no lock, so its caller writes the rows
+// under the project's figures lock (writeFigures) or stages them (stageWrites), and q may be a
+// transaction or a connection of a fold beside the transaction that publishes them (precommit.go).
+// Where writes holds was it records there too, by key, each stored row it reads of the rows to
+// upsert or delete, as it stands. Every stored row of those end days and days, of the cuts it folds, that no row
+// holds any more is among the rows to delete: one an earlier build folded, of an eval, a cut or a
+// deploy repository that holds none now, or one a move of a default repository left in a cut that
+// no longer holds its rows. Where every is set, entries being every eval of the project, every
+// stored range row of those end days is read for it, whatever eval it is of; where it is not (the
+// refold of the evals a stale mark names), only those of entries' evals are, so no stored row of
+// another eval is written or deleted. It is a batch of the figures walk, the whole of a new end
+// day's ranges once the walk stands at today, a batch of a stale cut's refold, a stale cut's
+// first-paint batch and a write's first paint of a cut.
 //
 // The stored day rows are read through eval_day_figures_eval_day, one range of the days for each
 // eval, the project's evals in statements of at most statementBytes: no route bounds how many
@@ -1793,7 +1814,7 @@ func buildFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries 
 // Each cut's ranges and days are folded once its rows are read, on up to foldWorkersIn(ctx)
 // goroutines at once (foldInChunks of figurePlan.fold, whose folds of one group share it as a
 // write's do), each into a target of its own, and gathered on the calling goroutine, which sends
-// every statement of tx, one at a time: so the rows its write upserts and deletes, and the order
+// every statement of q, one at a time: so the rows its write upserts and deletes, and the order
 // each statement takes them in, are those a fold on one goroutine gives. On one goroutine the fold
 // is most of a first paint's time: on the farm at INFRA's size, a first paint folded so showed gaps
 // of up to 500 ms in which no statement took over 10 ms. Its write comes once every cut is folded:
@@ -1802,9 +1823,9 @@ func buildFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries 
 // they could begin only once a repository's last cut is folded, and a plan of every cut would hold
 // all their rows at once, where it holds one cut's; and it deletes the stored rows no fold built,
 // which it reads once every cut is folded.
-func foldFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries map[string]Entry, repo *string, every bool, ends figureEnds, writes *figureWrites) error {
+func foldFigureEnds(ctx context.Context, q delivery.Querier, scope figureScope, entries map[string]Entry, repo *string, every bool, ends figureEnds, writes *figureWrites) error {
 	read := ends.rows()
-	cuts, err := readFigureCuts(ctx, tx, scope.project, read, repo)
+	cuts, err := readFigureCuts(ctx, q, scope.project, read, repo)
 	if err != nil {
 		return err
 	}
@@ -1814,7 +1835,7 @@ func foldFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries m
 	built := map[rangeFigureKey]bool{}
 	builtDays := map[dayFigureKey]bool{}
 	for _, cut := range cuts {
-		groups, err := readFigureGroups(ctx, tx, scope, entries, evalIDs, cut, read)
+		groups, err := readFigureGroups(ctx, q, scope, entries, evalIDs, cut, read)
 		if err != nil {
 			return err
 		}
@@ -1851,19 +1872,37 @@ func foldFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries m
 		ofEnds, rangeArgs = fmt.Sprintf(` and end_day = any($%d::date[])`, len(rangeArgs)+1), append(rangeArgs, ends.picked)
 		rangeBase += 4 + arrayHeaderBytes + (4+8)*len(ends.picked)
 	}
+	rangeColumns, dayColumns := "repo, days, end_day, eval_id, deploy_repo", "repo, day, eval_id, deploy_repo"
+	if writes.was != nil {
+		rangeColumns, dayColumns = rangeColumns+", fold_key, figures, oldest_updated_at", dayColumns+", fold_key, figures, rows_stamp"
+	}
 	readRanges := func(ofEvals string, args []any) error {
-		rows, err := tx.Query(ctx, `
-			select repo, days, end_day, eval_id, deploy_repo from eval_range_figures where project_key = $1 and end_day >= $2 and end_day <= $3`+ofCut+ofEnds+ofEvals,
+		rows, err := q.Query(ctx, `
+			select `+rangeColumns+` from eval_range_figures where project_key = $1 and end_day >= $2 and end_day <= $3`+ofCut+ofEnds+ofEvals,
 			args...)
 		if err != nil {
 			return fmt.Errorf("read %s's stored range figures ending %s to %s: %w", scope.project, ends.first.Format(time.DateOnly), ends.last.Format(time.DateOnly), err)
 		}
-		var stored rangeFigureKey
+		var stood rangeFigureRow
 		var n int32
-		if _, err := pgx.ForEachRow(rows, []any{&stored.repo, &n, &stored.end, &stored.eval, &stored.deployRepo}, func() error {
-			stored.days, stored.end = int(n), stored.end.UTC()
-			if !built[stored] && ends.holds(stored.end) {
+		scans := []any{&stood.repo, &n, &stood.end, &stood.eval, &stood.deployRepo}
+		if writes.was != nil {
+			scans = append(scans, &stood.key, &stood.figures, &stood.oldest)
+		}
+		if _, err := pgx.ForEachRow(rows, scans, func() error {
+			stood.days, stood.end, stood.oldest = int(n), stood.end.UTC(), stood.oldest.UTC()
+			stored := stood.rangeFigureKey
+			switch {
+			case built[stored]:
+			case ends.holds(stored.end):
 				writes.goneRanges = append(writes.goneRanges, stored)
+			default:
+				return nil
+			}
+			if writes.was != nil {
+				was := stood
+				was.figures = slices.Clone(stood.figures)
+				writes.was.ranges[stored] = was
 			}
 			return nil
 		}); err != nil {
@@ -1889,17 +1928,26 @@ func foldFigureEnds(ctx context.Context, tx pgx.Tx, scope figureScope, entries m
 		if repo != nil {
 			ofDayCut, dayArgs = ` and repo = $5`, append(dayArgs, *repo)
 		}
-		rows, err := tx.Query(ctx, `
-			select repo, day, eval_id, deploy_repo from eval_day_figures where project_key = $1 and eval_id = any($4) and day >= $2 and day < $3`+ofDayCut,
+		rows, err := q.Query(ctx, `
+			select `+dayColumns+` from eval_day_figures where project_key = $1 and eval_id = any($4) and day >= $2 and day < $3`+ofDayCut,
 			dayArgs...)
 		if err != nil {
 			return fmt.Errorf("read %s's stored day figures: %w", scope.project, err)
 		}
-		var storedDay dayFigureKey
-		if _, err := pgx.ForEachRow(rows, []any{&storedDay.repo, &storedDay.day, &storedDay.eval, &storedDay.deployRepo}, func() error {
-			storedDay.day = storedDay.day.UTC()
-			if !builtDays[storedDay] {
-				writes.goneDays = append(writes.goneDays, storedDay)
+		var stood dayFigureRow
+		scans := []any{&stood.repo, &stood.day, &stood.eval, &stood.deployRepo}
+		if writes.was != nil {
+			scans = append(scans, &stood.key, &stood.figures, &stood.stamp)
+		}
+		if _, err := pgx.ForEachRow(rows, scans, func() error {
+			stood.day = stood.day.UTC()
+			if !builtDays[stood.dayFigureKey] {
+				writes.goneDays = append(writes.goneDays, stood.dayFigureKey)
+			}
+			if writes.was != nil {
+				was := stood
+				was.figures = slices.Clone(stood.figures)
+				writes.was.days[stood.dayFigureKey] = was
 			}
 			return nil
 		}); err != nil {

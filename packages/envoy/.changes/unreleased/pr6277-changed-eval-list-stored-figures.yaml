@@ -4,51 +4,60 @@ body: |-
   every route still answers from the day rows. Migration `20261120072042_eval_figures` adds
   `eval_range_figures` and `eval_day_figures`, the folds of each range the Evals tab offers (7,
   14, 28 or 84 days, and each one day longer) and of each day, of a project's own rows and of each
-  repository's; `eval_figures_built`, how far each project's figures are built; and
+  repository's; `eval_figures_built`, how far each project's figures are built;
   `eval_figure_cuts_stale`, the stale marks of the cuts whose figures a write left to be folded
-  again; with triggers that queue a building rebuild's checks of the figures, and a lock of each
-  project's figures, which every writer of them takes first and each queued check takes too. The
-  day-row refresher writes and folds them: most writes of day rows fold the figures of the days
-  they moved in their own transaction, the walks fold theirs at the end of each batch, the
-  refresher's figures walk builds each project's figures once and then each new day's ranges, and
-  its read of the change log from the figures' own cursor folds the days a write left unfolded. A
-  release folds them again aside in its rebuild and keeps only those its rules move; its flip's
-  first transaction writes the day rows, writes no stored figure and marks stale each cut whose
-  figures moved, and the refresher then writes the kept figures in short batches under each
-  project's figures lock, logging one INFO line a batch, until which a read of a marked eval folds
-  its day rows. That first transaction yields to a person's write: a save of the delivery
-  settings or a move of a project's default repository, which now notifies
-  `dispatch_default_repository` with the project's key, holds it back while the write waits, and
-  cancels it, rolled back whole, when the write arrives while it runs; it begins again in a later
-  pass, and each begin, hold and rollback logs an INFO line. The rebuild's other batches, each one
-  transaction, yield to such a write the same way: each batch of its walks of the day rows and of
-  its figures walks, and each of its checks of the days and figures written while it ran. A batch
-  rolls back whole, its walk where it stood or its days left queued, and the pass begins no other
-  batch of the rebuild. Each day of a walk in the open, of the delivery walk, whose first day of a
-  whole build reads every deploy run of the history, and of each project's Legion walk, yields the
-  same way, a day at a time: the day rolls back whole, the days before it stand, and the walk's
-  record moves past them alone. So does each project's fold of the figures of the days those walks
-  wrote, one transaction a project at the end of their batches: the fold rolls back whole, the
-  projects folded before it stand, and the cuts of the others are marked stale for the refold's
-  batches, with an INFO line that counts them. A refresher page's work after its settings rewrite
-  yields too, and rolls back what it had not committed, its cursors where it found them, which the
-  next pass reads again; a page never yields to a write it serves, and each hold and rollback logs
-  an INFO line. A pass that held back or rolled back work for such a write folds no batch of the
-  marked cuts after it, and no further project's figures of the days its walks wrote.
-  A batch of the kept figures never writes one over a day a write moved since the rebuild began,
-  which a new table, `eval_rebuild_moved`,
-  records: it folds that batch's days from the rows instead, and its log line says `fell_back`. A
-  project's delete deletes its rows there. A
-  move of a project's default repository and a rewrite after a delivery settings change mark
-  stale, in the transaction that publishes them, the cuts whose rows they move, and fold no first
-  paint there; once that commit and its drain have published the write, the refresher folds the
-  first paint of each marked cut whose mark names only computed evals, one transaction a cut, and
-  stops between two cuts when another change is waiting. A readings write above 5,000
-  day-and-series pairs, a register write that changes what a logged eval folds by and the boot's
-  repository rename pass mark the cuts they reach too. Every refresher pass folds the marked cuts
-  again in batches of about 250 ms, any first paint still owed first, and a server folds every
-  owed first paint before it serves, for at most 30 s. Until a cut's first paint is folded, a read
-  of the cut folds the day rows of the evals its mark names, which answer the same values. Each
-  first-paint fold logs an INFO line of its own, the line of a published move counts the cuts it
-  marked and the evals their marks name, and a settings rewrite logs one line with the time of
-  each of its parts, its commit and drain apart from the first-paint folds after them.
+  again (with `ready_through`, `held_through`, `marked_at`, `painted`, `staged_rebuild`,
+  `staged_first` and `staged_generation`); and `eval_rebuild_moved`, recording days moved while a
+  rebuild builds or its flip's marks apply or lay its staged figures; widens `eval_rebuilds.state`
+  to `staged` and `eval_rebuild_reverify.family` to `refold`; and adds triggers that queue a
+  building rebuild's figure checks and a per-project figures lock that every writer of them and
+  each queued check take. The day-row refresher writes and folds them: most writes of day rows fold
+  the figures of the days they moved in their own transaction, the walks fold theirs at the end of
+  each batch, the refresher's figures walk builds each project's figures once and then each new
+  day's ranges, and its read of the change log from the figures' own cursor folds the days a write
+  left unfolded.
+
+  A move of a project's default repository, a delivery settings rewrite and a register write that
+  moves a logged eval's fold key mark stale, in the transaction that publishes them, the cuts they
+  reach, and fold and stage the first paint of each marked cut (where no unheld logged eval is
+  named) into `eval_rebuild_range_figures` and `eval_rebuild_day_figures` under a `staged`
+  `eval_rebuilds` row before that commit, taking no figures lock and pointing each mark at the
+  staging (`painted`), with each staged row recording the stored row it was staged against
+  (`was_*`); once the commit and its drain have published the write, a separate transaction merges
+  the staged rows into the stored figures where each stored row still matches `was_*` and clears
+  `painted`, and the next pass merges any staging left behind. A readings write above 5,000
+  day-and-series pairs folds in its own transaction the first paint of each cut whose mark names
+  that eval alone and marks every reached cut stale. The boot's repository rename pass, a moved
+  fold key read from the change log, and a cancelled walked-figures fold mark the cuts they reach
+  too. Every refresher pass folds the marked cuts again in batches of about 250 ms, any first paint
+  still owed first, and a server folds every owed first paint before it serves, for at most 30 s.
+  No first paint of a cut whose figures are built folds day rows, except when a mark stays owed
+  across a UTC midnight and a first paint reads past `held_through`, which falls back to day rows
+  and logs a WARN line with `held_through` and `marked_at`; otherwise a first paint reads the
+  stored figures with any staged commit or flip rows laid over them, answering the state before an
+  owed mark's write until its first paint commits and the new state from then on, while reads of
+  older windows fold a marked eval's day rows until the refold passes them.
+
+  A release refolds every built figure aside in its rebuild and stages only those its rules move.
+  In a release that changes `foldKeyOf`, first paints read the previous release's stored figures by
+  their own stored definition until the flip's first transaction (T0) commits, and lay the
+  rebuild's staged figures over the stored ones under the new definition from T0's commit on, while
+  T0's changes recompute open views. T0 writes the day rows and members, writes no stored figure,
+  marks stale every cut whose figures the rebuild staged (recording `staged_rebuild`,
+  `staged_first` and `staged_generation` and clearing `painted`), and checks under the refold lock
+  that no `refold` record from a default move or register write during the rebuild stands queued,
+  rolling back to let the next pass queue and fold those end days before flipping if one does; the
+  refresher then applies the staged figures in short batches under each project's figures lock,
+  logging one INFO line a batch, leaving any staged figure that folds a day recorded in
+  `eval_rebuild_moved` to a fallback refold batch from the rows (logged with `fell_back`). A
+  project's delete deletes its rows in `eval_rebuild_moved`.
+
+  T0, the rebuild's walks, figures walks and check runs, each day of an open walk, each project's
+  walked-figures fold and a refresher page after its settings rewrite yield to a person's write: a
+  save of the delivery settings or a move of a project's default repository (which now notifies
+  `dispatch_default_repository` with the project's key) holds them back while the write waits and
+  cancels and rolls them back whole when it arrives in flight, logging an INFO line for each begin,
+  hold and rollback; a pass that yielded folds no refold batch or further walked-figures fold after
+  it, and marks the unfolded walked projects' cuts stale for the refold's batches. Each published
+  move, settings rewrite, register fold and first-paint batch logs an INFO line with its counts and
+  timings.

@@ -424,11 +424,11 @@ func (w *pageWork) restarts(projects []string) []walkKey {
 // (syncSettings), writes the days the page names, and moves the cursors in a transaction of its
 // own, which also records the walks the page begins again and the rebuild it begins, and, where
 // the page's days move what days it does not name hold, writes them and those days (apply,
-// commitPage). Where that commit published a move of the default repositories, it next folds the
-// first paints of the cuts the move marked (foldMarkedFirstPaints). It then writes each day a
-// write left owed (writeOwed). It answers whether a feed holds more rows. A save of the settings
-// that commits while a pass reads a backlog of changes is so brought to the rows by the pass's
-// next page, wherever its own change stands in the log.
+// commitPage). Where that commit published a move of the default repositories, whose first paints
+// it staged, it next writes them into the stored figures (mergeStagedPaints). It then writes each
+// day a write left owed (writeOwed). It answers whether a feed holds more rows. A save of the
+// settings that commits while a pass reads a backlog of changes is so brought to the rows by the
+// pass's next page, wherever its own change stands in the log.
 //
 // The page yields to a person's write (flip_yield.go). Just before it reads the settings it takes
 // a write that waits on the pass's signal, which that read and its later read of the projects'
@@ -534,7 +534,7 @@ func (r *refresh) page(ctx context.Context, safe int64, limit int) (bool, error)
 	}
 	parts.mark(partSettings)
 	watched, watch := r.watchWrites(ctx)
-	marked, err := func() (map[staleCut]cutMark, error) {
+	published, err := func() (*movePublished, error) {
 		watch.sending("the kept repositories")
 		if err := r.syncKept(watched, work); err != nil {
 			return nil, err
@@ -565,9 +565,18 @@ func (r *refresh) page(ctx context.Context, safe int64, limit int) (bool, error)
 	}
 	parts.mark(partCommit)
 	// Once the commit and its drain have published a move of the default repositories, the first
-	// paints of the cuts it marked are folded (commitPage).
-	if _, err := r.foldMarkedFirstPaints(ctx, marked, firstPaintOf); err != nil {
-		return false, err
+	// paints it staged are written into the stored figures, and the end days of the projects whose
+	// cuts it marked are queued for a rebuild that is building to fold again (commitPage,
+	// queueRefolds), each in a short transaction of its own.
+	if published != nil {
+		if len(published.painted) > 0 {
+			if _, err := mergeStagedPaints(ctx, r.store.database.Pool); err != nil {
+				return false, err
+			}
+		}
+		if err := r.queueRefolds(ctx); err != nil {
+			return false, err
+		}
 	}
 	parts.mark(partFirstPaints)
 	if err := r.writeOwed(ctx); err != nil {

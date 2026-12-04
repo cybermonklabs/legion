@@ -28,9 +28,9 @@ name: E2E proofs
 # image release.yaml builds only for a push whose paths call it, and maybe not yet when the nightly
 # starts; such a proof runs the image of its checkout's own commit (shared-clone-kind.sh).
 #
-# No hosted proof here needs a secret, and none may: Sami answered that no API key goes into
-# cybermonklabs/legion, and that a smoke test which calls a model runs in the deployment repository on
-# workload identity federation (sjawhar/legion#2512).
+# No hosted proof here needs a secret, and none may: no API key goes into
+# cybermonklabs/legion, and a smoke test which calls a model runs in the deployment repository on
+# workload identity federation.
 # dispatch-session-settings.sh, which drives two real models, is therefore in the refused list
 # with that reason, not in the hosted one.
 #

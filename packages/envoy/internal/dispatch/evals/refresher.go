@@ -435,19 +435,20 @@ func (s *stopwatch) total() time.Duration {
 }
 
 // passPart is one part of a pass (refresh), in the order a pass runs them: the change log's
-// outbox moved into the log (drain, delivery.DrainPending); the projects, the owner keys and the
-// settings read, and the seeds owed (seed, load); the event log's safe horizon read (horizon);
+// outbox moved into the log (drain, delivery.DrainPending); any staging of first paints a mark
+// still points at written into the stored figures (mergeStagedPaints), the projects, the owner keys
+// and the settings read, and the seeds owed (seed, load); the event log's safe horizon read (horizon);
 // then, of each page, its cursors and delivery changes read (changes), its events read (events),
 // the delivery settings read again where it is not the pass's first page or holds a change of
 // them, and its rows brought to them (settings, syncSettings, which runs a settings rewrite where
 // one is owed), its repositories that hold a delivery run compared with the record (kept,
 // syncKept), its default repositories compared with those published (defaults, syncDefaults), its
 // days written (work, apply), its commit (commit, commitPage), once that has published a move of
-// the default repositories the first paints of the cuts the move marked folded (first_paints,
-// foldMarkedFirstPaints), and the days its writes left owed (owed, writeOwed), each page's added
-// to the page's before; then the walks' and the serving records read (walk_reads), the delivery
-// walk's batch (delivery_walk), each project's Legion walk's (legion_walks), the rebuild's walks
-// (rebuild_walks, rebuildDays), each project's logged zero fill and unowned-p0 row of the day
+// the default repositories the first paints it staged written into the stored figures
+// (first_paints, mergeStagedPaints), and the days its writes left owed (owed, writeOwed), each
+// page's added to the page's before; then the walks' and the serving records read (walk_reads), the
+// delivery walk's batch (delivery_walk), each project's Legion walk's (legion_walks), the rebuild's
+// walks (rebuild_walks, rebuildDays), each project's logged zero fill and unowned-p0 row of the day
 // (daily, walkDaily), and the stored figures of the days the walks wrote folded (fold_walked,
 // foldWalked); the stored figures' read of the change log and its folds (figure_changes,
 // figureChanges), each project's figures walk's batch (figures_walk, walkFigures), the stale cuts
@@ -587,6 +588,17 @@ func (s *Store) refresh(ctx context.Context, deps RefresherDeps, sched refresher
 		return r.report, time.Time{}, err
 	}
 	parts.mark(partDrain)
+	// A staging a mark still points at, which a process that stopped between a publishing commit and
+	// its merge left, is written into the stored figures before any page folds a cut again
+	// (mergeStagedPaints).
+	if _, err := mergeStagedPaints(ctx, s.database.Pool); err != nil {
+		return r.report, time.Time{}, err
+	}
+	// A refold record a process left between a commit and its queue is queued before any work of
+	// the pass, so no flip's first transaction meets it twice (queueRefolds).
+	if err := r.queueRefolds(ctx); err != nil {
+		return r.report, time.Time{}, err
+	}
 	if err := r.load(ctx, seeds); err != nil {
 		return r.report, time.Time{}, err
 	}
@@ -756,25 +768,27 @@ func (s *Store) readRefresherCursors(ctx context.Context) (feedCursors, bool, er
 // and the page read a change of the settings row (work.settingsApplied, syncSettings), the commit
 // says that the day rows stand at the settings
 // (markSettingsApplied); a rewrite of the rows says so in its own transaction where it moved the
-// deploy repository (rewriteSettings). Where a project's
-// default repository moved (work.defaults, syncDefaults), the commit publishes it, with the marks
-// of the stored cuts it moves (publishDefaults), and folds no first paint of them. It takes no eval
-// lock, whose place in the eval tables' lock order is before every row lock (defaults.go): the day
-// rows and stored figures it writes are of computed evals, whose rows are the refresher's alone.
-// The event cursor is stamped with the moment the pass ran as of, and the change cursor with its
-// ReadAt, when a page last read the change log to its end (page), which the lost-cursor rule reads
-// and which a full page leaves where it stood. Once the transaction commits, the pass records what
-// the spans wrote (committed), moves a batch of the change log's outbox into the log where the
-// commit logged a change, and logs the move it published, and it answers the marks the move wrote,
-// nil where it published none: only then does the page fold the first paints of their cuts, each
-// cut in a transaction of its own (foldMarkedFirstPaints), so the move and its change are published
-// before any of those folds. A fold that fails fails the pass: the move stands published, its marks
-// owe their first paints, and the next pass's refold folds them first, while a read of a marked cut
-// folds the day rows of the evals its mark names. Under a page's watch (watchWrites, flip_yield.go)
-// the transaction is the page's last, so it makes the page's check before the commit
-// (writeWatch.beforeCommit): a person's write that came since rolls it back, the cursors where
-// the page found them.
-func (r *refresh) commitPage(ctx context.Context, cursors feedCursors, restarts []walkKey, work *pageWork, spans []*spanWrite) (map[staleCut]cutMark, error) {
+// deploy repository (rewriteSettings). Where a project's default repository moved (work.defaults,
+// syncDefaults), the commit publishes it, with the marks of the stored cuts it moves and the first
+// paint of each of them folded and staged before the commit (publishDefaults, precommit.go): on
+// connections of their own, side by side, where the commit publishes the defaults alone, and
+// otherwise in the transaction itself. It takes no eval lock, whose place
+// in the eval tables' lock order is before every row lock (defaults.go): the day rows and stored
+// figures it writes are of computed evals, whose rows are the refresher's alone. The event cursor
+// is stamped with the moment the pass ran as of, and the change cursor with its ReadAt, when a page
+// last read the change log to its end (page), which the lost-cursor rule reads and which a full page
+// leaves where it stood. Once the transaction commits, the pass records what the spans wrote
+// (committed), moves a batch of the change log's outbox into the log where the commit logged a
+// change, and logs the move it published and its fold of the first paints, and it answers whether
+// the commit pointed a mark at a staging of first paints, which the page then writes into the
+// stored figures (mergeStagedPaints). A merge that fails fails the pass: the move stands published,
+// its marks still lay the staged first paints over the stored figures, and the next pass merges
+// them before its pages. Under a page's watch (watchWrites, flip_yield.go) the transaction is the
+// page's last, so it makes the page's check before the commit (writeWatch.beforeCommit): a
+// person's write that came since rolls it back, the cursors where the page found them, and the
+// staging of the first paints folded on connections of their own is left to the cleanup
+// (cleanRebuilds).
+func (r *refresh) commitPage(ctx context.Context, cursors feedCursors, restarts []walkKey, work *pageWork, spans []*spanWrite) (*movePublished, error) {
 	var rebuildWalks []walkKey
 	if work.rebuild != "" {
 		var err error
@@ -843,16 +857,24 @@ func (r *refresh) commitPage(ctx context.Context, cursors feedCursors, restarts 
 		}
 	}
 	var published *movePublished
+	var paints *commitPaints
 	if work.defaults != nil {
-		move, err := publishDefaults(ctx, tx, work.defaults)
+		// The folds read the commit's selection on connections of their own (shadowSelection) only
+		// where the commit writes nothing else a fold reads: no day row, no kept repository, no
+		// recorded settings, no walk begun again and no rebuild.
+		alone := len(spans) == 0 && work.kept == nil && work.built == nil && !work.settingsApplied && len(restarts) == 0 && work.rebuild == ""
+		paints = &commitPaints{pool: r.store.database.Pool, build: r.build, paintOf: firstPaintOf, connections: alone}
+		move, err := publishDefaults(ctx, tx, work.defaults, paints)
 		if err != nil {
 			return nil, err
 		}
 		published = &move
+		firstPaintsAt(published.marked, false)
 	}
 	if err := watchOf(ctx).beforeCommit(); err != nil {
 		return nil, err
 	}
+	commitBegan := time.Now()
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit the eval day-row refresher's cursors: %w", err)
 	}
@@ -868,8 +890,10 @@ func (r *refresh) commitPage(ctx context.Context, cursors feedCursors, restarts 
 	if published == nil {
 		return nil, nil
 	}
+	firstPaintsAt(published.marked, true)
 	published.log(began, committed)
-	return published.marked, nil
+	paints.log("the default repositories", began, commitBegan, committed)
+	return published, nil
 }
 
 // walkColumns is keys as the two arrays a statement takes them in: their families and their

@@ -204,14 +204,24 @@ func startDispatchNATS(t *testing.T, urls []string, overrides map[string]string)
 	return err
 }
 
-// A Dispatch start whose first reconcile fails on a cluster with no quorum waits that failure out:
-// the bus runs the reconnect hooks again, the start's own log line for the first failure is the
-// retried WARN, and an operator who starts the missing members again finds the start's stream at
-// the three copies the settings ask of it, once the cluster is ready again. Two of three members
-// are stopped, since nats-server v2.15.1 places a three-copy stream with one member down (one
-// offline peer assigned) and the start would succeed. Every step runs on the test's own
-// goroutine, because testnats.Server.Start, testnats.Server.Stop and testnats.Cluster.AwaitReady
-// call t.Fatal, which Go forbids off the test goroutine.
+// A Dispatch start whose first reconcile fails on a cluster that has lost its quorum waits that
+// failure out: with two of the three members stopped no majority is left to commit the stream's
+// assignment, so JetStream refuses the reconcile, the bus runs the reconnect hooks again, the
+// start's own log line for the first failure is the retried WARN, and an operator who starts the
+// missing members again finds the start's stream at the three copies the settings ask of it, once
+// the cluster is ready again.
+//
+// A lost quorum is what both nats-server v2.10.29 and v2.15.1 refuse. One member of three down is
+// no longer such a refusal: v2.15 places a copy on the stopped peer and the create comes up
+// (internal/bus, TestOneServerStoppedACreateAtThreeCopiesLandsAndTheStoppedMemberCatchesUp), where
+// v2.10.29 refused it. A count the cluster has no servers for refuses on both too, and is no use
+// here, because an operator cannot clear it (internal/bus,
+// TestACreateAtFiveCopiesOnThreeServersFailsNamingTheSetting).
+//
+// Every step runs on the test's own goroutine, because testnats.Server.Start, testnats.Server.Stop
+// and testnats.Cluster.AwaitReady call t.Fatal, which Go forbids off the test goroutine. Nothing
+// waits on the cluster while its quorum is gone: AwaitReady waits for a meta leader, which the one
+// running member cannot elect.
 func TestADispatchStartWaitsOutAReconcileFailureTheBusRetries(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -367,19 +377,17 @@ func TestTheDispatchPublishersKeeperRestoresALoweredStream(t *testing.T) {
 	lowered := testnats.AwaitSettledStream(t, js, bus.Stream).Config
 	lowered.Replicas = 1
 	lowered.MaxBytes = bustest.StreamMaxBytes / 2
-	// The lowering is sent once, on a JetStream context whose wait for the answer is the test
-	// binary's deadline (testnats.MaxWait), as Cluster.CreateStream sends a create: the stream's
-	// leader answers it, which on a loaded machine can outlast jetStreamWait, the bound of each
-	// request of cluster.JetStream's context.
+	// The lowering is sent by testnats.UpdateStream, on a JetStream context whose wait for the
+	// answer is the test binary's deadline (testnats.MaxWait), as Cluster.CreateStream sends a
+	// create: the stream's leader answers it, which on a loaded machine can outlast jetStreamWait,
+	// the bound of each request of cluster.JetStream's context.
 	operatorConn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(operatorConn.Close)
 	operator, err := operatorConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the operator's JetStream context: %v", err)
 	}
-	if _, err := operator.UpdateStream(&lowered); err != nil {
-		t.Fatalf("operator lowering: %v", err)
-	}
+	testnats.UpdateStream(t, operator, lowered)
 	testwait.Until(t, "the keeper's pass to restore the lowered stream to the deployment's settings", func() (string, bool) {
 		info, err := js.StreamInfo(bus.Stream)
 		if err != nil {

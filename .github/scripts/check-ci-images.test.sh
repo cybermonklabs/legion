@@ -216,8 +216,7 @@ YAML
   cat > "$root/packages/envoy-client/test/nats-server.ts" <<YAML
 const NATS_IMAGE = "$REGISTRY@$NATS";
 export { NATS_IMAGE };
-YAML
-  cat > "$root/scripts/e2e/lib/nats-stream.test.ts" <<YAML
+// The scanner also reads an image literal passed directly to a call.
 docker("run", "--rm", "$REGISTRY@$NATS", "-js");
 YAML
   cat > "$root/packages/dispatch/e2e/visual-run.sh" <<YAML
@@ -259,6 +258,13 @@ YAML
   cat > "$root/scripts/e2e/issue-pod-start-kind.sh" <<YAML
 #!/usr/bin/env bash
 docker run --rm --cpus 1 --memory 256m "\$kind_busybox" true
+YAML
+  # The shape of the real tar-pin.sh: each container's image is a variable the same file assigns
+  # a literal reference to.
+  cat > "$root/scripts/e2e/tar-pin.sh" <<YAML
+#!/usr/bin/env bash
+alpine_image=$REGISTRY@$NATS
+docker run --rm --cpus 1 --memory 1g "\$alpine_image" true
 YAML
   echo "$root"
 }
@@ -821,8 +827,8 @@ check "a third-party default fails" "$(is "$status" 1)"
 check "names the image the build fetches" "$(contains "$out" 'docker.io/library/debian:trixie-slim')"
 
 echo "case: a file of the \`no CI job runs it\` ground, moved into CI's reach"
-# scripts/e2e/stage3-devbox-workflow.sh may name mirror.gcr.io, because no CI job runs it. The
-# same line in stage1-skeleton.sh, which the test job runs, is refused.
+# A file with no CI job may name mirror.gcr.io. The same line in stage1-skeleton.sh,
+# which the test job runs, is refused.
 root=$(fixture mirror-in-reach-script)
 cat > "$root/scripts/e2e/stage1-skeleton.sh" <<'YAML'
 #!/usr/bin/env bash
@@ -856,13 +862,12 @@ check "says it is in neither list" "$(contains "$out" "in neither CI's reach nor
 check "and names both grounds" "$(contains "$out" 'no CI job runs it')"
 
 echo "case: an exception the tree outgrew"
-# scripts/e2e/README.md is in the exception list. A tree holding it without mirror.gcr.io in it
-# is a ground that holds nothing any more.
+# An exception for controller-sweep-kind.sh is stale if the file no longer names mirror.gcr.io.
 root=$(fixture exception-stale)
-printf 'The live proofs.\n' > "$root/scripts/e2e/README.md"
+printf '#!/usr/bin/env bash\n' > "$root/scripts/e2e/controller-sweep-kind.sh"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
-check "names the file" "$(contains "$out" "scripts/e2e/README.md${colon}1:")"
+check "names the file" "$(contains "$out" "scripts/e2e/controller-sweep-kind.sh${colon}1:")"
 check "says what to delete" "$(contains "$out" 'Delete its line from EXCEPTIONS')"
 
 echo "case: a file of CI's reach that is gone"
@@ -921,10 +926,10 @@ check "naming them" "$(contains "$out" 'this check takes one mode')"
 # check a second time in the same CI run. The package mode runs in a CI run too: ci.yaml's
 # ci-images job runs `check-ci-images.sh package` (.github/workflows/ci-job-ci-images.yaml,
 # "Check the package holds every row of .github/ci-images.yaml") on every event ci.yaml runs
-# on - a pull request, a merge group and a dispatch - whenever the ci_images filter selects
-# it, and there it reads ghcr.io itself. This case runs that mode over this tree's rows against
-# a stand-in for the registry instead (CI_IMAGES_MANIFEST_HEAD and LABELS below), so the mode's
-# own reading of the rows is held in every run of this suite, which reaches no registry.
+# on, whenever the ci_images filter selects it, and there it reads ghcr.io itself. This case runs
+# that mode over this tree's rows against a stand-in for the registry instead
+# (CI_IMAGES_MANIFEST_HEAD and LABELS below), so the mode's own reading of the rows is held in
+# every run of this suite, which reaches no registry.
 echo "case: the repository's own tree, in the package mode"
 
 # This tree's own `built` row carries the digest of an image this repository published, and

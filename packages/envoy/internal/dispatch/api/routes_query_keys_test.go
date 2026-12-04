@@ -47,10 +47,12 @@ var queryKeyExceptions = map[string]string{
 // `query[field]`, so the pin carries that site twice. Every key either is called with is named by
 // a parameters struct, checked by hand as this pin's own instruction says: parseQueryInt with
 // `limit`, `offset` and `max_chars`, and parseQueryBool with `keywords_only`, which both
-// searchResultsRouteQuery and the related route's query struct declare. searchRouteQuery, the
-// other search route's, declares it no longer: the five members a build released before them
-// drops are declared on GET /api/v1/search/results alone (routes_shapes.go). server.go also reads
-// one key through a constant, asOfGate's `query[asOfParameter]`, which the last entry pins.
+// searchResultsRouteQuery and the related route's query struct declare, and with
+// `planned_or_rated`, which GET /api/v1/projects/{key}/plans reads (parsePlansFilter) and
+// projectPlansQuery declares. searchRouteQuery, the other search route's, declares
+// `keywords_only` no longer: the five members a build released before them drops are declared on
+// GET /api/v1/search/results alone (routes_shapes.go). server.go also reads one key through a
+// constant, asOfGate's `query[asOfParameter]`, which the last entry pins.
 // issue_as_of.go holds refuseParameterAtCut, which reads its key as `Has(parameter)`: it is
 // called with `route_status` and `pinned`, which issueListQuery declares, with `at`, which
 // issueResultsQuery declares (results_as_of.go), and with `order`, which issueAsksQuery,

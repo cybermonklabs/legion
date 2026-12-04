@@ -20,7 +20,7 @@ import { harnessApplicationName, sql } from "./psql";
  *  be able to check: it says what happens in the world when the reset takes this table's rows,
  *  never that keeping them is safer.
  *
- *  Five of the cursors, horizons and backfill markers a sweep writes, and no scenario seeds,
+ *  Six of the cursors, horizons and backfill markers a sweep writes, and no scenario seeds,
  *  are entries here, each for what its own absence does to the code that reads it. The comment
  *  under this list says what the reset does to the others. */
 const keptTables: readonly { table: string; why: string }[] = [
@@ -52,11 +52,13 @@ const keptTables: readonly { table: string; why: string }[] = [
     table: "search_coverage_filled",
     why: "The one row the fill of the search coverage counts inserts when it ends (migration 20261124011834 inserts none). The counts loop runs that fill only at a process's start, where the table holds no row (embedqueue/counts.go, fillUnlessFilled), and GET /api/v1/search/coverage answers 503 SEARCH_COVERAGE_NOT_FILLED while it holds none, so a reset that emptied it would leave that route refusing until each process started again. The counts the row marks filled are emptied beside it, with every item they count, so an empty count is the count of what the database then holds.",
   },
-  // The four rows below are a migration's own, inserted with no data behind them, and each is
-  // read as exactly one row. The suite measured what emptying them costs: with
-  // document_search_backfill emptied, the next server to boot logged "read the document_search
-  // fill's progress: no rows in result set" and exited 1, and the harness refused to start at
-  // all. The other three are read the same way.
+  // The five rows below are each a migration's own: the migration inserts it once, when it runs,
+  // nothing inserts it again, and each is read as exactly one row. The suite measured what
+  // emptying them costs: with document_search_backfill emptied, the next server to boot logged
+  // "read the document_search fill's progress: no rows in result set" and exited 1, and the
+  // harness refused to start at all. The other four are read the same way.
+  // `e2e/reset-kept-rows.e2e.ts` checks that the reset keeps each of these rows, and a new row of
+  // this kind goes into its `oneRowTables` too.
   {
     table: "document_search_backfill",
     why: "The one row that says how far the fill of document_search for documents stored before that release has got (migration 20261101182501). A process reads `select done from document_search_backfill` at boot, over one row, and a boot that finds none logs the read's error and exits 1: measured, the harness could then start no stack at all.",
@@ -64,6 +66,10 @@ const keptTables: readonly { table: string; why: string }[] = [
   {
     table: "embeddings_project_key_backfill",
     why: "The same shape for the project key each embedding carries (migration 20261109120100): the fill reads `select kind, id from embeddings_project_key_backfill for update`, over the one row the migration inserted, and nothing inserts it again.",
+  },
+  {
+    table: "search_items_fill",
+    why: "The one row that says how far the fill of search_items for the items stored before that release has got (migration 20261201082431). A process's fill reads `select done from search_items_fill` and `select kind, id, done from search_items_fill`, each over one row, and nothing inserts it again: a fill that finds no row logs that it has no record to keep its place in, and that process never fills (store.ErrSearchItemsFillGone, api.runLeasedFill).",
   },
   {
     table: "suggestion_outcome_cursor",
@@ -97,7 +103,7 @@ const keptTables: readonly { table: string; why: string }[] = [
 //   kept past a reset of the event log would name a position in the log the reset emptied.
 // - session_titles_backfill, a migration's own row too (20261117100016), which says that the fill
 //   of session_titles for the events stored before that release is owed and how far it has got.
-//   Unlike the four rows above, it is read as one row or none: the fill deletes it once it is
+//   Unlike the five rows above, it is read as one row or none: the fill deletes it once it is
 //   done, and an empty table owes no fill (store.FillSessionTitles), as that migration says of
 //   this reset, which empties session_titles and events beside it.
 // - eval_days_cursor, where the eval day-row refresher stands in the delivery change log and in
@@ -174,6 +180,29 @@ export async function setEventCreatedAt(eventId: number, iso: string): Promise<v
   );
 }
 
+/** Makes `number` the number the next issue created in `project` takes. The server numbers an
+ *  issue from its project's counter and takes no number from a create. */
+export async function setNextIssueNumber(project: string, number: number): Promise<void> {
+  await sql(
+    `UPDATE projects SET next_number = ${Number(number)} WHERE key = ${sqlLiteral(project)}`
+  );
+}
+
+/** Dates an issue and every event of it back by `interval`, a Postgres interval such as
+ *  `12 minutes`. The server stamps every time itself, so a time in the past is fixtured on the
+ *  rows: the events' `created_at`, and the issue row's `created_at`, `updated_at` and
+ *  `last_event_at`. The last is the trap: it stands beside `last_seq` as the time of the issue's
+ *  newest event, and a read that finds the two agree - the priorities read's newest event under a
+ *  priority - takes it and never reads the events, so dating the events alone changes nothing
+ *  there. */
+export async function dateIssueBack(key: string, interval: string): Promise<void> {
+  const by = `interval ${sqlLiteral(interval)}`;
+  await sql(
+    `UPDATE events SET created_at = created_at - ${by} WHERE issue_key = ${sqlLiteral(key)}`,
+    `UPDATE issues SET created_at = created_at - ${by}, updated_at = updated_at - ${by}, last_event_at = last_event_at - ${by} WHERE key = ${sqlLiteral(key)}`
+  );
+}
+
 /** Dates a seeded comment or message: the server stamps `created_at` itself, so two rows in one
  *  second or one millisecond with chosen fractions can only be fixtured on the row. */
 export async function setCreatedAt(
@@ -200,6 +229,54 @@ export async function clearIssueCreator(issueKey: string): Promise<void> {
   await sql(`UPDATE issues SET created_by = 'null'::jsonb WHERE key = ${sqlLiteral(issueKey)}`);
 }
 
+/** The table `retireTheServedBuild` keeps the served build's own dashboard_builds values in until
+ *  a reset puts them back (`restoreRetiredBuildsBlock`). A table in the stack's database rather
+ *  than values in the row's memory, so a row that times out, or whose worker dies, before its
+ *  `finally` still leaves them where the next row's reset reads them, in whichever worker it runs;
+ *  and written only when it is not there yet, so a retry that retires the build again keeps the
+ *  values the build had before the first retire, not the retired ones. */
+const retiredBuildsTable = "e2e_retired_builds";
+
+/** PL/pgSQL that puts back every dashboard_builds value `retireTheServedBuild` changed and drops
+ *  the table that kept them, where there is one. Every reset runs it (`resetDatabaseOnce`), and a
+ *  row that retired the build runs it again in its `finally` (`restoreRetiredBuilds`). */
+const restoreRetiredBuildsBlock = `
+        IF to_regclass('public.${retiredBuildsTable}') IS NOT NULL THEN
+          UPDATE dashboard_builds b SET entry = kept.entry, first_started_at = kept.first_started_at
+            FROM ${retiredBuildsTable} kept WHERE b.build = kept.build;
+          DROP TABLE ${retiredBuildsTable};
+        END IF;`;
+
+/**
+ * Retires the build this stack serves for every page that opens a live socket after it: the
+ * dashboard_builds row of each build a live process serves names another entry chunk and a first
+ * start two hours ago, which, with no other build served in the hour, is a retired build to
+ * Dispatch (`retiredBuild`, `api/dashboard_builds.go`). The values it changes are kept first, in a
+ * table no reset empties, and the next reset puts them back whatever became of the row that
+ * retired the build (`retiredBuildsTable`). Answers how many builds it retired.
+ */
+export async function retireTheServedBuild(): Promise<number> {
+  await sql(`DO $$
+    BEGIN
+      IF to_regclass('public.${retiredBuildsTable}') IS NULL THEN
+        CREATE TABLE ${retiredBuildsTable} AS
+          SELECT build, entry, first_started_at FROM dashboard_builds
+          WHERE build IN (SELECT dashboard_build FROM server_processes
+            WHERE heartbeat_at > now() - interval '15 seconds');
+      END IF;
+      UPDATE dashboard_builds b
+        SET entry = '/assets/index-retired-by-e2e.js', first_started_at = now() - interval '2 hours'
+        FROM ${retiredBuildsTable} kept WHERE b.build = kept.build;
+    END
+  $$`);
+  return Number(await sql(`SELECT count(*) FROM ${retiredBuildsTable}`));
+}
+
+/** Puts back what `retireTheServedBuild` changed, as the next reset would. */
+export async function restoreRetiredBuilds(): Promise<void> {
+  await sql(`DO $$ BEGIN ${restoreRetiredBuildsBlock} END $$`);
+}
+
 // The reset's delete locks its tables one at a time, in its own order, waiting for each while it
 // holds the ones before it. A transaction that reads two of those tables in another order can
 // close a cycle with it (the Inbox reads asks before comments, the sidebar issues before
@@ -208,15 +285,36 @@ export async function clearIssueCreator(issueKey: string): Promise<void> {
 // open refetches whenever the live stream tells it to, and the server runs its own sweeps on
 // timers. So before the delete, the reset takes ACCESS EXCLUSIVE on every table it empties: each
 // ordinary table of the `public` schema that `keptTables` does not name, which the block reads
-// from pg_class at the moment it runs, and the store's two (`storeDeletes`), which it empties in
-// part. It never waits while it holds one of those locks. Each try takes them all with NOWAIT;
-// when one is held, the try lets go of every lock it took and names that table's holders, and the
-// next try first waits for that one table while it holds none, so the wait cannot close a cycle.
-// Once it holds them all, nothing else touches those tables until the block commits; the reset's
-// other locks are on the tables' own sequences, which only an insert into one of those tables
-// advances. The wait has no bound of its own (`lock_timeout` 0 for the block): a table that is
-// never let go ends the row at the row's own deadline, and the line naming its holders is the
-// reset's last.
+// from pg_class at the moment it runs, less the one that keeps a retired build's values
+// (`retiredBuildsTable`), and the store's two (`storeDeletes`), which it empties in part. Each
+// try takes them all with NOWAIT; when one is held, the try lets go of every lock it took and names
+// that table's holders, and the next try first waits for that one table while it holds none, so
+// that wait cannot close a cycle. Once it holds them all, nothing else touches those tables until
+// the block commits. Its other locks are on the tables' own sequences, which only an insert into
+// one of those tables advances, and those of the restore at its end (`restoreRetiredBuildsBlock`):
+// the row locks of its update of `dashboard_builds`, and the lock of its drop of
+// `retiredBuildsTable`. These are the two waits the block can make while it holds the tables. No
+// cycle runs through them, because no transaction waits for one of the tables while it holds one
+// of those locks. These are the writers of `dashboard_builds` rows:
+//   - the dashboard's `Publish` and `Prune` (`dashboard/dashboard.go`);
+//   - the statement trigger `server_processes_last_live` (migration 20261130115613), in each delete
+//     of `server_processes`, which is a statement of its own (`processes/processes.go`, `Deregister`
+//     and `prune`);
+//   - this harness: `retireTheServedBuild`, `restoreRetiredBuilds` and the `finally` of
+//     `e2e/reset-retired-build.e2e.ts`.
+// Each of them reads and writes only kept tables and `retiredBuildsTable`, except a publish whose
+// row reads `owner_lock_protocol` 0, an earlier build's. Its BEFORE INSERT trigger
+// `dashboard_builds_owner_lock_legacy_arrival` (migration 20261115200014), which runs the function
+// `owner_lock_legacy_arrival`, takes the owner lock gate, a transaction advisory lock that the block
+// never takes, and writes `owner_lock_legacy_mark`, which is one of the tables. The trigger runs
+// before the insert takes its row lock, and after it the publish reads and writes only the
+// dashboard's kept tables. So while the block holds the tables, such a publish waits before it
+// holds a row lock.
+// A publish that holds a row lock already holds that table, and the block waits for it while it
+// holds none. Only this harness touches `retiredBuildsTable`, and the block first ends every other
+// backend of the harness (below). The lock loop's wait has no bound of its own (`lock_timeout` 0
+// for the block): a table that is never let go ends the row at the row's own deadline, and the line
+// naming its holders is the reset's last.
 //
 // A reset its row gave up on is still running (dispatch://INFRA-3149, run 46190736647). At the
 // row's deadline Playwright ends the worker, psql goes with it (the exit handler in e2e/psql.ts),
@@ -349,13 +447,15 @@ async function resetDatabaseOnce(): Promise<void> {
         IF missing IS NOT NULL THEN
           RAISE EXCEPTION 'the reset keeps tables this schema has not got: %', missing;
         END IF;
-        -- Every ordinary table of the public schema but those and the store's own two, in a fixed
-        -- order, which is the order the locks below are taken in. A table a later migration adds
-        -- is a target the day it exists, with nobody naming it here.
+        -- Every ordinary table of the public schema but those, the store's own two and the one
+        -- that keeps a retired build's values (\`retiredBuildsTable\`), which the restore at the
+        -- block's end reads and drops, in a fixed order, which is the order the locks below are
+        -- taken in. A table a later migration adds is a target the day it exists, with nobody
+        -- naming it here.
         SELECT array_agg(c.oid::regclass ORDER BY c.relname) INTO targets
           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname = 'public' AND c.relkind = 'r'
-            AND c.relname <> ALL (ARRAY[${keptTableList}, ${storeTableList}]::text[]);
+            AND c.relname <> ALL (ARRAY[${keptTableList}, ${storeTableList}, ${sqlLiteral(retiredBuildsTable)}]::text[]);
         -- Every table this block empties, which is the targets plus the store's own two: the
         -- locks cover what the scoped deletes below touch as well, so nothing writes a node or a
         -- tuple between the projection's delete and theirs.
@@ -483,6 +583,9 @@ ${storeDeletes
         INSERT INTO user_sessions (login, generation) VALUES ${resetLogins
           .map((login) => `(${sqlLiteral(login)}, 0)`)
           .join(", ")};
+        -- The served build, as it was before a row retired it (retireTheServedBuild): this is
+        -- what puts it back after a row that never reached its own finally.
+        ${restoreRetiredBuildsBlock}
         -- The reset's last line, one per reset that ended, which
         -- .github/scripts/dispatch-browser-shard-record.sh reads: it counts the server's own LOG
         -- lines of these words as the resets and orders them by the block's time, so a change of

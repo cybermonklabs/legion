@@ -570,6 +570,12 @@ func threeBadRequests(t *testing.T) {
 		t.Errorf("GET /api/v1/projects/TEST/architecture-sources lists %q after the probe, without the source %s it sent under OTH",
 			sourceStrings(sources), owned.architectureSource)
 	}
+	// The same for the spec source: its removal under another project's key must leave it listed.
+	if sources := listSpecSources(t, handler, "TEST"); !slices.ContainsFunc(sources, func(source specSourceRead) bool {
+		return source.Repo == owned.specSource
+	}) {
+		t.Errorf("GET /api/v1/projects/TEST/spec-sources lists %v after the probe, without the source %s it sent under OTH", specSourceStrings(sources), owned.specSource)
+	}
 	if len(probed) < 5 {
 		t.Fatalf("only %d route(s) were probed with another project's identifier, which is too few to prove anything", len(probed))
 	}
@@ -752,7 +758,12 @@ var routesNoSeedAnswers = map[string]string{
 // request that names nothing.
 func routeProbeQueries(owned crossProject) map[string]string {
 	spec := "dispatch://" + owned.issue + "/spec"
+	// The search records' window, which the read requires: the hour on each side of the probe,
+	// so the records of the probe's own searches above are in it.
+	now := time.Now().UTC()
+	searchedWindow := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
 	return map[string]string{
+		"GET /api/v1/search-records":       searchedWindow,
 		"GET /api/v1/search":               url.Values{"q": {"project"}}.Encode(),
 		"GET /api/v1/search/results":       url.Values{"q": {"project"}}.Encode(),
 		"GET /api/v1/references":           url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
@@ -778,6 +789,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/nodes":             url.Values{"person": {"alice"}}.Encode(),
 		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),
+		"GET /api/v2/search-records":    searchedWindow,
 	}
 }
 
@@ -940,6 +952,10 @@ type crossProject struct {
 	// {owner}/{repo} the cross-project probe sends the source's removal and its sync
 	// (crossProjectPath).
 	architectureSource string
+	// specSource is the repository, owner/repo, of the project's spec source: what the
+	// cross-project probe sends the source's removal, which addresses it by the key and the
+	// repository together (crossProjectPath).
+	specSource string
 	// nearCopyCheck is the id of the near-copy gate's record of one of the project's creates.
 	nearCopyCheck string
 	// eval is the slug of an eval this project alone holds, which a reading registered (R3), and
@@ -954,15 +970,15 @@ type crossProject struct {
 
 // seedTwoProjects writes one project with an issue, a document of the issue (design.md), a
 // comment, an ask, a message, a run of a step of the issue and a run of its retro, a project
-// document and a block of each document, an architecture source, and the Legion daemon it names
-// with a read of it; a second project with an issue, which the cross-project probe addresses them
-// under; one priority, which belongs to neither project and is read at its own id; and one deploy
-// of a repository, which belongs to no project and is read by its repository. Under the
-// second project's key the probe sends each route the object of the first its path names
+// document and a block of each document, an architecture source, a spec source, and the Legion
+// daemon it names with a read of it; a second project with an issue, which the cross-project probe
+// addresses them under; one priority, which belongs to neither project and is read at its own id;
+// and one deploy of a repository, which belongs to no project and is read by its repository. Under
+// the second project's key the probe sends each route the object of the first its path names
 // (crossProjectPath): design.md to a route of an issue document, the project document to a route
 // of a project document, the message to the message read, the run of a step to the step write,
-// the retro's run to the rating write and the architecture source's repository to the source's
-// removal and its sync.
+// the retro's run to the rating write, the architecture source's repository to the source's
+// removal and its sync, and the spec source's repository to its removal.
 func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) crossProject {
 	t.Helper()
 	createDuplicateTestProject(t, handler, "OTH")
@@ -1025,6 +1041,15 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
 		values ('TEST', $1, 'main', 1, '{"kind":"system","id":"test"}')`, owned.architectureSource); err != nil {
 		t.Fatalf("seed an architecture source: %v", err)
+	}
+	// A spec source, written into its table as the architecture source above is: the route that
+	// names one first proves the GitHub App can read the repository (putSpecSource), and the test
+	// server holds no App.
+	owned.specSource = "acme/spec"
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into spec_sources (project_key, repo, branch, created_by)
+		values ('TEST', $1, 'main', '{"kind":"system","id":"test"}')`, owned.specSource); err != nil {
+		t.Fatalf("seed a spec source: %v", err)
 	}
 	// A priority is written through its own route, as a person writes one, because its history
 	// answers a row only for a priority the store holds: at a placeholder id it answers 404, and
@@ -1098,7 +1123,8 @@ func firstBlockOf(t *testing.T, handler http.Handler, artifactID string) string 
 //   - {number} beside either: 1, the first version, which each of the two documents holds;
 //   - {id} of /issues/{key}/messages/{id}: the issue's message;
 //   - {id} of /issues/{key}/steps/{id}: the run of a step of the issue its project's daemon
-//     wrote, which the experiment write's path, /issues/{key}/steps/{id}/experiment, takes too;
+//     wrote, which the experiment write's path, /issues/{key}/steps/{id}/experiment, and the
+//     commits write's, /issues/{key}/steps/{id}/commit-set, take too;
 //   - {id} of /issues/{key}/steps/{id}/rating: the run of the issue's retro its project's daemon
 //     wrote, the one kind of run the rating write rates;
 //   - {id} of /issues/{key}/plans/{id}: the plan of a run of the issue its project's daemon
@@ -1114,7 +1140,11 @@ func firstBlockOf(t *testing.T, handler http.Handler, artifactID string) string 
 //     405 READING_APPEND_ONLY as every id (threeBadRequests holds them to that answer). The
 //     readings write (POST) takes none and answers false: its {slug} names an eval of the key's
 //     own project, which a slug no eval of that project holds registers there (R3), and no object
-//     of another project.
+//     of another project;
+//   - {owner}/{repo} of /projects/{key}/spec-sources/{owner}/{repo}: the repository of the
+//     project's spec source, which the source's removal addresses by the key and the repository
+//     together. Its write (PUT) answers false, as the architecture source's does: an upsert of a
+//     source of the key's own project.
 //
 // A route under a key whose {slug}, {id} or {owner}/{repo} is of a kind no line above names fails
 // the test: an identifier of another kind is refused under every key alike, and would prove
@@ -1134,11 +1164,12 @@ func crossProjectPath(t *testing.T, route apiRoute, owned crossProject) (string,
 	if !strings.Contains(pattern, "{key}") || !addressesObject(pattern) {
 		return "", false
 	}
-	// The source write's {owner}/{repo} is the repository it adds as a source of the key's own
-	// project (putArchitectureSourceFrom, an upsert on the key and the repository, which both
-	// versions' PUT runs), so under another project's key it writes a source of that project and
-	// addresses no object of this one.
-	if unversionedRoute(route) == "PUT /projects/{key}/architecture-sources/{owner}/{repo}" {
+	// A source write's {owner}/{repo} is the repository it adds as a source of the key's own
+	// project (putArchitectureSourceFrom, which both versions' PUT runs, and putSpecSource, each an
+	// upsert on the key and the repository), so under another project's key it writes a source of
+	// that project and addresses no object of this one.
+	switch unversionedRoute(route) {
+	case "PUT /projects/{key}/architecture-sources/{owner}/{repo}", "PUT /projects/{key}/spec-sources/{owner}/{repo}":
 		return "", false
 	}
 	// The readings write's {slug} names an eval of the key's own project, which a slug no eval of
@@ -1160,6 +1191,7 @@ func crossProjectPath(t *testing.T, route apiRoute, owned crossProject) (string,
 		{"/projects/{key}/architecture-sources/{owner}/{repo}", "{owner}/{repo}", owned.architectureSource},
 		{"/projects/{key}/evals/{slug}", "{slug}", owned.eval},
 		{"/evals/{slug}/readings/{id}", "{id}", owned.reading},
+		{"/projects/{key}/spec-sources/{owner}/{repo}", "{owner}/{repo}", owned.specSource},
 	} {
 		if strings.Contains(route.Pattern, place.named) {
 			pattern = strings.ReplaceAll(pattern, place.wildcard, place.object)
@@ -1188,20 +1220,20 @@ func crossProjectPath(t *testing.T, route apiRoute, owned crossProject) (string,
 // as alice, a person, with its probe body (routeProbeBody), but these, read by their version-free
 // pattern (unversionedRoute):
 //
-//   - the step write, its rating, its experiment and the plan write each record only for the
-//     session of the Legion daemon of the key's project and refuse any other writer 403
-//     STEP_WRITER before they read the id (putIssueStep, the rating's, the experiment's and
-//     putIssuePlan's requireIssueDaemon, and their /api/v2 handlers alike), so each is sent over
-//     the deployment's shared agent credential, which proves no session, naming the session of
-//     the other project's daemon, with a body each accepts: the rating carries one, the
-//     experiment write an experiment and its variant, and the plan write the default plan of a
-//     run (defaultPlanBody);
+//   - the step write, its commits write, its rating, its experiment and the plan write each record
+//     only for the session of the Legion daemon of the key's project and refuse any other writer
+//     403 STEP_WRITER before they read the id (putIssueStep, putIssueStepCommits, the rating's,
+//     the experiment's and putIssuePlan's requireIssueDaemon, and the /api/v2 handlers alike),
+//     so each is sent over the deployment's shared agent credential, which proves no session,
+//     naming the session of the other project's daemon, with a body each accepts: the rating
+//     carries one, the experiment write an experiment and its variant, and the plan write the
+//     default plan of a run (defaultPlanBody);
 //   - a named version requires a summary and refuses a body without one 400 INVALID_VERSION before
 //     it reads the slug (createNamedVersion), so its body carries one.
 func crossProjectRequest(t *testing.T, handler http.Handler, route apiRoute, target string, owned crossProject) *httptest.ResponseRecorder {
 	t.Helper()
 	switch unversionedRoute(route) {
-	case "PUT /issues/{key}/steps/{id}":
+	case "PUT /issues/{key}/steps/{id}", "PUT /issues/{key}/steps/{id}/commit-set":
 		return sessionRequest(t, handler, route.Method, target, map[string]any{"actor": daemonSessionOf(owned.otherKey)})
 	case "PUT /issues/{key}/steps/{id}/rating":
 		return sessionRequest(t, handler, route.Method, target, map[string]any{

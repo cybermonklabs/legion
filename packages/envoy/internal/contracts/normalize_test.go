@@ -5,6 +5,7 @@ package contracts
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
 	"os"
@@ -1214,7 +1215,7 @@ func TestGithubCIObservations(t *testing.T) {
 				"head_sha":      "deadbeef",
 				"head_branch":   "refs/pull/42/head",
 				"updated_at":    "2026-09-07T03:01:00Z",
-				"app":           map[string]any{"id": float64(12345)},
+				"app":           map[string]any{"id": float64(15368)},
 				"pull_requests": []any{},
 			},
 		}
@@ -1222,18 +1223,83 @@ func TestGithubCIObservations(t *testing.T) {
 		if len(obs) != 1 {
 			t.Fatalf("expected 1 observation, got %d", len(obs))
 		}
+		// GitHub listed no pull request on the suite, which the observation keeps beside the
+		// number the head ref gave it: a workflow run waiting for approval holds only on such a
+		// suite (cistore's suiteHolds).
 		if want := (CIObservation{
-			Owner:      "sjawhar",
-			Repo:       "legion",
-			Number:     "42",
-			SHA:        "deadbeef",
-			AppID:      "12345",
-			SuiteID:    "900",
-			Status:     "completed",
-			Conclusion: "success",
-			ObservedAt: "2026-09-07T03:01:00Z",
+			Owner:                   "sjawhar",
+			Repo:                    "legion",
+			Number:                  "42",
+			SHA:                     "deadbeef",
+			AppID:                   "15368",
+			SuiteID:                 "900",
+			SuiteListsNoPullRequest: true,
+			Status:                  "completed",
+			Conclusion:              "success",
+			ObservedAt:              "2026-09-07T03:01:00Z",
 		}); obs[0] != want {
 			t.Fatalf("suite observation = %+v, want %+v", obs[0], want)
+		}
+	})
+
+	// Only a suite whose App can hold a head is recorded (GithubSuiteCanHold): GitHub Actions' or
+	// one naming no App. Another App's completed suite maps to nothing even with no verdict App
+	// set, while that App's check runs, the merge window's `merge-window` among them, still map.
+	suite := func(app map[string]any) map[string]any {
+		object := map[string]any{
+			"id":            float64(901),
+			"status":        "completed",
+			"conclusion":    "success",
+			"head_sha":      "deadbeef",
+			"updated_at":    "2026-09-07T03:01:00Z",
+			"pull_requests": []any{map[string]any{"number": 42}},
+		}
+		if app != nil {
+			object["app"] = app
+		}
+		return map[string]any{
+			"action": "completed",
+			"repository": map[string]any{
+				"full_name": "sjawhar/legion",
+				"name":      "legion",
+				"owner":     map[string]any{"login": "sjawhar"},
+			},
+			"check_suite": object,
+		}
+	}
+	for _, app := range []float64{900, 901} {
+		t.Run(fmt.Sprintf("a completed suite of App %.0f maps to nothing", app), func(t *testing.T) {
+			if obs := GithubCIObservations("check_suite", suite(map[string]any{"id": app}), ""); len(obs) != 0 {
+				t.Fatalf("App %.0f's completed suite mapped to %+v, want nothing", app, obs)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name  string
+		app   map[string]any
+		appID string
+	}{
+		{name: "an Actions suite maps to its observation", app: map[string]any{"id": float64(15368)}, appID: "15368"},
+		{name: "a suite naming no App maps to its observation", app: nil, appID: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := CIObservation{
+				Owner: "sjawhar", Repo: "legion", Number: "42", SHA: "deadbeef", AppID: tc.appID,
+				SuiteID: "901", Status: "completed", Conclusion: "success", ObservedAt: "2026-09-07T03:01:00Z",
+			}
+			if obs := GithubCIObservations("check_suite", suite(tc.app), ""); len(obs) != 1 || obs[0] != want {
+				t.Fatalf("observations = %+v, want only %+v", obs, want)
+			}
+		})
+	}
+	t.Run("a merge-window check run of App 900 maps to its observation", func(t *testing.T) {
+		body := checkRunBody([]any{map[string]any{"number": 42}})
+		run := body["check_run"].(map[string]any)
+		run["name"] = "merge-window"
+		run["app"] = map[string]any{"id": float64(900)}
+		obs := GithubCIObservations("check_run", body, "")
+		if len(obs) != 1 || obs[0].CheckName != "merge-window" || obs[0].AppID != "900" || obs[0].CheckRunID != 987654321 {
+			t.Fatalf("observations = %+v, want the merge-window run of App 900", obs)
 		}
 	})
 
@@ -1326,6 +1392,38 @@ func TestGithubCIObservationMapsARestListedCheckRun(t *testing.T) {
 	}
 }
 
+// A check suite's observation says whether GitHub listed no pull request on it: true for an empty
+// pull_requests list, as GitHub answers for a fork's suite, false where the list names the pull
+// request, as for a head in the pull request's own repository, and false where the object carries
+// no list at all. The CI store holds a workflow run waiting for approval only on the first.
+func TestGithubCIObservationSaysWhetherASuiteListsNoPullRequest(t *testing.T) {
+	t.Parallel()
+	suite := func(pullRequests any, listed bool) map[string]any {
+		object := map[string]any{
+			"id": float64(125398687191), "status": "completed", "conclusion": "action_required",
+			"head_sha": "a6998d34", "updated_at": "2026-11-30T05:32:05Z", "app": map[string]any{"id": float64(15368)},
+		}
+		if listed {
+			object["pull_requests"] = pullRequests
+		}
+		return object
+	}
+	for _, c := range []struct {
+		name   string
+		object map[string]any
+		want   bool
+	}{
+		{"a fork's suite, no pull request listed", suite([]any{}, true), true},
+		{"a same-repository suite listing its pull request", suite([]any{map[string]any{"number": float64(4209)}}, true), false},
+		{"a suite object with no pull_requests list", suite(nil, false), false},
+	} {
+		obs, ok := GithubCIObservation("check_suite", c.object, "cybermonklabs", "legion", "4209")
+		if !ok || obs.SuiteListsNoPullRequest != c.want {
+			t.Errorf("%s: observation %+v (mapped %t), want SuiteListsNoPullRequest %t", c.name, obs, ok, c.want)
+		}
+	}
+}
+
 // The mapper is the one rule behind every observation: the webhook's fan-out and a caller that
 // names the number itself record the same bytes for the same GitHub object.
 func TestGithubCIObservationAgreesWithTheWebhooksFanOut(t *testing.T) {
@@ -1358,32 +1456,6 @@ func TestGithubCIObservationAgreesWithTheWebhooksFanOut(t *testing.T) {
 	mapped, ok := GithubCIObservation("check_run", run, "sjawhar", "legion", "42")
 	if !ok || mapped != fanned[0] {
 		t.Fatalf("mapped = %+v (ok=%v), webhook fan-out = %+v", mapped, ok, fanned[0])
-	}
-}
-
-// The reviewer rule decides one check run by its name and the App that created it; the handler
-// that drops a verdict logs what it dropped.
-func TestReviewerVerdictDecision(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		checkName     string
-		appID         string
-		reviewerAppID string
-		want          ReviewerVerdict
-	}{
-		{checkName: "unit-tests", appID: "98765", reviewerAppID: "12345", want: VerdictNotAVerdict},
-		{checkName: "unit-tests", appID: "98765", reviewerAppID: "", want: VerdictNotAVerdict},
-		{checkName: "tester", appID: "12345", reviewerAppID: "", want: VerdictNoReviewerApp},
-		{checkName: "architect", appID: "12345", reviewerAppID: "", want: VerdictNoReviewerApp},
-		{checkName: "tester", appID: "98765", reviewerAppID: "12345", want: VerdictUntrusted},
-		{checkName: "architect", appID: "", reviewerAppID: "12345", want: VerdictUntrusted},
-		{checkName: "tester", appID: "12345", reviewerAppID: "12345", want: VerdictTrusted},
-		{checkName: "architect", appID: "12345", reviewerAppID: "12345", want: VerdictTrusted},
-	} {
-		if got := ReviewerVerdictDecision(c.checkName, c.appID, c.reviewerAppID); got != c.want {
-			t.Errorf("ReviewerVerdictDecision(%q, %q, %q) = %d, want %d",
-				c.checkName, c.appID, c.reviewerAppID, got, c.want)
-		}
 	}
 }
 

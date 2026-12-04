@@ -57,12 +57,17 @@ import (
 //     under the rebuild's mark (MarkRebuild), so each eval whose rows moved logs one eval_days
 //     change; logs an eval_days change of each eval whose figures alone moved; moves the serving
 //     record to the rebuild's build; records the walks the rebuild built as built; and marks stale
-//     every cut whose figures the rebuild staged, naming the evals it staged them of
-//     (markStagedCuts). It writes no stored figure: the refold of those marks applies the staged
-//     figures after it, each batch a short transaction under its project's figures lock
-//     (rebuild_apply.go), and a read of a marked eval folds the day rows the flip wrote until the
-//     batch that applies the stored rows it reads has committed (builtCut.serves). A rebuild whose
-//     values do not move stages nothing, so its flip writes no row, marks no cut and logs nothing.
+//     every cut whose figures the rebuild staged, naming the evals it staged them of, whatever mark
+//     held the cut before (markStagedCuts). It writes no stored figure: from its commit, a first
+//     paint of a marked cut lays the rebuild's staged figures over the stored ones wherever the
+//     batch that applies each would write it now (flipStaging), and never folds day rows, while a
+//     read of an older range of a marked eval folds the day rows the flip wrote until the batch
+//     that applies the stored rows it reads has committed (builtCut.refolded). The refold of those
+//     marks applies the staged figures after it, each batch a short transaction under its project's
+//     figures lock (rebuild_apply.go). Before committing, it checks under the refold lock that no
+//     `refold` record from a default move or register write stands queued (refoldsQueued), rolling
+//     back if one does so the next pass queues and folds it before flipping. A rebuild whose values
+//     do not move stages nothing, so its flip writes no row, marks no cut and logs nothing.
 //     The first transaction yields to a person's write, and a write that arrives while it runs
 //     rolls it back whole (flip_yield.go). The staged rows are then deleted in short chunks once
 //     no mark applies them (cleanRebuilds).
@@ -1619,6 +1624,11 @@ func (r *refresh) verifyQueued(ctx context.Context, rb *rebuildState) (bool, err
 			}
 		}
 	}
+	// A refold record a write left since the pass began (a register write's) is queued now, so its
+	// end days are among those this pass folds again before it flips (queueRefolds).
+	if err := r.queueRefolds(ctx); err != nil {
+		return false, err
+	}
 	if queued, err = r.store.readQueued(ctx, rb.id, walkFigures); err != nil {
 		return false, err
 	}
@@ -1975,6 +1985,7 @@ func (r *refresh) flipRebuild(ctx context.Context, rb *rebuildState) (bool, erro
 	defer watch.stop()
 	written := make([]any, 0, 2*len(flipStatements)+4)
 	building := false
+	var redefined int
 	err = r.store.inTx(ctx, "the flip of a rebuild", func(tx pgx.Tx) error {
 		watch.sending("the rebuild's row")
 		if err := tx.QueryRow(t0, `select state = 'building' from eval_rebuilds where id = $1 for update`, rb.id).Scan(&building); err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -2001,11 +2012,22 @@ func (r *refresh) flipRebuild(ctx context.Context, rb *rebuildState) (bool, erro
 			return err
 		}
 		written = append(written, "cuts_marked", marked, "cuts_applying_staged_figures", applying)
+		watch.sending("refold records")
+		if redefined, err = refoldsQueued(t0, tx, rb.id); err != nil || redefined > 0 {
+			return cmp.Or(err, errRefoldsQueued)
+		}
 		return watch.beforeCommit()
 	})
 	// A write that came once the transaction found the rebuild replaced rolled back nothing.
 	if yield := watch.stop(); yield != nil && err != nil {
 		r.flipYielded(ctx, rb, attempt, began, yield, err)
+		return false, nil
+	}
+	if errors.Is(err, errRefoldsQueued) {
+		flips.redefined++
+		slog.Info("dispatch: the eval day-row refresher rolled back a flip's first transaction for refold records queued since its pass verified the rebuild",
+			"rebuild", rb.id, "reason", rb.reason, "attempt", attempt, "records", redefined, "attempts_rolled_back_for_records", flips.redefined,
+			"transaction_ms", time.Since(began).Milliseconds())
 		return false, nil
 	}
 	if err != nil {
@@ -2058,8 +2080,11 @@ func (r *refresh) flipYielded(ctx context.Context, rb *rebuildState, attempt int
 // cleanRebuilds deletes the rows every rebuild that is not building holds, in each table that holds
 // a rebuild's rows besides eval_rebuilds itself, a statement of at most rebuildChunk rows each, each
 // a transaction of its own, so no delete holds a lock or the event horizon for long; and marks each
-// rebuild whose rows are gone. It leaves the rows of a rebuild whose staged figures a mark its flip
-// made still applies (staged_rebuild, generation 1: stagedOf), until that mark is gone. Each
+// rebuild whose rows are gone. It leaves the rows of a staging of first paints a mark points at
+// (painted, precommit.go), until the refresher has written them into the stored figures
+// (mergeStagedPaints), and those of a rebuild whose staged figures a mark lays over the stored ones
+// (staged_rebuild, flipLaid: the mark its flip made, whose refold applies them, or one made again
+// since whose first paint is owed), until that mark is gone or its first paint folded. Each
 // statement names its table, so the item-row census (api's
 // TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus) reads it as a write of no item row. It stops
 // between two statements for an owed wake (yields), and answers whether rows are left.
@@ -2069,7 +2094,8 @@ func (r *refresh) cleanRebuilds(ctx context.Context) (bool, error) {
 	if err := pool.QueryRow(ctx, `
 		select coalesce(array_agg(b.id), '{}') from eval_rebuilds b
 		where b.state <> 'building' and b.staged
-			and not exists (select 1 from eval_figure_cuts_stale s where s.staged_rebuild = b.id and s.generation = 1)
+			and not exists (select 1 from eval_figure_cuts_stale s where s.painted = b.id)
+			and not exists (select 1 from eval_figure_cuts_stale s where s.staged_rebuild = b.id and `+flipLaid+`)
 	`).Scan(&ids); err != nil {
 		return false, fmt.Errorf("read the rebuilds whose staged rows are left: %w", err)
 	}

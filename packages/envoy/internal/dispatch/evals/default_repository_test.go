@@ -607,13 +607,15 @@ const figureMarkXmins = `
 // figuresWrittenBy counts the stored figures, of both tables, that transaction $1 last wrote.
 const figuresWrittenBy = `select (select count(*) from eval_range_figures where xmin::text = $1) + (select count(*) from eval_day_figures where xmin::text = $1)`
 
-// expectOneCommit checks that a page's publishing of a move of project's default repository wrote
-// the project's published default in the transaction that moved the refresher's change cursor, the
-// page's one commit (commitPage), and no stored figure in it, and that each stored figure written
-// since figures (figureXmins, read before the move) was written by the transaction that last wrote
-// the mark of its cut: that cut's first-paint fold after the commit (foldMarkedFirstPaints), which
-// records the paint with the mark in its own transaction (foldPaintOf). It answers how many stored
-// figures were written since figures.
+// expectOneCommit checks what R4's form 3 has a page's publishing of a move of project's default
+// repository write, and where (precommit.go). The transaction that moved the refresher's change
+// cursor, the page's one commit (commitPage), wrote the project's published default and the marks
+// of the cuts the move marks, each pointing at the staging that holds its first paint, folded in
+// that commit, and wrote no stored figure. The merge of the staging after the commit
+// (mergeStagedPaint), one transaction of its own, wrote every stored figure written since figures
+// (figureXmins, read before the move) and pointed each mark at nothing, so each of those figures
+// was written by the transaction that last wrote the mark of its cut, one transaction for them
+// all, and not the commit. It answers how many stored figures were written since figures.
 func (r *refresherRig) expectOneCommit(t *testing.T, what, project string, figures map[string]string) int {
 	t.Helper()
 	commit := r.xmins(t, `select name, xmin::text from eval_days_cursor where name = '`+changesCursor+`'`)[changesCursor]
@@ -628,20 +630,26 @@ func (r *refresherRig) expectOneCommit(t *testing.T, what, project string, figur
 		t.Fatalf("%s: read the transactions that wrote the stored figures and their cuts' marks: %v", what, err)
 	}
 	written := 0
+	merges := map[string]bool{}
 	var name, xmin, mark string
 	if _, err := pgx.ForEachRow(rows, []any{&name, &xmin, &mark}, func() error {
 		switch {
 		case figures[name] == xmin:
 			return nil
 		case xmin == commit:
-			t.Errorf("%s: the stored figure %s was written by the page's commit, transaction %s, which folds no first paint", what, name, xmin)
+			t.Errorf("%s: the stored figure %s was written by the page's commit, transaction %s, which stages its first paints and writes none into the stored figures", what, name, xmin)
 		case xmin != mark:
-			t.Errorf("%s: the stored figure %s was written by transaction %s, and the mark of its cut by %q: no first-paint fold of its cut wrote it", what, name, xmin, mark)
+			t.Errorf("%s: the stored figure %s was written by transaction %s, and the mark of its cut by %q: no merge of the staging that holds its cut's first paint wrote it", what, name, xmin, mark)
 		}
+		merges[xmin] = true
 		written++
 		return nil
 	}); err != nil {
 		t.Fatalf("%s: read the transactions that wrote the stored figures and their cuts' marks: %v", what, err)
+	}
+	if len(merges) > 1 {
+		t.Errorf("%s: the stored figures written since the move were written by %d transactions %v, and the merge of the page's one staging writes them in one",
+			what, len(merges), slices.Sorted(maps.Keys(merges)))
 	}
 	return written
 }
@@ -651,12 +659,14 @@ func (r *refresherRig) expectOneCommit(t *testing.T, what, project string, figur
 // default moves to acme/quay and a pass's pages publish it, the pass stopping before the rest of
 // its work (pageAlone), so the refold of the cuts the move marks has not begun. Its commit marks
 // stale the cuts the move moves rows of and no other, each naming the evals whose rows it moved
-// there (marksOfMove), and the page folds the first paint of each after the commit, each cut in a
-// transaction of its own: PIER's and QUAY's acme/quay and own rows (""), whose owner keys of
+// there (marksOfMove), and the page's commit folds the first paint of each into a staging and
+// points the cut's mark at it, and the merge after the commit writes them into the stored figures,
+// in one transaction: PIER's and QUAY's acme/quay and own rows (""), whose owner keys of
 // acme/quay#1 and the runs of it PIER gains and QUAY loses. The published default is of the
-// transaction that moved the refresher's change cursor, the page's commit, which wrote no stored
-// figure, and each stored figure the page wrote after it is of the transaction that last wrote the
-// mark of its cut, a first-paint fold's (expectOneCommit), and the page wrote some figures.
+// transaction that moved the refresher's change cursor, the page's commit, which wrote the marks
+// and no stored figure, and each stored figure the page wrote after it is of the merge's
+// transaction, which last wrote the mark of its cut too (expectOneCommit), and the page wrote some
+// figures.
 // PIER's old default's cut, acme/pier, holds no row the move moves (PIER holds none under
 // ':default', and acme/pier no owner key), so no mark holds it. Every stored figure the move leaves
 // other than the fold of the rows that stand is of an eval a mark names in its cut. Right after it,
@@ -670,7 +680,7 @@ func (r *refresherRig) expectOneCommit(t *testing.T, what, project string, figur
 // cut of the projects it moves, or none of them, the own rows among them, or names fewer evals than
 // its moved rows hold; where a read of a stale cut reads the stored figures of an eval its mark
 // names that the mark's generation has not folded, or of none of its evals; where the defaults land
-// in a transaction of their own; and where the commit folds the first paints itself.
+// in a transaction of their own; and where the commit writes the stored figures itself.
 func TestADefaultMoveMarksOnlyTheCutsItTouches(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -692,7 +702,7 @@ func TestADefaultMoveMarksOnlyTheCutsItTouches(t *testing.T) {
 	r.exec(t, "move PIER's default repository", `update projects set default_repo = $1 where key = 'PIER'`, quayRepo)
 	r.pageAlone(t)
 	if written := r.expectOneCommit(t, "the page that published PIER's move to "+quayRepo, "PIER", figures); written == 0 {
-		t.Errorf("the page that published PIER's move to %s wrote no stored figure, and the check needs the first paints it folds after its commit", quayRepo)
+		t.Errorf("the page that published PIER's move to %s wrote no stored figure, and the check needs the first paints the merge after its commit writes", quayRepo)
 	}
 	after, err := readOwnerPairs(ctx, pool)
 	if err != nil {
@@ -1297,7 +1307,7 @@ func TestAMoveLocksThePublishedDefaultsInTheOrderOfTheirKeys(t *testing.T) {
 	committed := make(chan error, 1)
 	go func() {
 		committed <- pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			_, err := publishDefaults(ctx, tx, work.defaults)
+			_, err := publishDefaults(ctx, tx, work.defaults, &commitPaints{pool: pool, build: r.build, paintOf: firstPaintOf})
 			return err
 		})
 	}()
@@ -1462,7 +1472,7 @@ func TestAMoveJudgesByTheDeployRepositoryTheDeliverySettingsName(t *testing.T) {
 	}
 	seq := r.latestSeq(t)
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		_, err := publishDefaults(ctx, tx, work.defaults)
+		_, err := publishDefaults(ctx, tx, work.defaults, &commitPaints{pool: pool, build: r.build, paintOf: firstPaintOf})
 		return err
 	}); err != nil {
 		t.Fatalf("commit the move: %v", err)

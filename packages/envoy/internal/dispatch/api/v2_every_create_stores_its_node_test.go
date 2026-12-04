@@ -23,8 +23,9 @@ import (
 // /api/v1 POST row. It reads the successor of each /api/v1 POST row postCalls names from the table
 // (apiRoute.Successor): the successor of a row postCalls calls as a create, or as a write of a
 // document's text, must be a route v2CreateCalls holds a request for, and every other /api/v2 POST
-// row must answer for a row postCalls calls with the empty body (noObject). Either miss fails the
-// test by name. On a server seeded (seedEveryKind), it calls each
+// row must answer for a row postCalls calls with the empty body (noObject), or be one v2CreateCalls
+// names as noObject with its reason. Either miss fails the test by name. On a server seeded
+// (seedEveryKind), it calls each
 // route v2CreateCalls holds with its request, held to a 2xx, and every other /api/v2 POST row with
 // the empty body, whose answer it does not read; it settles every document the calls left owing a
 // settlement, requires each new ask block's ask, and asks graphcensus.ProjectComplete, which names
@@ -132,7 +133,9 @@ func (c v2CreateCall) sendAs(t *testing.T, handler http.Handler, method, path st
 // takes the fixture's suggestion and the rebuild its unloadable document, as their /api/v1 rows
 // do (everyKindFixture.path). The project create takes the /api/v1 body, whose seed creates the
 // project's evals-md. The register and readings writes are one row each, served at both
-// versions, so each /api/v2 mount is called as its /api/v1 mount is, on the same project.
+// versions, so each /api/v2 mount is called as its /api/v1 mount is, on the same project. It also
+// holds each /api/v2 POST row that answers for no /api/v1 row postCalls calls and can create no
+// row of a project-owned kind, called as noObject is, each with its reason.
 var v2CreateCalls = map[string]v2CreateCall{
 	"POST /api/v2/issues":                           {postCall: postCalls["POST /api/v1/issues"]},
 	"POST /api/v2/issues/{key}/artifacts":           {postCall: postCalls["POST /api/v1/issues/{key}/artifacts"]},
@@ -164,4 +167,9 @@ var v2CreateCalls = map[string]v2CreateCall{
 		postCall: postCall{succeeds: true, askBlock: acceptedAskBlock, body: map[string]any{"state": "accepted"}},
 		id:       func(f everyKindFixture) string { return f.suggestion },
 	},
+	// An opened hit is a row of search_opened_hits under a search's record, no node of the graph
+	// and no row of a project-owned kind. One row serves both versions (declareRow), so neither
+	// path is a route postCalls holds, and no /api/v1 row there answers for it: it is called with
+	// the empty body, as every row that can create no such row is (noObject).
+	"POST /api/v2/search-records/{id}/opened-hits": {postCall: noObject},
 }

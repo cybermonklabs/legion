@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { deliverSubject, RelayHeader } from "@legion/envoy-client/consumer-delivery";
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
+import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { timeLeft, until } from "@legion/test-fixtures/wait";
 import {
   isSelfCheck,

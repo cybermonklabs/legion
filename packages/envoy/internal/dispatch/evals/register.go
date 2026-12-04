@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"net/url"
@@ -53,6 +54,9 @@ type Registration struct {
 	Project string
 	Slug    string
 	Caller  model.Actor
+	// BuiltBy is the running build, which the stored figures of the first paints a write that moves
+	// a logged eval's fold key folds record (markMovedKey), as a readings write's do (Batch.BuiltBy).
+	BuiltBy string
 
 	ComputationChange
 	DocBlock        Field[string]
@@ -269,10 +273,16 @@ type Registered struct {
 // carries forward, a judge-only write or one that clears the judges among them.
 // A version that lists or unlists a logged eval's series lists or unlists that series' stored day
 // rows in the same transaction (relistDays), and one that moves a logged eval's fold key (foldKeyOf:
-// a listing, or the fold or the role of a listed series) marks stale, in it too, each cut that holds
-// a stored figure of the eval or a row the write relisted (markMovedKey), so a read of the eval in
-// them folds its day rows, under the new listing, from the write's commit until the refresher's
-// refold has folded them again, in budgeted batches. A write that may write the eval's section, one
+// a listing, or the fold or the role of a listed series) folds and stages, in it too, the first
+// paint of each cut that holds a stored figure of the eval or a row the write relisted whose mark
+// names no other logged eval, marks those cuts stale pointing at the staging (markMovedKey,
+// precommit.go), records a `refold` record if a rebuild is building (recordDefinitionRefold), and
+// merges the staged first paints into the stored figures after the commit and drain
+// (mergeStagedPaint). So a first paint reads the new listing from the write's commit on (or the
+// stored figures as they stood where a standing mark names another logged eval too, until the
+// refold's first-paint batch commits), while a read of an older range folds its day rows until the
+// refresher's refold has folded them again in budgeted batches. A write that may write the eval's
+// section, one
 // carrying doc_text or the first of an eval, takes the document's owner lock before it stores
 // anything (lockDocument) and does the section's document work there, in its read phase, queued
 // for the commit after its versions' rows (writeMethod). A write carrying doc_block takes the
@@ -286,8 +296,10 @@ func (s *Store) Register(ctx context.Context, change Registration) (Registered, 
 	}
 	evalID := EvalID(change.Project, change.Slug)
 	var answer Registered
+	var paints *commitPaints
+	began := time.Now()
 	err := s.inWrite(ctx, change.Project, func(ctx context.Context, w *writeTx) error {
-		answer = Registered{}
+		answer, paints = Registered{}, nil
 		if err := lockEval(ctx, w.Tx, evalID); err != nil {
 			return err
 		}
@@ -453,14 +465,45 @@ func (s *Store) Register(ctx context.Context, change Registration) (Registered, 
 		}
 		answer.Series = sortedSeries(series)
 		if found && !answer.Definition.Computed() && foldKeyOf(Entry{Definition: answer.Definition, Series: answer.Series}) != key {
-			return markMovedKey(ctx, w.Tx, answer.Definition, relisted)
+			if paints, err = markMovedKey(ctx, w.Tx, change.BuiltBy, answer.Definition, relisted); err != nil {
+				return err
+			}
+			// A rebuild that is building folds the eval again under this definition before it flips.
+			return recordDefinitionRefold(ctx, w.Tx, answer.Definition)
 		}
 		return nil
 	})
 	if err != nil {
 		return Registered{}, err
 	}
+	if paints != nil {
+		// The write has committed and drained (inWrite): the first paints it staged are written into
+		// the stored figures, in a transaction of their own (precommit.go). A merge that fails leaves
+		// the staging standing, its marks pointing at it, and a read lays it over the stored figures
+		// as before; the next pass of the refresher merges it before its pages (mergeStagedPaints).
+		// So the write, which committed, answers what it wrote.
+		committed := time.Now()
+		if len(paints.painted) > 0 {
+			if err := mergeStagedPaint(ctx, s.database.Pool, paints.staging); err != nil {
+				slog.Error("dispatch: a register write committed, and the merge of the first paints it staged failed; the refresher's next pass merges them",
+					"eval", evalID, "staging", paints.staging, "error", err)
+			}
+		}
+		logRegisterPaints(evalID, paints, began, committed, time.Now())
+	}
 	return answer, nil
+}
+
+// logRegisterPaints logs a register write that moved a logged eval's fold key (markMovedKey): how
+// many cuts it marked, how many first paints it staged and recorded and how many rows they hold,
+// how long the write took over them in its transaction (fold_ms), the write's whole time from its
+// begin to its commit and drain (write_ms), and the merge of its staging after it (merge_ms). At a
+// deployment's size, the line of a write that relists a series of the eval with the most cuts is
+// the register write's time.
+func logRegisterPaints(evalID string, paints *commitPaints, began, committed, merged time.Time) {
+	slog.Info("dispatch: a register write folded the first paints of the cuts it marked", "eval", evalID, "marked", paints.marked,
+		"first_paints", len(paints.painted), "left_owed", paints.left, "staging", paints.staging, "staged_rows", paints.staged,
+		"fold_ms", paints.wrote.Milliseconds(), "write_ms", committed.Sub(began).Milliseconds(), "merge_ms", merged.Sub(committed).Milliseconds())
 }
 
 // seriesWrite is one version of a series a register write stores, and whether it lists or unlists

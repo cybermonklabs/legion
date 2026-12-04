@@ -29,6 +29,7 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 check_script="$script_dir/check-ci-tools.sh"
 repo_paths_script="$script_dir/repo-paths.sh"
+model_tools=.github/actions/install-model-tools
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -581,6 +582,181 @@ check "fails" "$(is "$status" 1)"
 check "names the file and the line it lacks" \
   "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: this file declares no HELM=helm.sh/helm/v<major>/cmd/helm@v<version> line, and the helm row of .github/ci-tools.yaml carries what it pins\$")"
 
+# quint_row <root> <name> <version> <digest>: appends a synthetic row for the pairing check.
+quint_row() {
+  local root=$1 name=$2 version=$3 digest=$4
+  local url="https://github.com/example/models/releases/download/v$version/$name-$version.tar.gz"
+  cat >> "$root/.github/ci-tools.yaml" <<YAML
+
+  - name: $name
+    version: $version
+    digest: $digest
+    digest_of: the release asset, whole
+    primary_source: github-release
+    primary: $url
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: $url
+    mirror_member: ""
+YAML
+}
+
+# quint_fixture <name> [arm64 Quint version] [evaluator version] [Apalache pin] [base Quint version].
+quint_fixture() {
+  local root
+  root=$(fixture "$1")
+  ln -s "$script_dir/ci-tools.sh" "$root/.github/scripts/ci-tools.sh"
+  quint_row "$root" quint "${5-0.35.0}" "$TOOL"
+  printf '    pairing_read_from: 0.35.0\n    evaluator_version: 0.8.0\n    apalache_version: %s\n' "${4-0.62.4}" >> "$root/.github/ci-tools.yaml"
+  quint_row "$root" quint-aarch64 "${2:-0.35.0}" "$MISE"
+  printf '    pairing_read_from: 0.35.0\n    evaluator_version: 0.8.0\n    apalache_version: 0.62.4\n' >> "$root/.github/ci-tools.yaml"
+  quint_row "$root" quint-evaluator "${3:-0.8.0}" "$JJ"
+  quint_row "$root" quint-evaluator-aarch64 0.8.0 "$BUN"
+  quint_row "$root" apalache 0.62.4 "$SOLO"
+  printf '%s\n' "$root"
+}
+
+echo "case: rule 2 — the Quint bundle agrees with the release pairing"
+root=$(quint_fixture pin-quint-agrees)
+run_gate "$root"
+check "passes with the matching Quint bundle" "$(is "$status" 0)"
+
+echo "case: rule 2 — the Quint version disagrees with the release pairing"
+root=$(quint_fixture pin-quint-alone 999.0.0 0.8.0 0.62.4 999.0.0)
+run_gate "$root"
+check "refuses the Quint version change with both architectures at the same release" "$(is "$status" 1)"
+check "names the Quint row and the pairing field" \
+  "$(contains "$out" "the quint row's version is '999\\.0\\.0', but its pairing_read_from pins 0\\.35\\.0")"
+
+echo "case: rule 2 — a newline in the base Quint version"
+root=$(quint_fixture pin-quint-newline 0.35.0 0.8.0 0.62.4 '"0.35.0\n0.36.0"')
+run_gate "$root"
+check "refuses the malformed Quint version" "$(is "$status" 1)"
+check "prints the release version diagnostic" \
+  "$(contains "$out" "the quint row's version must be a release version")"
+check "reports the gate's refusal instead of a traceback" \
+  "$(contains "$out" '^::error::[0-9][0-9]* problem(s) between \.github/ci-tools\.yaml and the tools CI installs$')"
+
+echo "case: rule 2 — the Quint arm64 version disagrees with the base row"
+root=$(quint_fixture pin-quint-version 999.0.0)
+run_gate "$root"
+check "refuses the Quint version change" "$(is "$status" 1)"
+check "names the mismatched Quint versions" \
+  "$(grep -Fq -- "the quint-aarch64 row's version is '999.0.0', but the quint row pins 0.35.0" <<<"$out" && echo true || echo false)"
+
+echo "case: rule 2 — the evaluator version disagrees with Quint's release pairing"
+root=$(quint_fixture pin-evaluator-version 0.35.0 999.0.0)
+run_gate "$root"
+check "refuses the evaluator version change" "$(is "$status" 1)"
+check "names the evaluator row and pin field" \
+  "$(grep -Fq -- "the quint-evaluator row's version is '999.0.0', but the quint row's evaluator_version pins 0.8.0" <<<"$out" && echo true || echo false)"
+
+echo "case: rule 2 — a Quint row lacks a pairing field"
+root=$(quint_fixture pin-apalache-missing 0.35.0 0.8.0 '""')
+run_gate "$root"
+check "refuses the empty pin" "$(is "$status" 1)"
+check "names the Apalache pin field" \
+  "$(contains "$out" "the quint row's apalache_version must be a release version")"
+
+# installer_fixture <name> <uname -s result>: a minimal tree that must never try to fetch.
+installer_fixture() {
+  local root="$work/$1"
+  mkdir -p "$root/bin" "$root/$model_tools" "$root/.github/scripts"
+  ln -s "$script_dir/../../$model_tools/install.sh" "$root/$model_tools/install.sh"
+  printf '%s\n' 'echo "sourced ci-tools.sh too early" >&2' 'return 99' > "$root/.github/scripts/ci-tools.sh"
+  printf '%s\n' '#!/bin/sh' "[ \"\$#\" = 1 ] && [ \"\$1\" = -s ] || exit 99" \
+    "printf '%s\\n' '$2'" > "$root/bin/uname"
+  chmod +x "$root/bin/uname"
+  printf '%s\n' "$root"
+}
+
+echo "case: the model tools installer refuses when curl and sha256sum are missing"
+root=$(installer_fixture missing-prerequisites Linux)
+for command_name in python3 tar; do
+  ln -s "$(command -v "$command_name")" "$root/bin/$command_name"
+done
+status=0
+out=$(PATH="$root/bin" "$BASH" "$root/$model_tools/install.sh" "$root/not-installed" 2>&1) || status=$?
+check "exits 1" "$(is "$status" 1)"
+check "prints only the missing curl and sha256sum diagnostic" \
+  "$(is "$out" 'install-model-tools: missing prerequisites: curl sha256sum')"
+check "does not create an installation directory" "$(is "$([[ -e $root/not-installed ]] && echo yes || echo no)" no)"
+
+echo "case: the model tools installer refuses a non-Linux host"
+root=$(installer_fixture non-linux Darwin)
+status=0
+out=$(PATH="$root/bin" "$BASH" "$root/$model_tools/install.sh" "$root/not-installed" 2>&1) || status=$?
+check "exits 1" "$(is "$status" 1)"
+check "prints only the Linux requirement" "$(is "$out" 'install-model-tools: Linux is required')"
+check "does not create an installation directory" "$(is "$([[ -e $root/not-installed ]] && echo yes || echo no)" no)"
+
+# Use the real pairing helper, but fail without reaching the network if the
+# installer attempts a fetch.
+quint_installer_fixture() {
+  local root
+  root=$(quint_fixture "$@")
+  mkdir -p "$root/bin" "$root/$model_tools"
+  ln -s "$script_dir/../../$model_tools/install.sh" "$root/$model_tools/install.sh"
+  printf '%s\n' '#!/bin/sh' 'echo "unexpected curl" >&2' 'exit 99' > "$root/bin/curl"
+  chmod +x "$root/bin/curl"
+  printf '%s\n' "$root"
+}
+
+run_installer() {
+  status=0
+  out=$(PATH="$1/bin:$PATH" "$BASH" "$1/$model_tools/install.sh" "$1/tools" 2>"$1/stderr") || status=$?
+  err=$(<"$1/stderr")
+}
+
+echo "case: the model tools installer refuses a mismatched Quint release pairing"
+root=$(quint_installer_fixture installer-pairing-mismatch 0.35.0 999.0.0)
+run_installer "$root"
+check "exits 1" "$(is "$status" 1)"
+check "keeps stdout empty on refusal" "$(is "$out" '')"
+check "names the evaluator mismatch on stderr" \
+  "$(contains "$err" "the quint-evaluator row's version is '999\\.0\\.0', but the quint row's evaluator_version pins 0\\.8\\.0")"
+check "refuses before creating a tools directory" "$(is "$([[ -e $root/tools ]] && echo yes || echo no)" no)"
+
+echo "case: the model tools installer prints a failed pairing check's stderr"
+root=$(quint_installer_fixture installer-pairing-read-error)
+rm -- "$root/.github/ci-tools.yaml"
+run_installer "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the failed pairing check" "$(contains "$err" 'cannot check the Quint release pairing')"
+check "prints the helper's diagnostic on stderr" "$(contains "$err" 'No such file or directory')"
+
+echo "case: the model tools installer ignores stderr from a successful pairing check"
+root=$(quint_installer_fixture installer-pairing-warning)
+{
+  printf '%s\n' '#!/usr/bin/env bash' "python=$(printf '%q' "$(command -v python3)")" \
+    "warned=$(printf '%q' "$root/warned")"
+  cat <<'BASH'
+if [[ $# == 3 && $1 == -B && $2 == - && $3 == "$CI_TOOLS_MANIFEST" ]]; then
+  echo 'pairing warning' >&2
+  : > "$warned"
+fi
+exec "$python" "$@"
+BASH
+} > "$root/bin/python3"
+chmod +x "$root/bin/python3"
+quint_install="$root/tools/quint-0.35.0"
+evaluator_install="$root/tools/quint-home/rust-evaluator-v0.8.0"
+mkdir -p "$quint_install" "$evaluator_install"
+touch "$quint_install/quint" "$evaluator_install/quint_evaluator"
+chmod +x "$quint_install/quint" "$evaluator_install/quint_evaluator"
+printf '%s\n' "$TOOL" > "$quint_install/.ci-tools-quint"
+printf '%s\n' "$MISE" > "$quint_install/.ci-tools-quint-aarch64"
+printf '%s\n' "$JJ" > "$evaluator_install/.ci-tools-quint-evaluator"
+printf '%s\n' "$BUN" > "$evaluator_install/.ci-tools-quint-evaluator-aarch64"
+run_installer "$root"
+check "exits 0" "$(is "$status" 0)"
+check "prints pinned Quint settings on stdout" "$(contains "$out" '^QUINT_VERSION=0\.35\.0$')"
+check "the pairing helper emitted the warning" "$(is "$([[ -f $root/warned ]] && echo yes || echo no)" yes)"
+check "does not print the pairing warning on stderr" "$(is "$([[ $err == *'pairing warning'* ]] && echo yes || echo no)" no)"
+
 echo "case: rule 1 — a second_url that does not hold its row's version"
 # The rule that holds a URL to the row's version reads every URL the row writes, so a second
 # source at another version is refused where a primary at another version is.
@@ -957,7 +1133,7 @@ YAML
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the built URL" \
-  "$(contains "$out" 'this file builds the address of a release asset of example/mise (https://github.com/example/mise/releases/download/${MISE_VERSION}/mise.tar.gz)')"
+  "$(contains "$out" "this file builds the address of a release asset of example/mise (https://github.com/example/mise/releases/download/\${MISE_VERSION}/mise.tar.gz)")"
 check "and says a built URL cannot be compared with a row" \
   "$(contains "$out" 'a built URL cannot be compared with a row')"
 
@@ -993,7 +1169,7 @@ YAML
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the file, the line and the address the job builds" \
-  "$(contains "$out" '^.github/workflows/uv.yaml:8: this file builds the address of a release asset of example/uv (https://github.com/example/uv/releases/download/$version/uv.tar.gz)')"
+  "$(contains "$out" "^.github/workflows/uv.yaml:8: this file builds the address of a release asset of example/uv (https://github.com/example/uv/releases/download/\$version/uv.tar.gz)")"
 
 echo "case: rule 3 — release-asset addresses the gate's one spelling misses"
 # GitHub serves one release asset at more than one address, and this rule compares text against
@@ -1121,7 +1297,7 @@ check "names the upper-case scheme" \
 check "names the address that carries userinfo" \
   "$(contains "$out" '^.github/workflows/spellings-more.yaml:11: this file fetches a release asset of other/thing at https://user@github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
 check "names the expression standing where the repository stands, as an address the job builds" \
-  "$(contains "$out" '^.github/workflows/spellings-more.yaml:12: this file builds the address of a release asset of ${{ inputs.repo }} (https://github.com/${{ inputs.repo }}/releases/download/v3.0.0/thing-3.0.0.tar.gz)')"
+  "$(contains "$out" "^.github/workflows/spellings-more.yaml:12: this file builds the address of a release asset of \${{ inputs.repo }} (https://github.com/\${{ inputs.repo }}/releases/download/v3.0.0/thing-3.0.0.tar.gz)")"
 check "names the API endpoint written with no scheme" \
   "$(contains "$out" '^.github/workflows/spellings-more.yaml:13: this file fetches a release asset of other/thing at api.github.com/repos/other/thing/releases/assets/183937293, and no row of .github/ci-tools.yaml names that URL')"
 check "and refuses those five and nothing else" \
@@ -1279,7 +1455,7 @@ YAML
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the address the job builds" \
-  "$(contains "$out" '^.github/workflows/bun-built.yaml:8: this file builds the address of an npm package under @oven (https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-${VERSION}.tgz)')"
+  "$(contains "$out" "^.github/workflows/bun-built.yaml:8: this file builds the address of an npm package under @oven (https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-\${VERSION}.tgz)")"
 check "sends the reader to the row, and says no entry can decline this address" \
   "$(contains "$out" 'Read the address from the row with .github/scripts/ci-tools.sh instead. No no_second_source entry can decline this address: an entry takes a GitHub release-asset URL and nothing else.$')"
 check "and does not advise writing an entry, which the entry shape rule would refuse" \
@@ -1332,7 +1508,7 @@ check "fails" "$(is "$status" 1)"
 check "names the asset of the repository no row covers" \
   "$(contains "$out" '^.github/workflows/tools.yaml:12: this file fetches a release asset of other/thing at https://github.com/other/thing/releases/download/v3.0.0/thing-3.0.0.tar.gz, and no row of .github/ci-tools.yaml names that URL')"
 check "names the address the job builds" \
-  "$(contains "$out" '^.github/workflows/tools.yaml:13: this file builds the address of a release asset of other/built (https://github.com/other/built/releases/download/${VERSION}/built.tar.gz)')"
+  "$(contains "$out" "^.github/workflows/tools.yaml:13: this file builds the address of a release asset of other/built (https://github.com/other/built/releases/download/\${VERSION}/built.tar.gz)")"
 check "and refuses those two alone, so the three the rows name still pass" \
   "$(contains "$out" '^::error::2 problem(s) between .github/ci-tools.yaml and the tools CI installs$')"
 

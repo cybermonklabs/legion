@@ -110,13 +110,14 @@ export type StaleExemption = {
  * the suite no longer holds, or one naming a row that now drives a browser — so this list cannot
  * quietly grow stale.
  *
- * It holds three entries: `artifact-dry-run.e2e.ts`'s table, whose claim needs the real command
- * as its own process and a real Dispatch together; `reset.e2e.ts`'s row, whose claim is the reset
- * every row starts from, ending the reset an earlier row gave up on (the comment above
- * `resetDatabaseOnce`, e2e/seed.ts, tells of it); and the row of
- * `e2e/reset-unnamed-table.e2e.ts`. What that row reads is the database reset this suite runs
- * between its own rows (`e2e/seed.ts`), which no other layer runs: a bun test under
- * `e2e/__tests__/` reaches no stack, and the server knows nothing of the table it writes into.
+ * Its entries are `artifact-dry-run.e2e.ts`'s table, whose claim needs the real command as its
+ * own process and a real Dispatch together; `reset.e2e.ts`'s row, whose claim is the reset every
+ * row starts from, ending the reset an earlier row gave up on (the comment above
+ * `resetDatabaseOnce`, e2e/seed.ts, tells of it); and the rows of `e2e/reset-unnamed-table.e2e.ts`,
+ * `e2e/reset-retired-build.e2e.ts` and `e2e/reset-kept-rows.e2e.ts`. What those three rows read is
+ * the database reset this suite runs between its own rows (`e2e/seed.ts`), which only the harness
+ * runs: a bun test under `e2e/__tests__/` reaches no stack, and a Go test has neither the harness
+ * nor its psql.
  */
 export const exemptions: readonly Exemption[] = [
   {
@@ -136,6 +137,20 @@ export const exemptions: readonly Exemption[] = [
     title: '"the reset empties a table nothing names, after a row wrote a marker into it"',
     reason:
       "it writes a marker row into a table nothing in e2e/seed.ts names, runs the reset every row of this suite starts from, and reads the table back empty: what it asserts is that reset, not anything a page draws",
+  },
+  {
+    file: "reset-retired-build.e2e.ts",
+    title:
+      '"the reset puts back a build a row retired and never restored, though it empties every table it does not keep"',
+    reason:
+      "it retires the served build as a row does, runs the reset every row of this suite starts from with no restore between its retire and the reset, and reads the build's values back as they were: what it asserts is that reset, not anything a page draws",
+  },
+  {
+    file: "reset-kept-rows.e2e.ts",
+    title:
+      '"the reset keeps the one row of each table a migration seeds and the server reads as one row"',
+    reason:
+      "it runs the reset every row of this suite starts from and reads how many rows each table that a migration seeds with one row holds: what it asserts is that reset, not anything a page draws",
   },
 ];
 

@@ -225,12 +225,15 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, raw str
 	return handled, err
 }
 
-// handlePushEnvelope hands a push of a branch to the importer (PushImports): the payload's repo,
-// and its ref without `refs/heads/`. A push of any other ref, a tag's above all, is handed nowhere,
-// and so is every push where no importer is wired (in.pushes is nil). It reads no setting and
-// writes nothing of the delivery timeline, and the importer's failure is its answer, which deliver
-// logs before it acknowledges the envelope: the importer's five-minute pass imports the source
-// all the same.
+// handlePushEnvelope takes a push of a branch: it leaves unread each open head row whose close or
+// merge the push says may never have reached Dispatch (Attributor.LeaveClosedHeadsUnread), and
+// hands the push to the importer (PushImports): the payload's repo, and its ref without
+// `refs/heads/`. A push of any other ref, a tag's above all, is handed nowhere, and the importer
+// is skipped where none is wired (in.pushes is nil). It reads no setting and writes nothing of the
+// delivery timeline. A failure of the head rows' write is logged and costs the push nothing more:
+// the row then waits for the pull request's next event (ListStalePullRequestHeads). The importer's
+// failure is its answer, which deliver logs before it acknowledges the envelope: the importer's
+// five-minute pass imports the source all the same.
 //
 // ctx is the message's own context (deliver), which derives from the delivery's handling context,
 // made from context.Background (heldDurable.subscribe), and nothing between holds a connection of
@@ -238,7 +241,18 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, raw str
 // second connection (store.ErrNestedAcquire).
 func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]string) error {
 	branch, isBranch := strings.CutPrefix(payload["ref"], "refs/heads/")
-	if !isBranch || in.pushes == nil {
+	if !isBranch {
+		return nil
+	}
+	left, err := in.attributor.LeaveClosedHeadsUnread(ctx, in.pool, payload["repo"], branch, payload["after"], payload["head_subject"])
+	switch {
+	case err != nil:
+		in.tuning.log.Warn("dispatch delivery: a push's lost-close check wrote nothing", "repo", payload["repo"], "branch", branch, "error", err)
+	case left > 0:
+		in.tuning.log.Info("dispatch delivery: a push left open pull request heads unread: their close or merge may not have reached Dispatch",
+			"repo", payload["repo"], "branch", branch, "heads", left)
+	}
+	if in.pushes == nil {
 		return nil
 	}
 	return in.pushes.Pushed(ctx, payload["repo"], branch)
@@ -310,17 +324,22 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 //
 // One subject rather than the set this once carried -- the wildcard pull-request subject
 // notifications.github.*.*.pr.* beside one notifications.github.<owner>.<repo>.workflow.<file>.>
-// per configured workflow file, through FilterSubjects -- because nats-server 2.10.29, the server
-// these tests ran before v2.15.1, does not hand that set's workflow messages over. Measured there
-// on one stream holding five pull-request and twelve workflow-run messages
-// (TestWhichFilterShapeDeliversAWorkflowSubject): a durable carrying the set reported all of them
-// in NumPending, then delivered the five pull requests and none of the runs, by pull fetch or push
-// subscription alike, in either order, while each filter alone delivered its own messages. A
-// withheld message was silent -- the consumer reported it pending and never errored -- which is
-// why the durable an earlier release left recorded no workflow run. v2.15.1 hands that set's
-// workflow messages over, as the same test now measures, so the one subject is no longer the only
-// shape that works; it stays because it is the simplest, and because the filter then does not
-// depend on the settings row, so a settings change needs no rebind.
+// per configured workflow file, through FilterSubjects -- because a nats-server below v2.15 does
+// not hand that set's workflow messages over. Measured on 2.10.29, on one stream holding five
+// pull-request and twelve workflow-run messages: a durable carrying the set reports all of them in
+// NumPending, then delivers the five pull requests and none of the runs, by pull fetch or push
+// subscription alike. Each filter alone delivers its own messages, and so do two workflow filters
+// together, or a concrete pull-request subject beside the workflow filter; only the wildcard
+// pull-request filter beside it withholds the workflow messages, in either order. A withheld
+// message is silent -- the consumer reports it pending and never errors -- so this takes the one
+// shape that delivers everything and filters in the handler. It also means the filter no longer
+// depends on the settings row, so a settings change needs no rebind.
+//
+// nats-server v2.15.1, the server the Go tests link from the release that requires v2.15.0 or
+// later, hands every one of those shapes every message, the whole old set included
+// (TestWhichFilterShapeDeliversAWorkflowSubject, which measures the table on the linked server).
+// The one subject stays: it is what a hub below v2.15 needs, it costs nothing on one at or above
+// it, and the durables this release replaces were created against the older servers.
 const githubIntakeSubject = "notifications.github.>"
 
 // intakeMessageTimeout bounds how long one envelope's own handling may take -- its GitHub calls
@@ -791,9 +810,6 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, jobs, JobsComplete(jobs))
 }
 
-// commitMessagePayload is one element of GET /repos/{owner}/{repo}/pulls/{number}/commits,
-// limited to the message field fetchCommitMessages reads (distinct from github_prs.go's
-// commitPayload, which reads the same endpoint's dates instead).
 type commitMessagePayload struct {
 	Commit struct {
 		Message string `json:"message"`

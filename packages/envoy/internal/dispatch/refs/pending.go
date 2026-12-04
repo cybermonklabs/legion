@@ -57,7 +57,6 @@ func WithPending(ctx context.Context, pending Pending) context.Context {
 	return context.WithValue(ctx, pendingContextKey{}, pending)
 }
 
-// pendingOf is the queued rows of the transaction ctx reads in, nil where ctx carries none.
 func pendingOf(ctx context.Context) Pending {
 	pending, _ := ctx.Value(pendingContextKey{}).(Pending)
 	return pending

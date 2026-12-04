@@ -37,7 +37,7 @@
 // takes each session's actor and each comment's id from legionseed (SessionActor, CommentID), so
 // a load writes the actors and the comment ids that legionseed's history writes for the same role,
 // issue and seq. It imports no test-only seeder (legiontest, deliverytest), which
-// internal/textcheck's TestOnlyTestFilesImportTheDeliveryAndLegionSeeders refuses.
+// internal/textcheck's TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram refuses.
 package legionbench
 
 import (

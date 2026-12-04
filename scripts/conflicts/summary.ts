@@ -180,14 +180,14 @@ export interface FileRow {
   path: string;
   category: string;
   events: number;
-  prs: number[]; // sorted
-  fix?: FixCounts; // when a --fixed spec matches the path
+  prs: number[];
+  fix?: FixCounts;
 }
 
 export interface Tables {
   events: number;
-  categories: CategoryRow[]; // events descending, ties by first appearance
-  files: FileRow[]; // events descending, then path
+  categories: CategoryRow[];
+  files: FileRow[];
 }
 
 export interface MergeSection {
@@ -202,7 +202,7 @@ export interface MergeSection {
   tiers: Tier[];
   otherBranch: number;
   internal: number;
-  perPr: Array<{ pr: number; conflicting: number }>; // sorted by PR
+  perPr: Array<{ pr: number; conflicting: number }>;
   tables: Tables;
 }
 
@@ -212,7 +212,7 @@ export interface ForcePushSection {
   conflicting: number;
   conflictingPrs: number;
   undeterminable: number;
-  errors: Array<{ error: string | null; count: number }>; // first seen first
+  errors: Array<{ error: string | null; count: number }>;
   tiers: Tier[];
   tables: Tables;
 }
@@ -222,7 +222,7 @@ export interface SnapshotSection {
   conflicting: number;
   tiers: Tier[];
   tables: Tables;
-  rows: Array<{ pr: number; base: string; conflicts: string[] }>; // sorted by PR
+  rows: Array<{ pr: number; base: string; conflicts: string[] }>;
 }
 
 /** A `--fixed` spec's totals over the combined section's conflicting forward merges with a
@@ -231,8 +231,8 @@ export interface FixTotal {
   glob: string;
   commit: string;
   merges: number;
-  prs: number; // distinct PRs carrying those merges
-  states: FixCounts | null; // each merge once, in its state; null without fix states
+  prs: number;
+  states: FixCounts | null;
 }
 
 export interface Summary {
@@ -268,7 +268,7 @@ interface MergeEvent {
   oid: string;
   kind: MergeKind;
   conflicts: MergeRecord["conflicts"];
-  record: MergeRecord; // the first PR's
+  record: MergeRecord;
   prs: Set<number>;
 }
 
@@ -607,10 +607,10 @@ export interface ComparisonSide {
   window: ComparisonWindow;
   prsRead: number;
   carrying: number;
-  carryingShare: number; // of PRs read
+  carryingShare: number;
   conflicting: number;
-  conflictingPerPr: number; // per PR read
-  tiers: Array<{ name: string; events: number; share: number }>; // share of conflicting merges
+  conflictingPerPr: number;
+  tiers: Array<{ name: string; events: number; share: number }>;
 }
 
 export interface ComparisonFile {
@@ -623,7 +623,7 @@ export interface ComparisonFile {
 /** A `--fixed` glob's matching merges and the PRs carrying them. */
 export interface ComparisonGlob {
   glob: string;
-  before: { merges: number; prs: number; prsShare: number }; // prsShare: of PRs read
+  before: { merges: number; prs: number; prsShare: number };
   after: { merges: number; prs: number; prsShare: number; states: FixCounts | null };
 }
 
@@ -632,8 +632,8 @@ export interface Comparison {
   after: ComparisonSide;
   /** True when the after summary carries fix states. */
   fixes: boolean;
-  files: ComparisonFile[]; // events before + after descending, then path
-  globs: ComparisonGlob[]; // the after summary's specs, in order; none without them
+  files: ComparisonFile[];
+  globs: ComparisonGlob[];
 }
 
 const share = (count: number, of: number) => (of === 0 ? 0 : count / of);
