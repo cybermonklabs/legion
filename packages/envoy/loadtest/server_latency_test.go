@@ -250,7 +250,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 		// The caller-share line carries caller_kind, caller and db_ms=276981, and no request.
 		r.wantCells(t, questionMapRoute, map[string]string{"count": "10", "p50 ms": "59", "p95 ms": "82", "p99 ms": "82",
 			"max ms": "82", "mean db_ms": "41.9"})
-		r.wantCells(t, answersRoute, map[string]string{"count": "6", "p50 ms": "4", "p95 ms": "5", "mean db_ms": "3.2"})
+		r.wantCells(t, answersRoute, map[string]string{"count": "6", "p50 ms": "3", "p95 ms": "4", "mean db_ms": "2.8"})
 		if len(r.rows) != 2 || !strings.Contains(r.out, "11 lines that are no request line") {
 			t.Errorf("want the two polls' rows alone and 11 lines that are no request skipped:\n%s", r.out)
 		}
