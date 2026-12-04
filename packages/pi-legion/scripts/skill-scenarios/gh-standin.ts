@@ -34,25 +34,12 @@
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import { RIG_WORLD } from "./rig-world";
+import { GhRoute } from "./scored-runs-contracts";
 
-/** rig.sh writes each route as {match, stdout?,
- * stderr?, exit?, status?, keep?, list?, lookup?, pull?}. `status` is the HTTP status `-i` prints
- * (200 for a route that exits 0). */
-const Route = z.looseObject({
-  match: z.string(),
-  stdout: z.unknown().optional(),
-  stderr: z.string().optional(),
-  exit: z.number().optional(),
-  status: z.number().optional(),
-  keep: z.enum(["review", "comment"]).optional(),
-  list: z.enum(["reviews", "comments"]).optional(),
-  lookup: z.literal("review").optional(),
-  pull: z.number().optional(),
-});
 /** `current` is the pull request a call that names none is about (the workspace's branch); `login`
  * the account the run's token is; `kept` how many reviews and comments the run has written. */
 const Fixtures = z.looseObject({
-  routes: z.array(Route),
+  routes: z.array(GhRoute),
   current: z.number().optional(),
   login: z.string().optional(),
   repo: z.string().optional(),
