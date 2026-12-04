@@ -1434,7 +1434,11 @@ in `en-US` and UTC, so a run on any machine measures the text CI measures.
 case, and holds the instrument to reporting the one and not the other. It holds the settle wait
 after a resize too: on a page whose size observer redraws 250 ms after a resize, `checkLayout`
 must report what it drew at 1440 and at 1920 px, which a reading taken without
-`waitForRouteSettled` misses.
+`waitForRouteSettled` misses. And it holds where a state is read: a state that continues the state
+just before it in its route's list (`after`, `rest` in `e2e/layout-routes.ts`) must be read on the
+page that state's reading left, with no load between and with what that state drew still on it,
+and a state that does not continue it must be read on the page loaded fresh again, where what the
+state before it drew is gone.
 `e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at
 360 and 1280 px, and each issue tab whole inside its list and the viewport.
 `e2e/inbox-approval-layout.stub.e2e.ts` reads every frame of an approval the Inbox opens, at 360

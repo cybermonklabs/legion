@@ -17,12 +17,23 @@ import {
   checkLayout,
   judgeReading,
   type LayoutFailure,
+  layoutRowTimeoutMs,
   PINNED_FACE_SHEET,
   PINNED_FAMILIES,
   pinFontFaces,
 } from "./layout-check";
-import { type LayoutBreach, type LayoutReading, measureLayout } from "./layout-measure";
-import { type LayoutRoute, type LayoutSeed, openCappedGroups } from "./layout-routes";
+import {
+  LAYOUT_WIDTHS,
+  type LayoutBreach,
+  type LayoutReading,
+  measureLayout,
+} from "./layout-measure";
+import {
+  type LayoutRoute,
+  type LayoutSeed,
+  type LayoutState,
+  openCappedGroups,
+} from "./layout-routes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { trackDocumentRequests, waitForRouteSettled } from "./review-routes";
 import { stubbed } from "./stub/stub-test";
@@ -678,7 +689,11 @@ const SHOWN_READ_HOLD_MS = 1500;
 //
 // Tagged `@pr`, as every stubbed row is (`e2e/__tests__/pull-request-lane.test.ts`: a stubbed row
 // the pull-request lane does not schedule is a row whose cost was paid and whose feedback was
-// given away). That lane is at 329 of the 350 rows dispatch://INFRA-1407's R1 allows.
+// given away). That lane is at 340 of the 350 rows dispatch://INFRA-1407's R1 allows: the rows
+// that test counts, read as the `Total` of `bunx playwright test --config
+// e2e/playwright.config.ts --project=chromium --project=iphone --project=stub
+// --project=stub-phone --grep='(^|\s)@pr(\s|$)' --list` once this file's two continuation rows
+// were in.
 // SLOW(>=2s): a page held mid-reload, then its read held 1,500 ms and the 500 ms quiet after it.
 test("the settle wait waits on the shown document's Inbox reads and on no replaced one's @pr", async ({
   page,
@@ -818,6 +833,177 @@ test("checkLayout reads a resized width only once the page has redrawn for it @p
     redrawnAt(1440),
     redrawnAt(1920),
   ]);
+});
+
+/** Where the continuation rows' page is served from. */
+const CHAIN_ORIGIN = "http://layout-chain.test";
+
+/** The heading the continuation rows' routes wait for. */
+const CHAIN_HEADING = "A page two states draw on";
+
+/** The group the continuation rows' page marks as it loads. */
+const AS_LOADED = "as-loaded";
+
+/** The group the continuation rows' first state draws. */
+const FIRST_MARK = "first-mark";
+
+/** The group the continuation rows' second state draws. */
+const SECOND_MARK = "second-mark";
+
+/** The continuation rows' page: as it loads it marks one group, `AS_LOADED`, with one entry, and
+ *  its 120 entries lift its own region over a reading's floor (`MIN_ELEMENTS`). */
+const chainPage = `<!doctype html><html><body style="margin: 0">
+<main data-testid="main-content"><h1>${CHAIN_HEADING}</h1>
+<div data-layout-group="${AS_LOADED}"><span>${AS_LOADED}</span></div>${entries(120)}</main>
+</body></html>`;
+
+/** `checkLayout` reads one field of its seed, `seededAt`, where it pins the page's clock; the
+ *  continuation rows' path reads none. */
+const CHAIN_SEED = { seededAt: "2026-01-01T00:00:00.000Z" } as LayoutSeed;
+
+/** Serves the continuation rows' page, and writes "load" into `steps` each time the page loads
+ *  it: the document request of each `page.goto`, before the load returns. */
+async function serveChainPage(page: Page, steps: string[]): Promise<void> {
+  await page.route(`${CHAIN_ORIGIN}/`, (route) => {
+    steps.push("load");
+    return route.fulfill({ body: chainPage, contentType: "text/html" });
+  });
+}
+
+/** Draws a group named `group`, with one entry, at the top of the page's own region, or takes it
+ *  away where the page draws it already: a press that a second press undoes, as a Details
+ *  control's is. */
+async function toggleGroup(page: Page, group: string): Promise<void> {
+  await page.evaluate((name) => {
+    const drawn = document.querySelector(`[data-layout-group="${name}"]`);
+    if (drawn !== null) {
+      drawn.remove();
+      return;
+    }
+    document
+      .querySelector('[data-testid="main-content"]')
+      ?.insertAdjacentHTML(
+        "afterbegin",
+        `<div data-layout-group="${name}"><span>${name}</span></div>`
+      );
+  }, group);
+}
+
+/** A continuation row's route, named `name`, over the continuation rows' page, read in
+ *  `states`. It loads fresh at every width, as a route with states does. */
+function chainRoute(name: string, states: readonly LayoutState[]): LayoutRoute {
+  return {
+    name,
+    path: () => `${CHAIN_ORIGIN}/`,
+    // As the resize row's route: `checkLayout` reads no router pattern, and `*` is the router's
+    // pattern for a path no route of its own takes.
+    pattern: "*",
+    ready: (page) => [page.getByRole("heading", { name: CHAIN_HEADING })],
+    states,
+  };
+}
+
+// `checkLayout` reads a state that continues the state just before it (`LayoutState.after`) by
+// running its `rest` alone on the page that state's reading has just read, with no load between.
+// This row holds that. Its page writes each of its loads into the row's steps, and its first
+// state draws a mark by a press that a second press undoes, as a Details control's; the second
+// state's whole act presses it again before it draws a mark of its own, and its `rest` draws only
+// its own. So the second state's reading holds both marks only on the first state's page
+// continued by `rest` alone. A load before the second state shows in the steps, and, where only
+// `rest` follows it, in a reading with no first mark; the whole act run on the first state's
+// page takes the first mark away.
+// SLOW(>=2s): fifteen readings, each after the settle wait's 500 ms window.
+test("a state that continues the state before it is read on that state's page @pr", async ({
+  page,
+}) => {
+  const steps: string[] = [];
+  await serveChainPage(page, steps);
+  const first: LayoutState = {
+    act: async (current) => {
+      steps.push("first's act");
+      await toggleGroup(current, FIRST_MARK);
+    },
+    name: "first",
+    requiredGroups: [FIRST_MARK],
+  };
+  const second: LayoutState = {
+    act: async (current) => {
+      steps.push("second's act");
+      await toggleGroup(current, FIRST_MARK);
+      await toggleGroup(current, SECOND_MARK);
+    },
+    after: first.name,
+    name: "second",
+    requiredGroups: [FIRST_MARK, SECOND_MARK],
+    rest: async (current) => {
+      steps.push("second's rest");
+      await toggleGroup(current, SECOND_MARK);
+    },
+  };
+  const route = chainRoute("chain-continued", [first, second]);
+  // The budget follows the row's readings (`layoutRowTimeoutMs`), as a route row's does.
+  test.setTimeout(layoutRowTimeoutMs(route));
+  const failure = await checkLayout(page, route, CHAIN_SEED).then(
+    () => "",
+    (error: Error) => error.message
+  );
+  expect(
+    failure,
+    "the second state's reading at each width holds the first state's mark, which its rest does not draw"
+  ).toBe("");
+  expect(
+    steps,
+    "the page's loads and the states' steps at each width: the second state runs its rest alone, " +
+      "with no load since the first state's reading"
+  ).toEqual(LAYOUT_WIDTHS.flatMap(() => ["load", "first's act", "second's rest"]));
+});
+
+// `checkLayout` reads a later state that does not continue the state just before it on the page
+// loaded fresh again, so it draws over nothing an earlier state opened. This row holds that. Its
+// page writes each of its loads into the row's steps and marks a group as it loads, which the
+// first state's act takes away before it draws a mark of its own; the second state requires the
+// group the page marks as it loads. So the second state's reading holds that group only on a page
+// loaded fresh, and a second state read on the page the first state left misses it.
+// SLOW(>=2s): fifteen readings, each after the settle wait's 500 ms window, and ten loads.
+test("a state that does not continue the state before it is read on a fresh load @pr", async ({
+  page,
+}) => {
+  const steps: string[] = [];
+  await serveChainPage(page, steps);
+  const first: LayoutState = {
+    act: async (current) => {
+      steps.push("first's act");
+      await toggleGroup(current, AS_LOADED);
+      await toggleGroup(current, FIRST_MARK);
+    },
+    name: "first",
+    requiredGroups: [FIRST_MARK],
+  };
+  const second: LayoutState = {
+    act: async (current) => {
+      steps.push("second's act");
+      await toggleGroup(current, SECOND_MARK);
+    },
+    name: "second",
+    requiredGroups: [AS_LOADED, SECOND_MARK],
+  };
+  const route = chainRoute("chain-fresh", [first, second]);
+  // The budget follows the row's readings (`layoutRowTimeoutMs`), as a route row's does.
+  test.setTimeout(layoutRowTimeoutMs(route));
+  const failure = await checkLayout(page, route, CHAIN_SEED).then(
+    () => "",
+    (error: Error) => error.message
+  );
+  expect(
+    failure,
+    "the second state's reading at each width holds the group the page marks as it loads, " +
+      "which the first state's act takes away: a reading without it was taken on the first state's page"
+  ).toBe("");
+  expect(
+    steps,
+    "the page's loads and the states' steps at each width: the second state acts on the page " +
+      "loaded fresh again"
+  ).toEqual(LAYOUT_WIDTHS.flatMap(() => ["load", "first's act", "load", "second's act"]));
 });
 
 test("a layout reading fails on a blank page, and on any breach of a drawn one @pr", async ({

@@ -373,12 +373,41 @@ export function layoutRowTimeoutMs(route: Pick<LayoutRoute, "states">): number {
   return Math.max(60_000, readings * 6_000);
 }
 
+/** Throws unless every state of `route` that continues another (`LayoutState.after`) continues
+ *  the state just before it in the route's list, naming the route and the state. `checkLayout`
+ *  runs a continuing state's `rest` on the page the state just before it has just read, so an
+ *  `after` that names any other state - one further back, one later, one the route does not
+ *  hold, or any at all on the route's first state - would run `rest` on a page the state it
+ *  names never drew. */
+export function refuseMisplacedContinuation(route: Pick<LayoutRoute, "name" | "states">): void {
+  const states = route.states ?? [];
+  for (const [index, state] of states.entries()) {
+    if (state.after === undefined) continue;
+    const before = index === 0 ? undefined : states[index - 1]?.name;
+    if (state.after === before) continue;
+    throw new Error(
+      `${route.name}'s state ${state.name} continues ${state.after}, and ` +
+        (before === undefined
+          ? "it is the route's first state"
+          : `the state before it in the route's list is ${before}`) +
+        ": a continuing state is read on the page the state just before it has just read, so " +
+        "its after names that state"
+    );
+  }
+}
+
 /** Reads `route` at every width of `LAYOUT_WIDTHS`: the page loaded fresh and settled, and then
- *  each of its states acted on and settled again. The first state acts on the page the plain
- *  reading has just read, since that reading changes nothing the state draws: `measureLayout`
- *  only reads, and the faces `expectPinnedFacesLoaded` loads are the ones the state's own reading
- *  requires anyway. Each later state acts on the page loaded fresh again, so it draws over
- *  nothing an earlier state opened. Fails once, after every reading, with every failure
+ *  each of its states reached and settled again. A reading changes nothing a state draws:
+ *  `measureLayout` only reads, and the faces `expectPinnedFacesLoaded` loads are the ones the
+ *  state's own reading requires anyway. So the first state acts on the page the plain reading
+ *  has just read; and a later state that continues the state just before it in the route's list
+ *  (`LayoutState.after`) runs only `rest` on the page that state's reading has just read, which
+ *  is the page the later state's whole act reaches at its first step. `rest` leaves the earlier
+ *  state's act out: where that act toggles - a Details control that a second press closes -
+ *  running it again would read another page. Every other later state acts on the page loaded
+ *  fresh again, so it draws over nothing an earlier state opened. A state whose `after` names any
+ *  state but the one just before it is refused before the first load
+ *  (`refuseMisplacedContinuation`). Fails once, after every reading, with every failure
  *  `judgeReading` found.
  *
  *  A route marked `reuseWide` reads each width of `RESIZED_WIDTHS` on the page it read at the
@@ -395,6 +424,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
         "open, so a route with states loads fresh at every width"
     );
   }
+  refuseMisplacedContinuation(route);
   await route.prepare?.(page.context());
   await installLayoutSheet(page);
   // The page answers from routes, so its settle wait reads requests by the document that sent
@@ -440,8 +470,14 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
       })
     );
     for (const [index, state] of (route.states ?? []).entries()) {
-      if (index > 0) await loadSettled(page, route, address, inFlight);
-      await state.act(page, seed);
+      if (state.after !== undefined) {
+        // The page the state just before it has just read, which `refuseMisplacedContinuation`
+        // held `after` to name.
+        await state.rest(page, seed);
+      } else {
+        if (index > 0) await loadSettled(page, route, address, inFlight);
+        await state.act(page, seed);
+      }
       await waitForRouteSettled(page, route, inFlight);
       const acted = { route: route.name, state: state.name, width };
       failures.push(

@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
-import { layoutRowTimeoutMs, loadRetryingNetworkChange, requiredGroupsOf } from "../layout-check";
+import {
+  layoutRowTimeoutMs,
+  loadRetryingNetworkChange,
+  refuseMisplacedContinuation,
+  requiredGroupsOf,
+} from "../layout-check";
 import { layoutRoutes } from "../layout-routes";
 
 /** A load that fails with each of `failures` in turn, then succeeds, and counts its calls. */
@@ -104,5 +109,63 @@ describe("the layout rows' budget and required groups", () => {
     expect(groupsIn("agents", "all-agents-selected")).toEqual(["roles", "chosen-agents"]);
     expect(groupsIn("project-issues", "two-rows-selected")).toEqual([]);
     expect(groupsIn("project-issues", "stress-row-searched")).toEqual(["labels"]);
+  });
+});
+
+// A state that continues another (`after`) is read on the page the state just before it in its
+// route's list has just read, by its `rest` alone, so its `after` has to name that state: one
+// that names any other would read a page its earlier state's act never drew. `checkLayout`
+// refuses such a route before its first load, naming the route and the state.
+describe("the layout rows' continuing states", () => {
+  const act = async () => undefined;
+  const opened = { act, name: "opened" };
+  const left = { act, after: "opened", name: "left", rest: act };
+  const other = { act, name: "other" };
+
+  test("accepts a state that continues the state just before it, on every route of the list", () => {
+    expect(() =>
+      refuseMisplacedContinuation({ name: "control", states: [opened, left] })
+    ).not.toThrow();
+    for (const route of layoutRoutes) {
+      expect(() => refuseMisplacedContinuation(route)).not.toThrow();
+    }
+  });
+
+  test("refuses a state whose after names any state but the one just before it, naming the route and the state", () => {
+    expect(() => refuseMisplacedContinuation({ name: "control", states: [left, opened] })).toThrow(
+      "control's state left continues opened, and it is the route's first state"
+    );
+    for (const states of [
+      // One further back.
+      [opened, other, left],
+      // One later in the list.
+      [other, left, opened],
+      // One the route does not hold.
+      [other, left],
+    ]) {
+      expect(() => refuseMisplacedContinuation({ name: "control", states })).toThrow(
+        "control's state left continues opened, and the state before it in the route's list is other"
+      );
+    }
+  });
+
+  // Each continues the state its act begins with; every other state, `issue-dashboard`'s tiles
+  // and the Inbox's approval among them, loads fresh. `issue-children` copies today's issue
+  // states with a group of its own, and the copies keep their continuation.
+  test("continues three states, each the state just before it", () => {
+    const continuing = new Set(
+      layoutRoutes.flatMap((route) =>
+        (route.states ?? []).flatMap((state) =>
+          state.after === undefined ? [] : [`${state.name} after ${state.after}`]
+        )
+      )
+    );
+    expect([...continuing].sort()).toEqual([
+      "back-to-list after item-opened",
+      "groups-expanded after details-open",
+      "session-groups-opened after session-groups",
+    ]);
+    const children = layoutRoutes.find((route) => route.name === "issue-children");
+    expect(children?.states?.map((state) => state.after)).toEqual([undefined, "details-open"]);
   });
 });
