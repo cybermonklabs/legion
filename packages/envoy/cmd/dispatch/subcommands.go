@@ -222,7 +222,7 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 		default:
-			if err := os.WriteFile(path, file.Bytes, 0o644); err != nil {
+			if err := writeDocument(path, file.Bytes); err != nil {
 				fmt.Fprintf(stderr, "openapi: %v\n", err)
 				return 1
 			}
@@ -232,6 +232,33 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// writeDocument leaves a document that already holds data alone, so a run of `bun run contracts`
+// over an unchanged tree, or beside another one, rewrites nothing. Otherwise it writes data to a
+// temporary file in path's directory and renames it into place: a reader sees the earlier document
+// or the new one, never part of one, and a failed write leaves the earlier document as it was.
+func writeDocument(path string, data []byte) error {
+	if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, data) {
+		return nil
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // committedOpenAPIPath finds where the repository commits the document at relative, a path from

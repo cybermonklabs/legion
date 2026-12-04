@@ -955,7 +955,13 @@ cat > "$ws/packages/ok/package.json" <<'EOF'
   "carriage-return": "bun test src\r",
   "build": "tsc",
   "picked": "bun test -t passes",
-  "dots": "bun test --reporter=dots"
+  "dots": "bun test --reporter=dots",
+  "prefixed": "bun run --cwd ../.. contracts && bun test -t passes",
+  "prefixed-check": "bun run --cwd ../.. contracts:check && bun test",
+  "prefixed-other": "bun run --cwd ../.. build && bun test",
+  "prefixed-twice": "bun run --cwd ../.. contracts && bun test src && bun test src",
+  "prefixed-root": "bun run contracts && bun test",
+  "prefixed-spaced": "bun run --cwd ../..  contracts && bun test"
 }}
 EOF
 # refused <name> <command...>: sets refusal, true when the wrapper exits 2 and wrote no marker.
@@ -989,6 +995,11 @@ refused build bun run build
 check "a bun run of a script that is no bun test" "$refusal"
 refused none bun run none
 check "a bun run of a script the package does not have" "$refusal"
+for script in prefixed-check prefixed-other prefixed-twice prefixed-root prefixed-spaced; do
+  refused "$script" bun run "$script"
+  check "a bun run of $script, which is not one bun test after this package's contracts prefix" \
+    "$(is "$refusal:$(contains "$wrap_log" "not one \`bun test\` command")" true:true)"
+done
 set +e
 subdir=$(cd "$ws/packages/ok/src" && RUNNER_TEMP="$work/t-refused" "$python" "$wrapper" sub bun run test 2>&1)
 subdir_status=$?
@@ -1016,6 +1027,20 @@ wrap "$work/t-script" ok test bun run test
 check "and runs a bun run of a script that is one bun test" "$(is "$wrapped:$(exit_of "$work/t-script/bun-test-reports/packages/ok/test.xml")" '0:{"status": 0, "errors": 0}')"
 wrap "$work/t-script" ok picked bun run picked
 check "and keeps the -t pattern a script gives, as the command's" "$(is "$wrapped:$(cat "$work/t-script/bun-test-reports/packages/ok/picked.xml.t")" '0:passes')"
+# The prefix each package's test script starts with (docs/contracts.md): the job that wraps it
+# wrote the contract files in an earlier step, so the wrapper runs the bun test after the prefix
+# alone. The package's own scripts hold no contracts, so a run of the prefix would fail.
+wrap "$work/t-script" ok prefixed bun run prefixed
+check "and runs a package script that is its contracts prefix and one bun test, the bun test alone" \
+  "$(is "$wrapped:$(exit_of "$work/t-script/bun-test-reports/packages/ok/prefixed.xml")" '0:{"status": 0, "errors": 0}')"
+check "and keeps the -t pattern that script gives" \
+  "$(is "$(cat "$work/t-script/bun-test-reports/packages/ok/prefixed.xml.t")" passes)"
+printf '%s\n' '{"scripts": {"rooted": "bun run contracts && bun test ./rooted.test.ts"}}' > "$ws/package.json"
+printf '%s\n' "$imports" 'test("passes", () => {});' > "$ws/rooted.test.ts"
+wrap "$work/t-script" .. rooted bun run rooted
+check "and runs the root's script that is its contracts prefix and one bun test, the bun test alone" \
+  "$(is "$wrapped:$(exit_of "$work/t-script/bun-test-reports/rooted.xml")" '0:{"status": 0, "errors": 0}')"
+rm -f "$ws/package.json" "$ws/rooted.test.ts"
 
 echo "case: a job's record: nothing uploaded, no run, a cancel, a store of another reader, an artifact of no job"
 store "$work/s2"

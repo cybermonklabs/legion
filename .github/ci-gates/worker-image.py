@@ -76,6 +76,7 @@ EXCLUDED = excluded('worker_image', "gates worker-image.yaml's image build; .git
     '!**/build/**',
     '!**/coverage/**',
     '!**/docker-data/**',
+    '!packages/contracts/generated/**',
     '!skills/AGENTS.md',
     '!packages/envoy/**/*_test.go',
     '!packages/envoy/internal/integration/**',

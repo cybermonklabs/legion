@@ -314,15 +314,26 @@ live_rig_proof() {
   # tree's workspace, so each go command of a pinned tree finds that tree's own.
   (cd "$work/listener-src" && bun install --frozen-lockfile --ignore-scripts --filter './' --filter './packages/contracts') \
     >>"$evidence/listener-build.log" 2>&1 || fail "bun install at $revision failed; see $evidence/listener-build.log"
-  if jq -e '.scripts.contracts' "$work/listener-src/package.json" >/dev/null 2>&1; then
-    generation="bun run contracts"
-    (cd "$work/listener-src" && env -u GOWORK bun run contracts) >>"$evidence/listener-build.log" 2>&1 ||
-      fail "regenerating the Go contracts at $revision ($generation) failed; see $evidence/listener-build.log"
-  else
-    generation="bun run gen:go"
-    (cd "$work/listener-src/packages/contracts" && env -u GOWORK bun run gen:go) >>"$evidence/listener-build.log" 2>&1 ||
-      fail "regenerating the Go contracts at $revision ($generation) failed; see $evidence/listener-build.log"
-  fi
+  # The probe build-dispatch-build.sh makes: exit 0 where the pinned package.json has the script,
+  # 10 where it has none, and anything else where it could not be read.
+  contracts_probe=0
+  (cd "$work/listener-src" && bun -e 'process.exit(require("./package.json").scripts?.contracts ? 0 : 10)') \
+    >>"$evidence/listener-build.log" 2>&1 || contracts_probe=$?
+  case $contracts_probe in
+    0)
+      generation="bun run contracts"
+      (cd "$work/listener-src" && env -u GOWORK bun run contracts) >>"$evidence/listener-build.log" 2>&1 ||
+        fail "regenerating the Go contracts at $revision ($generation) failed; see $evidence/listener-build.log"
+      ;;
+    10)
+      generation="bun run gen:go"
+      (cd "$work/listener-src/packages/contracts" && env -u GOWORK bun run gen:go) >>"$evidence/listener-build.log" 2>&1 ||
+        fail "regenerating the Go contracts at $revision ($generation) failed; see $evidence/listener-build.log"
+      ;;
+    *)
+      fail "could not read the scripts of $revision's package.json (bun exited $contracts_probe); see $evidence/listener-build.log"
+      ;;
+  esac
   changed=$(git -C "$work/listener-src" status --porcelain --untracked-files=no) ||
     fail "could not read the status of the tree of $revision"
   [ -z "$changed" ] ||

@@ -27,6 +27,11 @@ skills/AGENTS.md
 # does not read .gitignore, would otherwise copy them into the worker image with packages/envoy.
 **/out
 
+# The files `bun run contracts` writes and its stamp, which .gitignore ignores: each image writes
+# its own in the stage that runs that command (docs/contracts.md), and a host's copy, which Docker
+# would otherwise send, could stand in for that stage's or make its freshness check pass.
+packages/contracts/generated/
+
 # Envoy: test files and deploy tooling not needed in the image.
 packages/envoy/**/*_test.go
 packages/envoy/internal/integration/

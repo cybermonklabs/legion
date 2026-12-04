@@ -45,10 +45,11 @@ PI_ENVOY_BUILDS = [
 
 # What `bun run contracts` runs with Bun, which a package script that reads a generated output runs
 # first (docs/contracts.md): the command itself and the two generator scripts its register steps
-# start, each with its imports resolved as the command resolves them (`scripts/contracts.ts#tsClosure`
-# leaves the packages out). The register, the schemas the generators open by path and the Go the
-# emitter steps compile are no import, so this check does not see them; the image trigger check
-# reads every COPY of them.
+# start, each with the files it imports by path. These rows leave every package out, so a workspace
+# package a generator imports by name, which `scripts/contracts.ts#tsClosure` follows, is not
+# followed here; no generator imports one by name. The register, the schemas the generators open
+# by path and the Go the emitter steps compile are no import, so this check does not see them;
+# the image trigger check reads every COPY of them.
 CONTRACTS_COMMAND_BUILDS = [
     ("bundle", ".", "scripts/contracts.ts", ["--target", "bun", "--packages", "external"]),
     ("bundle", "packages/contracts", "scripts/gen-go.ts", ["--target", "bun", "--packages", "external"]),

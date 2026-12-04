@@ -175,6 +175,32 @@ describe("bun run contracts", () => {
     expect(listingDigest(root, "contracts/register", false)).not.toBe(recorded);
   }, 120_000);
 
+  // The generator of fixture-doc, which runs after the consts step, edits the source that step
+  // read: the outputs may then come from the earlier bytes, so the command writes no stamp and
+  // names the input. The same tree with the generator as it was writes the stamp.
+  test("an input edited while the command runs is named, and no stamp is written", () => {
+    const root = fixture();
+    expect(run(root, []).exitCode).toBe(0);
+    const stamp = readFileSync(join(root, "packages/contracts/generated/stamp.json"), "utf8");
+    edit(
+      root,
+      "packages/contracts/scripts/gen-api.ts",
+      'import { mkdirSync, readFileSync, writeFileSync } from "node:fs";',
+      'import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";'
+    );
+    edit(
+      root,
+      "packages/contracts/scripts/gen-api.ts",
+      "writeFileSync(target,",
+      'appendFileSync(join(args[args.indexOf("--out-root") + 1], "packages/contracts/src/consts.ts"), "// edited during the run\\n");\nwriteFileSync(target,'
+    );
+    const done = run(root, []);
+    expect(done.exitCode).not.toBe(0);
+    expect(done.stderr).toContain("changed while the command ran");
+    expect(done.stderr).toContain("packages/contracts/src/consts.ts");
+    expect(readFileSync(join(root, "packages/contracts/generated/stamp.json"), "utf8")).toBe(stamp);
+  }, 120_000);
+
   test("refuses a flag without its value, or an unknown flag, before writing anything", () => {
     const root = fixture();
     const stamp = readFileSync(join(root, "packages/contracts/generated/stamp.json"), "utf8");
@@ -710,6 +736,21 @@ describe("bun run contracts:check", () => {
       const done = run(root, ["--check"]);
       expect(done.exitCode).not.toBe(0);
       expect(done.stderr).toContain(`${DERIVED}: git tracks it`);
+    }, 120_000);
+
+    // The same rule for a file under packages/contracts/generated/ that no entry names: a build
+    // output git ignores may lie there untracked (the stamp does), and git tracks none of it.
+    test("fails on a tracked file under packages/contracts/generated/ that no entry names, naming it", () => {
+      const root = fixture();
+      const extra = "packages/contracts/generated/fixture-doc/extra.json";
+      write(root, extra, "{}\n");
+      const ignored = run(root, ["--check"]);
+      expect(ignored.stderr).toBe("");
+      expect(ignored.exitCode).toBe(0);
+      git(root, "add", "-f", extra);
+      const done = run(root, ["--check"]);
+      expect(done.exitCode).not.toBe(0);
+      expect(done.stderr).toContain(`${extra}: git tracks it`);
     }, 120_000);
 
     test("fails on a tracked output whose entry no longer marks it tracked, naming it", () => {

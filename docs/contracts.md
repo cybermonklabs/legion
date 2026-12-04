@@ -51,6 +51,9 @@ Each of this repository's own script generators is asked for its outputs whateve
 
 - `bun run contracts` runs every step of the register in dependency order and writes every output into the tree, then `packages/contracts/generated/stamp.json`, the inputs it read and a digest of each directory listing it read.
   It needs `go` and `bun`, and names a missing one before any step runs.
+  It reads its inputs before the steps run, and writes no stamp when an input or a directory listing it records changed while they ran, naming it, since the outputs may come from the earlier bytes (`scripts/contracts.ts#writeContracts`).
+  An output that already holds its render is left alone, and a changed one is written whole and renamed into place, its temporary file outside every directory the stamp lists: a run beside another over the same inputs changes no output and no listing.
+  Two runs at once over inputs that change while they run are not made safe beyond that: the run that sees the change writes no stamp.
   Each package script that builds, type-checks or tests with an output (`bun test`, `bun build`, `vite build`, `tsc`) runs it first, and no install script generates anything.
   A CI job that reads an output runs it in a step of its own after its install, and its filter reads what the command reads (`.github/ci-notes/ci.md`, "contract_outputs").
   An image builds the outputs in the stage that runs the package script, which therefore holds Go and the register (`packages/envoy/docker/Dockerfile`'s web stage, `packages/daemon/docker/worker.Dockerfile`'s plugin stage).
@@ -70,7 +73,7 @@ A module outside `packages/contracts` imports one as `@legion/contracts/generate
 A generated Go file is committed only where `go build` or `go test` reads it, one file per source, with Go's one-line `// Code generated ... DO NOT EDIT.` header.
 Every other generated file is a build output that git ignores, except the tracked files a register entry marks `tracked` with its reason and the child that ends it.
 Never edit a generated file: change its source and run `bun run contracts`.
-`bun run contracts:check` fails on an output its entry marks `tracked` that git does not track or that names no reason or child, a generated file other than Go that git tracks with no such mark or that lies outside `packages/contracts/generated/`, and a committed Go file without that one-line header before its `package` clause (`scripts/contracts.ts#drift`).
+`bun run contracts:check` fails on an output its entry marks `tracked` that git does not track or that names no reason or child, a generated file other than Go that git tracks with no such mark or that lies outside `packages/contracts/generated/`, any file under `packages/contracts/generated/` that git tracks and no entry names, and a committed Go file without that one-line header before its `package` clause (`scripts/contracts.ts#drift`).
 It also fails on an output with more than one source whose entry names no `multiple_sources` child that ends that (`scripts/contracts.ts#checkRegister`).
 
 ## The wire-package import rule

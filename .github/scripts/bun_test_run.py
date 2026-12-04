@@ -48,8 +48,11 @@ directory with no package.json (bun would run at the package's root, so each tes
 be read from the wrong directory); a `bun run` that names no script; a package.json that does
 not parse; a script name the package.json does not have; or a script with a line break or any
 other form that is not one `bun test` command (bun gives the reporter flags to a script's last
-command alone). The wrapper also refuses to run outside a runner (no RUNNER_TEMP or
-GITHUB_WORKSPACE, or a working directory outside GITHUB_WORKSPACE).
+command alone). The one prefix it takes off a script is that of its package's test scripts,
+which write the generated contract files first (CONTRACTS_PREFIX); it runs the `bun test` after
+it alone, since the job wrote those files in a step before. The wrapper also refuses to run
+outside a runner (no RUNNER_TEMP or GITHUB_WORKSPACE, or a working directory outside
+GITHUB_WORKSPACE).
 .github/scripts/check-workflow-files.sh's rule 10 (bun_test_steps.py) holds every bun test step of
 ci.yaml's run to this script; its tests are in bun_test_reports.test.sh, which runs it with the
 real bun.
@@ -73,6 +76,13 @@ from bun_test_record import (  # noqa: E402
 PATTERN_FLAGS = ("-t", "--test-name-pattern")
 # One `bun test` command with no shell operator: the only script `bun run` may run here.
 ONE_BUN_TEST = re.compile(r"bun[ \t]+test(?:[ \t]+[^\s;&|<>()`$'\"\\]+)*")
+# What a package's test script runs before its one `bun test` (docs/contracts.md): the command that
+# writes the generated contract files, at the repository root, whose bunfig.toml and each
+# package's name a preload that refuses missing or stale files. Keyed by how deep below
+# GITHUB_WORKSPACE the script's package is: the root's runs it there, a package's two levels
+# down runs it there by --cwd. Every job that wraps such a script writes those files in a step
+# before it, so the wrapper runs the `bun test` after the prefix alone.
+CONTRACTS_PREFIX = {0: "bun run contracts && ", 2: "bun run --cwd ../.. contracts && "}
 SUMMARY_LINE = re.compile(r"\s*[0-9]{1,19} \S.*|snapshots: .*")
 SUMMARY_START = re.compile(r"\s*[0-9]{1,19} pass\s*")
 ERRORS = re.compile(r"\s*([0-9]{1,19}) errors?\s*")
@@ -104,25 +114,48 @@ def patterns_of(command: list) -> list:
     return found
 
 
+def workspace_path():
+    """The working directory relative to GITHUB_WORKSPACE, or None where that variable is unset."""
+    workspace = os.environ.get("GITHUB_WORKSPACE")
+    if not workspace:
+        return None
+    return os.path.relpath(os.path.realpath(os.getcwd()), os.path.realpath(workspace))
+
+
 def bun_words(command: list):
+    """What bun runs, and the command that starts it, or a fault. A script that starts with its
+    package's contracts prefix starts as `bun run bun test …`, the `bun test` after the prefix: bun
+    runs a package binary in the environment it gives a script (the package's node_modules/.bin
+    directories on PATH, and its npm_ variables)."""
     if command[1] != "run":
-        return command, None
+        return command, command, None
     manifest = Path("package.json")
     if not manifest.is_file():
-        return None, (f"`bun run` from {os.getcwd()}, which holds no package.json: bun runs the script at the "
-                      "package's root, so each test's file would be read from the wrong directory")
+        return None, None, (f"`bun run` from {os.getcwd()}, which holds no package.json: bun runs the script "
+                            "at the package's root, so each test's file would be read from the wrong directory")
     if len(command) < 3:
-        return None, "`bun run` names no script"
+        return None, None, "`bun run` names no script"
     try:
         script = (json.loads(manifest.read_text()).get("scripts") or {}).get(command[2])
     except ValueError as error:
-        return None, f"package.json does not parse: {error}"
+        return None, None, f"package.json does not parse: {error}"
     if not isinstance(script, str):
-        return None, f"package.json has no script {command[2]!r}"
-    if not ONE_BUN_TEST.fullmatch(script.strip(" \t")):
-        return None, (f"the script {command[2]!r} is {script!r}, not one `bun test` command: bun gives the "
-                      "reporter flags to a script's last command alone")
-    return shlex.split(script) + command[3:], None
+        return None, None, f"package.json has no script {command[2]!r}"
+    test = script.strip(" \t")
+    where = workspace_path()
+    depth = None
+    if where is not None and where != ".." and not where.startswith("../"):
+        depth = 0 if where == "." else len(Path(where).parts)
+    prefix = CONTRACTS_PREFIX.get(depth)
+    prefixed = prefix is not None and test.startswith(prefix)
+    if prefixed:
+        test = test[len(prefix):]
+    if not ONE_BUN_TEST.fullmatch(test):
+        allowed = "one `bun test` command" + (f", alone or after {prefix.strip()!r}" if prefix else "")
+        return None, None, (f"the script {command[2]!r} is {script!r}, not {allowed}: bun gives the reporter "
+                            "flags to a script's last command alone")
+    words = shlex.split(test) + command[3:]
+    return words, (["bun", "run", *words] if prefixed else command), None
 
 
 def block_errors(buffer: bytes | bytearray, end: int, trimmed: bool):
@@ -148,7 +181,7 @@ def main(argv: list) -> int:
         return refuse("give a report name, then the command, which is `bun test …` or `bun run <script> …`; "
                       f"got {shlex.join(argv)!r}")
     name, command = argv[0], argv[1:]
-    words, fault = bun_words(command)
+    words, start, fault = bun_words(command)
     if fault:
         return refuse(fault)
     # What bun runs, the script's words included, so a -t or a reporter a script gives is read too.
@@ -165,7 +198,7 @@ def main(argv: list) -> int:
     temp, workspace = os.environ.get("RUNNER_TEMP"), os.environ.get("GITHUB_WORKSPACE")
     if not temp or not workspace:
         return refuse("RUNNER_TEMP and GITHUB_WORKSPACE name where the report goes; this runs under a runner")
-    where = os.path.relpath(os.path.realpath(os.getcwd()), os.path.realpath(workspace))
+    where = workspace_path()
     if where == ".." or where.startswith("../"):
         return refuse(f"the working directory {os.getcwd()} is outside GITHUB_WORKSPACE {workspace}")
     directory = Path(temp) / REPORTS_DIR / ("" if where == "." else where)
@@ -181,7 +214,7 @@ def main(argv: list) -> int:
         selection.write_text(patterns[0])
 
     try:
-        bun = subprocess.Popen([*command, "--reporter=junit", f"--reporter-outfile={report}"], stderr=subprocess.PIPE)
+        bun = subprocess.Popen([*start, "--reporter=junit", f"--reporter-outfile={report}"], stderr=subprocess.PIPE)
     except OSError as error:
         write_exit(ended, 127, None, start=str(error))
         print(f"::error::bun_test_run.py: bun could not start: {error}", file=sys.stderr)

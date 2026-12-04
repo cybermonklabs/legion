@@ -12,9 +12,7 @@
 # random order") says; it also says what a failure that came from the lane's load needs.
 #
 # The one preload is the freshness check of packages/contracts/generated (docs/contracts.md), so a
-# run with an output missing or stale fails at once naming `bun run contracts`. Commit b7a20b11c4
-# (pull request #2884) deleted an earlier packages/dispatch/bunfig.toml so that the e2e lane loads
-# no other preload.
+# run with an output missing or stale fails at once naming `bun run contracts`.
 [test]
 randomize = true
 preload = ["../contracts/scripts/stamp-preload.ts"]

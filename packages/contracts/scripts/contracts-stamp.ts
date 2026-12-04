@@ -75,6 +75,12 @@ function listing(root: string, dir: string, recursive: boolean, prefix = ""): st
   return lines;
 }
 
+/** `dir`'s sorted listing, a line per entry: its type (d, f or o) and its name, every level when
+ * recursive. */
+export function listingLines(root: string, dir: string, recursive: boolean): string[] {
+  return listing(root, dir, recursive);
+}
+
 /** A digest of `dir`'s sorted listing: each entry's name and type, every level when recursive. */
 export function listingDigest(root: string, dir: string, recursive: boolean): string {
   return createHash("sha256")
@@ -82,8 +88,8 @@ export function listingDigest(root: string, dir: string, recursive: boolean): st
     .digest("hex");
 }
 
-/** Writes the stamp of `files` and `listings` under `root`, atomically, and answers its path. */
-export function writeStamp(root: string, files: string[], listings: Listing[]): string {
+/** The stamp of `files` and `listings` as they are now, unwritten. */
+export function readStampOf(root: string, files: string[], listings: Listing[]): Stamp {
   const stamp: Stamp = {
     version: 1,
     written_at_ns: (BigInt(Date.now()) * 1_000_000n).toString(),
@@ -94,6 +100,11 @@ export function writeStamp(root: string, files: string[], listings: Listing[]): 
   for (const { dir, recursive } of [...listings].sort((a, b) => (a.dir < b.dir ? -1 : 1))) {
     stamp.listings[dir] = { recursive, sha256: listingDigest(root, dir, recursive) };
   }
+  return stamp;
+}
+
+/** Writes `stamp` under `root`, atomically, and answers its path. */
+export function publishStamp(root: string, stamp: Stamp): string {
   const target = join(root, STAMP);
   mkdirSync(dirname(target), { recursive: true });
   const temporary = `${target}.${process.pid}.tmp`;

@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, renameSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import { AGENT_STREAM_SUBJECT_PREFIX } from "../src/agent-stream";
@@ -1832,22 +1832,40 @@ if (unknown.length > 0) throw new Error(`gen-go writes no ${unknown.join(", ")}`
 if (fmt === null && (outRoot !== undefined || only !== undefined)) {
   throw new Error("gen-go --out-root and --only need gofmt: the Go they write is gofmt-formatted");
 }
-for (const { path: output, rendered, language } of outputs) {
-  const path = relative(repoRoot, output);
-  if (only !== undefined && !only.includes(path)) continue;
-  let text = rendered;
-  if (language === "go" && fmt !== null) {
-    const gofmt = Bun.spawnSync({
-      cmd: [fmt],
-      stdin: new TextEncoder().encode(rendered),
-      stderr: "inherit",
-    });
-    if (gofmt.exitCode !== 0) throw new Error(`gofmt failed on ${path}`);
-    text = gofmt.stdout.toString();
+// A file that already holds its render is left alone, as gen-api.ts leaves one, so a run that
+// changed nothing writes nothing. A changed file is written whole in a directory of this run under
+// packages/contracts/generated/, which git ignores and whose listing no stamp records, and renamed
+// into place: the Go package directory it lands in, whose listing the stamp does record, holds no
+// entry of the write but the output, and a failed write leaves the earlier output as it was.
+const root = outRoot ?? repoRoot;
+let staging: string | undefined;
+try {
+  for (const { path: output, rendered, language } of outputs) {
+    const path = relative(repoRoot, output);
+    if (only !== undefined && !only.includes(path)) continue;
+    let text = rendered;
+    if (language === "go" && fmt !== null) {
+      const gofmt = Bun.spawnSync({
+        cmd: [fmt],
+        stdin: new TextEncoder().encode(rendered),
+        stderr: "inherit",
+      });
+      if (gofmt.exitCode !== 0) throw new Error(`gofmt failed on ${path}`);
+      text = gofmt.stdout.toString();
+    }
+    const target = resolve(root, path);
+    const current = Bun.file(target);
+    if ((await current.exists()) && (await current.text()) === text) continue;
+    if (staging === undefined) {
+      const generated = resolve(root, "packages/contracts/generated");
+      mkdirSync(generated, { recursive: true });
+      staging = mkdtempSync(join(generated, ".gen-go-"));
+    }
+    mkdirSync(dirname(target), { recursive: true });
+    const temporary = join(staging, basename(target));
+    await Bun.write(temporary, text);
+    renameSync(temporary, target);
   }
-  const target = resolve(outRoot ?? repoRoot, path);
-  mkdirSync(dirname(target), { recursive: true });
-  const temporary = `${target}.${process.pid}.tmp`;
-  await Bun.write(temporary, text);
-  renameSync(temporary, target);
+} finally {
+  if (staging !== undefined) rmSync(staging, { force: true, recursive: true });
 }
