@@ -31,6 +31,7 @@ export function IssueTabs({
         compact
         idPrefix="issue"
         onBeforeTabChange={onBeforeTabChange}
+        oneRow
         onSelect={(tab) => navigate(buildIssuePath({ key: issueKey, kind: tab }))}
         tabs={issueTabs(artifactCount)}
         trailing={toolbar}

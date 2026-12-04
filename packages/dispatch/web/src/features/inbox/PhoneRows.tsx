@@ -81,24 +81,35 @@ function PhoneRowFrame({
       selected={selected}
     >
       <div className="flex flex-col gap-1 py-1">
+        {/* Line one: the mark, who wrote, the item's key, the urgency and the age. The name is
+            the one part that gives way (`grow`, `truncate`), so what follows it stands at the
+            row's right end rather than after the name's own words, and the two marks after the
+            key keep a column of their own whether or not the row wears them: the key then
+            starts at one x down the list and every age ends at one x (the design's Part 2,
+            10.1 row 2; Part 5, 21.2 rule 6). Without that the key moved with the name's length
+            - "INFRA-6366" at x 368 on one row and 376 on the next - and "1h" and "2 hours ago"
+            ended in different places (`inbox-list-390x844-whole-6.png`). */}
         <div className="flex min-w-0 items-center gap-2" data-inbox-row-head="">
           {check}
           <AgentName
             actor={author}
-            className="min-w-0 truncate text-sm font-semibold"
+            className="min-w-0 grow truncate text-sm font-semibold"
             kind="static"
             unnamedAs={ASK_CARD_WORDS.unnamed_agent}
           />
           {place === null ? null : (
             <PhoneRowKey onOpen={() => onSelect(rowId(row))} place={place} />
           )}
+          <span className="flex w-4 shrink-0 justify-center" data-inbox-row-urgency="">
+            <RowUrgencyMark urgency={urgency !== null && isUrgent(urgency) ? urgency : null} />
+          </span>
           <time
-            className={`shrink-0 text-xs ${textMutedOnSurfaceMuted}`}
+            className={`w-20 shrink-0 text-right text-xs ${textMutedOnSurfaceMuted}`}
+            data-inbox-row-age=""
             dateTime={rowLastActivityAt(row)}
           >
             {age}
           </time>
-          <RowUrgencyMark urgency={urgency !== null && isUrgent(urgency) ? urgency : null} />
         </div>
         <div className="min-w-0 pl-6 text-sm" data-inbox-row-text="">
           {text}

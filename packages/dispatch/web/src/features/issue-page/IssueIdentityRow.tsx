@@ -32,6 +32,7 @@ export const CRUMB_TITLE_LIMIT = 40;
  */
 export function IssueIdentityRow({
   actions,
+  condensed = false,
   controls,
   issueKey,
   onActionsOpen,
@@ -39,6 +40,12 @@ export function IssueIdentityRow({
   project,
 }: {
   actions: readonly IssueAction[];
+  /** Whether the header has scrolled away and this row is the band that stays: the band keeps
+   *  the key and the title on one line (the design's 11.1, the paragraph under the table), so
+   *  the project and the ancestors above the issue are left out of it. The row's own acts stay:
+   *  a reader who has scrolled still pins, closes and opens the "⋯" from where they are. */
+  condensed?: boolean;
+
   /** The header's own controls at the right of the tree, before the "⋯": Pin and Close issue. */
   controls: ReactNode;
   issueKey: string;
@@ -66,21 +73,36 @@ export function IssueIdentityRow({
       data-testid="issue-identity"
     >
       <ShellNavigationButton className={pageHeaderControl} />
+      {/* Below 768 px the tree does not wrap inside itself (`max-md:flex-nowrap`) and its gaps
+          are a step narrower: the copy control wrapped under the keys there and stood on a
+          line of its own, with the row's acts centred on a second
+          (`header-481-new-390x844-whole-1.png`). The copy control itself is drawn only from
+          768 px up: the design's 390 px picture draws the crumb as the parent's key, the
+          issue's key and the acts at its right (`accepted-step9b.md` row 4), and the "⋯" holds
+          Copy reference one press away (11.3). */}
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-2 text-xs leading-[18px] font-medium max-md:flex-auto ${pageQuietText}`}
+        className={`flex min-w-0 flex-wrap items-center gap-2 text-xs leading-[18px] font-medium max-md:flex-auto max-md:flex-nowrap max-md:gap-x-1 ${pageQuietText}`}
       >
         {/* The project and the "›" after it are the two parts of the tree the phone's picture
             draws none of: it begins at the parent (18.1's 390 px pictures draw
             "INFRA-222 › INFRA-481" and "… › AHXV6-19 › AHXV6-1393"), and the navigation this
-            row opens reaches the project's own page. */}
-        <span className="min-w-0 [overflow-wrap:anywhere] max-md:hidden" {...authorText}>
-          {project}
-        </span>
-        <span aria-hidden="true" className="shrink-0 max-md:hidden" {...pageChrome}>
-          ›
-        </span>
-        {drawn.map((ancestor, index) => (
-          <span className="flex min-w-0 flex-wrap items-center gap-2" key={ancestor.key}>
+            row opens reaches the project's own page. The band that stays draws neither, nor the
+            ancestors below: it is the key and the title on one line. */}
+        {condensed ? null : (
+          <>
+            <span className="min-w-0 [overflow-wrap:anywhere] max-md:hidden" {...authorText}>
+              {project}
+            </span>
+            <span aria-hidden="true" className="shrink-0 max-md:hidden" {...pageChrome}>
+              ›
+            </span>
+          </>
+        )}
+        {(condensed ? [] : drawn).map((ancestor, index) => (
+          <span
+            className="flex min-w-0 flex-wrap items-center gap-2 max-md:shrink-0 max-md:flex-nowrap max-md:gap-x-1"
+            key={ancestor.key}
+          >
             {/* No `dispatch-inline-link`: that class is for a link inside a sentence's line box,
                 and this link is a flex item of row one, where the class's 6 px of padding below
                 1280 px makes the row 30 px tall and the band 69 px, not the 63 px the band is
@@ -160,7 +182,7 @@ export function IssueIdentityRow({
             44 px press square a finger is owed, which the floors it overrides carried (Part 5,
             22.3, read by the hit-target audit of `e2e/header-ask-card.e2e.ts`). */}
         <CopyRefButton
-          className="ds-control size-7 min-h-7! min-w-7! max-md:size-9 max-md:min-h-9! max-md:min-w-9!"
+          className="ds-control size-7 min-h-7! min-w-7! max-md:hidden!"
           primary={{ label: `issue key ${issueKey}`, value: issueKey }}
           route={{ key: issueKey, kind: "issue" }}
         />

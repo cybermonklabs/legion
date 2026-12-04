@@ -70,6 +70,10 @@ type AgentNameProps = AgentSubject &
      *  already draws the agent's avatar beside the name passes it, so agent names and person
      *  names start on the same column (`SessionName.tsx`; step 9's review, visual issue a #7). */
     markAfterName?: boolean;
+    /** Whether the host draws the name on one line and cuts what does not fit (`SessionName`'s
+     *  `oneLine`): the name then keeps the issue key its title ends in whole, and gives way in
+     *  its role's words. */
+    oneLine?: boolean;
     /** The words the session's state mark says, where its host words them (`AgentStateWords`):
      *  the issue page's box, on its target line and in its picker's agent rows
      *  (`RefPickerWords.marks`). With none, the mark's own (`SessionName.tsx`'s `STATE_WORDS`). */
@@ -139,6 +143,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
         className={props.className}
         inline={props.inline}
         markAfterName={props.markAfterName}
+        oneLine={props.oneLine}
         stateWords={props.stateWords}
         subject={{ sessionId: props.sessionId, storedTitle: props.storedTitle }}
         unnamedAs={props.unnamedAs}
@@ -160,6 +165,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
       className={props.className}
       inline={props.inline}
       markAfterName={props.markAfterName}
+      oneLine={props.oneLine}
       stateWords={props.stateWords}
       subject={{ actor }}
       unnamedAs={props.unnamedAs}
@@ -316,12 +322,18 @@ export function useAgentText(): AgentText {
   return useMemo(() => {
     const label = (ref: AgentRef) => labelText(ref, registry);
     return {
+      // Outside `NoTooltips` an author is `label`'s name, with one rule over it: a session
+      // nothing names is the one word for it, never its short address, which names nobody
+      // ("LINUX-1622 · comment by session:01a1dd49…" in a reference's own title; the design's
+      // Part 2, 9.2 row 4, root R22).
       author: (actor: Actor | undefined) =>
         page !== null
           ? authorName(actor, registry, page)
           : actor === undefined
             ? ""
-            : label({ actor }),
+            : label({ actor }) === shortSessionId(isSessionActor(actor) ? actor.id : "")
+              ? UNNAMED_AGENT
+              : label({ actor }),
       initials: (actor: Actor) => agentInitials(resolveAgent({ actor }, registry).name),
       label: (actor: Actor, unnamedAs?: string) => {
         const text = label({ actor });

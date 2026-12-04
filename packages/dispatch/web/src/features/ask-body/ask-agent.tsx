@@ -71,6 +71,7 @@ export function AskAgent({
   inline,
   markAfterName,
   marks,
+  oneLine,
   unnamedAs,
 }: {
   actor: Actor;
@@ -81,10 +82,19 @@ export function AskAgent({
    *  person's start on the same column (step 9's review, visual issue a #7). */
   markAfterName?: boolean;
   marks?: TextMarks;
+  /** Whether the host draws the name on one line and cuts it (`AgentName`'s `oneLine`): the
+   *  byline does, and the name then keeps whole the issue key its title ends in. */
+  oneLine?: boolean;
   unnamedAs?: string;
 }): ReactNode {
   return agentNames === "live" ? (
-    <AgentName actor={actor} inline={inline} markAfterName={markAfterName} unnamedAs={unnamedAs} />
+    <AgentName
+      actor={actor}
+      inline={inline}
+      markAfterName={markAfterName}
+      oneLine={oneLine}
+      unnamedAs={unnamedAs}
+    />
   ) : (
     <CachedAgent actor={actor} marks={marks} unnamedAs={unnamedAs} />
   );

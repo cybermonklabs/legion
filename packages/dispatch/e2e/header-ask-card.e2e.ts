@@ -50,6 +50,7 @@ import {
   HEADER_STATES,
   type HeaderCase,
   type HeaderStateSeed,
+  KEY_ENDED_TITLE,
   LONG_QUESTION,
   LONG_TITLE,
   OPTIONS,
@@ -82,9 +83,11 @@ import {
   seedHoverRefs,
   seedInheritedRepository,
   seedIssueAndParent,
+  seedKeyNamedAsks,
   seedListOfThree,
   seedLongApproval,
   seedLongClaim,
+  seedLongIssueTitle,
   seedLongParentTitle,
   seedLongRealDocument,
   seedNamedAgents,
@@ -94,10 +97,12 @@ import {
   seedRootIssue,
   seedRootWithLinks,
   seedRowKinds,
+  seedSettledBlockOfClosedIssue,
   seedSettledCards,
   seedSwipeItems,
   seedThreadRows,
   seedThreeOpenQuestions,
+  seedWideKeyParent,
   TALL_DOCUMENT_STEPS,
 } from "./header-ask-card-seed";
 import {
@@ -9241,78 +9246,84 @@ test("row 44: the sidebar's Review group names each gated document and the step 
 test("row 45: at 390 px the header's acts stand on the tree's line as marks, on both pages @phone", async ({
   page,
 }) => {
-  const seed = await seedLongParentTitle();
+  // Two trees: the seed project's own keys, and a project whose key is as wide as the
+  // pictures' ("HEADERS-1" against "INFRA-222"). The row read the narrow pair as fitting while
+  // the pictures showed the wide one wrapping, the copy control on a line of its own
+  // (`header-481-new-390x844-whole-1.png`), so it reads both now.
+  const seeds = [await seedLongParentTitle(), await seedWideKeyParent()];
   await at(page, 390);
-  for (const [where, address] of [
-    ["today's page", `/issues/${seed.issueKey}`],
-    ["the new page", `/issues/${seed.issueKey}?issue_page=new`],
-  ] as const) {
-    const named = `${where} at 390 px`;
-    await page.goto(address);
-    await expect(
-      page.getByRole("heading", { level: 1 }).first(),
-      `${named}: the page's title`
-    ).toBeVisible();
-    await page.waitForLoadState("networkidle");
-    await nextFrames(page);
-    const header = page.locator('[data-testid="issue-header"]').first();
-    const row = header.locator('[data-testid="issue-identity"]').first();
-    await expect(row, `${named}: the header's first row`).toBeVisible();
-    const rowBox = await boxOf(row, `${named}: the header's first row`);
-
-    // The parent's key and its whole title, a space between them, in the crumb's link's name;
-    // the title itself is drawn nowhere at this width, so no word of it is cut.
-    const crumbLink = row.locator("a:has([data-breadcrumb-title])").first();
-    await expect(
-      crumbLink,
-      `${named}: the parent's crumb names its key and its whole title, parted by a space`
-    ).toHaveAccessibleName(`${seed.parent.key} ${seed.parent.title}`);
-    expect(
-      await row
-        .locator("[data-breadcrumb-title]")
-        .first()
-        .evaluate((node) => Math.round(node.getBoundingClientRect().width)),
-      `${named}: the parent's title is drawn nowhere at this width`
-    ).toBeLessThanOrEqual(1);
-
-    // The row is one line: 36 px, the phone's control height, and never two of them. A row of
-    // two lines is what the review found, with the acts or a lone "›" on the second.
-    expect(
-      Math.round(rowBox.height),
-      `${named}: the header's first row stands on one line, ${Math.round(rowBox.height)} px tall`
-    ).toBeLessThanOrEqual(44);
-
-    // Pin, Close issue and the "⋯": each its mark alone, on the row's own line, named.
-    const middle = rowBox.y + rowBox.height / 2;
-    for (const [what, control] of [
-      ["Pin", row.getByRole("button", { name: /^(Pin|Unpin) issue$/ })],
-      ["Close issue", row.getByRole("button", { exact: true, name: "Close issue" })],
-      ["⋯", row.getByRole("button", { name: /^(More|Issue actions)$/ })],
+  for (const seed of seeds) {
+    for (const [where, address] of [
+      ["today's page", `/issues/${seed.issueKey}`],
+      ["the new page", `/issues/${seed.issueKey}?issue_page=new`],
     ] as const) {
-      const act = control.first();
-      await expect(act, `${named}: ${what}`).toBeVisible();
-      const box = await boxOf(act, `${named}: ${what}`);
-      expect(
-        Math.abs(box.y + box.height / 2 - middle),
-        `${named}: ${what} stands on the row's line, its centre at ${Math.round(box.y + box.height / 2)} px against the row's ${Math.round(middle)} px`
-      ).toBeLessThanOrEqual(2);
-      expect(
-        Math.round(box.width),
-        `${named}: ${what} is drawn as its mark, ${Math.round(box.width)} px wide`
-      ).toBeLessThanOrEqual(44);
-      expect(
-        Math.round(box.height),
-        `${named}: ${what} keeps the phone's control height, ${Math.round(box.height)} px tall`
-      ).toBeGreaterThanOrEqual(36);
-    }
+      const named = `${where} at 390 px on ${seed.parent.key}`;
+      await page.goto(address);
+      await expect(
+        page.getByRole("heading", { level: 1 }).first(),
+        `${named}: the page's title`
+      ).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      await nextFrames(page);
+      const header = page.locator('[data-testid="issue-header"]').first();
+      const row = header.locator('[data-testid="issue-identity"]').first();
+      await expect(row, `${named}: the header's first row`).toBeVisible();
+      const rowBox = await boxOf(row, `${named}: the header's first row`);
 
-    // Under a finger each of them keeps the 44 px press square (Part 5, 22.3), which the
-    // hit-target audit reads over the whole page.
-    if (test.info().project.name === "iphone") {
+      // The parent's key and its whole title, a space between them, in the crumb's link's name;
+      // the title itself is drawn nowhere at this width, so no word of it is cut.
+      const crumbLink = row.locator("a:has([data-breadcrumb-title])").first();
+      await expect(
+        crumbLink,
+        `${named}: the parent's crumb names its key and its whole title, parted by a space`
+      ).toHaveAccessibleName(`${seed.parent.key} ${seed.parent.title}`);
       expect(
-        await hitTargetsOf(page, '[data-testid="issue-identity"] .ds-control'),
-        `${named}: a press 21 px each way from each act's centre lands on it`
-      ).toEqual([]);
+        await row
+          .locator("[data-breadcrumb-title]")
+          .first()
+          .evaluate((node) => Math.round(node.getBoundingClientRect().width)),
+        `${named}: the parent's title is drawn nowhere at this width`
+      ).toBeLessThanOrEqual(1);
+
+      // The row is one line: 36 px, the phone's control height, and never two of them. A row of
+      // two lines is what the review found, with the acts or a lone "›" on the second.
+      expect(
+        Math.round(rowBox.height),
+        `${named}: the header's first row stands on one line, ${Math.round(rowBox.height)} px tall`
+      ).toBeLessThanOrEqual(44);
+
+      // Pin, Close issue and the "⋯": each its mark alone, on the row's own line, named.
+      const middle = rowBox.y + rowBox.height / 2;
+      for (const [what, control] of [
+        ["Pin", row.getByRole("button", { name: /^(Pin|Unpin) issue$/ })],
+        ["Close issue", row.getByRole("button", { exact: true, name: "Close issue" })],
+        ["⋯", row.getByRole("button", { name: /^(More|Issue actions)$/ })],
+      ] as const) {
+        const act = control.first();
+        await expect(act, `${named}: ${what}`).toBeVisible();
+        const box = await boxOf(act, `${named}: ${what}`);
+        expect(
+          Math.abs(box.y + box.height / 2 - middle),
+          `${named}: ${what} stands on the row's line, its centre at ${Math.round(box.y + box.height / 2)} px against the row's ${Math.round(middle)} px`
+        ).toBeLessThanOrEqual(2);
+        expect(
+          Math.round(box.width),
+          `${named}: ${what} is drawn as its mark, ${Math.round(box.width)} px wide`
+        ).toBeLessThanOrEqual(44);
+        expect(
+          Math.round(box.height),
+          `${named}: ${what} keeps the phone's control height, ${Math.round(box.height)} px tall`
+        ).toBeGreaterThanOrEqual(36);
+      }
+
+      // Under a finger each of them keeps the 44 px press square (Part 5, 22.3), which the
+      // hit-target audit reads over the whole page.
+      if (test.info().project.name === "iphone") {
+        expect(
+          await hitTargetsOf(page, '[data-testid="issue-identity"] .ds-control'),
+          `${named}: a press 21 px each way from each act's centre lands on it`
+        ).toEqual([]);
+      }
     }
   }
 });
@@ -10187,5 +10198,307 @@ test("row 61: a settled record names an untitled session by the card's word, and
       avatar,
       `${named}: a session nothing names draws the neutral agent glyph`
     ).toHaveText("✦");
+  }
+});
+
+// The triage's item 5 (VI 3 and 24): at 390 px "the key stands at a different x on each row and
+// ages are not right-aligned" — "INFRA-6366" at about x 368 on one row and 376 on the next, and
+// "1h" and "2 hours ago" ending in different places (`inbox-list-390x844-whole-6.png`). The
+// design's Part 2, 10.1 row 2 stands the row's marks on columns, and Part 5, 21.2 rule 6 holds
+// ages right-aligned. `PhoneRows.tsx` is this part's own file, and `main`'s row gave the name
+// the slack, so this part made `main`'s row worse.
+test("row 62: at 390 px every phone Inbox row's key starts on one column and every age ends on one @phone", async ({
+  page,
+}) => {
+  const rows = await seedRowKinds();
+  await at(page, 390);
+  await page.goto("/?assignee=everyone");
+  await expect(page.locator("[data-inbox-row]").first(), "the Inbox's rows").toBeVisible();
+  await page.waitForLoadState("networkidle");
+  await nextFrames(page);
+  const read = await page.evaluate(() => {
+    const ages: number[] = [];
+    const keys: Record<string, number[]> = {};
+    for (const head of document.querySelectorAll<HTMLElement>("[data-inbox-row-head]")) {
+      const age = head.querySelector("[data-inbox-row-age]");
+      if (age !== null) ages.push(Math.round(age.getBoundingClientRect().right));
+      const key = head.querySelector("[data-inbox-owner]");
+      if (key === null) continue;
+      const words = (key.textContent ?? "").trim();
+      const seen = keys[words] ?? [];
+      seen.push(Math.round(key.getBoundingClientRect().left));
+      keys[words] = seen;
+    }
+    return { ages, keys };
+  });
+  expect(read.ages.length, `how many rows the list drew: ${read.ages.join(", ")}`).toBeGreaterThan(
+    1
+  );
+  expect([...new Set(read.ages)], `the x each row's age ends at, ${read.ages.join(", ")}`).toEqual([
+    read.ages[0],
+  ]);
+  // One key drawn on two rows starts on one column: what follows it keeps a column of its own,
+  // so the name's length never moves it.
+  for (const [words, starts] of Object.entries(read.keys)) {
+    if (starts.length < 2) continue;
+    expect([...new Set(starts)], `the x "${words}" starts at, ${starts.join(", ")}`).toHaveLength(
+      1
+    );
+  }
+  expect(rows.rows.length, "the seed drew its rows").toBeGreaterThan(1);
+});
+
+// The triage's item 12 (CDM 1, CIA 1, CTA 2, VIA 9, VDM 3, VTB1 10, all BLOCKING): a byline cut
+// to "Legion architect · INFRA-…" and "INFRA-119…" cuts the agent's name inside the issue key
+// its role's title ends in, which reads as another issue
+// (`doc-block-ask-linux1622-390x844.png`, `margin-anchored-1196-1440x900.png`). The design's
+// 9.2 row 4 ("The name is never cut") and c-fixes row 25 ("never broken inside a word or inside
+// the issue key") hold it: the name gives way in its role's words and keeps the key whole
+// (`refs/SessionName.tsx`'s `splitKeyTail`). Row 25 reads the chips at 390 px; this reads the
+// two surfaces the pictures name, the block's byline on a phone and the margin's card at
+// 1440 px.
+test("row 63: a byline cuts an agent's name in its words and never inside its key @phone", async ({
+  page,
+}) => {
+  const seed = await seedKeyNamedAsks();
+  /** What the byline's name draws: the words the cut falls in, and the key beside them. */
+  const readName = async (card: Locator, named: string) => {
+    const name = card.locator("[data-ask-byline] [data-agent-name]").first();
+    await expect(name, `${named}: the byline's name`).toBeVisible();
+    const read = await name.evaluate((node) => {
+      const key = node.querySelector("[data-name-key]");
+      const lead = node.querySelector("[data-name-cut]");
+      const box = (part: Element | null) =>
+        part === null ? null : { clientWidth: part.clientWidth, scrollWidth: part.scrollWidth };
+      return {
+        key: key === null ? null : (key.textContent ?? ""),
+        keyBox: box(key),
+        lead: lead === null ? null : (lead.textContent ?? ""),
+        whole: node.textContent ?? "",
+      };
+    });
+    expect(read.whole, `${named}: the whole name is the byline's own text`).toContain(
+      KEY_ENDED_TITLE
+    );
+    expect(read.key, `${named}: the key stands apart from the words that give way`).toBe(
+      " · HAC-1196"
+    );
+    expect(
+      read.keyBox === null ? 0 : read.keyBox.scrollWidth - read.keyBox.clientWidth,
+      `${named}: the key is drawn whole, never cut`
+    ).toBeLessThanOrEqual(1);
+    expect(read.lead, `${named}: the role's words are the part the cut falls in`).not.toBeNull();
+  };
+
+  // The margin's card on the Spec view at 1440 px, where the picture read "INFRA-119…".
+  await at(page, 1440);
+  await page.goto(`/issues/${seed.issueKey}/spec`);
+  await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  await readName(
+    page.locator(`[data-margin-item="${seed.anchoredAskId}"]`).first(),
+    "the margin's card at 1440 px"
+  );
+
+  // The block ask's byline in a document at 390 px, where the picture read "INFRA-…".
+  await at(page, 390);
+  await page.goto(`/issues/${seed.issueKey}/artifacts/${seed.documentSlug}`);
+  await expect(
+    page.locator(`[data-dispatch-ask-block="${seed.blockId}"]`).first(),
+    "the document's ask block"
+  ).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  await readName(
+    page.locator(`[data-dispatch-ask-block="${seed.blockId}"]`).first(),
+    "the block's byline at 390 px"
+  );
+});
+
+// The triage's item 6 (CIB 1, CTB2 1, both BLOCKING): once the header scrolls away the band
+// kept the whole tree row and then the whole title, "68 px tall at 1440 and 96 px tall at
+// 1024, where the title wraps onto two lines", so "a 1,000-character title would fill the
+// screen, which the change exists to prevent" (`sidebar-1196-new-1440x900-whole-2.png`,
+// `threads-1196-1024x768-whole-2.png`). The design's 11.1, the paragraph under the table: a
+// slim band keeps the key and the title on one line, cut. `main` clamped the title to two
+// lines; this part took the clamp off without building the band, so the band is this part's to
+// build. The whole title stays in the heading's own text, which a reader reaches by scrolling
+// back up and a screen reader reads where it stands: no element of this page carries a tooltip
+// (root R6, row 33).
+test("row 64: once the header scrolls away the band is one line of the key and the cut title", async ({
+  page,
+}) => {
+  const seed = await seedLongIssueTitle();
+  // The widths the band stands at: 760 px and below the whole header scrolls away instead.
+  for (const width of [1440, 1024]) {
+    const named = `the new page at ${width} px`;
+    await at(page, width);
+    await page.goto(`/issues/${seed.issueKey}/conversation?issue_page=new`);
+    await expect(
+      page.getByRole("heading", { level: 1 }).first(),
+      `${named}: the page's title`
+    ).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    const band = page.locator("[data-identity-block]").first();
+    await expect(band, `${named}: the header's own block`).toBeVisible();
+
+    // At the page's top the header is whole: the tree names the project and the title wraps.
+    const whole = await boxOf(band, `${named}: the header at the page's top`);
+    expect(
+      Math.round(whole.height),
+      `${named}: the header at the top is taller than one line, ${Math.round(whole.height)} px`
+    ).toBeGreaterThan(44);
+
+    // Scrolled past 40 px the band stays, and it is one line.
+    await page.mouse.wheel(0, 400);
+    await expect(
+      page.locator('[data-issue-header][data-condensed="true"]').first(),
+      `${named}: the header says it has condensed`
+    ).toBeAttached();
+    await nextFrames(page);
+    const slim = await boxOf(band, `${named}: the band that stays`);
+    expect(
+      Math.round(slim.height),
+      `${named}: the band stands on one line, ${Math.round(slim.height)} px tall`
+    ).toBeLessThanOrEqual(44);
+
+    const read = await band.evaluate((node) => {
+      const heading = node.querySelector("h1");
+      return {
+        crumbs: node.querySelectorAll("[data-breadcrumb-title]").length,
+        cut: heading === null ? false : heading.scrollWidth > heading.clientWidth + 1,
+        key: (node.textContent ?? "").includes("HAC-"),
+        title: heading?.textContent ?? "",
+      };
+    });
+    expect(read.key, `${named}: the band names the issue's key`).toBe(true);
+    expect(read.title, `${named}: the band's heading carries the whole title`).toContain(
+      seed.title
+    );
+    expect(read.cut, `${named}: the title is cut, never drawn whole in the band`).toBe(true);
+    expect(read.crumbs, `${named}: the band draws no ancestor's title`).toBe(0);
+  }
+});
+
+// The triage's item 4 (VIA 24), a loss against `main`: "Today's tab bar wraps onto 2 rows
+// (1440 px) and 3 rows (390 px), detaching active underline"
+// (`issue-481-today-1440x900.png`, `sidebar-1196-today-1440x900-whole-2.png`). The bar stood
+// in the body's column beside the sidebar this part adds, so it had the page's width less
+// 22 rem; on `main` it had the page's whole width and stood on one row at a desktop width
+// (the design's Part 5, 21.2 rules 1, 8 and 9). Below the width the sidebar stands beside the
+// body the bar wraps as `main`'s did, which the component draws on purpose, so the row reads
+// the desktop width alone.
+test("row 65: at 1440 px today's issue page draws its tab bar on one row", async ({ page }) => {
+  const key = await seedRootIssue();
+  await at(page, 1440);
+  await page.goto(`/issues/${key}`);
+  await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  await nextFrames(page);
+  const tops = await page.evaluate(() => {
+    const bar = document.querySelector('[role="tablist"]');
+    if (bar === null) throw new Error("today's page draws no tablist");
+    return [...bar.querySelectorAll('[role="tab"]')].map((tab) =>
+      Math.round(tab.getBoundingClientRect().top)
+    );
+  });
+  expect(tops.length, `how many tabs the bar drew: ${tops.join(", ")}`).toBeGreaterThan(4);
+  expect([...new Set(tops)], `the y each tab stands at, ${tops.join(", ")}`).toHaveLength(1);
+});
+
+// The triage's item 14 (CDM 3, VDM 5, BLOCKING): "the margin card runs past the window's right
+// edge, which cuts the question and pushes its '⋯' menu and its Answer button off the screen"
+// (`margin-anchored-1196-390x844.png`: the card's border and "…anchored to a quote o" cut at
+// the right edge). The design's Part 5, 21.2 rule 10 (nothing is cut without its whole text
+// reachable, and no page scrolls sideways) and Part 2, 9.2 rows 5 and 10c. The sheet itself is
+// its own sideways scroller (`margin/MarginSheet.tsx`: `overflow-y-auto` makes `overflow-x`
+// auto), so the page does not scroll and the overflow shows only as a cut.
+test("row 66: at 390 px the margin's card and its controls stand inside the window @phone", async ({
+  page,
+}) => {
+  const seed = await seedAnchoredAsk();
+  await at(page, 390);
+  await page.goto(`/issues/${seed.issueKey}/spec`);
+  await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  // The phone's margin is a sheet at the foot of the screen, opened by its own control.
+  const sheet = page.getByTestId("margin-sheet");
+  const opener = sheet.getByRole("button", { name: /^Open review panel/ });
+  if ((await opener.count()) > 0) await opener.first().click();
+  const card = page.locator(`[data-margin-item="${seed.askId}"]`).first();
+  await expect(card, "the margin's card").toBeVisible();
+  await nextFrames(page);
+
+  const read = await card.evaluate((node) => {
+    const window = document.documentElement.clientWidth;
+    const past: string[] = [];
+    for (const part of [node, ...node.querySelectorAll("*")]) {
+      const box = part.getBoundingClientRect();
+      if (box.width > 0 && Math.round(box.right) > window + 1) {
+        past.push(
+          `${part.tagName.toLowerCase()}.${(part.className || "").toString().slice(0, 40)} ends at ${Math.round(box.right)}`
+        );
+      }
+    }
+    return {
+      cardRight: Math.round(node.getBoundingClientRect().right),
+      past: past.slice(0, 6),
+      window,
+    };
+  });
+  expect(
+    read.cardRight,
+    `the card ends at ${read.cardRight} px against the window's ${read.window} px`
+  ).toBeLessThanOrEqual(read.window);
+  expect(read.past, "what the card draws past the window's edge").toEqual([]);
+
+  // The acts the overflow pushed out of reach stand inside the window.
+  for (const [what, control] of [
+    ["the card's ⋯", card.getByRole("button", { name: /^More\b/ })],
+    ["Ask back", card.getByRole("button", { exact: true, name: ASK_FORM_WORDS.ask_back })],
+    ["Answer", card.getByRole("button", { exact: true, name: ASK_FORM_WORDS.answer })],
+  ] as const) {
+    const act = control.first();
+    await expect(act, `${what} stands in the card`).toBeVisible();
+    const box = await boxOf(act, what);
+    expect(
+      Math.round(box.x + box.width),
+      `${what} ends at ${Math.round(box.x + box.width)} px against the window's ${read.window} px`
+    ).toBeLessThanOrEqual(read.window);
+  }
+});
+
+// The triage's item 13, the half row 61 does not reach: the record's line and the reference's
+// title. A block in a document reads its own attributes, so a retraction of the ask row shows
+// there only on a closed issue's current document (`doc/ProofDocument.tsx`'s
+// `rowResolution={isClosed}`), which is the surface the pictures read "Retracted by
+// session:01a1dd49…" and "LINUX-1622 · comment by session:01a1dd49…" on
+// (`doc-boot-test-envs-1440x900-whole-19.png`, `-390x844-whole-36.png`). The design's 9.2
+// rows 4 and 12: a session with no title is never named by its id, and the same rule names it
+// everywhere.
+test("row 67: a closed issue's settled block names its session by the card's word, in its record and in its reference @phone", async ({
+  page,
+}) => {
+  const seed = await seedSettledBlockOfClosedIssue();
+  // The widths of this run: the project's own name decides them, never the page.
+  for (const width of widths().filter((read) => read !== 1024)) {
+    const named = `the closed issue's document at ${width} px`;
+    await at(page, width);
+    await page.goto(`/issues/${seed.issueKey}/artifacts/${seed.documentSlug}`);
+    const block = page.locator(`[data-dispatch-ask-block="${seed.blockId}"]`).first();
+    await expect(block, `${named}: the settled block`).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await nextFrames(page);
+    await expect(block, `${named}: the record names the session by the card's word`).toContainText(
+      `Retracted by ${ASK_CARD_WORDS.unnamed_agent}`
+    );
+    // The reason's reference names the comment by its author, who is that same session.
+    await expect(
+      block,
+      `${named}: the reference's title names the comment's author by the same word`
+    ).toContainText(`comment by ${ASK_CARD_WORDS.unnamed_agent}`);
+    expect(
+      await block.evaluate((node) => (node as HTMLElement).innerText),
+      `${named}: nothing in the block names a session by its address`
+    ).not.toMatch(/session:[0-9a-z-]/i);
   }
 });

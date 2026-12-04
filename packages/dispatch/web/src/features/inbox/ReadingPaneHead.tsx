@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useContext } from "react";
 
 import { issueQuery } from "../../api/queries";
 
@@ -19,7 +19,7 @@ import { askIssueKey } from "./ask-name";
 import { DismissControl } from "./DismissControl";
 import { threadReferenceRoute } from "./list-row";
 import { ThreadKindLabel } from "./RowMarks";
-import { PaneHead } from "./reading-view-slots";
+import { PaneHead, ReadingViewSlotsContext } from "./reading-view-slots";
 
 /** What names an issue document in an address: its slug, and whether it is the issue's primary
  *  document, which opens as its spec. Each document field of an ask row carries both. */
@@ -225,6 +225,9 @@ export function ThreadFrameHead({
   const issueKey = thread.kind === "agent" ? undefined : thread.issue?.key;
   const status = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined }).data
     ?.status;
+  // Whether the head stands inside a phone's reading view, whose strip names the open item
+  // (`reading-view-slots.tsx`: the context is that view's alone).
+  const inStrip = useContext(ReadingViewSlotsContext) !== null;
   return (
     <div
       className={`flex flex-wrap items-center gap-x-2 gap-y-1 rounded-t-lg px-4 py-2 max-md:gap-y-2 max-md:px-3 ${dsCardHead}`}
@@ -232,15 +235,23 @@ export function ThreadFrameHead({
       data-ask-copy={reference === undefined ? undefined : buildDispatchReference(reference)}
     >
       <ThreadKindLabel type={thread.kind === "agent" ? "agent" : "reply"} />
-      <span className="flex min-w-0 flex-1 basis-40 items-center gap-2">
-        {status === undefined ? null : <StatusIcon status={status} />}
-        {/* The head's own ink, as the issue unit of a question's frame head draws it: the
-            head's ground is the card's (`dsCardHead`), not the page's canvas. */}
-        <ThreadOwnerLine
-          className={`min-w-0 truncate text-sm font-semibold ${pageInkText}`}
-          thread={thread}
-        />
-      </span>
+      {/* Inside a phone's reading view the strip over the card already names the issue, so the
+          head draws it no second time: "◔ INFRA-1196 Dispatch'…" stood in the strip and
+          "↩ Reply ◔ INFRA-1196 Dispatch's is…" in the head under it
+          (`inbox-reply-thread-390x844.png`; c-fixes row 16, "the issue stands in the strip or
+          on the head's one line"). Everywhere else the head names it, as a question's frame
+          head does. */}
+      {inStrip ? null : (
+        <span className="flex min-w-0 flex-1 basis-40 items-center gap-2">
+          {status === undefined ? null : <StatusIcon status={status} />}
+          {/* The head's own ink, as the issue unit of a question's frame head draws it: the
+              head's ground is the card's (`dsCardHead`), not the page's canvas. */}
+          <ThreadOwnerLine
+            className={`min-w-0 truncate text-sm font-semibold ${pageInkText}`}
+            thread={thread}
+          />
+        </span>
+      )}
       <span className="ml-auto flex items-center gap-2 max-md:gap-3">
         <DismissControl shown thread={thread} />
         <AskMoreMenu

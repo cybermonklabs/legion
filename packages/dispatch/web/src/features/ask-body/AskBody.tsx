@@ -778,6 +778,7 @@ export function AskBody({
               inline
               markAfterName
               marks={marks}
+              oneLine
               unnamedAs={unnamedAs}
             />
           </span>
@@ -1149,9 +1150,11 @@ export function AskBody({
   const rest = (
     <>
       {inBlock ? (
-        <div className="flex items-start justify-end gap-x-3 @max-[32rem]/ask-body:flex-wrap @max-[32rem]/ask-body:justify-start">
-          {firstLine}
-        </div>
+        // The block's byline stands on the content edge, where every other line of the card
+        // starts, never pushed to the right end: right-aligned it read as a signature apart
+        // from the question (`doc-block-ask-linux1622-1440x900.png`; the design's Part 5, 21.2
+        // rules 1 and 5). It follows the block's question, which is the document's own text.
+        <div className="flex flex-wrap items-start justify-start gap-x-3">{firstLine}</div>
       ) : (
         <>
           {firstLine}

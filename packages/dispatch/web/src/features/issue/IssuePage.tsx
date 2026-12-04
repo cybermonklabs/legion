@@ -522,6 +522,40 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         sidebar={marginSidebarComing ? null : (marginSidebar ?? sidebar)}
         sidebarFolded={sidebarFolded}
       />
+      {/* The tab bar takes the page's whole width, above the body and the sidebar beside it, as
+          it did on `main` (`IssuePage.tsx:475-486` there). Drawn inside the body's column it
+          had the page's width less the sidebar's 22 rem, and its ten tabs wrapped onto a
+          second row at 1440 px and a third at 390 px, which left the selected tab's underline
+          apart from the row the reader reads (`issue-481-today-1440x900.png`,
+          `sidebar-1196-today-1440x900-whole-2.png`; the design's Part 5, 21.2 rules 1, 8 and
+          9). The panels stay in the column: the bar names them and does not hold them. */}
+      <IssueTabs
+        activeTab={activeTab}
+        artifactCount={(issue.data.artifacts ?? []).length}
+        issueKey={issueKey}
+        onBeforeTabChange={(current) => {
+          panelScroll.current[current] = whereTheReaderIs(theBoxThatScrollsIt());
+        }}
+        toolbar={
+          activeTab === "spec" && specToolbar !== undefined ? (
+            <SpecToolbar
+              isClosed={isClosed}
+              onShowDiffChange={setSpecShowDiff}
+              onVersionChange={(version) => {
+                setSpecShowDiff(false);
+                selectDocumentVersion(spec, version);
+              }}
+              reference={documentRoute(
+                spec,
+                isPrimaryArtifactRoute ? artifactRoute?.version : undefined
+              )}
+              showDiff={specShowDiff}
+              toolbar={specToolbar}
+              version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
+            />
+          ) : undefined
+        }
+      />
       <div
         className={
           marginSidebar === null && desktopLayout
@@ -544,33 +578,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           />
         )}
         <div className="min-w-0 flex-1">
-          <IssueTabs
-            activeTab={activeTab}
-            artifactCount={(issue.data.artifacts ?? []).length}
-            issueKey={issueKey}
-            onBeforeTabChange={(current) => {
-              panelScroll.current[current] = whereTheReaderIs(theBoxThatScrollsIt());
-            }}
-            toolbar={
-              activeTab === "spec" && specToolbar !== undefined ? (
-                <SpecToolbar
-                  isClosed={isClosed}
-                  onShowDiffChange={setSpecShowDiff}
-                  onVersionChange={(version) => {
-                    setSpecShowDiff(false);
-                    selectDocumentVersion(spec, version);
-                  }}
-                  reference={documentRoute(
-                    spec,
-                    isPrimaryArtifactRoute ? artifactRoute?.version : undefined
-                  )}
-                  showDiff={specShowDiff}
-                  toolbar={specToolbar}
-                  version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
-                />
-              ) : undefined
-            }
-          />
           <div
             aria-hidden={activeTab !== "dashboard"}
             aria-labelledby="issue-dashboard-tab"

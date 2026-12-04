@@ -231,10 +231,26 @@ function AgentStateMark({
   );
 }
 
+/** Where a session's title ends in an issue key - "Legion architect · HAC-1196", the title a
+ *  Legion role's claim gives it - the name is drawn in two parts, so a host that cuts it cuts
+ *  the role's words and never the key: a key cut to "INFRA-…" reads as another issue, and the
+ *  design's 9.2 row 4 and c-fixes row 25 both forbid it
+ *  (`doc-block-ask-linux1622-390x844.png`, `margin-anchored-1196-1440x900.png`). A title whose
+ *  key stands anywhere else is one run: a cut there falls in its words. */
+const NAME_KEY_TAIL = /\s·\s[A-Z][A-Z0-9]*-\d+$/u;
+
+/** `name` as the lead that gives way and the key that never does, or undefined where the name
+ *  ends in no key. */
+function splitKeyTail(name: string): { lead: string; tail: string } | undefined {
+  const at = name.search(NAME_KEY_TAIL);
+  return at <= 0 ? undefined : { lead: name.slice(0, at), tail: name.slice(at) };
+}
+
 export function SessionAgentName({
   className,
   inline,
   markAfterName = false,
+  oneLine = false,
   stateWords,
   subject,
   unnamedAs,
@@ -248,6 +264,10 @@ export function SessionAgentName({
    *  of it - the mark's 8 px and its 4 px of room (step 9's review, visual issue a #7; the
    *  design's Part 5, 21.2 rule 1). */
   markAfterName?: boolean;
+  /** Whether the host draws the name on one line and cuts what does not fit: the ask card's
+   *  byline does (`ask-body/AskBody.tsx`'s `data-one-line-name`). The name then gives way in
+   *  its role's words and keeps the issue key its title ends in whole (`splitKeyTail`). */
+  oneLine?: boolean;
   stateWords?: AgentStateWords;
   subject: SessionRef;
   unnamedAs: string | undefined;
@@ -269,7 +289,26 @@ export function SessionAgentName({
   // The page's word for an agent nothing names is the page's own, so inside `NoTooltips` it
   // carries that mark and stands outside the mark of a name somebody was given.
   const fallbackMark = unnamed ? page?.pageChrome : undefined;
-  const shownName = fallbackMark === undefined ? name : <span {...fallbackMark}>{name}</span>;
+  // On a line the host cuts, the role's words give way and the key stays whole: two parts in
+  // one link, the lead with the cut and the key beside it, each inside the link so the name is
+  // one control and one run of text (`splitKeyTail`). Everywhere else, and for the page's own
+  // word for a session nothing names, the name is one run as it was.
+  const parts = oneLine && fallbackMark === undefined ? splitKeyTail(name) : undefined;
+  const shownName =
+    fallbackMark !== undefined ? (
+      <span {...fallbackMark}>{name}</span>
+    ) : parts === undefined ? (
+      name
+    ) : (
+      <>
+        <span className="min-w-0 truncate" data-name-cut="">
+          {parts.lead}
+        </span>
+        <span className="shrink-0 whitespace-pre" data-name-key="">
+          {parts.tail}
+        </span>
+      </>
+    );
   const state = registry.state(sessionId);
   const linkClass = tooltips ? LINK_CLASS : PAGE_LINK_CLASS;
   const to = generatePath(AGENT_LIVE_PATH, { sessionId: encodeURIComponent(sessionId) });
@@ -298,7 +337,9 @@ export function SessionAgentName({
     // colour on its own would be the only thing marking it a link (axe's `link-in-text-block`).
     named = (
       <Link
-        className={inline ? `${linkClass} dispatch-inline-link underline` : linkClass}
+        className={`${inline ? `${linkClass} dispatch-inline-link underline` : linkClass}${
+          parts === undefined ? "" : " inline-flex min-w-0 max-w-full items-baseline align-bottom"
+        }`}
         onClick={variant.onNavigate}
         replace={variant.replace === true}
         to={to}
@@ -317,7 +358,9 @@ export function SessionAgentName({
   // agent nothing names, only what follows it carries the mark.
   return (
     <span
-      className={className === undefined ? AGENT_SPAN_CLASS : `${AGENT_SPAN_CLASS} ${className}`}
+      className={`${className === undefined ? AGENT_SPAN_CLASS : `${AGENT_SPAN_CLASS} ${className}`}${
+        parts === undefined ? "" : " inline-flex max-w-full items-baseline"
+      }`}
       data-agent-name={sessionId}
       data-agent-state={state}
       title={tooltips && shortId ? sessionId : undefined}

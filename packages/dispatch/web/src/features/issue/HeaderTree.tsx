@@ -47,7 +47,11 @@ export function HeaderTree({ issue }: { issue: IssueDetails }): ReactNode {
       {drawn.map((ancestor, index) => (
         <span className="flex min-w-0 items-center gap-x-2" key={ancestor.key}>
           <Link
-            className={`min-w-0 truncate hover:underline ${linkHoverText}`}
+            // Below 768 px the ancestor keeps its whole key (`max-md:shrink-0`): the key gave
+            // way there and today's INFRA-481 read "INFRA-2" with "INFRA-481" drawn over it
+            // (`header-481-today-390x844-whole-1.png`). The title it would draw is said in the
+            // link's name alone at that width, so the key is all the link takes.
+            className={`min-w-0 truncate hover:underline max-md:shrink-0 ${linkHoverText}`}
             title={
               ancestor.title === undefined ? ancestor.key : `${ancestor.key} ${ancestor.title}`
             }

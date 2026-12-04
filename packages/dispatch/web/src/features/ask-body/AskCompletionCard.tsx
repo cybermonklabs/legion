@@ -28,7 +28,7 @@ import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskOptionList } from "./AskOptionList";
 import { AskAgent, AskResolutionActor } from "./ask-agent";
-import { ASK_LINK_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";
+import { ASK_CARD_WORDS, ASK_LINK_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";
 import {
   type AskPalette,
   type AskTextRenderer,
@@ -333,7 +333,12 @@ function AnsweredAsk({
         )}
         {sourceLine === undefined ? (
           <p className={`mt-1 text-xs ${tones.quiet}`}>
-            <AskAgent actor={ask.author} agentNames={agentNames} inline />
+            <AskAgent
+              actor={ask.author}
+              agentNames={agentNames}
+              inline
+              unnamedAs={ASK_CARD_WORDS.unnamed_agent}
+            />
           </p>
         ) : null}
         {/* What the question was about stands under the question, not over who asked it (the
@@ -472,7 +477,12 @@ function ResolvedAsk({
         )}
         {sourceLine === undefined ? (
           <p className={`mt-1 text-xs ${tones.quiet}`}>
-            <AskAgent actor={ask.author} agentNames={agentNames} inline />
+            <AskAgent
+              actor={ask.author}
+              agentNames={agentNames}
+              inline
+              unnamedAs={ASK_CARD_WORDS.unnamed_agent}
+            />
           </p>
         ) : null}
         {/* What the question was about stands under the question (fix 3, as above). */}

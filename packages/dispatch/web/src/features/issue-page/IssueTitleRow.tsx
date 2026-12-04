@@ -51,9 +51,13 @@ export const EDIT_TITLE_BUTTON = `button[aria-label="${CONTROL_LABELS.edit_title
  * Focus) and take the next shortcut key as text of the title.
  */
 export function IssueTitleRow({
+  condensed = false,
   drafts,
   isClosed,
 }: {
+  /** Whether the header has scrolled away and the band that stays draws the title: one line,
+   *  cut, beside the issue's key (the design's 11.1, the paragraph under the table). */
+  condensed?: boolean;
   drafts: IssueDrafts;
   isClosed: boolean;
 }): ReactNode {
@@ -175,9 +179,16 @@ export function IssueTitleRow({
   // whole column - 362 px at 390 px, the prototype's own - and the row is the prototype's
   // height: 2 px above the words and none below.
   const box = `[grid-area:1/1] min-w-0 rounded-md border px-1 font-semibold tracking-[-0.012em] whitespace-pre-wrap [overflow-wrap:anywhere] ${type} ${pageInkText}`;
+  // In the band that stays once the header has scrolled away, the title is one line, cut, with
+  // its whole text in the heading itself: the band keeps the key and the title on one line (the
+  // design's 11.1, the paragraph under the table), and the title drawn whole there made the
+  // band 68 px tall at 1440 px and 96 px at 1024 px, where it wrapped onto two lines
+  // (`sidebar-1196-new-1440x900-whole-2.png`). A reader editing the title is at the page's top,
+  // so the cut is the heading's alone and never the editor's.
+  const slim = condensed && !editing ? "overflow-hidden text-ellipsis whitespace-nowrap!" : "";
 
   return (
-    <div className="relative -mx-1 grid min-w-0">
+    <div className={`relative -mx-1 grid min-w-0 ${condensed ? "min-[761px]:flex-1" : ""}`}>
       {/* The heading holds the title and is no control: a press on it opens the editor (the
           design's 11.1 row 2), and it takes no Tab stop and answers no key of its own. Edit
           title below is the control the keyboard and a voice reader reach, since a heading
@@ -187,7 +198,7 @@ export function IssueTitleRow({
           the keys for this press; a key handler here would make the heading a second control. */}
       <h1
         aria-hidden={editing ? true : undefined}
-        className={`${box} ${borderTransparent} ${editing ? "invisible" : ""} ${
+        className={`${box} ${slim} ${borderTransparent} ${editing ? "invisible" : ""} ${
           isClosed ? "" : `cursor-text ${borderStrongHover}`
         }`}
         id={headingId}

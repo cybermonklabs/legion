@@ -22,8 +22,11 @@ export function tabButtonId(idPrefix: string, id: string): string {
  * order: the tabs, and `trailing`. A tablist narrower than its tabs - the issue's ten tabs on a
  * phone, or beside the comment margin - wraps onto a further line rather than scrolling, so every
  * tab is in view at every width; `trailing` moves to the next line whole when it does not fit
- * beside the tabs. The tabs take the keyboard as one roving stop: the arrow keys, Home and End
- * select and focus a tab.
+ * beside the tabs. With `oneRow` the bar keeps one row and scrolls inside itself instead: the
+ * issue page's eleven tabs wrapped onto two rows at 1440 px, which parted the selected tab's
+ * underline from the row the reader reads (`issue-481-today-1440x900.png`; the design's Part 5,
+ * 21.2 rules 1 and 8). The tabs take the keyboard as one roving stop: the arrow keys, Home and
+ * End select and focus a tab, and the browser brings a focused tab into view.
  */
 export function Tabs<Id extends string>({
   activeTab,
@@ -31,6 +34,7 @@ export function Tabs<Id extends string>({
   compact = false,
   idPrefix,
   onBeforeTabChange,
+  oneRow = false,
   onSelect,
   tabs,
   trailing,
@@ -40,6 +44,8 @@ export function Tabs<Id extends string>({
   compact?: boolean;
   idPrefix: string;
   onBeforeTabChange?: (current: Id) => void;
+  /** Whether the bar keeps one row and scrolls inside itself rather than wrapping. */
+  oneRow?: boolean;
   onSelect: (tab: Id) => void;
   trailing?: ReactNode;
   tabs: readonly TabDefinition<Id>[];
@@ -84,9 +90,16 @@ export function Tabs<Id extends string>({
 
   return (
     <div
-      className={`${compact ? "mb-0" : "mb-3"} flex flex-wrap items-center gap-1 border-b ${borderDefault}`}
+      className={`${compact ? "mb-0" : "mb-3"} flex items-center gap-1 border-b ${oneRow ? "flex-nowrap" : "flex-wrap"} ${borderDefault}`}
     >
-      <div aria-label={ariaLabel} className={`flex min-w-0 flex-wrap ${tabGap}`} role="tablist">
+      {/* With `oneRow` the tabs keep their row and the row scrolls sideways in itself, as a
+          code block does: the page itself never scrolls sideways (the layout rule), and every
+          tab stays one scroll or one arrow key away. */}
+      <div
+        aria-label={ariaLabel}
+        className={`flex min-w-0 ${oneRow ? "flex-nowrap overflow-x-auto" : "flex-wrap"} ${tabGap}`}
+        role="tablist"
+      >
         {tabs.map((tab) => (
           <button
             aria-controls={`${idPrefix}-${tab.id}-panel`}

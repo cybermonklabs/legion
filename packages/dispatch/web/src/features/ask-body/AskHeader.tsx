@@ -21,6 +21,7 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
+import { UrgencyWord } from "../inbox/AskFrameHead";
 import { askUrgency } from "../inbox/ask-urgency";
 import { ReadingViewSlotsContext, StripMark } from "../inbox/reading-view-slots";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -30,7 +31,12 @@ import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/r
 import { Timestamp } from "../refs/Timestamp";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskAgent } from "./ask-agent";
-import { ASK_LINE_WORDS, ASK_RECORD_WORDS, ASK_SHARED_WORDS } from "./ask-body-words";
+import {
+  ASK_CARD_WORDS,
+  ASK_LINE_WORDS,
+  ASK_RECORD_WORDS,
+  ASK_SHARED_WORDS,
+} from "./ask-body-words";
 import { type AskPalette, authored, ownPart, ownWords, type TextMarks } from "./ask-text";
 
 /**
@@ -333,11 +339,14 @@ function askHeaderFacts(
         {ASK_LINE_WORDS.malformed}
       </span>
     ) : (
-      <span
-        className={`text-xs font-semibold ${URGENCY_NOTCH_TEXT[block.urgency]}`}
-        data-dispatch-ask-pill={block.urgency}
-      >
-        {ASK_SHARED_WORDS.urgency[block.urgency]}
+      // The urgency word in the ink the card's head gives it (`inbox/AskFrameHead.tsx`'s
+      // `UrgencyWord`): red for Blocking, the ink for High, and the quiet grey for Medium and
+      // Low. Drawn in the Medium badge's blue it said a kind by colour, which is blue's own
+      // job nowhere but links, focus, the selected item and the unread dot
+      // (`doc-block-ask-linux1622-1440x900.png`; the design's Part 5, 21.2 rule 7). The span
+      // keeps the handle the rows read the block's urgency by.
+      <span className="inline-flex" data-dispatch-ask-pill={block.urgency}>
+        <UrgencyWord urgency={block.urgency} />
       </span>
     );
   const notch = ask === undefined ? null : <AskUrgencyNotch ask={ask} inBlock={inBlock} />;
@@ -439,14 +448,17 @@ function BlockAskHeader({
       className={`@container mb-3 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm ${textMutedOnSurfaceMuted}`}
       {...facts.attributes}
     >
-      <span className="flex min-w-0 items-center gap-x-2 whitespace-nowrap @max-ask-block-line:contents">
+      <span className="flex min-w-0 flex-1 items-center gap-x-2 whitespace-nowrap @max-ask-block-line:contents">
         <span className="flex min-w-0 items-baseline gap-x-2 @max-ask-block-line:contents">
           <span className="flex shrink-0 items-baseline gap-x-2 @max-ask-block-line:flex-1 @max-ask-block-line:flex-wrap @max-ask-block-line:gap-y-1 @max-ask-block-line:self-center">
             {facts.urgencyPill}
             {leading}
             {facts.stateLabel === null ? null : (
               <span
-                className={`inline-block rounded-full px-2.5 py-1 text-xs font-medium ${tooltips ? `${badgeLow.bg} ${badgeLow.text}` : ON_PAGE.state}`}
+                // The state is a word, not a filled pill: one filled badge stands on a page,
+                // the issue's status, and a grey fill behind "Open" read as a second
+                // (`doc-block-ask-linux1622-1440x900.png`; the design's Part 5, 21.2 rule 8).
+                className={`inline-block text-xs font-medium ${tooltips ? badgeLow.text : ON_PAGE.state}`}
                 {...facts.stateLabel.attributes}
               >
                 {facts.stateLabel.words}
@@ -464,7 +476,7 @@ function BlockAskHeader({
                 <>
                   <TruncatedText className="min-w-0" title={asker.title}>
                     {`${ASK_LINE_WORDS.asked_by} `}
-                    <AgentName actor={author} inline />
+                    <AgentName actor={author} inline unnamedAs={ASK_CARD_WORDS.unnamed_agent} />
                   </TruncatedText>
                   <Dot />
                 </>
@@ -479,7 +491,11 @@ function BlockAskHeader({
             the rows it had (`doc/AskBlockCard.tsx`'s `BlockAskMore`; INFRA-6758's architect,
             2026-12-03). A header with no menu - a block drawn from a version or copied from
             another document, which has no ask row - keeps the copy control itself. */}
-        {more === undefined ? copy : <span className="flex shrink-0">{more}</span>}
+        {more === undefined ? (
+          copy
+        ) : (
+          <span className="flex shrink-0 @min-ask-block-line:ml-auto">{more}</span>
+        )}
       </span>
       {trailing}
       {failureLine}

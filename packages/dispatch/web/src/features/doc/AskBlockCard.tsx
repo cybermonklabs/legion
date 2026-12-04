@@ -9,7 +9,7 @@ import { AskCompletionCard } from "../ask-body/AskCompletionCard";
 import { AskHeader, RECORD_DOT } from "../ask-body/AskHeader";
 import { AskOptionList } from "../ask-body/AskOptionList";
 import { AskCard } from "../inbox/AskCard";
-import { AskMoreMenu } from "../inbox/AskFrameHead";
+import { AskMoreMenu, KindMark } from "../inbox/AskFrameHead";
 import { useControlName } from "../inbox/useControlName";
 import { blockFragment } from "../refs/block-reference";
 import {
@@ -111,7 +111,16 @@ export function AskBlockCard({
             ask={ask}
             block={{ malformed, state: facts.state, urgency: facts.urgency }}
             carded={carded}
-            leading={<strong className={textPrimaryOnSurface}>Decision</strong>}
+            leading={
+              /* The kind with its mark, as every other head draws it: "◆ Decision" (the
+                 design's Part 2, 9.2 row 1; Part 5, 21.2 rules 1 and 7). Drawn as a bare word
+                 it stood off the head's 28 px indent and said its kind by nothing but the
+                 word (`doc-block-ask-linux1622-1440x900.png`). */
+              <span className="inline-flex items-center gap-2">
+                <KindMark kind="decision" />
+                <strong className={textPrimaryOnSurface}>Decision</strong>
+              </span>
+            }
             more={ask === undefined ? undefined : <BlockAskMore ask={ask} owner={owner} />}
             owner={owner}
             place="block"

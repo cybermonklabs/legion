@@ -9,6 +9,7 @@ import { SNOOZE_INDEFINITE } from "../web/src/features/inbox/snooze";
 import { type FakeSession, setListsState, setLiveSessions, setSessionState } from "./agents";
 import {
   answerAsk,
+  changeIssueStatus,
   claimIssue,
   createArtifactAsk,
   createAsk,
@@ -2460,6 +2461,40 @@ export async function seedLongParentTitle(): Promise<{
   return { issueKey: issue.key, parent: { key: parent.key, title: parent.title } };
 }
 
+/** An issue whose own title is 200 characters long, under a parent, which the band that stays
+ *  once the header has scrolled away draws cut on one line (row 64). */
+export async function seedLongIssueTitle(): Promise<{
+  issueKey: string;
+  parent: string;
+  title: string;
+}> {
+  const parent = await newIssue("The ledger's cutover, the tree above it");
+  const issue = await newIssue(LONG_PARENT_TITLE, { parent: parent.key });
+  expect(issue.title.length, "the issue's own title is 200 characters long").toBe(200);
+  return { issueKey: issue.key, parent: parent.key, title: issue.title };
+}
+
+/** An issue under a parent in a project whose key is as wide as the pictures' - "HEADERS-1"
+ *  against "INFRA-222", nine characters each - so the phone's crumb row holds what the
+ *  pictures held: the seed project's own "HAC-12" is four characters narrower, and the row
+ *  read it as fitting where "INFRA-222 › INFRA-481" did not
+ *  (`header-481-new-390x844-whole-1.png`; row 45). */
+export async function seedWideKeyParent(): Promise<{
+  issueKey: string;
+  parent: { key: string; title: string };
+}> {
+  await createProject({ key: "HEADERS", name: "The header's own widths" });
+  const parent = await createIssue({ force: true, project: "HEADERS", title: LONG_PARENT_TITLE });
+  const issue = await createIssue({
+    force: true,
+    parent: parent.key,
+    project: "HEADERS",
+    title: "The ledger's cutover night, read on a phone",
+  });
+  expect(parent.key.length, `${parent.key} is as wide as INFRA-222`).toBeGreaterThanOrEqual(9);
+  return { issueKey: issue.key, parent: { key: parent.key, title: parent.title } };
+}
+
 /** Row 29's Inbox: five open questions, each one short line, so the list of them needs no scroll
  *  at any width the row reads and a key that moves the reader never has to scroll to show where
  *  they went. */
@@ -2757,6 +2792,128 @@ export async function seedInheritedRepository(): Promise<{ issueKey: string }> {
     })
     .toBe(PROJECT_REPOSITORY);
   return { issueKey: issue.key };
+}
+
+/** The title a Legion role's claim gives its session, which ends in the issue's key: the name
+ *  the pictures show cut as "Legion architect · INFRA-…" and "INFRA-119…"
+ *  (`doc-block-ask-linux1622-390x844.png`, `margin-anchored-1196-1440x900.png`). */
+export const KEY_ENDED_TITLE = "Legion architect, the header and the ask card · HAC-1196";
+
+/** The block `seedKeyNamedAsks` writes, by its id in the document's text. */
+const KEY_NAMED_BLOCK = "key-named";
+
+/** Two questions asked by one session whose title ends in an issue key: one anchored to a quote
+ *  of the issue's spec, which the Spec view's comments margin draws as a card, and one a
+ *  document's ask block holds. Each card's byline names that session, so a byline too narrow
+ *  for the whole name cuts it, and the cut must fall in the role's words (row 63). */
+export async function seedKeyNamedAsks(): Promise<{
+  anchoredAskId: string;
+  blockId: string;
+  documentSlug: string;
+  issueKey: string;
+}> {
+  const session = liveSession("hac-key-named-architect", KEY_ENDED_TITLE);
+  await setLiveSessions([session]);
+  const writer = {
+    actor: { id: session.session_id, kind: "session" as const },
+    as: "agent" as const,
+  };
+  const issue = await newIssue("The ledger's mirror, read by the architect's own session", {
+    spec: `# Mirror\n\nThe mirror ${ANCHOR_QUOTE} while the ledger is quiet.\n`,
+  });
+  await patchIssue(issue.key, { priority: 1 });
+  const anchored = await createAsk(
+    issue.key,
+    {
+      anchor: { artifact: "spec", quote: ANCHOR_QUOTE },
+      options: [{ label: "Keep the overnight window" }, { label: "Move it to the weekend" }],
+      question: "Does the rebuild still fit the quiet hours once the mirror doubles?",
+    },
+    writer
+  );
+  const document = await createIssueArtifact(
+    issue.key,
+    {
+      content: [
+        "# Boot test environments",
+        "",
+        "Each test machine boots from an image before its first run of the day.",
+        "",
+        `:::ask{#${KEY_NAMED_BLOCK} urgency="med" multiple="false" state="open"}`,
+        "Which image do the test machines boot from?",
+        "",
+        "- The shared image: One image for every machine, rebuilt each night.",
+        "- A machine's own image: Each machine keeps the image it last booted.",
+        ":::",
+        "",
+      ].join("\n"),
+      name: "key-named-boot.md",
+    },
+    writer
+  );
+  const block = await indexedBlockAsk(issue.key, KEY_NAMED_BLOCK);
+  await expectWaitsOnReader(block.id);
+  return {
+    anchoredAskId: anchored.id,
+    blockId: KEY_NAMED_BLOCK,
+    documentSlug: document.artifact.slug,
+    issueKey: issue.key,
+  };
+}
+
+/** A decision block whose ask a session with no title retracted, on an issue that is then
+ *  closed: the document's current version draws the ask row's own record there
+ *  (`doc/ProofDocument.tsx`'s `rowResolution={isClosed}`), which is the surface the pictures
+ *  read "Retracted by session:01a1dd49…" and "LINUX-1622 · comment by session:01a1dd49…" on
+ *  (`doc-boot-test-envs-1440x900-whole-19.png`, `-390x844-whole-36.png`). The reason names a
+ *  comment that same session wrote, so the record draws that comment's reference and the
+ *  reference's own title names its author. */
+export async function seedSettledBlockOfClosedIssue(): Promise<{
+  blockId: string;
+  documentSlug: string;
+  issueKey: string;
+}> {
+  const seed = await seedDecisionBlock({ replies: 0 });
+  const comment = await createComment(
+    seed.issueKey,
+    { body: "The nightly rebuild settled this elsewhere." },
+    asker
+  );
+  await resolveAsk(
+    seed.askId,
+    { kind: "retracted", reason: `Settled in dispatch://${seed.issueKey}/comment/${comment.id}.` },
+    asker
+  );
+  await changeIssueStatus(seed.issueKey, { status: "done" });
+  await expect
+    .poll(async () => (await getIssue(seed.issueKey)).closed_at !== null, {
+      message: `${seed.issueKey} is closed, so its document draws the ask row's record`,
+    })
+    .toBe(true);
+  return { blockId: seed.blockId, documentSlug: seed.documentSlug, issueKey: seed.issueKey };
+}
+
+/** The words that follow the reference in `seedReferenceInProse`'s spec, which a title drawn
+ *  over them hid (`issue-1196-today-1440x900-whole-3.png`: "INFRA-1098" overprinting "and of
+ *  this"). */
+export const WORDS_AFTER_REFERENCE = "and the mirror holds its cap.";
+
+/** A document whose prose holds an inline reference to another issue, whose title is far longer
+ *  than the address it is stored as: the title drawn over that address was cut to its width
+ *  ("◐ INFRA-6…"), and a title shorter than its address left a blank gap (the triage's item 1).
+ *  The reference's own issue and the document's issue are two, so the link reads as a reference
+ *  to another issue. */
+export async function seedReferenceInProse(): Promise<{
+  issueKey: string;
+  target: { key: string; title: string };
+}> {
+  const target = await newIssue(
+    "The eastern ledger's mirror, read an hour after the drain, with its cap held through the freeze"
+  );
+  const issue = await newIssue("The cutover's prose, which names another issue in its line", {
+    spec: `# Cutover\n\nThe drain runs before dispatch://${target.key} ${WORDS_AFTER_REFERENCE}\n`,
+  });
+  return { issueKey: issue.key, target: { key: target.key, title: target.title } };
 }
 
 /** One of row 34's issues: the state its primary document's approval is in, what the sidebar's

@@ -99,6 +99,11 @@ export function IssueHeader({
   // Whether the header draws the phone's order, the status before the title (the design's 11.1,
   // "Order"): the one width the header already reads, the width it scrolls away at.
   const narrowHeader = useMediaQuery(HEADER_SCROLLS_QUERY);
+  // Whether this header is the slim band and nothing else: the page has scrolled past the
+  // block and the band stays, which it does from 761 px up alone (`HEADER_SCROLLS_QUERY`). At
+  // 760 px and below the whole header scrolls away, so the band never stands there and the
+  // rows draw whole.
+  const bandOnly = condensed && !narrowHeader;
   const header = useRef<HTMLElement | null>(null);
   // The agents that follow the issue, read as the reader opens the "⋯" that lists them (the
   // design's 11.4: the menu "reads it only when opened"), so the action's own words count them
@@ -202,11 +207,18 @@ export function IssueHeader({
           and no `max-[760px]`, which Tailwind builds as `width < 760px` and so leaves 760 px
           itself sticky. Where it stays it draws its lower line, 1 px in the page's line colour,
           from the first pixel the page scrolls, and its soft shadow under it past 40 px; at the
-          page's top, and where it scrolls away, neither (`useIdentityBlock`). */}
+          page's top, and where it scrolls away, neither (`useIdentityBlock`).
+
+          Once the page has scrolled the band is slim: the key and the title stand on one line,
+          the title cut, and the tree's project and ancestors are left out of it (the design's
+          11.1, the paragraph under the table). Drawn whole the two rows stood 68 px tall at
+          1440 px and 96 px at 1024 px, where the title wrapped
+          (`sidebar-1196-new-1440x900-whole-2.png`), and a 1,000-character title would have
+          filled the screen, which the change exists to prevent. */}
       <div
         className={`z-20 flex min-w-0 flex-col px-4 pt-2 pb-0.5 min-[761px]:sticky min-[761px]:top-0 min-[761px]:px-8 min-[761px]:pt-2 min-[761px]:pb-0.5 ${pagePaperBg} ${pageInkText} ${
           condensed
-            ? "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_rgba(28,25,23,0.06)]"
+            ? "min-[761px]:flex-row min-[761px]:items-baseline min-[761px]:gap-x-3 shadow-[0_1px_0_var(--color-page-line),0_6px_14px_rgba(28,25,23,0.06)]"
             : scrolled
               ? "shadow-[0_1px_0_var(--color-page-line)]"
               : ""
@@ -240,6 +252,7 @@ export function IssueHeader({
         ) : null}
         <IssueIdentityRow
           actions={actions}
+          condensed={bandOnly}
           controls={controls}
           issueKey={issue.key}
           onActionsOpen={() => setFollowingAsked(true)}
@@ -262,7 +275,7 @@ export function IssueHeader({
             writes={writes}
           />
         ) : null}
-        <IssueTitleRow drafts={drafts} isClosed={isClosed} />
+        <IssueTitleRow condensed={bandOnly} drafts={drafts} isClosed={isClosed} />
         {drafts.titleError === null ? null : (
           <p className={`text-sm ${pageFailedText}`} id="issue-title-help">
             {drafts.titleError}
