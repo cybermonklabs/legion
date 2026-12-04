@@ -752,9 +752,9 @@ type jsonMark struct {
 }
 
 func (n *Node) toJSON() *jsonNode {
-	j := &jsonNode{Type: n.Type, Attrs: n.Attrs.asMap(n.Type, false), Text: n.Text}
+	j := &jsonNode{Type: n.Type, Attrs: jsonSafeAttrs(n.Attrs.asMap(n.Type, false)), Text: n.Text}
 	for _, m := range n.Marks {
-		j.Marks = append(j.Marks, jsonMark{Type: m.Type, Attrs: m.Attrs.asMap(m.Type, false)})
+		j.Marks = append(j.Marks, jsonMark{Type: m.Type, Attrs: jsonSafeAttrs(m.Attrs.asMap(m.Type, false))})
 	}
 	for _, c := range n.Children {
 		j.Content = append(j.Content, c.toJSON())

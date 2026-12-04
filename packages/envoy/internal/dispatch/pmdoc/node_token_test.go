@@ -100,8 +100,9 @@ type tokenRepresentationNode struct {
 }
 
 // tokenRepresentation is the representation TokenJSON encodes, built whole.
+// Non-finite numbers become null after canonicalization, so their keys stay present.
 func tokenRepresentation(n *Node) *tokenRepresentationNode {
-	out := &tokenRepresentationNode{Type: n.Type, Attrs: tokenAttrs(n.Type, n.Attrs), Text: n.Text}
+	out := &tokenRepresentationNode{Type: n.Type, Attrs: jsonSafeAttrs(tokenAttrs(n.Type, n.Attrs)), Text: n.Text}
 	for _, mark := range n.Marks {
 		out.Marks = append(out.Marks, tokenMark{Type: mark.Type, Attrs: canonicalAttrs(mark.Attrs.asMap(mark.Type, false))})
 	}

@@ -32,11 +32,11 @@ package pmdoc
 // empty object or array (jsonNode's omitempty). The children are sized once rather than
 // appended to, since a display tree is encoded whole and often.
 func (n *Node) toDisplayJSON() *jsonNode {
-	j := &jsonNode{Type: n.Type, Attrs: n.Attrs.asMap(n.Type, true), Text: n.Text}
+	j := &jsonNode{Type: n.Type, Attrs: jsonSafeAttrs(n.Attrs.asMap(n.Type, true)), Text: n.Text}
 	if len(n.Marks) > 0 {
 		j.Marks = make([]jsonMark, len(n.Marks))
 		for index, mark := range n.Marks {
-			j.Marks[index] = jsonMark{Type: mark.Type, Attrs: mark.Attrs.asMap(mark.Type, true)}
+			j.Marks[index] = jsonMark{Type: mark.Type, Attrs: jsonSafeAttrs(mark.Attrs.asMap(mark.Type, true))}
 		}
 	}
 	if len(n.Children) > 0 {

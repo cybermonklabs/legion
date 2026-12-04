@@ -30,10 +30,10 @@ const attributeCaptureCommand = `cd packages/envoy && PMDOC_CAPTURE_BASE=%s PMDO
 const attributeRecaptureCommand = `cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE=%s PMDOC_CAPTURE_ROWS=%s PMDOC_CAPTURE_REASON=%s PMDOC_CAPTURE_ENCODINGS="$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/`
 
 type attributeEncodingCapture struct {
-	Command          string                   `json:"command"`
-	Base             *string                  `json:"base"`
-	RecaptureCommand string                   `json:"recapture_command,omitempty"`
-	Inputs           []attributeEncodingInput `json:"inputs"`
+	Command           string                   `json:"command"`
+	Base              *string                  `json:"base"`
+	RecaptureCommands []string                 `json:"recapture_commands,omitempty"`
+	Inputs            []attributeEncodingInput `json:"inputs"`
 }
 
 type attributeEncodingRef struct {
@@ -47,6 +47,45 @@ type attributeEncodingInput struct {
 	Fields      map[string]string `json:"fields"`
 	CapturedAt  string            `json:"captured_at,omitempty"`
 	Reason      string            `json:"reason,omitempty"`
+}
+
+func quoteAttributeCaptureArg(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func attributeRecaptureRows(command, base, reason string) []string {
+	// Match the entire command except the quoted row list, including the base and reason.
+	prefix, suffix, _ := strings.Cut(fmt.Sprintf(attributeRecaptureCommand,
+		quoteAttributeCaptureArg(base), "\x00", quoteAttributeCaptureArg(reason)), "\x00")
+	rows, ok := strings.CutPrefix(command, prefix+"'")
+	if !ok {
+		return nil
+	}
+	rows, ok = strings.CutSuffix(rows, "'"+suffix)
+	if !ok {
+		return nil
+	}
+	names := strings.ReplaceAll(rows, `'\''`, "'")
+	if quoteAttributeCaptureArg(names) != "'"+rows+"'" {
+		return nil
+	}
+	return strings.Split(names, ",")
+}
+
+func (capture *attributeEncodingCapture) recordRecapture(base, names, reason string) {
+	command := fmt.Sprintf(attributeRecaptureCommand, quoteAttributeCaptureArg(base),
+		quoteAttributeCaptureArg(names), quoteAttributeCaptureArg(reason))
+	rows := strings.Split(names, ",")
+	slices.Sort(rows)
+	for i, previous := range capture.RecaptureCommands {
+		previousRows := attributeRecaptureRows(previous, base, reason)
+		slices.Sort(previousRows)
+		if slices.Equal(previousRows, rows) {
+			capture.RecaptureCommands[i] = command
+			return
+		}
+	}
+	capture.RecaptureCommands = append(capture.RecaptureCommands, command)
 }
 
 func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
@@ -85,8 +124,7 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 	} else {
 		if partial {
 			readAttributeCaptureJSON(t, path, &capture)
-			quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-			capture.RecaptureCommand = fmt.Sprintf(attributeRecaptureCommand, quote(base), quote(names), quote(reason))
+			capture.recordRecapture(base, names, reason)
 		} else {
 			readAttributeCaptureJSON(t, attributeCapturePath, &capture)
 			_, inputs = attributeWireInputs(t)
@@ -119,6 +157,14 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 		input := &capture.Inputs[i]
 		if partial && (input.Source != "in-memory-ygo" || !selected[input.Name]) {
 			continue
+		}
+		if path == "" && input.CapturedAt != "" {
+			named := slices.ContainsFunc(capture.RecaptureCommands, func(command string) bool {
+				return slices.Contains(attributeRecaptureRows(command, input.CapturedAt, input.Reason), input.Name)
+			})
+			if !named {
+				t.Errorf("%s: no recapture command names this row with its captured_at %q and reason %q", input.Name, input.CapturedAt, input.Reason)
+			}
 		}
 		t.Run(input.Source+"/"+filepath.Base(input.Name), func(t *testing.T) {
 			var data []byte

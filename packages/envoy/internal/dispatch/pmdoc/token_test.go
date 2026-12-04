@@ -227,6 +227,7 @@ func tokenValueCases() []tokenValueCase {
 		{name: "a struct", key: "k", value: tokenTestStruct{A: 1, B: "<b>"}},
 		{name: "NaN", key: "k", value: math.NaN()},
 		{name: "+Inf", key: "k", value: math.Inf(1)},
+		{name: "-Inf", key: "k", value: math.Inf(-1)},
 		{name: "a chan", key: "k", value: make(chan int)},
 	}
 	// crdt.Attributes is a named map the canonical form leaves to encoding/json, so a value inside
@@ -248,8 +249,8 @@ func tokenValueTrees(key string, value any) (onNode, onMark *Node) {
 	return onNode, onMark
 }
 
-// assertTokenJSONAsEncodingJSON checks that EncodeTokenJSON makes of tree what encoding/json makes
-// of its representation: the same bytes, or an error of the same message and class.
+// assertTokenJSONAsEncodingJSON compares the token with encoding/json of its
+// representation, including JSON nulls for non-finite numbers.
 func assertTokenJSONAsEncodingJSON(t *testing.T, name string, tree *Node) {
 	t.Helper()
 	if err := tree.Validate(); err != nil {
@@ -293,9 +294,8 @@ func tokenErrorClass(err error) string {
 	}
 }
 
-// Every value an attribute can hold is encoded as encoding/json encodes it, byte for byte and
-// error for error, on a node and on a mark alike: strings escaped as it escapes them, numbers in its
-// shortest forms, the canonical form's conversions, and every other type left to it.
+// Every attribute value on a node or mark encodes as encoding/json encodes its
+// canonical form, with non-finite numbers written as null.
 func TestEncodeTokenJSONEncodesEveryValueAsEncodingJSON(t *testing.T) {
 	t.Parallel()
 	for _, test := range tokenValueCases() {
@@ -362,18 +362,18 @@ func TestEncodeTokenJSONReportsTheAttributesErrorBeforeTheMarks(t *testing.T) {
 	tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{{
 		Type:  "text",
 		Text:  "x",
-		Attrs: Attrs{carried: carriedAttrs{"weight": math.NaN()}},
-		Marks: []Mark{{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1")}, carried: carriedAttrs{"at": math.Inf(-1)}}}, {Type: "strong", Attrs: MarkAttrs{carried: carriedAttrs{"c": make(chan int)}}}},
+		Attrs: Attrs{carried: carriedAttrs{"weight": make(chan string)}},
+		Marks: []Mark{{Type: "strong", Attrs: MarkAttrs{carried: carriedAttrs{"c": make(chan int)}}}},
 	}}}}}
 	_, err := tree.TokenJSON()
-	var unsupported *json.UnsupportedValueError
-	if !errors.As(err, &unsupported) || err.Error() != "json: unsupported value: NaN" {
-		t.Fatalf("error = %T %v, want the attributes' NaN", err, err)
+	var unsupported *json.UnsupportedTypeError
+	if !errors.As(err, &unsupported) || err.Error() != "json: unsupported type: chan string" {
+		t.Fatalf("error = %T %v, want the attributes' unsupported chan string", err, err)
 	}
 	assertTokenJSONAsEncodingJSON(t, "attributes and marks that fail", tree)
 }
 
-// Whatever strings and number a small document holds, its token encoding is encoding/json's.
+// Whatever strings and numbers a small document holds, its token matches the JSON representation.
 func FuzzTokenJSON(f *testing.F) {
 	for _, test := range tokenValueCases() {
 		switch value := test.value.(type) {

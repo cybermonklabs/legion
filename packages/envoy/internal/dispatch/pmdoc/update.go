@@ -242,10 +242,10 @@ func sameYjsAttribute(value, current any) bool {
 		case []any:
 			return slices.EqualFunc(widths, items, func(a float64, b any) bool {
 				n, ok := coreNumber(b)
-				return ok && a == n
+				return ok && sameAttrNumber(a, n)
 			})
 		case []float64:
-			return slices.Equal(widths, items)
+			return slices.EqualFunc(widths, items, sameAttrNumber)
 		}
 		return false
 	}

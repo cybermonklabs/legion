@@ -25,9 +25,9 @@ func (n *Node) TokenJSON() ([]byte, error) {
 // representation is a node with the fields type, attrs, content, text and marks, in that order and
 // each but type left out when empty: its attributes in canonical form (no block id, no server-owned
 // typed attribute, no nil value, every number a float64) and its marks in the order of their
-// encodings, so a node's marks in any order are one token. It is byte for byte what encoding/json's
-// Marshal makes of that representation, errors included, because callers hold tokens across
-// releases as edit preconditions and a single byte of difference refuses every edit.
+// encodings, so a node's marks in any order are one token. Finite values keep encoding/json's
+// bytes; non-finite numbers are written as JSON null. Callers hold tokens across releases as
+// edit preconditions and a single byte of difference in an existing token refuses every edit.
 //
 // When blocks is non-nil, EncodeTokenJSON appends to it one TokenSpan for each node carrying a
 // block id, inline nodes included, in the order the nodes open; each span's offsets index the
@@ -231,7 +231,7 @@ func (e *tokenEncoder) object(dst []byte, start int) ([]byte, error) {
 		case tokenString:
 			dst = appendTokenString(dst, entry.text)
 		case tokenNumber:
-			dst, err = appendTokenFloat(dst, entry.number)
+			dst = appendTokenFloat(dst, entry.number)
 		default:
 			dst, err = e.value(dst, entry.value)
 		}
@@ -253,13 +253,13 @@ func (e *tokenEncoder) value(dst []byte, value any) ([]byte, error) {
 	case bool:
 		return strconv.AppendBool(dst, v), nil
 	case float64:
-		return appendTokenFloat(dst, v)
+		return appendTokenFloat(dst, v), nil
 	case int:
-		return appendTokenFloat(dst, float64(v))
+		return appendTokenFloat(dst, float64(v)), nil
 	case int64:
-		return appendTokenFloat(dst, float64(v))
+		return appendTokenFloat(dst, float64(v)), nil
 	case float32:
-		return appendTokenFloat(dst, float64(v))
+		return appendTokenFloat(dst, float64(v)), nil
 	case []string:
 		dst = append(dst, '[')
 		for index, item := range v {
@@ -287,10 +287,7 @@ func (e *tokenEncoder) value(dst []byte, value any) ([]byte, error) {
 			if i > 0 {
 				dst = append(dst, ',')
 			}
-			var err error
-			if dst, err = appendTokenFloat(dst, n); err != nil {
-				return dst, err
-			}
+			dst = appendTokenFloat(dst, n)
 		}
 		return append(dst, ']'), nil
 	case BlockValues:
@@ -298,7 +295,10 @@ func (e *tokenEncoder) value(dst []byte, value any) ([]byte, error) {
 	case map[string]any:
 		return e.object(dst, e.pushEntries(v))
 	default:
-		encoded, err := json.Marshal(v)
+		if replacement, changed := jsonAttrValue(v); changed {
+			value = replacement
+		}
+		encoded, err := json.Marshal(value)
 		if err != nil {
 			return dst, err
 		}
@@ -364,11 +364,10 @@ func appendTokenString(dst []byte, s string) []byte {
 
 // appendTokenFloat appends f as encoding/json writes a float64 (jsonwire.AppendFloat with 64 bits):
 // the shortest decimal that reads back as f, in exponent form below 1e-6 and from 1e21 up with a
-// one-digit negative exponent unpadded, and -0 as "-0". NaN and ±Inf are encoding/json's error.
-func appendTokenFloat(dst []byte, f float64) ([]byte, error) {
-	if math.IsNaN(f) || math.IsInf(f, 0) {
-		_, err := json.Marshal(f)
-		return dst, err
+// one-digit negative exponent unpadded, and -0 as "-0". NaN and ±Inf become JSON null.
+func appendTokenFloat(dst []byte, f float64) []byte {
+	if nonfiniteAttrNumber(f) {
+		return append(dst, "null"...)
 	}
 	format := byte('f')
 	if abs := math.Abs(f); abs != 0 && (abs < 1e-6 || abs >= 1e21) {
@@ -381,7 +380,7 @@ func appendTokenFloat(dst []byte, f float64) ([]byte, error) {
 			dst = dst[:n-1]
 		}
 	}
-	return dst, nil
+	return dst
 }
 
 func typedAttributesOf(nodeType string) BlockAttributes {
@@ -423,7 +422,7 @@ func canonicalAttrs(attrs map[string]any) map[string]any {
 			attrs[name] = canonicalTokenValue(value)
 		}
 	}
-	return attrs
+	return jsonSafeAttrs(attrs)
 }
 
 func canonicalTokenValue(value any) any {

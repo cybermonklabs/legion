@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -703,7 +702,7 @@ func attributeDifference(want, got *Node, ignore skip) (string, any, any, bool) 
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		if !ignore.has(key) && !reflect.DeepEqual(wanted[key], read[key]) {
+		if !ignore.has(key) && !sameRawAttrValue(wanted[key], read[key]) {
 			return key, wanted[key], read[key], true
 		}
 	}
@@ -733,7 +732,7 @@ func inlineEqual(want, got []*Node) bool {
 	}
 	for index := range want {
 		w, g := want[index], got[index]
-		if w.Type != g.Type || w.Text != g.Text || !reflect.DeepEqual(tokenAttrs(w.Type, w.Attrs), tokenAttrs(g.Type, g.Attrs)) || !marksEqual(sortedMarks(w.Marks), sortedMarks(g.Marks)) || !inlineEqual(w.Children, g.Children) {
+		if w.Type != g.Type || w.Text != g.Text || !sameRawAttrMap(tokenAttrs(w.Type, w.Attrs), tokenAttrs(g.Type, g.Attrs)) || !marksEqual(sortedMarks(w.Marks), sortedMarks(g.Marks)) || !inlineEqual(w.Children, g.Children) {
 			return false
 		}
 	}

@@ -318,9 +318,17 @@ func equalAttr[T comparable](a, b Attr[T]) bool {
 	return (a.state == attrHeld) == (b.state == attrHeld) && a.value == b.value
 }
 
+func equalNumberAttr(a, b Attr[float64]) bool {
+	return (a.state == attrHeld) == (b.state == attrHeld) && sameAttrNumber(a.value, b.value)
+}
+
+func sameAttrNumber(a, b float64) bool {
+	return a == b || (math.IsNaN(a) && math.IsNaN(b))
+}
+
 func (a HeadingAttrs) equal(other CoreAttrs) bool {
 	b, ok := comparableCore[HeadingAttrs](other)
-	return ok && equalAttr(a.ID, b.ID) && equalAttr(a.Level, b.Level)
+	return ok && equalAttr(a.ID, b.ID) && equalNumberAttr(a.Level, b.Level)
 }
 func (a CodeBlockAttrs) equal(other CoreAttrs) bool {
 	b, ok := comparableCore[CodeBlockAttrs](other)
@@ -344,7 +352,7 @@ func (a BulletListAttrs) equal(other CoreAttrs) bool {
 }
 func (a OrderedListAttrs) equal(other CoreAttrs) bool {
 	b, ok := comparableCore[OrderedListAttrs](other)
-	return ok && equalAttr(a.Order, b.Order) && equalAttr(a.Spread, b.Spread)
+	return ok && equalNumberAttr(a.Order, b.Order) && equalAttr(a.Spread, b.Spread)
 }
 func (a ListItemAttrs) equal(other CoreAttrs) bool {
 	b, ok := comparableCore[ListItemAttrs](other)
@@ -352,8 +360,8 @@ func (a ListItemAttrs) equal(other CoreAttrs) bool {
 }
 func (a TableCellAttrs) equal(other CoreAttrs) bool {
 	b, ok := comparableCore[TableCellAttrs](other)
-	return ok && equalAttr(a.Colspan, b.Colspan) && equalAttr(a.Rowspan, b.Rowspan) && equalAttr(a.Alignment, b.Alignment) &&
-		(a.Colwidth.state == attrHeld) == (b.Colwidth.state == attrHeld) && slices.Equal(a.Colwidth.value, b.Colwidth.value)
+	return ok && equalNumberAttr(a.Colspan, b.Colspan) && equalNumberAttr(a.Rowspan, b.Rowspan) && equalAttr(a.Alignment, b.Alignment) &&
+		(a.Colwidth.state == attrHeld) == (b.Colwidth.state == attrHeld) && slices.EqualFunc(a.Colwidth.value, b.Colwidth.value, sameAttrNumber)
 }
 func (a FootnoteAttrs) equal(other CoreAttrs) bool {
 	b, ok := comparableCore[FootnoteAttrs](other)
@@ -527,7 +535,7 @@ func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(an
 					return
 				}
 			} else if decoded, ok := decode(raw); ok {
-				v.found = attr.state != attrHeld || any(attr.value) != any(decoded)
+				v.found = attr.state != attrHeld || !sameCoreAttrValue(attr.value, decoded)
 				return
 			}
 			v.found = !sameCarriedValue(raw, v.carried[decl.name])
@@ -584,12 +592,20 @@ func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(an
 	}
 }
 
+// The codec has already decoded both sides to the same core type.
+func sameCoreAttrValue[T any](a, b T) bool {
+	if number, ok := any(a).(float64); ok {
+		return sameAttrNumber(number, any(b).(float64))
+	}
+	return any(a) == any(b)
+}
+
 // matchCoreWidths compares a raw list without constructing its []float64 form.
 // A list with a nonnumeric member is not a core value; it belongs to carried.
 func matchCoreWidths(want []float64, raw any) (equal, decoded bool) {
 	switch values := raw.(type) {
 	case []float64:
-		return slices.Equal(want, values), true
+		return slices.EqualFunc(want, values, sameAttrNumber), true
 	case []any:
 		equal = len(want) == len(values)
 		for i, value := range values {
@@ -597,7 +613,7 @@ func matchCoreWidths(want []float64, raw any) (equal, decoded bool) {
 			if !ok {
 				return false, false
 			}
-			equal = equal && want[i] == number
+			equal = equal && sameAttrNumber(want[i], number)
 		}
 		return equal, true
 	default:
@@ -1070,7 +1086,7 @@ func cloneAttrMap[M ~map[string]any](m M) M {
 func sameCarriedValue(a, b any) bool {
 	if av, ok := coreNumber(a); ok {
 		bv, numeric := coreNumber(b)
-		return numeric && av == bv
+		return numeric && sameAttrNumber(av, bv)
 	}
 	switch av := a.(type) {
 	case []any:
@@ -1090,8 +1106,39 @@ func sameCarriedValue(a, b any) bool {
 		}
 		return false
 	default:
+		return sameRawAttrValue(a, b)
+	}
+}
+
+// Inside a carried object, types, keys and nil containers remain significant.
+// Only float equality changes there: a NaN equals another NaN of the same type.
+func sameRawAttrValue(a, b any) bool {
+	switch av := a.(type) {
+	case float64:
+		bv, ok := b.(float64)
+		return ok && sameAttrNumber(av, bv)
+	case float32:
+		bv, ok := b.(float32)
+		return ok && sameAttrNumber(float64(av), float64(bv))
+	case []any:
+		bv, ok := b.([]any)
+		return ok && (av == nil) == (bv == nil) && slices.EqualFunc(av, bv, sameRawAttrValue)
+	case []float64:
+		bv, ok := b.([]float64)
+		return ok && (av == nil) == (bv == nil) && slices.EqualFunc(av, bv, sameAttrNumber)
+	case map[string]any:
+		bv, ok := b.(map[string]any)
+		return ok && sameRawAttrMap(av, bv)
+	case crdt.Attributes:
+		bv, ok := b.(crdt.Attributes)
+		return ok && sameRawAttrMap(av, bv)
+	default:
 		return reflect.DeepEqual(a, b)
 	}
+}
+
+func sameRawAttrMap(a, b map[string]any) bool {
+	return (a == nil) == (b == nil) && maps.EqualFunc(a, b, sameRawAttrValue)
 }
 
 func sameAttrMap[M ~map[string]any](a, b M, ignored func(string) bool, same func(any, any) bool) bool {
