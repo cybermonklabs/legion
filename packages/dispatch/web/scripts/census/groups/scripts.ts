@@ -558,19 +558,23 @@ const group: CensusGroup = {
     };
 
     /** The items a command runs: a file item that a runner's first argument names from one of
-     *  `dirs`, and the package script that `bun run <name>` names where the command runs in the
-     *  script's package: in the first of `dirs`, past the `cd`s before the command. */
-    const ran = (command: Command, dirs: readonly string[]): string[] => {
+     *  `dirs`, and each package script that `bun run <name>` names in a directory the command
+     *  may run in: each of `starts`, where its shell may start, past the `cd`s before it. */
+    const ran = (
+      command: Command,
+      dirs: readonly string[],
+      starts: readonly string[]
+    ): string[] => {
       const [program, first, name] = programWords(command, dirs);
       if (program === undefined || first === undefined) return [];
-      const here = commandDirs(command, dirs);
       const found = RUNNERS.has(program.raw)
-        ? namedPaths(first, here).filter((path) => fileItemSet.has(path))
+        ? namedPaths(first, commandDirs(command, dirs)).filter((path) => fileItemSet.has(path))
         : [];
-      const cwd = here[0];
-      if (program.raw === "bun" && first.text === "run" && name?.text && PACKAGES.includes(cwd)) {
-        const script = scriptItem(cwd, name.text);
-        if (scripts.has(script)) found.push(script);
+      if (program.raw === "bun" && first.text === "run" && name?.text) {
+        for (const cwd of new Set(commandDirs(command, starts))) {
+          const script = scriptItem(cwd, name.text);
+          if (PACKAGES.includes(cwd) && scripts.has(script)) found.push(script);
+        }
       }
       return found;
     };
@@ -609,7 +613,7 @@ const group: CensusGroup = {
         const { script, commands } = sources[index];
         const place = `kind 1: ${workflow}, "${stepName}"${script === null ? "" : `, ${script}`}`;
         for (const command of commands) {
-          for (const item of ran(command, dirs)) addPlace(item, place);
+          for (const item of ran(command, dirs, [dir])) addPlace(item, place);
           const next = ciScript(command, dirs);
           if (next !== null && !followed.has(next)) {
             followed.add(next);
@@ -649,7 +653,7 @@ const group: CensusGroup = {
     for (const [item, script] of scripts) {
       const dirs = [script.pkg];
       for (const command of script.commands) {
-        for (const target of ran(command, dirs)) addRun(item, target);
+        for (const target of ran(command, dirs, dirs)) addRun(item, target);
       }
     }
     for (const path of fileItems) {
@@ -674,7 +678,7 @@ const group: CensusGroup = {
         commands.push(...shellCommands(read(path)));
       }
       for (const command of commands) {
-        for (const target of ran(command, dirs)) addRun(path, target);
+        for (const target of ran(command, dirs, dirs)) addRun(path, target);
       }
     }
 
