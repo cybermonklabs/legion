@@ -411,6 +411,7 @@ func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request) (art
 		return artifactUploadInput{}, false
 	}
 	logUndeclaredMembers(r, &body, read.Bytes())
+	clearBodyRuns(&body)
 	input, err := jsonUploadInput(body)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -474,6 +475,7 @@ func multipartJSONField[T any](s *server, w http.ResponseWriter, r *http.Request
 		return nil, false
 	}
 	logUndeclaredMembers(r, &read, []byte(raw))
+	clearBodyRuns(&read)
 	return &read, true
 }
 

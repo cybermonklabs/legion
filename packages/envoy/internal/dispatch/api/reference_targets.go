@@ -173,6 +173,7 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 			answer.Name, answer.Status, answer.Gone = name.Name, name.Status, name.Gone
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
 			answer.Author, answer.AskPart, answer.DocumentName = name.Author, name.AskPart, name.DocumentName
+			answer.MadeAt, answer.IssueKey = name.MadeAt, name.IssueKey
 		}
 	}
 	if err := s.blockTrees(ctx, answers, named, trees); err != nil {

@@ -123,11 +123,18 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 		}
 		if err == nil {
 			reader := s.readDisplayTrees(r.Context(), trees)
-			reads = shapedComments(comments, reader)
+			shaped := shapedComments(comments, reader)
 			reader.resolve()
+			err = s.bindRuns(r.Context(), s.deps.Store.Pool, "", &shaped)
+			reads = shaped
 		}
 	} else {
-		reads, err = s.readCommentThreadPage(r.Context(), *owner.IssueKey, artifactFilter, *page, trees)
+		var threads commentThreadPage
+		threads, err = s.readCommentThreadPage(r.Context(), *owner.IssueKey, artifactFilter, *page, trees)
+		if err == nil {
+			err = s.bindRuns(r.Context(), s.deps.Store.Pool, "", &threads)
+		}
+		reads = threads
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)

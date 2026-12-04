@@ -391,3 +391,210 @@ func ValidAbsent(route string, pointers []string) error {
 	}
 	return fmt.Errorf("asof: AbsentFields holds no %s for %s", strings.Join(unknown, ", "), route)
 }
+
+// reasonNoStepHistory is the reason an answer at a cut leaves out an agent session's run. The
+// reason of the other kinds is a letter of the plan's list, which this member joined later
+// (INFRA-7682).
+const reasonNoStepHistory = "Dispatch's step records keep no history: a run's id and model are read now, so no record gives " +
+	"the run that an agent session's write on an issue was made in at the cut."
+
+// stepRunMembers is, by route, the `run` of each Actor of a write on an issue that the route's
+// answer holds: the member a present-time answer binds to an agent session's actor from the step
+// record that names its session and holds the write's time (api's bindRuns). A past-time answer
+// binds none and names each one it holds a session actor of a write on an issue for. The
+// pointers are the places a session's actor stands in the answer, read off the route's declared
+// answer by api's TestEveryRunOfAnAnswerAtACutIsNamed, which fails where this table misses one.
+// An issue's page of comment, message or ask threads is no answer at a cut (refuseThreadPageAtCut),
+// so its threads name none.
+var stepRunMembers = map[string][]string{
+	"GET /api/v1/agents/{session_id}/answers": {
+		"/items/*/author/run",
+		"/items/*/deleted_by/run",
+	},
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}": {
+		"/approval/by/run",
+		"/approval/requested_by/run",
+		"/created_by/run",
+		"/versions/*/authors/*/run",
+	},
+	"GET /api/v1/artifacts/{id}": {
+		"/approval/by/run",
+		"/approval/requested_by/run",
+		"/created_by/run",
+		"/versions/*/authors/*/run",
+	},
+	"GET /api/v1/artifacts/{id}/asks": {
+		"/*/author/run",
+		"/*/resolution/actor/run",
+	},
+	"GET /api/v1/artifacts/{id}/comments": {
+		"/*/author/run",
+		"/*/deleted_by/run",
+		"/*/reply_block/deleted_by/run",
+		"/*/resolved_by/run",
+	},
+	"GET /api/v1/artifacts/{id}/events": {
+		"/*/actor/run",
+	},
+	"GET /api/v1/artifacts/{id}/versions/{number}": {
+		"/authors/*/run",
+	},
+	"GET /api/v1/asks/open": {
+		"/asks/*/last_reply/author/run",
+	},
+	"GET /api/v1/asks/{id}": {
+		"/ask/author/run",
+		"/ask/resolution/actor/run",
+		"/edits/*/edited_by/run",
+		"/replies/*/author/run",
+		"/replies/*/deleted_by/run",
+		"/replies/*/reply_block/deleted_by/run",
+		"/replies/*/resolved_by/run",
+	},
+	"GET /api/v1/comments/{id}": {
+		"/comment/author/run",
+		"/comment/deleted_by/run",
+		"/comment/reply_block/deleted_by/run",
+		"/comment/resolved_by/run",
+		"/replies/*/author/run",
+		"/replies/*/deleted_by/run",
+		"/replies/*/reply_block/deleted_by/run",
+		"/replies/*/resolved_by/run",
+	},
+	"GET /api/v1/comments/{id}/history": {
+		"/deleted_by/run",
+		"/entries/*/edited_by/run",
+	},
+	"GET /api/v1/events/log": {
+		"/*/actor/run",
+	},
+	"GET /api/v1/inbox": {
+		"/*/author/run",
+		"/*/last_reply/author/run",
+		"/*/resolution/actor/run",
+		"/*/thread/edits/*/edited_by/run",
+		"/*/thread/replies/*/author/run",
+		"/*/thread/replies/*/deleted_by/run",
+		"/*/thread/replies/*/reply_block/deleted_by/run",
+		"/*/thread/replies/*/resolved_by/run",
+	},
+	"GET /api/v1/issues": {
+		"/*/claim/actor/run",
+		"/*/created_by/run",
+		"/*/moved_by/run",
+		"/issues/*/claim/actor/run",
+		"/issues/*/created_by/run",
+		"/issues/*/moved_by/run",
+	},
+	"GET /api/v1/issues/{key}": {
+		"/artifacts/*/approval/by/run",
+		"/artifacts/*/approval/requested_by/run",
+		"/artifacts/*/created_by/run",
+		"/artifacts/*/versions/*/authors/*/run",
+		"/children/*/claim/actor/run",
+		"/claim/actor/run",
+		"/created_by/run",
+		"/open_asks/*/author/run",
+		"/open_asks/*/last_reply/author/run",
+		"/open_asks/*/resolution/actor/run",
+	},
+	"GET /api/v1/issues/{key}/artifacts": {
+		"/*/approval/by/run",
+		"/*/approval/requested_by/run",
+		"/*/created_by/run",
+		"/*/versions/*/authors/*/run",
+	},
+	"GET /api/v1/issues/{key}/artifacts/{slug}": {
+		"/approval/by/run",
+		"/approval/requested_by/run",
+		"/created_by/run",
+		"/versions/*/authors/*/run",
+	},
+	"GET /api/v1/issues/{key}/asks": {
+		"/*/author/run",
+		"/*/last_reply/author/run",
+		"/*/resolution/actor/run",
+		"/*/thread/edits/*/edited_by/run",
+		"/*/thread/replies/*/author/run",
+		"/*/thread/replies/*/deleted_by/run",
+		"/*/thread/replies/*/reply_block/deleted_by/run",
+		"/*/thread/replies/*/resolved_by/run",
+	},
+	"GET /api/v1/issues/{key}/comments": {
+		"/*/author/run",
+		"/*/deleted_by/run",
+		"/*/reply_block/deleted_by/run",
+		"/*/resolved_by/run",
+	},
+	"GET /api/v1/issues/{key}/events": {
+		"/*/actor/run",
+	},
+	"GET /api/v1/issues/{key}/messages": {
+		"/*/message/author/run",
+		"/*/message/deleted_by/run",
+		"/*/message/deliveries/*/requested_by/run",
+		"/*/message/reply_block/deleted_by/run",
+		"/*/replies/*/author/run",
+		"/*/replies/*/deleted_by/run",
+		"/*/replies/*/deliveries/*/requested_by/run",
+		"/*/replies/*/reply_block/deleted_by/run",
+	},
+	"GET /api/v1/issues/{key}/messages/{id}": {
+		"/message/author/run",
+		"/message/deleted_by/run",
+		"/message/deliveries/*/requested_by/run",
+		"/message/reply_block/deleted_by/run",
+		"/replies/*/author/run",
+		"/replies/*/deleted_by/run",
+		"/replies/*/deliveries/*/requested_by/run",
+		"/replies/*/reply_block/deleted_by/run",
+	},
+	"GET /api/v1/issues/{key}/results": {
+		"/checks/*/results/*/actor/run",
+		"/checks/*/results/*/retracted/actor/run",
+	},
+	"GET /api/v1/messages/{id}": {
+		"/message/author/run",
+		"/message/deleted_by/run",
+		"/message/deliveries/*/requested_by/run",
+		"/message/reply_block/deleted_by/run",
+		"/replies/*/author/run",
+		"/replies/*/deleted_by/run",
+		"/replies/*/deliveries/*/requested_by/run",
+		"/replies/*/reply_block/deleted_by/run",
+	},
+	"GET /api/v1/messages/{id}/history": {
+		"/deleted_by/run",
+		"/entries/*/edited_by/run",
+	},
+	"GET /api/v1/projects/{key}/artifacts": {
+		"/*/approval/by/run",
+		"/*/approval/requested_by/run",
+		"/*/created_by/run",
+		"/*/versions/*/authors/*/run",
+	},
+	"GET /api/v1/projects/{key}/artifacts/{slug}": {
+		"/approval/by/run",
+		"/approval/requested_by/run",
+		"/created_by/run",
+		"/versions/*/authors/*/run",
+	},
+	"GET /api/v1/search": {
+		"/results/*/ask/resolution/actor/run",
+		"/results/*/author/run",
+		"/results/*/deleted_by/run",
+	},
+	"GET /api/v1/search/results": {
+		"/results/*/ask/resolution/actor/run",
+		"/results/*/author/run",
+		"/results/*/deleted_by/run",
+	},
+}
+
+func init() {
+	for route, pointers := range stepRunMembers {
+		for _, pointer := range pointers {
+			AbsentFields[route] = append(AbsentFields[route], AbsentField{pointer, reasonNoStepHistory})
+		}
+	}
+}

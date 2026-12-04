@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // issueUpdatedNow is the value every write that stamps an issue's updated_at itself sets it to:
@@ -88,16 +89,20 @@ func (s *server) patchIssueAs(w http.ResponseWriter, r *http.Request, input upda
 		return
 	}
 	written, err := s.writeIssue(r.Context(), issueWriteCall{
-		writer:      writer,
-		key:         r.PathValue("key"),
-		fields:      input,
-		gates:       gates,
-		outliving:   outlivingTheClient(r),
-		adviceRoute: routeName(r.Context()),
+		writer:         writer,
+		key:            r.PathValue("key"),
+		fields:         input,
+		gates:          gates,
+		outliving:      outlivingTheClient(r),
+		adviceRoute:    routeName(r.Context()),
+		readAnswerRuns: true,
 	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if written.runs != nil {
+		bindRunsFrom(r.Context(), written.runs, written.issue.Key, &written.issue, written.advice)
 	}
 	WriteJSON(w, http.StatusOK, withAdvice(written.issue, written.advice))
 }
@@ -118,6 +123,9 @@ type issueWriteCall struct {
 	outliving context.Context
 	// adviceRoute is the route that the write's advice names (writeAdviceBefore).
 	adviceRoute string
+	// readAnswerRuns is for a standalone PATCH. A status change binds once over the
+	// full answer, which may contain several steps' issues.
+	readAnswerRuns bool
 	// comment is the comment that the write leaves on the issue, or nil for none. It is written in
 	// the write's own transaction, after the write's own events, so the write and its comment
 	// commit together or not at all. A write that changes nothing leaves no comment.
@@ -202,6 +210,7 @@ type issueWriteResult struct {
 	issue model.Issue
 	// advice is the advice the write answers beside the issue (withAdvice).
 	advice *writeAdvice
+	runs   map[string]workflowstore.IssueRuns
 	// previousLastSeq is the issue's last_seq as the write read it under the issue's owner
 	// lock, before the write appended any event.
 	previousLastSeq int
@@ -909,7 +918,17 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// here. A close's closed_at is its first stamp here, the start of its transaction: the stamp
 	// queued before the status event below is the row's final one, which that event's insert and
 	// the response take.
-	after, err := s.loadIssue(ctx, tx, key)
+	var after model.Issue
+	var answerRuns map[string]workflowstore.IssueRuns
+	if call.readAnswerRuns {
+		keys := issuesOf(collectSites(nil, false, []any{advice}))
+		if !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+		after, answerRuns, err = s.loadIssueAnswer(ctx, tx, key, keys)
+	} else {
+		after, err = s.loadIssue(ctx, tx, key)
+	}
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -1151,7 +1170,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		s.sweepClosedIssueAsks(call.outliving, key, withdrawn, actor)
 	}
 	return issueWriteResult{
-		issue: after, advice: advice, previousLastSeq: before.LastSeq, wrote: true, appended: appended,
+		issue: after, advice: advice, runs: answerRuns, previousLastSeq: before.LastSeq, wrote: true, appended: appended,
 		namedEvents: namedEvents, closed: closing, withdrawn: withdrawn, moved: moved,
 	}, nil
 }

@@ -1300,7 +1300,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := route.Handler
+	// Innermost, so the writer a handler answers on carries the request's answer binder, which
+	// binds the runs of an answer's session actors when WriteJSON writes it (answerBinder).
+	handler := s.bindsAnswers(route, route.Handler)
 	if decoder != nil {
 		// Just around the handler, inside the keyed layer that spools an upload's body as it
 		// spools every upload's: the handler reads the upload's declared fields and its file
@@ -2746,11 +2748,13 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 	if decoder.More() {
 		return nil, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
 	}
+	clearBodyRuns(value)
 	return read.Bytes(), nil
 }
 
 // WriteJSON writes body as the JSON response with the given status.
 func WriteJSON(w http.ResponseWriter, status int, body any) {
+	body = bindAnswer(w, body)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(body); err != nil {

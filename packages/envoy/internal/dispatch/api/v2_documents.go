@@ -581,6 +581,7 @@ func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 		}
 		reply.Ask = &ask
 	}
+	bindRunsFrom(r.Context(), answer.runs, answer.issue, &reply)
 	WriteJSON(w, status, reply)
 }
 

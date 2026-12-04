@@ -3,6 +3,7 @@ package workflowstore
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -69,14 +70,11 @@ func IssuesSteps(ctx context.Context, q Queryer, keys []string) (map[string]Issu
 func readSteps(ctx context.Context, q Queryer, keys []string, counted bool) (map[string]IssueRuns, error) {
 	count := `0::bigint`
 	if counted {
-		count = `(select count(*) from (` + nodeTuples("n.kind", "n.id") + `) own)`
+		count = `(select count(*) from (` + nodeTuples("r.kind", "r.id") + `) own)`
 	}
 	rows, err := q.Query(ctx, `
-		select t.to_id, n.id, n.attributes, `+count+`
-		from workflow_tuples t
-		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-		where t.to_kind = '`+KindIssue+`' and t.to_id = any($1) and t.kind = '`+RelationPartOf+`'
-			and t.from_kind = '`+KindStep+`' and t.asserted
+		select r.issue, r.id, r.attributes, `+count+`
+		from (`+StepRunRows("$1")+`) r
 	`, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
@@ -106,6 +104,71 @@ func readSteps(ctx context.Context, q Queryer, keys []string, counted bool) (map
 		slices.SortFunc(held.Steps, compareRuns)
 	}
 	return runs, nil
+}
+
+// StepRunsFragmentMarker is the SQL comment that StepRunRows carries, so a test's tracer can
+// count the statements of a request that read step runs through the fragment.
+const StepRunsFragmentMarker = "/* workflowstore:step_runs */"
+
+// StepRunRows is the SQL query that selects the runs of every issue of the SQL expression keys (a
+// text array): one row for each run, naming its issue, its node's kind and id, and its
+// attributes. It is the one spelling of that read: readSteps reads its rows, and StepRunsJSON
+// aggregates them for a statement that carries an issue's runs as one column. It reads the
+// `part_of` tuples into those issues through workflow_tuples_inbound, whose predicate the literal
+// to_kind implies, and joins each to its node row, so it costs the issues' own runs and nothing
+// else.
+func StepRunRows(keys string) string {
+	return StepRunsFragmentMarker + `
+		select t.to_id as issue, n.kind, n.id, n.attributes
+		from workflow_tuples t
+		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		where t.to_kind = '` + KindIssue + `' and t.to_id = any(` + keys + `) and t.kind = '` + RelationPartOf + `'
+			and t.from_kind = '` + KindStep + `' and t.asserted`
+}
+
+// StepRunsJSON is the SQL expression, a scalar subquery, whose value is the runs of every issue
+// of the SQL expression keys (a text array) as one JSON array, `[]` for none: an object
+// {issue, id, attributes} for each row of StepRunRows. A statement that already reads an issue
+// selects it as one more column, and RunsFromJSON decodes it, so the answer reads the step records
+// inside a statement it sends anyway.
+func StepRunsJSON(keys string) string {
+	return `(select coalesce(json_agg(json_build_object('issue', r.issue, 'id', r.id, 'attributes', r.attributes)), '[]'::json)
+		from (` + StepRunRows(keys) + `) r)`
+}
+
+// RunsFromJSON decodes the column StepRunsJSON selects into the runs of each issue, in the order
+// the runs happened (compareRuns), as IssuesStepRuns answers them. Tuples is left 0: the column
+// counts none.
+func RunsFromJSON(raw []byte) (map[string]IssueRuns, error) {
+	var rows []struct {
+		Issue      string          `json:"issue"`
+		ID         string          `json:"id"`
+		Attributes json.RawMessage `json:"attributes"`
+	}
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, fmt.Errorf("decode the step runs of an issue: %w", err)
+	}
+	runs := map[string]IssueRuns{}
+	for _, row := range rows {
+		step, err := stepFrom(row.ID, row.Attributes)
+		if err != nil {
+			return nil, err
+		}
+		held := runs[row.Issue]
+		held.Steps = append(held.Steps, step)
+		runs[row.Issue] = held
+	}
+	for _, held := range runs {
+		slices.SortFunc(held.Steps, compareRuns)
+	}
+	return runs, nil
+}
+
+// IssuesStepRuns is IssuesSteps without the count of the tuples of each issue's runs, for a reader
+// that binds an agent session's write to the run it was made in and needs none of them. It reads
+// through the same fragment (StepRunRows).
+func IssuesStepRuns(ctx context.Context, q Queryer, keys []string) (map[string]IssueRuns, error) {
+	return readSteps(ctx, q, keys, false)
 }
 
 // NewestPlan answers the plan of one issue's newest run: the plan node of the issue of the highest

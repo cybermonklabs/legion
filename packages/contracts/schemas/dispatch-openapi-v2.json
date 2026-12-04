@@ -23147,6 +23147,9 @@
           "proven": {
             "type": "boolean"
           },
+          "run": {
+            "$ref": "#/components/schemas/ActorRun"
+          },
           "service": {
             "type": "string"
           }
@@ -23218,6 +23221,25 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "ActorRun": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "issue": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "issue"
+        ],
         "type": "object"
       },
       "AdviceAsk": {

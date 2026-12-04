@@ -95,6 +95,21 @@ func leaveOut(ctx context.Context, members ...string) {
 	answer.leave(members)
 }
 
+// leaveOutHeld is leaveOut for a member only some answers of the route can leave out, which
+// asof.AbsentFields holds a pointer for or does not: an actor's run, which a route whose answer
+// holds no session actor of a write on an issue has no pointer for. A member the table does not
+// hold for the route is not named. TestEveryRunOfAnAnswerAtACutIsNamed keeps the table from
+// missing one a route's answer can hold.
+func leaveOutHeld(ctx context.Context, member string) {
+	answer, _ := ctx.Value(pastAnswerKey{}).(*pastAnswer)
+	if answer == nil {
+		return
+	}
+	if _, held := asof.AbsentPointer(answer.route, member); held {
+		answer.leave([]string{member})
+	}
+}
+
 // leave takes members into the members the answer leaves out (leaveOut). A member named after
 // the answer's status was decided is a programming error (misnamed). The headers are written by
 // then, and the body can be too, so the answer is refused: finish answers it 500 where its status

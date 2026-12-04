@@ -244,6 +244,14 @@ type Actor struct {
 	// when that review's credential proved them, even when the request that wrote the version
 	// proved nobody.
 	Proven bool `json:"proven,omitempty"`
+	// Run is the step run an agent session's write was made in, bound when the write is read
+	// (api's bindRuns): the one run of the write's issue whose record names this session and whose
+	// start and end hold the write's time. It is a read fact, as Proven is a fact of the record:
+	// the server sets it on an answer and never reads it from a request body, Recorded drops it so
+	// no write stores it, and no event payload carries it. Absent for a person, for a write on no
+	// issue, while the run is open (its record names no session until it ends), and wherever no
+	// run, or more than one, holds the write's time.
+	Run *ActorRun `json:"run,omitempty"`
 	// Credential is what authenticated the request: the OAuth scopes it holds and how it names
 	// the agent behind it. It is a fact of the request and never of the record, so it is not
 	// serialised; the scope gate and actingPerson read it, actingPerson copies what it needs
@@ -255,7 +263,17 @@ type Actor struct {
 	Viewer *Viewer `json:"-"`
 }
 
-// Recorded is the actor as a write records it: the request's credential and viewer dropped. A
+// ActorRun is the run of one step of an issue that an agent session's write was made in: the
+// run's id, the issue it is a run of (the write's issue), and the model its record names, left out
+// where the record names none.
+type ActorRun struct {
+	ID    string `json:"id"`
+	Issue string `json:"issue"`
+	Model string `json:"model,omitempty"`
+}
+
+// Recorded is the actor as a write records it: the request's credential and viewer dropped, and
+// the run an answer binds to it (Run), which no write stores. A
 // stored actor is decoded from JSON, which carries neither, so neither ever reaches a row.
 // Dispatch decides "the same writer" by kind and id (SameAs) and "the same credential" by those
 // and the names a credential carries (SameCredential); the one == left that decides anything is
@@ -271,6 +289,7 @@ type Actor struct {
 func (a Actor) Recorded() Actor {
 	a.Credential = nil
 	a.Viewer = nil
+	a.Run = nil
 	return a
 }
 
@@ -1234,6 +1253,11 @@ type SearchResult struct {
 	// api.attachItemAuthors), so a reader of the hit alone can say who said it. It is nil on an
 	// issue hit and a document hit, and on an item removed after the search ran.
 	Author *Actor `json:"author,omitempty"`
+	// AuthoredAt and AuthorIssue are the creation time of the ask, comment or message this hit
+	// names and the issue it is on ("" for a document's), which bind the run of Author
+	// (api's bindRuns). They are no members of the answer.
+	AuthoredAt  time.Time `json:"-"`
+	AuthorIssue string    `json:"-"`
 }
 
 // SearchQueryReading is how GET /api/v1/search and GET /api/v2/search-results read the words they
@@ -1810,6 +1834,10 @@ type ArtifactApproval struct {
 	// so no record at that time gives them, and the read leaves Documents out and names it
 	// absent. It is never sent.
 	DocumentsUnknown bool `json:"-"`
+	// RequestedAt is the time of the open approval request's ask: the write RequestedBy records,
+	// which the run of RequestedBy is bound at, where By's At is the review's. It is no member of
+	// the answer.
+	RequestedAt time.Time `json:"-"`
 }
 
 // ArtifactReviewEventPayload is the payload of artifact.approved and
@@ -3200,6 +3228,9 @@ type MyReplyRow struct {
 	// legion-daemon:<PROJECT>. Only the Reply scan sets it (readMyReplyRows, api/replies.go); an
 	// Agent row, whose root is always the caller's own message, carries none.
 	RootAuthor *Actor `json:"root_author,omitempty"`
+	// RootAt is the root post's creation time, which binds the run of RootAuthor (api's
+	// bindRuns). It is no member of the answer.
+	RootAt time.Time `json:"-"`
 	// ReadThrough is the caller's read mark on the thread (user_threads.read_through), absent on
 	// an Agent row, whose replies are read by id rather than by a mark.
 	ReadThrough *time.Time `json:"read_through,omitempty"`
@@ -4833,6 +4864,12 @@ type ReferenceTarget struct {
 	// member carries it, since the post keeps its place. Absent on a member of any other kind,
 	// on a gone member, a block of a deleted post among them, and where no maker is recorded.
 	Author *Actor `json:"author,omitempty"`
+	// MadeAt and IssueKey are the time the target's node was made and the issue it belongs to,
+	// which bind the run of Author (api's bindRuns): a block a later revision added to a comment
+	// is made by that revision, and a comment's full id names its own issue. They are no members
+	// of the answer.
+	MadeAt   *time.Time `json:"-"`
+	IssueKey *string    `json:"-"`
 	// AskPart is the type of a part of an ask, on a member naming that part: question, option
 	// or answer (refs.AskParts). Absent on a gone member and on every other kind, a block of a
 	// comment or a message included.

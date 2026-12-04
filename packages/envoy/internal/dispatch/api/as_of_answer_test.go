@@ -86,6 +86,7 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	want := asof.HeaderValue([]string{
 		"/route_status", "/route_holder", "/route_status_reason", "/holder_state", "/last_seen", "/takeable_at",
 		"/design_gates", "/referenced_by_count",
+		"/claim/actor/run", "/open_asks/*/author/run",
 		"/open_asks/*/referenced_by_count", "/open_asks/*/revision", "/open_asks/*/options/*/id",
 		"/pull_request",
 	})

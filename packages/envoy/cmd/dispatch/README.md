@@ -6053,44 +6053,65 @@ Where the answer's status already went out, the server sends no more of the body
 An answer names a member only when it leaves that member out.
 
 - `GET /api/v1/issues/{key}`: `/route_status`, `/route_holder`, `/route_status_reason`, `/holder_state`, `/last_seen`, `/takeable_at`, `/design_gates`, `/pull_request`, `/referenced_by_count`, `/open_asks/*/referenced_by_count`, `/components/ids`, `/components/unknown`, `/open_asks/*/revision`, `/open_asks/*/options/*/id`, `/open_asks/*/answer/id`, `/open_asks/*/waiting_on_person`, `/open_asks/*/waiting_on_source`, `/open_asks/*/approval/documents`, `/artifacts/*/approval/documents`, `/open_asks/*/question`, `/open_asks/*/options`, `/open_asks/*/multiple`, `/open_asks/*/urgency`, `/open_asks/*/question_tree`, `/artifacts/*/approval/content_sha256`, `/artifacts/*/approval/content_sha256_source`, `/open_asks/*/anchor/block_id`.
+  A session's actor of a write on an issue has no run at a cut, since step records keep no history (below): `/artifacts/*/approval/by/run`, `/artifacts/*/approval/requested_by/run`, `/artifacts/*/created_by/run`, `/artifacts/*/versions/*/authors/*/run`, `/children/*/claim/actor/run`, `/claim/actor/run`, `/created_by/run`, `/open_asks/*/author/run`, `/open_asks/*/last_reply/author/run`, `/open_asks/*/resolution/actor/run`.
 
 - `GET /api/v1/issues`, whose answer without a page is an array and whose page holds the issues under `issues`: `/*/route_status`, `/*/route_holder`, `/*/route_status_reason`, `/*/components/ids`, `/*/components/unknown`, `/issues/*/route_status`, `/issues/*/route_holder`, `/issues/*/route_status_reason`, `/issues/*/components/ids`, `/issues/*/components/unknown`.
+  A session's actor of a write on an issue has no run at a cut: `/*/claim/actor/run`, `/*/created_by/run`, `/*/moved_by/run`, `/issues/*/claim/actor/run`, `/issues/*/created_by/run`, `/issues/*/moved_by/run`.
 
-- `GET /api/v1/issues/resolve`, `GET /api/v1/comments/{id}/history`, `GET /api/v1/messages/{id}/history` and `GET /api/v1/artifacts/{id}/versions/{number}` leave out no member.
+- `GET /api/v1/issues/resolve` leaves out no member.
+
+- `GET /api/v1/comments/{id}/history` and `GET /api/v1/messages/{id}/history`: `/deleted_by/run`, `/entries/*/edited_by/run`.
+
+- `GET /api/v1/artifacts/{id}/versions/{number}`: `/authors/*/run`.
 
 - `GET /api/v1/issues/{key}/events`, `GET /api/v1/artifacts/{id}/events` and `GET /api/v1/events/log`: `/*/payload/referenced_by_count`, `/*/payload/revision`, `/*/payload/options/*/id`, `/*/payload/answer/id`, `/*/payload/body`.
+  A session's actor of a write on an issue has no run at a cut: `/*/actor/run`.
 
 - `GET /api/v1/issues/{key}/comments` and `GET /api/v1/artifacts/{id}/comments`: `/*/body`, `/*/reply_block/text`, `/*/reply_block/removed`, `/*/reply_block/text_tree`, `/*/deliveries/*/state`, `/*/deliveries/*/reply_id`, `/*/deliveries/*/envelope_id`, `/*/deliveries/*/resolve_error`, `/*/deliveries/*/created_at`, `/*/deliveries/*/delivery`, `/*/deliveries/*/session_id`, `/*/anchor/orphaned`, `/*/anchor/block_id`.
+  A session's actor of a write on an issue has no run at a cut: `/*/author/run`, `/*/deleted_by/run`, `/*/reply_block/deleted_by/run`, `/*/resolved_by/run`.
 
 - `GET /api/v1/comments/{id}`: `/comment/body`, `/comment/reply_block/text`, `/comment/reply_block/removed`, `/comment/reply_block/text_tree`, `/comment/deliveries/*/state`, `/comment/deliveries/*/reply_id`, `/comment/deliveries/*/envelope_id`, `/comment/deliveries/*/resolve_error`, `/comment/deliveries/*/created_at`, `/comment/deliveries/*/delivery`, `/comment/deliveries/*/session_id`, `/comment/anchor/orphaned`, `/replies/*/body`, `/replies/*/reply_block/text`, `/replies/*/reply_block/removed`, `/replies/*/reply_block/text_tree`, `/replies/*/deliveries/*/state`, `/replies/*/deliveries/*/reply_id`, `/replies/*/deliveries/*/envelope_id`, `/replies/*/deliveries/*/resolve_error`, `/replies/*/deliveries/*/created_at`, `/replies/*/deliveries/*/delivery`, `/replies/*/deliveries/*/session_id`, `/replies/*/anchor/orphaned`, `/comment/anchor_block`, `/comment/anchor/block_id`, `/replies/*/anchor/block_id`.
+  A session's actor of a write on an issue has no run at a cut: `/comment/author/run`, `/comment/deleted_by/run`, `/comment/reply_block/deleted_by/run`, `/comment/resolved_by/run`, `/replies/*/author/run`, `/replies/*/deleted_by/run`, `/replies/*/reply_block/deleted_by/run`, `/replies/*/resolved_by/run`.
 
 - `GET /api/v1/issues/{key}/messages`: `/*/message/body`, `/*/message/reply_block/text`, `/*/message/reply_block/removed`, `/*/message/reply_block/text_tree`, `/*/message/deliveries/*/state`, `/*/message/deliveries/*/reply_id`, `/*/message/deliveries/*/envelope_id`, `/*/message/deliveries/*/created_at`, `/*/message/deliveries/*/requested_by`, `/*/message/deliveries/*/delivery`, `/*/message/deliveries/*/session_id`, `/*/replies/*/body`, `/*/replies/*/reply_block/text`, `/*/replies/*/reply_block/removed`, `/*/replies/*/reply_block/text_tree`, `/*/replies/*/deliveries/*/state`, `/*/replies/*/deliveries/*/reply_id`, `/*/replies/*/deliveries/*/envelope_id`, `/*/replies/*/deliveries/*/created_at`, `/*/replies/*/deliveries/*/requested_by`, `/*/replies/*/deliveries/*/delivery`, `/*/replies/*/deliveries/*/session_id`.
+  A session's actor of a write on an issue has no run at a cut: `/*/message/author/run`, `/*/message/deleted_by/run`, `/*/message/deliveries/*/requested_by/run`, `/*/message/reply_block/deleted_by/run`, `/*/replies/*/author/run`, `/*/replies/*/deleted_by/run`, `/*/replies/*/deliveries/*/requested_by/run`, `/*/replies/*/reply_block/deleted_by/run`.
 
 - `GET /api/v1/issues/{key}/messages/{id}` and `GET /api/v1/messages/{id}`: `/message/body`, `/message/reply_block/text`, `/message/reply_block/removed`, `/message/reply_block/text_tree`, `/message/deliveries/*/state`, `/message/deliveries/*/reply_id`, `/message/deliveries/*/envelope_id`, `/message/deliveries/*/created_at`, `/message/deliveries/*/requested_by`, `/message/deliveries/*/delivery`, `/message/deliveries/*/session_id`, `/replies/*/body`, `/replies/*/reply_block/text`, `/replies/*/reply_block/removed`, `/replies/*/reply_block/text_tree`, `/replies/*/deliveries/*/state`, `/replies/*/deliveries/*/reply_id`, `/replies/*/deliveries/*/envelope_id`, `/replies/*/deliveries/*/created_at`, `/replies/*/deliveries/*/requested_by`, `/replies/*/deliveries/*/delivery`, `/replies/*/deliveries/*/session_id`.
+  A session's actor of a write on an issue has no run at a cut: `/message/author/run`, `/message/deleted_by/run`, `/message/deliveries/*/requested_by/run`, `/message/reply_block/deleted_by/run`, `/replies/*/author/run`, `/replies/*/deleted_by/run`, `/replies/*/deliveries/*/requested_by/run`, `/replies/*/reply_block/deleted_by/run`.
 
 - `GET /api/v1/issues/{key}/asks`, whose `?thread=1` gives each ask its thread: `/*/referenced_by_count`, `/*/revision`, `/*/options/*/id`, `/*/answer/id`, `/*/waiting_on_person`, `/*/waiting_on_source`, `/*/approval/documents`, `/*/question`, `/*/options`, `/*/multiple`, `/*/urgency`, `/*/question_tree`, `/*/thread/route_status`, `/*/thread/route_holder`, `/*/thread/route_status_reason`, `/*/thread/replies/*/body`, `/*/thread/replies/*/reply_block/text`, `/*/thread/replies/*/reply_block/removed`, `/*/thread/replies/*/reply_block/text_tree`, `/*/thread/replies/*/deliveries/*/state`, `/*/thread/replies/*/deliveries/*/reply_id`, `/*/thread/replies/*/deliveries/*/envelope_id`, `/*/thread/replies/*/deliveries/*/resolve_error`, `/*/thread/replies/*/deliveries/*/created_at`, `/*/thread/replies/*/deliveries/*/delivery`, `/*/thread/replies/*/deliveries/*/session_id`, `/*/thread/replies/*/anchor/orphaned`, `/*/anchor/block_id`, `/*/thread/replies/*/anchor/block_id`.
+  A session's actor of a write on an issue has no run at a cut: `/*/author/run`, `/*/last_reply/author/run`, `/*/resolution/actor/run`, `/*/thread/edits/*/edited_by/run`, `/*/thread/replies/*/author/run`, `/*/thread/replies/*/deleted_by/run`, `/*/thread/replies/*/reply_block/deleted_by/run`, `/*/thread/replies/*/resolved_by/run`.
 
 - `GET /api/v1/artifacts/{id}/asks`: `/*/referenced_by_count`, `/*/revision`, `/*/options/*/id`, `/*/answer/id`, `/*/waiting_on_person`, `/*/waiting_on_source`, `/*/approval/documents`, `/*/question`, `/*/options`, `/*/multiple`, `/*/urgency`, `/*/question_tree`, `/*/anchor/block_id`.
+  A session's actor of a write on an issue has no run at a cut: `/*/author/run`, `/*/resolution/actor/run`.
 
 - `GET /api/v1/asks/{id}`: `/ask/referenced_by_count`, `/ask/revision`, `/ask/options/*/id`, `/ask/answer/id`, `/ask/waiting_on_person`, `/ask/waiting_on_source`, `/ask/approval/documents`, `/ask/question`, `/ask/options`, `/ask/multiple`, `/ask/urgency`, `/ask/question_tree`, `/route_status`, `/route_holder`, `/route_status_reason`, `/replies/*/body`, `/replies/*/reply_block/text`, `/replies/*/reply_block/removed`, `/replies/*/reply_block/text_tree`, `/replies/*/deliveries/*/state`, `/replies/*/deliveries/*/reply_id`, `/replies/*/deliveries/*/envelope_id`, `/replies/*/deliveries/*/resolve_error`, `/replies/*/deliveries/*/created_at`, `/replies/*/deliveries/*/delivery`, `/replies/*/deliveries/*/session_id`, `/replies/*/anchor/orphaned`, `/ask/anchor_block`, `/ask/anchor/block_id`, `/replies/*/anchor/block_id`.
+  A session's actor of a write on an issue has no run at a cut: `/ask/author/run`, `/ask/resolution/actor/run`, `/edits/*/edited_by/run`, `/replies/*/author/run`, `/replies/*/deleted_by/run`, `/replies/*/reply_block/deleted_by/run`, `/replies/*/resolved_by/run`.
 
 - `GET /api/v1/asks/open`: `/asks/*/waiting_on_person`, `/asks/*/waiting_on_source`.
+  A session's actor of a write on an issue has no run at a cut: `/asks/*/last_reply/author/run`.
 
 - `GET /api/v1/inbox`: `/*/snoozed_until`, `/*/referenced_by_count`, `/*/revision`, `/*/options/*/id`, `/*/answer/id`, `/*/waiting_on_person`, `/*/waiting_on_source`, `/*/approval/documents`, `/*/question`, `/*/options`, `/*/multiple`, `/*/urgency`, `/*/question_tree`, `/*/thread/route_status`, `/*/thread/route_holder`, `/*/thread/route_status_reason`, `/*/thread/replies/*/body`, `/*/thread/replies/*/reply_block/text`, `/*/thread/replies/*/reply_block/removed`, `/*/thread/replies/*/reply_block/text_tree`, `/*/thread/replies/*/deliveries/*/state`, `/*/thread/replies/*/deliveries/*/reply_id`, `/*/thread/replies/*/deliveries/*/envelope_id`, `/*/thread/replies/*/deliveries/*/resolve_error`, `/*/thread/replies/*/deliveries/*/created_at`, `/*/thread/replies/*/deliveries/*/delivery`, `/*/thread/replies/*/deliveries/*/session_id`, `/*/thread/replies/*/anchor/orphaned`, `/*/anchor/block_id`, `/*/thread/replies/*/anchor/block_id`.
+  A session's actor of a write on an issue has no run at a cut: `/*/author/run`, `/*/last_reply/author/run`, `/*/resolution/actor/run`, `/*/thread/edits/*/edited_by/run`, `/*/thread/replies/*/author/run`, `/*/thread/replies/*/deleted_by/run`, `/*/thread/replies/*/reply_block/deleted_by/run`, `/*/thread/replies/*/resolved_by/run`.
 
 - `GET /api/v1/agents/{session_id}/answers`: `/items/*/ask/question`, `/items`, `/total`.
+  A session's actor of a write on an issue has no run at a cut: `/items/*/author/run`, `/items/*/deleted_by/run`.
 
 - `GET /api/v1/issues/{key}/artifacts` and `GET /api/v1/projects/{key}/artifacts`: `/*/approval/documents`, `/*/approval/content_sha256`, `/*/approval/content_sha256_source`.
+  A session's actor of a write on an issue has no run at a cut: `/*/approval/by/run`, `/*/approval/requested_by/run`, `/*/created_by/run`, `/*/versions/*/authors/*/run`.
 
 - `GET /api/v1/issues/{key}/artifacts/{slug}`, `GET /api/v1/projects/{key}/artifacts/{slug}`, `GET /api/v1/agents/{session_id}/artifacts/{slug}` and `GET /api/v1/artifacts/{id}`: `/approval/documents`, `/approval/content_sha256`, `/approval/content_sha256_source`.
+  A session's actor of a write on an issue has no run at a cut: `/approval/by/run`, `/approval/requested_by/run`, `/created_by/run`, `/versions/*/authors/*/run`.
 
 - `GET /api/v1/artifacts/{id}/text`, whose `?blocks=true` gives the blocks as the block routes give them: `/token`, `/blocks/*/token`, `/blocks/*/embedding`, `/blocks/*/id`, `/blocks/*/table/rows/*/id`, `/blocks/*/table/rows/*/cells/*/id`, `/blocks/*/references`.
 
 - `GET /api/v1/issues/{key}/artifacts/{slug}/blocks` and `GET /api/v1/projects/{key}/artifacts/{slug}/blocks`: `/*/token`, `/*/embedding`, `/*/id`, `/*/table/rows/*/id`, `/*/table/rows/*/cells/*/id`, `/*/references`.
 
 - `GET /api/v1/issues/{key}/results`: `/checks/*/compared_with`, `/checks/*/compared_nothing`, `/checks/*/pass_stands`, `/checks/*/ci`, `/checks/*/results/*/commit_stands`, `/checks/*/results/*/currency`, `/checks/*/results/*/not_counted`, `/checks/*/version`, `/checks/*/sha256`, `/checks/*/results/*/check_words_moved`.
+  A session's actor of a write on an issue has no run at a cut: `/checks/*/results/*/actor/run`, `/checks/*/results/*/retracted/actor/run`.
 
 - `GET /api/v1/search` and `GET /api/v1/search/results`: `/query/broadened`, `/results/*/href`, `/results/*/snippet`, `/results/*/snippet_tree`.
+  A session's actor of a write on an issue has no run at a cut: `/results/*/ask/resolution/actor/run`, `/results/*/author/run`, `/results/*/deleted_by/run`.
 
 The reasons, which `asof.AbsentFields` gives for each member:
 
@@ -6134,6 +6155,9 @@ The reasons, which `asof.AbsentFields` gives for each member:
   So every answer at a cut that gives an ask, and an event log's ask events, leave them out, whether or not the ask changed after the cut.
 
 - The person an ask waits on comes from a project default from before the first event of that default.
+
+- The step records keep no history (`workflowstore`'s runs are read as they stand), and the run of a write is the one run of the write's issue whose record names the session and holds the write's time (`bindRuns`, `internal/dispatch/api/actor_runs.go`).
+  So an answer at a cut binds no run to an agent session's actor of a write on an issue, and names the `run` the present answer would carry in its place.
 
 - A migration filled an approval request's documents with no event, for an ask whose newest event at the cut is older than 2026-11-04T16:42Z.
 

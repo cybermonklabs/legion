@@ -228,7 +228,7 @@ var myRepliesPageRest = `
 	       coalesce(rc.created_at, rm.created_at, p.replied_at, a.created_at, root.created_at, mroot.created_at),
 	       i.priority, ` + refs.IssuePriorityColumns + `, p.project_key, p.read_through, p.unread,
 	       coalesce(counted.unread_count, 0), coalesce(root.anchor, a.anchor), p.dismissed_at,
-	       p.version, coalesce(a.author, root.author, mroot.author)
+	       p.version, coalesce(a.author, root.author, mroot.author), coalesce(a.created_at, root.created_at, mroot.created_at)
 	from page p
 	-- The thread's own root and the reply the row shows, each read by its id. They are laterals
 	-- with an offset-0 fence rather than joins because a join leaves the planner free to hash the
@@ -837,6 +837,7 @@ func (s *server) readMyReplyRows(
 		var issueKey, issueTitle, project, slug, name, replyID *string
 		var subject, body string
 		var author, rootAuthor, anchor, subjectDeletedBy, replyDeletedBy []byte
+		var rootAt *time.Time
 		var subjectEditedAt, subjectDeletedAt, replyDeletedAt *time.Time
 		var answerWrite bool
 		var readThrough time.Time
@@ -850,7 +851,7 @@ func (s *server) readMyReplyRows(
 			&subject, &subjectEditedAt, &subjectDeletedAt, &subjectDeletedBy,
 			&replyID, &answerWrite, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
 			&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
-			&row.DismissedAt, &version, &rootAuthor,
+			&row.DismissedAt, &version, &rootAuthor, &rootAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan my reply: %w", err)
 		}
@@ -888,6 +889,9 @@ func (s *server) readMyReplyRows(
 		}
 		if rootAuthor != nil {
 			row.RootAuthor = &model.Actor{}
+			if rootAt != nil {
+				row.RootAt = *rootAt
+			}
 			if err := json.Unmarshal(rootAuthor, row.RootAuthor); err != nil {
 				return nil, fmt.Errorf("decode my reply root author: %w", err)
 			}

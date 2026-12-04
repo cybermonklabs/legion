@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -524,7 +525,18 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	counter := &roundTrips{}
 	options, database := tracedIssueReadOptions(t, counter)
 	handler, _, deps := newTestServer(t, options)
+	start := time.Now().UTC().Add(-time.Hour)
 	fixture := buildFullIssueRead(t, handler)
+	end := time.Now().UTC().Add(time.Hour)
+	runID := uuid.NewString()
+	const runModel = "anthropic/claude-opus-5"
+	putStepOK(t, handler, fixture.key, runID, withFields(stepIdentity(daemonSessionOf("BATCH")), map[string]any{
+		"agent": "legion-batch-implementer", "started_at": start,
+	}))
+	putStepOK(t, handler, fixture.key, runID, withFields(stepIdentity(daemonSessionOf("BATCH")), map[string]any{
+		"result": "passed", "ended_at": end, "session": sessionActor()["id"], "model": runModel,
+	}))
+	counter.take()
 
 	response := countedIssueRead(t, handler, fixture.key)
 	batched := counter.take()
@@ -533,6 +545,36 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	}
 	if len(batched) != 2 {
 		t.Fatalf("the read made %d round trips, want 2: %v", len(batched), batched)
+	}
+	detail := decodeBody[struct {
+		Artifacts []struct {
+			Name     string `json:"name"`
+			Approval *struct {
+				RequestedBy *struct {
+					Kind string `json:"kind"`
+					ID   string `json:"id"`
+					Run  *struct {
+						ID    string `json:"id"`
+						Issue string `json:"issue"`
+						Model string `json:"model"`
+					} `json:"run"`
+				} `json:"requested_by"`
+			} `json:"approval"`
+		} `json:"artifacts"`
+	}](t, response)
+	foundRequester := false
+	for _, artifact := range detail.Artifacts {
+		if artifact.Name == "Rollout plan.md" && artifact.Approval != nil && artifact.Approval.RequestedBy != nil {
+			foundRequester = true
+			got := artifact.Approval.RequestedBy.Run
+			if got == nil || got.ID != runID || got.Issue != fixture.key || got.Model != runModel {
+				t.Errorf("Rollout plan.md approval.requested_by.run = %+v, want {ID:%s Issue:%s Model:%s}",
+					got, runID, fixture.key, runModel)
+			}
+		}
+	}
+	if !foundRequester {
+		t.Errorf("Rollout plan.md approval.requested_by not found in %s", response.Body.String())
 	}
 
 	bareKey := bareIssue(t, handler, database, deps)
@@ -659,6 +701,49 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	missing := dispatchRequest(t, rig.handler, http.MethodGet, issueRowReadPath("NOPE-1"), nil, "alice")
 	if code, _ := refusalOf(t, missing); missing.Code != http.StatusNotFound || code != apicode.IssueNotFound.Name() {
 		t.Errorf("read %s: status=%d body=%s, want 404 %s", issueRowReadPath("NOPE-1"), missing.Code, missing.Body.String(), apicode.IssueNotFound.Name())
+	}
+	// An issue a session created during its ended run: created_by carries that run and the batch
+	// is still exactly issueRowStatement and issueExternalLinksStatement.
+	sessionCreated := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "BATCH", "title": "Session-created row read", "actor": sessionActor(),
+	})
+	if sessionCreated.Code != http.StatusCreated {
+		t.Fatalf("create session issue: status=%d body=%s", sessionCreated.Code, sessionCreated.Body.String())
+	}
+	sessionIssue := decodeBody[model.Issue](t, sessionCreated)
+	runID := uuid.NewString()
+	const runModel = "anthropic/claude-opus-5"
+	putStepOK(t, rig.handler, sessionIssue.Key, runID, withFields(stepIdentity(daemonSessionOf("BATCH")), map[string]any{
+		"agent": "legion-batch-implementer", "started_at": sessionIssue.CreatedAt.Add(-time.Minute),
+	}))
+	putStepOK(t, rig.handler, sessionIssue.Key, runID, withFields(stepIdentity(daemonSessionOf("BATCH")), map[string]any{
+		"result": "passed", "ended_at": sessionIssue.CreatedAt.Add(time.Minute),
+		"session": sessionActor()["id"], "model": runModel,
+	}))
+	counter.takeBatched()
+	sessionTarget := issueRowReadPath(sessionIssue.Key)
+	sessionRowResp := countedGet(t, rig.handler, sessionTarget)
+	sessionTrips, sessionBatched := counter.takeBatched()
+	if sessionRowResp.Code != http.StatusOK {
+		t.Fatalf("read %s: status=%d body=%s", sessionTarget, sessionRowResp.Code, sessionRowResp.Body.String())
+	}
+	if want := []string{issueRowStatement, issueExternalLinksStatement}; len(sessionTrips) != 1 || !slices.Equal(sessionBatched, want) {
+		t.Errorf("read %s made the round trips %v, its batches holding %v; want one batch of %v",
+			sessionTarget, sessionTrips, issueReadStatementNames(sessionBatched), issueReadStatementNames(want))
+	}
+	sessionRow := decodeBody[struct {
+		CreatedBy *struct {
+			Run *struct {
+				ID    string `json:"id"`
+				Issue string `json:"issue"`
+				Model string `json:"model"`
+			} `json:"run"`
+		} `json:"created_by"`
+	}](t, sessionRowResp)
+	if sessionRow.CreatedBy == nil || sessionRow.CreatedBy.Run == nil ||
+		sessionRow.CreatedBy.Run.ID != runID || sessionRow.CreatedBy.Run.Issue != sessionIssue.Key || sessionRow.CreatedBy.Run.Model != runModel {
+		t.Errorf("read %s created_by.run = %+v, want {ID:%s Issue:%s Model:%s}",
+			sessionTarget, sessionRow.CreatedBy, runID, sessionIssue.Key, runModel)
 	}
 }
 

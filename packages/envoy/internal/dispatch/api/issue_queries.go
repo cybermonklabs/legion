@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // issueStatusOrderSQL derives the SQL ordering from Dispatch's canonical lifecycle.
@@ -1412,6 +1413,10 @@ type issueRead struct {
 	designGates       []issueDesignGate
 	referencedByCount int
 	pullRequest       *issuePullRequest
+	// runs is the step runs of the issue and of each direct child, which issueRowStatement
+	// selects as one more column of its row (workflowstore.StepRunsJSON): the records the answer's
+	// actors bind their runs from (bindRunsFrom). nil at a cut, which keeps no step history.
+	runs map[string]workflowstore.IssueRuns
 }
 
 // readIssue runs getIssue's two batches, whose statements and scans are the ones the sequential
@@ -1448,6 +1453,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 		reader.textOf(&read.ComponentsReasonTree, read.Issue.Components.Reason)
 	}
 	reader.resolve()
+	bindRunsFrom(ctx, parts.runs, key, &read)
 	return read, nil
 }
 
@@ -1464,8 +1470,14 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	missing := false
 
 	first := &pgx.Batch{}
+	var runsJSON []byte
+	_, atCut := asof.CutFrom(ctx)
+	var rowRuns []any
+	if !atCut {
+		rowRuns = []any{&runsJSON}
+	}
 	first.Queue(issueRowStatementAt(ctx), key).QueryRow(func(row pgx.Row) error {
-		issue, progress, err := scanIssueRow(row)
+		issue, progress, err := scanIssueRow(row, rowRuns...)
 		if errors.Is(err, pgx.ErrNoRows) {
 			missing = true
 			return nil
@@ -1506,7 +1518,6 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	}
 	// At a cut the read reads neither the design gates nor the issue's backlink count, which keep
 	// no history and which the answer leaves out (issueAtTheCut).
-	_, atCut := asof.CutFrom(ctx)
 	if parts.pullRequest && !atCut {
 		// pull_request_heads keeps only each pull request's present state, so a read at a cut does
 		// not read it. An issue no pull request is attributed to answers no row, which the read
@@ -1544,6 +1555,13 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		return issueRead{}, pgx.ErrNoRows
 	}
 	read.issue.ExternalLinks = links
+	if runsJSON != nil {
+		runs, err := workflowstore.RunsFromJSON(runsJSON)
+		if err != nil {
+			return issueRead{}, err
+		}
+		read.runs = runs
+	}
 	read.referencedByCount = issueCounts[read.issue.Key]
 
 	if err := s.readIssueDetails(ctx, who, artifactPointers(read.artifacts), askReadPointers(read.asks)); err != nil {
@@ -1632,7 +1650,24 @@ func (s *server) loadIssues(ctx context.Context, q queryer, keys []string) (map[
 // priority terms are package-level values of their own, so the concatenation is work a request
 // would repeat for a statement that never differs, and pgx caches a prepared plan per statement
 // text.
-var issueRowStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms)
+var issueRowStatement = issueRowSelect(`select $1::text as key`, issueRowRunsColumn, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms)
+
+// issueRowBareStatement is issueRowStatement without the step runs: the row every load of an issue
+// that is not the issue read's answer reads (loadIssue), so a handler that loads an issue more than
+// once, as PATCH does before and after its change, reads the step records once.
+var issueRowBareStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms)
+
+// issueRowAnswerStatement is the PATCH after-image. $2 names the issue and the issues
+// of any writes that the advice describes; no earlier load in that PATCH reads runs.
+var issueRowAnswerStatement = issueRowSelect(`select $1::text as key`,
+	`, `+workflowstore.StepRunsJSON(`$2::text[]`), `i.key = $1`, issueAdvancesTerms, issueComponentsTerms)
+
+// issueRowRunsColumn is the one more column issueRowStatement selects: the step runs of the issue
+// and of every issue under it that the issue read's children part names, its direct children, as
+// one JSON array (workflowstore.StepRunsJSON), so the read binds the runs of the answer's actors,
+// the children's claims included, with the two round trips it makes and no third.
+var issueRowRunsColumn = `,
+		       ` + workflowstore.StepRunsJSON(`array(select k.key from issues k where k.key = $1 or k.parent_key = $1)`)
 
 // issueRowStatementAtCut is issueRowStatement for a read at a cut (asof): it reads which
 // priorities were live at the cut (prioritiesLiveAtCutTerm) in place of priority_nodes, which
@@ -1647,6 +1682,15 @@ func issueRowStatementAt(ctx context.Context) string {
 		return issueRowStatementAtCut
 	}
 	return issueRowStatement
+}
+
+// issueRowBareStatementAt is issueRowStatementAt for a load of an issue that is not the issue
+// read's answer: issueRowBareStatement, which selects no step runs.
+func issueRowBareStatementAt(ctx context.Context) string {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return issueRowStatementAtCut
+	}
+	return issueRowBareStatement
 }
 
 // issueRowsStatement is issueRowStatement's key-array form: every issue of $1, a text array that
@@ -1821,21 +1865,38 @@ func scanExternalLinks(rows pgx.Rows) ([]model.ExternalLink, error) {
 // loadIssueWithProgress is loadIssue together with the issue's progress, which the read response
 // carries beside the issue (model.IssueProgress says why it is not a field of it).
 func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key string) (model.Issue, model.IssueProgress, error) {
-	issue, progress, err := scanIssueRow(q.QueryRow(ctx, issueRowStatementAt(ctx), key))
+	issue, progress, err := scanIssueRow(q.QueryRow(ctx, issueRowBareStatementAt(ctx), key))
 	if err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
 	}
+	issue.ExternalLinks, err = readIssueExternalLinks(ctx, q, key)
+	if err != nil {
+		return model.Issue{}, model.IssueProgress{}, err
+	}
+	return issue, progress, nil
+}
+
+func (s *server) loadIssueAnswer(ctx context.Context, q queryer, key string, keys []string) (model.Issue, map[string]workflowstore.IssueRuns, error) {
+	var raw []byte
+	issue, _, err := scanIssueRow(q.QueryRow(ctx, issueRowAnswerStatement, key, keys), &raw)
+	if err != nil {
+		return model.Issue{}, nil, err
+	}
+	issue.ExternalLinks, err = readIssueExternalLinks(ctx, q, key)
+	if err != nil {
+		return model.Issue{}, nil, err
+	}
+	runs, err := workflowstore.RunsFromJSON(raw)
+	return issue, runs, err
+}
+
+func readIssueExternalLinks(ctx context.Context, q queryer, key string) ([]model.ExternalLink, error) {
 	rows, err := q.Query(ctx, issueExternalLinksStatement, key)
 	if err != nil {
-		return model.Issue{}, model.IssueProgress{}, err
+		return nil, err
 	}
 	defer rows.Close()
-	links, err := scanExternalLinks(rows)
-	if err != nil {
-		return model.Issue{}, model.IssueProgress{}, err
-	}
-	issue.ExternalLinks = links
-	return issue, progress, nil
+	return scanExternalLinks(rows)
 }
 
 // issueChildrenStatement reads the issue's direct children, $1 its key, each with a rollup over

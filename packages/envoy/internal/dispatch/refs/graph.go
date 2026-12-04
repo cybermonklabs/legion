@@ -587,6 +587,13 @@ type TargetName struct {
 	AskPart      string
 	DocumentName string
 	Status       string
+	// MadeAt and IssueKey are the time the target's node was made and the issue it belongs to
+	// (nil for a project document and the items written on one): the write Author records and the
+	// issue that write is on, which api's bindRuns binds Author's run at. A block a later
+	// revision added to a comment is made by that revision, so MadeAt is the node's and not its
+	// post's.
+	MadeAt   *time.Time
+	IssueKey *string
 }
 
 // TargetNames is the words each of targets is named by where who is shown a reference to it
@@ -626,6 +633,7 @@ func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Targ
 		name := TargetName{
 			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
 			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status,
+			MadeAt: node.MadeAt, IssueKey: node.IssueKey,
 		}
 		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
 			name.Author = &node.MadeBy[0]
@@ -738,12 +746,12 @@ func deletedPostBlocks(ctx context.Context, q Queryer, who model.Actor, targets 
 			if !found {
 				continue
 			}
-			marks = TargetName{EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy}
+			marks = TargetName{EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy, IssueKey: node.IssueKey}
 		}
 		if marks.DeletedAt == nil {
 			continue
 		}
-		gone := TargetName{Gone: true, EditedAt: marks.EditedAt, DeletedAt: marks.DeletedAt, DeletedBy: marks.DeletedBy}
+		gone := TargetName{Gone: true, EditedAt: marks.EditedAt, DeletedAt: marks.DeletedAt, DeletedBy: marks.DeletedBy, IssueKey: marks.IssueKey}
 		for _, target := range held {
 			names[target] = gone
 		}

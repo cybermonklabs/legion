@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // Document approval: a human review pinned to a document version. Approve, or
@@ -123,7 +124,7 @@ const latestReviewsStatement = `
 // statements of the open approval requests share, so the two scan alike
 // (scanOpenApprovalRequests). Each statement goes on with the documents it joins.
 const openApprovalAsksHead = `
-		select a.id::text, a.author, document ->> 'artifact_id', a.approval -> 'documents', ` + waitingOnExpression + `
+		select a.id::text, a.author, document ->> 'artifact_id', a.approval -> 'documents', ` + waitingOnExpression + `, a.created_at
 		from asks a` + lastReplyJoin + `
 		cross join lateral jsonb_array_elements(`
 
@@ -160,6 +161,7 @@ const openApprovalAsksAtCutStatement = openApprovalAsksHead + `coalesce(a.approv
 type openApprovalRequest struct {
 	id               string
 	author           model.Actor
+	at               time.Time
 	waitingOn        string
 	documents        []model.AskApprovalDocument
 	documentsUnknown bool
@@ -209,15 +211,16 @@ func scanOpenApprovalRequests(rows pgx.Rows, requests map[string]openApprovalReq
 	}
 	for rows.Next() {
 		var id, artifactID, waitingOn string
+		var at time.Time
 		var author, documents []byte
-		if err := rows.Scan(&id, &author, &artifactID, &documents, &waitingOn); err != nil {
+		if err := rows.Scan(&id, &author, &artifactID, &documents, &waitingOn, &at); err != nil {
 			return err
 		}
 		var actor model.Actor
 		if err := json.Unmarshal(author, &actor); err != nil {
 			return fmt.Errorf("decode approval ask author: %w", err)
 		}
-		request := openApprovalRequest{id: id, author: actor, waitingOn: waitingOn, documentsUnknown: documents == nil}
+		request := openApprovalRequest{id: id, author: actor, at: at, waitingOn: waitingOn, documentsUnknown: documents == nil}
 		var named []model.AskApprovalDocument
 		if documents != nil {
 			if err := json.Unmarshal(documents, &named); err != nil {
@@ -276,6 +279,7 @@ func applyApprovals(
 			id := request.id
 			approval.State = "awaiting"
 			approval.RequestedBy = &author
+			approval.RequestedAt = request.at
 			approval.AskID = &id
 			approval.WaitingOn = request.waitingOn
 			approval.Documents = request.documents
@@ -656,6 +660,12 @@ type approvalRequestResponse struct {
 	// SpecForm is what Dispatch read of the form of The Spec in the documents this request hands
 	// the person, when the document it names is in scope (spec_form.go); absent otherwise.
 	SpecForm *specFormSummary `json:"spec_form,omitempty"`
+	// issue and runs are the issue the document belongs to ("" for a project's) and the step runs
+	// of that issue, which the request read in the batch it already sends before its write: the
+	// records the answer's actors bind their runs from (bindRunsFrom), at no round trip of
+	// their own. They are no members of the answer.
+	issue string
+	runs  map[string]workflowstore.IssueRuns
 }
 
 // POST /api/v1/artifacts/{id}/approval-requests  {summary?, include_verification?}  (any
@@ -666,6 +676,7 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if status, answer, ok := s.requestApproval(w, r, input, nil); ok {
+		bindRunsFrom(r.Context(), answer.runs, answer.issue, &answer)
 		WriteJSON(w, status, answer)
 	}
 }
@@ -785,14 +796,30 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	// dates its requester's follow by it (renewApprovalAsk), and one that does neither reads it
 	// for nothing.
 	var now time.Time
+	var runsJSON []byte
 	batch := &pgx.Batch{}
 	applyApproval := queueApprovals(r.Context(), batch, []*model.Artifact{&artifact})
 	batch.Queue(`select now()`).QueryRow(func(row pgx.Row) error { return row.Scan(&now) })
+	issue := ""
+	if artifact.IssueKey != nil {
+		issue = *artifact.IssueKey
+		batch.Queue(`select `+workflowstore.StepRunsJSON(`array[$1::text]`), issue).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&runsJSON)
+		})
+	}
 	if err := tx.SendBatch(r.Context(), batch).Close(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	applyApproval()
+	var runs map[string]workflowstore.IssueRuns
+	if runsJSON != nil {
+		var err error
+		if runs, err = workflowstore.RunsFromJSON(runsJSON); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	// An approval of every document this request names, each at its current version, needs no
 	// request: return the named document's as it stands.
 	settled, err := docs.NamedDocumentsApproved(r.Context(), tx, documents, artifact.ID,
@@ -804,7 +831,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	if settled {
 		// The approval's reason is read where it stands: this answer carries what the request
 		// has just written, and the write beside it stored the tree.
-		return http.StatusOK, approvalRequestResponse{Ask: nil, ArtifactID: artifact.ID, Version: version,
+		return http.StatusOK, approvalRequestResponse{Ask: nil, ArtifactID: artifact.ID, Version: version, issue: issue, runs: runs,
 			Approval:       newArtifactApprovalRead(*artifact.Approval, trees),
 			Coverage:       coverage,
 			CoverageUnread: coverageUnread}, true
@@ -908,7 +935,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	// The reason, like the question above, is read where it stands: the write beside it stored
 	// its tree. The approval is the one this request's queued writes leave
 	// (approvalAfterRequest), which no read of this transaction could answer from the rows.
-	return status, approvalRequestResponse{Ask: askAnswer, ArtifactID: artifact.ID, Version: version,
+	return status, approvalRequestResponse{Ask: askAnswer, ArtifactID: artifact.ID, Version: version, issue: issue, runs: runs,
 		Approval:       newArtifactApprovalRead(approval, trees),
 		Coverage:       coverage,
 		CoverageUnread: coverageUnread,
@@ -929,6 +956,7 @@ func approvalAfterRequest(approval model.ArtifactApproval, ask model.Ask) model.
 	id := ask.ID
 	approval.State = "awaiting"
 	approval.RequestedBy = &requester
+	approval.RequestedAt = ask.CreatedAt
 	approval.AskID = &id
 	approval.WaitingOn = "human"
 	for _, document := range ask.Approval.Documents {

@@ -105,6 +105,7 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   "answer/id": "the ids of ask answers",
   waiting_on_person: "the person an ask waits on by its project's default",
   waiting_on_source: "how the person an ask waits on was reached",
+  run: "the step run that each agent session's write was made in",
   "approval/documents": "the documents of each approval request",
   "approval/content_sha256": "the content hash of each review pinned by the boot fill",
   "approval/content_sha256_source": "the source of each review hash pinned by the boot fill",

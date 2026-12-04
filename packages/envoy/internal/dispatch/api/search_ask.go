@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -57,6 +58,10 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, results []model
 			Resolution: ask.Resolution,
 		}
 		result.Author = &ask.Author
+		result.AuthoredAt = ask.CreatedAt
+		if ask.IssueKey != nil {
+			result.AuthorIssue = *ask.IssueKey
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("load search ask states: %w", err)
@@ -99,21 +104,23 @@ func attachItemAuthors(ctx context.Context, q queryer, results []model.SearchRes
 		return nil
 	}
 	rows, err := q.Query(ctx, `
-		select 'comment', id::text, author from comments where id = any($1::uuid[])
+		select 'comment', id::text, author, created_at, coalesce(issue_key, '') from comments where id = any($1::uuid[])
 		union all
-		select 'message', id::text, author from messages where id = any($2::uuid[])
+		select 'message', id::text, author, created_at, coalesce(issue_key, '') from messages where id = any($2::uuid[])
 	`, commentIDs, messageIDs)
 	if err != nil {
 		return fmt.Errorf("load search hit authors: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var kind, id string
+		var kind, id, issue string
 		var author model.Actor
-		if err := rows.Scan(&kind, &id, &author); err != nil {
+		var created time.Time
+		if err := rows.Scan(&kind, &id, &author, &created, &issue); err != nil {
 			return fmt.Errorf("scan search hit author: %w", err)
 		}
-		results[indexByItem[[2]string{kind, id}]].Author = &author
+		hit := &results[indexByItem[[2]string{kind, id}]]
+		hit.Author, hit.AuthoredAt, hit.AuthorIssue = &author, created, issue
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("load search hit authors: %w", err)

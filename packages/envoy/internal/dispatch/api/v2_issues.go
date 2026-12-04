@@ -789,6 +789,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		reader.textOf(&answer.ComponentsReasonTree, parts.issue.Components.Reason)
 		reader.resolve()
 	}
+	bindRunsFrom(r.Context(), parts.runs, key, &answer)
 	WriteJSON(w, http.StatusOK, answer)
 }
 

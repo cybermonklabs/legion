@@ -683,7 +683,12 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), trees)
 	reads := shapedComments(listed.Items, reader)
 	reader.resolve()
-	encoded, err := encodeListAnswer(newPage(reads, listed.Total, query.pageQuery))
+	page := newPage(reads, listed.Total, query.pageQuery)
+	if err := s.bindRuns(r.Context(), s.deps.Store.Pool, key, &page); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	encoded, err := encodeListAnswer(page)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
