@@ -76,7 +76,7 @@ type AuthCallout struct {
 // clustered hub pins the routes' own (gcp clusteredHubCluster). The lines are part of
 // CalloutLines, whose change rolls the clustered hub's pods.
 const calloutPingLines = "# a replica of the auth service that answers nothing is dropped from the callout's queue group within 80 s\n" +
-	"ping_interval: \"20s\"\n" +
+	"ping_interval: \"3s\"\n" +
 	"ping_max: 2\n"
 
 // privateProjectsTagLines are the lines a callout adds after the ping lines beside

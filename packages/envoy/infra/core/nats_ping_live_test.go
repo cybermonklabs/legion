@@ -100,7 +100,6 @@ func hangAReplica(t *testing.T, rig *calloutRig, config string) hangOutcome {
 	_, listed := connection(t, monitor, "open", replicaA)
 	require.True(t, listed, "the server does not list replica A before the hang")
 
-	proxy.Freeze()
 	hung := time.Now()
 	outcome := hangOutcome{stillConnected: true}
 	for outcome.stillConnected && time.Since(hung) < hungReplicaDeadline {
