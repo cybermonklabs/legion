@@ -5,11 +5,11 @@
  * record mark there) - the click is not consumed, so the caret still moves; hover reports that
  * id on enter and null on leave.
  */
-import { $prose } from '@milkdown/kit/utils';
-import { Plugin, PluginKey } from '@milkdown/kit/prose/state';
-import { markIdAt } from './record-mark-target';
+import { $prose } from "@milkdown/kit/utils";
+import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import { markIdAt } from "./record-mark-target";
 
-const markEventsKey = new PluginKey('dispatch-mark-events');
+const markEventsKey = new PluginKey("dispatch-mark-events");
 
 export interface MarkEventsOptions {
   onMarkClick?: (markId: string) => void;
@@ -42,5 +42,5 @@ export const dispatchMarkEventsPlugin = (options: MarkEventsOptions) =>
             },
           },
         },
-      }),
+      })
   );

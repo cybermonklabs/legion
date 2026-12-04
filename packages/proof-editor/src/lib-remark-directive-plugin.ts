@@ -1,9 +1,9 @@
-import { $remark } from '@milkdown/kit/utils';
-import { directiveFromMarkdown, directiveToMarkdown } from 'mdast-util-directive';
-import type { Processor } from 'unified';
+import { $remark } from "@milkdown/kit/utils";
+import { directiveFromMarkdown, directiveToMarkdown } from "mdast-util-directive";
+import type { Processor } from "unified";
 
-import { directiveContainerSyntax } from './directive-container.js';
-import { boundBlockNesting } from './block-nesting.js';
+import { directiveContainerSyntax } from "./directive-container.js";
+import { boundBlockNesting } from "./block-nesting.js";
 
 /**
  * Holds micromark's own `list` and `blockQuote` to the block bound as soon as this module loads,
@@ -44,4 +44,7 @@ export function remarkContainerDirectives(this: Processor): void {
   (data.toMarkdownExtensions ??= []).push(directiveToMarkdown());
 }
 
-export const libraryRemarkDirectivePlugin = $remark('remarkDirective', () => remarkContainerDirectives);
+export const libraryRemarkDirectivePlugin = $remark(
+  "remarkDirective",
+  () => remarkContainerDirectives
+);

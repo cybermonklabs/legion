@@ -13,43 +13,57 @@
  * `createProofEditor`'s own shape.
  */
 
-import { Editor, editorViewCtx, marksCtx, nodesCtx, remarkStringifyOptionsCtx } from '@milkdown/core';
-import { schema as commonmarkSchema, linkSchema } from '@milkdown/preset-commonmark';
-import { type BlockIdGenerator, blockIdSchemas, mintBlockId, withBlockIds } from './editor/schema/block-ids';
-import { withoutLeafMarks } from './editor/schema/leaf-marks';
+import {
+  Editor,
+  editorViewCtx,
+  marksCtx,
+  nodesCtx,
+  remarkStringifyOptionsCtx,
+} from "@milkdown/core";
+import { schema as commonmarkSchema, linkSchema } from "@milkdown/preset-commonmark";
+import {
+  type BlockIdGenerator,
+  blockIdSchemas,
+  mintBlockId,
+  withBlockIds,
+} from "./editor/schema/block-ids";
+import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import {
   blockSchemaPlugins,
   remarkTypedBlocks,
   type BlockSchema,
   type HostBlockRenderer,
-} from './block-schema.js';
-import { configureDispatchLinks } from './dispatch-links.js';
-import { schema as gfmSchema } from '@milkdown/preset-gfm';
-import { Schema, type Node as ProseMirrorNode } from '@milkdown/prose/model';
-import { ParserState, SerializerState } from '@milkdown/transformer';
-import remarkFrontmatter from 'remark-frontmatter';
-import remarkGfm from 'remark-gfm';
-import remarkParse from 'remark-parse';
-import remarkStringify from 'remark-stringify';
-import type { Options as RemarkStringifyOptions } from 'remark-stringify';
-import { unified } from 'unified';
+} from "./block-schema.js";
+import { configureDispatchLinks } from "./dispatch-links.js";
+import { schema as gfmSchema } from "@milkdown/preset-gfm";
+import { Schema, type Node as ProseMirrorNode } from "@milkdown/prose/model";
+import { ParserState, SerializerState } from "@milkdown/transformer";
+import remarkFrontmatter from "remark-frontmatter";
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import remarkStringify from "remark-stringify";
+import type { Options as RemarkStringifyOptions } from "remark-stringify";
+import { unified } from "unified";
 
-import { codeBlockExtPlugins } from 'proof-sdk-upstream/src/editor/schema/code-block-ext.js';
-import { frontmatterSchema } from 'proof-sdk-upstream/src/editor/schema/frontmatter.js';
-import { proofMarkPlugins } from 'proof-sdk-upstream/src/editor/schema/proof-marks.js';
-import { remarkProofMarks, proofMarkHandler } from 'proof-sdk-upstream/src/formats/remark-proof-marks.js';
-import { dispatchMarkPlugins, remarkDispatchMarks, dispatchMarkHandler } from './dispatch-marks.js';
-import remarkInlineLinks from 'remark-inline-links';
-import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from './dispatch-soft-breaks.js';
-import { remarkHoistNestedLinks } from './nested-links.js';
-import { remarkKeepAddressesWhole } from './whole-addresses.js';
-import { remarkWithoutEmptyTexts } from './without-empty-texts.js';
-import { remarkContainerDirectives } from './lib-remark-directive-plugin.js';
-import { remarkHtmlBlockParagraphs, remarkStrictHtmlFlow } from './html-blocks.js';
-import { remarkReadOnlyDirectives } from './read-only-directives.js';
-import { remarkUnfitTypedBlocks } from './typed-block-drawing.js';
-import { relaxAskContentCheck } from './ask-content.js';
-import { remarkRawHtmlAsText } from './raw-html.js';
+import { codeBlockExtPlugins } from "proof-sdk-upstream/src/editor/schema/code-block-ext.js";
+import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter.js";
+import { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks.js";
+import {
+  remarkProofMarks,
+  proofMarkHandler,
+} from "proof-sdk-upstream/src/formats/remark-proof-marks.js";
+import { dispatchMarkPlugins, remarkDispatchMarks, dispatchMarkHandler } from "./dispatch-marks.js";
+import remarkInlineLinks from "remark-inline-links";
+import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from "./dispatch-soft-breaks.js";
+import { remarkHoistNestedLinks } from "./nested-links.js";
+import { remarkKeepAddressesWhole } from "./whole-addresses.js";
+import { remarkWithoutEmptyTexts } from "./without-empty-texts.js";
+import { remarkContainerDirectives } from "./lib-remark-directive-plugin.js";
+import { remarkHtmlBlockParagraphs, remarkStrictHtmlFlow } from "./html-blocks.js";
+import { remarkReadOnlyDirectives } from "./read-only-directives.js";
+import { remarkUnfitTypedBlocks } from "./typed-block-drawing.js";
+import { relaxAskContentCheck } from "./ask-content.js";
+import { remarkRawHtmlAsText } from "./raw-html.js";
 
 /**
  * What a single newline inside a paragraph (a CommonMark soft break) becomes. `'space'`, the
@@ -59,7 +73,7 @@ import { remarkRawHtmlAsText } from './raw-html.js';
  * `First, check the config.\nThen, verify the credentials.` is two lines, and joining them
  * reads as the one run-on line the document default would make of it.
  */
-export type SoftBreaks = 'space' | 'line';
+export type SoftBreaks = "space" | "line";
 
 /**
  * What raw HTML in the source becomes. Neither policy throws over it and neither draws it as
@@ -73,7 +87,7 @@ export type SoftBreaks = 'space' | 'line';
  * the `<!-- legion: … -->` footer an agent appends is not read back to a reader, while every
  * other raw HTML still reads as the literal text its author typed.
  */
-export type RawHtml = 'refuse' | 'text';
+export type RawHtml = "refuse" | "text";
 
 export interface HeadlessProofEditor {
   schema: Schema;
@@ -140,7 +154,7 @@ const markCountingStates = new WeakSet<object>();
 /** Makes `state`'s `openMark` count each call, the first time a runner is handed it: ParserState
  *  holds `openMark` as a property of its own, so the wrapper replaces it on that one state. */
 function countMarkOpens(state: unknown): void {
-  if (typeof state !== 'object' || state === null || markCountingStates.has(state)) return;
+  if (typeof state !== "object" || state === null || markCountingStates.has(state)) return;
   markCountingStates.add(state);
   const parserState = state as { openMark: (...args: unknown[]) => unknown };
   const openMark = parserState.openMark;
@@ -170,7 +184,9 @@ function withCountedRunner<Spec extends MarkdownParsedSpec>(spec: Spec): Spec {
   };
 }
 
-export async function createHeadlessProof(options: HeadlessProofOptions = {}): Promise<HeadlessProofEditor> {
+export async function createHeadlessProof(
+  options: HeadlessProofOptions = {}
+): Promise<HeadlessProofEditor> {
   const editor = Editor.make();
   const ctx = editor.ctx;
 
@@ -216,7 +232,7 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
   // keeps rank 0.
   for (const plugin of new Set(plugins)) {
     const runner = plugin(ctx);
-    if (typeof runner === 'function') {
+    if (typeof runner === "function") {
       // Schema plugins are async but typically complete synchronously.
       await runner();
     }
@@ -224,10 +240,16 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
 
   configureDispatchLinks(ctx);
   const nodes = Object.fromEntries(
-    (ctx.get(nodesCtx) as [string, MarkdownParsedSpec][]).map(([name, spec]) => [name, withCountedRunner(spec)]),
+    (ctx.get(nodesCtx) as [string, MarkdownParsedSpec][]).map(([name, spec]) => [
+      name,
+      withCountedRunner(spec),
+    ])
   );
   const marks = Object.fromEntries(
-    (ctx.get(marksCtx) as [string, MarkdownParsedSpec][]).map(([name, spec]) => [name, withCountedRunner(spec)]),
+    (ctx.get(marksCtx) as [string, MarkdownParsedSpec][]).map(([name, spec]) => [
+      name,
+      withCountedRunner(spec),
+    ])
   );
   const schema = new Schema({ nodes: nodes as never, marks: marks as never });
   // An ask or a decision a live document holds off its content rule is built, not refused
@@ -241,11 +263,11 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
   // and reused.
   const buildParser = (
     softBreaks: SoftBreaks,
-    rawHtml: RawHtml,
+    rawHtml: RawHtml
   ): ((markdown: string) => ProseMirrorNode) => {
     const parseProcessor = unified()
       .use(remarkParse)
-      .use(remarkFrontmatter, ['yaml'])
+      .use(remarkFrontmatter, ["yaml"])
       .use(remarkGfm)
       // Right after remark-gfm, whose two readers of bare addresses may start an email or a URL
       // inside a `dispatch://` address: each such link is text again, so the address is whole
@@ -260,7 +282,7 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
     // would otherwise leave an empty paragraph standing where the comment was. It is also before
     // the directive steps below, so raw HTML inside a typed block or a refused directive's
     // content is read the same way as raw HTML beside it.
-    if (rawHtml === 'text') parseProcessor.use(remarkRawHtmlAsText);
+    if (rawHtml === "text") parseProcessor.use(remarkRawHtmlAsText);
     parseProcessor
       // After the mark plugins, whose own block-level span is a pair of HTML blocks until they
       // have read it, and before the typed-block transforms, which check a block's content
@@ -280,13 +302,15 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
     // remark leaves a soft break as a "\n" inside its text node; the policy either joins the
     // lines with a space or splits them around a `break` node, which the commonmark preset's
     // hardbreak parser takes.
-    parseProcessor.use(softBreaks === 'line' ? remarkSoftBreakAsLine : remarkSoftBreakAsSpace);
+    parseProcessor.use(softBreaks === "line" ? remarkSoftBreakAsLine : remarkSoftBreakAsSpace);
     if (options.readOnly) parseProcessor.use(remarkReadOnlyDirectives, options.blockSchema, schema);
     else if (options.blockSchema) {
-      parseProcessor.use(remarkTypedBlocks, options.blockSchema).use(remarkUnfitTypedBlocks, schema);
+      parseProcessor
+        .use(remarkTypedBlocks, options.blockSchema)
+        .use(remarkUnfitTypedBlocks, schema);
     }
     return ParserState.create(schema as never, parseProcessor as never) as unknown as (
-      markdown: string,
+      markdown: string
     ) => ProseMirrorNode;
   };
 
@@ -296,8 +320,8 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
   const mint = options.blockId ?? mintBlockId;
   const parseMarkdown = (
     markdown: string,
-    softBreaks: SoftBreaks = 'space',
-    rawHtml: RawHtml = 'refuse',
+    softBreaks: SoftBreaks = "space",
+    rawHtml: RawHtml = "refuse"
   ): ProseMirrorNode => {
     const policy = `${softBreaks} ${rawHtml}` as const;
     let parse = parsers.get(policy);
@@ -319,7 +343,7 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
 
   const serializeProcessor = unified()
     .use(remarkGfm)
-    .use(remarkFrontmatter, ['yaml'])
+    .use(remarkFrontmatter, ["yaml"])
     .use(remarkContainerDirectives)
     .use(remarkStringify, {
       handlers: {
@@ -330,9 +354,10 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
     // After remark-stringify, whose writer it wraps, so a link that opens a marked run is written
     // back as the same words (./without-empty-texts.ts).
     .use(remarkWithoutEmptyTexts);
-  const serializer = SerializerState.create(schema as never, serializeProcessor as never) as unknown as (
-    doc: ProseMirrorNode,
-  ) => string;
+  const serializer = SerializerState.create(
+    schema as never,
+    serializeProcessor as never
+  ) as unknown as (doc: ProseMirrorNode) => string;
   const serializeMarkdown = (doc: ProseMirrorNode): string => {
     currentDoc = doc;
     return serializer(doc);
@@ -341,14 +366,19 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
   return { schema, parseMarkdown, serializeMarkdown };
 }
 
-export { BLOCK_ID_ATTR, blockIdOf, isIdentifiedBlock, withBlockIds } from './editor/schema/block-ids';
-export type { BlockIdGenerator } from './editor/schema/block-ids';
+export {
+  BLOCK_ID_ATTR,
+  blockIdOf,
+  isIdentifiedBlock,
+  withBlockIds,
+} from "./editor/schema/block-ids";
+export type { BlockIdGenerator } from "./editor/schema/block-ids";
 export type {
   BlockAttributeKind,
   BlockAttributeSchema,
   BlockSchema,
   BlockTypeSchema,
   HostBlockRenderer,
-} from './block-schema.js';
+} from "./block-schema.js";
 
 export default createHeadlessProof;

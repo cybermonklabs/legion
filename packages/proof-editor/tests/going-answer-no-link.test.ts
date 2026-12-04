@@ -103,7 +103,7 @@ const APP_PARSE_PLUGINS = [
 /** Where that list starts in `src/lib-headless.ts`, and the line that ends it. */
 const CHAIN_OPENS = "const parseProcessor = unified()";
 const SOFT_BREAK_LINE =
-  "parseProcessor.use(softBreaks === 'line' ? remarkSoftBreakAsLine : remarkSoftBreakAsSpace);";
+  'parseProcessor.use(softBreaks === "line" ? remarkSoftBreakAsLine : remarkSoftBreakAsSpace);';
 
 /**
  * The document default, `'space'`: a single newline inside a paragraph is a space. The live view's

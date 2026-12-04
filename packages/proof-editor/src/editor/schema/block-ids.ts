@@ -19,17 +19,21 @@
  * and a document loaded from the server carries whatever ids the server gave it.
  * The headless engine stamps everything `parseMarkdown` produces (`withBlockIds`).
  */
-import type { Ctx } from '@milkdown/kit/ctx';
-import { Plugin, PluginKey } from '@milkdown/kit/prose/state';
-import type { Node as ProseMirrorNode, DOMOutputSpec, TagParseRule } from '@milkdown/kit/prose/model';
-import type { Transaction } from '@milkdown/kit/prose/state';
-import { AttrStep, Mapping } from '@milkdown/kit/prose/transform';
-import type { Step } from '@milkdown/kit/prose/transform';
-import type { NodeSchema } from '@milkdown/kit/transformer';
-import { $prose } from '@milkdown/kit/utils';
-import type { $NodeSchema } from '@milkdown/kit/utils';
-import { withDomAttributes } from './dom-attributes';
-import { uuidV4 } from './uuid';
+import type { Ctx } from "@milkdown/kit/ctx";
+import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import type {
+  Node as ProseMirrorNode,
+  DOMOutputSpec,
+  TagParseRule,
+} from "@milkdown/kit/prose/model";
+import type { Transaction } from "@milkdown/kit/prose/state";
+import { AttrStep, Mapping } from "@milkdown/kit/prose/transform";
+import type { Step } from "@milkdown/kit/prose/transform";
+import type { NodeSchema } from "@milkdown/kit/transformer";
+import { $prose } from "@milkdown/kit/utils";
+import type { $NodeSchema } from "@milkdown/kit/utils";
+import { withDomAttributes } from "./dom-attributes";
+import { uuidV4 } from "./uuid";
 import {
   blockquoteSchema,
   bulletListSchema,
@@ -38,7 +42,7 @@ import {
   htmlSchema,
   orderedListSchema,
   paragraphSchema,
-} from '@milkdown/preset-commonmark';
+} from "@milkdown/preset-commonmark";
 import {
   extendListItemSchemaForTask,
   footnoteDefinitionSchema,
@@ -47,13 +51,13 @@ import {
   tableHeaderSchema,
   tableRowSchema,
   tableSchema,
-} from '@milkdown/preset-gfm';
-import { codeBlockSchemaExt } from 'proof-sdk-upstream/src/editor/schema/code-block-ext';
-import { frontmatterSchema } from 'proof-sdk-upstream/src/editor/schema/frontmatter';
-import { ySyncPluginKey } from 'y-prosemirror';
+} from "@milkdown/preset-gfm";
+import { codeBlockSchemaExt } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
+import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
+import { ySyncPluginKey } from "y-prosemirror";
 
-export const BLOCK_ID_ATTR = 'blockId';
-export const BLOCK_ID_DOM_ATTR = 'data-block-id';
+export const BLOCK_ID_ATTR = "blockId";
+export const BLOCK_ID_DOM_ATTR = "data-block-id";
 
 export type BlockIdGenerator = () => string;
 
@@ -70,28 +74,31 @@ export function mintBlockId(): string {
 }
 
 export function isIdentifiedBlock(node: ProseMirrorNode): boolean {
-  return node.isBlock && node.type.name !== 'doc' && BLOCK_ID_ATTR in node.type.spec.attrs!;
+  return node.isBlock && node.type.name !== "doc" && BLOCK_ID_ATTR in node.type.spec.attrs!;
 }
 
 export function blockIdOf(node: ProseMirrorNode): string | null {
   const value = node.attrs[BLOCK_ID_ATTR];
-  return typeof value === 'string' && value !== '' ? value : null;
+  return typeof value === "string" && value !== "" ? value : null;
 }
 
 function readBlockId(dom: unknown): string | null {
-  if (typeof dom !== 'object' || dom === null || !('getAttribute' in dom)) return null;
+  if (typeof dom !== "object" || dom === null || !("getAttribute" in dom)) return null;
   const value = (dom as Element).getAttribute(BLOCK_ID_DOM_ATTR);
-  return value === null || value === '' ? null : value;
+  return value === null || value === "" ? null : value;
 }
-
 
 function withDomBlockId(spec: DOMOutputSpec, blockId: string | null): DOMOutputSpec {
   return blockId === null ? spec : withDomAttributes(spec, { [BLOCK_ID_DOM_ATTR]: blockId });
 }
 
 function withParsedBlockId(rule: TagParseRule): TagParseRule {
-  if (!('tag' in rule)) return rule;
-  const { getAttrs, attrs: staticAttrs, ...rest } = rule as TagParseRule & {
+  if (!("tag" in rule)) return rule;
+  const {
+    getAttrs,
+    attrs: staticAttrs,
+    ...rest
+  } = rule as TagParseRule & {
     getAttrs?: (dom: HTMLElement) => Record<string, unknown> | false | null;
     attrs?: Record<string, unknown>;
   };
@@ -138,7 +145,7 @@ export const blockIdSchemas = [
   footnoteDefinitionSchema,
 ].map(extend);
 
-export const blockIdsPluginKey = new PluginKey<BlockIdCounts>('proof-block-ids');
+export const blockIdsPluginKey = new PluginKey<BlockIdCounts>("proof-block-ids");
 
 export type BlockIdVisitCounter = (read: number) => void;
 
@@ -187,7 +194,7 @@ function forEachInSpans(
   doc: ProseMirrorNode,
   spans: readonly Span[],
   visits: VisitCount,
-  f: (node: ProseMirrorNode, pos: number) => void,
+  f: (node: ProseMirrorNode, pos: number) => void
 ): void {
   const seen = new Set<number>();
   for (const { from, to } of spans) {
@@ -220,7 +227,7 @@ function diffSpans(before: ProseMirrorNode, after: ProseMirrorNode): ChangedSpan
 function changedSpans(
   before: ProseMirrorNode,
   after: ProseMirrorNode,
-  transactions: readonly Transaction[],
+  transactions: readonly Transaction[]
 ): ChangedSpans {
   if (transactions.some(isRemote)) return diffSpans(before, after);
   const steps: Step[] = [];
@@ -309,7 +316,7 @@ function blocksNeedingIds(
   spans: readonly Span[],
   counts: ReadonlyMap<string, number>,
   keeper: (id: string) => number | undefined,
-  visits: VisitCount,
+  visits: VisitCount
 ): MissingBlock[] {
   const blocks: { pos: number; node: ProseMirrorNode; id: string | null }[] = [];
   const here = new Map<string, number>();
@@ -327,7 +334,8 @@ function blocksNeedingIds(
       continue;
     }
     const held = keeper(id);
-    const holderHere = held !== undefined && blocks.some((block) => block.id === id && block.pos === held);
+    const holderHere =
+      held !== undefined && blocks.some((block) => block.id === id && block.pos === held);
     kept.set(id, holderHere ? held : pos);
   }
   return blocks
@@ -346,7 +354,7 @@ function holderAfter(
   before: ProseMirrorNode,
   spans: readonly Span[],
   transactions: readonly Transaction[],
-  visits: VisitCount,
+  visits: VisitCount
 ): (id: string) => number | undefined {
   const mapping = new Mapping();
   for (const tr of transactions) mapping.appendMapping(tr.mapping);
@@ -367,7 +375,10 @@ function holderAfter(
 }
 
 /** A copy of `doc` with every block identified; the input is returned unchanged when nothing is missing. */
-export function withBlockIds(doc: ProseMirrorNode, mint: BlockIdGenerator = mintBlockId): ProseMirrorNode {
+export function withBlockIds(
+  doc: ProseMirrorNode,
+  mint: BlockIdGenerator = mintBlockId
+): ProseMirrorNode {
   const seen = new Set<string>();
   let changed = false;
   const visit = (node: ProseMirrorNode): ProseMirrorNode => {
@@ -436,7 +447,9 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
           return { counts, read: value.read + visits.read, spent: false };
         }
         const spans = changedSpans(tr.before, tr.doc, [tr]);
-        forEachInSpans(tr.before, spans.before, visits, (node) => adjustCount(value.counts, node, -1));
+        forEachInSpans(tr.before, spans.before, visits, (node) =>
+          adjustCount(value.counts, node, -1)
+        );
         forEachInSpans(tr.doc, spans.after, visits, (node) => adjustCount(value.counts, node, 1));
         value.spent = true;
         return { counts: value.counts, read: value.read + visits.read, spent: false };
@@ -449,7 +462,7 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
       // This plugin's own state, so both are there; the key's type does not know it.
       if (before === undefined || after === undefined) return null;
       const visits: VisitCount = { read: after.read - before.read };
-      if (transactions.some((tr) => isRemote(tr) || tr.getMeta('document-load'))) {
+      if (transactions.some((tr) => isRemote(tr) || tr.getMeta("document-load"))) {
         visitCounter?.(visits.read);
         return null;
       }
@@ -460,10 +473,15 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
       if (missing.length === 0) return null;
       let tr = newState.tr;
       for (const { pos, node } of missing) {
-        tr = tr.setNodeMarkup(pos, undefined, { ...node.attrs, [BLOCK_ID_ATTR]: mintBlockId() }, node.marks);
+        tr = tr.setNodeMarkup(
+          pos,
+          undefined,
+          { ...node.attrs, [BLOCK_ID_ATTR]: mintBlockId() },
+          node.marks
+        );
       }
       return tr
-        .setMeta('addToHistory', false)
+        .setMeta("addToHistory", false)
         .setMeta(blockIdsPluginKey, { stamped: missing.length, read: visits.read });
     },
   });
