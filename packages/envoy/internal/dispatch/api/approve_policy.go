@@ -13,9 +13,9 @@ package api
 // The checks sit in a route's chain (routeHandler), before the layers that
 // look a key up, claim it or replay what it holds:
 //
-//   - the route, in the limited-token gate inside
-//     decideBrokerToken, which resolves the credential it reads (refuseLimitedToken): a route the
-//     list does not name is 403 APPROVE_ONLY_TOKEN;
+//   - the route, in the limited-token gate inside decideBrokerToken, which resolves the
+//     credential it reads (refuseLimitedToken): a route outside the approve list and the
+//     caller-introspection routes answers 403 APPROVE_ONLY_TOKEN;
 //   - the state, once the decoder has read the body within the row's bound and before the
 //     authority rules (gateApproveOnlyStates): PUT /api/v2/credential-requests/{id}/state takes
 //     the token for the states approved and denied, PUT /api/v2/asks/{id}/state for answered and
@@ -62,7 +62,7 @@ type approveRoute struct {
 // of the /api/v2 route that answers for it (ApproveState, ApproveApprovalAsks). Every other route
 // of the table but a caller-introspection route (routeRow.CallerIntrospection), and GET /ws/live
 // beside them, answers the token 403 APPROVE_ONLY_TOKEN (refuseLimitedToken), so a route added
-// later stays closed to it until its file states ApproveOnly. The token may call, on /api/v2, the
+// later stays closed to it unless its declaration admits it. The token may call, on /api/v2, the
 // route each entry has as its Successor and no other but the caller-introspection routes, whole or
 // for the state its entry names, so the two versions cannot drift.
 //

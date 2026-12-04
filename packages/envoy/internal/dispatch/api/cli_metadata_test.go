@@ -124,6 +124,10 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 			}, `state "missing"`},
 			{"other-kind-arm", func(r *routeRow) { selectCLIArm(r, partPath, "kind", "open", "reason") }, `body input "reason"`},
 			{"selected-kind-arm", func(r *routeRow) { selectCLIArm(r, partPath, "kind", "closed", "reason") }, ""},
+			{"unknown-path-kind", func(r *routeRow) {
+				selectCLIArm(r, partPath, "kind", "missing", "reason")
+				r.CLI[0].Bind = nil
+			}, `kind "missing"`},
 			{"other-body-kind-arm", func(r *routeRow) { selectCLIArm(r, partBody, "kind", "open", "reason") }, `body input "reason"`},
 			{"selected-body-kind-arm", func(r *routeRow) { selectCLIArm(r, partBody, "kind", "closed", "reason") }, ""},
 			{"unknown-body-kind", func(r *routeRow) {

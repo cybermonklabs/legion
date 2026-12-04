@@ -1388,16 +1388,13 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// no key. It is inside the limited-token gate, which resolves the caller first, so the cut a
 	// read-only token carries is known before as_of is read (asOfGate).
 	handler = s.asOfGate(route, handler)
-	// Outside the scope gate and every layer inside it, so a read-only token on a row outside
-	// the read class, or one that carries a cut on a read that answers no cut, a results token on
-	// a row the results list does not name, or an approve-only token on a row the approve list
-	// does not name, is refused before anything the row does: before the row's own scopes, which
-	// would name a scope to ask for where no scope makes the row its to call, or which an
-	// approve-only token would pass with its person's scopes person and approve; before the
-	// sign-in check, which would tell it to sign a person in; and before a Dispatch-Login check,
-	// an id prefix's lookup, the project and session checks and the Idempotency-Key, none of which
-	// it reaches, so it claims no key. It is inside the drain, as the scope gate is, so a client
-	// that asked to be told to continue is handled as for every other early answer.
+	// Outside the scope gate and every layer inside it. On routes without CallerIntrospection,
+	// the limited-token gate refuses a read-only token outside the read class, a token that
+	// carries a cut on a read that holds no past answer, or a results or approve-only token
+	// outside its list. The refusal precedes the scopes, sign-in, Dispatch-Login, ID lookup,
+	// project and session checks, and the Idempotency-Key, so it claims no key. The gate runs
+	// inside the drain, so a client that asked to be told to continue is handled as for every
+	// other early answer.
 	handler = s.refuseLimitedToken(route, handler)
 	// One place for the whole table: every answer says its body depends on Dispatch-Trees
 	// (varyOnDisplayTrees), so no cache between a browser and Dispatch hands a reader with
@@ -2093,17 +2090,13 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 	}
 }
 
-// refuseLimitedToken is the one place a limited credential is held to what it may call: a
-// read-only credential (model.Credential.ReadOnly) to the read class, a results-only one
-// (model.Credential.ResultsOnly) to the routes that state ResultsScope, and an approve-only one
-// (model.Credential.ApproveOnly) to the routes the approve list names. register wraps every route
-// of the table in it, both versions' alike, with the mounted route, which carries all three: its
-// read class (routeRow.Read: a row's own, or a route file's routeDecl.Read, which v1Route copies), whether
-// a results token may call it (apiRoute.ResultsScope: a route file's routeDecl.ResultsScope,
-// which no /api/v2 row states) and whether an approve-only token may (apiRoute.ApproveOnly, which
-// applyApprovePolicy stamps); and GET /ws/live with the zero route, which the gate names GET
-// /ws/live (liveSocketRoute) and which classes nothing as a read and states neither. It reads
-// every credential that can be limited:
+// refuseLimitedToken admits every credential class on caller-introspection routes. Elsewhere
+// it holds read-only credentials to the read class, results tokens to routes that state
+// ResultsScope, and approve-only tokens to the approve list. register wraps both versions'
+// routes in this gate with the mounted route, including its CallerIntrospection mark, read class,
+// ResultsScope and ApproveOnly fields. GET /ws/live passes the zero route, which the gate names
+// GET /ws/live (liveSocketRoute) and which states none of those exceptions. It reads every
+// credential that can be limited:
 //
 //   - A broker-issued token is already decided by decideBrokerToken, which runs outside it and
 //     carries its decision on the context (resolvedCallerKey); verifying it again would present
@@ -2204,9 +2197,9 @@ func writeCredentialNeedsBrowser(w http.ResponseWriter, r *http.Request) {
 
 // resultsOnlyRequest reports whether decideBrokerToken resolved r's caller to a results
 // credential (model.Credential.ResultsOnly), read as approveOnlyRequest reads an approve-only
-// one. The limited-token gate holds such a caller to the routes that state ResultsScope with it
-// (refuseLimitedToken), and the project check to the one project its run writes the results of
-// (withinProjectScope).
+// one. The limited-token gate admits such a caller on routes that state ResultsScope or
+// CallerIntrospection (refuseLimitedToken). On a results write, the project check holds it to
+// the one project its run writes the results of (withinProjectScope).
 func resultsOnlyRequest(r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
 	return credential != nil && credential.ResultsOnly
@@ -2229,8 +2222,8 @@ func resultsOnlyRefusal(routes []apiRoute) string {
 
 // callerIntrospectionRefusalSuffix is the end of both limited-token messages: the
 // caller-introspection routes the server mounts, which a results-only and an approve-only token
-// may also call, so a message that says the token may call only its list stays true on every route
-// that gives it, /api/v1 and GET /ws/live included.
+// may also call. The same message names both sets of routes on every refusal, /api/v1 and
+// GET /ws/live included.
 func callerIntrospectionRefusalSuffix(routes []apiRoute) string {
 	var names []string
 	for _, route := range routes {

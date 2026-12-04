@@ -36,11 +36,11 @@ import (
 // has. A request presenting no such token passes straight through and is resolved where it
 // always was. The one layer that reads the decision before the route resolves its caller is the
 // limited-token gate inside it (refuseLimitedToken), which verifies no broker-issued token
-// itself: it answers a read-only token on every route outside the read class, and one that
-// carries a cut on every read that holds no past answer, a results token on every route the
-// results list does not name, and an approve-only token on every route the approve list does not
-// name. A personal token is the gate's own to resolve, and the gate carries that result, its
-// refusal included, as this carries its decision.
+// itself. It admits every credential class on caller-introspection routes. Elsewhere it
+// refuses a read-only token outside the read class, a token that carries a cut on a read that
+// holds no past answer, a results token outside the results list, and an approve-only token
+// outside the approve list. A personal token is the gate's own to resolve, and the gate carries
+// that result, its refusal included, as this carries its decision.
 func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, presented := ciphertoken.Presented(r); !presented {
@@ -253,9 +253,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	// There, such a process can approve a machine login or a dispatch login sign-in.
 	// The broker binds the token to its own pod's key and spends it through the proxy without
 	// releasing it. Dispatch gives it person and approve (brokerApproveOnlyScopes), never p0.
-	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly)
-	// before any route runs. A confirmed box sign-in's token also holds person and approve,
-	// never p0.
+	// refuseLimitedToken admits it on the approve list and on caller-introspection routes.
+	// A confirmed box sign-in's token also holds person and approve, never p0.
 	//
 	// A token scoped to a project gets no person scope, because the
 	// deployment mapped that token to a project and not to the person: it proves a session, not

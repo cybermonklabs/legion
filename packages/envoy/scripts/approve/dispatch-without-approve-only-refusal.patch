@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/api/server.go	2026-11-27 19:20:00.000000000 +0000
 +++ b/packages/envoy/internal/dispatch/api/server.go	2026-11-27 19:20:00.000000000 +0000
-@@ -2165,7 +2165,7 @@
+@@ -2158,7 +2158,7 @@
  			writeError(w, r, apicode.ResultsOnlyToken, s.resultsRefusal)
  			return
  		}

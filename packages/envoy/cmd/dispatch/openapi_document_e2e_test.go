@@ -712,8 +712,8 @@ func requireOpenAPILiveRefusalCodes(t *testing.T, answer serviceDescReply) {
 	}
 }
 
-// compareOpenAPILiveRefusals holds status and code to the base and preserves its entire list in
-// the one head message shared across v2, v1 and the live socket.
+// compareOpenAPILiveRefusals holds status, code and the results or approve list to the base.
+// The head adds its caller-introspection routes whether or not the base already lists its own.
 func compareOpenAPILiveRefusals(t *testing.T, client *http.Client, head, base *dispatchProcess, credential openAPILiveCredential, control serviceDescReply) {
 	t.Helper()
 	type refusal struct {
@@ -732,6 +732,7 @@ func compareOpenAPILiveRefusals(t *testing.T, client *http.Client, head, base *d
 		before := openAPILiveJSON[refusal](t, baseAnswer)
 		answer.require(t, baseAnswer.status, before.Code)
 		list, found := strings.CutSuffix(before.Error, ": nothing ran")
+		list, _, _ = strings.Cut(list, " and the caller-introspection routes (")
 		if !found || !strings.Contains(list, "/api/v1/") || (credential.refusal == "APPROVE_ONLY_TOKEN" && !strings.Contains(list, "/api/v2/")) {
 			t.Fatalf("base %s did not name the %s route list: %q", baseAnswer.request, credential.refusal, before.Error)
 		}
@@ -743,9 +744,8 @@ func compareOpenAPILiveRefusals(t *testing.T, client *http.Client, head, base *d
 }
 
 // proveOpenAPIIndexDocs compares the head and base v1 bodies with the same settings and mounts.
-// It also checks the base's answers that this change replaces: the base's GET /api/v2 names the
-// repository path as its docs and carries no service-desc link, and the base answers
-// GET /api/v2/openapi 404 NO_ROUTE.
+// If the base lacks GET /api/v2/openapi, it also checks the old docs name and absence of the
+// service-desc link. Once the base serves the route, there are no old answers to check.
 func proveOpenAPIIndexDocs(t *testing.T, head, base string) {
 	dispatchSlots.reserve(t, 2)
 	settings := map[string]string{"DISPATCH_IDENTITY": "cookie", "DISPATCH_SERVER_URL": devSignInOrigin}
@@ -758,15 +758,19 @@ func proveOpenAPIIndexDocs(t *testing.T, head, base string) {
 	if docs := openAPILiveJSON[openAPILiveIndex](t, index).Docs; docs != "skill://dispatch" {
 		t.Errorf("head GET /api/v2 docs = %q, want skill://dispatch", docs)
 	}
-	baseIndex := readOpenAPILive(t, client, http.MethodGet, old.url("/api/v2"), "", nil, "")
-	baseIndex.require(t, http.StatusOK, "")
-	if docs := openAPILiveJSON[openAPILiveIndex](t, baseIndex).Docs; docs != "skills/dispatch/SKILL.md" {
-		t.Errorf("base GET /api/v2 docs = %q, want skills/dispatch/SKILL.md", docs)
-	}
-	openAPILiveNoLink(t, baseIndex)
 	baseDocument := readOpenAPILive(t, client, http.MethodGet, old.url(liveOpenAPIPath), "", nil, "")
-	baseDocument.require(t, http.StatusNotFound, "NO_ROUTE")
-	openAPILiveNoLink(t, baseDocument)
+	if baseDocument.status == http.StatusOK {
+		t.Logf("base already serves GET %s; not checking the old /api/v2 docs name or links", liveOpenAPIPath)
+	} else {
+		baseDocument.require(t, http.StatusNotFound, "NO_ROUTE")
+		openAPILiveNoLink(t, baseDocument)
+		baseIndex := readOpenAPILive(t, client, http.MethodGet, old.url("/api/v2"), "", nil, "")
+		baseIndex.require(t, http.StatusOK, "")
+		if docs := openAPILiveJSON[openAPILiveIndex](t, baseIndex).Docs; docs != "skills/dispatch/SKILL.md" {
+			t.Errorf("base GET /api/v2 docs = %q, want skills/dispatch/SKILL.md", docs)
+		}
+		openAPILiveNoLink(t, baseIndex)
+	}
 	v1 := readOpenAPILive(t, client, http.MethodGet, current.url("/api/v1"), "", nil, "")
 	before := readOpenAPILive(t, client, http.MethodGet, old.url("/api/v1"), "", nil, "")
 	for _, answer := range []serviceDescReply{v1, before} {

@@ -279,20 +279,19 @@ type routeDecl struct {
 	// (refuseNewChildP0WithoutScope). Their personal tokens hold the set each token's row
 	// names. A broker-issued token that acts for its person holds `person` alone
 	// (brokerTokenActor), except three: an approve-only token, which holds `person` and `approve`
-	// and calls only the routes that state ApproveOnly; a confirmed box sign-in's token, which
-	// holds `person` and `approve` (brokerSignInApproveScopes) and is refused 403
-	// BROWSER_SIGN_IN_REQUIRED on the routes that create or approve a credential
+	// and may call the routes of the approve list and caller-introspection routes; a confirmed
+	// box sign-in's token, which holds `person` and `approve` (brokerSignInApproveScopes) and is
+	// refused 403 BROWSER_SIGN_IN_REQUIRED on the routes that create or approve a credential
 	// (CreatesCredential, refuseLimitedToken); and a Dispatch sign-in's token, which holds the ones
 	// of `person` and `p0` its person approved; no other broker-issued token holds `p0`. The
 	// shared token, a pod's service-account token, a project-scoped session's token and a
 	// broker-issued token that names a service and no person hold none of them.
 	//
 	// The scope `read` a read-only token holds is never one of these: a scope here is one the
-	// caller must hold, and no person holds that one. The routes such a credential may call are
-	// the GET routes whose declarations class them as reads (Read), which its own gate reads
-	// (refuseLimitedToken). The scope `results` a results token holds is never one of these
-	// either: the routes that token may call are the routes that state ResultsScope, which the
-	// same gate reads.
+	// caller must hold, and no person holds that one. The limited-token gate (refuseLimitedToken)
+	// admits a read-only credential on the GET routes classed as reads (Read) and on
+	// caller-introspection routes. The scope `results` is not an OAuthScopes value either: the
+	// same gate admits a results token on routes that state ResultsScope or CallerIntrospection.
 	//
 	// A route that takes an id written short needs no scope of its own for it: the prefix layer
 	// (resolveIDPrefixes, ID) runs inside this gate - register wraps the gate around it, so a
@@ -305,11 +304,11 @@ type routeDecl struct {
 
 	// Read is the read class of a GET route: what it writes when it serves a request, the note
 	// that says so, and how it answers a read at a past time, its as_of kind (AsOf) with what it
-	// answers at a cut (AtACut) (readEntry, read_classes.go). A route a read-only credential may
-	// call is one whose class is readWritesNothing; every other route, and GET /ws/live beside
-	// them, answers such a caller 403 READ_ONLY_TOKEN before anything else the route does
-	// (refuseLimitedToken), so a route added later is closed to it until someone has read the
-	// handler and classed it here.
+	// answers at a cut (AtACut) (readEntry, read_classes.go). The limited-token gate
+	// (refuseLimitedToken) admits a read-only credential on a readWritesNothing route or a
+	// caller-introspection route. Every other route and GET /ws/live answer 403 READ_ONLY_TOKEN
+	// before anything else the route does. On a caller-introspection POST the token can reach
+	// the write layers, where signInRequired returns false.
 	//
 	// Every GET route states a class and a kind, and no other route states either: a write is not
 	// a read whatever its handler does, and register refuses to mount a table that breaks either

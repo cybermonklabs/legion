@@ -1,9 +1,9 @@
 // as_of_token_test.go holds Dispatch to the cut a read-only token carries (model.Credential.Cut,
 // decision 6 of INFRA-4620's plan). A row of kind answers answers such a token as of its cut,
 // whatever as_of the request sends, and names that cut in Dispatch-As-Of. GET /api/v1/whoami
-// answers it and names the cut. Caller-introspection routes answer with no cut. Every other
+// and GET /api/v2/me name the cut. Caller-introspection routes answer with no cut. Every other
 // read and GET /ws/live answer 403 AS_OF_TOKEN_NOT_SERVED naming the cut, and never read as_of.
-// Every other row outside the read class answers 403 READ_ONLY_TOKEN, as it answers every read-only token.
+// Outside the read class and caller-introspection routes the answer is 403 READ_ONLY_TOKEN.
 package api
 
 import (
@@ -227,8 +227,8 @@ func cutTokenAnswerDifference(want, got asOfAnswer) string {
 //     header; an as_of is refused 400 QUERY_KEY_UNKNOWN before the handler runs;
 //   - every other read answers 403 AS_OF_TOKEN_NOT_SERVED naming the cut and the row, and never
 //     a 400, and its handler does not run;
-//   - every row outside the read class, every write among them, answers 403 READ_ONLY_TOKEN, and
-//     its handler does not run.
+//   - every other row outside the read class answers 403 READ_ONLY_TOKEN, without running
+//     its handler.
 //
 // A row is counted once its assertions have run, and the count is held to the rows the
 // registered server mounts, so a walk that skipped a row fails.

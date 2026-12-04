@@ -52,11 +52,9 @@ type limitedAnswer struct {
 	code   string
 }
 
-// limitedToken is a broker token Dispatch serves on a list of its own, the routes whose
-// declarations state its mark, and answers 403 on every other row of both versions and on GET
-// /ws/live, before the row's handler: a results token (apiRoute.ResultsScope, a route file's
-// routeDecl.ResultsScope), which refuseLimitedToken holds to its list. The two walks below take
-// one.
+// limitedToken is a broker token Dispatch admits on the routes whose declarations state its
+// mark and on caller-introspection routes. Every other row and GET /ws/live answer 403 before
+// the handler runs. The two walks use a results token, whose mark is apiRoute.ResultsScope.
 type limitedToken struct {
 	// kind names the token in a failure: "a results token".
 	kind string
@@ -105,10 +103,9 @@ func resultsLimitedToken() limitedToken {
 
 // walkEveryChainWith builds every row's own chain as register does (routeHandler), with the row's
 // handler replaced by a recorder, and sends each the token with a body and a valid
-// Idempotency-Key. Every row whose declaration does not state the token's mark answers 403 with
-// its refusal and never runs its handler; each row that states it runs it once, and is a row the
-// walk names an answer for (listAnswers), so a list that grows fails the walk until the walk names
-// the row too, and a row the walk names that no longer states the mark fails it as well.
+// Idempotency-Key. Each caller-introspection route and each route on the token's list runs its
+// handler once and needs an answer in listAnswers. Other routes answer 403 and do not run
+// their handlers. The walk fails if its table of answers and the admitted rows differ.
 // GET /ws/live is walked the same way through its own chain (liveSocketHandler), with the socket
 // replaced. A row is counted once its assertions have run, and the count is held to the rows the
 // registered server mounts in both versions (its two route indexes, one entry a row), so a walk

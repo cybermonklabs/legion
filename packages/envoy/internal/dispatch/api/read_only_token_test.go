@@ -314,15 +314,14 @@ func (tally *readOnlyTally) count(want string) {
 
 // TestEveryRowAnswersEachReadOnlyTokenByItsClass builds every row's own chain as register does
 // (routeHandler), test hooks in, with the row's handler replaced by a counter, and sends each a
-// body and a valid Idempotency-Key under every kind of read-only token (readOnlyWalkTokens). A
-// row that is not a read answers 403 READ_ONLY_TOKEN with no challenge and never runs its
-// handler. A read runs its handler once for a token with no cut, unless the row's own scopes
-// refuse that token first (OAUTH_SCOPE_REQUIRED, which the gate never answers). The token with a
-// cut runs the handler of GET /api/v1/whoami, GET /api/v2/me and each row of kind answers in the
-// same way. Every other read answers that token 403 AS_OF_TOKEN_NOT_SERVED naming the cut and runs
-// nothing. GET /ws/live is walked the same way through its own chain (liveSocketHandler), with the
-// socket replaced, and answers the token with a cut 403 AS_OF_TOKEN_NOT_SERVED and every other
-// token 403 READ_ONLY_TOKEN. A row is counted once its assertions have run, and each token's count
+// body and a valid Idempotency-Key under every kind of read-only token (readOnlyWalkTokens).
+// Caller-introspection routes skip the read-class and cut refusals. Elsewhere, a non-read
+// answers 403 READ_ONLY_TOKEN without a challenge and runs nothing. A read runs its handler once
+// for a token without a cut, unless the row's own scopes refuse it. With a cut, only
+// GET /api/v1/whoami, GET /api/v2/me and rows of kind answers do so; other reads answer
+// 403 AS_OF_TOKEN_NOT_SERVED naming the cut. The walk replaces the socket in GET /ws/live's
+// own chain (liveSocketHandler); it answers the cut token 403 AS_OF_TOKEN_NOT_SERVED and
+// every other token 403 READ_ONLY_TOKEN. A row is counted once its assertions have run, and each token's count
 // is held to the rows the registered server mounts (its route index, one entry a row), so a walk
 // that skipped a row, or walked none, fails.
 func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
@@ -390,13 +389,13 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 }
 
 // TestTheMountedServerAnswersEachReadOnlyTokenByItsClass walks the server register mounted, test
-// hooks in, with every kind of read-only token: every row that is not a read answers 403
-// READ_ONLY_TOKEN; every read that is not GET /api/v1/whoami or GET /api/v2/me and not of kind
-// answers answers the token with a cut 403 AS_OF_TOKEN_NOT_SERVED naming the cut; and every other
-// read answers its handler's own answer of its probe path, which is neither refusal nor a 401,
-// since the token resolved (or its scopes' OAUTH_SCOPE_REQUIRED, for a token that does not hold
-// them). GET /ws/live answers the token with a cut 403 AS_OF_TOKEN_NOT_SERVED naming the cut and
-// every other token 403 READ_ONLY_TOKEN. GET /api/v1/whoami and GET /api/v2/me answer every token
+// hooks in, with every kind of read-only token. Caller-introspection routes skip the read-class
+// and cut refusals. Elsewhere, non-reads answer 403 READ_ONLY_TOKEN and reads other than
+// GET /api/v1/whoami, GET /api/v2/me and rows of kind answers answer a cut token
+// 403 AS_OF_TOKEN_NOT_SERVED naming the cut. A route that passes the limited-token gate gives
+// its own answer, or OAUTH_SCOPE_REQUIRED if the token lacks its scopes. GET /ws/live answers
+// the cut token 403 AS_OF_TOKEN_NOT_SERVED naming the cut and every other token 403
+// READ_ONLY_TOKEN. GET /api/v1/whoami and GET /api/v2/me answer every token
 // 200 with the cut it carries, null for none, and GET /ws/doc/{room}, which reads no broker token
 // at all, answers 401. A row is counted once its assertions have run, and each token's count is
 // held to the rows the registered server mounts, as the walk above is.
