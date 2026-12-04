@@ -14,11 +14,15 @@ sessions they were owed to (sjawhar/legion#2366):
 
 Neither script writes. Each run below is one read-only transaction anyway, so a mistake cannot
 write. `envoy-dispatch delivery-audit` runs the scripts this binary embeds; psql runs the files
-here, and `-q` keeps psql's `SET` line out of the CSV. Both write the same bytes: the subcommand
-binds each psql variable as a parameter and writes each result as `psql --csv` does
-(`deliveryaudit.go`, `Run`). The package's test (`deliveryaudit_test.go`) runs the subcommand's
-runner over records the real API handlers and outbox wrote, and holds its CSV to the bytes psql
-wrote (`testdata/psql-csv.csv`).
+here, and `-q` keeps psql's `SET` line out of the CSV. Each script opens with
+`set local statement_timeout = 0`, which holds only inside that one transaction
+(`--single-transaction`), and `-q` keeps its `SET` tag out of the output too. Both write the same
+bytes: the subcommand binds each psql variable as a parameter and writes each result as
+`psql --csv` does (`deliveryaudit.go`, `Run`). The package's test (`deliveryaudit_test.go`) runs
+the subcommand's runner over records the real API handlers and outbox wrote, and holds its CSV to
+the bytes psql wrote (`testdata/psql-csv.csv`). `statement_timeout_test.go` holds each script to
+answer past the role's default, and its output to what psql wrote for it
+(`testdata/comments-psql.csv`, `testdata/trace-psql.csv`).
 
 ## Running
 
