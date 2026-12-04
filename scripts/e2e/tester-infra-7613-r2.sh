@@ -43,6 +43,9 @@ uname -a
 nproc
 id
 git -C "$root" log -1 --format='checkout %H %s'
+# The checkout is shallow: fetch the head and the earlier head this script names.
+git -C "$root" fetch -q --depth 1 origin 3b2abd5d988a45245aed5d9526c9285b7960c93f 291876d293729e30243f03d8c02d12f581282ea2 ||
+  { echo "the two commits could not be fetched"; exit 1; }
 git -C "$root" diff --quiet 3b2abd5d988a45245aed5d9526c9285b7960c93f HEAD -- packages/daemon/docker/tar packages/daemon/docker/worker.Dockerfile &&
   echo "tar folder and worker.Dockerfile: identical to 3b2abd5d988a45245aed5d9526c9285b7960c93f" ||
   { echo "the tar files differ from the head"; exit 1; }
