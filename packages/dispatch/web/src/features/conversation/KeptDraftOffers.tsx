@@ -69,6 +69,7 @@ export function DraftOffer({
         data-sr="sr-spec-draft-offer"
         role="status"
       >
+        {/* A kept draft's lead can quote the words it was written for: the reading list's `anchor-quote`. */}
         <p>{lead}</p>
         <blockquote
           className={`border-l-2 pl-2 whitespace-pre-wrap ${quoteAccentBorder} ${quoteBodyText}`}
@@ -250,7 +251,6 @@ export function KeptDraftOffers({
         <DraftOffer
           body={offered.draft.body}
           drop={{ label: "Discard my draft", press: onDropOffered }}
-          // The words the draft was written for, as the document has them: `anchor-quote`.
           lead={keptDraftLead(
             offered.anchor.quote,
             offered.kind === undefined || offered.kind === kind

@@ -2070,11 +2070,12 @@ export function Inbox({
         </p>
       )}
       {bulkBar}
-      {/* Keep both regions mounted so a screen reader hears new text. The held region uses
-          `empty:sr-only` so it takes no space while empty. The arrivals region is always `sr-only`. */}
+      {/* Keep both regions mounted so a screen reader hears new text. Show the held notice
+          only in list mode and only when it has text, so it never shifts the other views.
+          Keep the arrivals region `sr-only` in every mode. */}
       <p
         aria-live="polite"
-        className={`text-sm empty:sr-only ${textMutedOnCanvas}`}
+        className={`text-sm empty:sr-only ${mode === "list" ? textMutedOnCanvas : "sr-only"}`}
         data-inbox-row-left=""
         data-sr="sr-inbox-held"
         role="status"
