@@ -25,14 +25,14 @@ It counts each holder in the first of five states that holds for it, `working`, 
 It also counts the started work that waits without a slot, and the holders that rank below the first issue that waits for a slot.
 It dates a holder from the tables `issue_holds` and `slot_waits` and the column `claims.stopped_at`, which migration `20261121103000_slots_reading_times` adds.
 The state serves the reading as `admission.slots`, `legion state` prints it as its `slots:` line (`record.SlotsLine`), the controller's tick notice carries it as `slots`, and each tick logs it as `admission: slots reading` (`Admission.tickWake`).
-The tick reads the reading under a savepoint of its own transaction (`Admission.slotHolders`, which `Admission.tickRead` calls), so where a read of the reading fails, the tick's promotion, its wake of the controller and its fact still commit: the notice then carries no `slots`, and the tick logs `admission: slots reading failed` with the error.
+The tick reads the reading under a savepoint of its own transaction (`Admission.tickRead`), so where a read of the reading fails, the tick's promotion, its wake of the controller and its fact still commit: the notice then carries no `slots`, and the tick logs `admission: slots reading failed` with the error.
 The record of each admission pass is one `admission: a pass moved slots` line for each pass that gives out or takes back a slot (`admit/pass_record.go`, `record/pass_record.go`).
 The line names the slots in use, the cap, each slot moved with its issue and its reason, and each candidate passed over with its kind, its place and its reason, and a pass that moves no slot writes none.
 The engine logs each read of a pull request's merge state that the record takes, a clean read included, as `workflow: GitHub's merge state of a pull request was read` (`workflow.MergeStateReadLine`).
 `internal/signals` holds the one definition of each of the five signals that admission can read below P0: the idle share, the merge queue's wait, the provider's headroom, the memory guard's kills and the approvals.
 It also holds the legal limit of each signal (`signals.CheckLimit`) and the pure decision of admission by signals (`signals.Decide`), over plain values that a caller supplies, and it imports the standard library alone.
 An admission pass reads the signals once through the reader that `Admission.UseSignals` registers (`admit/signal_gate.go`), and `SlotRule.SignalsLet` decides each start below P0 that takes a slot of the cap.
-The daemon registers its live signals at every boot (`Admission.UseLiveSignals`; `docs/site/src/content/docs/legion/admission-signals.md` states the rule).
+The daemon registers no reader, so admission by signals is off and the pass admits below P0 under the cap.
 
 Intake and the workflow engine read the deployment's repository equivalence (`repository_renames`, `config.Config.RepositoryRenames`, a `ghrepo.Renames`) at the sites below, so a transfer that renames a repository leaves the trees already recorded under the old name running:
 in intake, `ConsumerSpec.Renames` carries the pair into the consumer's `recordedPullRequest` read;

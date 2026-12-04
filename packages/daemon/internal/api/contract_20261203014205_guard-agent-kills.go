@@ -20,7 +20,7 @@ package api
 // acknowledgement carried `agentKills` (memoryguard's Guard.Apply), and the launcher sends a
 // `guard-agent` report only on a connection whose own acknowledgement carried it, dropping it with
 // its `report dropped` line on any other while the reports behind it still go (internal/launcher's
-// sendMemoryKills).
+// manager.reportCarrier, the carrier of killReportQueue.sendWaiting).
 //
 // The entry also moves the default act share of a gVisor issue pod's guard to 75, and has that
 // guard act again after it gave a rise up, at each further rise of 1% of the limit (INFRA-7466 R5

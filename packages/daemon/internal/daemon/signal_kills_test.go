@@ -142,15 +142,16 @@ func TestSignalInputGuardKill(t *testing.T) {
 		{"kernel-kill/no-role", killReportKind{shimwire.MemoryKillCauseKernel, true}},
 		{"kernel-kill/no-role-protected", killReportKind{shimwire.MemoryKillCauseKernelProtected, true}},
 	}
-	// Every cause the wire knows, of a role's process and of one of no role, has a row, but for a
-	// role's own agent of no role, which the wire refuses (shimwire.LauncherMemoryKill.Validate).
-	for _, cause := range []shimwire.MemoryKillCause{shimwire.MemoryKillCauseGuard, shimwire.MemoryKillCauseGuardAgent,
-		shimwire.MemoryKillCauseKernel, shimwire.MemoryKillCauseKernelProtected} {
+	// Every cause the wire knows (shimwire.MemoryKillCauses), of a role's process and of one of no
+	// role, has a row, but for a pair the wire refuses (shimwire.LauncherMemoryKill.Validate).
+	for _, cause := range shimwire.MemoryKillCauses {
 		for _, noRole := range []bool{false, true} {
-			kind := killReportKind{cause, noRole}
-			if cause == shimwire.MemoryKillCauseGuardAgent && noRole {
+			report := memoryGuardKill()
+			report.Cause, report.NoRole = cause, noRole
+			if report.Validate() != nil {
 				continue
 			}
+			kind := killReportKind{cause, noRole}
 			if !slices.ContainsFunc(rows, func(row struct {
 				name string
 				kind killReportKind

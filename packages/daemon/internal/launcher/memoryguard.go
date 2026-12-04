@@ -694,14 +694,11 @@ func (m *manager) queueMemoryKill(report shimwire.LauncherMemoryKill) {
 // selects, and writes its own lines, each named by its label.
 type killReportQueue struct {
 	label killReportLabel
-	// carrier is called under mu: it gives the connection the head goes on, or no connection
-	// and the reason that none of the connections up can carry a report, or neither while no
-	// connection is up.
-	carrier func() (*shimwire.Writer, string)
-	// refuses is called under mu with the carrier, for the head the carrier's connection would
-	// carry: the reason that connection cannot carry this one report, though it carries others,
-	// or "" where it can. It is nil where a connection that carries one report carries each.
-	refuses func(report shimwire.LauncherMemoryKill) string
+	// carrier is called under mu with the head: it gives the connection the head goes on; or no
+	// connection and the reason the head cannot go, which drops every waiting report, or the head
+	// alone where headOnly is set, the reports behind it then going on the same connection; or
+	// neither while no connection is up.
+	carrier func(head shimwire.LauncherMemoryKill) (writer *shimwire.Writer, reason string, headOnly bool)
 	// logf writes one line, which linef formats.
 	logf func(format string, args ...any)
 	// wake tells the sender (sendUntil) that a report was queued. It is nil where no sender
@@ -753,10 +750,9 @@ var (
 )
 
 // newRoleReports is the queue of the kill reports of m's processes: under m's lock, with m's
-// connection as its carrier (manager.reportCarrier), each report checked against it
-// (manager.reportRefuses), and its lines in m's log.
+// connection as its carrier (manager.reportCarrier), and its lines in m's log.
 func newRoleReports(m *manager) killReportQueue {
-	return killReportQueue{label: roleReportLabel, carrier: m.reportCarrier, refuses: m.reportRefuses, logf: m.logf, mu: &m.mu}
+	return killReportQueue{label: roleReportLabel, carrier: m.reportCarrier, logf: m.logf, mu: &m.mu}
 }
 
 // queue takes the watch's report of a process it stopped, marks it as of no role where the queue
@@ -801,12 +797,11 @@ func (q *killReportQueue) sendUntil(ctx context.Context) {
 	}
 }
 
-// sendWaiting writes the waiting reports, oldest first: it selects the carrier with the head under
-// the queue's lock and writes outside it. A failed write leaves the head for the next connection.
-// Where no connection that is up can carry a report (the carrier gives a reason), each waiting
-// report is dropped with a line; where none is up, they wait. A head the carrier's connection
-// cannot carry alone (refuses gives a reason) is dropped with a line, and the reports behind it
-// still go on that connection.
+// sendWaiting writes the waiting reports, oldest first: it asks the carrier for the head's
+// connection under the queue's lock and writes outside it. A failed write leaves the head for the
+// next connection. Where the carrier gives a reason, the reports it holds for are dropped, each
+// with a line: every waiting report, or the head alone (headOnly), and the reports behind it then
+// go on. Where no connection is up, they wait.
 func (q *killReportQueue) sendWaiting() {
 	q.send.Lock()
 	defer q.send.Unlock()
@@ -816,28 +811,24 @@ func (q *killReportQueue) sendWaiting() {
 			q.mu.Unlock()
 			return
 		}
-		writer, reason := q.carrier()
-		if writer == nil {
-			if reason == "" {
-				q.mu.Unlock()
-				return
+		report := q.kills[0]
+		writer, reason, headOnly := q.carrier(report)
+		if reason != "" {
+			n := len(q.kills)
+			if headOnly {
+				n = 1
 			}
-			dropped := q.kills
-			q.kills = nil
+			dropped := q.kills[:n]
+			q.kills = q.kills[n:]
 			q.mu.Unlock()
 			for _, report := range dropped {
 				q.linef("launcher: memory guard: report dropped sequence=%d pid=%d%s reason=%s", report.Sequence, report.PID, q.label.role(), reason)
 			}
-			return
+			continue
 		}
-		report := q.kills[0]
-		if q.refuses != nil {
-			if reason := q.refuses(report); reason != "" {
-				q.kills = slices.Delete(q.kills, 0, 1)
-				q.mu.Unlock()
-				q.linef("launcher: memory guard: report dropped sequence=%d pid=%d%s reason=%s", report.Sequence, report.PID, q.label.role(), reason)
-				continue
-			}
+		if writer == nil {
+			q.mu.Unlock()
+			return
 		}
 		q.sending = report.Sequence
 		q.mu.Unlock()
@@ -875,34 +866,30 @@ func (m *manager) openMemoryReports(writer *shimwire.Writer, carried, noRole, ag
 	}
 }
 
-// reportCarrier is the role's queue's carrier (newRoleReports), which the queue calls under mu:
-// the role's connection where its acknowledgement says the daemon behind it knows the report, and
-// while a connection that does not is up, the reason it cannot carry one. An older acknowledgement
-// carries no kill reports.
-func (m *manager) reportCarrier() (*shimwire.Writer, string) {
-	if m.reportWriter == nil || m.reportsCarried {
-		return m.reportWriter, ""
-	}
-	if m.cfg.runsGuest() {
-		return nil, "this connection's acknowledgement carries no kernelKills, so the daemon behind it may not know the report"
-	}
-	return nil, "this connection's acknowledgement carries no memory guard settings, so the daemon behind it may not know the report"
-}
-
-// reportRefuses is the role's queue's check of each report against the connection its carrier
-// gives (newRoleReports), which the queue calls under mu with the carrier. A report of the role's
-// agent (shimwire.MemoryKillCauseGuardAgent) goes only on a connection whose own acknowledgement
-// carried AgentKills: a daemon built before that cause refuses it
+// reportCarrier is the role's queue's carrier (newRoleReports), which the queue calls under mu
+// with its head: the role's connection where its acknowledgement says the daemon behind it knows
+// the report, and while a connection that does not is up, the reason it cannot carry one, which
+// holds for every report. An older acknowledgement carries no kill reports.
+//
+// A report of the role's agent (shimwire.MemoryKillCauseGuardAgent) goes only on a connection
+// whose own acknowledgement carried AgentKills: a daemon built before that cause refuses it
 // (shimwire.LauncherMemoryKill.Validate) and would tell the role nothing. On any other connection
-// it is dropped, with the line every report dropped for its connection's acknowledgement has, and
-// the reports behind it that the connection carries still go. Each report is checked against the
-// connection that sends it, so one queued across a reconnect goes by the new connection's
-// acknowledgement.
-func (m *manager) reportRefuses(report shimwire.LauncherMemoryKill) string {
-	if report.Cause == shimwire.MemoryKillCauseGuardAgent && !m.reportsAgentKills {
-		return "this connection's acknowledgement carries no agentKills, so the daemon behind it may not know the report"
+// it is dropped alone (headOnly), with the line every report dropped for its connection's
+// acknowledgement has, and the reports behind it that the connection carries still go. Each
+// report is checked against the connection that sends it, so one queued across a reconnect goes
+// by the new connection's acknowledgement.
+func (m *manager) reportCarrier(head shimwire.LauncherMemoryKill) (writer *shimwire.Writer, reason string, headOnly bool) {
+	switch {
+	case m.reportWriter == nil:
+		return nil, "", false
+	case !m.reportsCarried && m.cfg.runsGuest():
+		return nil, "this connection's acknowledgement carries no kernelKills, so the daemon behind it may not know the report", false
+	case !m.reportsCarried:
+		return nil, "this connection's acknowledgement carries no memory guard settings, so the daemon behind it may not know the report", false
+	case head.Cause == shimwire.MemoryKillCauseGuardAgent && !m.reportsAgentKills:
+		return nil, "this connection's acknowledgement carries no agentKills, so the daemon behind it may not know the report", true
 	}
-	return ""
+	return m.reportWriter, "", false
 }
 
 // newNoRoleReports builds the pod's shared queue for shimwire.LauncherMemoryKill.NoRole reports
@@ -913,17 +900,18 @@ func (m *manager) reportRefuses(report shimwire.LauncherMemoryKill) string {
 func newNoRoleReports(managers []*manager, logf func(format string, args ...any)) *killReportQueue {
 	return &killReportQueue{
 		label:   noRoleReportLabel,
-		carrier: func() (*shimwire.Writer, string) { return noRoleCarrier(managers) },
+		carrier: func(shimwire.LauncherMemoryKill) (*shimwire.Writer, string, bool) { return noRoleCarrier(managers) },
 		logf:    logf,
 		wake:    make(chan struct{}, 1),
 		mu:      new(sync.Mutex),
 	}
 }
 
-// noRoleCarrier is the carrier of the pod's queue of no role (newNoRoleReports): the first
-// connection of managers that knows reports of no role, or the reason to drop the reports where
-// connections are up but none knows them. With no connection up it gives no reason.
-func noRoleCarrier(managers []*manager) (*shimwire.Writer, string) {
+// noRoleCarrier is the carrier of the pod's queue of no role (newNoRoleReports), whose answer is
+// the same for every head: the first connection of managers that knows reports of no role, or the
+// reason to drop the reports where connections are up but none knows them, which holds for every
+// report. With no connection up it gives no reason.
+func noRoleCarrier(managers []*manager) (*shimwire.Writer, string, bool) {
 	up := false
 	for _, m := range managers {
 		m.mu.Lock()
@@ -933,12 +921,12 @@ func noRoleCarrier(managers []*manager) (*shimwire.Writer, string) {
 			continue
 		}
 		if noRole {
-			return writer, ""
+			return writer, "", false
 		}
 		up = true
 	}
 	if up {
-		return nil, "no connection's acknowledgement says the daemon behind it knows a report of a process of no role (noRoleKills)"
+		return nil, "no connection's acknowledgement says the daemon behind it knows a report of a process of no role (noRoleKills)", false
 	}
-	return nil, ""
+	return nil, "", false
 }

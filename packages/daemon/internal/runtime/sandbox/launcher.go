@@ -691,12 +691,9 @@ func (d *launchers) earlierRestoreReport(s *launcherSession, report shimwire.Lau
 
 // memoryKilled forwards one shimwire.LauncherMemoryKill frame from launcherSession s to the
 // daemon (see shimwire.LauncherMemoryKill and shimwire.LauncherHelloAck for framing, Cause,
-// NoRole and ack capability rules): the launcher sends a report of a process of no role (NoRole)
-// only on a connection whose acknowledgement carried NoRoleKills, and a report of the role's own
-// agent the guard ended (shimwire.MemoryKillCauseGuardAgent) only where it carried AgentKills. The
-// report is forwarded whole, its cause included, which chooses the note the role is told, for
-// workflow's memoryGuardKill and admit's keepSignalFacts; no cause the frame's own rule takes is
-// filtered here.
+// NoRole and ack capability rules). The report is forwarded whole, its cause included, which
+// chooses the note the role is told, for workflow's memoryGuardKill and admit's keepSignalFacts;
+// no cause the frame's own rule takes is filtered here.
 //
 // The issue, the role and the pod the kill is credited to are the session's own, as the hello's
 // authentication bound them (launcherCredential), and never anything the frame says: a launcher

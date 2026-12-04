@@ -445,6 +445,10 @@ const (
 	MemoryKillCauseKernelProtected MemoryKillCause = "kernel-protected"
 )
 
+// MemoryKillCauses is every MemoryKillCause, in the order they are declared: the causes
+// LauncherMemoryKill.Validate takes.
+var MemoryKillCauses = []MemoryKillCause{MemoryKillCauseGuard, MemoryKillCauseGuardAgent, MemoryKillCauseKernel, MemoryKillCauseKernelProtected}
+
 // MemoryKillExecutableBytes is the most bytes of a process's name a launcher_memory_kill carries:
 // a base name on Linux is at most 255 bytes, so the bound holds whole any name that needs no
 // escape, and it bounds what one report puts into a role's note whatever its sender wrote.
@@ -1829,8 +1833,7 @@ func (f LauncherMemoryKill) Validate() error {
 		return fmt.Errorf("%w: launcher_memory_kill carries no limitBytes", ErrMalformedFrame)
 	case len(f.Executable) > MemoryKillExecutableBytes:
 		return fmt.Errorf("%w: launcher_memory_kill executable is %d bytes, limit %d", ErrMalformedFrame, len(f.Executable), MemoryKillExecutableBytes)
-	case f.Cause != MemoryKillCauseGuard && f.Cause != MemoryKillCauseGuardAgent && f.Cause != MemoryKillCauseKernel &&
-		f.Cause != MemoryKillCauseKernelProtected:
+	case !slices.Contains(MemoryKillCauses, f.Cause):
 		return fmt.Errorf("%w: launcher_memory_kill cause is %q, not %q, %q, %q or none",
 			ErrMalformedFrame, f.Cause, MemoryKillCauseGuardAgent, MemoryKillCauseKernel, MemoryKillCauseKernelProtected)
 	case f.NoRole && f.Cause == MemoryKillCauseGuardAgent:

@@ -84,9 +84,9 @@ func (a *Admission) deadlineRuns(ctx context.Context, tx pgx.Tx, fact intake.Sig
 	return runs, early, nil
 }
 
-// commitDeadline writes the project's one deadline of admission by signals. Its doc is the
-// one statement of the rules of the deadline, its timer and the pause; every other comment points
-// here.
+// commitDeadline writes the project's one deadline of admission by signals. Its doc is the one
+// statement of the rules of the deadline, its timer and the deadline of a paused project; every
+// other comment points here.
 //
 // The deadline is the moment the earliest series with a limit would next cross it with no new
 // event, computed from the inputs as the fact leaves them (reading, LiveReading.Deadline), and

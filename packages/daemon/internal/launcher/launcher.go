@@ -488,7 +488,7 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	// a daemon that sends guard settings and no KernelKills, as one from before the controller's
 	// pod ran in a microVM answers the controller, would tell a role of the kernel's kill in the
 	// guard's words. A report of this role's agent goes only where the acknowledgement carried
-	// AgentKills too (newRoleReports). The pod's reports of processes of no role may go on it too
+	// AgentKills too (reportCarrier). The pod's reports of processes of no role may go on it too
 	// where the acknowledgement carried NoRoleKills as well (noRoleReports): a daemon without it
 	// would tell this role of a kill that was not its own.
 	carried := ack.MemoryGuard != nil
@@ -973,8 +973,6 @@ type manager struct {
 	// memoryReports queues this role's unsent kill reports (newRoleReports); reportWriter,
 	// reportsCarried, reportsNoRole and reportsAgentKills track the active connection and its ack
 	// capabilities (see openMemoryReports and shimwire.LauncherHelloAck), all guarded by mu.
-	// reportsAgentKills is whether that connection's acknowledgement carried AgentKills, which a
-	// report of the role's agent needs besides.
 	memoryReports     killReportQueue
 	reportWriter      *shimwire.Writer
 	reportsCarried    bool
