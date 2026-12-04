@@ -725,16 +725,39 @@ export function judgeLive(tabs: readonly LiveTab[]): GroupVerdict {
 // ---------------------------------------------------------------------------------------------
 // sign-in
 
+/** The span of the signed-out clock the bound of the settled signed-out tabs holds over. */
+export const SIGNED_OUT_CLOCK_MS = 5 * 60_000;
+
+/** Why the signed-out clock's run stopped before its 5 minutes: every settled tab's count passed
+ *  the measure's cap, or the run's real time ran out. */
+export type SignedOutStop = "cap" | "real time";
+
+const SIGNED_OUT_STOPS: Readonly<Record<SignedOutStop, string>> = {
+  cap: "the cap",
+  "real time": "the real-time bound",
+};
+
 /** The sign-in step's counts: in a context of two tabs at `/`, the `/auth/whoami` requests of each
  *  tab for each change of sign-in; then the requests of two settled signed-out tabs while a third
- *  opens and the clocks run 5 minutes. */
+ *  opens and the clocks run 5 minutes, or until the run stops early. */
 export interface SignInSteps {
   readonly changes: readonly { readonly change: string; readonly whoamiByTab: readonly number[] }[];
+  /** Each settled signed-out tab's requests since the third tab opened, counted when the run of
+   *  the clock stopped, or once its 5 minutes ran. */
   readonly settledSignedOutWhoami: readonly number[];
+  /** How much of `SIGNED_OUT_CLOCK_MS` the clock ran in whole steps; a step the run gave up on
+   *  counts none of its time. */
+  readonly signedOutClockMs: number;
+  /** Why the run stopped early, or null where the clock ran the whole 5 minutes. */
+  readonly signedOutStop: SignedOutStop | null;
 }
 
 /** The `sign-in` group: each tab sends at most 1 `/auth/whoami` for each change; the two settled
- *  signed-out tabs send 0 while a third opens. UNKNOWN where neither tab sent one for a change. */
+ *  signed-out tabs send 0 while a third opens. UNKNOWN where neither tab sent one for a change. A
+ *  run of the signed-out clock that stopped early is no UNKNOWN where a tab counted requests: the
+ *  bound is 0, so that tab's count is a breach of at least that count, which names where the clock
+ *  stopped and why. A tab that counted none in a run that stopped early is UNKNOWN, since its 5
+ *  minutes were not observed and nothing broke its bound. */
 export function judgeSignIn(steps: SignInSteps): GroupVerdict {
   const breaches: Breach[] = [];
   const unknowns: GroupUnknown[] = [];
@@ -755,16 +778,23 @@ export function judgeSignIn(steps: SignInSteps): GroupVerdict {
       }
     });
   }
+  const stop = steps.signedOutStop;
+  const ran = `${steps.signedOutClockMs / 1000} s of ${SIGNED_OUT_CLOCK_MS / 1000} s`;
   steps.settledSignedOutWhoami.forEach((count, tab) => {
-    if (count > 0) {
-      breaches.push(
-        breach(
-          "sign-in",
-          null,
-          `settled signed-out tab ${tab + 1} while a third opened: /auth/whoami requests`,
-          count
-        )
-      );
+    const what = `settled signed-out tab ${tab + 1} while a third opened`;
+    if (stop !== null && count === 0) {
+      unknowns.push({
+        classType: null,
+        group: "sign-in",
+        page: null,
+        why: `${what}: no /auth/whoami request in the ${ran} the clock ran before ${SIGNED_OUT_STOPS[stop]} stopped it, so its 5 minutes were not observed`,
+      });
+    } else if (count > 0) {
+      const why =
+        stop === null
+          ? `${what}: /auth/whoami requests`
+          : `${what}: /auth/whoami requests, at least ${count} (the clock stopped at ${ran}: ${SIGNED_OUT_STOPS[stop]})`;
+      breaches.push(breach("sign-in", null, why, count));
     }
   });
   return verdict("sign-in", breaches, unknowns);

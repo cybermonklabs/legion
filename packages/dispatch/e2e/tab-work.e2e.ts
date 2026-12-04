@@ -66,6 +66,8 @@ import {
   type PollsTab,
   type RequestsWindow,
   readJudgment,
+  SIGNED_OUT_CLOCK_MS,
+  type SignedOutStop,
   type SignInSteps,
   TAB_WORK_GROUPS,
 } from "./tab-work/bounds";
@@ -149,6 +151,20 @@ const QUIET_MS = 300;
  *  lost sign-in waits at most 30 s (`SIGN_IN_CHECK_MS`, web/src/api/live-socket.ts), and a
  *  reconnect spreads over 2 s more. */
 const SIGN_IN_SPAN_MS = 35_000;
+
+/** The step the signed-out clock's 5 minutes run in: the steps that returned say how much of the
+ *  clock ran where the run stopped early. */
+const SIGNED_OUT_STEP_MS = 5_000;
+
+/** The `/auth/whoami` requests since the third tab opened past which, once every settled signed-out
+ *  tab is past it, the run stops: the bound is 0, so any count past the cap is the same breach and
+ *  counting further proves nothing. */
+const SIGNED_OUT_WHOAMI_CAP = 1_000;
+
+/** The real time the signed-out clock's 5 minutes may take before the run stops: the step must
+ *  return for the measure to write its verdict, and a tab that sends requests without a pause is
+ *  past the cap long before, so this bound stops a run whose clock hangs on anything else. */
+const SIGNED_OUT_REAL_MS = 180_000;
 
 /** How long each step of the pages' load may take: at `production-10x` the issue page's reads of
  *  A's references and asks keep its main thread busy for about 80 s a render pass, so the load
@@ -357,6 +373,7 @@ function signInTracker() {
   const inFlight = new Set<Request>();
   let lastActivity = Date.now();
   const whoami = new Map<Page, number>();
+  const onWhoami = new Set<() => void>();
   const track = (page: Page) => {
     whoami.set(page, 0);
     page.on("request", (request) => {
@@ -366,7 +383,9 @@ function signInTracker() {
       // assets and fonts say nothing of it.
       if (!/^\/(api|auth)\//u.test(url.pathname)) return;
       inFlight.add(request);
-      if (url.pathname === "/auth/whoami") whoami.set(page, (whoami.get(page) ?? 0) + 1);
+      if (url.pathname !== "/auth/whoami") return;
+      whoami.set(page, (whoami.get(page) ?? 0) + 1);
+      for (const heard of onWhoami) heard();
     });
     const end = (request: Request) => {
       lastActivity = Date.now();
@@ -409,11 +428,64 @@ function signInTracker() {
       return false;
     }
   };
-  return { quietWithin, settle, track, whoami: (page: Page) => whoami.get(page) ?? 0 };
+  /** Resolves once `holds` holds, read now and again at each `/auth/whoami` request of a tracked
+   *  tab, so that a run of the clock can race it while its `runFor` does not return. */
+  const whenWhoami = (holds: () => boolean) => {
+    const held = Promise.withResolvers<void>();
+    const check = () => {
+      if (!holds()) return;
+      onWhoami.delete(check);
+      held.resolve();
+    };
+    onWhoami.add(check);
+    check();
+    return held.promise;
+  };
+  return {
+    quietWithin,
+    settle,
+    track,
+    whenWhoami,
+    whoami: (page: Page) => whoami.get(page) ?? 0,
+  };
+}
+
+/** Runs `context`'s clock over `SIGNED_OUT_CLOCK_MS` in steps of `SIGNED_OUT_STEP_MS`, and stops
+ *  early once `passedCap` resolves or `SIGNED_OUT_REAL_MS` of real time has run, inside a step as
+ *  well as between two: a signed-out tab that asks `/auth/whoami` without a pause can keep a
+ *  step's `runFor` from returning at all. Answers how much of the clock ran in steps that returned,
+ *  and why the run stopped, or null where it ran the whole 5 minutes. */
+async function runSignedOutClock(
+  context: BrowserContext,
+  passedCap: Promise<void>
+): Promise<{ clockMs: number; stop: SignedOutStop | null }> {
+  const capped = passedCap.then((): SignedOutStop => "cap");
+  const outOfTime = Promise.withResolvers<SignedOutStop>();
+  // The measure's own bound on the run's real time: a clock that never returns would hold the row
+  // and the verdict it writes, and the bound stops it there.
+  const timer = setTimeout(() => outOfTime.resolve("real time"), SIGNED_OUT_REAL_MS);
+  try {
+    let clockMs = 0;
+    while (clockMs < SIGNED_OUT_CLOCK_MS) {
+      const step = context.clock.runFor(SIGNED_OUT_STEP_MS);
+      const stop = await Promise.race([step.then(() => null), capped, outOfTime.promise]);
+      if (stop !== null) {
+        // The step given up on still runs in the pages, and the context's close ends it with a
+        // rejection that nothing waits for.
+        step.catch(() => undefined);
+        return { clockMs, stop };
+      }
+      clockMs += SIGNED_OUT_STEP_MS;
+    }
+    return { clockMs, stop: null };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** The sign-in step, in contexts of its own: two tabs of the reader at `/` across three changes,
- *  then two settled signed-out tabs while a third opens and their clocks run 5 minutes. */
+ *  then two settled signed-out tabs while a third opens and their clocks run 5 minutes, or until
+ *  every settled tab is past `SIGNED_OUT_WHOAMI_CAP` or the run's real time is spent. */
 async function signInStep(browser: Browser, subjects: Subjects): Promise<SignInSteps> {
   const tracker = signInTracker();
   const changes: { change: string; whoamiByTab: number[] }[] = [];
@@ -467,14 +539,24 @@ async function signInStep(browser: Browser, subjects: Subjects): Promise<SignInS
     }
     await tracker.quietWithin(10_000);
     const from = settled.map((page) => tracker.whoami(page));
+    const counted = () => settled.map((page, at) => tracker.whoami(page) - (from[at] ?? 0));
     const third = tracker.track(await signedOut.newPage());
     await third.goto("/");
     await expect(third.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
-    await signedOut.clock.runFor(5 * 60_000);
+    const run = await runSignedOutClock(
+      signedOut,
+      tracker.whenWhoami(() => counted().every((count) => count > SIGNED_OUT_WHOAMI_CAP))
+    );
+    // A run that stopped early leaves its last step running in the pages, so its counts are the
+    // ones at the stop; a whole run's counts take in, as they land, the requests its last step
+    // started.
+    const atStop = run.stop === null ? null : counted();
     await tracker.quietWithin(10_000);
     return {
       changes,
-      settledSignedOutWhoami: settled.map((page, at) => tracker.whoami(page) - (from[at] ?? 0)),
+      settledSignedOutWhoami: atStop ?? counted(),
+      signedOutClockMs: run.clockMs,
+      signedOutStop: run.stop,
     };
   } finally {
     await signedOut.close();

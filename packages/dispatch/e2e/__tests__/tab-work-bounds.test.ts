@@ -21,6 +21,7 @@ import {
   ownerIssueRead,
   ownerOfRead,
   type RequestsWindow,
+  SIGNED_OUT_CLOCK_MS,
   TAB_WORK_GROUPS,
 } from "../tab-work/bounds";
 import { API_OPERATIONS } from "../tab-work/reads";
@@ -540,6 +541,8 @@ describe("sign-in", () => {
       change,
       whoamiByTab: counts[at] ?? [],
     }));
+  /** A run of the signed-out clock that ran its whole 5 minutes. */
+  const whole = { signedOutClockMs: SIGNED_OUT_CLOCK_MS, signedOutStop: null };
 
   test("pass: at most one /auth/whoami of each tab for each change, and none of the settled signed-out tabs", () => {
     expect(
@@ -550,6 +553,7 @@ describe("sign-in", () => {
           [1, 0],
         ]),
         settledSignedOutWhoami: [0, 0],
+        ...whole,
       }).breaches
     ).toEqual([]);
   });
@@ -562,6 +566,7 @@ describe("sign-in", () => {
         [1, 1],
       ]),
       settledSignedOutWhoami: [0, 3],
+      ...whole,
     });
     expect(verdict.breaches.map((item) => [item.why, item.count])).toEqual([
       ["tab 1 when alice signs out: /auth/whoami requests", 2],
@@ -577,9 +582,79 @@ describe("sign-in", () => {
         [1, 1],
       ]),
       settledSignedOutWhoami: [0, 0],
+      ...whole,
     });
     expect(verdict.unknowns.map((item) => item.why)).toEqual([
       "neither tab sent a /auth/whoami when alice signs out",
+    ]);
+  });
+
+  // The run of the signed-out clock stops early at the cap or at its real-time bound, so that a
+  // tab that asks without a pause cannot keep the measure from writing its verdict.
+
+  test("a whole run: each settled tab's count is a breach of that count, as before", () => {
+    const verdict = judgeSignIn({
+      changes: changes([
+        [1, 1],
+        [1, 1],
+        [1, 1],
+      ]),
+      settledSignedOutWhoami: [23, 24],
+      ...whole,
+    });
+    expect(verdict.breaches.map((item) => [item.why, item.count])).toEqual([
+      ["settled signed-out tab 1 while a third opened: /auth/whoami requests", 23],
+      ["settled signed-out tab 2 while a third opened: /auth/whoami requests", 24],
+    ]);
+    expect(verdict.unknowns).toEqual([]);
+  });
+
+  test("a run stopped at the cap: each count is a breach of at least that count, naming where the clock stopped and why", () => {
+    const verdict = judgeSignIn({
+      changes: changes([
+        [1, 1],
+        [1, 1],
+        [1, 1],
+      ]),
+      settledSignedOutWhoami: [1001, 1004],
+      signedOutClockMs: 35_000,
+      signedOutStop: "cap",
+    });
+    expect(verdict.breaches.map((item) => [item.why, item.count])).toEqual([
+      [
+        "settled signed-out tab 1 while a third opened: /auth/whoami requests, at least 1001 (the clock stopped at 35 s of 300 s: the cap)",
+        1001,
+      ],
+      [
+        "settled signed-out tab 2 while a third opened: /auth/whoami requests, at least 1004 (the clock stopped at 35 s of 300 s: the cap)",
+        1004,
+      ],
+    ]);
+    expect(verdict.unknowns).toEqual([]);
+  });
+
+  test("a run stopped by real time: a tab that sent none is UNKNOWN, and one that sent some is a breach of at least its count", () => {
+    const verdict = judgeSignIn({
+      changes: changes([
+        [1, 1],
+        [1, 1],
+        [1, 1],
+      ]),
+      settledSignedOutWhoami: [0, 640],
+      signedOutClockMs: 120_000,
+      signedOutStop: "real time",
+    });
+    expect(verdict.unknowns.map((item) => [item.group, item.why])).toEqual([
+      [
+        "sign-in",
+        "settled signed-out tab 1 while a third opened: no /auth/whoami request in the 120 s of 300 s the clock ran before the real-time bound stopped it, so its 5 minutes were not observed",
+      ],
+    ]);
+    expect(verdict.breaches.map((item) => [item.why, item.count])).toEqual([
+      [
+        "settled signed-out tab 2 while a third opened: /auth/whoami requests, at least 640 (the clock stopped at 120 s of 300 s: the real-time bound)",
+        640,
+      ],
     ]);
   });
 });
