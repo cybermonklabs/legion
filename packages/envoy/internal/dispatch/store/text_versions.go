@@ -214,9 +214,28 @@ const textVersionsStartQuery = `select clock_timestamp(), current_setting('trans
 // above it, which the fill has not written. Both are read in one statement and so one snapshot,
 // where every id above the cursor is at most the newest one, so the bound on the ids, which keeps
 // the read to the window's rows whatever the plan, leaves no event out.
+//
+// The events above the cursor are read in a subquery the planner does not flatten, `offset 0`
+// (the fence dispatch/access uses too), so the aggregate reads the primary key's range
+// ($1, $1 + $2] alone, at most textVersionsFillWindow rows. Over the table itself, as the
+// statement was first written, Postgres plans min(created_at) as `order by created_at limit 1`
+// over events_created_at (planagg.c). The plan at risk is the generic one pgx's cached statement
+// settles on: knowing no value of the range, the planner prices that read as a hit within a few
+// entries of the index, and for a cursor near the newest event it reads the index from its
+// start. On production, 2,032,162 events, read on 2026-12-04, the statement written without the
+// fence read events_pkey with its values at the fill's cursor (8 blocks;
+// dispatch://INFRA-7788/artifact/infra-7788-text-versions-out-txt). Run with each parameter as a
+// scalar subquery, which Postgres plans as an unknown value as it does a generic plan's
+// parameter, it read 8,914 blocks in 108 ms through events_created_at, and this one 17 blocks in
+// 0.13 ms through events_pkey
+// (dispatch://INFRA-7788/artifact/infra-7788-text-versions-generic-out-txt); Query Insights gave
+// the first 8,527 blocks and 119.8 ms a call, so production runs its generic plan.
+// TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey holds the plan.
 const textVersionsUnwrittenQuery = `
 select n.near,
-       case when n.near then (select min(e.created_at) from public.events e where e.id > $1 and e.id <= $1 + $2) end
+       case when n.near then (select min(w.created_at)
+                                from (select e.created_at from public.events e
+                                       where e.id > $1 and e.id <= $1 + $2 offset 0) w) end
   from (select coalesce(max(id), 0) between $1 and $1 + $2 as near from public.events) n`
 
 // textVersionsReachMargin is the margin the keyword table's reach stays before T0
