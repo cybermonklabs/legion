@@ -320,7 +320,8 @@ installation the list no longer holds is forgotten with them. A reading that fai
 last minute still counts as that minute's reading, so a failing installation is read once there
 rather than pass after pass. An installation that a secondary limit holds, because GitHub
 answered one of the daemon's calls with that installation's token with one, is sent nothing for
-the full wait GitHub names in `Retry-After`, or for one minute if GitHub names no wait.
+the full wait GitHub names: `Retry-After`, else until `x-ratelimit-reset` when the answer has no
+requests remaining, else one minute.
 Its line carries the hold as its `error`. A primary limit holds no reading, since its refusal still
 names the spent counter. A line's `error` holds at most 1,024 bytes: a longer one, such as a refusal carrying
 GitHub's whole body, is cut at a whole character and ends with the length it was cut from. Each

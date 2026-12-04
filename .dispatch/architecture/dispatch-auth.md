@@ -41,7 +41,8 @@ Token mint responses, polled reads and pages of pull request commits have 16 MiB
 
 `githubrate.ClassifyLimit` treats a REST `429` as a limit.
 It treats a `403` as a limit only with `Retry-After`, an exhausted primary budget, or wording about a rate limit or abuse detection.
-`githubrate.LimitWait` uses `Retry-After` in seconds or as an HTTP date, then the reset time for a primary limit, then one minute.
+GitHub's words name the kind first: a body that names a secondary rate limit or an abuse detection mechanism is a secondary limit, even when `x-ratelimit-remaining` is `0`.
+`githubrate.LimitWait` uses `Retry-After` in seconds or until its HTTP date, then `x-ratelimit-reset` when `x-ratelimit-remaining` is `0`, whatever the kind, then one minute.
 It does not cap the wait at one hour.
 The client and the counter use the same classifier.
 
