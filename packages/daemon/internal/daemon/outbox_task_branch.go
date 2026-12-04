@@ -50,7 +50,9 @@ func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubre
 // runs again changes nothing. A merge GitHub refuses as a conflict is no refusal: the branch stands
 // on the needs that joined. Each start of the task queues the row (workflow's Engine.start), the
 // first and a start again, so a need a later version gave a stopped task is joined into its branch
-// when it starts again. Once its merges end, the end of the join is applied as a fact
+// when it starts again. A task none of whose steps implements then gets its pull request from
+// Legion, where its branch holds work its base lacks (openTaskPullRequest), since no step of it
+// opens one. Once its merges end, the end of the join is applied as a fact
 // (intake.TaskJoined, joined) at the row's own generation, naming the branch, the needs it joined,
 // each need GitHub refused as a conflict and whether the join branch merged into the task's branch
 // (joinBranch): the workflow writes those on the task, for its first step to repair, and starts the
@@ -118,8 +120,54 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 	if err != nil {
 		return fmt.Errorf("make the branch %s of task %s of %s: %w", branch, task.Task, issue.Key, err)
 	}
+	if !stored.Implements(task.Task) {
+		base, err := stored.BaseOf(issue, task.Task)
+		if err != nil {
+			return err
+		}
+		if err := r.openTaskPullRequest(ctx, issue, task.Task, branch, base); err != nil {
+			return fmt.Errorf("open the pull request of task %s of %s, which no step of it implements: %w", task.Task, issue.Key, err)
+		}
+	}
 	return r.joined(ctx, row, intake.TaskJoined{Issue: issue.Key, Generation: payload.Generation, Task: task.Task, Branch: branch, Needs: task.Needs,
 		Conflicts: conflicts, Unmerged: unmerged, Attempt: payload.Attempt})
+}
+
+// openTaskPullRequest opens the pull request of task of issue, on branch against base
+// (record.StoredPlan.BaseOf), as branchClient makes each write of a branch, within
+// branchRowTimeout: the pull request of a task none of whose steps implements, which no step
+// opens. It is opened once the join leaves branch holding a commit base lacks
+// (githubrest.Comparison.AheadBy above 0, whatever the compare's status: ahead, or diverged once
+// base moved on after the task's needs started), with the title `<KEY>: <task id>` and a body
+// holding the line `Dispatch: <KEY>`, as an implementer's does. A branch that holds nothing base
+// lacks gets none, no error and no commit, and a pull request open on branch already is kept
+// (ghbranch.OpenPullRequest), so a row that runs again opens none. It runs after the check of the
+// row's attempt (taskBranch), so a row of an attempt the task left opens nothing.
+func (r *outbox) openTaskPullRequest(ctx context.Context, issue record.Issue, task, branch, base string) error {
+	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
+	defer cancel()
+	github, repo, err := r.branchClient(ctx, issue)
+	if err != nil {
+		return err
+	}
+	comparison, err := github.Compare(ctx, base, branch)
+	if err != nil {
+		return fmt.Errorf("compare %s with %s on %s: %w", branch, base, repo, err)
+	}
+	if comparison.AheadBy <= 0 {
+		r.log.Info("outbox task branch holds nothing its base lacks; no pull request opened", "issue", issue.Key, "task", task,
+			"branch", branch, "base", base, "status", comparison.Status)
+		return nil
+	}
+	body := fmt.Sprintf("No step of task %s of %s implements, so Legion opened this pull request for the work its branch holds.\n\nDispatch: %s",
+		task, issue.Key, issue.Key)
+	number, err := ghbranch.OpenPullRequest(ctx, github, repo, branch, base, fmt.Sprintf("%s: %s", issue.Key, task), body, r.privateNameRules)
+	if err != nil {
+		return err
+	}
+	r.log.Info("outbox opened the pull request of a task no step of which implements", "issue", issue.Key, "task", task,
+		"branch", branch, "base", base, "pullRequest", number)
+	return nil
 }
 
 // joined applies fact, the end of the join row made (intake.TaskJoined), through the outbox's

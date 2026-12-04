@@ -428,7 +428,7 @@ func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 	}
 	merging, _ := p.MergingTask()
 	switch {
-	case len(task.Needs) == 0 || id == merging || !p.implements(id):
+	case len(task.Needs) == 0 || id == merging || !p.Implements(id):
 		return issue.DefaultBranch, nil
 	case len(task.Needs) == 1:
 		return first.BranchOf(issue.Key), nil
@@ -437,8 +437,10 @@ func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 	}
 }
 
-// implements reports whether the task has a step of type implementation.
-func (p StoredPlan) implements(id string) bool {
+// Implements reports whether the task has a step of type implementation: the step that opens the
+// task's pull request. A task with no such step gets its pull request from Legion (the daemon's
+// openTaskPullRequest).
+func (p StoredPlan) Implements(id string) bool {
 	return slices.ContainsFunc(p.Steps[id], func(step PlanStep) bool { return step.Type == plan.TypeImplementation })
 }
 
