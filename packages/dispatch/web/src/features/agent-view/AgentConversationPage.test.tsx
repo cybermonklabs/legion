@@ -25,7 +25,18 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 
-import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
+import { agentsPage } from "../../__tests__/fake-answers/agents";
+import { asksPage } from "../../__tests__/fake-answers/asks";
+import { whoami } from "../../__tests__/fake-answers/auth";
+import { jump, onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
+import {
+  failTransport,
+  type ReceivedRequest,
+  received,
+  serve,
+  serveHeld,
+  serveRouterRefusal,
+} from "../../__tests__/fake-server";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import {
   errorFrame,
@@ -34,6 +45,7 @@ import {
   installFakeLiveSockets,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { emptyPage } from "../../__tests__/network";
 import { answerAgentMessages, answerAgentStates } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, ApiError, api, NetworkError } from "../../api/client";
@@ -45,14 +57,8 @@ import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { documentRow } from "../refs/reference-fixture";
 import { Sidebar } from "../sidebar/Sidebar";
-import {
-  KEYED_SEND_ATTEMPT_MS,
-  SEND_DEADLINE_MS,
-  SendStoppedError,
-  stoppedWriteNote,
-} from "../writes/keyed-write";
+import { KEYED_SEND_ATTEMPT_MS, SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
-import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import {
   AgentConversationPage,
   LEFT_LIST_TEXT,
@@ -334,6 +340,70 @@ interface LiveView {
   respond: (responding: boolean) => void;
   storeThread: (messages: AgentMessageV2[]) => Promise<void>;
 }
+
+/** The messages to SESSION Dispatch received, each attempt one, in order. */
+function sessionSends(): ReceivedRequest[] {
+  return received({ method: "post", route: "/api/v2/agents/{session_id}/messages" });
+}
+
+/**
+ * SESSION's live view beside the navigation, signed in as sami, with every answer Dispatch's
+ * own: SESSION the one live session, taking Aside, BTW and Send, with no mark of sami's, no ask
+ * and no pinned issue, and its conversation as Dispatch stores it - none at first, then each
+ * message Dispatch takes, as it answered it. The relayed stream answers `replay` when given, and
+ * then stays open.
+ */
+function renderServedLiveView(replay?: AgentStreamFrame[]): QueryClient {
+  const thread: AgentMessageV2[] = [];
+  serve("get", "/auth/whoami", whoami({ login: "sami" }));
+  serve("get", "/api/v2/agents", agentsPage({ items: [agent], total: 1 }));
+  serve("get", "/api/v2/agents/{session_id}/messages", () => ({
+    ...emptyPage,
+    items: thread,
+    total: thread.length,
+  }));
+  serve("post", "/api/v2/agents/{session_id}/messages", ({ body }) => {
+    const sent = message(`sent-${thread.length + 1}`, body.body);
+    thread.unshift(stored(sent));
+    return sent;
+  });
+  serve("get", "/api/v2/asks", asksPage());
+  serve("get", "/api/v2/issues", emptyPage);
+  const queryClient = newClient();
+  renderPage(queryClient, SESSION, true);
+  if (replay !== undefined) {
+    const socket = sockets.latest();
+    act(() => socket.open());
+    answer(socket, replay);
+  }
+  return queryClient;
+}
+
+/** Dispatch down: every message to SESSION is refused 503 before any route runs. */
+function serveDispatchDown(): void {
+  serveRouterRefusal("post", `/api/v2/agents/${SESSION}/messages`, "DATABASE_UNAVAILABLE", {
+    error: "the server is down",
+  });
+}
+
+/** Moves the held clock 100 ms each turn of the event loop until `done`. An answer of the fake
+ *  server reaches the page only on the loop's own turns, which a held clock does not move, so a
+ *  failing send's attempts end, and the waits between them start, within a turn of when they
+ *  would. */
+async function onTheClock(done: () => boolean, what: string): Promise<void> {
+  let moved = 0;
+  await onRealTurns(done, what, {
+    each: () => {
+      act(() => jest.advanceTimersByTime(100));
+      moved += 100;
+    },
+    state: () => `the clock moved ${moved} ms`,
+  });
+}
+
+/** What a send says once it is past its deadline: it is still being tried under its key. */
+const STILL_SENDING =
+  "Still sending — Dispatch has not confirmed it yet. It keeps trying, and the message is delivered once.";
 
 /** The agent registry's next read, as the shell's poller makes it every 15 s: `agents` the live
  *  sessions it lists, or the Error it fails with. */
@@ -1045,14 +1115,12 @@ async function renderSendingView(): Promise<void> {
 // once. Past a send's deadline its turn says it is still being tried, with Stop trying, and Send
 // stays open.
 test("Send stays open with text while an earlier send is out or late, and each press is its own turn", async () => {
-  const answers: ReturnType<typeof Promise.withResolvers<Message>>[] = [];
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(() => {
-    const answer = Promise.withResolvers<Message>();
-    answers.push(answer);
-    return answer.promise;
-  });
-  spies.push(createAgentMessage);
-  await renderSendingView();
+  renderServedLiveView();
+  // Dispatch is out of reach until the first send is late: every attempt meets a lost
+  // connection. An attempt held from the press would go silent at `KEYED_SEND_ATTEMPT_MS` and be
+  // made again under its key all the same.
+  failTransport("post", "/api/v2/agents/{session_id}/messages", "failed fetch");
+  await modeSettled("steer");
 
   await onFakeClock(async () => {
     const user = userOnFakeClock();
@@ -1073,34 +1141,53 @@ test("Send stays open with text while an earlier send is out or late, and each p
     await user.click(sendButton());
     await tick(0);
     expect(screen.getAllByTestId("agent-send-held")).toHaveLength(2);
-    // In press order: the second waits while the first is being tried.
-    expect(createAgentMessage).toHaveBeenCalledTimes(1);
 
-    await jump(SEND_DEADLINE_MS);
+    await onTheClock(
+      () => screen.queryByRole("button", { name: "Stop trying" }) !== null,
+      "the first send late"
+    );
     const [late] = screen.getAllByTestId("agent-send-held");
-    expect(within(late as HTMLElement).getByRole("status").textContent).toBe(KEYED_SEND_LATE_TEXT);
+    expect(within(late as HTMLElement).getByRole("status").textContent).toBe(STILL_SENDING);
     expect(within(late as HTMLElement).getByRole("button", { name: "Stop trying" })).toBeTruthy();
+    // In press order: the second waits while the first is being tried, all five of its attempts
+    // under the one key its press minted.
+    const [firstAttempt] = sessionSends();
+    expect(sessionSends()).toEqual(
+      Array.from({ length: 5 }, () =>
+        expect.objectContaining({
+          body: { body: "try the other branch", delivery: "steer" },
+          idempotencyKey: firstAttempt?.idempotencyKey,
+        })
+      )
+    );
     await user.click(input);
     await user.paste("a third");
     expect(sendButton().getAttribute("aria-disabled")).toBeNull();
     await user.clear(input);
 
-    await act(async () => {
-      answers[0]?.resolve(message("sent", "try the other branch"));
-    });
-    await tick(0);
-    expect(createAgentMessage.mock.calls.map(([, sent]) => sent.body)).toEqual([
-      "try the other branch",
-      "and this",
-    ]);
-    await act(async () => {
-      answers[1]?.resolve(message("sent", "and this"));
-    });
-    await tick(0);
+    // Dispatch answers the first send's attempt after its deadline, and then the second send.
+    const firstAnswer = serveHeld("post", "/api/v2/agents/{session_id}/messages");
+    const secondAnswer = serveHeld("post", "/api/v2/agents/{session_id}/messages");
+    await onTheClock(() => sessionSends().length === 6, "the attempt after the deadline made");
+    await act(async () => firstAnswer.release(message("sent-1", "try the other branch")));
+    await onRealTurns(() => sessionSends().length === 7, "the second send made");
+    await act(async () => secondAnswer.release(message("sent-2", "and this")));
+    await onRealTurns(() => screen.queryByTestId("agent-send-held") === null, "both sends landed");
   });
-  expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument();
-  const [first, second] = sentKeys(createAgentMessage);
-  expect(second).not.toBe(first);
+  // Each press is one message under a key of its own, in press order.
+  const [first] = sessionSends();
+  const second = sessionSends().at(-1);
+  expect(sessionSends().map(({ body }) => body)).toEqual([
+    ...Array.from({ length: 6 }, () => ({ body: "try the other branch", delivery: "steer" })),
+    { body: "and this", delivery: "steer" },
+  ]);
+  expect(
+    sessionSends()
+      .slice(0, 6)
+      .map(({ idempotencyKey }) => idempotencyKey)
+  ).toEqual(Array.from({ length: 6 }, () => first?.idempotencyKey));
+  expect(second?.idempotencyKey).toEqual(expect.any(String));
+  expect(second?.idempotencyKey).not.toBe(first?.idempotencyKey);
 });
 
 // Dispatch's own refusal ends the send: the message stays on screen in its turn with the reason,
@@ -2429,48 +2516,55 @@ test("a refused switch shows the session's reason and the header keeps its value
 
 /** What the header says of a switch the reader stopped or whose key ran out: it may have reached
  *  the session, and picking again is a switch of its own, since the header offers no Retry. */
-const stoppedSwitch = stoppedWriteNote("the switch", "sent", {
-  anew: "Picking a model or thinking level again sends a new switch.",
-});
+const STOPPED_SWITCH =
+  "Dispatch has not confirmed the switch: it may have been sent. Picking a model or thinking level again sends a new switch.";
+
+/** The one switch to model-b every attempt carries, under the key its pick minted. */
+function switchAttempts() {
+  const [first] = sessionSends();
+  return sessionSends().map(() =>
+    expect.objectContaining({
+      body: { body: "/model anthropic/model-b", connected_only: true, delivery: "steer" },
+      idempotencyKey: first?.idempotencyKey,
+      params: { session_id: SESSION },
+    })
+  );
+}
 
 // A switch tried until Dispatch has forgotten its key is sent no more: the page says it may have
 // been sent and that picking again sends a new switch, and the pickers are the reader's again, to
 // send that new switch with.
 test("a switch whose key has run out says so, and frees the pickers", async () => {
-  const createAgentMessage = answerAgentMessages().mockRejectedValue(
-    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
-  );
-  spies.push(createAgentMessage);
-  await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
+  renderServedLiveView([settingsFrame(1), commandsFrame(2, SWITCHES)]);
+  serveDispatchDown();
+  await screen.findByRole("combobox", { name: "Model" });
 
   await onFakeClock(async () => {
     const user = userOnFakeClock();
     await user.selectOptions(picker("Model"), "anthropic/model-b");
-    await tick(0);
-    expect(createAgentMessage).toHaveBeenCalledTimes(1);
+    await onRealTurns(() => sessionSends().length === 1, "the switch sent");
 
     // One jump crosses the key's whole life in a single round, which the shared stepping `tick`
-    // would walk 500 ms at a time.
+    // would walk 500 ms at a time. The refusal of the attempt out across it reaches the page on
+    // the loop's own turns, and the switch's next try, after its wait, finds the key gone.
     await jump(IDEMPOTENCY_KEY_TTL_MS);
-    expect(screen.getByTestId("agent-send-error").textContent).toBe(stoppedSwitch);
+    await onTheClock(
+      () => screen.queryByTestId("agent-send-error") !== null,
+      "the switch given up"
+    );
+    expect(screen.getByTestId("agent-send-error").textContent).toBe(STOPPED_SWITCH);
     expect(held(picker("Model"))).toBe(false);
   });
+  expect(sessionSends().length).toBeGreaterThan(0);
+  expect(sessionSends()).toEqual(switchAttempts());
 });
 
 // A switch the reader stopped may have reached the session, and the header offers no Retry of it:
 // picking again sends a switch of its own, under a new key. So the page says that, and not the
 // composer's words, which promise a Retry under the same key that nothing here makes.
 test("a switch the reader stopped says picking again sends a new switch", async () => {
-  const createAgentMessage = answerAgentMessages().mockRejectedValue(
-    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
-  );
-  spies.push(createAgentMessage);
-  const view = renderLiveView({
-    agentState: {},
-    messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue(readMark),
-    replay: [settingsFrame(1), commandsFrame(2, SWITCHES)],
-  });
+  const view = renderServedLiveView([settingsFrame(1), commandsFrame(2, SWITCHES)]);
+  serveDispatchDown();
   await screen.findByRole("combobox", { name: "Model" });
 
   await onFakeClock(async () => {
@@ -2483,9 +2577,11 @@ test("a switch the reader stopped says picking again sends a new switch", async 
     expect(late?.status).toBe("late");
     act(() => writesOf(view).stop(late?.id ?? 0));
     await jump(30 * 60_000);
-    expect(screen.getByTestId("agent-send-error").textContent).toBe(stoppedSwitch);
+    expect(screen.getByTestId("agent-send-error").textContent).toBe(STOPPED_SWITCH);
     expect(held(picker("Model"))).toBe(false);
   });
+  expect(sessionSends().length).toBeGreaterThan(0);
+  expect(sessionSends()).toEqual(switchAttempts());
 });
 
 /** A turn the session is still producing: the thread is mid-turn while it lasts. */
@@ -2602,26 +2698,32 @@ test("Send stays pressable while the session is mid-turn, and a click sends at o
 // Enter is the keyboard's Send, and a turn still streaming does not swallow it.
 test("Enter sends while the session is mid-turn", async () => {
   const user = userEvent.setup();
-  const createAgentMessage = acceptSends();
-  renderLiveView({
-    agentState: {},
-    messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue(readMark),
-    replay: MID_TURN,
-  });
+  renderServedLiveView(MID_TURN);
   const input = await modeSettled("steer");
   await midTurnShown();
 
   await type(user, input, "stop after this file");
   // The paste left the caret in the box, so Enter is the composer's own Send.
   await user.keyboard("{Enter}");
+  // The message landed: the thread shows it as the reader's own, as Dispatch stored it, and no
+  // turn of it is still pending.
+  const thread = screen.getByTestId("agent-thread");
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
-      SESSION,
-      { body: "stop after this file", delivery: "steer" },
-      keyedAttempt
-    )
+    expect(
+      within(thread)
+        .queryAllByTestId("agent-message-user")
+        .map((turn) => turn.textContent)
+    ).toEqual(["stop after this file"])
   );
+  expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument();
+  expect(input.value).toBe("");
+  expect(sessionSends()).toEqual([
+    expect.objectContaining({
+      body: { body: "stop after this file", delivery: "steer" },
+      idempotencyKey: expect.any(String),
+      params: { session_id: SESSION },
+    }),
+  ]);
 });
 
 // An empty box is the one thing that refuses Send, and Send says so: on its title, as its
