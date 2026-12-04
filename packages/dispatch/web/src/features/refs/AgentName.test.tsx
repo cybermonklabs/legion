@@ -540,6 +540,45 @@ test("the text API names agents by the cached registry titles and fetches nothin
   }
 });
 
+// Step 9's review, visual issue a #12: a Conversation avatar drew "\uFFFD4" and "\uFFFDA",
+// because the initials took the first UTF-16 unit of a title that starts with an emoji and cut
+// the surrogate pair in half (`dashboard-481-new-1440x900.png`, `dashboard-6366-new-*`). The
+// initials are read by code point, and an emoji names no initial where the title holds a word
+// that does.
+test("an emoji at the head of a session's title draws no broken glyph in its initials", async () => {
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const client = newClient();
+  const emojiOnly = "fedcba0987654321";
+  client.setQueryData(
+    ["agents"],
+    [listed(LISTED_ID, "🦉 ARCH: the ledger's cutover"), listed(emojiOnly, "🦉🐝")]
+  );
+  function Initials(): ReactNode {
+    const text = useAgentText();
+    return (
+      <ul>
+        <li>{text.initials({ id: LISTED_ID, kind: "session" })}</li>
+        <li>{text.initials({ id: emojiOnly, kind: "session" })}</li>
+      </ul>
+    );
+  }
+  const { view } = renderWith(<Initials />, client);
+  try {
+    await act(async () => {});
+    const drawn = screen.getAllByRole("listitem").map((item) => item.textContent ?? "");
+    // The emoji is passed over where a word of letters follows it, and the whole code point
+    // stands where the title is emoji alone; neither draws the replacement character nor a
+    // lone surrogate.
+    expect(drawn).toEqual(["AT", "🦉"]);
+    for (const initials of drawn) {
+      expect(initials, `${initials} holds a broken glyph`).not.toMatch(/[\uFFFD\uD800-\uDFFF]/u);
+    }
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+  }
+});
+
 function PolledAgents(): ReactNode {
   useAgents(true, true);
   return null;

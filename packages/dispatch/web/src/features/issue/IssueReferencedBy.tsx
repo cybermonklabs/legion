@@ -3,6 +3,7 @@ import { type ReactNode, useId, useRef, useState } from "react";
 
 import type { IssueDetails } from "../../api/types";
 import { dsGhostControl } from "../../components/design-controls";
+import { textSecondaryHoverToPrimary } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { useRetryHandOff } from "../issue-page/details-error";
 import { useListPages } from "../issue-page/details-leaves";
@@ -70,7 +71,7 @@ export function IssueReferencedBy({
         <button
           aria-controls={panelId}
           aria-expanded={open}
-          className={dsGhostControl}
+          className={`${dsGhostControl} ${textSecondaryHoverToPrimary}`}
           onClick={() => setOpen((shown) => !shown)}
           ref={control}
           type="button"

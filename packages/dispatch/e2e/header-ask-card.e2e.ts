@@ -9604,13 +9604,30 @@ test("row 51: a closed issue's line stands on a neutral surface, never a yellow 
         .first();
       await expect(line, `${named}: the closed line`).toBeVisible();
       // Its fill is neutral: no hue of its own. A yellow fill reads as an issue in progress.
+      // A computed colour comes back in whatever syntax its token is written in - `oklch()` for
+      // the page's own palette - so it is painted once and read back in sRGB, where the spread
+      // of the three channels says how far from grey it is.
       const fill = await line.evaluate((node) => {
         const box = node.closest("p,div") ?? node;
         const read = getComputedStyle(box).backgroundColor;
-        const parts = read.match(/[\d.]+/g)?.map(Number) ?? [];
-        const [red = 0, green = 0, blue = 0] = parts;
+        const canvas = document.createElement("canvas");
+        canvas.width = 1;
+        canvas.height = 1;
+        const paint = canvas.getContext("2d");
+        if (paint === null) return { read, spread: -1 };
+        // A syntax the canvas does not take leaves the fill as it was, which this reads as a
+        // failure to measure rather than as a neutral colour.
+        paint.fillStyle = "#ff0000";
+        paint.fillStyle = read;
+        if (paint.fillStyle === "#ff0000") return { read, spread: -1 };
+        paint.fillRect(0, 0, 1, 1);
+        const [red = 0, green = 0, blue = 0] = paint.getImageData(0, 0, 1, 1).data;
         return { read, spread: Math.max(red, green, blue) - Math.min(red, green, blue) };
       });
+      expect(
+        fill.spread,
+        `${named}: the closed line's fill ${fill.read} was not measured`
+      ).toBeGreaterThanOrEqual(0);
       expect(
         fill.spread,
         `${named}: the closed line's fill ${fill.read} carries a hue of its own`
@@ -9637,7 +9654,7 @@ test("row 52: what a question is about stands under the question and under the b
     await expect(about, `${named}: what the question is about`).toBeVisible();
     for (const [what, part] of [
       ["the byline", card.locator("[data-ask-byline]").first()],
-      ["the question", card.locator("[data-ask-body]").first()],
+      ["the question", card.locator("[data-ask-question]").first()],
     ] as const) {
       expect(
         await above(part, about),
@@ -9653,12 +9670,19 @@ test("row 52: what a question is about stands under the question and under the b
 // Part 5, 21.2 rules 1 and 6). The mark's column is one width for every row, chosen or not, so
 // every option's words start on one x.
 test("row 53: a record's options start their words on one column @phone", async ({ page }) => {
+  // An answered question is no Inbox item, so its record is read where a settled ask stands:
+  // its own Threads page, which draws the card with its record (`surfaces`, "Threads").
   const seed = await seedAnsweredQuestion(0);
   for (const width of widths()) {
     const named = `the record at ${width} px`;
     await at(page, width);
-    await openInboxItem(page, seed.askId);
-    const card = inboxCard(page, seed.askId);
+    await page.goto(`/issues/${seed.issueKey}/threads/${seed.askId}?issue_page=new`);
+    await expect(
+      page.locator("[data-thread-record]").first(),
+      `${named}: the thread's record`
+    ).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    const card = page.locator(`[data-ask-card="${seed.askId}"]`).first();
     const options = card.locator("li[data-selected]");
     await expect(options.first(), `${named}: the record's options`).toBeVisible();
     expect(await options.count(), `${named}: how many options the record draws`).toBe(
@@ -9711,12 +9735,82 @@ test("row 55: in a thread an agent's name and a person's start on one column @ph
     const bylines = card.locator("[data-reply-byline]");
     await expect(bylines.first(), `${named}: the thread's bylines`).toBeVisible();
     expect(await bylines.count(), `${named}: how many replies the thread draws`).toBe(2);
+    // Where each name's first letter is drawn, not where its byline's box starts: the state
+    // mark is drawn inside that box, so a mark before the name moves the name alone.
     const starts = await bylines.evaluateAll((rows) =>
-      rows.map((row) => Math.round(row.getBoundingClientRect().left))
+      rows.map((row) => {
+        const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+        let node = walker.nextNode();
+        while (node !== null && (node.textContent ?? "").trim() === "") node = walker.nextNode();
+        if (node === null) return -1;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return Math.round(range.getBoundingClientRect().left);
+      })
     );
+    expect(starts, `${named}: a byline that draws no name`).not.toContain(-1);
     expect(
       Math.abs((starts[0] ?? 0) - (starts[1] ?? 0)),
       `${named}: the two names start at ${starts.join(" and ")} px`
     ).toBeLessThanOrEqual(1);
+  }
+});
+
+// Step 9's review, fix 16, "the Inbox list repeats the band's priority on every row, and its
+// columns do not line up": under the band "P0 (47)" every row still carried a "P0" tag, and
+// because each mark took only its own width the issue started at a different x in every row
+// (`inbox-question-pane-1440x900.png`, read: keys at x≈473, 490, 523 and 403). The design's
+// 10.1 row 2 gives the list one rule: the band says the priority where the list is grouped by
+// it, and "the priority, the urgency and the issue stand on the same columns in every row".
+test("row 56: grouped by priority, the band says it and every row's issue starts on one column @phone", async ({
+  page,
+}) => {
+  // Three open questions on one issue, which carries P1: the band says the priority and the
+  // three rows wear urgencies of different widths, so a row whose marks keep no column would
+  // start its issue somewhere else.
+  await seedThreeOpenQuestions();
+  for (const width of widths()) {
+    const named = `the Inbox at ${width} px`;
+    await at(page, width);
+    await page.goto("/?group=priority&assignee=everyone");
+    await expect(
+      page.getByRole("status", { name: INBOX_LOADING }),
+      `${named}: the Inbox's own read answers`
+    ).toHaveCount(0, { timeout: INBOX_READ_WAIT });
+    const rows = page.locator("[data-inbox-row]").filter({ visible: true });
+    await expect(rows.first(), `${named}: the list's rows`).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await nextFrames(page);
+
+    // No row repeats the priority the band above it says. The band's own words are read by the
+    // unit file instead (`web/src/features/inbox/Inbox.test.tsx`, "Grouped by priority, the
+    // band says it and no row repeats it"), which reads them without a layout: the band is a
+    // divider of the list, and which widths draw it is the list's own business.
+    expect(
+      await page.locator("[data-inbox-row] [data-inbox-priority]").count(),
+      `${named}: rows that repeat the band's priority`
+    ).toBe(0);
+
+    // Every row's issue starts on one column, whatever marks the row before it wore: each mark
+    // keeps its column's width whether or not the row carries it. Below the split width the
+    // Inbox draws a phone row instead, whose marks stand on its one head line and in no column
+    // (`inbox/PhoneRows.tsx`), so the columns are read where the list draws them.
+    const starts = await page.evaluate(() => {
+      const found: number[] = [];
+      for (const context of document.querySelectorAll<HTMLElement>("[data-inbox-row-context]")) {
+        const issue = context.lastElementChild;
+        if (issue === null) continue;
+        const box = issue.getBoundingClientRect();
+        if (box.width === 0) continue;
+        found.push(Math.round(box.left));
+      }
+      return found;
+    });
+    if (starts.length === 0) continue;
+    expect(starts.length, `${named}: how many rows the list drew`).toBeGreaterThanOrEqual(2);
+    expect(
+      [...new Set(starts)],
+      `${named}: the x each row's issue starts at, ${starts.join(", ")}`
+    ).toHaveLength(1);
   }
 });

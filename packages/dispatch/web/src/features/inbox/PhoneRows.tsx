@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import type { Actor, InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
 import { linkHoverText, linkText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
+import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { isPlainClick } from "../refs/picture-lightbox";
@@ -86,6 +87,7 @@ function PhoneRowFrame({
             actor={author}
             className="min-w-0 truncate text-sm font-semibold"
             kind="static"
+            unnamedAs={ASK_CARD_WORDS.unnamed_agent}
           />
           {place === null ? null : (
             <PhoneRowKey onOpen={() => onSelect(rowId(row))} place={place} />

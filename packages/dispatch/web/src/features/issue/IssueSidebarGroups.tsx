@@ -199,6 +199,50 @@ function closedStoppedNote(
     : undefined;
 }
 
+/** The issue's documents and files: the count, as the control that opens them, and the list it
+ *  opens (the design's 11.2, Code; step 9's review, fix 29). The control's words are the count,
+ *  and its name is the row's label with that count after it, so a voice reader says what it
+ *  reads and a screen reader hears which count it is (WCAG 2.5.3). Every document is one press
+ *  from it, with no cap and no "+N": the list the press opens draws them all. */
+function FilesAndDocuments({
+  documents,
+  issueKey,
+}: {
+  documents: readonly Artifact[];
+  issueKey: string;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
+  return (
+    <span className="flex min-w-0 flex-col items-start gap-1">
+      <button
+        aria-controls={panelId}
+        aria-expanded={open}
+        aria-label={`${PROPERTY_LABELS.files} (${documents.length})`}
+        className={dsGhostControl}
+        data-sidebar-files-count=""
+        onClick={() => setOpen((shown) => !shown)}
+        type="button"
+      >
+        {`(${documents.length})`}
+      </button>
+      {open ? (
+        <span className="flex min-w-0 flex-col items-start gap-1" id={panelId}>
+          {documents.map((document) => (
+            <Link
+              className={`min-w-0 [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+              key={document.id}
+              to={buildIssuePath({ key: issueKey, kind: "artifact", slug: document.slug })}
+            >
+              {document.name}
+            </Link>
+          ))}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 /** What is done of a count, as both rows of "Where it sits" draw it (the design's 11.2, and
  *  Part 5's 21.2 rules 4 and 6; step 9's review, fix 12): the bar, then "N of M done". The two
  *  rows drew one form each - Children "N/M children" with a bar, and All under it the words
@@ -969,28 +1013,15 @@ export function IssueSidebarGroups({
         <SidebarRow label="Components">
           <IssueComponentsLine inRow issue={issue} max={listMax} />
         </SidebarRow>
-        {/* Every document and file of the issue, each opening its own address, 10 at a time and
-            3 on a phone. */}
+        {/* The count, as the control that opens the issue's documents and files (the design's
+            11.2, Code; step 9's review, fix 29): the row drew a capped list with a "+676" after
+            it, which filled the sidebar with names nobody asked for. Every document stays one
+            press from the count. */}
         <SidebarRow label="Files and documents">
           {documents.length === 0 ? (
             <EmptyValue>None</EmptyValue>
           ) : (
-            <CappedGroup
-              className="flex min-w-0 flex-col items-start gap-1"
-              label="files and documents"
-              max={listMax}
-              name="files"
-            >
-              {documents.map((document) => (
-                <Link
-                  className={`min-w-0 [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
-                  key={document.id}
-                  to={buildIssuePath({ key: issue.key, kind: "artifact", slug: document.slug })}
-                >
-                  {document.name}
-                </Link>
-              ))}
-            </CappedGroup>
+            <FilesAndDocuments documents={documents} issueKey={issue.key} />
           )}
         </SidebarRow>
       </SidebarGroup>

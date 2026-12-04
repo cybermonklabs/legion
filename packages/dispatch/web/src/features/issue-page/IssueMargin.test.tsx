@@ -3821,10 +3821,17 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
     {
       after: { issue: withNotes(1) },
       before: { issue: withNotes(2) },
-      focused: async () =>
-        within(await drawnRow(PROPERTY_LABELS.files)).findByRole("link", {
-          name: /^notes-02\.md/,
-        }),
+      focused: async () => {
+        // The row draws its count as the control that opens its files (the design's 11.2,
+        // Code; step 9's review, fix 29), so the link stands one press from it.
+        const row = await drawnRow(PROPERTY_LABELS.files);
+        if (within(row).queryByRole("link", { name: /^notes-02\.md/ }) === null) {
+          within(row)
+            .getByRole("button", { name: new RegExp(`^${PROPERTY_LABELS.files} \\(`) })
+            .click();
+        }
+        return within(row).findByRole("link", { name: /^notes-02\.md/ });
+      },
     },
   ],
   // "Files' Show more, the files falling to 20" is gone with the row's pages: the sidebar caps

@@ -386,6 +386,9 @@ test("the sidebar draws the properties and holds no conversation @phone", async 
       kind: "artifact",
       slug: firstDocument?.slug ?? "",
     });
+    // The row draws the count as the control that opens its list (the design's 11.2, Code), so
+    // the document's link stands one press from it.
+    await filesList(page).locator("[data-sidebar-files-count]").click();
     const phoneDocument = filesList(page).locator(`a[href="${documentPath}"]`);
     await assertWholeInDetails(page, [phoneDocument]);
     await phoneDocument.click();
@@ -568,6 +571,9 @@ test("every property with a value is visible in Details at every width @phone", 
           marginSection(page, "Code").getByRole("link", { name: /notes-01\.md/ }),
         ],
       ];
+      // Files and documents draws its count as the control that opens them (the design's 11.2,
+      // Code; step 9's review, fix 29), so the list is opened before the row reads a link in it.
+      await filesList(page).locator("[data-sidebar-files-count]").click();
       for (const [what, at] of values) {
         await expect(at, `${what} is not drawn in Details at ${width} px`).toBeVisible();
         await expectInsideSideways(page, at, `${what} at ${width} px`);
@@ -661,10 +667,12 @@ test("every property with a value is visible in Details at every width @phone", 
       await closeDetails(page);
     }
 
-    // (6) Blocks, and Files and documents, draw the entries the design's cap leaves - 3 on a
-    // phone, 10 elsewhere - and then one "+N" control that shows the rest in place (11.2: "Up
-    // to 10, then '+N'"; "On a phone each list in it shows 3 entries, then '+N'"). Details drew
-    // the first 20 and a Show more under them.
+    // (6) Blocks draws the entries the design's cap leaves - 3 on a phone, 10 elsewhere - and
+    // then one "+N" control that shows the rest in place (11.2: "Up to 10, then '+N'"; "On a
+    // phone each list in it shows 3 entries, then '+N'"). Details drew the first 20 and a Show
+    // more under them. Files and documents keeps no list of its own: the design draws its count
+    // as the control that opens them (11.2, Code; step 9's review, fix 29), so every document
+    // stands one press from that count and none before it.
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${one}/conversation`);
     await openDetails(page);
@@ -704,11 +712,11 @@ test("every property with a value is visible in Details at every width @phone", 
         seeded.titles.blocks[index] ?? ""
       );
     }
+    // Files and documents: the count, and every document one press from it, with no cap and no
+    // "+N" of its own (the design's 11.2, Code; step 9's review, fix 29).
     const documents = filesList(page).getByRole("link");
-    await expect(documents).toHaveCount(onPhone);
-    await filesList(page)
-      .getByRole("button", { name: /^\+\d+, show all /u })
-      .click();
+    await expect(documents).toHaveCount(0);
+    await filesList(page).locator("[data-sidebar-files-count]").click();
     await expect(documents).toHaveCount(ONE_PAST_PAGE);
     const firstDocument = (await getIssue(one)).artifacts?.[0];
     expect(firstDocument, `${one} holds no document`).toBeDefined();
@@ -864,18 +872,22 @@ test("every property with a value is visible in Details at every width @phone", 
     }
     // A document of the Code group is a link, so it is drawn in the page's link blue (21.2
     // rule 7) and carries no underline until the pointer rests on it, where Details drew its
-    // entries in the ink.
+    // entries in the ink. The row draws its count as the control that opens them (the design's
+    // 11.2, Code; step 9's review, fix 29), so they are opened first and every one is drawn:
+    // the list the count opens keeps no cap and no "+N" of its own.
+    await filesList(page).locator("[data-sidebar-files-count]").click();
+    await expect(documents.first()).toBeVisible();
     expect(
       await documents.first().evaluate((element) => getComputedStyle(element).color),
       "a document of the Code group is not drawn in the link's blue"
     ).toBe(LINK);
+    const drawnDocuments = await documents.count();
     expect(
       await documents.evaluateAll((entries) =>
         entries.map((entry) => getComputedStyle(entry).textDecorationLine)
       ),
       "a document of the Code group is underlined at rest"
-      // The group shows 10 of them here, and then its "+N" (the design's 11.2).
-    ).toEqual(Array.from({ length: LAYOUT_GROUP_MAX }, () => "none"));
+    ).toEqual(Array.from({ length: drawnDocuments }, () => "none"));
     const approve = marginSection(page, "Review").getByRole("button", {
       exact: true,
       name: "Approve",

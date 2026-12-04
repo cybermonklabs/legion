@@ -6276,12 +6276,14 @@ test("each list of the page shows what its place allows and a control for the re
       .filter({ visible: true });
     await showWholeGroup(chips, components, LONG_LIST, "Components");
 
-    await showWholeGroup(
-      filesList(page).getByRole("link"),
-      filesList(page),
-      LONG_LIST,
-      "Files and documents"
+    // Files and documents keeps no capped list: its count is the control that opens them (the
+    // design's 11.2, Code; step 9's review, fix 29), and one press draws every one.
+    const files = filesList(page).getByRole("link");
+    await expect(files, "Files and documents drew a list before its count was pressed").toHaveCount(
+      0
     );
+    await filesList(page).locator("[data-sidebar-files-count]").click();
+    await expect(files, "Files and documents did not draw every entry").toHaveCount(LONG_LIST);
 
     // Referenced by, once read, counts every row of its list: the issues the issue blocks, then
     // the other issue's comments.

@@ -1161,6 +1161,7 @@ export function AskBody({
               carry the page's mark of a value (R21). */}
           <div
             className={`min-w-0 text-sm leading-5 [overflow-wrap:anywhere] ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
+            data-ask-question=""
             data-testid={questionTestId}
             {...marks?.authorText}
           >

@@ -43,7 +43,8 @@ import { isLiveSocketUrl } from "./live-socket-watch";
  * - **A row** of a section: the label column and the value, found by the label's words.
  * - **Pinned** `[data-testid="issue-pins"]`.
  * - **Files and documents** `[data-sidebar-row="Files and documents"]`, the Code group's row of
- *   the issue's documents and files, one link each.
+ *   the issue's documents and files: its count (`[data-sidebar-files-count]`) is the control
+ *   that opens them, one link each.
  * - **The Legion block**, the region named `CONTROL_LABELS.legion.heading` directly above the
  *   history, whose lines are `[data-legion-line="phase|place|read"]` (`LegionBlock.tsx`).
  */
@@ -70,8 +71,9 @@ export function pinsList(page: Page): Locator {
   return page.getByTestId("issue-pins");
 }
 
-/** Files and documents, the sidebar's row of the Code group that lists the issue's documents
- *  and files, one link each (the design's 11.2). Details drew them under `issue-files`. */
+/** Files and documents, the sidebar's row of the Code group: its count, as the control that
+ *  opens the issue's documents and files, and the list that press draws, one link each (the
+ *  design's 11.2, Code; step 9's review, fix 29). Details drew them under `issue-files`. */
 export function filesList(page: Page): Locator {
   return marginSlot(page).locator('[data-sidebar-row="Files and documents"]');
 }
