@@ -4,7 +4,7 @@
  * (`packages/dispatch/web/src`) and of the proof editor (`packages/proof-editor/src`), and it
  * refuses any growth of the committed baseline, `web/scripts/jscpd-baseline.json`, which holds the
  * copies that were there before the gate. A copy kept on purpose sits between a
- * `jscpd:ignore-start` mark whose line says why and a `jscpd:ignore-end` mark. The removal of a
+ * `jscpd:ignore-start` mark whose comment says why and a `jscpd:ignore-end` mark. The removal of a
  * copy the baseline holds passes.
  *
  * `bun run check:clones [--base <rev>] [--update-baseline]`, from packages/dispatch; the script
@@ -18,10 +18,12 @@
  *     fingerprint the baseline does not hold is new, and its line names both files by their paths
  *     below the repository's root, with their lines. A scan that read no file prints a line that
  *     starts `UNKNOWN`: it looked for no copy, so it fails.
- * (2) The marks: each `jscpd:ignore-start` in a `.ts` or `.tsx` file under the two `src` folders
- *     (tracked, or untracked and not ignored, as jscpd reads them) carries a reason on its own
- *     line: a letter or a digit in the text after the mark, once a trailing comment end, `}` and
- *     white space are taken off.
+ * (2) The marks: it reads each `jscpd:ignore-start` in the `.ts` and `.tsx` files under the two
+ *     `src` folders that git tracks, or that are untracked and not ignored by git, less the files
+ *     the scan's SCAN_IGNORE patterns leave out (the tests), and each mark it reads carries a
+ *     reason in its own comment: a letter or a digit in the text after the mark, up to the end of
+ *     that comment where the mark sits in a block comment (or to the end of the line, where the
+ *     comment does not close on it), and to the end of the line in a line comment.
  * (3) The ratchet: the baseline on disk holds no fingerprint that the base's baseline does not
  *     hold, and no fingerprint more times than the base's does, so the file only shrinks. A swap
  *     of one fingerprint for a new one at the same total fails. Without it, `--update-baseline`
@@ -55,6 +57,10 @@ const BASELINE = "web/scripts/jscpd-baseline.json";
 /** The folders scanned, below PACKAGE_DIR. */
 const SCAN_ROOTS = ["web/src", "../proof-editor/src"] as const;
 
+/** The files the scan leaves out, the tests; jscpd's `--ignore` and the marks' read both take
+ *  this list, so a mark in a file the scan does not read is no mark the gate reads. */
+const SCAN_IGNORE = ["**/*.test.*", "**/__tests__/**"] as const;
+
 /** The options of every jscpd run here, the gate's and `--update-baseline`'s: one list, so the
  *  baseline is recorded with the options it is read with. The paths come first, since
  *  `--fail-on-new-clones` takes an optional number. `--absolute`: jscpd prints a path below the
@@ -67,7 +73,7 @@ const JSCPD_OPTIONS: readonly string[] = [
   "--format",
   "typescript,tsx",
   "--ignore",
-  "**/*.test.*,**/__tests__/**",
+  SCAN_IGNORE.join(","),
   "--no-colors",
   "--absolute",
   "--fail-on-empty",
@@ -369,9 +375,11 @@ function scan(jscpd: string, top: string, fault: Fault): void {
   }
 }
 
-/** Part (2): each `jscpd:ignore-start` mark under the two folders says why on its own line. */
+/** Part (2): each `jscpd:ignore-start` mark under the two folders, in a file the scan reads, says
+ *  why in its own comment. */
 function marks(fault: Fault): void {
   const pathspecs = SCAN_ROOTS.flatMap((root) => [`${root}/*.ts`, `${root}/*.tsx`]);
+  const unscanned = SCAN_IGNORE.map((pattern) => new Bun.Glob(pattern));
   const done = git([
     "grep",
     "-z",
@@ -384,11 +392,8 @@ function marks(fault: Fault): void {
     "--",
     ...pathspecs,
   ]);
-  if (done.code === 1) {
-    console.log(`clone marks: no ${MARK_START} mark`);
-    return;
-  }
-  if (done.code !== 0) {
+  // git grep exits 1 when no line matches.
+  if (done.code !== 0 && done.code !== 1) {
     fault(annotation(`clone marks: could not read the marks: ${said("git grep", done)}`));
     return;
   }
@@ -397,20 +402,32 @@ function marks(fault: Fault): void {
   for (const record of done.stdout.split("\n")) {
     if (record === "") continue;
     const [path = "", line = "", ...text] = record.split("\0");
+    if (unscanned.some((glob) => glob.match(path))) continue;
     const content = text.join("\0");
-    const after = content.slice(content.indexOf(MARK_START) + MARK_START.length);
-    const reason = after.replace(/(?:\*\/|\}|\s)+$/u, "");
+    const at = content.indexOf(MARK_START);
+    const before = content.slice(0, at);
+    const after = content.slice(at + MARK_START.length);
+    // A mark inside a block comment says why up to that comment's `*/`, or to the line's end
+    // where the comment does not close on it; a mark in a line comment, in the rest of its line.
+    const open = before.lastIndexOf("/*");
+    const inBlock = open !== -1 && !before.includes("*/", open + 2);
+    const close = inBlock ? after.indexOf("*/") : -1;
+    const reason = close === -1 ? after : after.slice(0, close);
     found += 1;
     if (!/[\p{L}\p{N}]/u.test(reason)) {
       bare += 1;
       fault(
         annotation(
-          `${path}:${line}: this ${MARK_START} mark gives no reason: write on its line why the copy it opens stays, as \`// ${MARK_START} -- <why>\``,
+          `${path}:${line}: this ${MARK_START} mark gives no reason: write in its comment why the copy it opens stays, as \`// ${MARK_START} -- <why>\``,
           path,
           Number(line)
         )
       );
     }
+  }
+  if (found === 0) {
+    console.log(`clone marks: no ${MARK_START} mark`);
+    return;
   }
   console.log(`clone marks: ${found} ${MARK_START} marks, ${bare} without a reason`);
 }
