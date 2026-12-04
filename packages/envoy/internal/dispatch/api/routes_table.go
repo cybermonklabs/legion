@@ -307,8 +307,9 @@ type routeDecl struct {
 	// answers at a cut (AtACut) (readEntry, read_classes.go). The limited-token gate
 	// (refuseLimitedToken) admits a read-only credential on a readWritesNothing route or a
 	// caller-introspection route. Every other route and GET /ws/live answer 403 READ_ONLY_TOKEN
-	// before anything else the route does. On a caller-introspection POST the token can reach
-	// the write layers, where signInRequired returns false.
+	// before anything else the route does, so a route added later is closed to it until someone
+	// has read the handler and classed it here. On a caller-introspection POST the token can
+	// reach the write layers, where signInRequired returns false.
 	//
 	// Every GET route states a class and a kind, and no other route states either: a write is not
 	// a read whatever its handler does, and register refuses to mount a table that breaks either

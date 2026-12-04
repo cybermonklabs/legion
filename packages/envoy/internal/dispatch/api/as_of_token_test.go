@@ -3,7 +3,8 @@
 // whatever as_of the request sends, and names that cut in Dispatch-As-Of. GET /api/v1/whoami
 // and GET /api/v2/me name the cut. Caller-introspection routes answer with no cut. Every other
 // read and GET /ws/live answer 403 AS_OF_TOKEN_NOT_SERVED naming the cut, and never read as_of.
-// Outside the read class and caller-introspection routes the answer is 403 READ_ONLY_TOKEN.
+// Every other row outside the read class and the caller-introspection routes answers 403
+// READ_ONLY_TOKEN, as it answers every read-only token.
 package api
 
 import (

@@ -1388,13 +1388,17 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// no key. It is inside the limited-token gate, which resolves the caller first, so the cut a
 	// read-only token carries is known before as_of is read (asOfGate).
 	handler = s.asOfGate(route, handler)
-	// Outside the scope gate and every layer inside it. On routes without CallerIntrospection,
-	// the limited-token gate refuses a read-only token outside the read class, a token that
-	// carries a cut on a read that holds no past answer, or a results or approve-only token
-	// outside its list. The refusal precedes the scopes, sign-in, Dispatch-Login, ID lookup,
-	// project and session checks, and the Idempotency-Key, so it claims no key. The gate runs
-	// inside the drain, so a client that asked to be told to continue is handled as for every
-	// other early answer.
+	// Outside the scope gate and every layer inside it, so that, on routes without
+	// CallerIntrospection, a read-only token on a row outside the read class, or one that carries
+	// a cut on a read that answers no cut, a results token on a row the results list does not
+	// name, or an approve-only token on a row the approve list does not name, is refused before
+	// anything the row does: before the row's own scopes, which would name a scope to ask for
+	// where no scope makes the row its to call, or which an approve-only token would pass with its
+	// person's scopes person and approve; before the sign-in check, which would tell it to sign a
+	// person in; and before a Dispatch-Login check, an id prefix's lookup, the project and session
+	// checks and the Idempotency-Key, none of which it reaches, so it claims no key. It is inside
+	// the drain, as the scope gate is, so a client that asked to be told to continue is handled as
+	// for every other early answer.
 	handler = s.refuseLimitedToken(route, handler)
 	// One place for the whole table: every answer says its body depends on Dispatch-Trees
 	// (varyOnDisplayTrees), so no cache between a browser and Dispatch hands a reader with

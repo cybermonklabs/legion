@@ -60,11 +60,12 @@ An access token the secrets broker issued is the one credential that proves a se
 `brokerTokenActor` carries the token's project scope and list on the credential (`model.Credential.ProjectScope`, `Projects`).
 `writeNeedsASignedInPerson` (`project_scope.go`) lets a broker credential that names a service and no person write only under the project scope `named` or `public`: the two shapes of a job's token, and under `named` an account entry's token that names no person (`<service account>==`), whose service is the account.
 Dispatch records such a write under its session and its service and no person (`model.Actor.Service`).
-The check refuses a machine's token that names no person with `403 SIGN_IN_REQUIRED`, naming `agent-secrets login`.
-A gate further out can refuse the request first: the scope gate (`gateRouteScopes`) answers `403 OAUTH_SCOPE_REQUIRED` when the token lacks a route's required scope.
-The limited-token gate (`refuseLimitedToken`) answers a read-only token `403 READ_ONLY_TOKEN` on writes other than caller-introspection routes.
-On a caller-introspection `POST` the token can reach the write layers, and `signInRequired` returns false.
-Whoami answers that same decision as `sign_in_required`, so a client reads it rather than guessing it from the owner and the service.
+The check refuses each other such write that reaches it `403 SIGN_IN_REQUIRED` naming `agent-secrets login`.
+A gate further out can refuse such a write first: `refuseLimitedToken` answers a read entry's token `403 READ_ONLY_TOKEN` on every write but a caller-introspection route's, and the scope gate (`gateRouteScopes`) answers `403 OAUTH_SCOPE_REQUIRED` on a route that needs a scope the token does not hold.
+On a caller-introspection `POST` a read-only token can reach the write layers, and `signInRequired` returns false for it.
+The rule names the scopes that write, so it fails closed: the one other scope that reaches it today is `person`, a machine's token that names no person.
+Such a token is refused on every route that is not a GET, since nobody signed in on that machine and no job entry lists it.
+The check's decision is one function, `signInRequired`, which `whoami` answers as `sign_in_required`, so a client reads the decision rather than guessing it from the owner and the service.
 Among the checks that `Register` puts around every route that is not a GET are three of `project_scope.go`, the project scope check, the session scope check and the sign-in check, and `refuseChangedLogin` outside them.
 `writeNeedsASignedInPerson` is the outermost of those three, so a machine's caller is told it may write nothing at all rather than which session the write it tried belongs to.
 The project check has nothing to tell it, since such a token names no project.
