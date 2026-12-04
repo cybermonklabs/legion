@@ -54,6 +54,7 @@ type v1AnswerLine struct {
 // TestDumpTheV1Answers seeds a template or reads one copy of it. The same source is built at
 // both commits by loadtest/compare-answers.sh; no production route is replaced.
 func TestDumpTheV1Answers(t *testing.T) {
+	t.Parallel()
 	out, dsn := os.Getenv("V1_ANSWERS_OUT"), os.Getenv("V1_ANSWERS_DATABASE_URL")
 	if out == "" || dsn == "" {
 		t.Skip("set V1_ANSWERS_OUT and V1_ANSWERS_DATABASE_URL to dump the /api/v1 answers")

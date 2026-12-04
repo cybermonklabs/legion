@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -916,7 +917,7 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 		if err != nil {
 			t.Fatalf("acquire recorded connection: %v", err)
 		}
-		t.Cleanup(conn.Release)
+		testcleanup.Add(t, conn.Release)
 		return conn
 	}
 	batch := func(t *testing.T, conn *pgx.Conn, queries []string, middle any, code string) {

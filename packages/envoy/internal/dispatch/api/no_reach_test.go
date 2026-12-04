@@ -82,7 +82,7 @@ func TestTheStoreAddsNoReachAndNoReadChangesShape(t *testing.T) {
 	t.Run("every route the table held before this child keeps the shape the contracts declare", declaredShapesUnchanged)
 	t.Run("a declared shape is not an authorization", threeBadRequests)
 	t.Run("a build that cannot address the new kinds reads what it read before", olderBuildReadsTheGraph)
-	t.Run("the comment read and the block read are unchanged, in answer and in plan", readsUnchanged)
+	t.Run("the comment and block reads keep their answer shapes and expected plans", readsUnchanged)
 	t.Run("an ask's followers who never commented read the same before and after the backfill", followersAcrossTheBackfill)
 }
 
@@ -1286,13 +1286,17 @@ func olderBuildReadsTheGraph(t *testing.T) {
 	}
 }
 
-// readRelations are the tables each of the two reads touches, which is its plan as this test
-// holds it: a read that gained a join, lost an index or started reading the store would name a
-// different set. They are pinned rather than derived, because a derivation from the same
-// statement would move with it.
+// readRelations are the tables the plans of each read's statements name, alone or in a batch,
+// which is its plan as this test holds it: a read that gained a join, lost an index or started
+// reading the store would name a different set. They are pinned rather than derived, because a
+// derivation from the same statement would move with it. The artifact-blocks list is the full
+// set measured at base 7481eb71 with a recorder that sees batches, and is unchanged at the head.
+// The comment read adds the tables of the two reply-block statements (refs.QueueReplyBlocks),
+// queued with empty ID lists when a thread names no block, so that the statement count stays
+// fixed (dispatch://INFRA-7291/comment/18b1e3f6-13c1-4a10-b8d5-af36b2475580).
 var readRelations = map[string][]string{
-	"GET /api/v1/comments/{id}":         {"comment_deliveries", "comment_mentions", "comments", "doc_updates"},
-	"GET /api/v1/artifacts/{id}/blocks": {"artifacts", "asks", "comments", "doc_updates", "embeddings"},
+	"GET /api/v1/comments/{id}":         {"artifacts", "ask_blocks", "asks", "comment_blocks", "comment_deliveries", "comment_mentions", "comments", "doc_updates", "graph_nodes", "issues"},
+	"GET /api/v1/artifacts/{id}/blocks": {"artifact_reviews", "artifact_versions", "artifacts", "asks", "comments", "doc_updates", "embeddings", "graph_tuples"},
 }
 
 // readAnswerPaths are the fields each of the two reads answers for the seed readsUnchanged
@@ -1442,7 +1446,7 @@ func readsUnchanged(t *testing.T) {
 			}
 			relations := relationsOf(t, database, statements)
 			if want := readRelations[read.name]; !slices.Equal(relations, want) {
-				t.Fatalf("%s reads %v, and read %v before this child", read.name, relations, want)
+				t.Fatalf("%s reads %v, want %v", read.name, relations, want)
 			}
 		})
 	}
@@ -1572,8 +1576,8 @@ func (w *answerWalk) object(path string, object map[string]any, schema openAPISc
 	}
 }
 
-// statementRecorder keeps the statements one request issued. It records on the request's own
-// context alone, so the background work of a running server is no part of the record.
+// statementRecorder keeps every statement one request issued, alone or in a batch.
+// It records only on the request's context, so it excludes the server's background work.
 type statementRecorder struct {
 	mu         sync.Mutex
 	statements []recordedStatement
@@ -1588,16 +1592,30 @@ type recordedStatement struct {
 type recordingKey struct{}
 
 func (r *statementRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if ctx.Value(recordingKey{}) == nil {
-		return ctx
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.statements = append(r.statements, recordedStatement{SQL: data.SQL, Args: data.Args})
+	r.recordStatement(ctx, data.SQL, data.Args)
 	return ctx
 }
 
 func (r *statementRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *statementRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (r *statementRecorder) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	r.recordStatement(ctx, data.SQL, data.Args)
+}
+
+func (r *statementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (r *statementRecorder) recordStatement(ctx context.Context, sql string, args []any) {
+	if ctx.Value(recordingKey{}) == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.statements = append(r.statements, recordedStatement{SQL: sql, Args: args})
+}
 
 // record runs read and answers the statements it issued.
 func (r *statementRecorder) record(read func()) []recordedStatement {
