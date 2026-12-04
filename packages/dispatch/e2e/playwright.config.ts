@@ -327,6 +327,9 @@ const parallelProjects = [
   // WebKit runs the rows a WebKit decision can change, and nothing else: it selects by the
   // `@webkit` tag, so each row it runs carries that tag and a comment naming the clause below it
   // exercises. Every clause here names one engine behaviour and the rows that exercise it.
+  // Intrinsic widths of capped paragraphs in auto table layout, collapsed borders and cell
+  // alignment, scroll containment in each host, and caret placement after a click in a cell:
+  // `markdown-table-width`'s wide, looks, each-place, and edits rows.
   // Where a caret lands beside a collaborator's own caret: `collab-cursor`'s three rows.
   // A closed select's `change` dispatched inside the key's own task, which the live header
   // pickers' keyboard-step rule rests on: all five rows of `keyboard-session-pickers`.
@@ -463,6 +466,9 @@ const parallelProjects = [
   // Firefox runs the rows a Firefox decision can change, and nothing else: it selects by the
   // `@firefox` tag, so each row it runs carries that tag and a comment naming the clause below it
   // exercises. Every clause here names one engine behaviour and the rows that exercise it.
+  // Intrinsic widths of capped paragraphs in auto table layout, collapsed borders and cell
+  // alignment, scroll containment in each host, and caret placement after a click in a cell:
+  // `markdown-table-width`'s wide, looks, each-place, and edits rows.
   // Native editing over what follows a block's last line break, which this engine mishandles:
   // `code-line-replace`'s two rows.
   // The engine's focus rule for a click on a link inside the editor, where Firefox focuses the

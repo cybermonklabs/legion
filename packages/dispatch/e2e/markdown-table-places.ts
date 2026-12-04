@@ -21,7 +21,7 @@ import {
   reviewArtifact,
   withOpenedAsk,
 } from "./api";
-import { connectedDot, documentEditor, openSpec } from "./editor";
+import { connectedDot, documentEditor, openSpec, setSheet } from "./editor";
 import { askCard, inboxPane, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
@@ -45,6 +45,7 @@ const TABLE_NOTE = "table-note";
 const DECISION = "Store the release checks";
 const QUESTION = "Which checks should run first?";
 const AGENT = asSession(referenceSession);
+const BACKLINK_DESKTOP_WIDTH = 800;
 export const POST_TABLE = "div.dispatch-markdown table";
 
 type OpenPlace = () => Promise<Locator>;
@@ -130,6 +131,10 @@ export async function visitTablePlaces(
   const spec = { id: host.primary_artifact_id, slug: "spec" };
   const key = host.key;
   const conversation = `/issues/${key}/conversation`;
+  const conversationMessage = (id: string) =>
+    page
+      .getByRole("list", { name: "Conversation turns" })
+      .locator(conversationTurn(page, "message", id));
   let outline: BrowserContext | undefined;
   let outlinePage: Page | undefined;
   const getOutlinePage = async () => {
@@ -165,12 +170,16 @@ export async function visitTablePlaces(
       await expect(toggle).toHaveAttribute("aria-expanded", "true");
       return row;
     };
+    // Pin is visible on hover in a Conversation turn. On the phone the Pinned tab lives
+    // in the review sheet, not beside the page.
     const openPinned = async (target: Locator) => {
+      await target.hover();
       await target.getByRole("button", { name: "Pin" }).click();
       await expect(target.getByRole("button", { name: "Unpin" })).toHaveAttribute(
         "aria-pressed",
         "true"
       );
+      await setSheet(page, project, true);
       const margin = page.getByTestId("margin-sheet");
       await margin.getByRole("tab", { name: "Pinned" }).click();
       return margin.getByRole("article");
@@ -372,20 +381,20 @@ export async function visitTablePlaces(
       "conversation-message": turns(async () => {
         const message = await createMessage(key, { body: markdown }, AGENT);
         await page.goto(conversation);
-        return conversationTurn(page, "message", message.id);
+        return conversationMessage(message.id);
       }),
       "conversation-reply": turns(async () => {
         const root = await createMessage(key, { body: "Report on the checks." });
         const reply = await createMessage(key, { body: markdown, in_reply_to: root.id }, AGENT);
         await page.goto(conversation);
-        const turn = conversationTurn(page, "message", reply.id);
+        const turn = conversationMessage(reply.id);
         await expect(turn).toHaveAttribute("data-reply", "");
         return turn;
       }),
       "conversation-targeted-message": turns(async () => {
         const message = await targetedMessage(markdown, "steer");
         await page.goto(conversation);
-        const turn = conversationTurn(page, "message", message.id);
+        const turn = conversationMessage(message.id);
         await expect(turn).toContainText(`Sent to ${SESSION_TITLE} (Send)`);
         return turn;
       }),
@@ -426,6 +435,7 @@ export async function visitTablePlaces(
       }),
       "margin-decision-passage": documents(async () => {
         await openSpec(page, key, ANCHOR);
+        await setSheet(page, project, true);
         return page
           .getByRole("article", { name: `Decision: ${DECISION}` })
           .locator("[data-decision-text]");
@@ -434,7 +444,7 @@ export async function visitTablePlaces(
         const lead = "Pinned release checks";
         const message = await createMessage(key, { body: `${lead}\n\n${markdown}` }, AGENT);
         await page.goto(conversation);
-        const pinned = await openPinned(conversationTurn(page, "message", message.id));
+        const pinned = await openPinned(conversationMessage(message.id));
         return pinned.filter({ hasText: lead });
       }),
       "node-row-words": turns(async () => {
@@ -447,7 +457,12 @@ export async function visitTablePlaces(
         const target = await createIssue({ project: PROJECT, title: "Cited by the release table" });
         // Put the citation in a cell, so either an item excerpt or the link's containing block
         // is the table itself. The compact fixture fits the server's excerpt cap.
-        await createComment(key, { body: tableMarkdown(target.key) }, AGENT);
+        const excerpt = tableMarkdown(target.key);
+        expect(
+          excerpt.length,
+          "the server's 240-character excerpt must include the whole table"
+        ).toBeLessThan(240);
+        await createComment(key, { body: excerpt }, AGENT);
         await page.goto(`/issues/${target.key}`);
         const details = await openIssueDetails(page);
         await details.getByRole("button", { name: /^Referenced by/ }).click();
@@ -471,9 +486,22 @@ export async function visitTablePlaces(
       if (!record || !rendered) continue;
       const route = routes[surface];
       if (route?.group === group) {
-        await test.step(surface, async () =>
-          visit(surface, (await route.open()).locator(POST_TABLE))
-        );
+        await test.step(surface, async () => {
+          // Its excerpt budget does not allow the three extra columns to reach 24em each.
+          // Use a compact desktop window for that route, without resizing the phone.
+          const viewport =
+            surface === "referenced-by-excerpt" && project !== "iphone"
+              ? page.viewportSize()
+              : null;
+          if (viewport !== null) {
+            await page.setViewportSize({ ...viewport, width: BACKLINK_DESKTOP_WIDTH });
+          }
+          try {
+            await visit(surface, (await route.open()).locator(POST_TABLE));
+          } finally {
+            if (viewport !== null) await page.setViewportSize(viewport);
+          }
+        });
       } else if (route === undefined) {
         expect(
           noBlockTable[surface],

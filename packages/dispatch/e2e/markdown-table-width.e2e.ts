@@ -1,11 +1,13 @@
 /** Dispatch stores the tables and reads them back through the document room, past versions,
  * Inbox selection, and the server-rendered records behind each post surface. */
-import { createComment, createIssue, createProject } from "./api";
+import { createComment, createIssue, createProject, getArtifactText } from "./api";
 import { documentEditor } from "./editor";
 import { POST_TABLE, type TablePlaceGroup, visitTablePlaces } from "./markdown-table-places";
-import { isPhone } from "./reading-pane";
+import { engineTables } from "./read-back";
+import { isPhone, READING_PANE_WIDTH } from "./reading-pane";
 import { conversationTurn, expandedComment } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
+import { assertPageFits } from "./unclipped";
 
 const DESKTOP = { height: 900, width: 1652 };
 const PX_TOLERANCE = 2;
@@ -29,6 +31,7 @@ const HEADERS = [
   "Center",
   "Sum",
 ];
+const PLACE_HEADERS = ["A", "Words", "C", "D"];
 
 /** GFM's existing table shape, with text chosen to exercise column geometry rather than parsing. */
 function markdownTable(
@@ -60,17 +63,17 @@ const wideTable = markdownTable(
   { 10: ":---:", 11: "---:" }
 );
 const shortTable = markdownTable(["One", "Two", "Three"], [["a", "b", "c"]]);
-// Keep the whole six-row table small enough for the server's 240-character backlink excerpt.
-function placeTable(lastCell = "d"): string {
-  return markdownTable(
-    ["A", "Words", "C", "D"],
-    Array.from({ length: 5 }, (_, row) => [
-      "a",
-      row === 0 ? `${"m ".repeat(59)}m` : "b",
-      "c",
-      row === 4 ? lastCell : "d",
-    ])
-  );
+// Three broad-glyph cells drive overflow alongside the 60-word cell. For a backlink,
+// 12 glyphs apiece leave room for the citation within the server's 240-character excerpt.
+function placeTable(citation?: string): string {
+  const wideCell = "W".repeat(citation === undefined ? 32 : 12);
+  return markdownTable(PLACE_HEADERS, [
+    [wideCell, `${"m ".repeat(59)}m`, wideCell, wideCell],
+    ["a", "b", "c", "d"],
+    ["a", "b", "c", "d"],
+    ["a", "b", "c", "d"],
+    ["a", "b", "c", citation ?? "d"],
+  ]);
 }
 
 async function seedSpecAndComment() {
@@ -99,14 +102,6 @@ async function openCommentTable(page: Page, key: string, id: string): Promise<Lo
   return turn.locator(POST_TABLE);
 }
 
-async function expectPageFits(page: Page, place: string): Promise<void> {
-  const width = await page.evaluate(() => ({
-    visible: document.documentElement.clientWidth,
-    content: document.documentElement.scrollWidth,
-  }));
-  expect(width.content, `${place}: page scrolls sideways`).toBeLessThanOrEqual(width.visible);
-}
-
 function expectPixels(actual: number, expected: number, message: string): void {
   expect(
     Math.abs(actual - expected),
@@ -118,6 +113,7 @@ async function expectWideColumns(table: Locator, place: string): Promise<void> {
   await expect(table, `${place}: table is drawn`).toBeVisible();
   await expect(table.locator("tr"), `${place}: row count`).toHaveCount(20);
   await expect(table.locator("th"), `${place}: header cells`).toHaveText(HEADERS);
+  // The full seeded rows and headers are drawn, and this read awaits the fonts before measuring.
   const measured = await table.evaluate(async (element, capEm) => {
     if (!(element instanceof HTMLTableElement)) throw new Error("expected a table");
     await document.fonts.ready;
@@ -252,7 +248,7 @@ async function expectWideColumns(table: Locator, place: string): Promise<void> {
   expect(scroll.lastRight, `${place}: last column ends inside the frame`).toBeLessThanOrEqual(
     scroll.frameRight + PX_TOLERANCE
   );
-  await expectPageFits(table.page(), place);
+  await assertPageFits(table.page());
 }
 
 // SLOW(>=2s): stores a document and comment, opens both, and measures their cells after layout.
@@ -402,40 +398,124 @@ test("a Markdown table in a comment looks like the table in a document @webkit @
   );
 });
 
+// SLOW(>=2s): opens a live spec, edits it through the browser, and waits for the saved text.
+// @webkit @firefox: each engine must place the caret in the right cell after a pointer click.
+test("a document table edits the clicked cells and saves their words @webkit @firefox", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESKTOP);
+  const headings = ["ReleasePrerequisites", "Plan", "Note"];
+  const prose = "Check the cache before opening the gate for traffic today. ".repeat(6).trim();
+  const firstRow = ["yes", prose, ""];
+  const secondRow = ["no", "Ready", "Seen"];
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: markdownTable(headings, [firstRow, secondRow]),
+    title: "Edit table cells",
+  });
+  await page.goto(`/issues/${issue.key}/spec`);
+  const editor = documentEditor(page);
+  await expect(editor).toHaveAttribute("contenteditable", "true");
+  const table = editor.locator("table");
+  const cells = table.locator("th, td");
+  await expect(cells).toHaveText([...headings, ...firstRow, ...secondRow]);
+
+  const longWord = "walkthrough";
+  const edits = [
+    { column: 0, point: "short", text: " checkpoint" },
+    { column: 2, point: "empty", text: "approved" },
+    { column: 1, point: "end", text: ` ${longWord}` },
+  ] as const;
+  const expected = [...firstRow];
+  for (const { column, point, text } of edits) {
+    await test.step(`edit the ${point} cell (column ${column + 1})`, async () => {
+      const cell = table.locator("td").nth(column);
+      await cell.scrollIntoViewIfNeeded();
+      // The cell is visible after scrolling, and this snapshot waits for the fonts.
+      const { x, y } = await cell.evaluate(async (element, where) => {
+        await document.fonts.ready;
+        const bounds = element.getBoundingClientRect();
+        const paragraph = element.querySelector(":scope > p");
+        if (paragraph === null) throw new Error("the cell has no paragraph");
+        const words = paragraph.getBoundingClientRect();
+        const y = words.top + words.height / 2;
+        if (where === "empty") return { x: bounds.left + bounds.width / 2, y };
+        if (where === "short") {
+          const style = getComputedStyle(element);
+          const x =
+            bounds.right -
+            Number.parseFloat(style.paddingRight) -
+            Number.parseFloat(style.borderRightWidth) -
+            2;
+          if (x <= words.right) throw new Error("the short cell has no room past its paragraph");
+          return { x, y };
+        }
+        const last = paragraph.lastChild;
+        if (!(last instanceof Text) || last.length === 0) {
+          throw new Error("the long cell ends without text");
+        }
+        const range = document.createRange();
+        range.setStart(last, last.length - 1);
+        range.setEnd(last, last.length);
+        const glyph = range.getBoundingClientRect();
+        return {
+          x: glyph.right - Math.min(1, glyph.width / 4),
+          y: glyph.top + glyph.height / 2,
+        };
+      }, point);
+      await page.mouse.click(x, y);
+      await page.keyboard.type(text);
+      expected[column] = firstRow[column] + text;
+      // Read every cell, so an edit in the wrong cell or a duplicate cannot pass.
+      await expect(cells).toHaveText([...headings, ...expected, ...secondRow]);
+    });
+  }
+
+  let stored = "";
+  await expect
+    .poll(async () => {
+      stored = (await getArtifactText(issue.primary_artifact_id)).markdown;
+      return stored;
+    })
+    .toContain(longWord);
+  expect(engineTables(stored)).toEqual([[headings, expected, secondRow]]);
+});
+
 async function expectPlaceTable(place: string, table: Locator): Promise<void> {
+  await expect(table, `${place}: one table`).toHaveCount(1);
   await expect(table, `${place}: table is drawn`).toBeVisible();
   await expect(table.locator("tr"), `${place}: row count`).toHaveCount(6);
-  await expect(table.locator("th"), `${place}: column headers`).toHaveText([
-    "A",
-    "Words",
-    "C",
-    "D",
-  ]);
-  const width = await table
-    .locator("th")
-    .nth(1)
-    .evaluate(async (header, capEm) => {
-      await document.fonts.ready;
-      const long = header.closest("table")?.querySelector("td:nth-child(2) > p");
-      if (long === null || long === undefined) {
-        throw new Error("table has no long cell's paragraph");
-      }
-      const style = getComputedStyle(header);
-      const cap = capEm * Number.parseFloat(getComputedStyle(long).fontSize);
-      return {
-        actual: header.getBoundingClientRect().width,
-        expected:
-          cap +
-          Number.parseFloat(style.paddingLeft) +
-          Number.parseFloat(style.paddingRight) +
-          Number.parseFloat(style.borderLeftWidth) +
-          Number.parseFloat(style.borderRightWidth),
-        words: long.textContent?.trim().split(/\s+/u).length,
-      };
-    }, CAP_EM);
+  await expect(table.locator("th"), `${place}: column headers`).toHaveText(PLACE_HEADERS);
+  const width = await table.evaluate(async (element, capEm) => {
+    await document.fonts.ready;
+    const header = element.querySelector("th:nth-child(2)");
+    const long = element.querySelector("td:nth-child(2) > p");
+    if (header === null || long === null) throw new Error("table has no long column");
+    const style = getComputedStyle(header);
+    const cap = capEm * Number.parseFloat(getComputedStyle(long).fontSize);
+    return {
+      actual: header.getBoundingClientRect().width,
+      client: element.clientWidth,
+      expected:
+        cap +
+        Number.parseFloat(style.paddingLeft) +
+        Number.parseFloat(style.paddingRight) +
+        Number.parseFloat(style.borderLeftWidth) +
+        Number.parseFloat(style.borderRightWidth),
+      overflow: getComputedStyle(element).overflowX,
+      scroll: element.scrollWidth,
+      words: long.textContent?.trim().split(/\s+/u).length,
+    };
+  }, CAP_EM);
   expect(width.words, `${place}: a 60-word cell`).toBe(60);
   expectPixels(width.actual, width.expected, `${place}: capped column`);
-  await expectPageFits(table.page(), place);
+  expect(width.overflow, `${place}: the table itself allows sideways scrolling`).toBe("auto");
+  expect(
+    width.scroll,
+    `${place}: table content exceeds its ${width.client}px frame`
+  ).toBeGreaterThan(width.client);
+  await assertPageFits(table.page());
 }
 
 const placeGroups: Record<TablePlaceGroup, string> = {
@@ -446,12 +526,13 @@ const placeGroups: Record<TablePlaceGroup, string> = {
   inbox: "Inbox and Answers posts",
 };
 
-test.describe("the capped Markdown table fits the page in each place that draws it", () => {
+test.describe("the capped Markdown table scrolls inside its frame in each place that draws it", () => {
   for (const [group, title] of Object.entries(placeGroups)) {
     // SLOW(>=2s): seeds real records and visits the browser routes in one group.
     // @webkit @firefox: each engine must keep the capped column inside each host's page.
-    test(`${title} @webkit @firefox`, async ({ browser, page }, testInfo) => {
-      await page.setViewportSize(DESKTOP);
+    test(`${title} @phone @webkit @firefox`, async ({ browser, page }, testInfo) => {
+      // At this desktop width the Inbox draws its split pane and wider hosts still overflow.
+      if (!isPhone(page)) await page.setViewportSize({ ...DESKTOP, width: READING_PANE_WIDTH });
       await visitTablePlaces(
         browser,
         page,
