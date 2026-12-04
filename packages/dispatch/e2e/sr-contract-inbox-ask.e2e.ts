@@ -796,7 +796,6 @@ test("Inbox reply copy, search and refusal [sr-inbox-ask-reply-copy-reference] [
   await replyStates(page);
 });
 
-// SLOW(>=2s): Reads an older Inbox response shape and refuses two assignment attempts.
 test("Inbox Assign to me refusal on an older read [sr-inbox-assign-to-me-refused]", async ({
   page,
 }) => {
