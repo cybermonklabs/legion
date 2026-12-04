@@ -4841,6 +4841,12 @@ type ReferenceTarget struct {
 	// issue's documents included, on a gone member and on every other kind.
 	DocumentName string      `json:"document_name,omitempty"`
 	TextTree     DisplayTree `json:"text_tree,omitempty"`
+	// NameTree is the display tree of Name, for a member that is not gone and whose Kind is ask,
+	// comment or message, and only for a caller that sent `Dispatch-Trees: 1`: Name read where it
+	// stands in the mode its item is read in (texttrees.ModeOfKind), an ask's question in the
+	// latest mode and a comment's or a message's body in the body mode, which draws an HTML
+	// comment as nothing. A deleted post's member, named "", carries none.
+	NameTree DisplayTree `json:"name_tree,omitempty"`
 }
 
 // ReferenceTargets is GET /api/v1/reference-targets: one member per ?ref= the request named, in

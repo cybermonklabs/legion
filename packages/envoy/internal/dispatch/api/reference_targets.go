@@ -90,8 +90,9 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // item the reader may not see makes no short id ambiguous and names none.
 //
 // A caller that sent `Dispatch-Trees: 1` is given each block's whole text as its text_tree
-// (blockTrees). The trees are resolved before the ETag is made, because the ETag hashes them: a
-// block's name stops at its stored excerpt, so a change past it moves the tree and not the name.
+// (blockTrees), and the name of each ask, comment and message as its name_tree (postNameTrees).
+// The trees are resolved before the ETag is made, because the ETag hashes them: a block's name
+// stops at its stored excerpt, so a change past it moves the tree and not the name.
 func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -130,7 +131,7 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 //
 // who is the reader the read answers for, whose visibility predicates both the short ids and the
 // names are read under. trees is the request's own reader, nil for a caller that asked for no
-// tree, which then reads no block's text at all.
+// tree, which then reads no block's text at all and is given no name's tree.
 func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []string, trees *displayTreeReader) ([]model.ReferenceTarget, error) {
 	if len(raw) == 0 {
 		return nil, errorf(apicode.InvalidReference, "ref is required, once per reference to resolve")
@@ -178,7 +179,34 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 	if err := s.blockTrees(ctx, answers, named, trees); err != nil {
 		return nil, err
 	}
+	postNameTrees(answers, trees != nil)
 	return answers, nil
+}
+
+// postNameTrees reads, for a caller that asked for trees, the name of each member of answers that
+// names an ask, a comment or a message and is not gone into its name_tree, in the mode its item is
+// read in (texttrees.ModeOfKind): an ask's question in the latest mode, and a comment's or a
+// message's body in the body mode, which draws the HTML comments a body keeps as nothing. A name
+// is a cut of the item's text (refs.TargetNames), which no writer stores a tree of, so it is read
+// where it stands (shapeBuilt), as an issue's references read the names of their rows
+// (newIssueReferencesRead), and costs no statement. A deleted post's name is "", which has no
+// tree. A block draws its text_tree (blockTrees), and an issue's title and a document's name are
+// drawn as the characters they are, so none of them is given one.
+func postNameTrees(answers []model.ReferenceTarget, trees bool) {
+	if !trees {
+		return
+	}
+	shapeBuilt(true, func(reader *displayTreeReader) {
+		for index := range answers {
+			answer := &answers[index]
+			switch answer.Kind {
+			case "ask", "comment", "message":
+				if !answer.Gone {
+					reader.textIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, answer.Name)
+				}
+			}
+		}
+	})
 }
 
 // wholeReferences writes, in place, the whole id into each of references whose item id or block
@@ -634,19 +662,21 @@ func withoutBlankEnds(lines string) string {
 
 // referenceTargetsETag hashes the answer itself, every member in order: its reference, its kind,
 // whether it is gone, whether it is ambiguous, its post's marks, its author, its part type, its
-// document's name, its name, its status and its tree, each of the last five after its length so
-// no name's own line endings can read as another member's fields. The answer depends on nothing
-// else, so a set whose members all stand as they did is answered 304, and a member renamed,
-// deleted or restored changes the tag, as does one whose author, part type or document's name
-// changed, the member of an item of a project document that was renamed among them, and an issue
-// whose status moved; for a caller given trees, a block whose text changed anywhere changes the
-// tag, and so does a footnote definition added or removed elsewhere in its document, which
-// changes how the block reads a call of it and not its stored text (calledFootnotes). An edit of
-// a post changes the tag of every member naming it or a block of it, the block the edit left as
-// it was included, and so does its delete. A member gone because its short id is ambiguous and a
-// member gone because its target is deleted never share a tag, so a short id that stops being
+// document's name, its name, its status, its tree and its name's tree, each of the last six after
+// its length so no name's own line endings can read as another member's fields. The answer
+// depends on nothing else, so a set whose members all stand as they did is answered 304, and a
+// member renamed, deleted or restored changes the tag, as does one whose author, part type or
+// document's name changed, the member of an item of a project document that was renamed among
+// them, and an issue whose status moved; for a caller given trees, a block whose text changed
+// anywhere changes the tag, and so does a footnote definition added or removed elsewhere in its
+// document, which changes how the block reads a call of it and not its stored text
+// (calledFootnotes), and so does a post's name that reads as another tree. An edit of a post
+// changes the tag of every member naming it or a block of it, the block the edit left as it was
+// included, and so does its delete. A member gone because its short id is ambiguous and a member
+// gone because its target is deleted never share a tag, so a short id that stops being
 // ambiguous, or starts to be, changes the tag too. A caller given trees and one given none are
-// answered different bodies wherever a block is named, and different tags with them.
+// answered different bodies wherever a block, or an ask, a comment or a message with words, is
+// named, and different tags with them.
 func referenceTargetsETag(targets []model.ReferenceTarget) string {
 	hash := sha256.New()
 	hashReferenceTargets(hash, targets)
@@ -657,10 +687,11 @@ func referenceTargetsETag(targets []model.ReferenceTarget) string {
 // referenceTargetsETag describes: the tag of each version of the read hashes its members so.
 func hashReferenceTargets(hash io.Writer, targets []model.ReferenceTarget) {
 	for _, target := range targets {
-		_, _ = fmt.Fprintf(hash, "%s %s %t %t %s %s %s %s %d %s %d %s %d %s %d %s %d %s\n", target.Ref, target.Kind, target.Gone,
+		_, _ = fmt.Fprintf(hash, "%s %s %t %t %s %s %s %s %d %s %d %s %d %s %d %s %d %s %d %s\n", target.Ref, target.Kind, target.Gone,
 			target.Ambiguous, etagTime(target.EditedAt), etagTime(target.DeletedAt), etagActor(target.DeletedBy),
 			etagActor(target.Author), len(target.AskPart), target.AskPart, len(target.DocumentName), target.DocumentName,
-			len(target.Name), target.Name, len(target.Status), target.Status, len(target.TextTree), target.TextTree)
+			len(target.Name), target.Name, len(target.Status), target.Status, len(target.TextTree), target.TextTree,
+			len(target.NameTree), target.NameTree)
 	}
 }
 

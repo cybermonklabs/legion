@@ -1268,6 +1268,113 @@ func TestIssueReferencesRowsCarryTheTreeOfTheirNamesUnderTheHeader(t *testing.T)
 	}
 }
 
+// Under `Dispatch-Trees: 1` the batched reference read gives each member naming an ask, a comment
+// or a message name_tree, the tree pmdoc.DisplayJSON makes of exactly that member's name in the
+// mode its post is read in: an ask's question in the latest mode, which keeps the Legion footer it
+// ends in, and a comment's and a message's body in the body mode, which draws that footer as
+// nothing. A chip naming the post draws its words from that tree, its bold kept, with no parse of
+// its own. A member naming a block carries its text_tree and no name_tree, and a deleted comment,
+// named "", carries none; without the header no member carries the key, in v1 or in v2, and the
+// document the route table emits declares the tree where the answer carries it. The tree is hashed
+// into the tag: a post's member read with the header and without it is answered under two tags,
+// and two answers that differ in a post member's name_tree alone, absent against present or one
+// tree against another, never share one.
+func TestReferenceTargetsCarryTheTreeOfAPostsNameUnderTheHeader(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "NAMES")
+	issue := createReferenceAPIIssue(t, handler, "NAMES")
+	footed := func(words string) string { return unshownText(words) + " " + bodyTreeFooter }
+	ask := createReferenceAPIAsk(t, handler, issue.Key, footed("Which **sign-in** path?"))
+	comment := createReferenceAPIComment(t, handler, issue.Key, footed("A **comment** named."))
+	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": footed("A **message** named.")}, "alice")
+	deleted := createReferenceAPIComment(t, handler, issue.Key, "A comment its author deletes.")
+	deleteThreadComment(t, handler, deleted.ID, "alice")
+	owner := "dispatch://" + issue.Key
+	commentRef := owner + "/comment/" + comment.ID
+	// posts are the members that carry a name_tree, each with the bold word of its name and the
+	// mode its post is read in.
+	posts := []struct {
+		ref, bold string
+		mode      pmdoc.DisplayMode
+	}{
+		{owner + "/ask/" + ask.ID, "sign-in", pmdoc.DisplayLatest},
+		{commentRef, "comment", pmdoc.DisplayBody},
+		{owner + "/message/" + message.ID, "message", pmdoc.DisplayBody},
+	}
+	block, gone := commentRef+"#b-b1", owner+"/comment/"+deleted.ID
+	set := []string{posts[0].ref, posts[1].ref, posts[2].ref, block, gone}
+	target := referenceTargetsOf(set...)
+
+	response := treesRequest(t, handler, target, true)
+	members := decodeBody[model.ReferenceTargets](t, response).Targets
+	if len(members) != len(set) {
+		t.Fatalf("the set answered %#v, want one member per reference", members)
+	}
+	for index, post := range posts {
+		member := members[index]
+		if member.Gone || member.Name == "" || member.NameTree == nil {
+			t.Fatalf("under the header %s answered %#v, want its post's words and their name_tree: %s", post.ref, member, response.Body.String())
+		}
+		got, want := sameShape(t, json.RawMessage(member.NameTree)), sameShape(t, pmdoc.DisplayJSON(member.Name, post.mode))
+		if !bytes.Equal(got, want) {
+			t.Errorf("%s's name_tree is\n\t%s\nwant the tree of its name %q in its post's mode\n\t%s", post.ref, got, member.Name, want)
+		}
+		if post.mode == pmdoc.DisplayBody {
+			requireTreeWithoutTheFooter(t, post.ref+"'s name_tree", json.RawMessage(member.NameTree), post.bold)
+		} else {
+			requireTreeKeepsTheFooter(t, post.ref+"'s name_tree", "an ask's question read in the latest mode", json.RawMessage(member.NameTree))
+		}
+	}
+	if member := members[3]; member.Kind != "block" || member.Gone || member.TextTree == nil || member.NameTree != nil {
+		t.Errorf("under the header the comment's block %s answered %#v, want its text_tree and no name_tree", block, member)
+	}
+	if member := members[4]; member.Gone || member.Name != "" || member.DeletedAt == nil || member.NameTree != nil {
+		t.Errorf("under the header the deleted comment %s answered %#v, want it named \"\" under its delete's mark, with no name_tree", gone, member)
+	}
+
+	bare := decodeBody[struct {
+		Targets []map[string]json.RawMessage `json:"targets"`
+	}](t, treesRequest(t, handler, target, false)).Targets
+	if len(bare) != len(set) {
+		t.Fatalf("the set without the header answered %d members, want one per reference", len(bare))
+	}
+	for index, member := range bare {
+		if tree, carried := member["name_tree"]; carried {
+			t.Errorf("without the header %s carries name_tree %s", set[index], tree)
+		}
+	}
+	paged := treeAt(t, handler, "/api/v2/reference-targets?"+url.Values{"ref": {commentRef}}.Encode(), "items.0.name_tree")
+	if got, want := sameShape(t, paged), sameShape(t, json.RawMessage(members[1].NameTree)); !bytes.Equal(got, want) {
+		t.Errorf("GET /api/v2/reference-targets gives the comment the name_tree\n\t%s\nwant the v1 read's\n\t%s", got, want)
+	}
+	node, _ := readOpenAPITree(t)
+	document, _ := node.(map[string]any)
+	requireTreeInAnswerSchema(t, document, "/api/v1/reference-targets", "targets.0.name_tree")
+
+	alone := referenceTargetsOf(commentRef)
+	with := listETagOf(t, listRead(t, handler, alone, listReadOptions{trees: true}), "GET "+alone+" with the header")
+	without := listETagOf(t, listRead(t, handler, alone, listReadOptions{}), "GET "+alone+" without the header")
+	if with == without {
+		t.Errorf("GET %s answers the comment under one ETag %s with the header and without it", alone, with)
+	}
+	named := model.ReferenceTarget{Ref: commentRef, Kind: "comment", Name: "A **comment** named.", Author: &comment.Author}
+	plain, drawn := named, named
+	plain.NameTree = model.DisplayTree(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"A comment named."}]}]}`)
+	drawn.NameTree = model.DisplayTree(pmdoc.DisplayJSON(named.Name, pmdoc.DisplayBody))
+	tags := map[string]string{}
+	for _, answer := range []struct {
+		what   string
+		member model.ReferenceTarget
+	}{{"no name_tree", named}, {"a tree of its words as plain text", plain}, {"the tree of its name", drawn}} {
+		tag := referenceTargetsETag([]model.ReferenceTarget{answer.member})
+		if held, shared := tags[tag]; shared {
+			t.Errorf("an answer whose comment carries %s and one whose comment carries %s share the tag %s", answer.what, held, tag)
+		}
+		tags[tag] = answer.what
+	}
+}
+
 // An issue's references answer to a caller that sends no Dispatch-Trees header is the bytes the
 // route wrote before a row carried its name's tree: no row carries name_tree, and the body is
 // what model.IssueReferences writes of itself. The read shapes declare the model's fields

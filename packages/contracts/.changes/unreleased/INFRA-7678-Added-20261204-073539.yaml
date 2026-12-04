@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `ReferenceTarget` carries the optional `name_tree`: the display tree of the member's `name`,
+  which a server answers to a caller that sent `Dispatch-Trees: 1` on a member naming an ask, a
+  comment or a message that is not gone, in `GET /api/v1/reference-targets` and
+  `GET /api/v2/reference-targets`.
+time: 2026-12-04T07:35:39Z
+custom:
+    Issue: INFRA-7678
