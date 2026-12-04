@@ -38,12 +38,14 @@
  * fails only where that second interval also lies wholly above 0 %. An act whose interval is
  * still wider than 5 % at 40 samples, in either set, has no pass.
  *
- * The row prints one line, `VIEWS-ACTS-V18 <json>`: `baseCommit`, the commit the base's build was
- * made from (`VIEWS_ACTS_BASE_COMMIT`), and `acts`: for each act at each size, each build's
- * sample count, mean and samples, the interval and its half-width, whether the first set flagged
- * it, and a flagged act's second set the same way. It passes where no act fails and every act has
- * a pass; its failure names each failed act and each act without a pass, with its interval and
- * half-width.
+ * At the end the row prints one line, `VIEWS-ACTS-V18 <json>`: `baseCommit`, the commit the base's
+ * build was made from (`VIEWS_ACTS_BASE_COMMIT`), and `acts`: for each act at each size, each
+ * build's sample count, mean and samples, the interval and its half-width, whether the first set
+ * flagged it, and a flagged act's second set the same way. It passes where no act fails and every
+ * act has a pass; its failure names each failed act and each act without a pass, with its
+ * interval and half-width. After each round it prints `VIEWS-ACTS-V18-ROUND <json>`: the set, the
+ * round, and for each act the round's sample of each build and the change and half-width so far,
+ * so a Job stopped at its deadline before a set ends leaves every sample it took.
  *
  * **Where it runs.** A Job (4 CPUs) of the orchestrator's makes the two builds; the row is no
  * part of a run on one build. It skips, and a skip is no pass of `c-acts`, unless
@@ -211,6 +213,30 @@ async function sampleSet(
         : [...samples.values()].filter((one) => !narrow(compare(one.head, one.base))).length;
     console.log(
       `A30 ${label}, round ${round + 1} of at most ${MAX_SAMPLES}: ${Math.round((Date.now() - started) / 1000)} s, acts wider than 5 %: ${wider}`
+    );
+    // The round's own samples, and each act's change and half-width so far, on one line: a Job
+    // stopped at its deadline before the set ends still leaves every sample it took in its log,
+    // and a reader sees how far each act is from the rule while the set runs. It changes no
+    // sample and no decision: the rule below reads the same samples whether or not this prints.
+    console.log(
+      `VIEWS-ACTS-V18-ROUND ${reportJson({
+        acts: Object.fromEntries(
+          [...samples].map(([key, one]) => {
+            const interval = round === 0 ? undefined : compare(one.head, one.base).interval;
+            return [
+              key,
+              {
+                base: one.base.at(-1),
+                change: interval?.change,
+                halfWidth: interval?.halfWidth,
+                head: one.head.at(-1),
+              },
+            ];
+          })
+        ),
+        round: round + 1,
+        set: label,
+      })}`
     );
     if (mayStop([...samples.values()])) break;
   }
