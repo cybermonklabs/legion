@@ -53,9 +53,9 @@ const LINE_SEPARATOR = /\r\n|[\r\n\u0085\u2028\u2029]/;
  * result trimmed, then cut to `maxChars` with an ellipsis as its last character. A question is a
  * person-facing text the agent wrote, and the reminder puts it in the agent's own prompt: a line
  * separator inside it would start a line the reminder did not write, and a control character would
- * move the cursor of the terminal that shows it. This is the rule the run-end self-check of
- * `packages/pi-envoy/extensions/envoy.ts` (`askPromptQuestionHead`, bounded at 120) applies, kept
- * identical so that both prompts name one question by the same words.
+ * move the cursor of the terminal that shows it. The run-end self-check of
+ * `packages/pi-envoy/extensions/envoy.ts` (`ASK_SELF_CHECK_PROMPT`, bounded at 120) prints its
+ * questions through this same function, so both prompts name one question by the same words.
  */
 export function sanitizeAskQuestionHead(question: string, maxChars = QUESTION_CHARS): string {
   const firstLineEnd = question.search(LINE_SEPARATOR);

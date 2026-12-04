@@ -422,10 +422,32 @@ carries the stopped request's list where it went, and the two never both add the
 ## The run-end self-check
 
 A run that a person's input armed (a typed prompt, or a Dispatch card from a person) ends with
-one side turn over the conversation, which answers WAITING or PROCEEDING. Only a reply whose first
-word is WAITING steers the agent to open a question in Dispatch. The parse is strict because a
-false WAITING has the agent page a person for nothing, while a false PROCEEDING is only silence.
-A Legion-driven session, a `task` subagent and a run with no UI context are never checked.
+one side turn over the conversation, which answers WAITING or PROCEEDING. The self-check prompt
+lists up to five of the session's open asks, each with its formatted age before its first line.
+Only a reply whose first word is WAITING steers the agent to open a question in Dispatch. The
+parse is strict because a false WAITING has the agent page a person for nothing, while a false
+PROCEEDING is only silence. A Legion-driven session, a `task` subagent and a run with no UI
+context are never checked.
+
+## The turn-end stale-ask check
+
+When a main agent's turn settles, the plugin's `session_stop` handler reads the session's open
+asks from Dispatch (`GET /api/v1/asks/open?author_session=<id>`, bounded at 3 seconds). When at
+least one open ask is at least 24 hours old and no reminder has named it within that same span,
+the handler continues the turn once with a reminder listing the session's open asks with their
+ages, links and per-case instructions (whether a person replied, an approval moved, or a question
+or approval is waiting). `ENVOY_STALE_ASK_HOURS` sets the threshold and cooldown in hours, and
+`0` turns the check off.
+
+The cooldown is written to the session transcript (`envoy-stale-asks-prompted`, keyed by session
+id) only once `agent_end` confirms the host took the continuation (`willContinue`), so a mandatory
+stop that discards continuations never silences asks the agent did not see. Reading across every
+branch of the session file preserves the cooldown across resume and branch navigation, while a
+`/fork` mints a new session id and inherits no cooldown. Multiple loaded copies of the plugin
+coordinate in-process so one stop makes at most one read and one continuation. The check runs in
+Legion sessions as well, stays quiet after a session answers `ready_for_update` until its next
+run starts, and skips `task` subagents, headless runs (`!hasUI`) and continuation stops
+(`stop_hook_active`).
 
 ## Development install
 
