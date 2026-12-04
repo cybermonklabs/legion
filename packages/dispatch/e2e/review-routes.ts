@@ -83,6 +83,9 @@ export type ReviewRoute =
        *  `waitForRouteSettled` is what both layers wait on, never one of these alone. */
       readonly ready: (page: Page) => readonly Locator[];
       readonly layers: readonly ReviewLayer[];
+      /** Why neither visual project shoots this reviewed route. Required on every scan-only entry
+       *  of `reviewRoutes` (`e2e/__tests__/visual-sections.test.ts`, V10); omitted on shot routes. */
+      readonly notShot?: string;
     }
   | {
       readonly kind: "excluded";
@@ -251,17 +254,18 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
-    // Not shot: what this page draws last is a turn that reaches it over the live socket
-    // rather than with the first read, so the page is sometimes 1280x905 where the baseline
-    // is 1280x925, carrying the `Jump to latest` pill a settled view does not - measured in
-    // one container run of five of one tree (42479821620), and a size mismatch is a
-    // difference no pixel bound can absorb. It is the same race the phone copy of this page
-    // was taken out of the shot set for. The binding the shots of it carried - the docked
-    // composer's `SURFACE`, in both schemes - is read off the live element by the kept row of
-    // `e2e/theme.e2e.ts` instead, which is a stronger claim than a snapshot made. A scan
-    // reads the DOM and does not care which turns have landed, so this page keeps that layer.
     layers: ["scan"],
     name: "issue-conversation",
+    notShot:
+      "what this page draws last is a turn that reaches it over the live socket " +
+      "rather than with the first read, so the page is sometimes 1280x905 where the baseline " +
+      "is 1280x925, carrying the `Jump to latest` pill a settled view does not - measured in " +
+      "one container run of five of one tree (42479821620), and a size mismatch is a " +
+      "difference no pixel bound can absorb. It is the same race the phone copy of this page " +
+      "was taken out of the shot set for. The binding the shots of it carried - the docked " +
+      "composer's `SURFACE`, in both schemes - is read off the live element by the kept row of " +
+      "`e2e/theme.e2e.ts` instead, which is a stronger claim than a snapshot made. A scan " +
+      "reads the DOM and does not care which turns have landed, so this page keeps that layer.",
     path: (seed) => `/issues/${seed.issue}/conversation`,
     pattern: "/issues/:key/*",
     ready: (page) => [page.getByRole("list", { name: "Conversation turns" })],
@@ -331,15 +335,16 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
-    // Not shot: under "Shaped in the spec:" the panel lists every block a decision shaped, and
-    // a block the reference graph answers with no text of its own is drawn as `Block <uuid>`
-    // (`DecisionsPanel.tsx`). That id is fresh in every seeded corpus and no wait resolves it,
-    // because there is nothing for it to resolve to; a mask does not hold it either, since a
-    // uuid is a fixed count of characters and not a fixed width, so the painted rectangle
-    // moves with the glyphs. Three container runs measured it at 153, 781 and 794 pixels. A
-    // scan reads the DOM and does not care, so this page is reviewed by that layer alone.
     layers: ["scan"],
     name: "issue-decisions",
+    notShot:
+      'under "Shaped in the spec:" the panel lists every block a decision shaped, and ' +
+      "a block the reference graph answers with no text of its own is drawn as `Block <uuid>` " +
+      "(`DecisionsPanel.tsx`). That id is fresh in every seeded corpus and no wait resolves it, " +
+      "because there is nothing for it to resolve to; a mask does not hold it either, since a " +
+      "uuid is a fixed count of characters and not a fixed width, so the painted rectangle " +
+      "moves with the glyphs. Three container runs measured it at 153, 781 and 794 pixels. A " +
+      "scan reads the DOM and does not care, so this page is reviewed by that layer alone.",
     path: (seed) => `/issues/${seed.issue}/decisions`,
     pattern: "/issues/:key/*",
     // The panel's region, and the link to the spec block the decision shaped once the
@@ -438,17 +443,18 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
-    // Not shot: each row carries an unread dot when the issue's `last_seq` is above the
-    // reader's own `last_read_seq` (`UnreadDot.tsx`), and opening an issue's pages marks them
-    // read - which the rows before this one do, to the very issue this list names. Whether
-    // that write has landed by the time this page's read-state query answers is a race, and
-    // the dot is 36 counted pixels: present in three container runs of one tree (42476315586,
-    // 42476318547, 42478599706) and absent in two more of the same tree (42478603064,
-    // 42478605733), in both schemes, against the same baseline. It is the third page of this
-    // set whose difference is a per-reader marker racing the capture, and like the other two
-    // it keeps its scan, which reads the DOM and does not care.
     layers: ["scan"],
     name: "project-issues",
+    notShot:
+      "each row carries an unread dot when the issue's `last_seq` is above the " +
+      "reader's own `last_read_seq` (`UnreadDot.tsx`), and opening an issue's pages marks them " +
+      "read - which the rows before this one do, to the very issue this list names. Whether " +
+      "that write has landed by the time this page's read-state query answers is a race, and " +
+      "the dot is 36 counted pixels: present in three container runs of one tree (42476315586, " +
+      "42476318547, 42478599706) and absent in two more of the same tree (42478603064, " +
+      "42478605733), in both schemes, against the same baseline. It is the third page of this " +
+      "set whose difference is a per-reader marker racing the capture, and like the other two " +
+      "it keeps its scan, which reads the DOM and does not care.",
     path: (seed) => `/projects/${seed.project}/issues`,
     pattern: "/projects/:key/issues",
     ready: (page) => [page.locator("#project-issues-panel tr[data-issue-row]").first()],
@@ -536,7 +542,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
-    layers: bothLayers,
+    layers: [...bothLayers, "shoot-phone"],
     name: "not-found",
     path: () => "/no-such-page",
     pattern: "*",
@@ -578,24 +584,26 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   // The three pages below are scanned and not shot. Each was excluded whole until the first run
   // of the two layers, and each of its reasons argues only against the shot: a scan reads the
   // DOM, which none of registry freshness, a tmux layout or a blinking probe changes. So they
-  // carry `layers: ["scan"]`, which is what that field is for, and the reason each is not shot
-  // stays beside it.
+  // carry `layers: ["scan"]`, which is what that field is for, and each carries its `notShot`
+  // reason.
   {
     kind: "reviewed",
-    // Not shot: its rows are built from the live registry's freshness, which moves between runs
-    // (e2e/workspace.ts's note on which sessions age).
     layers: ["scan"],
     name: "machines",
+    notShot:
+      "its rows are built from the live registry's freshness, which moves between runs " +
+      "(e2e/workspace.ts's note on which sessions age).",
     path: () => "/machines",
     pattern: "/machines",
     ready: (page) => [page.getByTestId("machines-page")],
   },
   {
     kind: "reviewed",
-    // Not shot: the page draws a pixel layout computed from a tmux layout string, and the seed
-    // carries none, so what it draws is the line that says so (e2e/machines.e2e.ts).
     layers: ["scan"],
     name: "machine",
+    notShot:
+      "the page draws a pixel layout computed from a tmux layout string, and the seed " +
+      "carries none, so what it draws is the line that says so (e2e/machines.e2e.ts).",
     path: (seed) => `/machines/${encodeURIComponent(seed.machine)}`,
     pattern: "/machines/:machine",
     ready: (page) => [page.getByRole("heading", { level: 1 })],
@@ -608,10 +616,11 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
-    // Not shot: its one non-trivial state is a capability probe that is briefly out, which is
-    // what a comparison would flake on (e2e/machine-login.e2e.ts).
     layers: ["scan"],
     name: "credentials-machine",
+    notShot:
+      "its one non-trivial state is a capability probe that is briefly out, which is " +
+      "what a comparison would flake on (e2e/machine-login.e2e.ts).",
     path: () => "/credentials/machine",
     pattern: "/credentials/machine",
     ready: (page) => [page.getByLabel("Code shown on the machine")],
@@ -640,8 +649,9 @@ export const shotRoutes: readonly ReviewedRoute[] = reviewed.filter((route) =>
  *
  *  A phone width is one under 768 px (`packages/dispatch/README.md`, "Projects"), where
  *  the shell hides the sidebar behind the navigation drawer and shows the compact top bar. That
- *  alone changes every page, so the entries that carry `shoot-phone` are those whose own content
- *  the width rearranges rather than only its frame: the Inbox becomes the compact row list with
+ *  alone changes every page, so the entries that carry `shoot-phone` are `not-found` (the phone
+ *  shell's full-page layout baseline) and those whose own content the width rearranges rather
+ *  than only its frame: the Inbox becomes the compact row list with
  *  no reading pane beside it, the Spec's margin becomes a bottom sheet rather than a column
  *  beside the document, and every page of the priorities draws its table for a phone. The
  *  Priorities tab's toolbar stacks its search box over its controls, each at the 44 px a phone's

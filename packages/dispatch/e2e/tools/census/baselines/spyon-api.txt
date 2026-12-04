@@ -178,7 +178,7 @@ packages/dispatch/web/src/features/issue-page/outline-reads.test.tsx	17
 packages/dispatch/web/src/features/issue-page/outline-writer.test.tsx	4
 packages/dispatch/web/src/features/issue-page/plan-filter/PlanFilterBody.test.tsx	12
 packages/dispatch/web/src/features/issue-page/referenced-by-page.test.tsx	6
-packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx	40
+packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx	36
 packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx	41	#6606
 packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx	41	#7045
 packages/dispatch/web/src/features/issue-page/shared-controls.tooltips.test.tsx	19

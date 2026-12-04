@@ -778,9 +778,9 @@ test("a code block that quotes the row is named by its code's first line, drawn 
     "the code block's row does not draw its code's first line as code"
   ).toBe(line);
   expect(
-    drawnCode?.parentElement?.className,
+    drawnCode?.parentElement,
     "the code block's line is not drawn in the look of a code span in a node's words"
-  ).toBe(markdownClassName);
+  ).toHaveClass(markdownClassName);
   expect(link.getAttribute("href")).toBe("/issues/LAY-2/artifacts/notes-md#b-c9");
   const text = (item.textContent ?? "").replace(/\s+/g, " ");
   expect(text, "the code block's row does not say it is a document's").toContain(

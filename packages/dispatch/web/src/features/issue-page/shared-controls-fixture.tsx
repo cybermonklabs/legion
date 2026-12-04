@@ -12,6 +12,7 @@ import type {
   ArtifactApproval,
   Ask,
   AskRead,
+  IssueClaim,
   Priorities,
   PriorityRow,
 } from "../../api/types";
@@ -19,6 +20,7 @@ import { PAGE_COLORS } from "../../theme/classes";
 import { COLOR_FAMILIES, isRawColorUtility } from "../../theme/raw-color-pattern";
 import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
+import type { StepEntry } from "../issue/gated-steps";
 import { issuePriority } from "../issue/issue-priority";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { MarginProvider } from "../margin/margin-context";
@@ -44,6 +46,13 @@ export function draw(node: ReactNode, surface: Surface): RenderResult {
 export function undraw(view: RenderResult): void {
   view.unmount();
   view.container.remove();
+}
+
+/** The element a control drew inside its `<div data-case>` of a mount, by selector. */
+export function caseOf(container: HTMLElement, name: string): HTMLElement {
+  const found = container.querySelector<HTMLElement>(`[data-case="${name}"]`);
+  if (found === null) throw new Error(`no case ${name}`);
+  return found;
 }
 
 /** Lets every read a control started answer and every render after it land. */
@@ -318,6 +327,20 @@ export function doc(id: string, name: string, approval?: ArtifactApproval): Arti
   };
 }
 
+/** The spec's entry of the issue's approval steps. */
+export function specEntry(approval?: ArtifactApproval): StepEntry {
+  return { document: doc(SPEC_ID, "spec.md", approval), label: "Spec", step: "spec" };
+}
+
+/** The decisions document's entry of the issue's approval steps. */
+export function decisionsEntry(approval?: ArtifactApproval): StepEntry {
+  return {
+    document: doc(DECISIONS_ID, "decisions.md", approval),
+    label: "Decisions",
+    step: "decisions",
+  };
+}
+
 /** An open blocking question the live session asked, as the Inbox hands it (`AskCard.test.tsx`'s
  *  `answeredAsk`, still open). */
 export function openAsk(overrides: Partial<Ask> = {}): Ask {
@@ -420,3 +443,8 @@ export const minutesFromNow = (minutes: number) =>
 
 /** The instant the claims of a case were made at. */
 export const CLAIMED_AT = "2026-09-24T06:00:00Z";
+
+/** The claim the session `sessionId` made at `CLAIMED_AT`. */
+export function sessionClaim(sessionId: string): IssueClaim {
+  return { actor: { id: sessionId, kind: "session" }, at: CLAIMED_AT };
+}

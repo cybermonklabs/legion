@@ -220,7 +220,7 @@ test("the control variant keeps the host control around a user or system actor's
     await act(async () => {});
     expect(screen.getByRole("button", { name: "alice" })).toBeDefined();
     const system = screen.getByRole("button", { name: "architecture-importer" });
-    expect(system.parentElement?.className).toBe("host-class");
+    expect(system.parentElement).toHaveClass("host-class");
     expect(screen.queryByRole("link")).toBeNull();
     expect(view.container.querySelector("[data-agent-name]")).toBeNull();
     expect(agents).not.toHaveBeenCalled();

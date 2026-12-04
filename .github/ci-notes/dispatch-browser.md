@@ -1406,10 +1406,13 @@ the multiprocess job has a step that builds the same binary.
 
 ## The visual review, its docker run and its budgets
 
-The containerised visual review: every page of packages/dispatch/e2e/review-routes.ts's shot
-set compared against a committed baseline, in light and in dark, at a desktop width and two
-of them again at a phone width. Eighteen pages and two, so forty comparisons, which is the
-number of PNGs under `packages/dispatch/e2e/__screenshots__`.
+The containerised visual review: the 24 desktop shot routes and 7 phone shot routes of
+packages/dispatch/e2e/review-routes.ts, compared in light and in dark by section against
+committed baselines under
+`packages/dispatch/web/src/features/<owner>/__screenshots__/<project>/` (each route's sections
+are listed in packages/dispatch/e2e/visual-sections.ts), plus two full-page shell layouts
+(desktop and phone `not-found`, in light and dark): 270 section PNGs and 4 layout PNGs, 274
+comparisons in all.
 
 The full lane only. A snapshot difference holds the merge queue, which is the point: a palette
 or a layout regression is refused at the merge rather than found the next morning, and the
@@ -1438,22 +1441,23 @@ report holds rows no leg printed; the multiprocess job writes none for the same 
 job joins `merge`'s `needs:` and the verdict step's pair list instead, which is what makes a
 red visual job fail the workflow.
 
-The visual job's budgets, its `timeout-minutes` and its browser step's, are measured, from these runs of this job, in seconds. Later runs do not
-make this list stale: it names what the numbers were derived from, and a run that outran a
-budget fails the step by name, which is the signal to derive them again.
+The visual job's budgets, its `timeout-minutes` and its browser step's, are measured, from these
+runs of this job, in seconds. Later runs do not make this list stale: it names what the numbers
+were derived from, and a run that outran a budget fails the step by name, which is the signal to
+derive them again.
 
-  step                              job 128655164325  128661965627  128664453706  128713801668  128720753224  129152410516
-  checkout                                         8             7             -             7             7             8
-  setup-go                                         7             9             -             6             9             9
-  the go cache restore                             1             2             -             2             2            17
-  setup-bun                                        2             1             -           218           131             2
-  bun install                                      5             7             -             3             -             7
-  the contracts build                              0             0             -             0             -             0
-  the dashboard build                             33            37             -            23             -            30
-  the image pull                                  33            26            32            32             -            35
-  the browser step                                90           106            78             -             -            62
-  the upload                                       1             1             -             2             1             1
-  the whole job                                  180           201           163           318           272           172
+  step                              job 128655164325  128661965627  128664453706  128713801668  128720753224  129152410516  145041995670  145109031559  145167132029
+  checkout                                         8             7             -             7             7             8            20            20            24
+  setup-go                                         7             9             -             6             9             9             9             8             8
+  the go cache restore                             1             2             -             2             2            17            19            27            22
+  setup-bun                                        2             1             -           218           131             2             3             2             3
+  bun install                                      5             7             -             3             -             7             7             8            12
+  the contracts build                              0             0             -             0             -             0             0             0             0
+  the dashboard build                             33            37             -            23             -            30             -             -             -
+  the image pull                                  33            26            32            32             -            35            26            35            30
+  the browser step                                90           106            78             -             -            62           298           289           286
+  the upload                                       1             1             -             2             1             1             5             2             3
+  the whole job                                  180           201           163           318           272           172           404           411           404
 
 The rule is in this file's head. The browser step's maximum was 106 s, so 106 x 1.15 = 122 s
 -> 3 min, and the job budget was that step's 180 s plus the measured maximum of every step
@@ -1498,7 +1502,19 @@ six columns above, the sixth being run 42614920253 (job 129152410516). So the su
 240 + 333 + 120 = 693 s, 11 min 33 s, and the budget stays 12 minutes. The dashboard build of
 that table, 37 s at its maximum, now runs in the producer. The steps without a budget total
 333 - 37 + 1 = 297 s with dashboard placement. The browser step, those steps, the container pull
-and both downloads sum to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s. The job allows 15 minutes.
+and both downloads summed to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s, and the job allowed
+15 minutes before the move to per-section baselines below.
+
+With the move to per-section baselines and per-section coverage, independence and granularity
+checks, the last three columns above (runs 47326311697, 47347375821 and 47363777699; jobs
+145041995670, 145109031559 and 145167132029) measured the browser step at 286-298 s, so
+298 x 1.15 = 343 s -> 6 min (360 s). Those three columns also raised four unbudgeted rows of the
+table (`checkout` from 8 to 24 s, `the go cache restore` from 17 to 27 s, `bun install` from 7 to
+12 s and `the upload` from 2 to 5 s, +34 s), and the unbudgeted connections read measured 1-2 s
+(2 s maximum, while dashboard placement held at 0-1 s and the Postgres image pull at 6-8 s,
+inside its 120 s allowance), bringing the steps without a budget from 297 s to 333 s. The
+browser step, those steps, the Postgres image pull and both downloads sum to
+360 + 333 + 120 + 240 = 1,053 s, or 17 min 33 s, so the job allows 18 minutes.
 
 ## Why the visual job restores go-envoy-test
 
@@ -1532,7 +1548,7 @@ repository's own package, so it fails here and says so.
 THE STACK'S POSTGRES IMAGE, PULLED HERE FOR THE SAME REASON. e2e/harness-pool.ts's
 startStack starts the stack's PostgreSQL with a `docker run` of DISPATCH_E2E_PG_IMAGE, the
 digest the browser step exports (.github/scripts/dispatch-browser-visual-suite.sh), and a pull the runner had not made yet counts
-inside that step's 4 minutes. On #4129 (run 44215262087, job 134503540243) the step
+inside that step's budget. On #4129 (run 44215262087, job 134503540243) the step
 spent 120 s before the stack's first output, where five green visual jobs (134499880849,
 134479592234, 134451447710, 134451520100, 134547177192) spent 7 to 15 s, and the step ran
 past its budget at 250 s. Its log does not time the pull apart from the rest of that
@@ -1588,10 +1604,12 @@ wrote, whatever any other row draws, and stops the write before any other row ca
 
 ## Why the visual job's upload is always
 
-Always, not on failure alone: a reader of a green run wants the report too, and a run
-that wrote a baseline no tree holds yet - a route this layer gained - leaves it here,
-which is how that file reaches the pull request from a machine with no container. It
-holds the run's results under test-results.
+Always, not on failure alone: a reader of a green run wants the report too, and a manual
+update run (`visual-update=true`) or a run that wrote a baseline no tree holds yet leaves
+the new PNGs here, which is how they reach a branch from a machine with no container. The
+upload collects `packages/dispatch/web/src/features/*/__screenshots__` (the section and
+layout baselines), `packages/dispatch/e2e/__screenshots__` (kept for a base tree without
+the feature-local template), and the run's results under `packages/dispatch/e2e/test-results`.
 
 ## Why the visual upload keeps a pattern that matches no file
 

@@ -1,0 +1,170 @@
+AgentName inline link
+AgentName link
+AgentName live link
+AgentName mark, not running
+AgentName mark, running
+AgentName mark, unknown
+AgentName mark, unresponsive
+AgentUnresponsiveNote
+ApprovalChip no reviews
+ApprovalChip request Cancel
+ApprovalChip request Request changes
+ApprovalChip request backdrop
+ApprovalChip request dialog
+ApprovalChip request heading
+ApprovalChip request label
+ApprovalChip request reason box
+ApprovalChip request refused
+ApprovalChip review
+ApprovalChip review's reason
+ApprovalChip reviews Close
+ApprovalChip reviews backdrop
+ApprovalChip reviews dialog
+ApprovalChip reviews heading
+ApprovalChip reviews loading
+ApprovalChip reviews unread
+ApprovalSteps Approve
+ApprovalSteps Not requested
+ApprovalSteps Request changes
+ApprovalSteps chip
+ApprovalSteps entry
+ApprovalSteps list
+ApprovalSteps list's host
+ApprovalSteps reason
+ApprovalSteps step name
+AskCard Answer
+AskCard Answer with it anyway
+AskCard Ask back
+AskCard Ask back instead
+AskCard Cancel, changing an answer
+AskCard answer box
+AskCard answer label
+AskCard approval document
+AskCard approval requested
+AskCard asker
+AskCard asker's name
+AskCard block link
+AskCard bullet
+AskCard card
+AskCard compact card
+AskCard compact urgency notch
+AskCard hand-on badge
+AskCard hand-on line
+AskCard handed on
+AskCard handles line
+AskCard kind
+AskCard question changed
+AskCard reason label
+AskCard submit hint
+AskCard turn
+AskCard turn line
+AskCard turn, an agent's
+AskCard unsent answer
+AskCard unsent answer note
+AskCard unsent answer words
+AskCard urgency notch
+AskThread unsent reply
+AskThread unsent reply note
+AskThread unsent reply words
+AssigneeControl badge, assigned
+AssigneeControl badge, unassigned
+AssigneeControl wrapper
+ClaimChip age
+ClaimChip dot
+ClaimChip holder
+ClaimChip holder group
+ClaimChip lapsed dot
+ClaimChip not running
+ClaimChip since group
+ClaimChip unresponsive
+ClaimChip unresponsive dot
+ClaimChip, held
+ClaimChip, lapsed
+ConnectionDot connected
+ConnectionDot connecting
+ConnectionDot failed
+ConnectionDot notice
+ConnectionDot offline
+CopyButton copied
+CopyButton failed
+CopyButton failed value
+CopyButton, icon
+CopyButton, labelled
+GitHubLink checks
+GitHubLink link
+GitHubLink state
+GitHubLink state, merged
+IssueComponentsLine chip
+IssueComponentsLine inherited from
+IssueComponentsLine inherited link
+IssueComponentsLine line
+IssueComponentsLine none
+IssueComponentsLine not attached
+IssueComponentsLine refusal
+IssueComponentsLine retired chip
+IssueLabels chip
+IssueLabels line
+IssueLabels rail line
+IssueLabels trigger
+IssuePriorityLine chip
+IssuePriorityLine inherited chip
+IssuePriorityLine line
+IssuePriorityLine link
+IssuePriorityLine not saved
+IssuePriorityLine priorities unread
+IssuePriorityLine trigger
+IssuePriorityLine trigger square
+LabelPill, selected
+MultiSelect checkbox
+MultiSelect clear
+MultiSelect clear's host
+MultiSelect empty
+MultiSelect option detail
+MultiSelect option label
+MultiSelect panel
+MultiSelect refusal
+MultiSelect row
+MultiSelect row, active
+MultiSelect search
+MultiSelect search's host
+MultiSelect trigger
+Pill
+PinButton, pinned
+PinButton, quiet
+PinButton, unpinned
+PriorityControl badge, P0
+PriorityControl badge, P1
+PriorityControl badge, none
+PriorityControl wrapper
+ProofDocument Next open decision
+ProofDocument Rebuild
+ProofDocument block references
+ProofDocument load failure
+ProofDocument open decision link
+ProofDocument open decisions
+ProofDocument open decisions navigator
+ProofDocument read line
+ProofDocument rebuild failure
+ProofDocument rebuild refusal
+ProofDocument repair refusal
+RefusableButton primary
+RefusableButton secondary-compact
+RepoControl box, inherited
+RepoControl box, its own
+RepoControl clear
+RepoControl description
+RepoControl line
+RepoControl refusal
+RepoControl wrapper
+RouteReachUnknownMarker
+StatusPill
+StatusPill dot
+SubscribedAgents heading
+UnreachableRouteMarker
+UnresponsiveRouteMarker
+approvalPillClassName approved
+approvalPillClassName awaiting
+approvalPillClassName changes_requested
+approvalPillClassName draft
+approvalPillClassName stale
+badgeSelectWrapper

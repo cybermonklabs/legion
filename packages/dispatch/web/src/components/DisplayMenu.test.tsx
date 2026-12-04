@@ -93,11 +93,22 @@ test("a host's trigger class and row height take the place of the menu's own, an
       look: "page-trigger",
     },
   ];
+  // The menu's own trigger look, read off the trigger of the host that gives none.
+  let own: readonly string[] = [];
   for (const { height, host, look } of hosts) {
     const view = render(host);
     try {
       const trigger = screen.getByRole("button", { name: "View" });
-      if (look !== undefined) expect(trigger.className, "the host's trigger class").toBe(look);
+      if (look === undefined) {
+        own = [...trigger.classList];
+        expect(own, "the menu's own trigger look").not.toEqual([]);
+      } else {
+        expect(trigger, "the host's trigger class").toHaveClass(look);
+        expect(
+          [...trigger.classList].filter((token) => own.includes(token)),
+          "the menu's own trigger look, under the host's"
+        ).toEqual([]);
+      }
       await user.click(trigger);
       const menu = screen.getByRole("dialog", { name: "View" });
       expect(

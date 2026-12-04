@@ -1,12 +1,62 @@
-/* What the visual review paints over every `<time>` (e2e/visual.e2e.ts's `stylePath`; the long
-   comment above its mask list says why it is painted and not masked): a background in
-   Playwright's own mask colour and no visible words, so the time's box is in a baseline and its
-   text is not. The page draws it, so the page's own clipping clips it, as it clips the time. No
-   property here moves anything. A time's own classes set its colour, and lose to these rules:
-   Tailwind's utilities stand in a cascade layer, and a stylesheet in no layer, as this one is,
-   outranks every layered rule whatever its specificity. */
+/* What the visual review paints and sizes during a shot (`e2e/visual.e2e.ts` adds this sheet to
+   the page right after navigation with `page.addStyleTag` so C1, C2, C3 and every shot see one
+   layout, and passes it as `stylePath` on every capture). Tailwind's utilities stand in a cascade
+   layer, and a stylesheet in no layer, as this one is, outranks every layered rule whatever its
+   specificity.
+
+   One paint rule and three sized rules live here:
+   - `time`: paints over every `<time>` and its descendants with Playwright's mask colour and
+     transparent text, with no layout property, so the page's own clipping clips it as it clips
+     the time.
+   - `[data-visual-stamp]` (sized rule 1): sizes and paints the `Generated ...` stamp on the
+     Delivery and Pipeline headers (`DeliveryPage.tsx`, `PipelinePage.tsx`). Its width is pinned
+     to 28 rem (holding the longest en-US stamp without moving the window control beside it along
+     the `justify-between` header row) and its height to 1 rem (one `text-xs` line), with
+     transparent text and `#ff00ff` fill, so the heading and window control stay compared without
+     masking the whole header.
+   - `[data-visual-fill]` (sized rule 2): pins the Delivery timeline container (`Timeline.tsx`) to
+     `flex: none` and `height: 28rem` so it no longer takes whatever room the sections above it
+     leave in the page's `xl:h-[calc(100dvh-3rem)]` box, letting C2 verify independence and keeping
+     the timeline baseline one height regardless of changes above it.
+   - `@media (any-pointer: coarse)` priority work table (sized rule 3): holds `[data-testid="issues-table-scroll"]`
+     inside `section[aria-label="Work advancing this priority"]` (`PriorityPage.tsx:272-297`) at
+     its own 400 px minimum (`table-layout.ts:430`) with `!important` over the inline `height`
+     `boxHeightNow` writes. On a phone the priority margin sits below the table, so every
+     viewport growth in `visual.e2e.ts`'s touch height loop turned the margin's height into
+     positive slack (`table-layout.ts:428`) and grew the table without end; holding that one box
+     at 400 px lets the phone page height settle so the row shoots at the grown viewport (where
+     the 1073 px margin fits) and keeps `work-table` independent of every section above it (C2). */
 time,
 time * {
   background: #ff00ff;
   color: transparent;
+}
+
+[data-visual-stamp] {
+  display: inline-block;
+  width: 28rem;
+  height: 1rem;
+  overflow: hidden;
+  white-space: nowrap;
+  background: #ff00ff;
+  color: transparent;
+}
+
+[data-visual-stamp] * {
+  color: transparent;
+}
+
+[data-visual-fill] {
+  flex: none;
+  height: 28rem;
+}
+
+@media (any-pointer: coarse) {
+  section[aria-label="Work advancing this priority"]
+    [data-testid="issues-table-scroll"]:has(table[aria-label="Priority issues table"]) {
+    /* biome-ignore lint/complexity/noImportantStyles: table-layout.ts writes height inline from boxHeightNow, and only !important beats an inline style. */
+    height: 400px !important;
+    /* biome-ignore lint/complexity/noImportantStyles: table-layout.ts may write maxHeight inline from boxHeightNow, and only !important beats an inline style. */
+    max-height: 400px !important;
+  }
 }

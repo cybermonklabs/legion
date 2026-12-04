@@ -89,9 +89,13 @@ test("Timestamp with shortUnder draws both forms in one time, each keyed to the 
     const short = time?.querySelector('[data-time-form="short"]');
     expect(long?.textContent).toBe(relativeTimeLabel(new Date(at), NOW, "long"));
     expect(short?.textContent).toBe(relativeTimeLabel(new Date(at), NOW, "short"));
-    // `hidden` is `display: none`, which takes the form out of the accessibility tree.
-    expect(long?.className).toBe("@max-[32rem]/ask-body:hidden");
-    expect(short?.className).toBe("hidden @max-[32rem]/ask-body:inline");
+    // Wider than 32rem of the ask body the long form shows and the short one is `hidden`, which
+    // is `display: none` and takes the form out of the accessibility tree; the container query of
+    // the ask body's own width swaps them under it.
+    expect(long).not.toHaveClass("hidden");
+    expect(short).toHaveClass("hidden");
+    expect(long).toHaveClass("@max-[32rem]/ask-body:hidden");
+    expect(short).toHaveClass("@max-[32rem]/ask-body:inline");
   } finally {
     view.unmount();
     nowSpy.mockRestore();

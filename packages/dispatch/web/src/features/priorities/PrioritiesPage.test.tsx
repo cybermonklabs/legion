@@ -1192,29 +1192,37 @@ test("a row counts the work in flight, waiting and in backlog or icebox, shows i
   // Each count's column is as narrow as its numbers, 76 px; its numbers stand at its right edge,
   // under its header's words, which stand there too and wrap rather than be cut. The newest
   // event's words wrap beside its filter, in a column as narrow as its time.
+  const cut = /truncate|text-ellipsis|whitespace-nowrap|line-clamp/;
   for (const [at, name] of ["Active", "Triage, Todo", "Backlog, icebox"].entries()) {
     const header = screen.getByRole("columnheader", { name: new RegExp(`^${name}`) });
     const words = within(header).getByRole("button", { name });
     const cell = within(row).getAllByRole("cell")[3 + at]?.firstElementChild;
     expect({
-      cell: cell?.className.split(" ").slice(0, 2),
-      edge: words.parentElement?.className.split(" ").includes("justify-end"),
+      cell: cell?.classList.contains("text-right"),
+      edge: words.parentElement?.classList.contains("justify-end"),
       name,
       width: header.style.width,
-      words: words.className,
+      words: {
+        cut: cut.test(words.className),
+        right: words.classList.contains("text-right"),
+        shrinks: words.classList.contains("min-w-0"),
+      },
     }).toEqual({
-      cell: ["block", "text-right"],
+      cell: true,
       edge: true,
       name,
       width: "76px",
-      words: "flex min-w-0 items-center gap-1 text-right",
+      words: { cut: false, right: true, shrinks: true },
     });
   }
   const newest = screen.getByRole("columnheader", { name: /^Newest event/ });
-  expect([
-    newest.style.width,
-    within(newest).getByRole("button", { name: "Newest event" }).className,
-  ]).toEqual(["104px", "flex min-w-0 items-center gap-1 text-left"]);
+  const newestWords = within(newest).getByRole("button", { name: "Newest event" });
+  expect({
+    cut: cut.test(newestWords.className),
+    left: newestWords.classList.contains("text-left"),
+    shrinks: newestWords.classList.contains("min-w-0"),
+    width: newest.style.width,
+  }).toEqual({ cut: false, left: true, shrinks: true, width: "104px" });
 
   // Shown under Columns, the fourth count is what the read says closed in 7 days.
   await user.click(
@@ -1627,9 +1635,10 @@ test("a 94-character title shows whole on its row, with no clamp and no cut", as
       cut: false,
     });
   }
+  // Clamped to two lines, in the small muted type, and its tooltip and its words are the whole.
   const line = await within(row).findByTitle(`${summary} The rest.`);
   expect(line.textContent).toBe(`${summary} The rest.`);
-  expect(line.className).toBe(`line-clamp-2 break-words text-xs ${textMutedOnCanvas}`);
+  expect(line).toHaveClass("line-clamp-2", "text-xs", textMutedOnCanvas);
 });
 
 test("the reader's description kept beside a row outlives the row leaving the table, and is written when they use it", async () => {
