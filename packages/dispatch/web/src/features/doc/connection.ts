@@ -17,7 +17,8 @@ function savedEdits(count: number): string {
 /** Whether the document is connected and the edits this browser keeps for it wait on nothing but
  *  the room's acknowledgement: kept (`stored`), sendable, and not given up for a rebuild. The
  *  notice says so of them only once that wait is late (`pendingNotice`'s
- *  `acknowledgementLate`), which its host times from when this begins to hold (`ConnectionDot`). */
+ *  `acknowledgementLate`), which its host times, `SEND_DEADLINE_MS`, from when the oldest edit
+ *  still unacknowledged was recorded (`PendingState.oldestAt`, `ConnectionDot`). */
 export function awaitsAcknowledgement(
   connection: ConnectionState,
   pending: PendingState | undefined
