@@ -232,7 +232,13 @@ function insideRoot(root: string, path: string): string | undefined {
   return rel === "" || rel.startsWith("..") || resolve(root, rel) !== path ? undefined : rel;
 }
 
-function tsClosure(root: string, entry: string): string[] {
+interface BundleInput {
+  imports?: { path: string; original?: string; external?: boolean }[];
+}
+
+/** The inputs `bun build` reads from `entry`, keyed by path as its metafile writes them, with
+ * every package import left out of the bundle (`--packages=external`) and recorded as external. */
+function bundleInputs(root: string, entry: string): Record<string, BundleInput> {
   const scratch = mkdtempSync(join(tmpdir(), "contracts-ts-closure-"));
   try {
     const built = spawn(
@@ -259,15 +265,70 @@ function tsClosure(root: string, entry: string): string[] {
     ) {
       throw new Error(`bun build ${entry} wrote a metafile with no inputs`);
     }
-    const files = Object.keys(meta.inputs)
-      .filter((path) => !path.startsWith("node_modules/") && !path.includes("/node_modules/"))
-      .map((path) => insideRoot(root, resolve(root, path)))
-      .filter((path): path is string => path !== undefined);
-    if (files.length === 0) throw new Error(`bun build ${entry} read no file of the repository`);
-    return files;
+    return meta.inputs as Record<string, BundleInput>;
   } finally {
     rmSync(scratch, { force: true, recursive: true });
   }
+}
+
+/** A repository file outside node_modules, relative to `root`, or undefined. */
+function sourceFile(root: string, path: string): string | undefined {
+  const file = insideRoot(root, resolve(root, path));
+  return file === undefined || file.split("/").includes("node_modules") ? undefined : file;
+}
+
+/** Where a package import of `importer` leads when Bun resolves it as it does at run time (the
+ * importer's node_modules, the package's exports and its `bun` condition): a file of this
+ * repository outside node_modules, the source of a workspace package, with the nearest
+ * package.json above it, whose name and exports map the import there. An installed package, a
+ * builtin and an import Bun cannot resolve lead nowhere. */
+function workspaceImport(
+  root: string,
+  specifier: string,
+  importer: string
+): { file: string; manifest: string } | undefined {
+  let target: string;
+  try {
+    target = realpathSync(Bun.resolveSync(specifier, dirname(join(root, importer))));
+  } catch {
+    return undefined;
+  }
+  const file = sourceFile(root, target);
+  if (file === undefined) return undefined;
+  for (let dir = dirname(file); ; dir = dirname(dir)) {
+    const manifest = dir === "." ? "package.json" : `${dir}/package.json`;
+    if (isFile(root, manifest)) return { file, manifest };
+    if (dir === ".") return undefined;
+  }
+}
+
+/** The repository files `entry` executes, as Bun runs it: what `bun build` bundles from it, and
+ * for each package import that resolves to a workspace package of this repository
+ * (workspaceImport), the closure of the file it resolves to and the package.json that maps it,
+ * transitively. An installed package is no file of the closure: bun.lock and the pins in
+ * package.json, which the stamp records, stand for it. */
+function tsClosure(root: string, entry: string): string[] {
+  const files = new Set<string>();
+  const pending = [entry];
+  const bundled = new Set<string>();
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    if (bundled.has(next)) continue;
+    bundled.add(next);
+    for (const [path, input] of Object.entries(bundleInputs(root, next))) {
+      const file = sourceFile(root, path);
+      if (file === undefined) continue;
+      files.add(file);
+      for (const imported of input.imports ?? []) {
+        if (!imported.external) continue;
+        const local = workspaceImport(root, imported.original ?? imported.path, file);
+        if (local === undefined) continue;
+        files.add(local.manifest);
+        pending.push(local.file);
+      }
+    }
+  }
+  if (files.size === 0) throw new Error(`bun build ${entry} read no file of the repository`);
+  return [...files];
 }
 
 function goModules(root: string, step: Step): [string, string][] {

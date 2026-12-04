@@ -19,6 +19,7 @@ A shape goes from Go, to the document Go emits (OpenAPI or JSON Schema), to the 
 A zod schema is the source only where TypeScript alone reads and writes the shape.
 `bun run contracts:check` fails on a step that writes Go from TypeScript, except a `packages/contracts/scripts/gen-go.ts` step whose output names the child that ends it: `envelope`, `closed-sets` or `events` (`scripts/contracts.ts#checkRegister`).
 A TypeScript file a step's command names is its `ts_closure`, so its imports are read as its inputs, or one of the step's declared inputs or outputs (`scripts/contracts.ts#stepProblems`).
+Those imports are the files it imports by path and, transitively, each workspace package it imports by name as Bun resolves it, with that package's `package.json`; an installed package is not one of them, since `bun.lock` and the pins in `package.json` stand for it (`scripts/contracts.ts#tsClosure`).
 
 ## Generators and their versions
 

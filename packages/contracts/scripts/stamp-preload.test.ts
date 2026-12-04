@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   copyFileSync,
   cpSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -206,6 +207,69 @@ describe("the stamp preload, under bun test", () => {
       "document.sign.trim()"
     );
     failsNaming(bunTest(root), "changed packages/contracts/scripts/derive-sign.ts");
+  }, 120_000);
+
+  // A generator that imports a workspace package by its name, laid out as `bun install` lays out
+  // the repository's (node_modules/@legion/contracts -> ../../packages/contracts, an exports map
+  // with a bun condition), and an installed package, a real directory under node_modules. An edit
+  // of the workspace package's source is an edit of an input; an edit of the installed package is
+  // not, since bun.lock and the pins in package.json stand for it.
+  test("a workspace package a generator imports by name is an input; an installed package is not", () => {
+    const root = copy();
+    write(
+      root,
+      "packages/shared/package.json",
+      `${JSON.stringify({ name: "@fixture/shared", exports: { ".": { types: "./src/index.ts", bun: "./src/index.ts", default: "./dist/index.js" } } }, null, 2)}\n`
+    );
+    write(root, "packages/shared/src/index.ts", 'export { pick } from "./pick";\n');
+    write(
+      root,
+      "packages/shared/src/pick.ts",
+      "export const pick = (document: { sign: string }) => document.sign;\n"
+    );
+    mkdirSync(join(root, "node_modules/@fixture"), { recursive: true });
+    symlinkSync("../../packages/shared", join(root, "node_modules/@fixture/shared"));
+    write(
+      root,
+      "node_modules/fixture-installed/package.json",
+      `${JSON.stringify({ name: "fixture-installed", version: "1.0.0", main: "index.js" }, null, 2)}\n`
+    );
+    write(root, "node_modules/fixture-installed/index.js", "export const same = (text) => text;\n");
+    edit(
+      root,
+      "packages/contracts/scripts/gen-api.ts",
+      'import { dirname, join } from "node:path";',
+      'import { dirname, join } from "node:path";\nimport { pick } from "@fixture/shared";\nimport { same } from "fixture-installed";'
+    );
+    edit(
+      root,
+      "packages/contracts/scripts/gen-api.ts",
+      "sign: document.sign",
+      "sign: same(pick(document))"
+    );
+    const written = run(root, []);
+    expect(written.stderr).toBe("");
+    expect(written.exitCode).toBe(0);
+    const recorded = Object.keys(
+      JSON.parse(readFileSync(join(root, "packages/contracts/generated/stamp.json"), "utf8")).files
+    );
+    expect(recorded).toEqual(
+      expect.arrayContaining([
+        "packages/shared/src/index.ts",
+        "packages/shared/src/pick.ts",
+        "packages/shared/package.json",
+      ])
+    );
+    expect(recorded.filter((path) => path.includes("node_modules"))).toEqual([]);
+    expect(bunTest(root).output).toContain("1 pass");
+    edit(root, "node_modules/fixture-installed/index.js", "=> text", "=> text.trim()");
+    const installedEdited = bunTest(root);
+    expect(installedEdited.output).toContain("1 pass");
+    expect(installedEdited.exitCode).toBe(0);
+    edit(root, "packages/shared/src/pick.ts", "document.sign", "document.sign.trim()");
+    failsNaming(bunTest(root), "changed packages/shared/src/pick.ts");
+    expect(run(root, []).exitCode).toBe(0);
+    expect(bunTest(root).exitCode).toBe(0);
   }, 120_000);
 });
 
