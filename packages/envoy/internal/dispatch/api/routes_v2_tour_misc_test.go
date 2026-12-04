@@ -198,6 +198,15 @@ func miscTourSteps() []tourStep {
 			Setup: asAlice(nil),
 		},
 		{
+			// The map the tour's asset store holds (tourSourceMap); a name no build stored is the
+			// object the path names, missing.
+			Method: http.MethodGet, Pattern: "/source-maps/{file}", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"file": tourSourceMap}, As: alice}
+			},
+			Missing: []tourMissing{{Param: "file", Value: "index-unstored.js.map", Code: apicode.SourceMapNotFound}},
+		},
+		{
 			Method: http.MethodPost, Pattern: "/session-groups", Status: http.StatusCreated,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				return tourRequest{Body: map[string]any{

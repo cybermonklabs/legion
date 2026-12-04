@@ -285,6 +285,11 @@ type Deps struct {
 	// it empty, which is one identity for every such build and is why a deploy is what it is
 	// for rather than a key anything depends on being unique.
 	BuildCommit string
+	// DashboardAssets is the store of the files every dashboard build published, its source maps
+	// among them, which GET /api/v2/source-maps/{file} reads (getSourceMap). routes.BuildAppContext
+	// adapts the router's asset store to it; nil, as in the Go test rigs that build no store,
+	// answers every map 404.
+	DashboardAssets DashboardAssets
 	// Clock is the clock these timers of this package run on: the heartbeat on which a socket
 	// resolves its caller again (whileCallerResolves), a live socket's age (serveLiveSocket), the
 	// delivery hub's moments and its one timer, which wakes its worker for a view's recompute, a
@@ -310,8 +315,9 @@ type Deps struct {
 	// (waitSlowWrite). It runs the related-item check's meaning deadline (relatedMeaningAllowance)
 	// and cross-project grace (crossProjectGrace), its record and retry bounds
 	// (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
-	// (searchEmbedTimeout), and the near-copy gate and record bounds (duplicateGate,
-	// nearCopyRecordTimeout). Every bound this package puts on a listener lookup runs on it, as
+	// (searchEmbedTimeout), the near-copy gate and record bounds (duplicateGate,
+	// nearCopyRecordTimeout), and a source map read's wait for a slot (sourceMapReadWait,
+	// getSourceMap). Every bound this package puts on a listener lookup runs on it, as
 	// the listener client's own window does. The deploy routes (POST /api/v1/deploys and POST
 	// /api/v2/deploys) judge a deploy's deployed_at, and stamp a deploy that names none, at
 	// Clock's now (recordDeploy, which both call), and each route that takes an
@@ -449,6 +455,8 @@ type DepsInput struct {
 	DashboardEntry string
 	// BuildCommit is the commit this process was built from; see Deps.BuildCommit.
 	BuildCommit string
+	// DashboardAssets is the store of every dashboard build's files; see Deps.DashboardAssets.
+	DashboardAssets DashboardAssets
 	// Clock is the clock the API's timers and the listener client's window run on, and the deploy
 	// routes' and every agent-state cutoff's now; see Deps.Clock. Nil is clock.Real().
 	Clock clock.Clock
@@ -559,6 +567,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AnswersLatency:         input.AnswersLatency,
 		DashboardEntry:         input.DashboardEntry,
 		BuildCommit:            input.BuildCommit,
+		DashboardAssets:        input.DashboardAssets,
 		Clock:                  input.Clock,
 		ParentStatusRule:       input.ParentStatusRule,
 	}
@@ -610,6 +619,9 @@ type server struct {
 	// meaningSearchSlots makes it.
 	meaningSlots     meaningSlots
 	meaningSlotsOnce sync.Once
+	// sourceMapReads holds the source map reads this process runs at once to maxSourceMapReads
+	// (getSourceMap); register makes it.
+	sourceMapReads *semaphore.Weighted
 	// specReads keeps the check runs, the spec files and the jobs of the workflow files the
 	// results route (spec_results.go) reads of GitHub for the life of the process
 	// (specresults.Reads).
@@ -1190,6 +1202,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s := &server{deps: deps, lifetime: lifetime, listAnswers: newListAnswerCache(), rosters: rosterCache{
 		ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 	}}
+	s.sourceMapReads = semaphore.NewWeighted(maxSourceMapReads)
 	// The search log key, made once for this server: crypto/rand.Read answers no error, since it
 	// ends the process when the system's source fails.
 	s.searchLogKey = make([]byte, 32)

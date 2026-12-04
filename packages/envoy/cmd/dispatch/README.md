@@ -1882,7 +1882,10 @@ What the two processes share, and what each keeps to itself:
 - Each build's dashboard assets are in the database.
   Every process publishes its web dist's assets at boot, before it listens (`internal/dispatch/dashboard`, migration `0136`), and answers a local miss under `/assets/` from there (Routes, below), so a page of one build served by one process is served its chunks by a process of another build.
   The published files include the `.br` and `.gz` copy the web build writes beside each JavaScript, CSS and SVG file of at least 1 KiB (`packages/dispatch/web/src/precompressed-assets.ts`).
-  A process that cannot publish (the database refuses the write, or the build holds a file over 8 MiB, which CI's `bun run check:asset-sizes` in `packages/dispatch` refuses first) exits before it is ready, so a rolling update keeps the processes it would have replaced.
+  They include each chunk's source map too: every web build writes a hidden map of each chunk, the Web Workers' bundles among them, into `dist/source-maps`, outside `dist/assets` (no chunk names its map), and the publish stores each map under `source-maps/<file name>`, linked to the build as its assets are, so the prune deletes a map once no build it keeps links it, as it deletes an asset.
+  A chunk that a later build leaves unchanged keeps the map stored first, and the publish logs no collision for the later build's map of it.
+  No map is served from the dist: `/source-maps` and every path below it answer `404` to every caller, and a signed-in caller reads a map at `GET /api/v2/source-maps/{file}` (Routes, below).
+  A process that cannot publish (the database refuses the write, or the build holds a file over 8 MiB, a map among them, which CI's `bun run check:asset-sizes` in `packages/dispatch` refuses first) exits before it is ready, so a rolling update keeps the processes it would have replaced.
   A restart on a build already stored writes no bytes.
   The prune after each publish keeps every build a live server process serves and the 20 builds started most recently;
   a failed prune is logged and the boot goes on.
@@ -6330,6 +6333,8 @@ A hashed JavaScript, CSS or SVG file of at least 1 KiB goes out in brotli (`Cont
 Every JavaScript, CSS and SVG answer under `/assets/` carries `Vary: Accept-Encoding`, the smaller files that have no copy among them.
 A file of another build is read the same way, with one store read that names its accepted copies and then the file, best first, so a build published before the web build wrote copies is sent as it is, after that one read; the cache keeps the answer under that list of keys.
 The dashboard's pages (`index.html` and the shell served for a browser route) carry `Cache-Control: no-cache` and an `ETag` of their bytes, no `Last-Modified`, and its hashed `/assets` files `public, max-age=31536000, immutable`, so a browser keeps no page from another build.
+The web dist's `source-maps/` directory is never served: `/source-maps` and every path below it answer `404 {"code":"STATIC_NOT_FOUND","error":"not found"}` to every caller, before any file is looked for, and a chunk's map under `/assets/` is a 404 too, since the build writes none into `dist/assets` and the database holds every map under `source-maps/`.
+A signed-in caller reads a map at `GET /api/v2/source-maps/{file}` (below).
 
 
 In this list, header identity means only the test/local harness mode described above.
@@ -6981,6 +6986,17 @@ Each item below names a path with its method and identity, then its purpose.
   It reloads the page at once instead while the page is hidden, holds no write still out (the page would ask to confirm leaving), no open dialog and no text field or editable region with text in it, which no store keeps across a reload (the create-issue dialog's title and spec among them), and has one of the tab's three recovery reloads in five minutes left; a storage that refuses the record of that reload offers the notice instead.
   A reload keeps kept writes and the composers' drafts, which the tab's storage holds across it.
   While a rolling update still serves both builds, a Reload can load the old build again, which offers Reload again at the next event it cannot read; nothing is lost.
+
+- `/api/v2/source-maps/{file}` (GET; cookie, trusted header, or bearer)
+
+  The hidden source map of one chunk of a dashboard build, to any signed-in caller: `{file}` is the chunk's file name with `.map` added (`index-<hash>.js.map` for `/assets/index-<hash>.js`), and the answer is the map a build stored under `source-maps/{file}` when its process published it (Running more than one process, above), read from the database, so every process answers one name with the same bytes whichever build it serves.
+  A map names each source by its path from the repository's root and holds no source text.
+  The answer is `Content-Type: application/json`, `Cache-Control: private, no-cache`, which keeps a shared cache from holding it, and an `ETag` that is the quoted lower-case hex SHA-256 of its bytes; an `If-None-Match` naming that tag answers `304` and no body.
+  A person adds a map in a browser's developer tools with the address `https://<Dispatch>/api/v2/source-maps/<chunk>.js.map`; an agent reads one with its own token, through `dispatch proxy` among other ways.
+  `401 NO_IDENTITY` with no credential;
+  `404 SOURCE_MAP_NOT_FOUND` for a name that does not match `^[A-Za-z0-9._-]+\.js\.map$`, which reads nothing, and for one no build stored;
+  `503 SOURCE_MAPS_BUSY` with `Retry-After: 1` for a read that cannot start within 3 seconds while the process runs 4 map reads at once, which hold at most 32 MiB, half of what the static handler holds for another build's assets.
+  `/api/v1` serves no map, and no static path does (above).
 
 - `/api/v1/issues?project=&status=&parent=&priority=&advances=&own=&updated_since=&closed_since=&closed_before=&route_status=&moved=&limit=&offset=` (GET; cookie, trusted header, or bearer)
 
