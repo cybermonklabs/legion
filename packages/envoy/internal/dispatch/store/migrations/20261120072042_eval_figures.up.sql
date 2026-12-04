@@ -217,33 +217,42 @@
 -- alone; evals.cleanRebuilds deletes its rows once no mark points at it (painted); the merge and
 -- the publishing commit that holds it read it by its id.
 --
--- eval_rebuild_reverify.family takes a fourth value, `refold`: a default move's commit
--- (evals.recordMovedRefolds) and a register write that moves a logged eval's fold key
--- (evals.recordDefinitionRefold, under evals.refoldLockNamespace in share mode) record a project
--- and start day while a rebuild builds; evals.queueRefolds queues the project's figures end days
--- from evals.refoldStart's earliest day (or a register write's later record day) in its own
--- transaction and drops the records; and T0 checks under evals.refoldLockNamespace that no `refold`
+-- eval_rebuild_reverify.family takes a fourth value, `refold`, and the table two columns: eval_id,
+-- the eval a row folds again ('' for every eval of the project, which every row of the triggers and
+-- of the rebuild's own queue names), and refold, whether a refold record wrote the row, with the
+-- check eval_rebuild_reverify_refold_eval that only a refold record's row names an eval; its
+-- primary key becomes (rebuild_id, project_key, family, day, eval_id). A default move's commit
+-- (evals.recordMovedRefolds) records a project, every eval of it, and a register write that moves
+-- a logged eval's fold key (evals.recordDefinitionRefold, under evals.refoldLockNamespace in share
+-- mode) that eval alone, while a rebuild builds; evals.queueRefolds queues the record's figures end
+-- days from evals.refoldStart's earliest day of its eval or project, each under the record's eval
+-- and with refold set (a day a trigger queued already taking refold), in its own transaction, and
+-- drops the records; the flip's pass folds them at a refold's pace, a run of one eval folding that
+-- eval alone (evals.verifyQueued); and T0 checks under evals.refoldLockNamespace that no `refold`
 -- record stands before committing (evals.refoldsQueued), rolling back if one does.
 --
--- Five new tables, all empty, a new column of none, the eleven triggers with their five functions
+-- Five new tables, all empty, two new columns of eval_rebuild_reverify, each of a constant default,
+-- with a check and a primary key of five columns, the eleven triggers with their five functions
 -- (eval_rebuild_queue_range_figures, eval_rebuild_queue_day_figures,
 -- eval_rebuild_queue_figures_lock, eval_rebuild_record_moved and
 -- eval_rebuild_moved_project_deleted), the figures lock's two functions (eval_figures_lock_key
 -- and eval_figures_lock), and two widened checks (eval_rebuilds.state to `staged` and
 -- eval_rebuild_reverify.family to `refold`), each reading its rows once and refusing none of them:
--- nothing existing is rewritten. The release before this one neither reads nor writes any of the
--- new tables or columns, writes no `staged` row and queues no end day of the stored figures or
--- `refold` record; its writes of eval_days and its deletes of projects fire the new triggers as
--- this release's do, which write eval_rebuild_moved alone, so the two builds roll together
--- (cmd/dispatch/README.md, "Database migrations"); its cleanup of the rebuilds' staged rows, where
--- it runs one, may delete a `staged` staging's rows before its merge, and a read then reads the
--- stored figures under it, the state before that commit, until the cut's refold. The
--- foreign keys to projects and the trigger on projects take SHARE ROW EXCLUSIVE on projects for the
--- length of this transaction, which holds a project write and no project read, as
--- 20261117100006's do, the triggers on eval_rebuild_reverify and eval_days take the same lock on
--- those tables, which holds their writes and no read, and the widened check takes ACCESS EXCLUSIVE
--- on eval_rebuilds, which only the refresher reads and writes. The census answers 0, and rolling
--- back past it is an image rollback alone.
+-- nothing existing is rewritten, every row of the queue taking the defaults, which its key of four
+-- columns kept unique. The release before this one neither reads nor writes any of the new tables
+-- or columns, writes no `staged` row and queues no end day of the stored figures or `refold`
+-- record; its writes of eval_days and its deletes of projects fire the new triggers as this
+-- release's do, which write eval_rebuild_moved alone, so the two builds roll together
+-- (cmd/dispatch/README.md, "Database migrations"); the rows its triggers queue take the new
+-- columns' defaults; its cleanup of the rebuilds' staged rows, where it runs one, may delete a
+-- `staged` staging's rows before its merge, and a read then reads the stored figures under it, the
+-- state before that commit, until the cut's refold. The foreign keys to projects and the trigger on
+-- projects take SHARE ROW EXCLUSIVE on projects for the length of this transaction, which holds a
+-- project write and no project read, as 20261117100006's do, the triggers on eval_rebuild_reverify
+-- and eval_days take the same lock on those tables, which holds their writes and no read, and the
+-- widened checks, the new columns and the new key take ACCESS EXCLUSIVE on eval_rebuilds and
+-- eval_rebuild_reverify for this short transaction, which holds their reads and writes. The census
+-- answers 0, and rolling back past it is an image rollback alone.
 create table eval_range_figures (
     project_key text not null references projects (key) on delete cascade,
     repo text not null,
@@ -320,13 +329,27 @@ alter table eval_rebuilds drop constraint eval_rebuilds_state_check,
 
 -- eval_rebuild_reverify takes a fourth family, `refold`: a write that moves what a project's cuts
 -- read (a default move's page commit) or a logged eval's fold key (a register write) while a
--- rebuild is building records the project and the first end day to fold again
+-- rebuild is building records the project, and the eval of a register write
 -- (evals.recordMovedRefolds, recordDefinitionRefold), and a short transaction of the refresher's
--- own queues the project's figures end days from it (evals.queueRefolds): after the move's commit,
--- at each pass's start and in the flip's pass. The flip's first transaction refuses to flip while
--- one stands. No trigger takes a lock for it.
+-- own queues the figures end days of the project or the eval from it (evals.queueRefolds): after
+-- the move's commit, at each pass's start and in the flip's pass. The flip's first transaction
+-- refuses to flip while one stands. No trigger takes a lock for it.
 alter table eval_rebuild_reverify drop constraint eval_rebuild_reverify_family_check,
     add constraint eval_rebuild_reverify_family_check check (family in ('delivery', 'legion', 'figures', 'refold'));
+
+-- eval_rebuild_reverify takes the eval a row folds again, '' for every eval of the project, and
+-- whether a refold record wrote it (above): a register write's record, and each end day of the
+-- figures its queue queues, names its eval, refold set, so the flip's pass folds that eval alone at
+-- a refold's pace; a default move's names every eval, refold set, and so does each end day its
+-- queue queues, an end day a trigger queued already among them; a trigger's row names every eval,
+-- refold unset. The key takes the eval, so a day queued for every eval and for one eval, or for two
+-- evals, is a row of each.
+alter table eval_rebuild_reverify
+    add column eval_id text not null default '',
+    add column refold boolean not null default false,
+    add constraint eval_rebuild_reverify_refold_eval check (refold or eval_id = ''),
+    drop constraint eval_rebuild_reverify_pkey,
+    add primary key (rebuild_id, project_key, family, day, eval_id);
 
 -- eval_rebuild_queue_range_figures and eval_rebuild_queue_day_figures record, for each project a
 -- statement wrote or deleted figures of (touched), each end day they fold: a range's end day, and

@@ -1271,21 +1271,21 @@ func markMovedKey(ctx context.Context, tx pgx.Tx, build string, definition Defin
 }
 
 // refoldBatchBudget is about how long the server's schedule holds one batch of a stale cut's refold,
-// and one batch of a project's figures walk, to (serverRefresherSchedule, refoldStaleCuts,
-// walkFigures, refoldBatchDays). refoldCut and buildFigures hold the locks of the logged evals they
-// fold (lockLogged) for the whole batch, and a readings write of such an eval waits on that lock,
-// so the server's batch is kept well inside the 2 s a write has to reach every open page: a batch
-// of 28 end days of INFRA's late history, 5.7 s on the build farm, would hold the write past it. A
-// schedule with no budget, a test's or RefreshThrough's, has no readings write beside it to keep
-// waiting short.
+// one batch of a project's figures walk and one refold run of a rebuild to (serverRefresherSchedule,
+// refoldStaleCuts, walkFigures, verifyQueued, refoldBatchDays). refoldCut and buildFigures hold the
+// locks of the logged evals they fold (lockLogged) for the whole batch, and a readings write of
+// such an eval waits on that lock, so the server's batch is kept well inside the 2 s a write has to
+// reach every open page: a batch of 28 end days of INFRA's late history, 5.7 s on the build farm,
+// would hold the write past it. A schedule with no budget, a test's or RefreshThrough's, has no
+// readings write beside it to keep waiting short.
 const refoldBatchBudget = 250 * time.Millisecond
 
-// refoldBatchDays is how many end days the next batch of a stale cut's refold, or of a project's
-// figures walk, folds, after a batch of days end days whose transaction took took: as many as
-// budget (the schedule's, refresherSchedule.refoldBudget) holds at that batch's time per end day,
-// at least one and at most most (the pass's batch size, refresh.batch). A batch that took no time
-// the clock can tell asks for most, and so does every batch where budget is none, which bounds no
-// batch by time.
+// refoldBatchDays is how many end days the next batch of a stale cut's refold, of a project's
+// figures walk or of a rebuild's refold runs (verifyQueued) folds, after a batch of days end days
+// that took took: as many as budget (the schedule's, refresherSchedule.refoldBudget) holds at that
+// batch's time per end day, at least one and at most most (the pass's batch size, refresh.batch). A
+// batch that took no time the clock can tell asks for most, and so does every batch where budget
+// is none, which bounds no batch by time.
 func refoldBatchDays(days int, took, budget time.Duration, most int) int {
 	most = max(most, 1)
 	if budget <= 0 || took <= 0 {

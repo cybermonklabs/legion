@@ -19,9 +19,9 @@ import (
 // first day of a whole build or of a walk begun again reads every deploy run of the history, and
 // of each project's Legion walk; each project's fold of the figures of the days those walks wrote
 // (foldWalked); each batch of the rebuild (rebuildBatch), a batch of its walk of a family's day
-// rows (rebuildWalk), a batch of a project's figures walk (foldRebuild) and a check run before its
-// flip (verifyQueued); and the flip's first transaction (flipRebuild, T0 below), which writes every
-// day row, member, serving record and mark the rebuild staged.
+// rows (rebuildWalk), a batch of a project's figures walk (foldRebuild) and a check run or refold
+// run before its flip (verifyQueued); and the flip's first transaction (flipRebuild, T0 below),
+// which writes every day row, member, serving record and mark the rebuild staged.
 //
 //   - A write that waits as a pass begins is one that pass's pages serve, since they read every
 //     change committed before them, so the pass takes it from its signal first

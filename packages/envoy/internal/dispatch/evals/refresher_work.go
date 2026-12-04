@@ -114,12 +114,15 @@ type refresh struct {
 	now, today time.Time
 	clock      func() time.Time
 	// batch is how many days of each walk the pass builds, how many end days a batch of a project's
-	// figures walk folds at most, and how many a batch of a stale cut's refold does; refoldBudget
-	// is about how long each such batch takes after the first of the project's figures walk or of
-	// the cut's refold in the pass, none where no time bounds it (refresherSchedule,
-	// refoldBatchDays).
+	// figures walk folds at most, and how many a batch of a stale cut's refold or a refold run of the
+	// rebuild does; refoldBudget is about how long each such batch takes after the first of the
+	// project's figures walk, of the cut's refold or of the refold record's scope in the pass, none
+	// where no time bounds it (refresherSchedule, refoldBatchDays); gap is the most of their own time
+	// the rebuild's refold runs take in one pass before it leaves the rest to the next
+	// (refresherSchedule.gap, verifyQueued), none where it is zero.
 	batch        int
 	refoldBudget time.Duration
+	gap          time.Duration
 	// projects is every project's key, in key order, and known holds them; absent holds the keys
 	// the page has looked for among the projects and not found (knows). owners is the delivery
 	// family's owners, every project and every owner key (owners.go) the store holds rows of or
@@ -197,9 +200,9 @@ type refresh struct {
 	report    refreshed
 	// writes is the loop's signal of a person's write (RefresherDeps.Writes), which the pages, the
 	// days of the walks in the open (walkBatch), the rebuild's batches (its walks', its figures
-	// walks' and its check runs', rebuildBatch) and the flip's first transaction yield to
-	// (flip_yield.go), nil for none; writeYielded whether the pass held back or rolled back work
-	// for one (yieldToWrite); flips is the loop's count of the flip's first transactions
+	// walks', its check runs' and its refold runs', rebuildBatch) and the flip's first transaction
+	// yield to (flip_yield.go), nil for none; writeYielded whether the pass held back or rolled
+	// back work for one (yieldToWrite); flips is the loop's count of the flip's first transactions
 	// (flipAttempts), which load takes from the loop's seeding.
 	writes       <-chan PersonWrite
 	writeYielded bool
