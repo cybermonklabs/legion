@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { z } from "zod";
 import {
@@ -29,6 +29,19 @@ const providerEnv: Readonly<Record<string, readonly string[]>> = {
 };
 export const judgeModel = (env: NodeJS.ProcessEnv) =>
   env.OWN_WORK_JUDGE_MODEL ?? "openai/gpt-6.2-sol";
+
+/** Oh My Pi reads a provider's base URL and key command from `models.yml` in its agent directory,
+ * not from the environment, so a gateway-routed model needs that file in the judge's fresh HOME. */
+export async function judgeHome(dir: string, env: NodeJS.ProcessEnv) {
+  const home = await mkdtemp(path.join(dir, "judge-home."));
+  const models = env.OWN_WORK_JUDGE_MODELS;
+  if (models) {
+    const agent = path.join(home, ".omp", "agent");
+    await mkdir(agent, { recursive: true });
+    await copyFile(models, path.join(agent, "models.yml"));
+  }
+  return home;
+}
 
 // The judge cannot load the caller's settings, plugins, session storage, or service credentials.
 export function judgeEnvironment(home: string, model: string, env: NodeJS.ProcessEnv) {
@@ -103,8 +116,8 @@ export class Judge {
     const model = judgeModel(this.env);
     const failures: string[] = [];
     for (let attempt = 1; attempt <= 3; attempt++) {
-      const home = await mkdtemp(path.join(this.dir, "judge-home."));
-      // Keep evidence off argv. The judge starts elsewhere with a fresh, empty HOME.
+      const home = await judgeHome(this.dir, this.env);
+      // Keep evidence off argv. The judge starts elsewhere with a fresh HOME.
       const work = await mkdtemp(path.join(this.dir, "judge-input."));
       const inputFile = path.join(work, "evidence.md");
       try {

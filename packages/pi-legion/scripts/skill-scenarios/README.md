@@ -124,6 +124,7 @@ Otherwise the search reads current policy and marks it as such in `case-facts.js
 A judge classifies each candidate review that could make a case using `rubrics/own-work-kinds.md`, whose test of behavior is `rubrics/own-work.md`'s word for word.
 The judge runs `omp --print` without tools, with a fresh temporary HOME and only the selected provider's environment variables and runtime paths.
 Give it a model credential through the provider's environment (such as `OPENAI_API_KEY`), not the caller's OMP profile.
+Where the model is reached through a gateway, set `OWN_WORK_JUDGE_MODELS` to an Oh My Pi `models.yml` that names the provider's base URL and key command: Oh My Pi reads those from that file, not from the environment, and the search copies it into each judge's fresh HOME.
 `OWN_WORK_JUDGE_MODEL` defaults to `openai/gpt-6.2-sol`.
 An invalid or failed judgment is tried three times, then counted as a `judge` drop.
 A saved judgment for the same input and rubric is reused.

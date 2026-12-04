@@ -11,6 +11,7 @@ import {
   JudgeFailure,
   type Judgment,
   judgeCandidate,
+  judgeHome,
 } from "./own-work-search-judge";
 import {
   beforeMergeChecks,
@@ -657,6 +658,28 @@ it("runs a tool-free judge with an empty home, reuses an identical judgment, and
     expect(drops.map(({ stage }) => stage)).toEqual(["judge", "own-pass"]);
     await judge.judge("Review31", { changedInput: true });
     expect(attempts).toBe(5);
+  } finally {
+    await rm(dir, { recursive: true });
+  }
+});
+
+it("gives a fresh judge home the named models file, and nothing else of the caller's", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "own-work-search-judge-home."));
+  try {
+    const models = path.join(dir, "models.yml");
+    await writeFile(
+      models,
+      "providers:\n  openai:\n    baseUrl: https://model.example.invalid/v1\n"
+    );
+    const home = await judgeHome(dir, { OWN_WORK_JUDGE_MODELS: models });
+    expect(await readdir(path.join(home, ".omp", "agent"))).toEqual(["models.yml"]);
+    expect(await readFile(path.join(home, ".omp", "agent", "models.yml"), "utf8")).toBe(
+      await readFile(models, "utf8")
+    );
+    expect(await readdir(await judgeHome(dir, {}))).toEqual([]);
+    await expect(
+      judgeHome(dir, { OWN_WORK_JUDGE_MODELS: path.join(dir, "absent.yml") })
+    ).rejects.toThrow();
   } finally {
     await rm(dir, { recursive: true });
   }
