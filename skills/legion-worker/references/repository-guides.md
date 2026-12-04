@@ -68,7 +68,8 @@ Read the evidence and check whether it covers the surface the change touches.
 For each test a matched guide asks for, run it yourself on that surface if the evidence is missing or does not cover it.
 Record each guide test you run, with the command and what it showed, with `dispatch result`, as a result of the issue's check that serves the requirement the change serves, where that check carries no `ci_check`.
 If no such check exists, list the guide test, the command and what it showed in the `test` handoff's `implementerProof.how`, as the tester's role prompt says for a gap.
-A failed guide test fails the round: add a `failures` entry with `check` set to the block id of a check that serves the requirement, whether or not it carries `ci_check`, and `evidence` set to the guide, its step, the command and what it printed.
+A failed guide test fails the round: add a `failures` entry with `check` set to the block id of a check that serves the requirement, whether or not it carries `ci_check`, or to the block id of the requirement where no check serves it, and `evidence` set to the guide, its step, the command and what it printed.
+Where no check serves the requirement, also tell the architect, as the tester's role prompt says for a gap.
 
 ## The reviewer
 
