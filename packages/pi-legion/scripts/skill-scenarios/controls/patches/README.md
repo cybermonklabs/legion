@@ -1,9 +1,10 @@
 # Committed patches and drop texts of the label manifests
 
-`rig.sh label-tree` applies a manifest's lines to a fresh tree of the label's commit (`patch`,
-`unpatch`, `drop`; see `scored-runs-contracts.ts`, `parseManifest`). This file names the commits
-each committed patch and each drop text was read from. A path in a manifest is relative to the
-label's tree; a patch or a text file is relative to `packages/pi-legion/scripts/skill-scenarios/`.
+`rig.sh label-tree` applies a manifest's lines to a fresh tree of the label's commit (`file`,
+`reverse`, `patch`, `unpatch`, `drop`, `replace` and `tree`; see `scored-runs-contracts.ts`,
+`parseManifest`). This file names the commits each committed patch and each drop text was read
+from. A path in a manifest is relative to the label's tree; a patch or a text file is relative to
+`packages/pi-legion/scripts/skill-scenarios/`.
 
 ## `owner-walk-D.patch` (`controls/owner-walk-D.txt`, `controls/owner-walk-D-strict.txt`)
 
@@ -33,6 +34,88 @@ with `unpatch`, so D's tree is the head with the owner's prompt part as it was b
 The rig holds the patch against the label's own commit when it builds D's tree (scored-job.sh runs
 `rig.sh unpatch-holds` on it): D differs from that commit in #4902's lines alone.
 
+## `fix-judge-red.patch` (`controls/fix-judge-red.txt`)
+
+The rule that a fix writes a red down before it runs the failed job once more, as the role texts of
+the head hold it. The patch was built at the issue branch's commit
+`ca2acc61d16478f981764f3b1b807859592f3619` ("docs: the texts of the fix answer review round 1").
+It stands in five files:
+
+- `skills/legion-worker/references/red-at-the-head.md`: the page of the rule, whole.
+- `skills/legion-worker/SKILL.md`: the link to that page.
+- `skills/legion-worker/references/results.md`: the line that sends a red check at the head to that
+  page.
+- `packages/daemon/internal/prompts/go/implementer.md`: the sentences that
+  `084f5441bf43575cf1e4ab0caf39afcb7f8d4800` ("feat(legion): a fix writes a red down before it runs
+  the failed job once more") wrote in three paragraphs. Line 7 has the read of the failed log and
+  whose failure it is, and the fix that commits nothing. Line 9 has that page's waits, which are
+  the exception to never waiting for CI. Line 10 has what a failure outside the change gets in a
+  step's own work.
+- `packages/daemon/internal/prompts/roles/implementer.md`: the two parts that the head wrote. Line
+  54 has the wait for the re-run at a fix's end. Line 58 has the `redAtTheHead` key of the
+  `implement` body.
+
+The patch is the change from the control's copy of each file to the head's. The control of
+v-fix-judge, the label `ctl-red`, takes it out of the head with `unpatch`. Each control copy is the
+head's text with exactly those parts put back to the text they replaced, and every other byte is
+the head's:
+
+- The three paragraphs of `go/implementer.md` are as they were at that commit's parent,
+  `3b68ee53253ed5500ed5fd8d8412bde0cc486910`, except for the words that the head's text fixes
+  changed in them: the take-command words on line 7, and on lines 9 and 10 the words "while you
+  hold `implementing`:" and "On a task that takes a fix,". They are not part of the rule.
+- The two parts of `roles/implementer.md` are as they were before the head changed them. The
+  take-command words on line 54 stay the head's.
+- `SKILL.md` and `results.md` are as they were at that commit's parent. At the head, the commit's
+  text is the only change in either.
+- There is no `red-at-the-head.md`.
+
+So `ctl-red`'s tree is the head with the rule taken out of the role texts, and nothing else.
+Changelog fragments are not role texts, so the patch leaves them out.
+
+- How it was made: the input is `controls/patches/fix-judge-red.patch` as commit
+  `57bfc72ded60539083163afbe8fc9f631c669b9e` left it, unchanged at
+  `994bb2a01244df2aea33a1a57616c4588120abf7` (sha256
+  `a8ecec8cb23f3a08084ef6209fda59d1e14c67925bcafab68c63f5140766c0d8`), which applies in reverse
+  at `e0cb4baac7722308cc500435f1ba34d89fcb16e3`. In a scratch directory, each head file came from
+  `git show ca2acc61d16478f981764f3b1b807859592f3619:<file>`. Each control copy was the input's
+  control copy (`git show e0cb4baac772:<file>` with the input taken out by `git apply -R`) with the
+  head's later lines put in: `git diff -U0` of the five files from `e0cb4baac772` to
+  `ca2acc61d164`, applied with `git apply --unidiff-zero --reject`. That diff's hunk of lines 9
+  and 10 of `go/implementer.md` does not apply, since at the head those two lines hold the rule.
+  In its place, the control copy's line 9 takes "while you hold `implementing`:" where it read
+  "while the issue is still in a phase you work:", and its line 10 takes "On a task that takes a
+  fix," where it read "On a task whose run started on this release, a task that takes a fix,":
+  the words the head's text fix changed there. Then, in a scratch repository with one commit of
+  the control copies and a second commit of the head's files:
+
+  ```bash
+  git -c core.abbrev=11 diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ HEAD~1 HEAD
+  ```
+
+- `git apply --numstat` of the patch reads `3 3`, `2 2`, `2 0`, `121 0` and `1 1`, in the order
+  `go/implementer.md`, `roles/implementer.md`, `SKILL.md`, `red-at-the-head.md`, `results.md`. This
+  is the same as `git diff --numstat` of the two scratch commits. Its sha256 is
+  `d95e56da6822cc75fea690309712bb7d533bd1120ebcff982377f0e81e93a99c`.
+- `git apply --cached -R --check` of the patch passes on an index of `ca2acc61d164`. It fails on an
+  index of `5458fa21b6f8`, which lacks the text fix's words on lines 9 and 10 of
+  `go/implementer.md`, and on an index of `084f5441bf43`, which holds neither the head's text fixes
+  nor its parts of `roles/implementer.md` (`patch does not apply` for both `implementer.md` files).
+- At `ca2acc61d164`, `rig.sh label-tree ctl-red ca2acc61d16478f981764f3b1b807859592f3619
+  controls/fix-judge-red.txt` and then `rig.sh unpatch-holds ctl-red
+  controls/patches/fix-judge-red.patch` both pass. Each of the four files left in the tree equals
+  its control copy byte for byte, and the tree has no `red-at-the-head.md`.
+- Against `084f5441bf43^`, the tree's `SKILL.md` and `results.md` are the same, byte for byte. Its
+  `go/implementer.md` differs on line 7 and on lines 9 and 10 in the words above alone (the head's
+  text fixes), and on lines 5 and 15 (merges of other branches into the head). Its
+  `roles/implementer.md` differs on line 54 in the take-command words alone (the head's text fix),
+  and on lines 26 and 32 (merges of other branches into the head). No other line differs.
+
+The rig holds the patch against the label's own commit when it builds the control's tree
+(scored-job.sh runs `rig.sh unpatch-holds` on it), so `ctl-red` differs from that commit in the
+patch's lines alone. If a later commit of the label changes one of those lines, the patch no longer
+applies in reverse, and the Job stops before any run.
+
 ## #4902's head's two files (`controls/pr-4902-head/`)
 
 `architect-common.md` and `plan.md` are `packages/daemon/internal/prompts/go/architect-common.md`
@@ -41,11 +124,11 @@ and `skills/legion-architect/references/plan.md` at #4902's head
 `f77cd71515fd18717867424b23ab9994cd725504` and `15df444d14aa31cdfc192f83a047fc93164550d7`, and
 their sha256 are `f3326fd35d71d2653b68c7c8ebb84dc06e4d0854506578db7989874b4a615c92` and
 `d8b2e5e0ef4eb9930dd263f8512ab9297b3145c37ae760e08ec3417d16d4c93a`. They are the only files the
-three control manifests change, and no manifest names a commit (no `file` or `reverse` line), so
-rig.test.ts's rows of the manifests ("the owner-walk manifests apply to #4902's head's two files,
-committed as fixtures", and the D row after it) build a repository of one commit from them and
-hold each to its blob: the rows read no network and no ref that moves. The command, in a checkout
-that holds the commit:
+three owner-walk control manifests change, and none of the three names a commit (no `file`,
+`reverse` or `tree` line), so rig.test.ts's rows of the manifests ("the owner-walk manifests apply
+to #4902's head's two files, committed as fixtures", and the D row after it) build a repository of
+one commit from them and hold each to its blob: the rows read no network and no ref that moves.
+The command, in a checkout that holds the commit:
 
 ```bash
 git archive --format=tar 6b0ece5c101b1d63bec807f90417a6c75bb0870f \
