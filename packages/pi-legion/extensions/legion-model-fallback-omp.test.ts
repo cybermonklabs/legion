@@ -66,6 +66,39 @@ const TWO_STEPS: readonly string[] = [
   `    ${MIDDLE}: [${WEAK}]`,
 ];
 
+/** An aggregator's routed selection as the session's own model: the stronger model through
+ * OpenRouter on the OpenAI API, pinned to one upstream (`@cerebras`) by `--model`, which Oh My Pi
+ * resolves to a model whose id names no upstream, its compat routing holding the pin, and keys its
+ * route by `openrouter/strong-model@cerebras` (`config/model-resolver.ts`,
+ * `formatModelStringWithRouting`). A model role cannot name it: a configured role resolves within
+ * `enabledModels` to the model of its provider and id. The chain, keyed by the model's provider
+ * and id, steps to the stand-in's weaker model. */
+const ROUTED_PROVIDERS: readonly StandinProvider[] = [
+  { provider: "openrouter", models: ["strong-model"], api: "openai-completions" },
+  { provider: "standin", models: ["weak-model"] },
+];
+const ROUTED = "openrouter/strong-model@cerebras";
+const ROUTED_STEP: readonly string[] = [`    openrouter/strong-model: [${WEAK}]`];
+
+/** The OpenAI Chat Completions stream of one turn a content filter ended after `text`: a chunk
+ * of the text, then one whose `finish_reason` is `content_filter`, which the host reads as an
+ * `error` stop with `Provider finish_reason: content_filter`
+ * (`packages/ai/src/providers/openai-completions.ts:3047-3048` at the pinned tag), a content
+ * filter to `classifyProviderTurn`. */
+function filteredChat(id: string, text: string): Response {
+  const chunk = (delta: object, finishReason: string | null): string =>
+    `data: ${JSON.stringify({
+      id,
+      object: "chat.completion.chunk",
+      created: 0,
+      model: "strong-model",
+      choices: [{ index: 0, delta, finish_reason: finishReason }],
+    })}\n\n`;
+  const streamed = chunk({ role: "assistant", content: text }, null);
+  const body = `${streamed}${chunk({}, "content_filter")}data: [DONE]\n\n`;
+  return new Response(body, { headers: { "content-type": "text/event-stream" } });
+}
+
 /** How many requests the host sends the model a classifier refused before any output, before its
  * router serves the turn on the chain's next route: the refused one and the
  * `CLASSIFIER_REFUSAL_SAME_MODEL_RETRIES` it sends again at once (two,
@@ -226,6 +259,10 @@ async function fallbackPane(options: {
   readonly answer: (model: string, nth: number, request: Request) => Response;
   /** The `fallbackChains` lines of the pane's overlay; `ONE_STEP` by default. */
   readonly chains?: readonly string[];
+  /** The providers of the pane's profile; `PROVIDERS` by default. */
+  readonly providers?: readonly StandinProvider[];
+  /** Words on omp's command line in the pane's first life (`LegionPaneOptions.args`). */
+  readonly args?: readonly string[];
   readonly whileUp?: (life: IdleLife) => Promise<void>;
 }): Promise<FallbackPane> {
   const { binary, nats } = setup();
@@ -278,7 +315,8 @@ async function fallbackPane(options: {
       nats,
       prompt: options.prompt,
       config: overlay(options.chains ?? ONE_STEP),
-      providers: PROVIDERS,
+      providers: options.providers ?? PROVIDERS,
+      ...(options.args === undefined ? {} : { args: options.args }),
       prepare: async (paths) => {
         workspace = paths.workspace;
       },
@@ -289,7 +327,12 @@ async function fallbackPane(options: {
         ? {}
         : { whileUp: async (rpc: Rpc) => await whileUp(idleLife(rpc)) }),
       answer: (url, body) => {
-        if (url.pathname !== "/anthropic/v1/messages") return undefined;
+        // A turn of the pane: Anthropic Messages, or OpenAI Chat Completions for a provider of
+        // the OpenAI API (`StandinProvider.api`).
+        const { pathname } = url;
+        if (pathname !== "/anthropic/v1/messages" && pathname !== "/openai/chat/completions") {
+          return undefined;
+        }
         const model = String(body.model ?? "");
         served.push({ model, messages: JSON.stringify(body.messages ?? null) });
         return options.answer(model, served.length, { path: url.pathname, body });
@@ -456,6 +499,35 @@ test.skipIf(skip)(
     expect(pane.models()).toEqual(["strong-model", "strong-model", "strong-model", "weak-model"]);
     expect(pane.served[first]?.messages).toContain("released");
     expect(await pane.failures()).toEqual([STRONG]);
+    expect(await pane.records()).toEqual([]);
+  },
+  COLD_PANE_GUARD_MS
+);
+
+// Sol's blocking finding on cybermonklabs/legion#6963 at caa2282a
+// (dispatch://LINUX-2309/comment/3905b34d-00b5-4fe0-80fe-7972e8144ff5): the plugin must record the
+// whole route of the run that produced the refused reply, its `@upstream` included, or the route
+// that refused stays open and serves the next assignment again.
+test.skipIf(skip)(
+  "a refusal after streamed text on an @upstream route is recorded against that whole route, and the next assignment goes to the chain's next model",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const pane = await fallbackPane({
+      providers: ROUTED_PROVIDERS,
+      args: ["--model", ROUTED],
+      chains: ROUTED_STEP,
+      prompt: ["Start FALL-1.", "Carry on."],
+      answer: (model, nth) =>
+        model === "strong-model"
+          ? filteredChat(`chatcmpl_${nth}`, "Looking at it.")
+          : replies([{ type: "text", text: "Done." }], `msg_${nth}`),
+    });
+
+    // The first assignment on the routed model, refused after text; the second on the chain's
+    // next model, since the routed route cools from the plugin's record.
+    expect(pane.models()).toEqual(["strong-model", "weak-model"]);
+    expect(pane.served[1]?.messages).toContain("Carry on.");
+    expect(await pane.failures()).toEqual([ROUTED]);
     expect(await pane.records()).toEqual([]);
   },
   COLD_PANE_GUARD_MS

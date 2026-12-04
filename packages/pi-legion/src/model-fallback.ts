@@ -1,6 +1,15 @@
 import { messageFor } from "@legion/envoy-client/errors";
-import type { AgentEndEvent, HostModel, SessionContext } from "@legion/pi-shared/pi-types";
-import { classifyTurnEnd, lastAssistantMessage } from "@legion/pi-shared/provider-refusal";
+import type {
+  AgentEndEvent,
+  AgentEndMessage,
+  HostModel,
+  SessionContext,
+} from "@legion/pi-shared/pi-types";
+import {
+  classifyProviderTurn,
+  classifyTurnEnd,
+  lastAssistantMessage,
+} from "@legion/pi-shared/provider-refusal";
 import { createRunEnds, turnGoesOn } from "./turn-end";
 
 /**
@@ -48,6 +57,11 @@ export interface ModelFallback {
   /** The host's `agent_start` of one of this pane's own runs. The host drops a deferred end when a
    * run starts, so no end after it repeats an end before it (`createRunEnds` in `./turn-end`). */
   readonly runStarted: () => void;
+  /** The host's `assistant_message`: a reply the provider's stream ended, while the run that
+   * produced it still runs on its route (`AssistantMessageEvent`, `@legion/pi-shared/pi-types`).
+   * A reply a content filter ended keeps that route, `ctx.models.current()` then, for the end
+   * that settles its turn. */
+  readonly replyFinalized: (reply: AgentEndMessage, ctx: ModelFallbackContext) => void;
   /** The host's `session_stop` pass tells whether the run produced a reply of its own. */
   readonly stopPassed: (lastAssistantMessage: unknown) => void;
   /** The host's `agent_end`: a turn that has settled, which the provider ended cleanly, with a
@@ -61,46 +75,50 @@ export interface ModelFallback {
   readonly turnSettled: (event: AgentEndEvent, ctx: ModelFallbackContext) => void;
 }
 
+/** How many refused replies' routes the runner keeps for ends it has not read. A refusal the host
+ * goes on from itself is never read at an end, so the oldest route goes first. */
+const KEPT_REFUSED_ROUTES = 16;
+
+/** One reply: the provider and model it names, and when the host made it. */
+const replyKey = (reply: AgentEndMessage): string =>
+  `${reply.provider}/${reply.model}@${reply.timestamp}`;
+
 export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
   /** The pane's runs' ends, which tell an end the host publishes again (`./turn-end`). */
   const runEnds = createRunEnds();
   /** Whether the last end read was a settled one, which this runner read; the host's republish
    * of that end is then not read again. */
   let lastEndSettled = false;
+  /** The route that produced each refused reply whose end has not been read, by `replyKey`,
+   * oldest first. */
+  const refusedRoutes = new Map<string, HostModel>();
 
   /**
    * A settled end: a content filter that ended it is recorded as a failure of the route that
-   * produced the refused reply, the provider and model that reply names, as the host resolves
-   * them: the router keys the route by that model's `provider/id` with its `@upstream` where the
-   * host's model names one. `ctx.models.current()` is not read: the host emits `agent_end` to
+   * produced the refused reply, the whole route, its `@upstream` included, as the host showed it
+   * when it finalized that reply (`replyFinalized`). Neither `ctx.models.current()` now nor a model
+   * rebuilt from the reply's provider and id is that route: the host emits `agent_end` to
    * extensions without awaiting them (`AgentSession.#settleAgentEnd`), so by the time this
-   * handler runs the next run may serve on another route. The record counts from the first run
-   * whose route the router chooses after it.
+   * handler runs the next run may serve on another route, and an `@upstream` selection is a model
+   * whose id names no upstream, so a lookup by provider and id finds the route without it. The
+   * record counts from the first run whose route the router chooses after it.
    */
   const settled = (event: AgentEndEvent, ctx: ModelFallbackContext): void => {
     const outcome = classifyTurnEnd(event);
     if (outcome.kind !== "content-filter") return;
     const reply = lastAssistantMessage(event);
+    const key = reply === undefined ? undefined : replyKey(reply);
+    const route = key === undefined ? undefined : refusedRoutes.get(key);
+    if (key !== undefined) refusedRoutes.delete(key);
     const models = ctx.models;
-    const provider = reply?.provider;
-    const id = reply?.model;
-    if (models === undefined || !provider || !id) {
-      deps.log.warn("legion: a content filter refused this turn and its reply names no model");
+    if (models?.recordFailure === undefined) {
+      deps.log.warn("legion: a content filter refused this turn and this host records no failure");
       return;
     }
-    if (models.recordFailure === undefined) {
-      deps.log.warn("legion: a content filter refused this turn and this host records no failure", {
-        model: `${provider}/${id}`,
-      });
+    if (route === undefined) {
+      deps.log.warn("legion: a content filter refused this turn and the host showed no route");
       return;
     }
-    // The host's own model of that provider and id carries its `@upstream`; a resolution to
-    // anything else (a fuzzy match) is not the refused route, which is then named by provider and id.
-    const resolved = models.resolve(`${provider}/${id}`);
-    const route: HostModel =
-      resolved !== undefined && resolved.provider === provider && resolved.id === id
-        ? resolved
-        : { provider, id };
     // A refusal whose reply carries no error text is recorded under the filter's category.
     const text = reply?.errorMessage?.trim();
     const category = outcome.category === undefined ? "" : ` (${outcome.category})`;
@@ -111,6 +129,17 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
 
   return {
     runStarted: runEnds.started,
+    replyFinalized: (reply, ctx) => {
+      if (ctx.models?.recordFailure === undefined) return;
+      if (classifyProviderTurn(reply).kind !== "content-filter") return;
+      const route = ctx.models.current();
+      if (route === undefined) return;
+      refusedRoutes.set(replyKey(reply), route);
+      const oldest = refusedRoutes.keys().next().value;
+      if (refusedRoutes.size > KEPT_REFUSED_ROUTES && oldest !== undefined) {
+        refusedRoutes.delete(oldest);
+      }
+    },
     stopPassed: runEnds.stopPassed,
     turnSettled: (event, ctx) => {
       const end = runEnds.ended(event);

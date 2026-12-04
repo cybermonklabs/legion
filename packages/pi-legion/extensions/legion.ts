@@ -918,8 +918,16 @@ export default function legionExtension(pi: PiApi): void {
     return messages === undefined ? undefined : { messages };
   });
 
+  // A reply the provider's stream ended, which the host's agent loop awaits this handler for
+  // while the run that produced it still runs on its route: a refused reply keeps that route for
+  // the end that settles its turn, which records it.
+  pi.on("assistant_message", async (event, context) => {
+    if (!(await modelFallbackSession(context))) return;
+    modelFallback.replyFinalized(event.message, context);
+  });
+
   // A turn that has settled: a content filter the host left where it is is recorded with Oh My Pi
-  // here, and any other end records nothing.
+  // here, as a failure of the route its refused reply kept, and any other end records nothing.
   pi.on("agent_end", async (event, context) => {
     if (!(await modelFallbackSession(context))) return;
     modelFallback.turnSettled(event, context);

@@ -509,6 +509,13 @@ export interface StandinProvider {
   /** The models also take images, which makes snapcompact a compaction method they can run; text
    * only by default. */
   readonly images?: boolean;
+  /** The API the provider speaks: Anthropic Messages under `${base}/anthropic` by default, or
+   * OpenAI Chat Completions under `${base}/openai` (`${base}/openai/chat/completions`), the API
+   * of Oh My Pi's OpenRouter and Vercel AI Gateway models, whose compat routing is the only one
+   * that carries an `@upstream` pin (`OpenAICompat.openRouterRouting`,
+   * `packages/ai/src/providers/openai-shared.ts:740-759` at the pinned tag). The pane's own
+   * gateway answers only Messages requests; a case answers the others from `answer`. */
+  readonly api?: "openai-completions";
 }
 
 /** What `writeStandinProfile` writes when a caller names no providers: the one model every pane
@@ -549,11 +556,11 @@ export async function writeStandinProfile(
     path.join(agent, "models.yml"),
     [
       "providers:",
-      ...providers.flatMap(({ provider, models, images }) => [
+      ...providers.flatMap(({ provider, models, images, api }) => [
         `  ${provider}:`,
-        `    baseUrl: ${base}/anthropic`,
+        `    baseUrl: ${base}/${api === "openai-completions" ? "openai" : "anthropic"}`,
         "    auth: apiKey",
-        "    api: anthropic-messages",
+        `    api: ${api ?? "anthropic-messages"}`,
         "    apiKey: standin-key",
         "    models:",
         ...models.flatMap((id) => [
@@ -1238,6 +1245,11 @@ export interface LegionPaneOptions {
   /** The providers and models the pane's profile offers (`writeStandinProfile`); the single
    * `standin/standin-model` by default. */
   readonly providers?: readonly StandinProvider[];
+  /** Words on omp's command line in the pane's first life, after the harness's own flags: a
+   * `--model <selector>` that names a selection no model role can, such as an aggregator's
+   * `@upstream` pin (a configured role resolves within `enabledModels` to the model of its
+   * provider and id, `main.ts:1812-1830` of Oh My Pi at the pinned tag). */
+  readonly args?: readonly string[];
   /** Tried first for every request the stand-in serves; `undefined` falls through to the runner's
    * own routes (the gateway, the daemon's claim and grant routes, the Envoy listener). An answer
    * may be a promise, which the stand-in awaits before it replies. */
@@ -1576,7 +1588,7 @@ export async function runLegionPane(
     await rpc.end();
   };
   const prompts = typeof options.prompt === "string" ? [options.prompt] : options.prompt;
-  await live(prompts, [], options.whileUp);
+  await live(prompts, options.args ?? [], options.whileUp);
 
   // Every line is parsed, the last one included: `rpc.end()` above awaited the child's exit,
   // so nothing is still appending and a trailing fragment is a defect that must throw rather

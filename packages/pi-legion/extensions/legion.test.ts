@@ -9138,6 +9138,18 @@ describe("the model fallback", () => {
   };
   /** The one failure the router is given for a refusal of `route`. */
   const failureOf = (route: string) => ({ model: route, failure: { reason: REFUSAL_TEXT } });
+  /** A run `route` served that a content filter ended: the host's `assistant_message` of the
+   * refused reply, which the agent loop awaits while that run still runs on its route, and then
+   * the run's `agent_end`. */
+  const refusedRun = async (
+    pane: { readonly handlers: Map<string, Handler> },
+    context: SessionContext,
+    route = OPUS
+  ): Promise<void> => {
+    const end = refused(route);
+    await hook(pane.handlers, "assistant_message")({ message: end.messages[0] }, context);
+    await hook(pane.handlers, "agent_end")(end, context);
+  };
   const records = (pane: { readonly entries: readonly AppendedEntry[] }) =>
     pane.entries.filter((saved) => saved.customType === EARLIER_RECORD);
   /** Every hook of the entry that an earlier build made its return from, run once. */
@@ -9154,7 +9166,7 @@ describe("the model fallback", () => {
   test("an architect's settled refusal is one failure recorded with Oh My Pi, and the entry sets no model and writes nothing", async () => {
     const pane = await bootPane({ role: "architect", issue: "REPO-42" });
 
-    await hook(pane.handlers, "agent_end")(refused(), pane.context);
+    await refusedRun(pane, pane.context);
     await runHooks(pane, pane.context);
 
     expect(pane.models.failures).toEqual([failureOf(OPUS)]);
@@ -9166,7 +9178,7 @@ describe("the model fallback", () => {
     const pane = await bootPane({ role: "implementer", issue: "REPO-43" });
     pane.models.current = SONNET;
 
-    await hook(pane.handlers, "agent_end")(refused(SONNET), pane.context);
+    await refusedRun(pane, pane.context, SONNET);
     await hook(pane.handlers, "agent_end")(
       { messages: [{ role: "assistant", stopReason: "stop" }] },
       pane.context
@@ -9194,7 +9206,7 @@ describe("the model fallback", () => {
     await runHooks(pane, pane.context);
     expect(pane.models.set).toEqual([]);
 
-    await hook(pane.handlers, "agent_end")(refused(SONNET), pane.context);
+    await refusedRun(pane, pane.context, SONNET);
     expect(pane.models.failures).toEqual([failureOf(SONNET)]);
     expect(records(pane)).toEqual([]);
   });
@@ -9230,7 +9242,7 @@ describe("the model fallback", () => {
 
     await pane.handlers.get("session_switch")?.({ reason: "switch" }, landed);
     await runHooks(pane, landed);
-    await hook(pane.handlers, "agent_end")(refused(SONNET), landed);
+    await refusedRun(pane, landed, SONNET);
 
     expect(pane.models.set).toEqual([]);
     expect(pane.models.failures).toEqual([failureOf(SONNET)]);
@@ -9239,13 +9251,13 @@ describe("the model fallback", () => {
 
   test("a session that holds no Legion claim records nothing, and a claimed one records its refusal", async () => {
     const unclaimed = await claimPane({ role: "implementer", issue: "REPO-43" });
-    await hook(unclaimed.handlers, "agent_end")(refused(), unclaimed.context);
+    await refusedRun(unclaimed, unclaimed.context);
     expect(unclaimed.models.failures).toEqual([]);
     expect(unclaimed.models.set).toEqual([]);
     expect(unclaimed.entries).toEqual([]);
 
     const claimed = await bootPane({ role: "implementer", issue: "REPO-44" });
-    await hook(claimed.handlers, "agent_end")(refused(), claimed.context);
+    await refusedRun(claimed, claimed.context);
     expect(claimed.models.failures).toEqual([failureOf(OPUS)]);
   });
 
@@ -9265,7 +9277,7 @@ describe("the model fallback", () => {
 
     expect(await runStartCommand(controller, session)).toEqual([]);
     await runHooks(controller, session);
-    await hook(controller.handlers, "agent_end")(refused(SONNET), session);
+    await refusedRun(controller, session, SONNET);
 
     expect(controller.models.failures).toEqual([failureOf(SONNET)]);
     expect(records(controller)).toEqual([]);
@@ -9392,7 +9404,7 @@ describe("the stall watch the plugin's entry arms", () => {
     // its own, empty arguments — a handler that awaited anything first would lose both, and this
     // call would never be judged at all.
     await hook(pane.handlers, "tool_execution_start")(
-      { toolName: "eval", toolCallId: stuckCall.toolCallId, input: {} },
+      { toolName: "eval", toolCallId: stuckCall.toolCallId, args: {} },
       pane.context
     );
     // Nothing is blocked and no arguments are revised: the handler answers the host nothing.
@@ -9539,7 +9551,7 @@ describe("the stall watch the plugin's entry arms", () => {
       pane.context
     );
     await hook(pane.handlers, "tool_execution_start")(
-      { toolName: "task", toolCallId: "toolu_task", input: {} },
+      { toolName: "task", toolCallId: "toolu_task", args: {} },
       pane.context
     );
     await hook(pane.handlers, "turn_end")(

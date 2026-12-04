@@ -7,10 +7,12 @@ import { createModelFallback, type ModelFallbackContext } from "./model-fallback
  * My Pi's router (LINUX-2309's member): each refused reply names the provider and model of the
  * route that produced it, as Oh My Pi's `AssistantMessage` does, and `ctx.models.recordFailure`
  * records a failure the plugin classified, which the router cools and chooses the next run's route
- * around. `ctx.models.current()` names the route serving the session when the runner reads it,
- * which can be the next run's already: the runner must not read it. The fixture logs every call
- * the runner makes on `ctx.models`, so a row reads both what the runner recorded and that it did
- * nothing else: it reads no cooldown, sets no model and names no deadline (R4 of
+ * around. The host finalizes each reply in an `assistant_message` the agent loop awaits while the
+ * reply's run still runs on its route, so `ctx.models.current()` there is that route
+ * (`replyFinalized`); at the run's `agent_end` it names the route serving the session when the
+ * runner reads it, which can be the next run's already. The fixture logs every call the runner
+ * makes on `ctx.models`, so a row reads both what the runner recorded and that it did nothing
+ * else: it reads no cooldown, sets no model and names no deadline (R4 of
  * dispatch://LINUX-2309/spec). A route the router moves the session to is written into the fixture
  * by the row, as the router's own choice, never by the runner.
  */
@@ -73,7 +75,14 @@ function fixture(
   const recorded: Recorded[] = [];
   /** Each method of `ctx.models` the runner called, in order. */
   const calls: string[] = [];
-  const live = { now: 1_000_000_000, serving: startOn as string | undefined };
+  /** `serving` names the route serving the session; `route`, when set, is the host's own model
+   * of it, such as an `@upstream` selection whose id names no upstream. */
+  const live: { now: number; serving: string | undefined; route?: HostModel } = {
+    now: 1_000_000_000,
+    serving: startOn,
+  };
+  /** Each model `recordFailure` was given, the object itself. */
+  const failed: HostModel[] = [];
 
   const ctx: ModelFallbackContext = {
     models: {
@@ -83,6 +92,7 @@ function fixture(
       },
       current: () => {
         calls.push("current");
+        if (live.route !== undefined) return live.route;
         return live.serving === undefined ? undefined : model(live.serving);
       },
       resolve: (spec) => {
@@ -91,10 +101,11 @@ function fixture(
       },
       ...(router
         ? {
-            recordFailure: (failed: HostModel, failure: unknown) => {
+            recordFailure: (route: HostModel, failure: unknown) => {
               calls.push("recordFailure");
               if (throws) throw new Error("the router's registry is gone");
-              recorded.push({ model: `${failed.provider}/${failed.id}`, failure });
+              failed.push(route);
+              recorded.push({ model: `${route.provider}/${route.id}`, failure });
               return live.now + ROUTER_COOLDOWN_MS;
             },
           }
@@ -106,28 +117,37 @@ function fixture(
     log: { warn: (message) => void warnings.push(message) },
   });
 
-  return { warnings, recorded, calls, live, ctx, runner };
+  /** The host's `assistant_message` of the last reply `event` carries, while the route serving
+   * the session is still that reply's run's; `event` itself, for the end that settles it. */
+  const finalized = <Event extends AgentEndEvent>(event: Event): Event => {
+    const reply = event.messages?.findLast((message) => message.role === "assistant");
+    if (reply !== undefined) runner.replyFinalized(reply, ctx);
+    return event;
+  };
+
+  return { warnings, recorded, failed, calls, live, ctx, runner, finalized };
 }
 
 describe("a content filter Oh My Pi left where it is", () => {
   test("a refusal that ends a settled turn is recorded with Oh My Pi as one failure of the route that served it, with no deadline, and nothing else is called", () => {
     const pane = fixture();
 
-    pane.runner.turnSettled(REFUSED, pane.ctx);
+    pane.runner.turnSettled(pane.finalized(REFUSED), pane.ctx);
 
     expect(pane.recorded).toEqual([{ model: OPUS, failure: { reason: REFUSAL_TEXT } }]);
-    expect(pane.calls).toEqual(["resolve", "recordFailure"]);
+    // The route is read once, when the host finalized the refused reply, and recorded once.
+    expect(pane.calls).toEqual(["current", "recordFailure"]);
     expect(pane.warnings).toEqual([]);
   });
 
   test("a refusal of the route the router moved the session to is recorded as that route's failure", () => {
     const pane = fixture(OPUS);
-    pane.runner.turnSettled(REFUSED, pane.ctx);
+    pane.runner.turnSettled(pane.finalized(REFUSED), pane.ctx);
 
     // The router chose Sonnet for the next run; Sonnet refuses after text too.
     pane.live.serving = SONNET;
     pane.runner.runStarted();
-    pane.runner.turnSettled(refusedAgain(SONNET), pane.ctx);
+    pane.runner.turnSettled(pane.finalized(refusedAgain(SONNET)), pane.ctx);
 
     expect(pane.recorded.map((each) => each.model)).toEqual([OPUS, SONNET]);
   });
@@ -142,10 +162,10 @@ describe("a content filter Oh My Pi left where it is", () => {
     const pane = fixture(MIDDLE);
     pane.live.now += 10 * MINUTE;
     const earlierHandler = Promise.withResolvers<void>();
-    // MIDDLE's run ends refused after text; an earlier `agent_end` handler holds this one.
-    const handled = earlierHandler.promise.then(() =>
-      pane.runner.turnSettled(refusedAgain(MIDDLE), pane.ctx)
-    );
+    // MIDDLE's run ends refused after text: the host finalized the reply while MIDDLE served
+    // it, and an earlier `agent_end` handler holds this one.
+    const end = pane.finalized(refusedAgain(MIDDLE));
+    const handled = earlierHandler.promise.then(() => pane.runner.turnSettled(end, pane.ctx));
     // The host goes on meanwhile: the next run's route hook installs STRONG again.
     pane.live.serving = STRONG;
     earlierHandler.resolve();
@@ -153,14 +173,66 @@ describe("a content filter Oh My Pi left where it is", () => {
 
     expect(pane.recorded).toEqual([{ model: MIDDLE, failure: { reason: REFUSAL_TEXT } }]);
     expect(pane.recorded.filter((each) => each.model === STRONG)).toEqual([]);
-    expect(pane.calls).not.toContain("current");
+    // The one read of the live route came before STRONG was installed.
+    expect(pane.calls).toEqual(["current", "recordFailure"]);
+  });
+
+  // An `@upstream` selection is a host model whose id names no upstream: its compat routing pins
+  // the upstream, and the router keys its cooldown by `provider/id@upstream`. A lookup by the
+  // reply's provider and id finds the catalog's model, the route without the pin (Sol's blocking
+  // finding on cybermonklabs/legion#6963 at caa2282a,
+  // dispatch://LINUX-2309/comment/3905b34d-00b5-4fe0-80fe-7972e8144ff5).
+  test("a refusal of an @upstream route is recorded against that route, the host's model the reply's run served on", () => {
+    const ROUTED = {
+      provider: "openrouter",
+      id: "z-ai/glm-4.7",
+      compat: { openRouterRouting: { only: ["cerebras"] } },
+    };
+    const pane = fixture("openrouter/z-ai");
+    pane.live.route = ROUTED;
+
+    const reply = {
+      role: "assistant",
+      provider: ROUTED.provider,
+      model: ROUTED.id,
+      stopReason: "error",
+      errorMessage: REFUSAL_TEXT,
+      timestamp: pane.live.now,
+    };
+    pane.runner.turnSettled(pane.finalized({ messages: [reply] }), pane.ctx);
+
+    expect(pane.failed).toHaveLength(1);
+    expect(pane.failed[0]).toBe(ROUTED);
+    expect(pane.calls).toEqual(["current", "recordFailure"]);
+  });
+
+  test("each refused reply keeps its own run's route, by its provider, model and time", () => {
+    const pane = fixture(OPUS);
+    const reply = (route: string, timestamp: number) => ({
+      messages: [{ ...REFUSED.messages[0], ...routeOf(route), timestamp }],
+    });
+    // Two refusals of Opus 5.5 finalized before either end is read, then one of Sonnet.
+    const first = pane.finalized(reply(OPUS, 1));
+    const second = pane.finalized(reply(OPUS, 2));
+    pane.live.serving = SONNET;
+    const third = pane.finalized(reply(SONNET, 3));
+    pane.live.serving = OPUS;
+
+    pane.runner.turnSettled(third, pane.ctx);
+    pane.runner.runStarted();
+    pane.runner.turnSettled(first, pane.ctx);
+    pane.runner.runStarted();
+    pane.runner.turnSettled(second, pane.ctx);
+
+    expect(pane.recorded.map((each) => each.model)).toEqual([SONNET, OPUS, OPUS]);
+    expect(pane.warnings).toEqual([]);
   });
 
   test("a refusal whose reply names no error text is recorded with the filter's category", () => {
     const pane = fixture();
 
     pane.runner.turnSettled(
-      {
+      pane.finalized({
         messages: [
           {
             role: "assistant",
@@ -169,12 +241,12 @@ describe("a content filter Oh My Pi left where it is", () => {
             stopDetails: { type: "refusal", category: "cyber" },
           },
         ],
-      },
+      }),
       pane.ctx
     );
     pane.runner.runStarted();
     pane.runner.turnSettled(
-      {
+      pane.finalized({
         messages: [
           {
             role: "assistant",
@@ -183,7 +255,7 @@ describe("a content filter Oh My Pi left where it is", () => {
             stopDetails: { type: "refusal" },
           },
         ],
-      },
+      }),
       pane.ctx
     );
 
@@ -196,13 +268,13 @@ describe("a content filter Oh My Pi left where it is", () => {
   test("a clean end and a provider error are not recorded; a refusal after them is", () => {
     const pane = fixture();
 
-    pane.runner.turnSettled(CLEAN, pane.ctx);
+    pane.runner.turnSettled(pane.finalized(CLEAN), pane.ctx);
     pane.runner.runStarted();
-    pane.runner.turnSettled(OVERLOADED, pane.ctx);
+    pane.runner.turnSettled(pane.finalized(OVERLOADED), pane.ctx);
     expect(pane.calls).toEqual([]);
 
     pane.runner.runStarted();
-    pane.runner.turnSettled(refusedAgain(), pane.ctx);
+    pane.runner.turnSettled(pane.finalized(refusedAgain()), pane.ctx);
     expect(pane.recorded).toEqual([{ model: OPUS, failure: { reason: REFUSAL_TEXT } }]);
   });
 
@@ -217,7 +289,7 @@ describe("a content filter Oh My Pi left where it is", () => {
     // The retry is refused after text, on the route the router chose, and the turn settles.
     pane.live.serving = SONNET;
     pane.runner.runStarted();
-    pane.runner.turnSettled(refusedAgain(SONNET), pane.ctx);
+    pane.runner.turnSettled(pane.finalized(refusedAgain(SONNET)), pane.ctx);
     expect(pane.recorded).toEqual([{ model: SONNET, failure: { reason: REFUSAL_TEXT } }]);
   });
 
@@ -227,7 +299,10 @@ describe("a content filter Oh My Pi left where it is", () => {
     // The host ends a turn whose only resume is a background job's result with `willContinue`
     // and `awaitingAsyncWork` both set. It sends nothing again then, so the refused turn has
     // settled, and the router chooses the route of the run the job's result starts.
-    pane.runner.turnSettled({ ...REFUSED, willContinue: true, awaitingAsyncWork: true }, pane.ctx);
+    pane.runner.turnSettled(
+      pane.finalized({ ...REFUSED, willContinue: true, awaitingAsyncWork: true }),
+      pane.ctx
+    );
 
     expect(pane.recorded).toEqual([{ model: OPUS, failure: { reason: REFUSAL_TEXT } }]);
   });
@@ -238,7 +313,10 @@ describe("a content filter Oh My Pi left where it is", () => {
     const pane = fixture();
     pane.runner.runStarted();
 
-    pane.runner.turnSettled({ ...REFUSED, willContinue: true, awaitingAsyncWork: true }, pane.ctx);
+    pane.runner.turnSettled(
+      pane.finalized({ ...REFUSED, willContinue: true, awaitingAsyncWork: true }),
+      pane.ctx
+    );
     pane.runner.stopPassed(REFUSED.messages[0]);
     pane.runner.turnSettled(REFUSED, pane.ctx);
 
@@ -251,7 +329,10 @@ describe("a content filter Oh My Pi left where it is", () => {
     pane.runner.runStarted();
     pane.runner.runStarted();
 
-    pane.runner.turnSettled({ ...REFUSED, willContinue: true, awaitingAsyncWork: true }, pane.ctx);
+    pane.runner.turnSettled(
+      pane.finalized({ ...REFUSED, willContinue: true, awaitingAsyncWork: true }),
+      pane.ctx
+    );
     pane.runner.stopPassed(REFUSED.messages[0]);
     pane.runner.turnSettled({ messages: [...REFUSED.messages] }, pane.ctx);
 
@@ -264,7 +345,7 @@ describe("a content filter Oh My Pi left where it is", () => {
     const pane = fixture();
     pane.runner.runStarted();
 
-    pane.runner.turnSettled({ ...REFUSED, willContinue: true }, pane.ctx);
+    pane.runner.turnSettled(pane.finalized({ ...REFUSED, willContinue: true }), pane.ctx);
     expect(pane.recorded).toEqual([]);
 
     pane.runner.stopPassed(REFUSED.messages[0]);
@@ -277,10 +358,14 @@ describe("a content filter Oh My Pi left where it is", () => {
     const pane = fixture();
     pane.runner.runStarted();
 
-    pane.runner.turnSettled({ ...REFUSED, willContinue: true, awaitingAsyncWork: true }, pane.ctx);
+    pane.runner.turnSettled(
+      pane.finalized({ ...REFUSED, willContinue: true, awaitingAsyncWork: true }),
+      pane.ctx
+    );
     pane.live.serving = SONNET;
     pane.runner.runStarted();
     const reply = { ...REFUSED.messages[0], ...routeOf(SONNET) };
+    pane.runner.replyFinalized(reply, pane.ctx);
     pane.runner.stopPassed(reply);
     pane.runner.turnSettled({ messages: [...REFUSED.messages, reply] }, pane.ctx);
 
@@ -297,7 +382,7 @@ describe("a content filter Oh My Pi left where it is", () => {
     pane.runner.runStarted();
     pane.runner.runStarted();
     pane.runner.turnSettled({ ...CLEAN, willContinue: true }, pane.ctx);
-    pane.runner.turnSettled(REFUSED, pane.ctx);
+    pane.runner.turnSettled(pane.finalized(REFUSED), pane.ctx);
 
     expect(pane.recorded).toEqual([{ model: OPUS, failure: { reason: REFUSAL_TEXT } }]);
   });
@@ -307,7 +392,7 @@ describe("a content filter Oh My Pi left where it is", () => {
     const pane = fixture();
     pane.runner.runStarted();
     pane.runner.stopPassed(REFUSED.messages[0]);
-    pane.runner.turnSettled(REFUSED, pane.ctx);
+    pane.runner.turnSettled(pane.finalized(REFUSED), pane.ctx);
 
     pane.runner.runStarted();
     pane.runner.stopPassed(undefined);
@@ -323,7 +408,7 @@ describe("a content filter Oh My Pi left where it is", () => {
     const retryable = { role: "assistant", stopReason: "error", errorMessage: "529 Overloaded" };
     pane.runner.runStarted();
     pane.runner.stopPassed(REFUSED.messages[0]);
-    pane.runner.turnSettled(REFUSED, pane.ctx);
+    pane.runner.turnSettled(pane.finalized(REFUSED), pane.ctx);
 
     pane.runner.runStarted();
     pane.runner.turnSettled(
@@ -349,22 +434,21 @@ describe("a content filter Oh My Pi left where it is", () => {
     expect(pane.recorded).toEqual([]);
 
     pane.runner.runStarted();
-    pane.runner.turnSettled(refusedAgain(), pane.ctx);
+    pane.runner.turnSettled(pane.finalized(refusedAgain()), pane.ctx);
     expect(pane.recorded).toEqual([{ model: OPUS, failure: { reason: REFUSAL_TEXT } }]);
   });
 
-  test("a refused reply that names no model records nothing, with one warning, and reads no live route", () => {
+  // A reply the host never finalized in this process, such as one a resumed transcript holds,
+  // has no route the host showed: a lookup by its provider and id could name another route.
+  test("a refused reply whose route the host never showed records nothing, with one warning, and reads no live route", () => {
     const pane = fixture(OPUS);
 
-    pane.runner.turnSettled(
-      { messages: [{ role: "assistant", stopReason: "error", errorMessage: REFUSAL_TEXT }] },
-      pane.ctx
-    );
+    pane.runner.turnSettled(REFUSED, pane.ctx);
 
     expect(pane.recorded).toEqual([]);
     expect(pane.calls).toEqual([]);
     expect(pane.warnings).toEqual([
-      "legion: a content filter refused this turn and its reply names no model",
+      "legion: a content filter refused this turn and the host showed no route",
     ]);
   });
 
@@ -373,7 +457,7 @@ describe("a content filter Oh My Pi left where it is", () => {
   test("a host without the router records nothing, with one warning, and nothing else is called", () => {
     const pane = fixture(OPUS, { router: false });
 
-    pane.runner.turnSettled(REFUSED, pane.ctx);
+    pane.runner.turnSettled(pane.finalized(REFUSED), pane.ctx);
 
     expect(pane.calls).toEqual([]);
     expect(pane.warnings).toEqual([
@@ -384,7 +468,7 @@ describe("a content filter Oh My Pi left where it is", () => {
   test("a record that throws is one warning, out of the host's event", () => {
     const pane = fixture(OPUS, { throws: true });
 
-    expect(() => pane.runner.turnSettled(REFUSED, pane.ctx)).not.toThrow();
+    expect(() => pane.runner.turnSettled(pane.finalized(REFUSED), pane.ctx)).not.toThrow();
 
     expect(pane.warnings).toEqual(["legion: the model fallback runner failed to record a refusal"]);
   });
@@ -409,12 +493,7 @@ describe("OpenAI's cyber_policy refusal", () => {
   test("a settled cyber_policy refusal is recorded with Oh My Pi as Sol's failure, with its own text", () => {
     const pane = fixture(SOL);
 
-    pane.runner.turnSettled(
-      {
-        messages: [solRefusal()],
-      },
-      pane.ctx
-    );
+    pane.runner.turnSettled(pane.finalized({ messages: [solRefusal()] }), pane.ctx);
 
     expect(pane.recorded).toEqual([{ model: SOL, failure: { reason: CYBER_POLICY_REFUSAL } }]);
   });
@@ -437,7 +516,7 @@ describe("OpenAI's cyber_policy refusal", () => {
 
     // A later refusal of Opus 5.5 after text is this runner's to record.
     pane.runner.runStarted();
-    pane.runner.turnSettled(refusedAgain(), pane.ctx);
+    pane.runner.turnSettled(pane.finalized(refusedAgain()), pane.ctx);
     expect(pane.recorded).toEqual([{ model: OPUS, failure: { reason: REFUSAL_TEXT } }]);
   });
 });
@@ -450,44 +529,44 @@ describe("the runner makes no switch and keeps no cooldown", () => {
   test("Sol to Opus 5.5 and Opus 5.5 to Sol: each refusal is one record of the route that served it, and the router's choice is the only move", () => {
     const pane = fixture(SOL);
 
-    pane.runner.turnSettled(
-      {
-        messages: [solRefusal()],
-      },
-      pane.ctx
-    );
+    pane.runner.turnSettled(pane.finalized({ messages: [solRefusal()] }), pane.ctx);
     // The router serves the next run on Opus 5.5; Opus 5.5 refuses after text.
     pane.live.now += 30 * MINUTE;
     pane.live.serving = OPUS;
     pane.runner.runStarted();
-    pane.runner.turnSettled(refusedAgain(), pane.ctx);
+    pane.runner.turnSettled(pane.finalized(refusedAgain()), pane.ctx);
     // After the hour the router serves Sol again, the session's own model; Sol answers.
     pane.live.now += HOUR;
     pane.live.serving = SOL;
     pane.runner.runStarted();
-    pane.runner.turnSettled(CLEAN, pane.ctx);
+    pane.runner.turnSettled(pane.finalized(CLEAN), pane.ctx);
 
     expect(pane.recorded).toEqual([
       { model: SOL, failure: { reason: CYBER_POLICY_REFUSAL } },
       { model: OPUS, failure: { reason: REFUSAL_TEXT } },
     ]);
-    expect(pane.calls).toEqual(["resolve", "recordFailure", "resolve", "recordFailure"]);
+    expect(pane.calls).toEqual(["current", "recordFailure", "current", "recordFailure"]);
   });
 
-  test("it answers only a run's start, a stop pass and a settled turn: no timer, no return, no deadline", () => {
+  test("it answers only a run's start, a finalized reply, a stop pass and a settled turn: no timer, no return, no deadline", () => {
     const pane = fixture();
-    pane.runner.turnSettled(REFUSED, pane.ctx);
+    pane.runner.turnSettled(pane.finalized(REFUSED), pane.ctx);
 
-    expect(Object.keys(pane.runner).sort()).toEqual(["runStarted", "stopPassed", "turnSettled"]);
+    expect(Object.keys(pane.runner).sort()).toEqual([
+      "replyFinalized",
+      "runStarted",
+      "stopPassed",
+      "turnSettled",
+    ]);
     for (const hours of [1, 8, 24]) {
       pane.live.now += hours * HOUR;
       pane.runner.runStarted();
-      pane.runner.turnSettled(CLEAN, pane.ctx);
+      pane.runner.turnSettled(pane.finalized(CLEAN), pane.ctx);
       pane.runner.runStarted();
-      pane.runner.turnSettled(OVERLOADED, pane.ctx);
+      pane.runner.turnSettled(pane.finalized(OVERLOADED), pane.ctx);
     }
 
     expect(pane.recorded).toEqual([{ model: OPUS, failure: { reason: REFUSAL_TEXT } }]);
-    expect(pane.calls).toEqual(["resolve", "recordFailure"]);
+    expect(pane.calls).toEqual(["current", "recordFailure"]);
   });
 });
