@@ -378,6 +378,14 @@ Each item below names a script, then what it proves.
   It keeps every other value of a text flag byte for byte.
   Run against a base binary (`DISPATCH_BIN`) or against the command of another tree (`VERIFICATION_RESULTS_E2E_DISPATCH_CLI`), it is the change's negative control
 
+- `architecture-kinds.sh`
+
+  each `depends_on` edge of the architecture notes reaches Dispatch's readers with the kind its note writes, `build` or `runtime`, driven over HTTP through the real `envoy-dispatch` against a loopback PostgreSQL the caller names, a NATS of the run's own and the e2e harness's fake GitHub, which serves every `.dispatch/architecture/*.md` of the checkout as one repository:
+  a project's sync of that repository takes the notes, with no `last_error`, at the fake's commit, and the tree's components are the notes' ids;
+  each edge of the architecture tree's `dependencies` and of `GET /api/v1/references` and `GET /api/v2/references` from each note's node carries the kind its note's front matter writes, compared as whole sets per note;
+  and a client of `main` still reads the tree's `depends_on` as each component's target ids, sorted, and each graph edge's `kind`, `direction` and other end's `node.id`, with `dependency_kind` beside them.
+  Run against a base binary (`DISPATCH_BIN`) on the notes rewritten in the list form that binary reads (`ARCHITECTURE_KINDS_E2E_NOTES`), it is the change's negative control
+
 - `child-adoption.sh`
 
   a labelled root still queued in admission, which a person then makes a child of a live tree, joins that tree and runs there, driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own:
@@ -804,7 +812,7 @@ gh run download <run id>    # every evidence directory the run uploaded
 
 Each job writes its evidence to one directory and uploads it as `e2e-<script>-<run id>-<run attempt>`, on a pass and on a failure.
 The job sets the evidence variable of the script it runs (`BEHIND_ENTRY_FENCE_EVIDENCE_DIR`, `CHILD_ADOPTION_EVIDENCE_DIR`, `CLAIM_COMPACTION_EVIDENCE_DIR`, `CONFLICT_ACCEPTING_EVIDENCE_DIR`, `CONFLICT_MERGER_EVIDENCE_DIR`, `CONFLICT_NO_TAKEOVER_EVIDENCE_DIR`, `CONFLICT_RETRO_EVIDENCE_DIR`, `EXPERIMENT_EVIDENCE_DIR`, `HANDOFF_RECORDS_EVIDENCE_DIR`, `ISSUE_POD_START_EVIDENCE_DIR`, `ISSUE_POD_START_SMALL_EVIDENCE_DIR`, `LATE_COMPLETION_EVIDENCE_DIR`, `LEFT_SESSION_CLAIMS_EVIDENCE_DIR`, `LIVE_RIG_SMOKE_EVIDENCE_DIR`, `LOOK_NAMES_ITS_CHECK_EVIDENCE_DIR`, `MERGE_WAIT_READABLE_EVIDENCE_DIR`, `NATS_CALLOUT_SESSIONS_EVIDENCE_DIR`, `OWNER_STEPS_CLIENT_EVIDENCE_DIR`, `OWNER_STEPS_EVIDENCE_DIR`, `PARENT_WAITS_EVIDENCE_DIR`, `PHASE_ENTRY_CONVERGE_EVIDENCE_DIR`, `PLAN_RATINGS_EVIDENCE_DIR`, `PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR`, `PROVIDER_ERROR_RETRY_EVIDENCE_DIR`, `REFUSAL_FALLBACK_EVIDENCE_DIR`, `REGISTER_GATE_BASIS_EVIDENCE_DIR`, `RETRO_AFTER_CLOSE_EVIDENCE_DIR`, `REVIEW_RANGE_EVIDENCE_DIR`, `ROLE_PROMPT_RULE_EVIDENCE_DIR`, `SHARED_CLONE_EVIDENCE_DIR`, `STEP_RECORDS_EVIDENCE_DIR`, `SUB_ARCHITECT_EVIDENCE_DIR`, `TAR_PIN_EVIDENCE_DIR`), as `.github/e2e-scripts.json` names each, so that script writes its transcript and its logs there.
-It also keeps the run's own output as `output.log` in the same directory, which is what `stage1-skeleton.sh`, `dispatch-claimant-delivery.sh`, `dispatch-broker.sh` and `verification-results.sh` leave a reader:
+It also keeps the run's own output as `output.log` in the same directory, which is what `stage1-skeleton.sh`, `dispatch-claimant-delivery.sh`, `dispatch-broker.sh`, `verification-results.sh` and `architecture-kinds.sh` leave a reader:
 they take no evidence variable, and that output names the path of what each keeps: a work directory of its own, or each test's tables and go test's output under `TMPDIR` for `dispatch-broker.sh`.
 
 ## TestRealGitHubCredentialSurface
@@ -5058,6 +5066,131 @@ DATABASE_URL=… [DISPATCH_BIN=<envoy-dispatch>] \
 git -C <checkout> worktree remove --force "$TMPDIR/<head tree>"
 ```
 
+## architecture-kinds.sh
+
+```sh
+DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  [DISPATCH_BIN=<envoy-dispatch>] [ARCHITECTURE_KINDS_E2E_NOTES=<directory>] \
+  bash scripts/e2e/architecture-kinds.sh
+# → "architecture kinds e2e: PASS in <n>s (commit <the fake's commit>, last_error null, edges by kind:
+#   the tree answered <b> build and <r> runtime, the notes write <b> build and <r> runtime)", exit 0
+```
+
+In a Legion pod, run it from the checkout's root on a database of its own on the server `LEGION_TEST_PG_DSN` names, and drop that database afterwards:
+
+```sh
+db="akinds_$(date +%s)"
+createdb -h 127.0.0.1 -p 5433 -U legion_test "$db"
+DATABASE_URL="postgres://legion_test@127.0.0.1:5433/$db?sslmode=disable" bash scripts/e2e/architecture-kinds.sh
+dropdb -h 127.0.0.1 -p 5433 -U legion_test "$db"
+```
+
+Runs on any Linux host with `go`, `bun`, `curl`, `psql`, `openssl` and `python3` (for [`lib/loopback-dsn.py`](#libloopback-dsnpy)) — no Docker.
+It proves on the wire that each `depends_on` edge of the architecture notes carries its kind from the note to every reader:
+the notes' parser (`notes.Parse`, `packages/envoy/internal/dispatch/architecture/notes/parse.go`) takes the kind each note's front matter writes and refuses an edge with none, the importer stores it, and the architecture tree (`architecture_tree.go`) and both references reads (`references.go`, in `packages/envoy/internal/dispatch/api`) answer it.
+`TestTheHeadsNotesImportWithTheirKinds` (`packages/envoy/internal/dispatch/api/architecture_head_notes_test.go`) makes the same comparison against the server's handler, and is what CI runs; this script makes it against the running binary.
+
+Each item below names an input and its default, then what it means.
+
+- `DATABASE_URL` — required
+
+  a scratch PostgreSQL database with `pgvector` available, on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](#libloopback-dsnpy) asks libpq which host the DSN names, and the run refuses every other answer.
+  The run empties its `public` schema with [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s `empty_public_schema` before the server migrates it: every table, view, routine and type goes, and the extensions stay.
+  In a Legion pod, a database that `createdb` makes on the server `LEGION_TEST_PG_DSN` names holds `vector`, so it serves.
+  The run leaves what it wrote there for inspection
+
+- `DISPATCH_BIN` — unset
+
+  a prebuilt `envoy-dispatch` to run; unset, the script builds `./cmd/dispatch` from this checkout's `packages/envoy`
+
+- `ARCHITECTURE_KINDS_E2E_NOTES` — unset
+
+  a directory whose `*.md` files the fake GitHub serves in place of the checkout's `.dispatch/architecture/*.md`.
+  The script reads it before it drops the inherited variables, refuses a value that is not a directory, and makes it absolute.
+  The driver refuses, before any case, a directory that does not hold the checkout's file names, each note with the checkout's `depends_on` targets, in either form:
+  only how each note writes its kinds may differ.
+  The kind each edge must carry is always the one the checkout's own notes write.
+  A negative control names the checkout's notes rewritten in the list form here (below)
+
+- `ARCHITECTURE_KINDS_E2E_DISPATCH_PORT` — `19091`
+
+  the server's port; refused when something already answers on it
+
+- `ARCHITECTURE_KINDS_E2E_ENVOY_PORT` — `19093`
+
+  the fake Envoy listener's port; refused the same way
+
+- `ARCHITECTURE_KINDS_E2E_GITHUB_PORT` — `19095`
+
+  the fake GitHub's port; refused the same way, and the three must differ
+
+The script drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `FAKE_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
+It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on, on a port the kernel picks), the harness's fake Envoy listener (`packages/dispatch/e2e/fake-envoy.ts`), so the server calls no listener of the machine's, the harness's fake GitHub (`packages/dispatch/e2e/fake-github.ts`, which the server reads as `DISPATCH_GITHUB_API_BASE`), and the server with NATS on, dev sign-in, an insecure cookie, an agent token minted for the run and a throwaway RSA App key, in an environment holding nothing else.
+The App key is what makes the architecture import run at all, and every GitHub call it makes goes to the fake.
+
+The driver, `architecture-kinds.ts`, acts as the person `alice` through `GET /auth/_dev/signin`.
+It decodes each note's front matter itself, with Bun's YAML parser rather than the server's: a mapping of each target to its kind, or the list form, each of whose edges has no kind.
+Its setup seeds the fake GitHub through `PUT /__fixture/repos` with one repository, `acme/architecture`, whose `.dispatch/architecture/` holds the notes and whose branch `main` is at a commit the fake derives from them, which the driver reads back from the fake's own branch read.
+It then creates the project `ACME`.
+A step of the setup that fails exits 2 naming it.
+
+Each item below names a case and how it is driven, then what must hold for it to pass.
+
+- `the-source-takes-the-notes` — `PUT /api/v1/projects/ACME/architecture-sources/acme/architecture` with the branch `main`, then `POST …/sync`, then `GET /api/v1/projects/ACME/architecture-sources` and the tree
+
+  the sync's answer and the listed row each hold no `last_error`, the fake's commit as `last_commit` and one component per note, and the tree's components are the notes' ids exactly.
+  When it fails, the run stops there, since every later case reads what the sync imported:
+  a note that writes an edge with no kind fails here, with the parser's refusal as `last_error`
+
+- `the-tree-answers-each-kind` — `GET /api/v1/projects/ACME/architecture`
+
+  each component's `dependencies` is its note's edges, each `{id, kind}` with the kind its note writes, compared as a whole set per note, and no edge answers a kind other than `build` or `runtime`.
+  A component that answers no `dependencies` reads as each of its `depends_on` targets with no kind
+
+- `the-v1-references-answer-each-kind` and `the-v2-references-answer-each-kind` — `GET /api/v1/references` and `GET /api/v2/references` (with `limit=200`) with `from=dispatch://ACME/component/<id>` and `kind=depends_on`, for each note
+
+  each answer's edges are its note's edges, each with the other end's `node.id` `ACME/<target>` and the `dependency_kind` its note writes, compared as a whole set per note, and no edge answers a kind other than `build` or `runtime`.
+  The `/api/v2` page must hold its whole `total`
+
+- `a-client-of-main-reads-as-before` — the tree and both references reads again
+
+  each component's `depends_on` is its note's target ids, sorted, as `main` answers it, and each edge of both references reads keeps `kind` `depends_on`, `direction` `out` and the other end's `node.id`, compared as a whole set per note, with `dependency_kind` beside them on every edge
+
+Every case prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>: <why>`; a FAIL of the tree or of a references read prints each note whose answer differs, with what the server answered and what the note writes.
+A summary follows, and any FAIL exits 1.
+The last line names the source's commit, its `last_error`, cut at 200 characters, and the edges by kind, as the tree answered them and as the checkout's notes write them.
+The work directory, under `TMPDIR`, holds the binaries and the logs of natsd, the two fakes and the server:
+removed when the run passes, kept (without the binaries) and printed when it fails.
+Every process the run started is stopped on any exit.
+
+**Negative control.**
+A server built from the pull request's base commit, `5b588242a2ec`, reads no kind:
+its parser takes `depends_on` as a list of ids alone, and refuses the checkout's notes at the sync (`cannot unmarshal !!map into []string`), which would be a failure in this proof's first case and no proof of its comparison.
+So the control serves that server the checkout's notes rewritten in the list form it reads, through `ARCHITECTURE_KINDS_E2E_NOTES`, with every component and target as the checkout writes them.
+The base commit's own notes are not that fixture: one note's targets differ from the checkout's, which the driver refuses before any case.
+The sync then passes, and the run fails at the edge comparison, since the base server answers no kind:
+
+```sh
+git clone --no-checkout "$(git rev-parse --git-common-dir)" "$TMPDIR/<base clone>"
+git -C "$TMPDIR/<base clone>" checkout --detach <base commit>
+go -C "$TMPDIR/<base clone>/packages/envoy" build -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
+mkdir "$TMPDIR/<list notes>"
+for note in .dispatch/architecture/*.md; do
+  sed -E '/^depends_on: \{/{s/: (build|runtime)([,}])/\2/g;s/^depends_on: \{(.*)\}$/depends_on: [\1]/;}' \
+    "$note" >"$TMPDIR/<list notes>/${note##*/}"
+done
+DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-base" ARCHITECTURE_KINDS_E2E_NOTES="$TMPDIR/<list notes>" \
+  bash scripts/e2e/architecture-kinds.sh
+# → ok the-source-takes-the-notes
+# → FAIL the-tree-answers-each-kind, the-v1-references-answer-each-kind and
+#   the-v2-references-answer-each-kind: <n> of <m> notes differ, each edge answered with no kind
+# → FAIL a-client-of-main-reads-as-before: <e> of <e> edges carry no dependency_kind, on both reads
+#   exit 1
+rm -rf "$TMPDIR/<base clone>" "$TMPDIR/<list notes>" "$TMPDIR/envoy-dispatch-base"
+```
+
+The same fixture served to this checkout's server fails at `the-source-takes-the-notes`, its `last_error` naming each edge with no kind, which is how every run fails while a note of the checkout writes an edge with no kind.
+
 ## child-adoption.sh
 
 ```sh
@@ -7483,7 +7616,7 @@ It reads and starts nothing else: no write of any kind reaches Dispatch or GitHu
 
 Prints what libpq reads from a PostgreSQL DSN, rewrites that DSN to name a run's own database, or refuses the DSN in one line.
 Python 3.9 or later, the standard library, and libpq itself, which it loads with `ctypes`.
-Fifteen call sites read a DSN with it before they start anything, each of which creates, resets or drops something on the server its caller's DSN names.
+Sixteen call sites read a DSN with it before they start anything, each of which creates, resets or drops something on the server its caller's DSN names.
 Seven are proofs of their own:
 [`plan-pointer-drive.sh`](#plan-pointer-drivesh), [`verification-results.sh`](#verification-resultssh), [`dispatch-claimant-delivery.sh`](#dispatch-claimant-deliverysh), `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh).
 The eighth is [`lib/two-builds.sh`](#libtwo-buildssh), the harness the two two-builds proofs share, which reads `DATABASE_URL` once for `dispatch-two-builds.sh` and `dispatch-search-two-builds.sh`.
@@ -7501,13 +7634,14 @@ The twelfth is the skill-scenario rig, `packages/pi-legion/scripts/skill-scenari
 The thirteenth is `hook-prompt-two-builds.sh`'s `prerequisites` check, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it takes the base commit's tree, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself.
 The fourteenth is [`left-session-claims.sh`](#left-session-claimssh)'s negative control, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it takes the base commit's tree, through the copy [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) sources, as [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh)'s does.
 The fifteenth is [`merger-queued-conflict.sh`](#merger-queued-conflictsh)'s `arguments` check, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it builds or extracts anything, through the copy [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) sources, as [`approved-version-news.sh`](#approved-version-newssh)'s does.
+The sixteenth is [`architecture-kinds.sh`](#architecture-kindssh), a proof of its own as the first seven are, which reads `DATABASE_URL` with `require_loopback_dsn` in one line, as they do, through the copy [`lib/rig.sh`](#librigsh) sources.
 `require_loopback_env` takes the variable's name rather than its value and hands the value to `require_loopback_dsn` with the shell's xtrace off, so a run under `bash -x` traces no DSN, where a caller's own line that passed the DSN would trace it.
 [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh) read their DSN with `run_database_url` alone, in the step that names the run's own database, through `run_database_url_env`, which takes the variable's name in the same way.
 They create and drop that database with `psql_env`, which takes the name in the same way too, and hand Dispatch the connection string `run_database_url_env` rebuilt from a subshell that turns xtrace off before it expands that string, so a run of either under `bash -x` traces no part of the DSN.
 Every proof that writes a server its caller's DSN names reads that DSN with this guard before it starts anything.
 That is the first of two frames for the whole-daemon proofs: this guard reads the caller's DSN with libpq in the shell, and the test binary each of them runs reads every DSN it builds from that one back with pgx inside itself (`DatabaseURL`, `packages/daemon/internal/testpg/testdb/testdb.go`).
 The rationale is written once, above `require_loopback_dsn` in [`lib/loopback-dsn.sh`](#libloopback-dsnsh): the client the run then writes that server with must be libpq too, because libpq and a URL parser read different text as the host.
-That one copy also says which client each call site then writes the server with, what the pinned `github.com/jackc/pgx/v5 v5.11.0` carries for the four proofs that give Dispatch the caller's raw DSN and for the binary's own rewrites, and what a raise of that pin moves.
+That one copy also says which client each call site then writes the server with, what the pinned `github.com/jackc/pgx/v5 v5.11.0` carries for the five proofs that give Dispatch the caller's raw DSN and for the binary's own rewrites, and what a raise of that pin moves.
 
 A caller clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` before its first connection, because this helper reads the DSN alone.
 psql reads `PGHOSTADDR`, and `PGSERVICE` with `PGSERVICEFILE` name an entry of `~/.pg_service.conf` that can set `hostaddr`.
@@ -7515,6 +7649,7 @@ Measured with an exported entry that sets `hostaddr=127.0.0.2`: psql connected t
 Each of the nine proofs those eight call sites serve drops the three before its first connection: six in the sweep of the environment it does not inherit, the two two-builds proofs through [`lib/two-builds.sh`](#libtwo-buildssh), and `plan-pointer-drive.sh` in an `unset` of its own.
 [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) unsets the three in `prerequisites`, before its own call, and [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh), [`left-session-claims.sh`](#left-session-claimssh), [`approved-version-news.sh`](#approved-version-newssh) and [`merger-queued-conflict.sh`](#merger-queued-conflictsh) unset them before their own calls.
 The skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`, drops the three in the sweep of the environment it does not inherit, before its own calls in `services_up` and `own_dispatch`.
+[`architecture-kinds.sh`](#architecture-kindssh), the sixteenth, drops the three in the sweep of the environment it does not inherit, before its own call.
 
 `loopback-dsn.py NAME WHAT` reads the DSN from the environment variable NAME, never from the command line, so no process list holds its password.
 WHAT is what the run does on that server, in a few words, and a refusal about the host ends with it.
@@ -7556,7 +7691,7 @@ Two more cases pin a refusal of that mode: a password of bytes libpq reads as no
 The two helpers a proof that writes a PostgreSQL server reads its caller's DSN with, and the one copy of why they ask libpq.
 Both answers come from [`lib/loopback-dsn.py`](#libloopback-dsnpy), which this file addresses beside itself, so it needs nothing of its caller's.
 A third helper, `empty_public_schema`, empties the database a run was given, so that a server migrates it from nothing, and a fourth, `psql_env`, runs `psql` on the DSN a variable holds.
-[`lib/rig.sh`](#librigsh) sources this file, which is how eight of the fifteen call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts have it: six of the first seven, the eighth ([`lib/two-builds.sh`](#libtwo-buildssh)) and the twelfth (pi-legion's skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`).
+[`lib/rig.sh`](#librigsh) sources this file, which is how nine of the sixteen call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts have it: six of the first seven, the eighth ([`lib/two-builds.sh`](#libtwo-buildssh)), the twelfth (pi-legion's skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`) and the sixteenth ([`architecture-kinds.sh`](#architecture-kindssh)).
 The sixth, [`envoy-session-delivery.sh`](#envoy-session-deliverysh), sources it on its own, since that proof keeps an `await_port_file` and a `keep_port` of its own and sources no rig.
 The ninth, [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), sources it on its own too, and calls `require_loopback_env` in `prerequisites` for each proof that makes its run.
 The tenth, [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh), has it through that file, and calls `require_loopback_env` itself once more, for its negative control.
@@ -7606,7 +7741,7 @@ The fifteenth, [`merger-queued-conflict.sh`](#merger-queued-conflictsh), has it 
   The cluster's master role installs `vector` (`0072_embeddings_core.up.sql` takes it as given with `create extension if not exists`), and the role a run connects as need not be that role.
   A `drop schema public cascade` would remove `vector` with the schema and leave a database no build can migrate.
   A Legion pod's test server is one such case: every database made from its `template1` holds `vector`, and its login may not create it again.
-  [`verification-results.sh`](#verification-resultssh), [`dispatch-claimant-delivery.sh`](#dispatch-claimant-deliverysh) and [`lib/two-builds.sh`](#libtwo-buildssh)'s `two_builds_reset_database` call it
+  [`verification-results.sh`](#verification-resultssh), [`dispatch-claimant-delivery.sh`](#dispatch-claimant-deliverysh), [`architecture-kinds.sh`](#architecture-kindssh) and [`lib/two-builds.sh`](#libtwo-buildssh)'s `two_builds_reset_database` call it
 
 `require_loopback_dsn` and `run_database_url` share one call to `lib/loopback-dsn.py`, which takes the DSN from the environment of a command substitution's own subshell, so no process list holds the password.
 Every helper here turns the shell's xtrace off for itself (`local -`), so a run under `bash -x` traces no DSN and no connection string from inside one.
@@ -8241,7 +8376,7 @@ a file it can open takes both, which still reach the reader, and a file whose di
 A proof's last line, and the mark it rests on: the one rule for every script here whose `EXIT` trap prints PASS.
 Sourced by each of them, never run.
 Every other `EXIT` trap here that prints a verdict prints FAIL only, from a mark of its own, and its script does not source the lib.
-[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) and [`lib/two-builds.sh`](#libtwo-buildssh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `dispatch-claimant-delivery.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `refusal-fallback-omp.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh` and `hook-prompt-two-builds.sh` source it themselves.
+[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) and [`lib/two-builds.sh`](#libtwo-buildssh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `dispatch-claimant-delivery.sh`, `verification-results.sh`, `architecture-kinds.sh`, `plan-pointer-drive.sh`, `refusal-fallback-omp.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh` and `hook-prompt-two-builds.sh` source it themselves.
 
 ```sh
 . "$root/scripts/e2e/lib/run-verdict.sh"     # sourced, never run
@@ -8266,8 +8401,8 @@ A run a signal ends never reaches that statement, so the mark alone keeps it fro
 The lib sets no signal trap, and a script needs none for this rule.
 bash runs a trapped signal's handler only once the foreground command returns, and a proof runs its driver in the foreground for up to an hour, so a trap would make a killed proof wait for its driver:
 measured in a Legion pod, a `TERM` trap held a shell's exit for 6069 ms behind a 6 s `sleep`, against 1217 ms with no trap.
-`dispatch-claimant-delivery.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `refusal-fallback-omp.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `dispatch-session-settings.sh` and [`lib/two-builds.sh`](#libtwo-buildssh) trap `INT` and `TERM` for their own teardown, and pass the signal's status (130, 143) to `run_verdict`:
-`dispatch-session-settings.sh` traps each to an `exit` with that status, which its `EXIT` trap reads, and the other seven trap each to their teardown with it.
+`dispatch-claimant-delivery.sh`, `verification-results.sh`, `architecture-kinds.sh`, `plan-pointer-drive.sh`, `refusal-fallback-omp.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `dispatch-session-settings.sh` and [`lib/two-builds.sh`](#libtwo-buildssh) trap `INT` and `TERM` for their own teardown, and pass the signal's status (130, 143) to `run_verdict`:
+`dispatch-session-settings.sh` traps each to an `exit` with that status, which its `EXIT` trap reads, and the other eight trap each to their teardown with it.
 A `HUP`, which none of them traps, reaches their `EXIT` trap as status 0 and reads FAIL by the mark.
 
 Each item below names a function, then what it does.
@@ -8340,7 +8475,7 @@ LOG reaches awk on stdin, never as an operand: awk reads an operand of `-` as it
 
 The host-side helpers a stage proof sources for its rig: bounded waits, ports, the processes the run starts, and their teardown.
 Stage 1, Stage 3, Stage 4b, the 4b.13b acceptance and the controller, Dispatch user-turn and Claude Code backend proofs source it, as do the docs site's broker and operator-walkthrough recorders and pi-legion's skill-scenario rig.
-Eight of the fifteen call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts source it too, for [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s two helpers, which this file sources for them: six of the first seven, the eighth ([`lib/two-builds.sh`](#libtwo-buildssh)) and the twelfth, pi-legion's skill-scenario rig.
+Nine of the sixteen call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts source it too, for [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s two helpers, which this file sources for them: six of the first seven, the eighth ([`lib/two-builds.sh`](#libtwo-buildssh)), the twelfth, pi-legion's skill-scenario rig, and the sixteenth, [`architecture-kinds.sh`](#architecture-kindssh).
 `envoy-session-delivery.sh` is the sixth: it sources `lib/loopback-dsn.sh` and [`lib/port-file.sh`](#libport-filesh) on its own, and keeps an `await_port_file` and a `keep_port` of its own.
 [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) is the ninth: it sources `lib/loopback-dsn.sh` on its own, and sources no rig.
 `busy-relaunch-delivery.sh` is the tenth and `approved-version-news.sh` the eleventh: each has those helpers through `lib/live-daemon-proof.sh`, which it sources, and sources no rig.

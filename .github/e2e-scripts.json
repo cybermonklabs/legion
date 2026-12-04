@@ -381,6 +381,17 @@
       "jj": false
     },
     {
+      "script": "architecture-kinds.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "apt": ["postgresql-client"],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "",
+      "timeout_minutes": 20,
+      "why_hosted": "DATABASE_URL is required and must name a loopback host; its prerequisite loop takes go, bun, curl, psql, openssl and python3, it builds envoy-dispatch and natsd from the checkout, its GitHub is the e2e harness's fake, and it starts no container",
+      "jj": false
+    },
+    {
       "script": "tar-pin.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
