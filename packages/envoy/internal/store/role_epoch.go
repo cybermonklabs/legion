@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -20,13 +19,32 @@ const (
 	roleEpochWaitMax = 10 * time.Millisecond
 )
 
-// ErrRoleEpochAheadOfClock reports a claim whose clock wait for an epoch above
-// the replaced record's epoch outlasted its context. It wraps
-// ErrRoleClaimContended so POST /v1/roles/set answers it as contention (503
-// with Retry-After: 1). SetRoleWithPrevious logs it at WARN where the claim
-// gives up, with the floor epoch it waited to pass (floor_epoch) and the clock
-// reading it stopped at (clock_epoch); a renewal's is its caller's to log.
-var ErrRoleEpochAheadOfClock = fmt.Errorf("%w: the role's holder epoch is ahead of this listener's clock", ErrRoleClaimContended)
+// ErrRoleEpochAheadOfClock reports a write of a role's claim record whose clock
+// wait for an epoch above the epoch of the record it read outlasted its context:
+// that epoch stayed ahead of this listener's clock, and nothing was written. Its
+// text says that and nothing of ErrRoleClaimContended's, since no other write
+// changed the record; errors.Is matches it to ErrRoleClaimContended too, so
+// POST /v1/roles/set answers it as contention (503 with Retry-After: 1).
+// SetRoleWithPrevious logs it at WARN where the claim gives up, with the floor
+// epoch it waited to pass (floor_epoch) and the clock reading it stopped at
+// (clock_epoch), the last raiseHolderEpoch took; a renewal's is its caller's to
+// log.
+var ErrRoleEpochAheadOfClock error = roleEpochAheadOfClockError{}
+
+// roleEpochAheadOfClockError is ErrRoleEpochAheadOfClock's type: its Error is
+// its own cause alone, and its Is matches ErrRoleClaimContended without carrying
+// that error's text.
+type roleEpochAheadOfClockError struct{}
+
+func (roleEpochAheadOfClockError) Error() string {
+	return "the epoch of the role's claim record read for this write stayed ahead of this listener's clock for longer than the write's budget, and nothing was written"
+}
+
+// Is reports target as ErrRoleClaimContended: like a claim whose every try met a
+// conflict, the write wrote nothing and its client writes again.
+func (roleEpochAheadOfClockError) Is(target error) bool {
+	return target == ErrRoleClaimContended
+}
 
 // parseEpochGrantID splits grantID when it has the exact form
 // `<epoch>-<32 lower-case hex>`, where `<epoch>` is decimal digits with no
@@ -102,7 +120,8 @@ func applyRaisedEpoch(claim *RoleClaim, newEpoch uint64) {
 // raiseHolderEpoch reads the registry clock in microseconds until it reads
 // strictly above floor, waiting on a real timer (clock.Real) for at most 10 ms
 // at a time inside ctx. It returns the raised epoch and the clock reading that
-// produced it, or ctx.Err() if ctx ends before the clock passes floor.
+// produced it, or, if ctx ends before the clock passes floor, ctx.Err() with the
+// last clock reading it took, the one the wait stopped at.
 func (r *Registry) raiseHolderEpoch(ctx context.Context, floor uint64) (uint64, time.Time, error) {
 	for {
 		now := r.now()
@@ -111,7 +130,7 @@ func (r *Registry) raiseHolderEpoch(ctx context.Context, floor uint64) (uint64, 
 			return uint64(micro), now, nil
 		}
 		if err := ctx.Err(); err != nil {
-			return 0, time.Time{}, err
+			return 0, now, err
 		}
 		wait := roleEpochWaitMax
 		if micro >= 0 && floor >= uint64(micro) {
@@ -121,7 +140,7 @@ func (r *Registry) raiseHolderEpoch(ctx context.Context, floor uint64) (uint64, 
 			}
 		}
 		if err := clock.Real().Sleep(ctx, wait); err != nil {
-			return 0, time.Time{}, err
+			return 0, now, err
 		}
 	}
 }

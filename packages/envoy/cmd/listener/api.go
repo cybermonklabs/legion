@@ -2824,7 +2824,9 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				BeforeTry:         tries.beforeTry,
 			})
 			// Neither wrote a claim, and both are the client's to make again: every try met a
-			// conflict until the deadline, or a try's takeover record did not store.
+			// conflict until the deadline, or the clock did not pass the epoch of the record read
+			// within it (store.ErrRoleEpochAheadOfClock, which errors.Is matches to
+			// store.ErrRoleClaimContended), or a try's takeover record did not store.
 			if errors.Is(err, store.ErrRoleClaimContended) || errors.Is(err, errTakeoverUnrecorded) {
 				message := err.Error()
 				if errors.Is(err, errTakeoverUnrecorded) {

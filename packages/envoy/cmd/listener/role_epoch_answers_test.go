@@ -764,11 +764,12 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 
 // A hard claim over a claim whose epoch is ahead of the registry's clock waits for that clock to
 // read past the standing epoch, and a wait that outlasts the claim's budget (sendRequestBudget)
-// writes nothing: the claim ends with store.ErrRoleEpochAheadOfClock, which wraps
-// store.ErrRoleClaimContended, so the route answers it as contention, 503 with Retry-After: 1, and
-// rolls the claim's role topic back off the claimant's interest record. The standing claim was
-// granted by another listener whose clock reads an hour ahead of this one's, the wall clock this
-// listener's registry reads (store.WithClock's default).
+// writes nothing: the claim ends with store.ErrRoleEpochAheadOfClock, which errors.Is matches to
+// store.ErrRoleClaimContended, so the route answers it as contention, 503 with Retry-After: 1, in
+// a body naming its own cause and not the contention's, and rolls the claim's role topic back off
+// the claimant's interest record. The standing claim was granted by another listener whose clock
+// reads an hour ahead of this one's, the wall clock this listener's registry reads
+// (store.WithClock's default).
 func TestAClaimWhoseRaiseOutlastsItsBudgetIsAnswered503AndWritesNothing(t *testing.T) {
 	t.Parallel()
 	const former, claimant, role = "ses_epoch_ahead_holder", "ses_epoch_ahead_claimant", "epoch-answer-ahead"
@@ -797,6 +798,14 @@ func TestAClaimWhoseRaiseOutlastsItsBudgetIsAnswered503AndWritesNothing(t *testi
 		!strings.Contains(refusal.Error, store.ErrRoleEpochAheadOfClock.Error()) || strings.HasPrefix(refusal.Error, busUnansweredPrefix) {
 		t.Fatalf("a claim over a claim an hour ahead of the clock answered %d, Retry-After %q, %s; want 503 with Retry-After: 1 naming %q, the contention the claim's budget ended in, and not a bus that did not answer",
 			answer.Code, answer.Header().Get("Retry-After"), answer.Body.String(), store.ErrRoleEpochAheadOfClock)
+	}
+	// The refusal names its own cause, an epoch read ahead of the clock past the claim's budget,
+	// and says nothing was written; no write changed the record under the claim, so the body does
+	// not carry store.ErrRoleClaimContended's text, which says one did.
+	if !strings.Contains(refusal.Error, "epoch of the role's claim record") || !strings.Contains(refusal.Error, "ahead of this listener's clock") ||
+		!strings.Contains(refusal.Error, "nothing was written") || strings.Contains(refusal.Error, store.ErrRoleClaimContended.Error()) {
+		t.Fatalf("a claim over a claim an hour ahead of the clock answered the error %q; want one saying the epoch of the role's claim record is ahead of this listener's clock and nothing was written, without %q",
+			refusal.Error, store.ErrRoleClaimContended)
 	}
 	if after := epochLeaderClaim(t, rig.registry, role); after != before {
 		t.Fatalf("after the refused claim the leader holds %+v, want the standing claim %+v unchanged: the claim wrote nothing", after, before)

@@ -229,7 +229,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 					slog.String("role", req.Role),
 					slog.String("session_id", req.SessionID),
 					slog.Uint64("floor_epoch", floorEpoch),
-					slog.Int64("clock_epoch", r.now().UnixMicro()),
+					slog.Int64("clock_epoch", nowTime.UnixMicro()),
 					slog.String("error", aheadErr.Error()))
 				r.rollBackClaimTopic(ctx, req, roleTopic)
 				return Interest{}, RoleClaim{}, aheadErr
