@@ -14,8 +14,16 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
+import { listOf, listTrigger } from "./filters";
 import { focusHolder, focusLabel } from "./focus";
-import { inboxList, inboxPane, inboxRow, readingView, selectedRow } from "./inbox-pane";
+import {
+  inboxList,
+  inboxPane,
+  inboxRow,
+  paneScroller,
+  readingView,
+  selectedRow,
+} from "./inbox-pane";
 import { asSession, replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -83,8 +91,8 @@ test("[focus-inbox] Tab walks the Inbox controls and j/k move the selected row",
     main.getByRole("link", { exact: true, name: "Answered by you" }),
     main.getByRole("searchbox", { name: "Search asks" }),
     button(main, "Filter"),
-    button(main, "View"),
-    main.getByRole("link", { name: /^Blocked on you:/u })
+    button(main, /^Blocked on you:/u),
+    button(main, "View")
   );
 
   const list = inboxList(page);
@@ -110,8 +118,8 @@ test("[focus-inbox] Tab walks the Inbox controls and j/k move the selected row",
     page.getByRole("separator", { name: "Resize reading pane" }),
     pane.getByRole("link", { name: `${start.key} ${start.title}` }),
     pane.getByRole("link", { name: "Open page" }),
-    pane.getByRole("combobox", { name: `Priority of ${start.key}` }),
-    pane.getByRole("combobox", { name: `Snooze ${start.key}: ${QUESTION}`, exact: true }),
+    listTrigger(pane, `Priority of ${start.key}`),
+    listTrigger(pane, `Snooze ${start.key}: ${QUESTION}`),
     button(pane.locator("header"), /^Copy reference /u),
     questionBody(page)
   );
@@ -119,7 +127,7 @@ test("[focus-inbox] Tab walks the Inbox controls and j/k move the selected row",
   const markAll = button(main, "Mark all read");
   await expect(markAll).toBeVisible();
   await button(main, "Filter").focus();
-  await tabThrough(page, markAll, button(main, "View"));
+  await tabThrough(page, markAll, button(main, /^Blocked on you:/u), button(main, "View"));
 });
 
 // SLOW(>=2s): Wait for the real ask, its session name and recipients before walking the card.
@@ -134,7 +142,7 @@ test("[focus-ask-card] Tab walks the ask card in reading order", async ({ page }
   await page.goto("/");
   const card = inboxPane(page).getByTestId(`ask-${ask.id}`);
   const author = button(card, THREAD_SESSION.title);
-  const handOn = card.getByRole("combobox", { name: "Hand this question to" });
+  const handOn = listTrigger(card, "Hand this question to");
   const recipients = card.getByRole("region", { name: "Recipients" });
   await expect(author).toBeVisible();
   await expect(handOn).toBeEnabled();
@@ -181,7 +189,7 @@ test("[focus-spec-tab] the tab list, Spec toolbar, Open decisions and editor are
   const decision = page
     .getByRole("navigation", { name: "Open decisions" })
     .getByRole("link", { name: QUESTION });
-  const version = page.getByRole("combobox", { name: "Version" });
+  const version = listTrigger(page, "Version");
   await expect(decision).toBeVisible();
   await expect(editor).toBeEditable();
   await version.focus();
@@ -272,20 +280,17 @@ test("[focus-after-dismiss] [focus-after-snooze] [focus-after-approval] focus af
 
   await page.goto(`/?item=${ask.id}`);
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", ask.id);
-  await pressTo(
-    page,
-    "h",
-    inboxPane(page).getByRole("combobox", {
-      exact: true,
-      name: `Snooze ${target.key}: ${QUESTION}`,
-    })
-  );
+  const snooze = listTrigger(inboxPane(page), `Snooze ${target.key}: ${QUESTION}`);
+  await pressTo(page, "h", snooze);
+  await page.keyboard.press("Enter");
+  await expect(listOf(snooze).getByRole("combobox")).toBeFocused();
   await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
   await expect
     .poll(async () => (await getInbox()).find(({ id }) => id === ask.id)?.snoozed_until)
     .toEqual(expect.any(String));
   await expect(inboxRow(page, ask.id)).toHaveCount(0);
-  await expectBodyFocus(page);
+  await expect(paneScroller(page)).toBeFocused();
 
   await page.goto(`/?item=${inboxApproval.id}`);
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", inboxApproval.id);
@@ -295,7 +300,7 @@ test("[focus-after-dismiss] [focus-after-snooze] [focus-after-approval] focus af
   await page.keyboard.press("Enter");
   await expect.poll(async () => (await getAsk(inboxApproval.id)).ask.state).toBe("answered");
   await expect(inboxRow(page, inboxApproval.id)).toHaveCount(0);
-  await expectBodyFocus(page);
+  await expect(questionBody(page)).toBeFocused();
 
   await page.goto(`/issues/${reviewed.key}/spec`);
   const specApprove = button(page, "Approve");

@@ -145,6 +145,10 @@ export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
   readonly forgetUnanswered: () => void;
   /** The key of the press this result describes, before any fallback to a different key. */
   readonly pressedKey: string | undefined;
+  /** Makes a press and returns its key so a shared surface can track that press. */
+  readonly mutateWithKey: (
+    ...args: Parameters<UseMutateFunction<TData | null, DefaultError, TVariables, TContext>>
+  ) => string;
   /** The surface's Retry of its newest press, the press its refusal is about. Where the reader
    *  stopped that press it is made again, under its key (`again`): it may have reached Dispatch,
    *  which answers a `POST` or a `PATCH` under that key with what it did there, and a `PUT` or a
@@ -239,33 +243,6 @@ export function useRefusalOfSubject<TVariables>(
     if (gone) reset();
   }, [gone, reset]);
   return write.isError && !gone;
-}
-
-/** The variables of `write`'s newest press while that press is out or refused: the press the
- *  surface still shows, with its `…ing` or its refusal and Retry; `undefined` once Dispatch has
- *  decided it, or before any press. A host may draw one control for one subject after another,
- *  so what a live write asks the list around it to hold is this press's subject, never the one
- *  the control is drawn for by then (`useLiveRegistration`). */
-export function livePress<TVariables>(write: {
-  readonly isError: boolean;
-  readonly isPending: boolean;
-  readonly variables: TVariables | undefined;
-}): TVariables | undefined {
-  return write.isPending || write.isError ? write.variables : undefined;
-}
-
-/** Registers `subject` with `register` while a write of it is live: `true` once it is, and
- *  `false` once the write is decided, the subject changes, or the surface goes. `subject` is the
- *  live press's own (`livePress`), and `undefined` registers nothing. */
-export function useLiveRegistration(
-  subject: string | undefined,
-  register: (subject: string, live: boolean) => void
-): void {
-  useEffect(() => {
-    if (subject === undefined) return;
-    register(subject, true);
-    return () => register(subject, false);
-  }, [register, subject]);
 }
 
 /** The callbacks a surface hands one `mutate`, as TanStack calls them with the press the hook made
@@ -484,6 +461,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       const press = { key: newSendKey(), variables: variables as TVariables };
       newestMade.current = press;
       makePress(press, pressCallbacks(callbacks));
+      return press.key;
     },
     [makePress]
   );
@@ -553,6 +531,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     method: newestMethod,
     mutate,
     mutateAsync,
+    mutateWithKey: mutate,
     pressedKey: newest?.key,
     retry,
     stopped,

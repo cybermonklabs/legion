@@ -17,6 +17,7 @@ import { INBOX_ARRIVAL_MAX_WAIT_MS } from "../web/src/features/inbox/useInboxAnn
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { STOP_TRYING_LABEL } from "../web/src/features/writes/write-words";
 import { answerAsk, createAsk, createComment, createIssue, createProject, resolveAsk } from "./api";
+import { listTrigger, pickFromList } from "./filters";
 import { askCard, inboxList, inboxRow, selectRow } from "./inbox-pane";
 import { asSession, holdReadMarks, replyRowId, seedCommentThread } from "./inbox-threads";
 import { holdPosts, refusePosts, WRITE_REFUSED } from "./sends";
@@ -231,8 +232,8 @@ test("[sr-inbox-dismiss-refused] [sr-inbox-mark-all-refused] [sr-inbox-mark-all-
   });
   for (const target of [first, second])
     await inboxRow(page, target.id).getByRole("checkbox").check();
-  const bulk = page.getByRole("group", { name: "Selected rows" });
-  await bulk.getByRole("combobox", { name: "Snooze selected asks" }).selectOption("tomorrow");
+  const bulk = page.getByRole("toolbar", { name: "Selected rows" });
+  await pickFromList(listTrigger(bulk, "Snooze selected asks"), "Tomorrow");
   await alert(page, "sr-inbox-bulk-snooze-refused", bulkSnoozeRefused(2, 2, WRITE_REFUSED.error));
   await bulk.getByRole("button", { name: "Clear selection" }).click();
 

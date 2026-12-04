@@ -4,6 +4,7 @@
  */
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 
+import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import type { InboxRow } from "../web/src/api/types";
 import {
   AGENT_LIST_REFILLING,
@@ -31,8 +32,10 @@ import {
   openingText,
   PEOPLE_LIST_FAILED,
   REPLY_FAILED,
+  recipientsReadUnsettled,
   SUBSCRIBERS_FAILED,
   snoozeFailed,
+  snoozePendingText,
   THREAD_LOADING_LABEL,
   UNFOLLOW_FAILED,
   UNSUBSCRIBE_FAILED,
@@ -61,6 +64,7 @@ import {
   userHeaders,
   withOpenedAsk,
 } from "./api";
+import { listOf, listTrigger, pickFromList } from "./filters";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { askCard, askControls, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import {
@@ -258,6 +262,8 @@ async function inboxAndFilters(page: Page) {
       `local ${field} filter without a matching option`,
       "sr-inbox-held"
     );
+    await panel.getByRole("combobox").press("Escape");
+    await expect(options).toHaveCount(0);
   }
 
   await page.route("**/api/v1/users", (route) =>
@@ -633,23 +639,21 @@ async function askWrites(page: Page) {
   const card = await askCard(page, ask.id);
   const head = await askControls(page, ask.id);
   const snoozeLabel = `${issue.key}: ${ask.question}`;
-  const snooze = head.getByRole("combobox", { name: `Snooze ${snoozeLabel}` });
-  const handTo = card.getByRole("combobox", { name: ASK_HAND_ON_WORDS.hand_to });
-  await handTo.focus();
-  await expect(handTo.getByRole("option", { exact: true, name: "bob" })).toBeAttached();
+  const snooze = listTrigger(head, `Snooze ${snoozeLabel}`);
+  const handTo = listTrigger(card, ASK_HAND_ON_WORDS.hand_to);
 
   for (const { method, path, press, id, fallback } of [
     {
       method: "PUT",
       path: `/api/v1/me/asks/${ask.id}/snooze`,
-      press: () => snooze.selectOption("tomorrow"),
+      press: () => pickFromList(snooze, "Tomorrow"),
       id: "sr-inbox-snooze-refused",
       fallback: snoozeFailed(snoozeLabel),
     },
     {
       method: "PUT",
       path: `/api/v1/asks/${ask.id}/asked-of`,
-      press: () => handTo.selectOption("bob"),
+      press: () => pickFromList(handTo, "bob"),
       id: "sr-ask-hand-on-refused",
       fallback: ASK_HAND_ON_WORDS.failed,
     },
@@ -789,6 +793,47 @@ test("Ask recipient removals are refused [sr-inbox-unfollow-refused] [sr-inbox-u
   await recipientWrites(page);
 });
 
+// SLOW(>=2s): Unfollow on the real stack, then wait for the paused refresh's hold to expire.
+test("[sr-inbox-recipients-unsettled] a paused read after Unfollow explains why recipients are not current", async ({
+  context,
+  page,
+}) => {
+  const { ask } = await seedAsk("Refresh the recipients");
+  await setLiveSessions([THREAD_SESSION]);
+  await followAsk(ask.id, THREAD_SESSION.session_id, sessionActor());
+  await page.clock.install();
+  await page.goto("/");
+  const recipients = (await askCard(page, ask.id)).getByRole("region", { name: "Recipients" });
+  await button(recipients, /^Reaches /).click();
+  await button(recipients.getByRole("list", { name: "Followers" }), "Unfollow").click();
+  const path = `/api/v1/asks/${ask.id}/followers/${THREAD_SESSION.session_id}`;
+  await page.route(`**${path}`, async (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback();
+    const response = await route.fetch();
+    await context.setOffline(true);
+    await route.fulfill({ response });
+  });
+  try {
+    const answer = answerTo(page, "DELETE", path);
+    await button(page.getByRole("dialog", { name: "Unfollow" }), "Confirm").click();
+    const response = await answer;
+    expect(response.ok()).toBe(true);
+    await response.finished();
+    await page.clock.fastForward(REQUEST_DEADLINE_MS + 1_000);
+    await runClockUntil(
+      page,
+      says(
+        page,
+        "sr-inbox-recipients-unsettled",
+        recipientsReadUnsettled(NETWORK_ERROR_MESSAGE),
+        "alert"
+      )
+    );
+  } finally {
+    await context.setOffline(false);
+  }
+});
+
 // SLOW(>=2s): Seeds an answered ask and a reply, then exercises reference search and reply writes.
 test("Inbox reply copy, search and refusal [sr-inbox-ask-reply-copy-reference] [sr-inbox-ask-reply-reference-search] [sr-inbox-ask-reply-refused]", async ({
   page,
@@ -807,6 +852,57 @@ test("Ask card searches and refused writes [sr-inbox-snooze-refused] [sr-ask-han
   page,
 }) => {
   await askWrites(page);
+});
+
+// SLOW(>=2s): Open an Inbox ask and wait for the people picker to report a refused read.
+test("[sr-ask-hand-on-people-error] a failed people read speaks in the hand-on picker", async ({
+  page,
+}) => {
+  const { ask } = await seedAsk("Hand on this question");
+  await page.route("**/api/v1/users", (route) =>
+    route.fulfill({ json: WRITE_REFUSED, status: WRITE_REFUSED.status })
+  );
+  await page.goto("/");
+  const card = await askCard(page, ask.id);
+  const handTo = listTrigger(card, ASK_HAND_ON_WORDS.hand_to);
+  await handTo.click();
+  await expect(listOf(handTo)).toBeVisible();
+  await says(page, "sr-ask-hand-on-people-error", PEOPLE_LIST_FAILED, "alert");
+});
+
+// SLOW(>=2s): Open an Inbox ask, hold a snooze request, and wait for its decision to clear the status.
+test("[sr-inbox-snooze-pending] the row speaks while Snooze is out and clears after the answer", async ({
+  page,
+}) => {
+  const { ask, issue } = await seedAsk("Snooze this question");
+  await page.goto("/");
+  const head = await askControls(page, ask.id);
+  const label = `${issue.key}: ${ask.question}`;
+  const snooze = listTrigger(head, `Snooze ${label}`);
+  const path = `/api/v1/me/asks/${ask.id}/snooze`;
+  const held = Promise.withResolvers<void>();
+  const received = Promise.withResolvers<void>();
+  const refuse = async (route: Route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    received.resolve();
+    await held.promise;
+    return route.fulfill({ json: WRITE_REFUSED, status: WRITE_REFUSED.status });
+  };
+  await page.route(`**${path}`, refuse);
+  const pending = region(head, "sr-inbox-snooze-pending");
+  await expect(pending).toBeEmpty();
+  try {
+    await pickFromList(snooze, "Tomorrow");
+    await received.promise;
+    await expect(pending).toHaveAttribute("role", "status");
+    await expect(pending).toHaveText(snoozePendingText("Snoozing", label));
+    held.resolve();
+    await expectRegion(head, "sr-inbox-snooze-refused", "alert");
+    await expect(pending).toBeEmpty();
+  } finally {
+    held.resolve();
+    await page.unroute(`**${path}`, refuse);
+  }
 });
 
 // SLOW(>=2s): Opens the Inbox drawer, refuses a mark and stops its retry.

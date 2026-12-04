@@ -97,10 +97,10 @@ test("a person picked offline shows the kept hand-on instead of the busy label",
   try {
     const picker = screen.getByLabelText("Hand this question to");
     await user.click(picker);
-    await screen.findByRole("option", { name: "bob" });
+    const bob = await screen.findByRole("option", { name: "bob" });
     await browser.set(false);
     expect(screen.queryByText(HAND_ON_OFFLINE)).not.toBeInTheDocument();
-    await user.selectOptions(picker, "bob");
+    await user.click(bob);
     expect(await screen.findByText(HAND_ON_OFFLINE)).toHaveAttribute(
       "data-sr",
       "sr-ask-hand-on-offline"

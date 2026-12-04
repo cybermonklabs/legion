@@ -19,7 +19,11 @@ const areas = {
     "features/writes/PendingWritesIndicator.tsx",
     "features/inbox/DraftsNotKept.tsx",
   ],
-  Inbox: ["features/inbox", "features/conversation/PendingSendTurn.tsx"],
+  Inbox: [
+    "features/inbox",
+    "features/conversation/PendingSendTurn.tsx",
+    "components/SelectionBar.tsx",
+  ],
   "Ask card": [
     "features/ask-body",
     "components/QueryError.tsx",
@@ -45,6 +49,9 @@ const primitives: Readonly<Record<string, string>> = {
   LoadingSkeleton: "components/LoadingSkeleton.tsx",
   CopyButton: "components/CopyButton.tsx",
   MultiSelect: "components/MultiSelect.tsx",
+  DrawnBar: "components/SelectionBar.tsx",
+  SelectionBar: "components/SelectionBar.tsx",
+  RowWriteNote: "features/inbox/Inbox.tsx",
   RefPickerList: "features/refs/RefPickerList.tsx",
   DraftUploadStatus: "features/artifacts/ArtifactUpload.tsx",
   ArtifactUploadRow: "features/artifacts/ArtifactUpload.tsx",
@@ -82,6 +89,7 @@ const sampleValues = {
   count: 2,
   label: "INFRA-1 set to done",
   others: 2,
+  going: "Snoozing",
 } as const;
 
 const contractLines = document.split(/\r?\n/).flatMap((text, index) => {
@@ -178,7 +186,6 @@ function regionsIn(file: string) {
       function add(prop: "sr" | "data-sr", description: string): void {
         const value = attribute(tag, prop)?.initializer;
         const forwards =
-          prop === "data-sr" &&
           value !== undefined &&
           ts.isJsxExpression(value) &&
           value.expression !== undefined &&
@@ -200,7 +207,14 @@ function regionsIn(file: string) {
             .filter(Boolean)
             .join(" ")
         );
-      if (Object.hasOwn(primitives, name)) add("sr", `<${name}>`);
+      // A picker with no error source cannot draw an alert. Still check explicitly bound ids
+      // (the Inbox field filters) and spreads, which could supply an error.
+      const pickerWithoutError =
+        name === "MultiSelect" &&
+        attribute(tag, "error") === undefined &&
+        attribute(tag, "sr") === undefined &&
+        !tag.attributes.properties.some(ts.isJsxSpreadAttribute);
+      if (Object.hasOwn(primitives, name) && !pickerWithoutError) add("sr", `<${name}>`);
       if (Object.hasOwn(primitiveHosts, name)) add("sr", `<${name}>`);
     }
     ts.forEachChild(node, visit);

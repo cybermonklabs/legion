@@ -50,6 +50,14 @@ export function snoozeFailed(label: string): string {
   return `Could not snooze ${label}.`;
 }
 
+export function snoozePendingText(going: "Snoozing" | "Un-snoozing", label: string): string {
+  return `${going} ${label}…`;
+}
+
+export function recipientsReadUnsettled(reason: string): string {
+  return `Could not load the recipients. ${reason}.`;
+}
+
 export const SNOOZE_OFFLINE = offlineSurfaceText("the snooze");
 export const UNSNOOZE_OFFLINE = offlineSurfaceText("the un-snooze");
 export function bulkSnoozeOffline(n: number): string {

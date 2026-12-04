@@ -65,6 +65,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { blockId, connectedDot, documentEditor } from "./editor";
+import { listOf, listTrigger, pickFromList } from "./filters";
 import { askCard, askControls, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import {
   agentRowId,
@@ -75,7 +76,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { openView } from "./inbox-view";
+import { chooseView } from "./inbox-view";
 import { pendingWrites, replayed, runClockUntil, watchWrites } from "./keyed-writes";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { holdPosts, navigateInApp, refusePosts, WRITE_REFUSED } from "./sends";
@@ -96,6 +97,12 @@ function button(scope: Page | Locator, name: string): Locator {
   return scope.getByRole("button", { exact: true, name });
 }
 
+async function chooseShow(page: Page, view: "inbox" | "dismissed"): Promise<void> {
+  await chooseView(page, "Show", view);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "View" })).toHaveCount(0);
+}
+
 async function notice(
   scope: Page | Locator,
   id: string,
@@ -112,14 +119,6 @@ async function expectLate(scope: Page | Locator, id: string, words: string) {
 
 async function eventCount(key: string, type: DispatchEvent["type"]) {
   return (await getIssueEvents(key)).filter((event) => event.type === type).length;
-}
-
-async function chooseShow(page: Page, name: string) {
-  const menu = await openView(page);
-  const trigger = page.locator("[data-inbox-view]");
-  await menu.getByRole("group", { name: "Show" }).getByRole("radio", { name }).click();
-  if ((await expandedState("the View menu", trigger)) === "open") await trigger.click();
-  await expect(menu).toBeHidden();
 }
 
 test.use({ viewport: { height: 900, width: READING_PANE_WIDTH } });
@@ -555,27 +554,26 @@ test("[off-hand-on] [sr-ask-hand-on-offline] a loaded picker can hand on an ask 
   await Promise.all([page.goto("/"), coldPage.goto("/")]);
   const warmCard = await askCard(page, warm.id);
   const coldCard = await askCard(coldPage, cold.id);
-  const warmPicker = warmCard.getByRole("combobox", { name: ASK_HAND_ON_WORDS.hand_to });
-  const coldPicker = coldCard.getByRole("combobox", { name: ASK_HAND_ON_WORDS.hand_to });
-  const bob = (picker: Locator) => picker.getByRole("option", { exact: true, name: "bob" });
-  await warmPicker.focus();
-  await expect(bob(warmPicker)).toBeAttached();
+  const warmPicker = listTrigger(warmCard, ASK_HAND_ON_WORDS.hand_to);
+  const coldPicker = listTrigger(coldCard, ASK_HAND_ON_WORDS.hand_to);
+  const bob = (picker: Locator) => listOf(picker).getByRole("option", { exact: true, name: "bob" });
+  await warmPicker.click();
+  await expect(bob(warmPicker)).toBeVisible();
   await expect(coldPicker).toBeVisible();
   await context.setOffline(true);
-  await warmPicker.selectOption("bob");
+  await bob(warmPicker).click();
   await notice(warmCard, "sr-ask-hand-on-offline", HAND_ON_OFFLINE);
-  await expect(warmPicker).toHaveValue("bob");
   await expect(
     warmCard.getByText(`${ASK_HAND_ON_WORDS.asked_of} bob`, { exact: true })
   ).toBeVisible();
   expect((await getAsk(warm.id)).ask.asked_of).not.toBe("bob");
 
-  await coldPicker.focus();
-  await expect(coldPicker).toBeFocused();
+  await coldPicker.click();
+  await expect(listOf(coldPicker)).toBeVisible();
   await expect(bob(coldPicker)).toHaveCount(0);
   await expect(region(coldCard, "sr-ask-hand-on-offline")).toHaveCount(0);
   await context.setOffline(false);
-  await expect(bob(coldPicker)).toBeAttached();
+  await expect(bob(coldPicker)).toBeVisible();
   await expect.poll(() => getAsk(warm.id)).toMatchObject({ ask: { asked_of: "bob" } });
 });
 
@@ -605,37 +603,37 @@ test("[off-snooze] [off-dismiss] [sr-inbox-snooze-offline] [sr-inbox-bulk-snooze
   const move = (id: string) => page.locator(`[data-inbox-dismiss="${id}"]`).first();
   const listed = async (state: "inbox" | "dismissed") =>
     (await listMyReplies({ kind: ["reply"], state })).rows?.map((row) => row.thread_id) ?? [];
-  await page.goto("/");
+  await page.goto("/?group=none");
   // Warm the paged Dismissed view with a server-stored dismissal for a different thread.
   await move(restoreId).click();
   await expect.poll(() => listed("dismissed")).toEqual([restore]);
-  await chooseShow(page, "Dismissed");
+  await chooseShow(page, "dismissed");
   await expect(inboxRow(page, restoreId)).toBeVisible();
-  await chooseShow(page, "Inbox");
+  await chooseShow(page, "inbox");
   const threadMoves = watchWrites(page, "POST", "/api/v1/me/inbox/dismiss");
   const [single, ...bulk] = asks;
   if (single === undefined) throw new Error("No ask seeded for the single snooze");
   const head = await askControls(page, single.id);
-  const snooze = head.getByLabel(`Snooze ${target.key}`);
+  const snooze = listTrigger(head, `Snooze ${target.key}: ${single.question}`);
   await expect(snooze).toBeVisible();
 
   await context.setOffline(true);
-  await snooze.selectOption("tomorrow");
+  await pickFromList(snooze, "Tomorrow");
   await notice(page, "sr-inbox-snooze-offline", SNOOZE_OFFLINE);
-  await expect(inboxRow(page, single.id)).toHaveAttribute("data-inbox-group", "later");
+  await expect(region(head, "sr-inbox-snooze-pending")).toBeEmpty();
+  await expect(inboxRow(page, single.id)).toHaveAttribute("data-inbox-group", "all");
 
   for (const ask of bulk) await inboxRow(page, ask.id).getByRole("checkbox").check();
-  const bar = page.getByRole("group", { name: "Selected rows" });
-  await bar.getByRole("combobox", { name: "Snooze selected asks" }).selectOption("tomorrow");
+  const bar = page.getByRole("toolbar", { name: "Selected rows" });
+  await pickFromList(listTrigger(bar, "Snooze selected asks"), "Tomorrow");
   await page.mouse.move(0, 0);
   await notice(bar, "sr-inbox-bulk-snooze-offline", bulkSnoozeOffline(2));
-  await expect(button(inboxList(page), "Later (3)")).toBeVisible();
-  for (const ask of bulk) await expect(inboxRow(page, ask.id)).toHaveCount(0);
+  for (const ask of bulk) await expect(inboxRow(page, ask.id)).toBeVisible();
 
   await move(dismissId).click();
   await notice(page, "sr-inbox-dismiss-offline", dismissOffline(1));
   await expect(inboxRow(page, dismissId)).toHaveCount(0);
-  await chooseShow(page, "Dismissed");
+  await chooseShow(page, "dismissed");
   await inboxRow(page, restoreId).getByRole("checkbox").check();
   await button(bar, "Select all").click();
   await button(bar, "Move to Inbox selected threads").click();
@@ -657,6 +655,9 @@ test("[off-snooze] [off-dismiss] [sr-inbox-snooze-offline] [sr-inbox-bulk-snooze
         .sort()
     )
     .toEqual(asks.map(({ id }) => id).sort());
+  await chooseShow(page, "inbox");
+  await expect(button(inboxList(page), "Later (3)")).toBeVisible();
+  for (const ask of asks) await expect(inboxRow(page, ask.id)).toHaveCount(0);
   await expect.poll(() => listed("dismissed")).toEqual([dismiss]);
   expect(await listed("inbox")).toEqual([restore]);
   const selectAll = threadMoves.at(-1)?.input;
