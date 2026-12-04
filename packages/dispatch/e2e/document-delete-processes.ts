@@ -75,7 +75,14 @@ const SETTLEMENT_APPLICATION_NAME = "dispatch-settlement";
  *  change made before the window began has started its settlement inside it. */
 const QUIET_MS = 750;
 
-/** How many settlements run on this run's database now, on any process and of any document. */
+/** How many settlements run on this run's database now, on any process and of any document.
+ *
+ *  The quiet wait reads this, and not only the document's text, because the text read settled
+ *  does not show that A is quiet. A settlement of any document of the issue holds the issue's
+ *  owner lock (`lockArtifactOwner`), the lock the delete on B waits on, while this document's
+ *  text can read settled. A wait on the settled text alone let the outlived-room row time out at
+ *  its delete in 2 of 28 runs and 1 of 9 runs; with this read, none of 20 runs of that row and
+ *  none of 40 of the stale-readers file did. */
 async function settlementsInFlight(): Promise<number> {
   return Number(
     await sql(
