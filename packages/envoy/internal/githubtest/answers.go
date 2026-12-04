@@ -1,6 +1,10 @@
 package githubtest
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/fakeanswers"
+)
 
 // Answer describes one distinct HTTP answer shape written by the harness fake GitHub server
 // (Fake): the id of its row in testdata/answer-inventory.tsv, the route as GitHub names it, its
@@ -8,12 +12,7 @@ import "net/http"
 // to each other, and every row's id to the test that brings the answer about: a contract row's to
 // TestDispatchsGitHubClientReadsEachAnswerOfTheFake (contract_test.go), a fake-only row's to
 // fake_test.go.
-type Answer struct {
-	ID          string
-	Route       string
-	Status      int
-	Description string
-}
+type Answer = fakeanswers.Answer
 
 // The routes of the rows below, as GitHub names them.
 const (
@@ -39,52 +38,52 @@ const (
 
 // fakeAnswers is every answer the fake writes, in the order of testdata/answer-inventory.tsv.
 var fakeAnswers = []Answer{
-	{"control-put-repos", routePutRepos, http.StatusOK, "{ok: true}"},
-	{"control-get-requests", routeGetRequests, http.StatusOK, `{check_runs: {"<owner>/<repo>": {"<sha>": <count>}}}; {check_runs: {}} after a seed`},
-	{"repo-installation-not-found", routeRepoInstallation, http.StatusNotFound, `{message: "Not Found"}: the repository was not seeded, or was seeded with installation_missing: true`},
-	{"repo-installation-full-permissions", routeRepoInstallation, http.StatusOK, "{app_id, app_slug: dispatch-e2e, id, permissions {actions, contents, pull_requests}}"},
-	{"repo-installation-partial-permissions", routeRepoInstallation, http.StatusOK, "the same with permissions.actions or permissions.pull_requests absent (not seeded)"},
-	{"installation-access-token", routeAccessTokens, http.StatusCreated, "{expires_at (now + 1 h), token: ghs_fake_<installation_id>}"},
-	{"app-installations-empty", routeAppInstallations, http.StatusOK, "[] (no repository seeded)"},
-	{"app-installations-rows", routeAppInstallations, http.StatusOK, "[{account: {login: acme}, app_id, app_slug, id, permissions}], one item per distinct installation_id"},
-	{"installation-repositories-empty", routeInstallationRepositories, http.StatusOK, "{repositories: [], total_count: 0}: the token names no seeded installation"},
-	{"installation-repositories", routeInstallationRepositories, http.StatusOK, "{repositories: [{full_name}], total_count} for the installation the token names"},
-	{"graphql-search-empty", routeGraphQL, http.StatusOK, "{data: {search: {issueCount: 0, nodes: [], pageInfo: {endCursor: null, hasNextPage: false}}}} for any query"},
-	{"workflow-runs-not-found", routeWorkflowRuns, http.StatusNotFound, `{message: "Not Found"} (repository not seeded)`},
-	{"workflow-runs-empty", routeWorkflowRuns, http.StatusOK, "{total_count: 0, workflow_runs: []}, always"},
-	{"actions-runs-not-found", routeActionsRuns, http.StatusNotFound, `{message: "Not Found"} (repository not seeded)`},
-	{"actions-runs-empty", routeActionsRuns, http.StatusOK, "{total_count: 0, workflow_runs: []} (no run seeded for ?head_sha=)"},
-	{"actions-runs", routeActionsRuns, http.StatusOK, "{total_count, workflow_runs: [{check_suite_id, event, id, name, head_sha}]}, paged"},
-	{"pull-unseeded-500", routePull, http.StatusInternalServerError, `{message: "fixture has no pull request"} (number not seeded)`},
-	{"pull-open", routePull, http.StatusOK, "an open pull request: {base {ref}, body, head {ref, repo {full_name}, sha}, merged: false, merge_commit_sha: null, merged_at: null, number, state, title, updated_at}"},
-	{"pull-merged", routePull, http.StatusOK, "a merged pull request: merged: true, merge_commit_sha and merged_at with values"},
-	{"check-runs-not-found", routeCheckRuns, http.StatusNotFound, `{message: "Not Found"} (repository not seeded)`},
-	{"check-runs-fault", routeCheckRuns, http.StatusInternalServerError, `the seeded status (500 in acceptance/ci-check.sh), {message: "Server Error"} (check_run_faults {status})`},
-	{"check-runs-empty", routeCheckRuns, http.StatusOK, "{check_runs: [], total_count: 0}"},
-	{"check-runs-in-progress", routeCheckRuns, http.StatusOK, "a run not completed: {app {id, slug}, check_suite {id}, completed_at: null, conclusion: null, html_url, id, name, output {summary: null, title: null}, status}, paged; a held read (check_run_faults {hold: true}) answers the same rows once released"},
-	{"check-runs-completed", routeCheckRuns, http.StatusOK, "a completed run: completed_at and conclusion with values"},
-	{"check-runs-output", routeCheckRuns, http.StatusOK, "a run with a seeded output: output {title, summary} with values"},
-	{"commit-pulls-not-found", routeCommitPulls, http.StatusNotFound, `{message: "Not Found"} (repository not seeded)`},
-	{"commit-pulls-empty", routeCommitPulls, http.StatusOK, "[]: commit_pulls names no seeded pull request for the commit"},
-	{"commit-pulls-open", routeCommitPulls, http.StatusOK, "[pull], an open pull request: the members of the pull read plus html_url"},
-	{"commit-pulls-merged", routeCommitPulls, http.StatusOK, "[pull], a merged pull request"},
-	{"compare-not-found", routeCompare, http.StatusNotFound, `{message: "Not Found"}: the repository was not seeded, or the basehead has no ...`},
-	{"compare-status", routeCompare, http.StatusOK, "{status} alone: diverged, identical or behind"},
-	{"branch-ref-not-found", routeBranchRef, http.StatusNotFound, `{message: "Not Found"}: the repository was not seeded, or the branch is not in branches`},
-	{"branch-ref", routeBranchRef, http.StatusOK, "{object {sha, type: commit}, ref: refs/heads/<branch>}"},
-	{"commit-not-found", routeCommit, http.StatusNotFound, `{message: "Not Found"} (repository not seeded)`},
-	{"commit-unknown-sha", routeCommit, http.StatusUnprocessableEntity, `{message: "No commit found for SHA: <sha>"}: a 40-hex ref the repository does not hold`},
-	{"commit-sha-media-type", routeCommit, http.StatusOK, "the bare sha as text, Content-Type: application/vnd.github.sha"},
-	{"commit", routeCommit, http.StatusOK, "{sha} alone"},
-	{"tree-not-found", routeTree, http.StatusNotFound, `{message: "Not Found"}: the repository was not seeded, or the path is not the architecture directory`},
-	{"tree-empty", routeTree, http.StatusOK, "{sha: tree-<commit>, truncated: false, tree: []} (no files seeded)"},
-	{"tree", routeTree, http.StatusOK, "the same with tree: [{path, mode: 100644, type: blob, sha: blob-<name>, size}]"},
-	{"blob-not-found", routeBlob, http.StatusNotFound, `{message: "Not Found"} (no such seeded file)`},
-	{"blob", routeBlob, http.StatusOK, "{content (base64), encoding: base64}"},
-	{"repository-unauthenticated", routeRepository, http.StatusUnauthorized, `{message: "Requires authentication"}: no Bearer ghs_fake_ token`},
-	{"repository-not-found", routeRepository, http.StatusNotFound, `{message: "Not Found"} (repository not seeded)`},
-	{"repository", routeRepository, http.StatusOK, "{default_branch (main unless seeded), full_name}"},
-	{"healthz", "/healthz (any method)", http.StatusOK, "{ok: true}"},
-	{"catch-all-404", "any other method and path", http.StatusNotFound, "plain text not found"},
-	{"control-invalid-body", routePutRepos, http.StatusBadRequest, "{code: invalid_fixture, error}: a seed that does not decode, or a check_run_faults entry that names neither or both of status and hold, the error naming an unknown member (hold_ms among them)"},
+	{ID: "control-put-repos", Route: routePutRepos, Status: http.StatusOK, Description: "{ok: true}"},
+	{ID: "control-get-requests", Route: routeGetRequests, Status: http.StatusOK, Description: `{check_runs: {"<owner>/<repo>": {"<sha>": <count>}}}; {check_runs: {}} after a seed`},
+	{ID: "repo-installation-not-found", Route: routeRepoInstallation, Status: http.StatusNotFound, Description: `{message: "Not Found"}: the repository was not seeded, or was seeded with installation_missing: true`},
+	{ID: "repo-installation-full-permissions", Route: routeRepoInstallation, Status: http.StatusOK, Description: "{app_id, app_slug: dispatch-e2e, id, permissions {actions, contents, pull_requests}}"},
+	{ID: "repo-installation-partial-permissions", Route: routeRepoInstallation, Status: http.StatusOK, Description: "the same with permissions.actions or permissions.pull_requests absent (not seeded)"},
+	{ID: "installation-access-token", Route: routeAccessTokens, Status: http.StatusCreated, Description: "{expires_at (now + 1 h), token: ghs_fake_<installation_id>}"},
+	{ID: "app-installations-empty", Route: routeAppInstallations, Status: http.StatusOK, Description: "[] (no repository seeded)"},
+	{ID: "app-installations-rows", Route: routeAppInstallations, Status: http.StatusOK, Description: "[{account: {login: acme}, app_id, app_slug, id, permissions}], one item per distinct installation_id"},
+	{ID: "installation-repositories-empty", Route: routeInstallationRepositories, Status: http.StatusOK, Description: "{repositories: [], total_count: 0}: the token names no seeded installation"},
+	{ID: "installation-repositories", Route: routeInstallationRepositories, Status: http.StatusOK, Description: "{repositories: [{full_name}], total_count} for the installation the token names"},
+	{ID: "graphql-search-empty", Route: routeGraphQL, Status: http.StatusOK, Description: "{data: {search: {issueCount: 0, nodes: [], pageInfo: {endCursor: null, hasNextPage: false}}}} for any query"},
+	{ID: "workflow-runs-not-found", Route: routeWorkflowRuns, Status: http.StatusNotFound, Description: `{message: "Not Found"} (repository not seeded)`},
+	{ID: "workflow-runs-empty", Route: routeWorkflowRuns, Status: http.StatusOK, Description: "{total_count: 0, workflow_runs: []}, always"},
+	{ID: "actions-runs-not-found", Route: routeActionsRuns, Status: http.StatusNotFound, Description: `{message: "Not Found"} (repository not seeded)`},
+	{ID: "actions-runs-empty", Route: routeActionsRuns, Status: http.StatusOK, Description: "{total_count: 0, workflow_runs: []} (no run seeded for ?head_sha=)"},
+	{ID: "actions-runs", Route: routeActionsRuns, Status: http.StatusOK, Description: "{total_count, workflow_runs: [{check_suite_id, event, id, name, head_sha}]}, paged"},
+	{ID: "pull-unseeded-500", Route: routePull, Status: http.StatusInternalServerError, Description: `{message: "fixture has no pull request"} (number not seeded)`},
+	{ID: "pull-open", Route: routePull, Status: http.StatusOK, Description: "an open pull request: {base {ref}, body, head {ref, repo {full_name}, sha}, merged: false, merge_commit_sha: null, merged_at: null, number, state, title, updated_at}"},
+	{ID: "pull-merged", Route: routePull, Status: http.StatusOK, Description: "a merged pull request: merged: true, merge_commit_sha and merged_at with values"},
+	{ID: "check-runs-not-found", Route: routeCheckRuns, Status: http.StatusNotFound, Description: `{message: "Not Found"} (repository not seeded)`},
+	{ID: "check-runs-fault", Route: routeCheckRuns, Status: http.StatusInternalServerError, Description: `the seeded status (500 in acceptance/ci-check.sh), {message: "Server Error"} (check_run_faults {status})`},
+	{ID: "check-runs-empty", Route: routeCheckRuns, Status: http.StatusOK, Description: "{check_runs: [], total_count: 0}"},
+	{ID: "check-runs-in-progress", Route: routeCheckRuns, Status: http.StatusOK, Description: "a run not completed: {app {id, slug}, check_suite {id}, completed_at: null, conclusion: null, html_url, id, name, output {summary: null, title: null}, status}, paged; a held read (check_run_faults {hold: true}) answers the same rows once released"},
+	{ID: "check-runs-completed", Route: routeCheckRuns, Status: http.StatusOK, Description: "a completed run: completed_at and conclusion with values"},
+	{ID: "check-runs-output", Route: routeCheckRuns, Status: http.StatusOK, Description: "a run with a seeded output: output {title, summary} with values"},
+	{ID: "commit-pulls-not-found", Route: routeCommitPulls, Status: http.StatusNotFound, Description: `{message: "Not Found"} (repository not seeded)`},
+	{ID: "commit-pulls-empty", Route: routeCommitPulls, Status: http.StatusOK, Description: "[]: commit_pulls names no seeded pull request for the commit"},
+	{ID: "commit-pulls-open", Route: routeCommitPulls, Status: http.StatusOK, Description: "[pull], an open pull request: the members of the pull read plus html_url"},
+	{ID: "commit-pulls-merged", Route: routeCommitPulls, Status: http.StatusOK, Description: "[pull], a merged pull request"},
+	{ID: "compare-not-found", Route: routeCompare, Status: http.StatusNotFound, Description: `{message: "Not Found"}: the repository was not seeded, or the basehead has no ...`},
+	{ID: "compare-status", Route: routeCompare, Status: http.StatusOK, Description: "{status} alone: diverged, identical or behind"},
+	{ID: "branch-ref-not-found", Route: routeBranchRef, Status: http.StatusNotFound, Description: `{message: "Not Found"}: the repository was not seeded, or the branch is not in branches`},
+	{ID: "branch-ref", Route: routeBranchRef, Status: http.StatusOK, Description: "{object {sha, type: commit}, ref: refs/heads/<branch>}"},
+	{ID: "commit-not-found", Route: routeCommit, Status: http.StatusNotFound, Description: `{message: "Not Found"} (repository not seeded)`},
+	{ID: "commit-unknown-sha", Route: routeCommit, Status: http.StatusUnprocessableEntity, Description: `{message: "No commit found for SHA: <sha>"}: a 40-hex ref the repository does not hold`},
+	{ID: "commit-sha-media-type", Route: routeCommit, Status: http.StatusOK, Description: "the bare sha as text, Content-Type: application/vnd.github.sha"},
+	{ID: "commit", Route: routeCommit, Status: http.StatusOK, Description: "{sha} alone"},
+	{ID: "tree-not-found", Route: routeTree, Status: http.StatusNotFound, Description: `{message: "Not Found"}: the repository was not seeded, or the path is not the architecture directory`},
+	{ID: "tree-empty", Route: routeTree, Status: http.StatusOK, Description: "{sha: tree-<commit>, truncated: false, tree: []} (no files seeded)"},
+	{ID: "tree", Route: routeTree, Status: http.StatusOK, Description: "the same with tree: [{path, mode: 100644, type: blob, sha: blob-<name>, size}]"},
+	{ID: "blob-not-found", Route: routeBlob, Status: http.StatusNotFound, Description: `{message: "Not Found"} (no such seeded file)`},
+	{ID: "blob", Route: routeBlob, Status: http.StatusOK, Description: "{content (base64), encoding: base64}"},
+	{ID: "repository-unauthenticated", Route: routeRepository, Status: http.StatusUnauthorized, Description: `{message: "Requires authentication"}: no Bearer ghs_fake_ token`},
+	{ID: "repository-not-found", Route: routeRepository, Status: http.StatusNotFound, Description: `{message: "Not Found"} (repository not seeded)`},
+	{ID: "repository", Route: routeRepository, Status: http.StatusOK, Description: "{default_branch (main unless seeded), full_name}"},
+	{ID: "healthz", Route: "/healthz (any method)", Status: http.StatusOK, Description: "{ok: true}"},
+	{ID: "catch-all-404", Route: "any other method and path", Status: http.StatusNotFound, Description: "plain text not found"},
+	{ID: "control-invalid-body", Route: routePutRepos, Status: http.StatusBadRequest, Description: "{code: invalid_fixture, error}: a seed that does not decode, or a check_run_faults entry that names neither or both of status and hold, the error naming an unknown member (hold_ms among them)"},
 }

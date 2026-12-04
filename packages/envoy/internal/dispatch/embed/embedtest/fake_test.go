@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/fakeanswers"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -133,35 +134,10 @@ func (s *serverSide) embed(t *testing.T, inputType string, texts ...string) [][]
 }
 
 // requireAnswer fails t unless got is answer id's declared status and its body is want, compared
-// as JSON.
+// as JSON (fakeanswers.Require).
 func requireAnswer(t *testing.T, id string, got answer, want string) {
 	t.Helper()
-	if declared := declaredStatus(id); declared == 0 || got.status != declared {
-		t.Fatalf("%s: status %d, want %d, the status fakeAnswers declares (body %s)", id, got.status, declared, got.raw)
-	}
-	var wanted any
-	if err := json.Unmarshal([]byte(want), &wanted); err != nil {
-		t.Fatalf("%s: the wanted body does not decode: %v", id, err)
-	}
-	if !got.isJSON || !jsonEqual(got.body, wanted) {
-		t.Fatalf("%s: body %s, want %s", id, got.raw, want)
-	}
-}
-
-// declaredStatus is the status fakeAnswers declares for the answer id.
-func declaredStatus(id string) int {
-	for _, a := range fakeAnswers {
-		if a.ID == id {
-			return a.Status
-		}
-	}
-	return 0
-}
-
-func jsonEqual(a, b any) bool {
-	encodedA, errA := json.Marshal(a)
-	encodedB, errB := json.Marshal(b)
-	return errA == nil && errB == nil && string(encodedA) == string(encodedB)
+	fakeanswers.Require(t, fakeAnswers, id, got.status, got.raw, want)
 }
 
 // dot is the cosine of two unit vectors.
@@ -184,9 +160,9 @@ func requireApart(t *testing.T, a, b []float64, texts string) {
 }
 
 // TestAnEmptyRequestGetsNoVectors: an invoke body with no texts, or with an empty or null list of
-// them, answers {embeddings: {float: []}}, and is recorded as a call with no texts, as
-// fake-embedder.ts recorded it. Dispatch's client never sends one (embed's boundBatch answers a
-// call of no texts before any request), so only this row reaches the answer.
+// them, answers {embeddings: {float: []}}, and is recorded as a call with no texts. Dispatch's
+// client never sends one (embed's boundBatch answers a call of no texts before any request), so
+// only this row reaches the answer.
 func TestAnEmptyRequestGetsNoVectors(t *testing.T) {
 	t.Parallel()
 	t.Run("invoke-empty", func(t *testing.T) {
@@ -203,10 +179,9 @@ func TestAnEmptyRequestGetsNoVectors(t *testing.T) {
 	})
 }
 
-// TestATextKeepsTheVectorFakeEmbedderTsGaveIt: the answer to one invoke body is, byte for byte,
-// the answer fake-embedder.ts gave the same body, with no marker group seeded and with two seeded,
-// so every text, a marker group's too, keeps the vector it had and no row's expected order moves.
-// The digests were taken from fake-embedder.ts under Bun on 2026-12-04, from the same requests.
+// TestATextKeepsTheVectorFakeEmbedderTsGaveIt: the answer to one invoke body is deterministic byte
+// for byte, with no marker group seeded and with two seeded, so every text, a marker group's too,
+// keeps its pinned vector and no row's expected ranking moves.
 func TestATextKeepsTheVectorFakeEmbedderTsGaveIt(t *testing.T) {
 	t.Parallel()
 	s := newServerSide(t)
@@ -226,7 +201,7 @@ func TestATextKeepsTheVectorFakeEmbedderTsGaveIt(t *testing.T) {
 		got := s.do(t, http.MethodPost, invokePath, body)
 		digest := sha256.Sum256(got.raw)
 		if got.status != http.StatusOK || !bytes.HasPrefix(got.raw, []byte(c.begins)) || hex.EncodeToString(digest[:]) != c.digest {
-			t.Errorf("%s: the answer is %d, %d bytes of sha256 %x beginning %.120s; fake-embedder.ts answered 200, sha256 %s, beginning %s",
+			t.Errorf("%s: the answer is %d, %d bytes of sha256 %x beginning %.120s; want 200, sha256 %s, beginning %s",
 				c.name, got.status, len(got.raw), digest, got.raw, c.digest, c.begins)
 		}
 	}
@@ -372,7 +347,7 @@ func TestEveryControlBodyRefusesWhatItDoesNotKnow(t *testing.T) {
 			got := s.put(t, path, body)
 			refusal, _ := got.body.(map[string]any)
 			message, _ := refusal["error"].(string)
-			if got.status != declaredStatus("control-invalid-body") || refusal["code"] != invalidFixtureCode || len(refusal) != 2 ||
+			if got.status != fakeanswers.Status(fakeAnswers, "control-invalid-body") || refusal["code"] != invalidFixtureCode || len(refusal) != 2 ||
 				!strings.HasPrefix(message, "PUT "+path+": ") {
 				t.Errorf("PUT %s %q = %d %s, want 400 {code: invalid_fixture, error} naming the route", path, body, got.status, got.raw)
 			}
@@ -423,7 +398,7 @@ func TestAnInvokeBodyRefusesAMemberTheClientDoesNotSend(t *testing.T) {
 			got := s.do(t, http.MethodPost, invokePath, body)
 			refusal, _ := got.body.(map[string]any)
 			message, _ := refusal["message"].(string)
-			if got.status != declaredStatus("invoke-invalid-body") || got.errorType != "ValidationException" || len(refusal) != 1 ||
+			if got.status != fakeanswers.Status(fakeAnswers, "invoke-invalid-body") || got.errorType != "ValidationException" || len(refusal) != 1 ||
 				!strings.HasPrefix(message, "Malformed input request: ") {
 				t.Errorf("POST %s %q = %d (X-Amzn-ErrorType %q) %s, want 400 ValidationException {message}", invokePath, body, got.status, got.errorType, got.raw)
 			}

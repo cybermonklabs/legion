@@ -6,16 +6,15 @@
 // /.well-known/oauth-authorization-server), which list nothing until a test seeds them through the
 // fixture routes under /__fixture/, and /healthz, the harness's readiness probe.
 //
-// It replaces packages/dispatch/e2e/fake-broker.ts and keeps that fake's control paths and JSON
-// bodies, so the row helpers of e2e/fake-broker-helpers.ts send what they sent: PUT
-// /__fixture/pending, /grants, /launcher-credentials, /machine-logins, /signins, /device-grant
-// and /reset, and GET /__fixture/decisions. Each control body is decoded with unknown members
-// refused, and a body that does not decode answers 400 INVALID_FIXTURE naming the member, so a
-// helper that drifts from this fake fails at once. Each answer is written from the broker's own
-// wire types (internal/cipher/wire, internal/cipher/oauthwire), so a seeded row with a member the
-// broker does not have is refused when it is seeded, and every answer carries the broker's member
-// names. TestTheFakeAnswersAsTheBrokerDoes holds each product answer to the real broker's
-// handlers, and to the member-shape captures under testdata/answers.
+// Its control paths and JSON bodies are the ones the row helpers of e2e/fake-broker-helpers.ts
+// send: PUT /__fixture/pending, /grants, /launcher-credentials, /machine-logins, /signins,
+// /device-grant and /reset, and GET /__fixture/decisions. Each control body is decoded with
+// unknown members refused, and a body that does not decode answers 400 INVALID_FIXTURE naming the
+// member, so a helper that drifts from this fake fails at once. Each answer is written from the
+// broker's own wire types (internal/cipher/wire, internal/cipher/oauthwire), so a seeded row with
+// a member the broker does not have is refused when it is seeded, and every answer carries the
+// broker's member names. TestTheFakeAnswersAsTheBrokerDoes holds each product answer to the real
+// broker's handlers, and to the member-shape captures under testdata/answers.
 //
 // It verifies no caller: the broker's own routes take a listed caller's ServiceAccount token, and
 // this fake reads none. Every answer it writes is declared in fakeAnswers (answers.go).
@@ -31,6 +30,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/fakehttp"
 )
 
 // Config is what New builds a fake from. Its zero value is a fake on the wall clock.
@@ -40,10 +40,10 @@ type Config struct {
 	Now func() time.Time
 }
 
-// Fake is the fake secrets broker. It holds every fixture in memory, one state for every caller,
-// as fake-broker.ts did. Each request reads and writes that state under one lock, taken after its
-// body is read and given back before its answer is written, so a caller slow to send or to read
-// holds no other request, and concurrent requests see each other's writes whole.
+// Fake is the fake secrets broker. It holds every fixture in memory, one state for every caller.
+// Each request reads and writes that state under one lock, taken after its body is read and given
+// back before its answer is written, so a caller slow to send or to read holds no other request,
+// and concurrent requests see each other's writes whole.
 type Fake struct {
 	now func() time.Time
 
@@ -110,7 +110,7 @@ func (f *Fake) KnowToken(token string, answer oauthwire.Introspection) {
 }
 
 // request is one request as the fake's handlers read it: the request itself, its path as the
-// client sent it, percent-encoding kept (as fake-broker.ts read url.pathname), and its whole body.
+// client sent it, percent-encoding kept (URL.EscapedPath), and its whole body.
 type request struct {
 	*http.Request
 	path string
@@ -123,9 +123,8 @@ type reply struct {
 	body   any
 }
 
-// ServeHTTP answers one request, matching its method and its path as fake-broker.ts did: the
-// product routes, then the fixture routes, then /healthz for any method, and 404 NOT_FOUND for
-// everything else.
+// ServeHTTP answers one request, matching its method and its path: the product routes, then the
+// fixture routes, then /healthz for any method, and 404 NOT_FOUND for everything else.
 func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A body cut short is answered as what arrived of it: a control body that does not decode is
 	// refused, and a product route reads what it can, as it reads a body that is not JSON.
@@ -179,14 +178,14 @@ func (f *Fake) product(r request) (reply, bool) {
 		if !revoke {
 			return reply{}, false
 		}
-		return f.revokeSignIn(r, unescape(escaped)), true
+		return f.revokeSignIn(r, fakehttp.Unescape(escaped)), true
 	case r.Method == http.MethodPost && strings.HasPrefix(r.path, "/v1/credential-requests/"):
 		rest := strings.TrimPrefix(r.path, "/v1/credential-requests/")
 		slash := strings.LastIndex(rest, "/")
 		if slash < 0 {
 			return reply{}, false
 		}
-		recordID := unescape(rest[:slash])
+		recordID := fakehttp.Unescape(rest[:slash])
 		switch rest[slash+1:] {
 		case "approve":
 			return f.decide(r, recordID, true), true

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -24,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fakeanswers"
+	"github.com/sjawhar/envoy/internal/fakecontract"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -80,8 +81,8 @@ var contractCapabilities = []string{"aside", "btw", "steer"}
 
 // The routes Dispatch's listener client calls (internal/dispatch/envoy/client.go), each with each
 // selector it sends, and GET /healthz, the harness's readiness probe: the product routes of the
-// fake (plan.md, "The four lists": the Envoy fake's routes). The selectors are client.go's
-// includeUnresponsive and includeUnresponsiveAndStopped, spelt out since they are unexported there.
+// fake. The selectors are client.go's includeUnresponsive and includeUnresponsiveAndStopped, spelt
+// out since they are unexported there.
 var dispatchListenerRoutes = []struct {
 	route string
 	call  call
@@ -168,7 +169,7 @@ type exchange struct {
 func TestTheFakeListenerAnswersAsTheListenerDoes(t *testing.T) {
 	t.Parallel()
 	rows := listenerContractRows()
-	captures := contractCaptures(t)
+	captures := fakeanswers.ContractCaptures(t, fakeListenerInventory)
 	for _, row := range rows {
 		if _, listed := captures[row.id]; !listed {
 			t.Errorf("row %q is no contract row of %s", row.id, fakeListenerInventory)
@@ -192,39 +193,6 @@ func TestTheFakeListenerAnswersAsTheListenerDoes(t *testing.T) {
 			}
 		})
 	}
-}
-
-// contractCaptures is the capture file of each contract row of the fake's answer inventory, by the
-// row's id.
-func contractCaptures(t *testing.T) map[string]string {
-	t.Helper()
-	file, err := os.Open(fakeListenerInventory)
-	if err != nil {
-		t.Fatalf("open the fake's answer inventory: %v", err)
-	}
-	defer file.Close()
-	captures := map[string]string{}
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	header := false
-	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if !header {
-			header = true
-			continue
-		}
-		fields := strings.Split(line, "\t")
-		if len(fields) == 7 && fields[3] == "contract" {
-			captures[fields[0]] = fields[5]
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		t.Fatalf("read the fake's answer inventory: %v", err)
-	}
-	return captures
 }
 
 // listenerContractRows is one row per contract row of the fake's answer inventory, in its order.
@@ -781,7 +749,7 @@ func compareWithTheListener(t *testing.T, row string, c call, real, fake answer)
 	if real.status != fake.status {
 		differences = append(differences, fmt.Sprintf("status: the listener answers %d, the fake %d", real.status, fake.status))
 	}
-	if declared := declaredListenerStatus(row); declared != fake.status {
+	if declared := fakeanswers.Status(listenerfake.Answers(), row); declared != fake.status {
 		differences = append(differences, fmt.Sprintf("status: the fake's answer table declares %d for %s, the fake answers %d", declared, row, fake.status))
 	}
 	if real.retryAfter != fake.retryAfter {
@@ -790,10 +758,10 @@ func compareWithTheListener(t *testing.T, row string, c call, real, fake answer)
 	if !real.isJSON || !fake.isJSON {
 		differences = append(differences, fmt.Sprintf("body: the listener's is JSON %t, the fake's is JSON %t", real.isJSON, fake.isJSON))
 	} else {
-		if realCode, fakeCode := refusalCode(real.body), refusalCode(fake.body); realCode != fakeCode {
+		if realCode, fakeCode := fakecontract.RefusalCode(real.body), fakecontract.RefusalCode(fake.body); realCode != fakeCode {
 			differences = append(differences, fmt.Sprintf("code: the listener answers %q, the fake %q", realCode, fakeCode))
 		}
-		differences = append(differences, shapeDifferencesOf("$", real.body, fake.body, "the listener", "the fake")...)
+		differences = append(differences, fakecontract.ShapeDifferences("$", real.body, fake.body, "the listener", "the fake", listenerVocabulary)...)
 	}
 	if len(differences) > 0 {
 		t.Errorf("%s %s: the fake answers otherwise than the listener:\n  %s\nthe listener: %d %s\nthe fake:     %d %s",
@@ -801,103 +769,12 @@ func compareWithTheListener(t *testing.T, row string, c call, real, fake answer)
 	}
 }
 
-// declaredListenerStatus is the status the fake's answer table declares for the answer id.
-func declaredListenerStatus(id string) int {
-	for _, declared := range listenerfake.Answers() {
-		if declared.ID == id {
-			return declared.Status
-		}
-	}
-	return 0
-}
-
-// refusalCode is a refusal's code, "" for a body that names none.
-func refusalCode(body any) string {
-	if object, ok := body.(map[string]any); ok {
-		if code, ok := object["code"].(string); ok {
-			return code
-		}
-	}
-	return ""
-}
-
 // listenerVocabulary are the members whose value is a word of a closed set that a reader branches
 // on: a session's state and a send's connection (state), a role holder's state, a role refusal's
-// reason and a send's recipient's state. Their values are held too, so a fake that answers a
-// stopped session live, or a lapsed holder unclaimed, differs.
+// reason and a send's recipient's state. Their values are held too
+// (fakecontract.ShapeDifferences), so a fake that answers a stopped session live, or a lapsed
+// holder unclaimed, differs.
 var listenerVocabulary = []string{"state", "holder_state", "reason", "recipient_state"}
-
-// shapeDifferencesOf is each member at path or below it that one of a and b has and the other has
-// not, or that the two give values of different JSON types, named by its path ($[0].tmux_place),
-// and each member of listenerVocabulary whose strings differ. An empty list and one that lists
-// something differ. Otherwise each element of one list is held to the other's element at its
-// index, or to the other's last element past its end, so two lists of one shape and of different
-// lengths differ in nothing.
-func shapeDifferencesOf(path string, a, b any, aName, bName string) []string {
-	if typeA, typeB := jsonTypeOf(a), jsonTypeOf(b); typeA != typeB {
-		return []string{fmt.Sprintf("%s: %s gives %s, %s gives %s", path, aName, typeA, bName, typeB)}
-	}
-	var differences []string
-	switch a := a.(type) {
-	case map[string]any:
-		b := b.(map[string]any)
-		names := make([]string, 0, len(a)+len(b))
-		for name := range a {
-			names = append(names, name)
-		}
-		for name := range b {
-			if _, both := a[name]; !both {
-				names = append(names, name)
-			}
-		}
-		slices.Sort(names)
-		for _, name := range names {
-			valueA, inA := a[name]
-			valueB, inB := b[name]
-			switch {
-			case !inB:
-				differences = append(differences, fmt.Sprintf("%s.%s: %s answers it (%s), %s does not", path, name, aName, jsonTypeOf(valueA), bName))
-			case !inA:
-				differences = append(differences, fmt.Sprintf("%s.%s: %s answers it (%s), %s does not", path, name, bName, jsonTypeOf(valueB), aName))
-			default:
-				differences = append(differences, shapeDifferencesOf(path+"."+name, valueA, valueB, aName, bName)...)
-				if slices.Contains(listenerVocabulary, name) && jsonTypeOf(valueA) == "a string" && valueA != valueB {
-					differences = append(differences, fmt.Sprintf("%s.%s: %s answers %q, %s %q", path, name, aName, valueA, bName, valueB))
-				}
-			}
-		}
-	case []any:
-		b := b.([]any)
-		if (len(a) == 0) != (len(b) == 0) {
-			differences = append(differences, fmt.Sprintf("%s: %s lists %d, %s lists %d", path, aName, len(a), bName, len(b)))
-			break
-		}
-		for i := range max(len(a), len(b)) {
-			differences = append(differences, shapeDifferencesOf(fmt.Sprintf("%s[%d]", path, i),
-				a[min(i, len(a)-1)], b[min(i, len(b)-1)], aName, bName)...)
-		}
-	}
-	return differences
-}
-
-// jsonTypeOf is the JSON type of a value json.Unmarshal decoded into an any.
-func jsonTypeOf(value any) string {
-	switch value.(type) {
-	case nil:
-		return "null"
-	case bool:
-		return "a boolean"
-	case float64:
-		return "a number"
-	case string:
-		return "a string"
-	case []any:
-		return "an array"
-	case map[string]any:
-		return "an object"
-	}
-	return fmt.Sprintf("%T", value)
-}
 
 // listenerCapture is a file of testdata/fake-listener-answers: the real listener's status, its
 // Retry-After (left out for none) and its body, normalized.
@@ -941,10 +818,10 @@ func compareWithTheCapture(t *testing.T, path string, real answer, write bool) {
 	if captured.RetryAfter != real.retryAfter {
 		differences = append(differences, fmt.Sprintf("Retry-After: the capture holds %q, the listener answers %q", captured.RetryAfter, real.retryAfter))
 	}
-	if capturedCode, realCode := refusalCode(captured.Body), refusalCode(real.body); capturedCode != realCode {
+	if capturedCode, realCode := fakecontract.RefusalCode(captured.Body), fakecontract.RefusalCode(real.body); capturedCode != realCode {
 		differences = append(differences, fmt.Sprintf("code: the capture holds %q, the listener answers %q", capturedCode, realCode))
 	}
-	differences = append(differences, shapeDifferencesOf("$", captured.Body, real.body, "the capture", "the listener")...)
+	differences = append(differences, fakecontract.ShapeDifferences("$", captured.Body, real.body, "the capture", "the listener", listenerVocabulary)...)
 	if len(differences) > 0 {
 		t.Errorf("the listener's answer is not the shape of %s:\n  %s\nthe listener: %d %s", path, strings.Join(differences, "\n  "), real.status, bytes.TrimSpace(real.raw))
 	}

@@ -6,16 +6,14 @@
 // - which answer for nothing until a test seeds them through the fixture routes under
 // /__fixture/, and /healthz, the harness's readiness probe.
 //
-// It replaces packages/dispatch/e2e/fake-envoy.ts and keeps that fake's control paths and JSON
-// bodies, so the row helpers of e2e/agents.ts send what they sent, with one change: a send is
-// held open by a hold a row arms and releases (PATCH /__fixture/sessions/<id> with send_hold), not
-// by a fixed delay, and send_delay_ms is gone. Each control body is decoded with unknown members
-// refused, and a body that does not decode answers 400 naming the member, so a helper that drifts
-// from this fake fails at once.
+// Its control paths and JSON bodies are the ones the row helpers of e2e/agents.ts send: a send is
+// held open by a hold a row arms and releases (PATCH /__fixture/sessions/<id> with send_hold),
+// rather than a fixed delay. Each control body is decoded with unknown members refused, and a body
+// that does not decode answers 400 naming the member, so a helper that drifts from this fake fails
+// at once.
 //
 // Each product answer is written from listenerwire's types, the bodies the real listener
-// (cmd/listener) writes, and where fake-envoy.ts answered otherwise than the real listener the
-// fake takes the real listener's answer. TestTheFakeListenerAnswersAsTheListenerDoes
+// (cmd/listener) writes. TestTheFakeListenerAnswersAsTheListenerDoes
 // (cmd/listener/fake_listener_contract_test.go) holds each product answer to the listener's real
 // /v1 handler, and to the member-shape captures under cmd/listener/testdata/fake-listener-answers.
 // Every answer the fake writes is declared in fakeAnswers (answers.go), each with the id of its row
@@ -56,11 +54,10 @@ type Config struct {
 	Now func() time.Time
 }
 
-// Fake is the fake Envoy listener. It holds every fixture in memory, one state for every caller,
-// as fake-envoy.ts did. Each request reads and writes that state under one lock, taken after its
-// body is read and given back before its answer is written, so a caller slow to send or to read
-// holds no other request. A held send waits with the lock given back, and a bus call is made with
-// it given back too.
+// Fake is the fake Envoy listener. It holds every fixture in memory, one state for every caller.
+// Each request reads and writes that state under one lock, taken after its body is read and given
+// back before its answer is written, so a caller slow to send or to read holds no other request. A
+// held send waits with the lock given back, and a bus call is made with it given back too.
 type Fake struct {
 	now func() time.Time
 	// bus is the fake's link to the stack's bus, nil with no bus.
@@ -190,7 +187,7 @@ func (f *Fake) Close() {
 }
 
 // request is one request as the fake's handlers read it: the request itself, its path as the
-// client sent it, percent-encoding kept (as fake-envoy.ts read url.pathname), and its whole body.
+// client sent it, percent-encoding kept (URL.EscapedPath), and its whole body.
 type request struct {
 	*http.Request
 	path string
@@ -224,9 +221,8 @@ func (r reply) encode() written {
 	return written{status: r.status, contentType: "application/json", retryAfter: r.retryAfter, body: append(encoded, '\n')}
 }
 
-// ServeHTTP answers one request, matching its method and its path as fake-envoy.ts did: the
-// product routes, then the fixture routes, then /healthz for any method, and a plain-text 404 for
-// everything else.
+// ServeHTTP answers one request, matching its method and its path: the product routes, then the
+// fixture routes, then /healthz for any method, and a plain-text 404 for everything else.
 func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A body cut short is answered as what arrived of it: a control body that does not decode is
 	// refused, and a product route reads what it can, as it reads a body that is not JSON.
@@ -285,7 +281,7 @@ type okBody struct {
 	OK bool `json:"ok"`
 }
 
-// errorBody is a refusal of a fixture route, {error}, as fake-envoy.ts wrote each.
+// errorBody is a refusal of a fixture route, {error}.
 type errorBody struct {
 	Error string `json:"error"`
 }

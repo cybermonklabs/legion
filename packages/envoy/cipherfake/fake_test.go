@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/fakeanswers"
 )
 
 // The fake's own rows, the ones no real broker handler writes (testdata/answer-inventory.tsv's
@@ -18,25 +19,10 @@ import (
 // into that answer and checks it, and the status fakeAnswers declares for it.
 
 // requireAnswer fails t unless got is answer id's declared status and its body is want, compared
-// as JSON.
+// as JSON (fakeanswers.Require).
 func requireAnswer(t *testing.T, id string, got answer, want string) {
 	t.Helper()
-	if declared := declaredStatus(id); declared == 0 || got.status != declared {
-		t.Fatalf("%s: status %d, want %d, the status fakeAnswers declares (body %s)", id, got.status, declared, got.raw)
-	}
-	var wanted any
-	if err := json.Unmarshal([]byte(want), &wanted); err != nil {
-		t.Fatalf("%s: the wanted body does not decode: %v", id, err)
-	}
-	if !got.isJSON || !jsonEqual(got.body, wanted) {
-		t.Fatalf("%s: body %s, want %s", id, got.raw, want)
-	}
-}
-
-func jsonEqual(a, b any) bool {
-	encodedA, errA := json.Marshal(a)
-	encodedB, errB := json.Marshal(b)
-	return errA == nil && errB == nil && string(encodedA) == string(encodedB)
+	fakeanswers.Require(t, fakeAnswers, id, got.status, got.raw, want)
 }
 
 // put sends body to the fake's control route path, as e2e/fake-broker-helpers.ts sends it.
@@ -134,7 +120,7 @@ func TestEachSeedReplacesItsRowsAndAnswersOK(t *testing.T) {
 			f := newFakeSide(t)
 			f.mustSeed(t, c.path, `[]`)
 			requireAnswer(t, c.id, f.put(t, c.path, c.seed), `{"ok":true}`)
-			if got := f.get(t, c.read); got.status != http.StatusOK || !jsonEqual(got.body, decoded(t, c.want)) {
+			if got := f.get(t, c.read); got.status != http.StatusOK || !fakeanswers.JSONEqual(got.body, decoded(t, c.want)) {
 				t.Fatalf("GET %s after the seed = %d %s, want 200 %s", c.read, got.status, got.raw, c.want)
 			}
 			requireAnswer(t, c.id, f.put(t, c.path, `[]`), `{"ok":true}`)
@@ -165,7 +151,7 @@ func TestEachSeedReplacesItsRowsAndAnswersOK(t *testing.T) {
 			t.Fatalf("a second dismissal by another login = %d %s, want 403: the record's approver alone dismisses it", again.status, again.raw)
 		}
 		repeat := f.post(t, "/v1/credential-requests/rec-2/dismiss", `{"approver":"ada@example.com"}`, nil)
-		if !jsonEqual(repeat.body, first.body) {
+		if !fakeanswers.JSONEqual(repeat.body, first.body) {
 			t.Fatalf("a second dismissal = %s, want the first one's values %s", repeat.raw, first.raw)
 		}
 		f.mustSeed(t, "/__fixture/pending", `[`+seededExpiredRow+`]`)
@@ -280,7 +266,7 @@ func TestTheDecisionsLogHoldsEachDecisionAsSent(t *testing.T) {
 			if got := f.post(t, "/v1/credential-requests/rec-unknown/approve", `{"approver":"ada@example.com"}`, c.header); got.status != http.StatusNotFound {
 				t.Fatalf("approve an unknown record = %d %s, want 404", got.status, got.raw)
 			}
-			if got := f.post(t, c.path, c.body, c.header); !got.isJSON || !jsonEqual(got.body, decoded(t, c.answer)) {
+			if got := f.post(t, c.path, c.body, c.header); !got.isJSON || !fakeanswers.JSONEqual(got.body, decoded(t, c.answer)) {
 				t.Fatalf("POST %s = %d %s, want %s", c.path, got.status, got.raw, c.answer)
 			}
 			requireAnswer(t, c.id, f.get(t, "/__fixture/decisions"), c.logged)
@@ -353,7 +339,7 @@ func TestEveryControlBodyRefusesWhatItDoesNotKnow(t *testing.T) {
 			got := f.put(t, c.path, c.body)
 			refusal, _ := got.body.(map[string]any)
 			message, _ := refusal["error"].(string)
-			if got.status != declaredStatus("control-invalid-body") || refusal["code"] != "INVALID_FIXTURE" || !strings.Contains(message, `"`+c.member+`"`) ||
+			if got.status != fakeanswers.Status(fakeAnswers, "control-invalid-body") || refusal["code"] != "INVALID_FIXTURE" || !strings.Contains(message, `"`+c.member+`"`) ||
 				!strings.Contains(message, c.path) || len(refusal) != 2 {
 				t.Errorf("PUT %s %s = %d %s, want 400 {code: INVALID_FIXTURE, error} naming the route and the member %q", c.path, c.body, got.status, got.raw, c.member)
 			}

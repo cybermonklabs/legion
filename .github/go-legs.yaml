@@ -458,6 +458,9 @@ packages/envoy:
       - internal/bus/bustest
       - internal/docnumbers
       - internal/dpopproof
+      - internal/fakeanswers
+      - internal/fakecontract
+      - internal/fakehttp
       - internal/fixtureenv
       - internal/githubappjwt
       - internal/githubtest

@@ -8,12 +8,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/fakeanswers"
+	"github.com/sjawhar/envoy/internal/fakecontract"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -21,9 +22,8 @@ import (
 // fake-only rows): each is a case below named by its row's id, which drives the fake over HTTP
 // into that answer and checks it, and the status fakeAnswers declares for it. Every control route
 // is a case, with the refusal of a body naming a member it does not know; the check-runs hold has
-// a case for each row of its state table (plan.md, "State tables, one test row each"); and
-// TestTheFakeAnswersEachRouteInGitHubsShape holds every contract row's answer to GitHub's own,
-// captured under testdata/captured.
+// a case for each row of its state table; and TestTheFakeAnswersEachRouteInGitHubsShape holds
+// every contract row's answer to GitHub's own, captured under testdata/captured.
 
 // captureDir holds GitHub's answers, one file per contract row (testdata/captured/README.md), and
 // under openapi/ the answers GitHub's OpenAPI description gives the App's own routes.
@@ -53,8 +53,8 @@ func readCapture(t *testing.T, path string) capture {
 
 // extraMembers are the members a row's answer holds that GitHub's does not, each kept on purpose:
 // GitHub's list of a commit's pull requests is the list form of a pull request, which carries
-// merged_at and no merged, and the fake keeps fake-github.ts's merged there, which Dispatch reads
-// beside merged_at (delivery's headRow), since the harness's seeds mark a merge with merged alone
+// merged_at and no merged, and the fake keeps merged there, which Dispatch reads beside merged_at
+// (delivery's headRow), since the harness's seeds mark a merge with merged alone
 // (e2e/acceptance/ci-check.sh's fake_pull).
 var extraMembers = map[string][]string{
 	"commit-pulls-open":   {"$[0].merged"},
@@ -71,7 +71,7 @@ var extraMembers = map[string][]string{
 // its nonempty capture's object (emptyListBaseCapture).
 func TestTheFakeAnswersEachRouteInGitHubsShape(t *testing.T) {
 	t.Parallel()
-	captures := contractCaptures(t)
+	captures := fakeanswers.ContractCaptures(t, "testdata/answer-inventory.tsv")
 	for _, row := range contractRows() {
 		t.Run(row.id, func(t *testing.T) {
 			t.Parallel()
@@ -97,7 +97,7 @@ func compareWithGitHub(t *testing.T, id, path string, got answer) {
 	if captured.Status != got.status {
 		differences = append(differences, fmt.Sprintf("status: GitHub answered %d, the fake %d", captured.Status, got.status))
 	}
-	if declared := declaredStatus(id); declared != got.status {
+	if declared := fakeanswers.Status(fakeAnswers, id); declared != got.status {
 		differences = append(differences, fmt.Sprintf("status: fakeAnswers declares %d for %s, the fake answers %d", declared, id, got.status))
 	}
 	if contentType, ok := captured.Headers["Content-Type"]; ok && mediaType(contentType) != mediaType(got.contentType) {
@@ -131,13 +131,12 @@ func mediaType(contentType string) string {
 // not, or that the two answer with different JSON types, named by its path ($.check_runs[0].id).
 // A null on one side matches any type on the other at a member GitHub documents as nullable
 // (nullableInGitHub): an open pull request's merge_commit_sha is GitHub's test merge and the fake's
-// null, as fake-github.ts answered it. Each element of a list the fake answers is held to the
-// element of GitHub's at its index, or to GitHub's last past its end: a capture keeps one element
-// of each list (README.md). A member GitHub answers and the fake does not is no difference: no
-// reader of the harness reads it. member is the name of the member at path and parent that of the
-// object holding it.
+// null. Each element of a list the fake answers is held to the element of GitHub's at its index,
+// or to GitHub's last past its end: a capture keeps one element of each list (README.md). A member
+// GitHub answers and the fake does not is no difference: no reader of the harness reads it. member
+// is the name of the member at path and parent that of the object holding it.
 func githubShapeDifferences(path, member, parent string, fake, github any) []string {
-	if fakeType, githubType := jsonType(fake), jsonType(github); fakeType != githubType {
+	if fakeType, githubType := fakecontract.JSONType(fake), fakecontract.JSONType(github); fakeType != githubType {
 		if (fakeType == "null" || githubType == "null") && nullableInGitHub(member, parent) {
 			return nil
 		}
@@ -155,7 +154,7 @@ func githubShapeDifferences(path, member, parent string, fake, github any) []str
 		for _, name := range names {
 			inner, answered := github[name]
 			if !answered {
-				differences = append(differences, fmt.Sprintf("%s.%s: the fake answers it (%s), GitHub does not", path, name, jsonType(fake[name])))
+				differences = append(differences, fmt.Sprintf("%s.%s: the fake answers it (%s), GitHub does not", path, name, fakecontract.JSONType(fake[name])))
 				continue
 			}
 			differences = append(differences, githubShapeDifferences(path+"."+name, name, member, fake[name], inner)...)
@@ -185,49 +184,11 @@ func nullableInGitHub(member, parent string) bool {
 	return false
 }
 
-// jsonType is the JSON type of a value json.Unmarshal decoded into an any.
-func jsonType(value any) string {
-	switch value.(type) {
-	case nil:
-		return "null"
-	case bool:
-		return "a boolean"
-	case float64:
-		return "a number"
-	case string:
-		return "a string"
-	case []any:
-		return "an array"
-	case map[string]any:
-		return "an object"
-	}
-	return fmt.Sprintf("%T", value)
-}
-
-// declaredStatus is the status fakeAnswers declares for the answer id.
-func declaredStatus(id string) int {
-	for _, a := range fakeAnswers {
-		if a.ID == id {
-			return a.Status
-		}
-	}
-	return 0
-}
-
 // requireAnswer fails t unless got is answer id's declared status and its body is want, compared
-// as JSON.
+// as JSON (fakeanswers.Require).
 func requireAnswer(t *testing.T, id string, got answer, want string) {
 	t.Helper()
-	if declared := declaredStatus(id); declared == 0 || got.status != declared {
-		t.Fatalf("%s: status %d, want %d, the status fakeAnswers declares (body %s)", id, got.status, declared, got.raw)
-	}
-	var wanted any
-	if err := json.Unmarshal([]byte(want), &wanted); err != nil {
-		t.Fatalf("%s: the wanted body does not decode: %v", id, err)
-	}
-	if !got.isJSON || !reflect.DeepEqual(got.body, wanted) {
-		t.Fatalf("%s: body %s, want %s", id, got.raw, want)
-	}
+	fakeanswers.Require(t, fakeAnswers, id, got.status, got.raw, want)
 }
 
 // seedRaw puts body, a JSON text whose member order a row chooses, to PUT /__fixture/repos, and
@@ -274,10 +235,10 @@ func TestTheSeedReplacesEveryRepositoryAndStartsTheCountsAgain(t *testing.T) {
 }
 
 // TestTheAppJWTRoutesAnswerInTheShapeOfGitHubsDescription: the App's own routes, which GitHub
-// answers only to the App's JWT, so no capture of them could be made (README.md), answer as
-// fake-github.ts answered them with GitHub's app_id beside, each held to the example GitHub's
-// OpenAPI description gives the route (captureDir's openapi/), as the contract rows are held to
-// GitHub's captured answers.
+// answers only to the App's JWT, so no capture of them could be made (README.md), answer with
+// GitHub's app_id beside the seeded permissions, each held to the example GitHub's OpenAPI
+// description gives the route (captureDir's openapi/), as the contract rows are held to GitHub's
+// captured answers.
 func TestTheAppJWTRoutesAnswerInTheShapeOfGitHubsDescription(t *testing.T) {
 	t.Parallel()
 	described := func(name string) string { return filepath.Join(captureDir, "openapi", name) }
@@ -328,7 +289,7 @@ func TestTheAppJWTRoutesAnswerInTheShapeOfGitHubsDescription(t *testing.T) {
 		t.Parallel()
 		f := newFakeSide(t, FakeConfig{})
 		// One item per installation, at the place of its first repository, with the permissions
-		// of its last, as fake-github.ts's Map of them held them.
+		// of its last.
 		f.seedRaw(t, `{"acme/widgets":{"contents":"read","installation_id":690},"acme/gadgets":{"contents":"none","installation_id":691},"acme/tools":{"contents":"read","actions":"read","installation_id":690}}`)
 		got := f.send(t, get("/app/installations?per_page=100&page=1"))
 		requireAnswer(t, "app-installations-rows", got, `[`+
@@ -391,8 +352,7 @@ func readsOf(t *testing.T, f *fakeSide, sha string) int {
 }
 
 // The check-runs hold of acceptance/ci-check.sh's section k3, one case per row of its state table
-// (plan.md, "State tables, one test row each"; the status fault's row is
-// TestAStatusFaultAnswersItsStatusAndCountsTheRead).
+// (the status fault's row is TestAStatusFaultAnswersItsStatusAndCountsTheRead).
 
 // heldRun is the check run the hold's rows seed, and heldSeed the repository that holds it with
 // its commit's read held.
@@ -534,7 +494,7 @@ func TestHealthzAnswersEveryMethod(t *testing.T) {
 }
 
 // TestEveryOtherRouteIsTheFakesPlainNotFound: a path the fake does not serve, and a served path
-// under another method, answers 404 plain text "not found", as fake-github.ts did.
+// under another method, answers 404 plain text "not found".
 func TestEveryOtherRouteIsTheFakesPlainNotFound(t *testing.T) {
 	t.Parallel()
 	t.Run("catch-all-404", func(t *testing.T) {
@@ -564,7 +524,7 @@ func TestEveryOtherRouteIsTheFakesPlainNotFound(t *testing.T) {
 			get("/repos/acme"),
 			get("/v1/no-such-route"),
 		} {
-			if got := f.send(t, c); got.status != declaredStatus("catch-all-404") || !isCatchAll(got) {
+			if got := f.send(t, c); got.status != fakeanswers.Status(fakeAnswers, "catch-all-404") || !isCatchAll(got) {
 				t.Errorf("%s %s = %d %q (%s), want 404 plain text not found", c.method, c.path, got.status, got.raw, got.contentType)
 			}
 		}
@@ -607,7 +567,7 @@ func TestTheSeedRefusesWhatItDoesNotKnow(t *testing.T) {
 			got := f.send(t, call{method: http.MethodPut, path: "/__fixture/repos", body: c.body})
 			refusal, _ := got.body.(map[string]any)
 			message, _ := refusal["error"].(string)
-			if got.status != declaredStatus("control-invalid-body") || refusal["code"] != invalidFixtureCode || len(refusal) != 2 ||
+			if got.status != fakeanswers.Status(fakeAnswers, "control-invalid-body") || refusal["code"] != invalidFixtureCode || len(refusal) != 2 ||
 				!strings.HasPrefix(message, "PUT /__fixture/repos: ") || !strings.Contains(message, c.names) {
 				t.Errorf("PUT /__fixture/repos %s = %d %s, want 400 {code: invalid_fixture, error} naming the route and %s", c.body, got.status, got.raw, c.names)
 			}
@@ -617,11 +577,10 @@ func TestTheSeedRefusesWhatItDoesNotKnow(t *testing.T) {
 	})
 }
 
-// TestTheCommitIsTheOneFakeGitHubTsDerived: the commit a repository's files derive is
-// fake-github.ts's, Bun's SHA-1 of JSON.stringify of the files, so every row that reads a commit
-// reads the one it read: none ({}), one note, names in the order a JavaScript object holds them
-// (an array index first, ascending), and the text JSON.stringify escapes and the text it does not.
-// The branch, the commits read and the tree all answer it.
+// TestTheCommitIsTheOneFakeGitHubTsDerived: the commit a repository's files derive is the SHA-1
+// of JavaScript's JSON.stringify of the files: none ({}), one note, names in JavaScript object
+// property order (an array index first, ascending), and the text JSON.stringify escapes and the
+// text it does not. The branch, the commits read and the tree all answer it.
 func TestTheCommitIsTheOneFakeGitHubTsDerived(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ files, commit string }{
@@ -655,15 +614,14 @@ func TestTheCommitIsTheOneFakeGitHubTsDerived(t *testing.T) {
 		paths = append(paths, entry.Path)
 	}
 	if want := []string{"2", "10", "z.md", "a.md"}; !slices.Equal(paths, want) {
-		t.Fatalf("the tree lists %q, want %q, the order of fake-github.ts's Object.keys", paths, want)
+		t.Fatalf("the tree lists %q, want %q, JavaScript Object.keys property order", paths, want)
 	}
 }
 
-// TestTheListsArePagedAsFakeGitHubTsPagedThem: the check runs and the workflow runs of a commit are
-// paged as fake-github.ts paged them (pageOf): per_page, 30 unless given and at most 100, and page,
-// 1 unless given, each read as JavaScript's Number reads it and the page cut as
-// Array.prototype.slice cuts one; each page answers total_count, the whole list's length. Each
-// case is Bun's answer of fake-github.ts's pageOf over five items.
+// TestTheListsArePagedAsFakeGitHubTsPagedThem: the check runs and the workflow runs of a commit
+// are paged with per_page (30 unless given and at most 100) and page (1 unless given), each read
+// as JavaScript's Number reads it and the page cut as Array.prototype.slice cuts one; each page
+// answers total_count, the whole list's length.
 func TestTheListsArePagedAsFakeGitHubTsPagedThem(t *testing.T) {
 	t.Parallel()
 	var runs, seededRuns []map[string]any
@@ -753,7 +711,7 @@ func TestTheCommitsReadAnswersTheBareShaToItsMediaType(t *testing.T) {
 	f := newFakeSide(t, FakeConfig{})
 	f.seed(t, repos(contractRepo, withFiles()))
 	got := f.send(t, call{method: http.MethodGet, path: "/repos/acme/widgets/commits/main", accept: "application/vnd.github.sha"})
-	if got.status != declaredStatus("commit-sha-media-type") || !fortyHex.Match(got.raw) || string(got.raw) != overviewCommit || mediaType(got.contentType) != "application/vnd.github.sha" {
+	if got.status != fakeanswers.Status(fakeAnswers, "commit-sha-media-type") || !fortyHex.Match(got.raw) || string(got.raw) != overviewCommit || mediaType(got.contentType) != "application/vnd.github.sha" {
 		t.Fatalf("the commits read answered %d %q (%s) to Accept: application/vnd.github.sha, want 200 %s as application/vnd.github.sha", got.status, got.raw, got.contentType, overviewCommit)
 	}
 	requireAnswer(t, "commit", f.send(t, call{method: http.MethodGet, path: "/repos/acme/widgets/commits/main", accept: "application/vnd.github+json"}), `{"sha":"`+overviewCommit+`"}`)

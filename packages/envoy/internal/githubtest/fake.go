@@ -16,24 +16,22 @@ import (
 // architecture directory's tree and blobs - which answer for no repository until a test seeds
 // one through PUT /__fixture/repos, and /healthz, the harness's readiness probe.
 //
-// It replaces packages/dispatch/e2e/fake-github.ts and keeps that fake's routes, its control
-// paths and JSON bodies, so e2e/fake-github-helpers.ts and the shell drivers send what they sent,
-// with one change: a check-runs read is held open by a fault a row arms ({"hold": true}) until a
-// reseed or Close releases it, not for a fixed time, and hold_ms is gone (plan.md, decision 12).
-// The control body is decoded with unknown members refused, and a body that does not decode
-// answers 400 naming the member, so a helper that drifts from this fake fails at once.
+// Its control paths and JSON bodies are the ones e2e/fake-github-helpers.ts and the shell drivers
+// send: PUT /__fixture/repos seeds the repositories, GET /__fixture/requests counts check-runs
+// reads, and a check-runs read is held open by a fault a row arms ({"hold": true}) until a reseed
+// or Close releases it, rather than for a fixed time. The control body is decoded with unknown
+// members refused, and a body that does not decode answers 400 naming the member, so a helper that
+// drifts from this fake fails at once.
 //
-// Each answer is GitHub's shape as Dispatch's readers read it, and where fake-github.ts answered
-// otherwise than GitHub the fake takes GitHub's answer: app_id in the installation answers,
-// total_count in an installation's repositories and a null endCursor in the empty search.
-// TestDispatchsGitHubClientReadsEachAnswerOfTheFake (contract_test.go) holds each answer to
-// Dispatch's own readers, and TestTheFakeAnswersEachRouteInGitHubsShape (fake_test.go) to GitHub's
-// answers captured under testdata/captured. Every answer the fake writes is declared in
-// fakeAnswers (answers.go), each with the id of its row of testdata/answer-inventory.tsv.
+// Each answer is GitHub's shape as Dispatch's readers read it (including app_id in the
+// installation answers, total_count in an installation's repositories and a null endCursor in the
+// empty search). TestDispatchsGitHubClientReadsEachAnswerOfTheFake (contract_test.go) holds each
+// answer to Dispatch's own readers, and TestTheFakeAnswersEachRouteInGitHubsShape (fake_test.go)
+// to GitHub's answers captured under testdata/captured. Every answer the fake writes is declared
+// in fakeAnswers (answers.go), each with the id of its row of testdata/answer-inventory.tsv.
 //
 // It verifies no caller: GitHub's App routes take a JWT the App signs, and this fake reads none;
-// only GET /repos/{owner}/{repo} asks for one of the installation tokens it mints, as
-// fake-github.ts asked.
+// only GET /repos/{owner}/{repo} asks for one of the installation tokens it mints.
 type Fake struct {
 	now func() time.Time
 
@@ -85,7 +83,7 @@ func (f *Fake) Close() {
 }
 
 // request is one request as the fake's handlers read it: the request itself, its path as the
-// client sent it, percent-encoding kept (as fake-github.ts read url.pathname), and its whole body.
+// client sent it, percent-encoding kept (URL.EscapedPath), and its whole body.
 type request struct {
 	*http.Request
 	path string
@@ -110,11 +108,10 @@ func jsonAnswer(status int, body any) written {
 	return written{status: status, contentType: contentTypeJSON, body: encoded}
 }
 
-// ServeHTTP answers one request, matching its method and its path as fake-github.ts did: the
-// fixture routes, then GitHub's routes, then /healthz for any method, and a plain-text 404 for
-// everything else. A check-runs read its commit's fault holds (FakeCheckRunFault.Hold) waits
-// with the fake's lock given back until its release, and writes nothing if its caller goes away
-// first.
+// ServeHTTP answers one request, matching its method and its path: the fixture routes, then
+// GitHub's routes, then /healthz for any method, and a plain-text 404 for everything else. A
+// check-runs read its commit's fault holds (FakeCheckRunFault.Hold) waits with the fake's lock
+// given back until its release, and writes nothing if its caller goes away first.
 func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A body cut short is answered as what arrived of it: a seed that does not decode is refused,
 	// and GitHub's routes read no body.

@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fakehttp"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -89,7 +89,7 @@ type Interest struct {
 // row is the interest as the real listener's interest routes answer it.
 func (i Interest) row() listenerwire.InterestRow {
 	return listenerwire.InterestRow{
-		Interest: listenerwire.Interest{SessionID: i.SessionID, Topics: orEmpty(i.Topics), UpdatedAt: i.UpdatedAt},
+		Interest: listenerwire.Interest{SessionID: i.SessionID, Topics: fakehttp.OrEmpty(i.Topics), UpdatedAt: i.UpdatedAt},
 		LastSeen: i.LastSeen,
 	}
 }
@@ -196,15 +196,15 @@ func (f *Fake) fixture(r request) (reply, bool) {
 		if refused, ok := readControlBody(r, &seeds); !ok {
 			return refused, true
 		}
-		f.seedSessions(orEmpty(seeds))
+		f.seedSessions(fakehttp.OrEmpty(seeds))
 	case r.Method == http.MethodPatch && strings.HasPrefix(r.path, "/__fixture/sessions/"):
-		return f.patchSession(r, unescape(strings.TrimPrefix(r.path, "/__fixture/sessions/"))), true
+		return f.patchSession(r, fakehttp.Unescape(strings.TrimPrefix(r.path, "/__fixture/sessions/"))), true
 	case r.Method == http.MethodPut && r.path == "/__fixture/legion-agents":
 		var agents []LegionAgent
 		if refused, ok := readControlBody(r, &agents); !ok {
 			return refused, true
 		}
-		f.state.legionAgents = orEmpty(agents)
+		f.state.legionAgents = fakehttp.OrEmpty(agents)
 	case r.Method == http.MethodPut && r.path == "/__fixture/legion-registry":
 		var body LegionRegistry
 		if refused, ok := readControlBody(r, &body); !ok {
@@ -224,7 +224,7 @@ func (f *Fake) fixture(r request) (reply, bool) {
 		if refused, ok := readControlBody(r, &interests); !ok {
 			return refused, true
 		}
-		f.state.interests = orEmpty(interests)
+		f.state.interests = fakehttp.OrEmpty(interests)
 	case r.Method == http.MethodGet && r.path == "/__fixture/unsubscribe-calls":
 		return reply{status: http.StatusOK, body: f.state.unsubscribeCalls}, true
 	default:
@@ -354,20 +354,11 @@ func (f *Fake) setLists(r request) reply {
 	return reply{status: http.StatusOK, body: ListsAnswer{RetryAfterSeconds: f.state.listsRetryAfter, State: f.state.lists}}
 }
 
-// readControlBody decodes r's body, one JSON value, into into with unknown members refused, and
-// answers 400 naming the route and what did not decode (an unknown member by its name) when it
-// does not. encoding/json matches a member's name to a field's without regard to case, so a member
-// that differs from a known one in case alone is read as that one.
+// readControlBody decodes r's body, one JSON value, into into with unknown members refused
+// (fakehttp.DecodeOne), and answers 400 naming the route and what did not decode (an unknown
+// member by its name) when it does not.
 func readControlBody(r request, into any) (reply, bool) {
-	decoder := json.NewDecoder(bytes.NewReader(r.body))
-	decoder.DisallowUnknownFields()
-	err := decoder.Decode(into)
-	if err == nil {
-		if _, next := decoder.Token(); !errors.Is(next, io.EOF) {
-			err = errors.New("the body holds more than one JSON value")
-		}
-	}
-	if err != nil {
+	if err := fakehttp.DecodeOne(r.body, into); err != nil {
 		return reply{status: http.StatusBadRequest, body: listenerwire.APIError{Code: invalidFixtureCode, Error: r.Method + " " + r.path + ": " + err.Error()}}, false
 	}
 	return reply{}, true
@@ -385,9 +376,9 @@ func (f *Fake) busRoute(r request) (reply, bool) {
 	case r.Method == http.MethodGet && r.path == "/__fixture/bus-frames":
 		return f.busFrames(r), true
 	case r.Method == http.MethodPut && strings.HasPrefix(r.path, "/__fixture/role-claims/"):
-		return f.claimRole(r.Context(), unescape(strings.TrimPrefix(r.path, "/__fixture/role-claims/"))), true
+		return f.claimRole(r.Context(), fakehttp.Unescape(strings.TrimPrefix(r.path, "/__fixture/role-claims/"))), true
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.path, "/__fixture/role-claims/"):
-		return f.releaseRole(r.Context(), unescape(strings.TrimPrefix(r.path, "/__fixture/role-claims/"))), true
+		return f.releaseRole(r.Context(), fakehttp.Unescape(strings.TrimPrefix(r.path, "/__fixture/role-claims/"))), true
 	}
 	return reply{}, false
 }
@@ -456,7 +447,7 @@ func (f *Fake) claimRole(ctx context.Context, role string) reply {
 		MachineID:    holder.MachineID,
 		Dir:          holder.Dir,
 		Title:        holder.Title,
-		Capabilities: orEmpty(holder.Capabilities),
+		Capabilities: fakehttp.OrEmpty(holder.Capabilities),
 		UpdatedAt:    now,
 		Host:         cmp.Or(holder.Host, holder.MachineID),
 	})

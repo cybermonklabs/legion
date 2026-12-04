@@ -24,12 +24,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/fakeanswers"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The fake's contract is Dispatch's own GitHub readers: GitHub has no Go type in the repository
-// but the types those readers decode its answers into (plan.md, decision 3). Each contract row of
+// but the types those readers decode its answers into. Each contract row of
 // testdata/answer-inventory.tsv is a subtest of TestDispatchsGitHubClientReadsEachAnswerOfTheFake
 // below, named by the row's id, which seeds the fake and reads its answer through the reader
 // Dispatch reads it with - githubapp.Client, signed with a key githubapptest.Key made, against
@@ -51,8 +52,8 @@ const (
 	shaMerge             = "3c4d5e6f708192a3b4c5d6e7f80910a1b2c3d4e5"
 	shaUnknown           = "0000000000000000000000000000000000000001"
 	// overviewFile is the one note the rows that seed files seed, and overviewCommit the commit
-	// fake-github.ts derived from it (Bun's SHA-1 of JSON.stringify({"overview.md": overviewFile})),
-	// noFilesCommit the one it derived from no files (of "{}").
+	// derived from it (SHA-1 of JSON.stringify({"overview.md": overviewFile})),
+	// noFilesCommit the one derived from no files (of "{}").
 	overviewFile   = "# Overview\n"
 	overviewCommit = "61dbea3b3cc3cb212e8bbe64e278175eb52bad6c"
 	noFilesCommit  = "bf21a9e8fbc5a3846fb05b4fa0859e0917b2202f"
@@ -531,7 +532,7 @@ func contractRows() []contractRow {
 func TestDispatchsGitHubClientReadsEachAnswerOfTheFake(t *testing.T) {
 	t.Parallel()
 	rows := contractRows()
-	captures := contractCaptures(t)
+	captures := fakeanswers.ContractCaptures(t, "testdata/answer-inventory.tsv")
 	for _, row := range rows {
 		if _, listed := captures[row.id]; !listed {
 			t.Errorf("row %q is no contract row of testdata/answer-inventory.tsv", row.id)
@@ -556,19 +557,6 @@ func TestDispatchsGitHubClientReadsEachAnswerOfTheFake(t *testing.T) {
 			row.read(t, r)
 		})
 	}
-}
-
-// contractCaptures is the capture file of each contract row of testdata/answer-inventory.tsv, by
-// the row's id.
-func contractCaptures(t *testing.T) map[string]string {
-	t.Helper()
-	captures := map[string]string{}
-	for _, row := range readAnswerInventory(t, "testdata/answer-inventory.tsv") {
-		if row.kind == "contract" {
-			captures[row.id] = row.capture
-		}
-	}
-	return captures
 }
 
 // TestDispatchsAppClientReadsTheAppJWTAnswersOfTheFake holds the fake-only rows of the App's own
@@ -643,9 +631,9 @@ func TestDispatchsAppClientReadsTheAppJWTAnswersOfTheFake(t *testing.T) {
 	})
 }
 
-// TestTheGitHubFakeServesEveryHarnessRoute: each route the harness calls on the fake (plan.md, "The
-// four lists": the GitHub fake's sixteen product routes, GET /healthz and the two control routes)
-// answers anything but the fake's plain-text 404, and each product route is the route of a row of
+// TestTheGitHubFakeServesEveryHarnessRoute: each route the harness calls on the fake (the sixteen
+// product routes, GET /healthz and the two control routes) answers anything but the fake's
+// plain-text 404, and each product route is the route of a row of
 // TestDispatchsGitHubClientReadsEachAnswerOfTheFake, so Dispatch's reader reads it. A route the
 // fake lacks fails by name.
 func TestTheGitHubFakeServesEveryHarnessRoute(t *testing.T) {
@@ -717,7 +705,7 @@ func isCatchAll(got answer) bool {
 // readerRig is a fake of one row's own, served on a loopback listener of its own, and Dispatch's
 // App client of it. Its server answers one route beside the fake's: GET
 // /repos/{owner}/{repo}/pulls/{number}/commits, the first-commit read FetchPullRequest makes after
-// its read of the pull request, which fake-github.ts never served, since no harness row reaches
+// its read of the pull request, which the fake does not serve, since no harness row reaches
 // FetchPullRequest; it answers one commit, so the pull rows read the pull request through
 // FetchPullRequest whole.
 type readerRig struct {

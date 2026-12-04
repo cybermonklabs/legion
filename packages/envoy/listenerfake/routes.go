@@ -6,13 +6,14 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fakehttp"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
@@ -55,23 +56,23 @@ func (f *Fake) product(r request) (reply, bool) {
 	case r.path == "/v1/interests/unsubscribe":
 		return f.unsubscribe(r), true
 	case strings.HasPrefix(r.path, "/v1/interests/"):
-		return f.readInterest(unescape(strings.TrimPrefix(r.path, "/v1/interests/"))), true
+		return f.readInterest(fakehttp.Unescape(strings.TrimPrefix(r.path, "/v1/interests/"))), true
 	case strings.HasPrefix(r.path, "/v1/roles/"):
-		return f.lookUpRole(unescape(strings.TrimPrefix(r.path, "/v1/roles/"))), true
+		return f.lookUpRole(fakehttp.Unescape(strings.TrimPrefix(r.path, "/v1/roles/"))), true
 	case strings.HasPrefix(r.path, "/v1/sessions/"):
 		escaped, named := strings.CutSuffix(strings.TrimPrefix(r.path, "/v1/sessions/"), "/successors")
 		if !named || escaped == "" || strings.Contains(escaped, "/") {
 			return reply{}, false
 		}
-		return successors(unescape(escaped)), true
+		return successors(fakehttp.Unescape(escaped)), true
 	case strings.HasPrefix(r.path, "/v1/registry/"):
-		return f.readRegistry(r, unescape(strings.TrimPrefix(r.path, "/v1/registry/"))), true
+		return f.readRegistry(r, fakehttp.Unescape(strings.TrimPrefix(r.path, "/v1/registry/"))), true
 	case r.path == "/v1/legion/agents":
 		return f.issueAgents(r), true
 	case strings.HasPrefix(r.path, "/v1/legion/agents/roles/"):
-		return f.roleAgents(unescape(strings.TrimPrefix(r.path, "/v1/legion/agents/roles/"))), true
+		return f.roleAgents(fakehttp.Unescape(strings.TrimPrefix(r.path, "/v1/legion/agents/roles/"))), true
 	case strings.HasPrefix(r.path, "/v1/legion/agents/sessions/"):
-		return f.agent(unescape(strings.TrimPrefix(r.path, "/v1/legion/agents/sessions/"))), true
+		return f.agent(fakehttp.Unescape(strings.TrimPrefix(r.path, "/v1/legion/agents/sessions/"))), true
 	}
 	return reply{}, false
 }
@@ -129,10 +130,10 @@ func (f *Fake) sessionInfo(seed SessionSeed, now int64) listenerwire.SessionInfo
 		Dir:            seed.Dir,
 		Port:           seed.Port,
 		Title:          seed.Title,
-		Capabilities:   orEmpty(seed.Capabilities),
+		Capabilities:   fakehttp.OrEmpty(seed.Capabilities),
 		SelfSubscribed: true,
 		Topics:         topicsOf(seed),
-		Roles:          orEmpty(seed.Roles),
+		Roles:          fakehttp.OrEmpty(seed.Roles),
 		UpdatedAt:      lastSeen,
 		LastSeen:       lastSeen,
 		Delivery:       session.DeliveryConsumer,
@@ -215,7 +216,7 @@ func (f *Fake) lookUpRole(role string) reply {
 		}}
 	}
 	return reply{status: http.StatusOK, body: listenerwire.RoleHolder{
-		Capabilities:  orEmpty(holder.Capabilities),
+		Capabilities:  fakehttp.OrEmpty(holder.Capabilities),
 		ClaimRevision: claimRevisionOfASeedClaim,
 		Dir:           holder.Dir,
 		Holder:        holder.SessionID,
@@ -270,7 +271,7 @@ func (f *Fake) readRegistry(r request, sessionID string) reply {
 			State:        sessionStopped,
 			LastSeen:     cmp.Or(seed.LastSeen, stoppedLastSeen),
 			Title:        seed.Title,
-			Capabilities: orEmpty(seed.Capabilities),
+			Capabilities: fakehttp.OrEmpty(seed.Capabilities),
 			Topics:       topicsOf(seed),
 		}}
 	}
@@ -445,28 +446,13 @@ func (f *Fake) listInterests(r request) reply {
 	rows := []listenerwire.InterestRow{}
 	for _, interest := range f.state.interests {
 		if subject == "" || slices.ContainsFunc(contracts.TopicForms(subject), func(form string) bool {
-			return slices.ContainsFunc(interest.Topics, func(topic string) bool { return topicTakes(topic, form) })
+			return slices.ContainsFunc(interest.Topics, func(topic string) bool { return routing.Match(topic, form) })
 		}) {
 			rows = append(rows, interest.row())
 		}
 	}
 	slices.SortStableFunc(rows, func(a, b listenerwire.InterestRow) int { return cmp.Compare(a.SessionID, b.SessionID) })
 	return reply{status: http.StatusOK, body: rows}
-}
-
-// topicTakes reports whether the topic a session follows takes subject: each token the same, a *
-// taking any one token and a final > every token left, one at least.
-func topicTakes(topic, subject string) bool {
-	tokens, subjectTokens := strings.Split(topic, "."), strings.Split(subject, ".")
-	for i, token := range tokens {
-		if token == ">" {
-			return len(subjectTokens) > i
-		}
-		if i >= len(subjectTokens) || (token != "*" && token != subjectTokens[i]) {
-			return false
-		}
-	}
-	return len(tokens) == len(subjectTokens)
 }
 
 // readInterest answers GET /v1/interests/<session_id>: the seeded row, or the real listener's 404
@@ -487,7 +473,7 @@ func (f *Fake) readInterest(sessionID string) reply {
 // the session.
 func (f *Fake) unsubscribe(r request) reply {
 	var body listenerwire.UnsubscribeRequest
-	readProductBody(r, &body)
+	fakehttp.ReadProductBody(r.body, &body)
 	f.state.unsubscribeCalls = append(f.state.unsubscribeCalls, body)
 	removed := []string{}
 	for i, interest := range f.state.interests {
@@ -511,7 +497,7 @@ func (f *Fake) unsubscribe(r request) reply {
 // false; it is then answered on the state it finds (answerSend).
 func (f *Fake) send(r request) (written, bool) {
 	var message listenerwire.SendRequest
-	readProductBody(r, &message)
+	fakehttp.ReadProductBody(r.body, &message)
 	f.mu.Lock()
 	sent := &SentMessage{SendRequest: message}
 	f.state.sent = append(f.state.sent, sent)
@@ -684,28 +670,4 @@ func valueOf(value *string) string {
 		return ""
 	}
 	return *value
-}
-
-// readProductBody reads a product route's JSON body into into for what it holds: the routes
-// Dispatch calls take the members they read and ignore the rest, and a body that is not JSON
-// leaves into as it was, as fake-envoy.ts refused none of them.
-func readProductBody(r request, into any) {
-	_ = json.Unmarshal(r.body, into)
-}
-
-// orEmpty is values, or an empty list for none, so every list the fake answers is a JSON array.
-func orEmpty[T any](values []T) []T {
-	if values == nil {
-		return []T{}
-	}
-	return values
-}
-
-// unescape is a path segment with its percent-encoding read, as decodeURIComponent read it, or
-// the segment as sent when it does not decode.
-func unescape(segment string) string {
-	if decoded, err := url.PathUnescape(segment); err == nil {
-		return decoded
-	}
-	return segment
 }

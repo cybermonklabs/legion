@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fakeanswers"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -28,7 +29,7 @@ import (
 // fake-only rows): each is a case below named by its row's id, which drives the fake over HTTP
 // into that answer and checks it, and the status fakeAnswers declares for it. Every control route
 // is a case, with the refusal of a body naming a member it does not know; and the send hold has
-// a case for each row of its state table (plan.md, "State tables, one test row each").
+// a case for each row of its state table.
 
 func TestMain(m *testing.M) {
 	os.Exit(testnats.Main(m))
@@ -122,26 +123,17 @@ func (f *fakeSide) mustOK(t *testing.T, method, path, body string) answer {
 }
 
 // requireAnswer fails t unless got is answer id's declared status and its body is want, compared
-// as JSON.
+// as JSON (fakeanswers.Require).
 func requireAnswer(t *testing.T, id string, got answer, want string) {
 	t.Helper()
-	if declared := declaredStatus(id); declared == 0 || got.status != declared {
-		t.Fatalf("%s: status %d, want %d, the status fakeAnswers declares (body %s)", id, got.status, declared, got.raw)
-	}
-	var wanted any
-	if err := json.Unmarshal([]byte(want), &wanted); err != nil {
-		t.Fatalf("%s: the wanted body does not decode: %v", id, err)
-	}
-	if !got.isJSON || !jsonEqual(got.body, wanted) {
-		t.Fatalf("%s: body %s, want %s", id, got.raw, want)
-	}
+	fakeanswers.Require(t, fakeAnswers, id, got.status, got.raw, want)
 }
 
 // requireRefusal fails t unless got is answer id's declared status and a body {error} whose error
 // holds every one of parts.
 func requireRefusal(t *testing.T, id string, got answer, parts ...string) {
 	t.Helper()
-	if declared := declaredStatus(id); declared == 0 || got.status != declared {
+	if declared := fakeanswers.Status(fakeAnswers, id); declared == 0 || got.status != declared {
 		t.Fatalf("%s: status %d, want %d, the status fakeAnswers declares (body %s)", id, got.status, declared, got.raw)
 	}
 	refusal, _ := got.body.(map[string]any)
@@ -151,22 +143,6 @@ func requireRefusal(t *testing.T, id string, got answer, parts ...string) {
 			t.Fatalf("%s: body %s, want an error naming %q", id, got.raw, part)
 		}
 	}
-}
-
-// declaredStatus is the status fakeAnswers declares for the answer id.
-func declaredStatus(id string) int {
-	for _, a := range fakeAnswers {
-		if a.ID == id {
-			return a.Status
-		}
-	}
-	return 0
-}
-
-func jsonEqual(a, b any) bool {
-	encodedA, errA := json.Marshal(a)
-	encodedB, errB := json.Marshal(b)
-	return errA == nil && errB == nil && string(encodedA) == string(encodedB)
 }
 
 // The bodies of the cases below, as e2e/agents.ts writes them.
@@ -219,7 +195,7 @@ func TestResetForgetsEverySeedEverySendAndEveryFrame(t *testing.T) {
 				"/v1/legion/agents?issue=INFRA-448":        `{"entries":[]}`,
 				"/v1/legion/agents/roles/legion-infra-x-y": `{"entries":[],"answering":false}`,
 			} {
-				if got := f.get(t, path); got.status != http.StatusOK || !jsonEqual(got.body, decoded(t, want)) {
+				if got := f.get(t, path); got.status != http.StatusOK || !fakeanswers.JSONEqual(got.body, decoded(t, want)) {
 					t.Fatalf("GET %s after a reset = %d %s, want 200 %s", path, got.status, got.raw, want)
 				}
 			}
@@ -445,7 +421,7 @@ func TestHealthzAnswersEveryMethod(t *testing.T) {
 }
 
 // TestEveryOtherRouteIsTheFakesPlainNotFound: a path the fake does not serve, and a served path
-// under another method, answers 404 plain text "not found", as fake-envoy.ts did.
+// under another method, answers 404 plain text "not found".
 func TestEveryOtherRouteIsTheFakesPlainNotFound(t *testing.T) {
 	t.Parallel()
 	t.Run("catch-all-404", func(t *testing.T) {
@@ -461,7 +437,7 @@ func TestEveryOtherRouteIsTheFakesPlainNotFound(t *testing.T) {
 			{http.MethodPut, "/__fixture/no-such-fixture"},
 		} {
 			got := f.do(t, c.method, c.path, "")
-			if got.status != declaredStatus("catch-all-404") || got.isJSON || string(got.raw) != "not found" || !strings.HasPrefix(got.contentType, "text/plain") {
+			if got.status != fakeanswers.Status(fakeAnswers, "catch-all-404") || got.isJSON || string(got.raw) != "not found" || !strings.HasPrefix(got.contentType, "text/plain") {
 				t.Fatalf("%s %s = %d %q (%s), want 404 plain text not found", c.method, c.path, got.status, got.raw, got.contentType)
 			}
 		}
@@ -491,7 +467,7 @@ func TestEveryControlBodyRefusesWhatItDoesNotKnow(t *testing.T) {
 			got := f.do(t, c.method, c.path, c.body)
 			refusal, _ := got.body.(map[string]any)
 			message, _ := refusal["error"].(string)
-			if got.status != declaredStatus("control-invalid-body") || refusal["code"] != "invalid_fixture" ||
+			if got.status != fakeanswers.Status(fakeAnswers, "control-invalid-body") || refusal["code"] != "invalid_fixture" ||
 				!strings.Contains(message, `"`+c.member+`"`) || !strings.Contains(message, c.path) || len(refusal) != 2 {
 				t.Errorf("%s %s %s = %d %s, want 400 {code: invalid_fixture, error} naming the route and the member %q", c.method, c.path, c.body, got.status, got.raw, c.member)
 			}
@@ -645,8 +621,7 @@ func TestARoleClaimIsWrittenWhereDispatchsOutboxReadsIt(t *testing.T) {
 	})
 }
 
-// The send hold's state table (plan.md, "State tables, one test row each": the Envoy send hold has
-// the rows of the GitHub check-runs hold), one case per row.
+// The send hold's state table, one case per row.
 
 // heldSend starts a send to ses-planner on f's handler in this process, under ctx, and answers the
 // channel its recorder arrives on once the handler returns, after waiting until the fake lists the

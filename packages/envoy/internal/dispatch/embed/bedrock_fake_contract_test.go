@@ -20,7 +20,7 @@ import (
 
 // The Bedrock fake's contract is this package's own client: Bedrock has no Go type in the
 // repository but the ones bedrock.go sends and reads, and nothing here holds an AWS credential to
-// capture an answer of the live service (plan.md, decision 3). The one contract row of embedtest's
+// capture an answer of the live service. The one contract row of embedtest's
 // testdata/answer-inventory.tsv, invoke-embeddings, is the subtest of
 // TestTheBedrockServerAnswersAsTheClientReads named by its id: BedrockClient embeds through
 // embedtest.BedrockServer, every answer the client read decodes into bedrockEmbedResponse with

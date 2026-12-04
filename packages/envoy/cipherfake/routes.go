@@ -1,7 +1,6 @@
 package cipherfake
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"slices"
@@ -9,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/fakehttp"
 )
 
 // The two states a pending row is listed in (wire.PendingEntry.State).
@@ -99,8 +99,7 @@ type authorizationServerMetadata struct {
 // names the device code. Every endpoint is at the fake's own origin, since a client that reads one
 // member reads them all. With the device grant it names scopes_supported, as the real broker does
 // (handlers_metadata.go), and names the machine scope alone: the fake stands for a broker with
-// BROKER_DISPATCH_SIGNIN unset, so Dispatch offers no Dispatch sign-in against it, as it offered
-// none against fake-broker.ts, which sent no scopes_supported.
+// BROKER_DISPATCH_SIGNIN unset, so Dispatch offers no Dispatch sign-in against it.
 func (f *Fake) metadata(r request) reply {
 	issuer := origin(r.Request)
 	document := authorizationServerMetadata{
@@ -122,7 +121,8 @@ func (f *Fake) metadata(r request) reply {
 	return reply{http.StatusOK, document}
 }
 
-// origin is the scheme and host the request was sent to, as fake-broker.ts read url.origin.
+// origin is the scheme and host the request was sent to: https for a request that came over TLS,
+// else http, and the request's Host.
 func origin(r *http.Request) string {
 	if r.TLS != nil {
 		return "https://" + r.Host
@@ -164,7 +164,7 @@ func (f *Fake) revokeSignIn(r request, signInID string) reply {
 	var body struct {
 		Person *string `json:"person"`
 	}
-	readProductBody(r, &body)
+	fakehttp.ReadProductBody(r.body, &body)
 	for i, row := range f.state.signIns {
 		if row.SignInID == signInID && body.Person != nil && row.Person == *body.Person {
 			f.state.signIns = slices.Delete(f.state.signIns, i, i+1)
@@ -182,7 +182,7 @@ func (f *Fake) lookup(r request) reply {
 	var body struct {
 		Code *string `json:"code"`
 	}
-	readProductBody(r, &body)
+	fakehttp.ReadProductBody(r.body, &body)
 	if body.Code == nil || *body.Code == "" {
 		return refusal(http.StatusBadRequest, "CODE_REQUIRED", "code is required")
 	}
@@ -204,8 +204,8 @@ func browserSignInRequired() reply {
 	return refusal(http.StatusForbidden, "BROWSER_SIGN_IN_REQUIRED", "sign in to Dispatch in your browser")
 }
 
-// browserHeader is the Dispatch-Approver-Browser header as fake-broker.ts read it, its values
-// joined, or nil when the request has none.
+// browserHeader is the Dispatch-Approver-Browser header, its values joined with ", ", or nil when
+// the request has none.
 func browserHeader(r request) *string {
 	values := r.Header.Values(wire.HeaderApproverBrowser)
 	if len(values) == 0 {
@@ -266,7 +266,7 @@ func (f *Fake) decide(r request, recordID string, approve bool) reply {
 		Code     *string   `json:"code"`
 		Scopes   *[]string `json:"scopes"`
 	}
-	readProductBody(r, &body)
+	fakehttp.ReadProductBody(r.body, &body)
 	action := "deny"
 	if approve {
 		action = "approve"
@@ -330,12 +330,13 @@ func (f *Fake) decide(r request, recordID string, approve bool) reply {
 // NOT_APPROVER for a login that is not the row's approver, where that approver is not anyone, whom
 // every login is; and RECORD_PENDING for a row that can still be decided. A row is dismissed once:
 // the dismissal takes it out of every list, and a second answers the first one's values and
-// writes nothing. The broker's RECORD_TERMINAL is gone, since no seeded row was decided.
+// writes nothing. No seeded pending row was decided, so the fake never answers the broker's
+// RECORD_TERMINAL.
 func (f *Fake) dismiss(r request, recordID string) reply {
 	var body struct {
 		Approver string `json:"approver"`
 	}
-	readProductBody(r, &body)
+	fakehttp.ReadProductBody(r.body, &body)
 	if body.Approver == "" {
 		return refusal(http.StatusBadRequest, "APPROVER_REQUIRED", "approver is required")
 	}
@@ -368,13 +369,6 @@ func (f *Fake) dismissal(recordID string) *wire.DismissResponse {
 	return nil
 }
 
-// readProductBody reads a product route's JSON body into into for what it holds: the routes
-// Dispatch calls take the members they read and ignore the rest, and a body that is not JSON
-// leaves into as it was, as fake-broker.ts refused none of them.
-func readProductBody(r request, into any) {
-	_ = json.Unmarshal(r.body, into)
-}
-
 // firstValue is the first value query holds for name, and whether it holds one, as
 // URLSearchParams.get reads it.
 func firstValue(query url.Values, name string) (string, bool) {
@@ -394,13 +388,4 @@ func normalizeCode(code string) string {
 		return bare
 	}
 	return bare[:4] + "-" + bare[4:]
-}
-
-// unescape is a path segment with its percent-encoding read, as decodeURIComponent read it, or
-// the segment as sent when it does not decode.
-func unescape(segment string) string {
-	if decoded, err := url.PathUnescape(segment); err == nil {
-		return decoded
-	}
-	return segment
 }

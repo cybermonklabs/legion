@@ -28,6 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/fakeanswers"
+	"github.com/sjawhar/envoy/internal/fakecontract"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -44,9 +46,9 @@ var updateBrokerAnswers = flag.Bool("update-broker-answers", false,
 const answersDir = "testdata/answers"
 
 // The routes of the broker the harness calls on the fake, each with a request the fake answers
-// on that route: the product routes Dispatch's server calls (plan.md, "The four lists": the broker
-// fake's routes), GET /healthz, the harness's readiness probe, and the control routes the row
-// helpers of e2e/fake-broker-helpers.ts call.
+// on that route: the product routes Dispatch's server calls (internal/dispatch/cipher's client),
+// GET /healthz, the harness's readiness probe, and the control routes the row helpers of
+// e2e/fake-broker-helpers.ts call.
 var harnessRoutes = []struct {
 	route string
 	call  call
@@ -74,7 +76,7 @@ var harnessRoutes = []struct {
 }
 
 // clientRoutesTheFakeDoesNotServe are the two routes Dispatch's broker client declares that no
-// harness row drives, so fake-broker.ts never served them; they answer the fake's 404 as they did.
+// harness row drives, so the fake serves neither: each answers the fake's catch-all 404.
 var clientRoutesTheFakeDoesNotServe = []struct {
 	route string
 	call  call
@@ -143,12 +145,7 @@ type contractRow struct {
 func TestTheFakeAnswersAsTheBrokerDoes(t *testing.T) {
 	t.Parallel()
 	rows := contractRows()
-	captures := map[string]string{}
-	for _, row := range readAnswerInventory(t, "testdata/answer-inventory.tsv") {
-		if row.kind == "contract" {
-			captures[row.id] = row.capture
-		}
-	}
+	captures := fakeanswers.ContractCaptures(t, "testdata/answer-inventory.tsv")
 	for _, row := range rows {
 		if _, listed := captures[row.id]; !listed {
 			t.Errorf("row %q is no contract row of testdata/answer-inventory.tsv", row.id)
@@ -910,16 +907,16 @@ func compareWithTheBroker(t *testing.T, row string, c call, real, fake answer) {
 	if real.status != fake.status {
 		differences = append(differences, fmt.Sprintf("status: the broker answers %d, the fake %d", real.status, fake.status))
 	}
-	if declared := declaredStatus(row); declared != fake.status {
+	if declared := fakeanswers.Status(fakeAnswers, row); declared != fake.status {
 		differences = append(differences, fmt.Sprintf("status: fakeAnswers declares %d for %s, the fake answers %d", declared, row, fake.status))
 	}
 	if !real.isJSON || !fake.isJSON {
 		differences = append(differences, fmt.Sprintf("body: the broker's is JSON %t, the fake's is JSON %t", real.isJSON, fake.isJSON))
 	} else {
-		if realCode, fakeCode := codeOf(real.body), codeOf(fake.body); realCode != fakeCode {
+		if realCode, fakeCode := fakecontract.RefusalCode(real.body), fakecontract.RefusalCode(fake.body); realCode != fakeCode {
 			differences = append(differences, fmt.Sprintf("code: the broker answers %q, the fake %q", realCode, fakeCode))
 		}
-		differences = append(differences, shapeDifferences("$", real.body, fake.body, "the broker", "the fake")...)
+		differences = append(differences, fakecontract.ShapeDifferences("$", real.body, fake.body, "the broker", "the fake", vocabularyMembers)...)
 	}
 	if len(differences) > 0 {
 		t.Errorf("%s %s: the fake answers otherwise than the broker:\n  %s\nthe broker: %d %s\nthe fake:   %d %s",
@@ -927,104 +924,12 @@ func compareWithTheBroker(t *testing.T, row string, c call, real, fake answer) {
 	}
 }
 
-// declaredStatus is the status fakeAnswers declares for the answer id.
-func declaredStatus(id string) int {
-	for _, a := range fakeAnswers {
-		if a.ID == id {
-			return a.Status
-		}
-	}
-	return 0
-}
-
-// codeOf is a refusal's code, "" for a body that names none.
-func codeOf(body any) string {
-	if object, ok := body.(map[string]any); ok {
-		if code, ok := object["code"].(string); ok {
-			return code
-		}
-	}
-	return ""
-}
-
-// shapeDifferences is each member at path or below it that one of a and b has and the other has
-// not, or that the two give values of different JSON types, named by its path ($.pending[0].kind),
-// and each member of vocabularyMembers whose strings differ. An empty list and one that lists
-// something differ. Otherwise each element of one list is held to the other's element at its
-// index, or to the other's last element past its end: a list's length is a value, as a string's
-// is, so two lists of one shape and of different lengths (the broker's eleven DPoP algorithms and
-// the fake's one) differ in nothing.
-func shapeDifferences(path string, a, b any, aName, bName string) []string {
-	if typeA, typeB := jsonType(a), jsonType(b); typeA != typeB {
-		return []string{fmt.Sprintf("%s: %s gives %s, %s gives %s", path, aName, typeA, bName, typeB)}
-	}
-	var differences []string
-	switch a := a.(type) {
-	case map[string]any:
-		b := b.(map[string]any)
-		names := make([]string, 0, len(a)+len(b))
-		for name := range a {
-			names = append(names, name)
-		}
-		for name := range b {
-			if _, both := a[name]; !both {
-				names = append(names, name)
-			}
-		}
-		slices.Sort(names)
-		for _, name := range names {
-			valueA, inA := a[name]
-			valueB, inB := b[name]
-			switch {
-			case !inB:
-				differences = append(differences, fmt.Sprintf("%s.%s: %s answers it (%s), %s does not", path, name, aName, jsonType(valueA), bName))
-			case !inA:
-				differences = append(differences, fmt.Sprintf("%s.%s: %s answers it (%s), %s does not", path, name, bName, jsonType(valueB), aName))
-			default:
-				differences = append(differences, shapeDifferences(path+"."+name, valueA, valueB, aName, bName)...)
-				if slices.Contains(vocabularyMembers, name) && jsonType(valueA) == "a string" && valueA != valueB {
-					differences = append(differences, fmt.Sprintf("%s.%s: %s answers %q, %s %q", path, name, aName, valueA, bName, valueB))
-				}
-			}
-		}
-	case []any:
-		b := b.([]any)
-		if (len(a) == 0) != (len(b) == 0) {
-			differences = append(differences, fmt.Sprintf("%s: %s lists %d, %s lists %d", path, aName, len(a), bName, len(b)))
-			break
-		}
-		for i := range max(len(a), len(b)) {
-			differences = append(differences, shapeDifferences(fmt.Sprintf("%s[%d]", path, i),
-				a[min(i, len(a)-1)], b[min(i, len(b)-1)], aName, bName)...)
-		}
-	}
-	return differences
-}
-
 // vocabularyMembers are the members whose value is a word of a closed set that a reader branches
 // on: a row's or a record's state and kind, a decision's event, and how a grant was granted. Their
-// values are held too, so a fake that lists an expired row before a pending one, or answers a
-// decided record in another state, differs.
+// values are held too (fakecontract.ShapeDifferences), so a fake that lists an expired row before
+// a pending one, or answers a decided record in another state, differs. A list's length is no
+// difference, so the broker's eleven DPoP algorithms and the fake's one differ in nothing.
 var vocabularyMembers = []string{"state", "kind", "event", "granted"}
-
-// jsonType is the JSON type of a value json.Unmarshal decoded into an any.
-func jsonType(value any) string {
-	switch value.(type) {
-	case nil:
-		return "null"
-	case bool:
-		return "a boolean"
-	case float64:
-		return "a number"
-	case string:
-		return "a string"
-	case []any:
-		return "an array"
-	case map[string]any:
-		return "an object"
-	}
-	return fmt.Sprintf("%T", value)
-}
 
 // capture is a file of testdata/answers: the real broker's status and its body, normalized.
 type capture struct {
@@ -1062,10 +967,10 @@ func compareWithTheCapture(t *testing.T, path string, real answer) {
 	if captured.Status != real.status {
 		differences = append(differences, fmt.Sprintf("status: the capture holds %d, the broker answers %d", captured.Status, real.status))
 	}
-	if capturedCode, realCode := codeOf(captured.Body), codeOf(real.body); capturedCode != realCode {
+	if capturedCode, realCode := fakecontract.RefusalCode(captured.Body), fakecontract.RefusalCode(real.body); capturedCode != realCode {
 		differences = append(differences, fmt.Sprintf("code: the capture holds %q, the broker answers %q", capturedCode, realCode))
 	}
-	differences = append(differences, shapeDifferences("$", captured.Body, real.body, "the capture", "the broker")...)
+	differences = append(differences, fakecontract.ShapeDifferences("$", captured.Body, real.body, "the capture", "the broker", vocabularyMembers)...)
 	if len(differences) > 0 {
 		t.Errorf("the broker's answer is not the shape of %s:\n  %s\nthe broker: %d %s", path, strings.Join(differences, "\n  "), real.status, bytes.TrimSpace(real.raw))
 	}

@@ -4,13 +4,12 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/fakehttp"
 )
 
 // PendingRequest is one row of PUT /__fixture/pending: a credential request as GET /v1/pending
@@ -90,31 +89,31 @@ func (f *Fake) fixture(r request) (reply, bool) {
 		if refused, ok := readControlBody(r, &rows); !ok {
 			return refused, true
 		}
-		f.state.pending, f.state.dismissals = orEmpty(rows), []wire.DismissResponse{}
+		f.state.pending, f.state.dismissals = fakehttp.OrEmpty(rows), []wire.DismissResponse{}
 	case r.Method == http.MethodPut && r.path == "/__fixture/grants":
 		var rows []Grant
 		if refused, ok := readControlBody(r, &rows); !ok {
 			return refused, true
 		}
-		f.state.grants = orEmpty(rows)
+		f.state.grants = fakehttp.OrEmpty(rows)
 	case r.Method == http.MethodPut && r.path == "/__fixture/launcher-credentials":
 		var rows []LauncherCredential
 		if refused, ok := readControlBody(r, &rows); !ok {
 			return refused, true
 		}
-		f.state.launcherCredentials = orEmpty(rows)
+		f.state.launcherCredentials = fakehttp.OrEmpty(rows)
 	case r.Method == http.MethodPut && r.path == "/__fixture/machine-logins":
 		var rows []MachineLogin
 		if refused, ok := readControlBody(r, &rows); !ok {
 			return refused, true
 		}
-		f.state.machineLogins = orEmpty(rows)
+		f.state.machineLogins = fakehttp.OrEmpty(rows)
 	case r.Method == http.MethodPut && r.path == "/__fixture/signins":
 		var rows []SignIn
 		if refused, ok := readControlBody(r, &rows); !ok {
 			return refused, true
 		}
-		f.state.signIns = orEmpty(rows)
+		f.state.signIns = fakehttp.OrEmpty(rows)
 	case r.Method == http.MethodGet && r.path == "/__fixture/decisions":
 		return reply{http.StatusOK, f.state.decisions}, true
 	case r.Method == http.MethodPut && r.path == "/__fixture/device-grant":
@@ -139,32 +138,14 @@ func (f *Fake) fixture(r request) (reply, bool) {
 	return done, true
 }
 
-// readControlBody decodes r's body, one JSON value, into into with unknown members refused, and
-// answers 400 INVALID_FIXTURE naming the route and what did not decode (an unknown member by its
-// name) when it does not. encoding/json matches a member's name to a field's without regard to
-// case, so a member that differs from a known one in case alone is read as that one.
+// readControlBody decodes r's body, one JSON value, into into with unknown members refused
+// (fakehttp.DecodeOne), and answers 400 INVALID_FIXTURE naming the route and what did not decode
+// (an unknown member by its name) when it does not.
 func readControlBody(r request, into any) (reply, bool) {
-	decoder := json.NewDecoder(bytes.NewReader(r.body))
-	decoder.DisallowUnknownFields()
-	err := decoder.Decode(into)
-	if err == nil {
-		if _, next := decoder.Token(); !errors.Is(next, io.EOF) {
-			err = errors.New("the body holds more than one JSON value")
-		}
-	}
-	if err != nil {
+	if err := fakehttp.DecodeOne(r.body, into); err != nil {
 		return refusal(http.StatusBadRequest, "INVALID_FIXTURE", r.Method+" "+r.path+": "+err.Error()), false
 	}
 	return reply{}, true
-}
-
-// orEmpty is rows, or an empty list for a body of null, so every list the fake answers is a JSON
-// array.
-func orEmpty[T any](rows []T) []T {
-	if rows == nil {
-		return []T{}
-	}
-	return rows
 }
 
 // TokenPrefix starts every access token the fake mints (Token): POST /v1/oauth/introspect answers
@@ -195,18 +176,13 @@ func (f *Fake) introspection(token string) oauthwire.Introspection {
 	if !minted {
 		return oauthwire.Introspection{}
 	}
-	// fake-broker-token.ts decodes with Buffer, which takes padding, so the fake takes it too.
+	// A token minted with base64's padding decodes too: the padding is trimmed before the decode.
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(encoded, "="))
 	if err != nil {
 		return oauthwire.Introspection{}
 	}
 	var answer oauthwire.Introspection
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&answer); err != nil {
-		return oauthwire.Introspection{}
-	}
-	if _, next := decoder.Token(); !errors.Is(next, io.EOF) {
+	if err := fakehttp.DecodeOne(raw, &answer); err != nil {
 		return oauthwire.Introspection{}
 	}
 	return answer

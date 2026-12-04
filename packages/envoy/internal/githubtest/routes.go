@@ -13,14 +13,14 @@ import (
 	"time"
 )
 
-// The App the fake's installations belong to: its slug, as fake-github.ts answered it, and its
-// id, which GitHub's installation answers carry (fakeAppID) and fake-github.ts's did not.
+// The App the fake's installations belong to: its slug and its numeric app_id, both carried by
+// GitHub's installation answers (testdata/captured/openapi/installation.json).
 const (
 	fakeAppSlug = "dispatch-e2e"
 	fakeAppID   = 1
 )
 
-// The values fake-github.ts answered for a member a seed leaves out.
+// Default values answered for members a seed leaves out.
 const (
 	githubActionsAppID  = 15368
 	defaultUpdatedAt    = "2026-01-01T00:00:00Z"
@@ -139,9 +139,8 @@ func permissionsOf(repo FakeRepo) permissions {
 	return permissions{Actions: repo.Actions, Contents: repo.Contents, PullRequests: repo.PullRequests}
 }
 
-// installation is GET /repos/{owner}/{repo}/installation's answer, as far as Dispatch reads it.
-// GitHub's answer carries app_id, which Dispatch decodes (githubapp.Installation), and
-// fake-github.ts's did not; the fake takes GitHub's.
+// installation is GET /repos/{owner}/{repo}/installation's answer, as far as Dispatch reads it
+// (githubapp.Installation, including app_id).
 type installation struct {
 	AppID       int64       `json:"app_id"`
 	AppSlug     string      `json:"app_slug"`
@@ -165,8 +164,8 @@ type account struct {
 
 // installations is GET /app/installations's answer: one item per distinct installation the seed
 // names, in the order each first appears, with the permissions of the last repository seeded
-// with it, as fake-github.ts's Map of them held them. The fake pages nothing: one page holds
-// every installation, which a client asking for 100 a page reads as the last.
+// with it. The fake pages nothing: one page holds every installation, which a client asking for
+// 100 a page reads as the last.
 func (f *Fake) installations() []listedInstallation {
 	var order []int64
 	last := map[int64]FakeRepo{}
@@ -191,8 +190,8 @@ type accessToken struct {
 	Token     string `json:"token"`
 }
 
-// installationRepositories is GET /installation/repositories's answer. GitHub's carries
-// total_count, which fake-github.ts's did not; the fake takes GitHub's.
+// installationRepositories is GET /installation/repositories's answer, carrying total_count as
+// GitHub's answer does (testdata/captured/installation-repositories.json).
 type installationRepositories struct {
 	Repositories []repositoryName `json:"repositories"`
 	TotalCount   int              `json:"total_count"`
@@ -203,9 +202,8 @@ type repositoryName struct {
 }
 
 // installationRepositories answers the repositories of the installation the request's token
-// names, the number after "Bearer ghs_fake_" read as JavaScript's Number reads it (jsNumber), as
-// fake-github.ts read it: a token that names none, or no seeded installation, lists none. The
-// fake pages nothing.
+// names, the number after "Bearer ghs_fake_" read as JavaScript's Number reads it (jsNumber): a
+// token that names none, or no seeded installation, lists none. The fake pages nothing.
 func (f *Fake) installationRepositories(r request) installationRepositories {
 	installationID := math.NaN()
 	if header, ok := r.Header["Authorization"]; ok && len(header) > 0 {
@@ -221,9 +219,8 @@ func (f *Fake) installationRepositories(r request) installationRepositories {
 	return answer
 }
 
-// searchAnswer is POST /graphql's answer to any query: a search that found nothing. GitHub
-// answers an empty search's endCursor null (captured), where fake-github.ts answered ""; the fake
-// takes GitHub's.
+// searchAnswer is POST /graphql's answer to any query: a search that found nothing, with
+// endCursor null as GitHub answers an empty search (testdata/captured/graphql-search-empty.json).
 type searchAnswer struct {
 	Data struct {
 		Search struct {
@@ -547,7 +544,7 @@ type treeEntry struct {
 // named blob-<name>. Any other directory, as a repository without the directory, is GitHub's 404.
 func tree(repo seededRepo, seeded bool, escaped string) written {
 	treeish, err := url.PathUnescape(escaped)
-	// fake-github.ts took the part after the first ":" up to a second one, if any.
+	// Take the path segment after the first ":" up to a second one, if any.
 	parts := strings.Split(treeish, ":")
 	if !seeded || err != nil || len(parts) < 2 || parts[1] != architectureDir {
 		return notFound()
@@ -568,8 +565,7 @@ type blobContent struct {
 }
 
 // blob answers GET /repos/{owner}/{repo}/git/blobs/blob-<name>: the seeded file of that name,
-// base64-encoded, the name as the path carries it, percent-encoding kept, as fake-github.ts read
-// it.
+// base64-encoded, the name as the path carries it with percent-encoding kept.
 func blob(repo seededRepo, seeded bool, name string) written {
 	if !seeded || repo.repo.Files == nil {
 		return notFound()
@@ -600,9 +596,9 @@ func (f *Fake) repository(r request, repo seededRepo, seeded bool, fullName stri
 	return jsonAnswer(http.StatusOK, repositoryAnswer{DefaultBranch: orDefault(repo.repo.DefaultBranch, "main"), FullName: fullName})
 }
 
-// page is GitHub's page of a list, as fake-github.ts took it: per_page (30 when left out, at most
-// 100) items from page page (1 when left out), each read as JavaScript's Number reads it
-// (jsNumber) and the page cut as Array.prototype.slice cuts one (sliceIndex).
+// page is GitHub's page of a list: per_page (30 when left out, at most 100) items from page
+// (1 when left out), each read as JavaScript's Number reads it (jsNumber) and the page cut as
+// Array.prototype.slice cuts one (sliceIndex).
 func page[T any](items []T, query url.Values) []T {
 	perPage, pageNumber := 30.0, 1.0
 	if values, ok := query["per_page"]; ok {

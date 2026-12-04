@@ -6,19 +6,19 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"slices"
 	"strconv"
+
+	"github.com/sjawhar/envoy/internal/fakehttp"
 )
 
 // FakeRepo is one repository of PUT /__fixture/repos, whose body is a JSON object of them keyed by
 // "owner/repo", as e2e/fake-github-helpers.ts writes it: a repository the fake's App is installed
-// on, unless installation_missing says otherwise. A member left out answers as fake-github.ts
-// answered it: the GitHub value of a repository that has none.
+// on, unless installation_missing says otherwise. A member left out answers the GitHub default for
+// a repository that has none.
 type FakeRepo struct {
 	// Contents, Actions and PullRequests are the permissions the installation reports for the
 	// repository ("read", "write", "none"), in both installation answers; one left out is not
@@ -114,9 +114,8 @@ type CheckRunOutput struct {
 // (FakeRepo.CheckRunFaults), one of two: {"status": <n>} answers that status with GitHub's error
 // body, and {"hold": true} holds the read open until a reseed (PUT /__fixture/repos) or Close
 // releases it, when it answers as it would have, or until its caller goes away, when it answers
-// nothing (plan.md, decision 12). fake-github.ts's hold_ms, a wait of a fixed time, is gone: a
-// body naming it is refused, as every member the fake does not know is. Every such read is
-// counted (GET /__fixture/requests).
+// nothing. Any other member (such as a fixed-duration delay) is refused, as every member the fake
+// does not know is. Every such read is counted (GET /__fixture/requests).
 type FakeCheckRunFault struct {
 	Status *int `json:"status,omitempty"`
 	Hold   bool `json:"hold,omitempty"`
@@ -131,11 +130,11 @@ type FakeWorkflowRun struct {
 	Name         string `json:"name"`
 }
 
-// FakeFiles is FakeRepo.Files: file names and their contents, in the order fake-github.ts's
-// JavaScript object held them, which is the order of the seed's members but for an array index
-// ("0", "10"), each of which comes first, ascending (jsPropertyOrder). That order is part of the
-// commit the files derive and of the tree read's order, so it is kept. A name given twice keeps
-// its first place and its last value, as JSON.parse keeps them.
+// FakeFiles is FakeRepo.Files: file names and their contents, in JavaScript object property order,
+// which is the order of the seed's members but for an array index ("0", "10"), each of which comes
+// first, ascending (jsPropertyOrder). That order is part of the commit the files derive and of the
+// tree read's order, so it is kept. A name given twice keeps its first place and its last value,
+// as JSON.parse keeps them.
 type FakeFiles struct {
 	names    []string
 	contents map[string]string
@@ -151,7 +150,7 @@ func (f *FakeFiles) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// MarshalJSON is the files as fake-github.ts's JSON.stringify wrote them (jsStringify).
+// MarshalJSON is the files as JavaScript's JSON.stringify writes them (jsStringify).
 func (f *FakeFiles) MarshalJSON() ([]byte, error) {
 	return f.jsStringify(), nil
 }
@@ -159,7 +158,7 @@ func (f *FakeFiles) MarshalJSON() ([]byte, error) {
 // jsStringify is JavaScript's JSON.stringify of the files, byte for byte: each name and its
 // content in order, each string quoted as JSON.stringify quotes one (writeJSString), and {} for
 // none. A string a seed wrote with a lone surrogate escape decodes to U+FFFD in Go, so only such
-// a string hashes otherwise than in fake-github.ts.
+// a string hashes differently from JavaScript's JSON.stringify.
 func (f *FakeFiles) jsStringify() []byte {
 	var b bytes.Buffer
 	b.WriteByte('{')
@@ -210,9 +209,8 @@ func writeJSString(b *bytes.Buffer, s string) {
 	b.WriteByte('"')
 }
 
-// commitFor is the repository's one commit: the SHA-1, in hex, of its files as JSON.stringify
-// writes them, as fake-github.ts derived it, so every row that read a commit from that fake reads
-// the same one from this.
+// commitFor is the repository's one commit: the SHA-1, in hex, of its files as JavaScript's
+// JSON.stringify writes them (jsStringify).
 func commitFor(files *FakeFiles) string {
 	sum := sha1.Sum(files.jsStringify())
 	return hex.EncodeToString(sum[:])
@@ -289,14 +287,14 @@ func (f *Fake) fixture(r request) (written, bool) {
 // both installation lists. A check-runs fault that names neither or both of its two forms, or a
 // status no HTTP answer has, is refused too.
 func decodeRepos(body []byte) ([]seededRepo, error) {
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	repos, err := decodeOrdered[FakeRepo](decoder)
+	var repos ordered[FakeRepo]
+	err := fakehttp.DecodeOneWith(body, func(decoder *json.Decoder) error {
+		var decodeErr error
+		repos, decodeErr = decodeOrdered[FakeRepo](decoder)
+		return decodeErr
+	})
 	if err != nil {
 		return nil, err
-	}
-	if _, next := decoder.Token(); !errors.Is(next, io.EOF) {
-		return nil, errors.New("the body holds more than one JSON value")
 	}
 	seeded := make([]seededRepo, 0, len(repos.names))
 	for _, name := range repos.names {
