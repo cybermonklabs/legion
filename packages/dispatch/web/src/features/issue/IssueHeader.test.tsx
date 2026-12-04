@@ -16,6 +16,7 @@ import {
 } from "../../__tests__/input-method-keys";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { classTokens, sizingUtilities, stopBefore } from "../../__tests__/pill-shape-utilities";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { api, type WriteBounds } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
@@ -27,6 +28,7 @@ import type {
   UserIssueState,
   UserState,
 } from "../../api/types";
+import { pillClassName } from "../../components/Pill";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { patchAnswer } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
@@ -312,6 +314,51 @@ test("an Escape that ends an IME composition in Safari, at keyCode 229, keeps th
     }
   } finally {
     unmount();
+  }
+});
+
+// The route and the parent are controls in the selected label's pill (INFRA-7677's census rows
+// 45 and 46): each stays a button with its name, Tab reaches it from Details' stop before it,
+// the route draws the pill that wraps, since a route can be long, and the parent the one-line
+// pill, each with no padding, font size or line height of its own over it, and each keeps its
+// 44 px touch target.
+test("the route button keeps its name and focus and takes the selected-label pill that wraps", async () => {
+  const { unmount, user } = header();
+  try {
+    const details = await openIssueDetails(user);
+    const route = await within(details).findByRole("button", {
+      name: "Messages default to no route",
+    });
+    expect(route.tagName).toBe("BUTTON");
+    act(() => stopBefore(details, route).focus());
+    await user.tab();
+    expect(document.activeElement).toBe(route);
+    const shape = pillClassName("selected-label", false, true);
+    expect(route).toHaveClass(...classTokens(shape));
+    expect(sizingUtilities(route.className)).toEqual(sizingUtilities(shape));
+    expect(route).toHaveClass("min-h-11");
+  } finally {
+    unmount();
+    window.localStorage.removeItem(ALICE_DETAILS_KEY);
+  }
+});
+
+test("the parent button keeps its name and focus and takes the selected-label pill", async () => {
+  const { unmount, user } = header();
+  try {
+    const details = await openIssueDetails(user);
+    const parent = await within(details).findByRole("button", { name: "None, set parent issue" });
+    expect(parent.tagName).toBe("BUTTON");
+    act(() => stopBefore(details, parent).focus());
+    await user.tab();
+    expect(document.activeElement).toBe(parent);
+    const shape = pillClassName("selected-label");
+    expect(parent).toHaveClass(...classTokens(shape));
+    expect(sizingUtilities(parent.className)).toEqual(sizingUtilities(shape));
+    expect(parent).toHaveClass("min-h-11");
+  } finally {
+    unmount();
+    window.localStorage.removeItem(ALICE_DETAILS_KEY);
   }
 });
 

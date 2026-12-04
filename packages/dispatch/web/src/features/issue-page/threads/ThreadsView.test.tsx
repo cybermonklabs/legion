@@ -7,6 +7,9 @@ import { http } from "msw";
 
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
+import { sizingUtilities } from "../../../__tests__/pill-shape-utilities";
+import { pagePillShapeClassName } from "../../../components/Chip";
+import { CONTROL } from "../../../components/control-names";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
@@ -118,6 +121,46 @@ describe("the widths (R2)", () => {
       window.restore();
     }
   });
+});
+
+// #3729 draws the four choices over the list with `Chip` in the page's pill (INFRA-7677's census
+// row 34): each stays a toggle button named by its word alone, Tab reaches the first from the
+// control before the view and each next one from the one before it, one is pressed at a time and
+// a press moves it, and each draws the page's pill's padding, font size and line height and
+// nothing of its own over them.
+test("each thread choice keeps its name, Tab, pressed state and Chip shape", async () => {
+  const window = stubWindow(DESKTOP_WIDTH);
+  answerThreads();
+  const drawn = drawThreads(listPath);
+  // The choices are the view's first stop; the page draws its header before the view, so a
+  // button before it stands for the header's last control.
+  const header = document.createElement("button");
+  header.textContent = "Before the view";
+  drawn.view.container.before(header);
+  const user = userEvent.setup();
+  try {
+    await waitFor(() => expect(rows().length, "the list draws no row").toBe(20));
+    const choices = (["mine", "waiting", "all", "agents"] as const).map((choice) =>
+      screen.getByRole("button", { name: THREADS_WORDS.choices[choice] })
+    );
+    act(() => header.focus());
+    for (const choice of choices) {
+      expect(choice.tagName).toBe("BUTTON");
+      await user.tab();
+      expect(document.activeElement).toBe(choice);
+      expect(choice).toHaveAttribute("data-control", CONTROL.chip);
+      expect(sizingUtilities(choice.className)).toEqual(sizingUtilities(pagePillShapeClassName));
+    }
+    const pressed = () => choices.map((choice) => choice.getAttribute("aria-pressed"));
+    expect(pressed()).toEqual(["false", "false", "true", "false"]);
+    const [mine] = choices;
+    if (mine !== undefined) await user.click(mine);
+    await waitFor(() => expect(pressed()).toEqual(["true", "false", "false", "false"]));
+  } finally {
+    header.remove();
+    drawn.done();
+    window.restore();
+  }
 });
 
 describe("load, failure, an older build and empty", () => {

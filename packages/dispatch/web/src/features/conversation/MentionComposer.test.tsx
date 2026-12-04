@@ -23,6 +23,7 @@ import {
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { classTokens, sizingUtilities } from "../../__tests__/pill-shape-utilities";
 import {
   architectureTree,
   issueCollaborators,
@@ -40,6 +41,7 @@ import type {
   ItemBlocks,
   Message,
 } from "../../api/types";
+import { pillWrapShapeClassName } from "../../components/Pill";
 import { useSending } from "../../hooks/useSending";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentText } from "../refs/AgentName";
@@ -432,6 +434,31 @@ test("a person named in the draft gets no pill, and a reference with a page gets
     const pill = within(pills).getByRole("link", { name: CORE_2.name });
     expect(pill.querySelector("svg[data-status-glyph]")).toHaveAttribute("aria-label", "Todo");
     expect(pill.textContent?.trim()).toBe("CORE-2");
+  } finally {
+    view.unmount();
+  }
+});
+
+// A reference pill is a link in the pill's shape (INFRA-7677's census row 21): it stays a link
+// named as its reference reads, Tab reaches it from the draft, and it draws the shared pill that
+// wraps (`pillWrapShapeClassName`), since a reference's words can be long, with no padding, font
+// size or line height of its own over it.
+test("a draft's reference pill stays a link, keeps its focus and takes the wrapping shape", async () => {
+  const user = userEvent.setup();
+  const { view } = renderComposer();
+
+  try {
+    const field = screen.getByLabelText("Comment");
+    await user.click(field);
+    await user.paste("[@Alice](dispatch://person/alice@example.com) and dispatch://CORE-2");
+    const pills = await screen.findByRole("region", { name: "References" });
+    const pill = await within(pills).findByRole("link", { name: CORE_2.name });
+    expect(pill.tagName).toBe("A");
+    act(() => field.focus());
+    await user.tab();
+    expect(document.activeElement).toBe(pill);
+    expect(pill).toHaveClass(...classTokens(pillWrapShapeClassName()));
+    expect(sizingUtilities(pill.className)).toEqual(sizingUtilities(pillWrapShapeClassName()));
   } finally {
     view.unmount();
   }

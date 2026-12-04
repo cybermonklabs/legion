@@ -21,6 +21,7 @@ import { pickIn, pickRepo } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
+import { classTokens, sizingUtilities, stopBefore } from "../../__tests__/pill-shape-utilities";
 import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
@@ -44,6 +45,7 @@ import type {
   UserIssueState,
   Version,
 } from "../../api/types";
+import { pillShapeClassName } from "../../components/Pill";
 import type { ConnectionCallbacks } from "../doc/connection";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
@@ -1000,6 +1002,65 @@ test("IssuePage hides the Subscribed agents header when there are no subscribers
     await waitFor(() =>
       expect(screen.queryByRole("region", { name: "Subscribed agents" })).not.toBeInTheDocument()
     );
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+// Subscribers is a disclosure in the pill's shape (INFRA-7677's census row 41): it stays a button
+// named by its word and its count, Tab reaches it from Details' control before it, a press opens
+// what it discloses, it draws the shared one-line pill (`pillShapeClassName`) with no padding,
+// font size or line height of its own over it, and it keeps its 44 px touch target below `md`.
+test("Subscribers keeps its name, focus and expanded state and takes the pill shape", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue, [], [subscriber("0123456789abcdef", "Planner")]);
+  const view = renderIssuePage();
+
+  try {
+    const details = await openIssueDetails(user);
+    const toggle = await within(details).findByRole("button", { name: "Subscribers: 1" });
+    expect(toggle.tagName).toBe("BUTTON");
+    act(() => stopBefore(details, toggle).focus());
+    await user.tab();
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await user.keyboard("{Enter}");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveClass(...classTokens(pillShapeClassName));
+    expect(sizingUtilities(toggle.className)).toEqual(sizingUtilities(pillShapeClassName));
+    expect(toggle).toHaveClass("min-h-11");
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+// Referenced by is a disclosure in the pill's shape (INFRA-7677's census row 42): it stays a
+// button named by its words and its count, Tab reaches it from Subscribers, a press opens the
+// panel it names, it draws the shared one-line pill (`pillShapeClassName`) with no padding, font
+// size or line height of its own over it, and it keeps its 44 px touch target below `md`.
+test("Referenced by keeps its name, focus, expanded state and panel and takes the pill shape", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage({ ...issue, referenced_by_count: 2 });
+  const view = renderIssuePage();
+
+  try {
+    const details = await openIssueDetails(user);
+    const toggle = within(details).getByRole("button", { name: "Referenced by (2)" });
+    expect(toggle.tagName).toBe("BUTTON");
+    act(() => stopBefore(details, toggle).focus());
+    await user.tab();
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const panel = toggle.getAttribute("aria-controls");
+    expect(panel).not.toBeNull();
+    await user.keyboard("{Enter}");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(document.getElementById(panel ?? "")).not.toBeNull();
+    expect(toggle).toHaveClass(...classTokens(pillShapeClassName));
+    expect(sizingUtilities(toggle.className)).toEqual(sizingUtilities(pillShapeClassName));
+    expect(toggle).toHaveClass("min-h-11");
   } finally {
     view.unmount();
     restore();
@@ -3374,6 +3435,53 @@ test("IssuePage lets a human move a Todo issue to In progress", async () => {
   } finally {
     view.unmount();
     patchIssue.mockRestore();
+    restore();
+  }
+});
+
+// The header's Status: with #3729 its trigger is a button inside a bordered span (INFRA-7677's
+// census row 43). The trigger keeps its name, its place in the header's Tab order and its
+// expanded state, and the span around it keeps the 44 px touch target below `md`.
+test("the status trigger keeps its span, name, Tab and expanded state", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const view = renderIssuePage();
+
+  try {
+    const trigger = await findStatusTrigger();
+    expect(trigger.tagName).toBe("BUTTON");
+    expect(trigger).toHaveAccessibleName("Status Todo");
+    act(() => stopBefore(screen.getByTestId("issue-header"), trigger).focus());
+    await user.tab();
+    expect(document.activeElement).toBe(trigger);
+    const span = screen.getByTestId("issue-state").firstElementChild;
+    expect(span?.tagName).toBe("SPAN");
+    expect(span).toContainElement(trigger);
+    expect(span).toHaveClass("min-h-11");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await user.keyboard("{Enter}");
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+// The trigger holds the Status's padding, so it is the element that draws the pill: the shared
+// one-line pill (`pillShapeClassName`), with no padding, font size or line height of its own over
+// it (INFRA-7677's census row 43).
+test("the status trigger takes the pill shape", async () => {
+  const restore = stubIssuePage(issue);
+  const view = renderIssuePage();
+
+  try {
+    const trigger = await findStatusTrigger();
+    expect(trigger.tagName).toBe("BUTTON");
+    expect(trigger).toHaveAccessibleName("Status Todo");
+    expect(trigger).toHaveClass(...classTokens(pillShapeClassName));
+    expect(sizingUtilities(trigger.className)).toEqual(sizingUtilities(pillShapeClassName));
+  } finally {
+    view.unmount();
     restore();
   }
 });

@@ -9,8 +9,10 @@ import {
 } from "../../__tests__/before-effects";
 import { jump, onFakeClock, realClock, settle } from "../../__tests__/fake-clock";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
+import { classTokens, sizingUtilities, stopBefore } from "../../__tests__/pill-shape-utilities";
 import { userOnFakeClock } from "../../__tests__/user";
 import { createApiClient, priorityPatchRequest } from "../../api/client";
+import { pillClassName } from "../../components/Pill";
 import type { WriteAnswer } from "./field-arrival";
 import { InPlaceField, SAVE_AFTER_MS } from "./InPlaceField";
 
@@ -72,6 +74,35 @@ test("a text written elsewhere replaces what a field the reader is not holding s
     "Written elsewhere"
   );
   view.unmount();
+});
+
+// A field drawn as a chip (`closed="chip"`, as the priority's page draws its owner) is a control
+// in the selected label's pill (INFRA-7677's census row 53): it stays a button named by the
+// field's name and its text, Tab reaches it from the stop before it, it draws the selected
+// label's pill that wraps, since a text can be long, with no padding, font size or line height of
+// its own over it, and it keeps its 44 px touch target below `sm`. The button before it stands
+// for the page's title before the chip.
+test("a field drawn as a chip keeps its name and focus and takes the selected-label pill that wraps", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <>
+      <button type="button">Before the chip</button>
+      <InPlaceField closed="chip" label="Title" onSave={() => {}} value="Old name" />
+    </>
+  );
+  try {
+    const chip = within(view.container).getByRole("button", { name: "Title Old name" });
+    expect(chip.tagName).toBe("BUTTON");
+    act(() => stopBefore(view.container, chip).focus());
+    await user.tab();
+    expect(document.activeElement).toBe(chip);
+    const shape = pillClassName("selected-label", false, true);
+    expect(chip).toHaveClass(...classTokens(shape));
+    expect(sizingUtilities(chip.className)).toEqual(sizingUtilities(shape));
+    expect(chip).toHaveClass("min-h-11");
+  } finally {
+    view.unmount();
+  }
 });
 
 // The rest and the leaving are each a moment of their own here: the clock is held, so the rest

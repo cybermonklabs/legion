@@ -8,11 +8,13 @@ import { MemoryRouter } from "react-router-dom";
 import { realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { textBoxes } from "../../__tests__/list-picks";
+import { classTokens, sizingUtilities, stopBefore } from "../../__tests__/pill-shape-utilities";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Issue, Priorities, PriorityRow } from "../../api/types";
+import { pillClassName } from "../../components/Pill";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { ANSWER_LINES, CONTROL_LABELS } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -574,6 +576,57 @@ test.each([
       queryClient.clear();
       listPriorities.mockRestore();
       patchIssue.mockRestore();
+    }
+  }
+);
+
+// Inside `NoTooltips` the picker's trigger is a control in the page label's pill (INFRA-7677's
+// census row 54): it stays a button with its name, Tab reaches it from the stop before it, a press
+// opens its list, it draws the page label's pill (`pillClassName("label", true, false)`) with no
+// padding, font size or line height of its own over it, and it keeps its 44 px touch target below
+// `md`. A button before the line stands for the header's control before it, since the trigger of a
+// line that advances none is the line's first stop.
+test.each([
+  ["advancing one", [{ id: "evals-now", inherited: false }], "Edit priorities"],
+  ["advancing none", [], "Add a priority to CORE-9"],
+] as const)(
+  "the priority picker's trigger inside NoTooltips keeps its name and focus and takes the page label pill (%s)",
+  async (_case, advances, name) => {
+    const user = userEvent.setup();
+    const listPriorities = spyOn(api, "listPriorities").mockResolvedValue(body);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <NoTooltips>
+            <button type="button">Before the line</button>
+            <IssuePriorityLine
+              disabled={false}
+              inRow
+              issue={{ advances: [...advances], advances_revision: REVISION, key: "CORE-9" }}
+            />
+          </NoTooltips>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const trigger = await within(view.container).findByRole("button", { name });
+      expect(trigger.tagName).toBe("BUTTON");
+      act(() => stopBefore(view.container, trigger).focus());
+      await user.tab();
+      expect(document.activeElement).toBe(trigger);
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+      await user.keyboard("{Enter}");
+      await screen.findByRole("listbox", { name: "Priorities options" });
+      expect(trigger).toHaveAttribute("aria-expanded", "true");
+      const shape = pillClassName("label", true, false);
+      expect(trigger).toHaveClass(...classTokens(shape));
+      expect(sizingUtilities(trigger.className)).toEqual(sizingUtilities(shape));
+      expect(trigger).toHaveClass("min-h-11");
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      listPriorities.mockRestore();
     }
   }
 );

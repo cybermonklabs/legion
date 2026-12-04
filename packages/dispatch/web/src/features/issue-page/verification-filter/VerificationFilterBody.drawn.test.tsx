@@ -15,9 +15,12 @@ import { MemoryRouter } from "react-router-dom";
 
 import { countEngineParses, displayTree } from "../../../__tests__/display-trees";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
+import { sizingUtilities } from "../../../__tests__/pill-shape-utilities";
 import { api } from "../../../api/client";
 import { issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
 import type { Actor, CheckBlock, IssueCheckResults, IssueCoverage } from "../../../api/types";
+import { pagePillShapeClassName } from "../../../components/Chip";
+import { CONTROL } from "../../../components/control-names";
 import { shortCommit } from "../../../lib/commits";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -1119,6 +1122,48 @@ test("a chip draws the statements in one state alone, and pressing it again draw
     await user.click(metChip as Element);
     expect(view.container.querySelectorAll("[data-verification-card]")).toHaveLength(2);
     expect(metChip?.getAttribute("aria-pressed")).toBe("false");
+  } finally {
+    view.unmount();
+  }
+});
+
+// #3729 draws the chips of the picture with `Chip` in the page's pill, with the host's hook
+// (INFRA-7677's census row 36): each stays a toggle button named by its word and its count, Tab
+// reaches All from the issue's row that holds the chips and Met after it, a press moves the
+// pressed state, each keeps its `data-verification-chip`, and each draws the page's pill's
+// padding, font size and line height and nothing of its own over them.
+test("each verification chip keeps its name, Tab, pressed state, hook and Chip shape", async () => {
+  const user = userEvent.setup();
+  const met = passing("c-one");
+  const failed = failing("c-two");
+  const view = drawBody(
+    [
+      statementNode("r1", "Every check of this one passed.", [checkNode(met)]),
+      statementNode("r2", "One check of this one failed.", [checkNode(failed)]),
+    ],
+    [met, failed]
+  );
+  try {
+    const all = view.getByRole("button", { name: `${VERIFICATION_WORDS.all} 2` });
+    const metChip = view.getByRole("button", { name: `${VERIFICATION_WORDS.states.met} 1` });
+    act(() => view.container.querySelector<HTMLElement>("[data-verification-issue]")?.focus());
+    for (const [chip, hook, pressed] of [
+      [all, "all", "true"],
+      [metChip, "met", "false"],
+    ] as const) {
+      expect(chip.tagName).toBe("BUTTON");
+      await user.tab();
+      expect(document.activeElement).toBe(chip);
+      expect(chip).toHaveAttribute("aria-pressed", pressed);
+      expect(chip).toHaveAttribute("data-verification-chip", hook);
+      expect(chip).toHaveAttribute("data-control", CONTROL.chip);
+      expect(sizingUtilities(chip.className)).toEqual(sizingUtilities(pagePillShapeClassName));
+    }
+    await user.keyboard("{Enter}");
+    expect([all.getAttribute("aria-pressed"), metChip.getAttribute("aria-pressed")]).toEqual([
+      "false",
+      "true",
+    ]);
   } finally {
     view.unmount();
   }

@@ -1,15 +1,17 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the form's own submit
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { classTokens, sizingUtilities, stopBefore } from "../../__tests__/pill-shape-utilities";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Artifact, ArtifactUploadResponse } from "../../api/types";
+import { pillShapeClassName } from "../../components/Pill";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { DocumentList } from "./DocumentList";
@@ -85,6 +87,30 @@ test("Documents requests unlinked project artifacts and links a document to its 
       "/projects/CORE/documents/design-notes"
     );
     expect(listProjectArtifacts).toHaveBeenCalledWith("CORE", true);
+  } finally {
+    view.unmount();
+    listProjectArtifacts.mockRestore();
+  }
+});
+
+// A document's issue key is a link in the pill's shape (INFRA-7677's census row 55): it stays a
+// link named by the key, Tab reaches it from the row's control before it, and it draws the shared
+// one-line pill (`pillShapeClassName`) with no padding, font size or line height of its own over
+// it.
+test("a document's issue link keeps its name and focus and takes the pill shape", async () => {
+  const user = userEvent.setup();
+  const { listProjectArtifacts, view } = renderList([document({ issue_key: "CORE-1" })]);
+
+  try {
+    const row = await screen.findByRole("listitem", { name: /Design notes/ });
+    const issue = within(row).getByRole("link", { name: "CORE-1" });
+    expect(issue.tagName).toBe("A");
+    act(() => stopBefore(row, issue).focus());
+    await user.tab();
+    // The file's `document` is its fixture, so the focus is read off the link itself.
+    expect(issue).toHaveFocus();
+    expect(issue).toHaveClass(...classTokens(pillShapeClassName));
+    expect(sizingUtilities(issue.className)).toEqual(sizingUtilities(pillShapeClassName));
   } finally {
     view.unmount();
     listProjectArtifacts.mockRestore();

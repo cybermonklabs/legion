@@ -1,13 +1,23 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
-import { createElement, Fragment, type ReactElement, type ReactNode, useEffect } from "react";
+import userEvent from "@testing-library/user-event";
+import {
+  createElement,
+  Fragment,
+  type ReactElement,
+  type ReactNode,
+  useEffect,
+  useState,
+} from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { classTokens, sizingUtilities } from "../../__tests__/pill-shape-utilities";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Actor } from "../../api/types";
+import { pagePillShapeClassName } from "../../components/Chip";
 import { KEY } from "../decision-card/decision-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PublishedReferenceNames, ReferenceNamesProvider } from "../refs/reference-names";
@@ -340,6 +350,55 @@ test("a list drawn again after the focus left the outline marks the entry holdin
       within(view.container).getByRole("button", { name: CONTROL_LABELS.focus_branch }).click()
     );
     expect(branches, "Focus branch did not draw the thread's branch").toEqual(["comment-mine"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+/** The Contents list over `nested` whose Focus branch is on or off as its last press left it, as
+ *  the slot holds it. */
+function FocusBranchList(): ReactNode {
+  const [focusBranch, setFocusBranch] = useState(false);
+  return createElement(ContentsList, {
+    focusBranch,
+    lineNames: NO_NAMES,
+    onFocusBranch: () => setFocusBranch((on) => !on),
+    onGo: () => {},
+    producing: producingMessages(nested),
+    root: nested,
+  });
+}
+
+// Focus branch is a switch in the page's pill (INFRA-7677's census row 29): it stays a toggle
+// button named by its words, Tab reaches it first in the list, a press turns it on, and it draws
+// the page's pill (`pagePillShapeClassName`) with no padding, font size or line height of its own
+// over it.
+test("Focus branch keeps its name, Tab and pressed state and takes the page's pill shape", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    createElement(
+      QueryClientProvider,
+      { client: readerClient() },
+      createElement(
+        FocusedNodeProvider,
+        null,
+        createElement(OutlineRequestProvider, null, createElement(FocusBranchList))
+      )
+    )
+  );
+  try {
+    const focusBranch = within(view.container).getByRole("button", {
+      name: CONTROL_LABELS.focus_branch,
+    });
+    expect(focusBranch.tagName).toBe("BUTTON");
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    await user.tab();
+    expect(document.activeElement).toBe(focusBranch);
+    expect(focusBranch).toHaveAttribute("aria-pressed", "false");
+    await user.keyboard(" ");
+    expect(focusBranch).toHaveAttribute("aria-pressed", "true");
+    expect(focusBranch).toHaveClass(...classTokens(pagePillShapeClassName));
+    expect(sizingUtilities(focusBranch.className)).toEqual(sizingUtilities(pagePillShapeClassName));
   } finally {
     view.unmount();
   }

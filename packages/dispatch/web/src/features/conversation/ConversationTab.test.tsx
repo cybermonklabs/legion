@@ -20,6 +20,7 @@ import {
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
+import { classTokens, sizingUtilities } from "../../__tests__/pill-shape-utilities";
 import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answers";
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
 import { wholeText } from "../../__tests__/whole-text";
@@ -44,6 +45,7 @@ import type {
   UserIssueState,
   UserState,
 } from "../../api/types";
+import { floatingPillClassName } from "../../components/Pill";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
@@ -2168,6 +2170,48 @@ test(
         window.dispatchEvent(new Event("scroll"));
       });
       await waitFor(() => expect(screen.queryByTestId("jump-to-latest")).not.toBeInTheDocument());
+    } finally {
+      view.unmount();
+      layout.restore();
+      stub.restore();
+    }
+  })
+);
+
+// Jump to latest is a floating button in the pill's shape (INFRA-7677's census row 19): it stays
+// a button named by its words, Tab reaches it from the filter before it, it draws the shared
+// floating pill (`floatingPillClassName`) with no padding, font size or line height of its own
+// over it, and it keeps its 44 px touch target.
+test(
+  "Jump to latest keeps its name and focus and takes the floating shape",
+  withScrollY(async () => {
+    const user = userEvent.setup();
+    const layout = installScrollLayoutMocks();
+    const stub = stubLists({ messages: [thread(message("message-1", { body: "A message" }))] });
+    const queryClient = newQueryClient();
+    const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+    try {
+      await screen.findByText("A message");
+      await waitFor(() => expect(window.scrollY).toBe(RESTING_SCROLL_Y));
+      Object.defineProperty(window, "scrollY", {
+        configurable: true,
+        value: 4_500,
+        writable: true,
+      });
+      act(() => {
+        window.dispatchEvent(new Event("scroll"));
+      });
+
+      const latest = screen.getByRole("button", { name: "Jump to latest" });
+      expect(latest.tagName).toBe("BUTTON");
+      const filters = screen.getByRole("group", { name: "Conversations" });
+      act(() => within(filters).getByRole("button", { name: "Closed" }).focus());
+      await user.tab();
+      expect(document.activeElement).toBe(latest);
+      expect(latest).toHaveClass(...classTokens(floatingPillClassName));
+      expect(sizingUtilities(latest.className)).toEqual(sizingUtilities(floatingPillClassName));
+      expect(latest).toHaveClass("min-h-11");
     } finally {
       view.unmount();
       layout.restore();
