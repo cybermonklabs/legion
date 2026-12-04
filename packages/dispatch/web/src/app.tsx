@@ -632,6 +632,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const workspace = useAgentWorkspace(user.login, isCompactViewport);
   useWorkspaceDocumentLinks(workspace.navigation);
   const [agentSheetOpen, setAgentSheetOpen] = useState(false);
+  const agentSheetTrigger = useRef<HTMLButtonElement>(null);
   if (agentSheetOpen && (!workspace.shown || !isCompactViewport)) setAgentSheetOpen(false);
   const location = useLocation();
   // The new issue page's frame (R1, R14), computed here once: an issue's
@@ -1149,6 +1150,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                   aria-label="Open agents"
                   className={`rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
                   onClick={() => setAgentSheetOpen(true)}
+                  ref={agentSheetTrigger}
                   type="button"
                 >
                   <span aria-hidden="true">▤</span>
@@ -1307,6 +1309,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             onSheetClose={() => setAgentSheetOpen(false)}
             onWidthChange={(width) => setAgentColumnWidth(clampColumnWidth(width))}
             sheetOpen={agentSheetOpen}
+            sheetTriggerRef={agentSheetTrigger}
             width={agentColumnWidth}
             workspace={workspace}
           />

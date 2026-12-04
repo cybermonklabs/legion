@@ -267,6 +267,7 @@ It is separate from the sidebar's pinned agents: closing an open conversation do
 Drag a row to reorder the list.
 Drag the column's left edge to change its width, or double-click it to restore the default.
 When two panes are open, the column stops growing before either pane would be narrower than 390 pixels.
+When you collapse or expand the column with the keyboard, focus moves to the control that reverses the change.
 On a narrow screen, **Open agents** in the header opens the list as a sheet.
 
 If a row holds focus when you use its **Close** button, by keyboard or pointer, focus moves to the next row.
@@ -280,16 +281,20 @@ The active pane is the one that last held keyboard focus.
 Choose a visible conversation in the open list, on the Agents page, in the sidebar or from a live link to focus its pane.
 Choosing another conversation replaces the active pane and keeps the other.
 The same rule applies when you follow a live link from a page you visited after leaving the split.
+When you follow an agent link inside a pane, focus moves to the pane that opens the conversation unless focus is already on another control that stays visible.
 Drag the divider to change the panes' widths, or double-click it to make their widths equal.
 Each open conversation keeps its own unsent draft and reading place when it moves to the other pane or sleeps.
 Only visible panes mark replies read.
 
 Two panes need room for at least 390 pixels each.
 If the window gets too narrow, the second pane closes and its conversation stays in the open list.
-If focus was inside the right pane, it moves to the left pane.
+If focus was inside the right pane or on the divider, it moves to the left pane.
+If you narrow the window to the sheet layout while focus is on an open agent row, it moves to **Open agents** in the header.
 If you close a pane that holds focus, using its **Close** button or `w`, focus moves to the pane that remains.
 If that was the only pane, Dispatch opens and focuses the first remaining row's conversation.
 If no rows remain, focus moves to the pane area.
+If another control in the workspace disappears while it holds focus, focus returns to the last pane that held it, if that pane is still visible.
+Otherwise focus moves to the first visible row, or to the pane area if no row is visible.
 When the window has enough room again, open the second pane when you need it.
 With two panes visible, the other conversations in the open list sleep.
 With one pane visible, the conversation you just left can stay live for 30 seconds.
@@ -311,6 +316,7 @@ Press `j` or `k` to reach a row. While the list is visible, its open and reorder
 act only on a row that holds focus. They do not act on the row you left when you focus a conversation.
 Press `o` to open the focused row's conversation.
 Press `w` to close the active pane's conversation and remove its row.
+On an invalid live address there is no conversation to close, so `w` does nothing.
 If that row still holds focus, `w` moves focus just like the row's **Close** button.
 If a different row holds focus, it keeps focus.
 

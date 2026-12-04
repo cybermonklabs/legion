@@ -115,10 +115,10 @@ export const coverage: readonly CoverageEntry[] = [
   ].flatMap((form) => answers(`useAgentWorkspace | - | form | ${form}`, { reason: REASONS[7] })),
   ...[
     '(active === "right") ? …',
-    'if ((compact || !fitsTwoPanes(width)) && paneElement(box, "right")?.contains(document.activeElement))',
+    'if ((compact || !fitsTwoPanes(width)) && paneElement(box, "right") !== null && focused !== null && box.contains(focused) && !paneElement(box, "left")?.contains(focused))',
     "(left === null) ? …",
     "if (target === null) return …",
-    "if (!focusAfterNarrowing.current || right !== null || left === null) return …",
+    'if (focused === null || right !== null || paneElement(area.current, "left") === null) return …',
   ].flatMap((form) => answers(`useAgentWorkspace | - | form | ${form}`, { reason: REASONS[8] })),
   ...[
     "if (areaWidth === null || !canSplit) return …",

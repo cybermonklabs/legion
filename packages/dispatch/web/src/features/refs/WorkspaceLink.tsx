@@ -12,7 +12,7 @@ import { isPlainClick, opensInThisTab } from "./picture-lightbox";
 
 export interface AgentWorkspaceLinkState {
   activeSession: string | null;
-  open: (sessionId: string) => boolean;
+  open: (sessionId: string, source: HTMLAnchorElement) => boolean;
   shown: boolean;
 }
 
@@ -21,13 +21,14 @@ export const AgentWorkspaceNavigation = createContext<AgentWorkspaceLinkState | 
 /** Only a standalone live view can replace a pane. Leave an explicit query or fragment intact. */
 export function openStandaloneAgentPath(
   workspace: AgentWorkspaceLinkState | null,
+  source: HTMLAnchorElement,
   pathname: string,
   search = "",
   hash = ""
 ): boolean {
   if (workspace === null || search !== "" || hash !== "") return false;
   const sessionId = parseAgentLivePath(pathname)?.left;
-  return sessionId != null && workspace.open(sessionId);
+  return sessionId != null && workspace.open(sessionId, source);
 }
 
 /** Preserve the standalone URL for sharing and new tabs. A plain click can open in the active
@@ -45,7 +46,7 @@ function followWorkspaceLink(
     anchor.origin !== window.location.origin
   )
     return;
-  if (openStandaloneAgentPath(workspace, anchor.pathname, anchor.search, anchor.hash)) {
+  if (openStandaloneAgentPath(workspace, anchor, anchor.pathname, anchor.search, anchor.hash)) {
     event.preventDefault();
   }
 }

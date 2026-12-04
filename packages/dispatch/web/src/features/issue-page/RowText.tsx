@@ -370,7 +370,7 @@ function useFollowInPlace(): (event: MouseEvent<HTMLElement>) => void {
       const url = new URL(anchor.href, window.location.href);
       if (!dispatchOrigins().includes(url.origin) || SERVER_ROOT.test(url.pathname)) return;
       event.preventDefault();
-      if (openStandaloneAgentPath(workspace, url.pathname, url.search, url.hash)) return;
+      if (openStandaloneAgentPath(workspace, anchor, url.pathname, url.search, url.hash)) return;
       const path = `${url.pathname}${url.search}${url.hash}`;
       navigate(path, { replace: path === current });
     },

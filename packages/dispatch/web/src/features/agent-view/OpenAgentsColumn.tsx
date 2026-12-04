@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
 import { userAgentStateQuery } from "../../api/queries";
+import { focusLost } from "../../components/focus-place";
 import {
   backdrop50,
   focusVisibleRing,
@@ -237,7 +238,8 @@ export function OpenAgentsColumn({
   width: number;
   workspace: AgentWorkspace;
 }): ReactNode {
-  const close = useRef<HTMLButtonElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const focusAfterToggle = useRef<boolean | null>(null);
   const column = useRef<HTMLElement>(null);
   const { area, opened, shown } = workspace;
   const sheetShown = compact && rowsShown;
@@ -277,10 +279,19 @@ export function OpenAgentsColumn({
     if (max >= MIN_COLUMN_WIDTH) onWidthChange(Math.min(next, max));
   };
   const dialog = useDialog<HTMLElement>({
-    initialFocusRef: close,
+    initialFocusRef: toggle,
     onClose: onSheetClose,
     open: sheetShown,
   });
+  const toggleColumn = (collapsed: boolean, button: HTMLButtonElement) => {
+    if (document.activeElement === button) focusAfterToggle.current = rowsShown;
+    onCollapsedChange(collapsed);
+  };
+  useLayoutEffect(() => {
+    if (focusAfterToggle.current === null || focusAfterToggle.current === rowsShown) return;
+    focusAfterToggle.current = null;
+    if (!compact && focusLost()) toggle.current?.focus();
+  }, [compact, rowsShown]);
 
   const selectedRow = (): string | undefined => {
     if (!rowsShown) {
@@ -443,9 +454,10 @@ export function OpenAgentsColumn({
           aria-label="Expand open agents"
           className={`${BUTTON} min-h-11 min-w-11`}
           disabled={expandBlocked}
-          onClick={() => {
-            if (measureLimit() >= MIN_COLUMN_WIDTH) onCollapsedChange(false);
+          onClick={(event) => {
+            if (measureLimit() >= MIN_COLUMN_WIDTH) toggleColumn(false, event.currentTarget);
           }}
+          ref={toggle}
           type="button"
         >
           <span aria-hidden="true">‹</span>
@@ -460,8 +472,8 @@ export function OpenAgentsColumn({
           <button
             aria-label={compact ? "Close open agents" : "Collapse open agents"}
             className={BUTTON}
-            onClick={compact ? onSheetClose : () => onCollapsedChange(true)}
-            ref={close}
+            onClick={compact ? onSheetClose : (event) => toggleColumn(true, event.currentTarget)}
+            ref={toggle}
             type="button"
           >
             <span aria-hidden="true">{compact ? "×" : "›"}</span>

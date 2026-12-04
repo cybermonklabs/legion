@@ -15,6 +15,7 @@ import {
   type ComponentProps,
   lazy,
   type ReactNode,
+  type RefObject,
   Suspense,
   useLayoutEffect,
   useRef,
@@ -31,16 +32,16 @@ import { useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import {
-  type AgentPane,
-  type AgentWorkspace,
-  otherPane,
-  PANE_ATTRIBUTE,
-  PANE_LABELS,
-} from "./agent-workspace";
+import { type AgentPane, type AgentWorkspace, otherPane, PANE_LABELS } from "./agent-workspace";
 import { useMountedLiveViews } from "./live-views";
 import { OpenAgentsColumn, WorkspaceEmptyLine } from "./OpenAgentsColumn";
 import { WorkspaceSeparator } from "./WorkspaceSeparator";
+import {
+  PANE_ATTRIBUTE,
+  paneElement,
+  useWorkspaceFocusFallback,
+  workspaceFocusVisible,
+} from "./workspace-focus";
 import { DEFAULT_PANE_SHARE, MIN_PANE_WIDTH, PANE_GAP, paneWidths } from "./workspace-width";
 
 const AgentConversationPage = lazy(() =>
@@ -216,14 +217,21 @@ type ColumnProps = Pick<
 export function MountedLiveViews({
   collapsed,
   sheetOpen,
+  sheetTriggerRef,
   workspace,
   ...column
-}: ColumnProps & { collapsed: boolean; sheetOpen: boolean; workspace: AgentWorkspace }): ReactNode {
+}: ColumnProps & {
+  collapsed: boolean;
+  sheetOpen: boolean;
+  sheetTriggerRef?: RefObject<HTMLButtonElement | null>;
+  workspace: AgentWorkspace;
+}): ReactNode {
   const { area, activeSession, areaWidth, invalid, left, opened, right, share, shown } = workspace;
   const { compact } = column;
   const rowsShown = shown && (compact ? sheetOpen : !collapsed);
   const empty = left === null && opened.length === 0;
   const emptyInColumn = rowsShown && empty;
+  const root = useRef<HTMLDivElement>(null);
   const [rowNodes] = useState(() => new Map<string, HTMLLIElement>());
   const emptyLine = useRef<HTMLParagraphElement>(null);
   const rowCloseFocus = useRef<{ sessionId: string; target: string | undefined } | null>(null);
@@ -256,6 +264,21 @@ export function MountedLiveViews({
     const target = request.target === undefined ? emptyLine.current : rowNodes.get(request.target);
     target?.focus();
   }, [emptyInColumn, opened, rowNodes, rowsShown]);
+  useLayoutEffect(workspace.focusOnNarrowing);
+  useWorkspaceFocusFallback(root, shown, (lastPane, fromRow) => {
+    if (compact && sheetOpen) return null;
+    if (rowCloseFocus.current !== null || workspace.awaitingPaneFocus()) return undefined;
+    if (compact && fromRow && sheetTriggerRef?.current != null) return sheetTriggerRef.current;
+    const pane = lastPane === null ? null : paneElement(area.current, lastPane);
+    if (pane !== null && workspaceFocusVisible(pane)) return pane;
+    if (rowsShown) {
+      for (const sessionId of opened) {
+        const row = rowNodes.get(sessionId);
+        if (row !== undefined && workspaceFocusVisible(row)) return row;
+      }
+    }
+    return area.current;
+  });
   const close = (sessionId: string) => {
     // A pointer click need not focus the button. Check the whole row before it is removed.
     if (rowNodes.get(sessionId)?.contains(document.activeElement)) {
@@ -277,7 +300,7 @@ export function MountedLiveViews({
             run: () => {
               if (activeSession !== null) close(activeSession);
             },
-            when: () => activeSession !== null,
+            when: () => invalid === null && activeSession !== null,
           },
           {
             effect: "moves the reader",
@@ -331,6 +354,7 @@ export function MountedLiveViews({
     <DndContext collisionDetection={paneCollision} onDragEnd={onDragEnd} sensors={sensors}>
       <div
         className={shown ? "flex min-h-0 min-w-0 flex-1" : "contents"}
+        ref={root}
         style={shown ? { gap: PANE_GAP } : undefined}
       >
         <div

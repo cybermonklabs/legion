@@ -371,7 +371,8 @@ export function useReferenceClick(): (event: ReactMouseEvent<HTMLElement>) => vo
       }
       const href = referenceHref(route);
       if (href === undefined) return;
-      if (route.kind === "agent-session" && openStandaloneAgentPath(workspace, href)) return;
+      if (route.kind === "agent-session" && openStandaloneAgentPath(workspace, anchor, href))
+        return;
       navigate(href);
     },
     [navigate, queryClient, workspace]

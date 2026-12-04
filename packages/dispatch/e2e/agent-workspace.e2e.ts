@@ -26,6 +26,7 @@ import {
   createIssue,
   createProject,
   dashboardOrigin,
+  publishAgentStreamFrame,
   putAgentState,
   putIssueState,
 } from "./api";
@@ -44,6 +45,29 @@ const EMPTY_GUIDANCE = "Open an agent from Agents or the sidebar.";
 
 function expectWidth(locator: Locator, width: number) {
   return expect.poll(async () => (await locator.boundingBox())?.width).toBe(width);
+}
+
+function seedFocusTranscript(sessionId: string, turns: readonly string[]) {
+  return publishAgentStreamFrame(
+    sessionId,
+    {
+      frames: turns.map((text, index) => ({
+        kind: "message",
+        message: {
+          at: 1_000 + index * 1_000,
+          id: `focus-${index}`,
+          parts: [{ text, type: "text" }],
+          role: index % 2 === 0 ? "assistant" : "user",
+          streaming: false,
+        },
+        seq: index + 1,
+        v: 1,
+      })),
+      session_id: sessionId,
+      v: 1,
+    },
+    "replay"
+  );
 }
 
 function expectNoSidewaysScroll(page: Page) {
@@ -716,10 +740,13 @@ test("closing an open agent row by keyboard moves focus within the list @phone",
   ).toBeVisible();
 });
 
-// SLOW(>=2s): reopen the workspace twice to close it from both regions, and narrow a focused split.
+// SLOW(>=2s): drive workspace closes, layout changes and transcript links with the keyboard.
 test("closing an agent keeps focus in the open agents list or panes", async ({ page }) => {
   const agents = await seedWorkspaceAgents(3);
   const [first, second, third] = agents;
+  await seedFocusTranscript(first.id, [
+    `Continue reading: [Open the second conversation](dispatch://agent/${second.id}).`,
+  ]);
   for (const agent of agents) await putAgentState(agent.id, { pinned: true });
   const column = openColumn(page);
   const left = pane(page, "left");
@@ -742,6 +769,14 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
   await page.goto(liveAddress(first));
   await expectPane(left, first);
   await openFromRail([second, third]);
+
+  const collapse = column.getByRole("button", { name: "Collapse open agents", exact: true });
+  const expand = page.getByRole("button", { name: "Expand open agents", exact: true });
+  await collapse.focus();
+  await press("Enter");
+  await expect(expand, "Collapse must focus Expand").toBeFocused();
+  await press("Enter");
+  await expect(collapse, "Expand must focus Collapse").toBeFocused();
 
   // Opening a row not already in a pane leaves focus on the row.
   await press("j");
@@ -806,6 +841,27 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
   await page.setViewportSize({ width: 1440, height: 900 });
   await split.click();
   await expectPane(right, first);
+  const divider = paneDivider(page);
+  await divider.focus();
+  await expect(divider).toBeFocused();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(divider).toHaveCount(0);
+  await expect(left, "Narrowing must move divider focus left").toBeFocused();
+
+  await row(third).focus();
+  await expect(row(third)).toBeFocused();
+  await page.setViewportSize({ width: 900, height: 800 });
+  const trigger = page.getByRole("button", { name: "Open agents", exact: true });
+  await expect(trigger, "The compact header must take focus from the row").toBeFocused();
+  await press("Enter");
+  const closeSheet = page.getByRole("button", { name: "Close open agents", exact: true });
+  await expect(closeSheet).toBeFocused();
+  await press("Escape");
+  await expect(trigger, "The compact sheet must return focus to its trigger").toBeFocused();
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await split.click();
+  await expectPane(right, first);
   await press("l");
   await expect(right).toBeFocused();
   await press("w");
@@ -825,6 +881,78 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
   await expectOrder(column, []);
   await expect(left).toHaveCount(0);
   await expect(area, "The last pane's Close must focus the pane area").toBeFocused();
+
+  await openAgentFromRail(page, first.id);
+  await expectPane(left, first);
+  const transcriptLink = left.getByRole("link", { name: "Open the second conversation" });
+  await transcriptLink.focus();
+  await expect(transcriptLink).toBeFocused();
+  await press("Enter");
+  await expectPane(left, second);
+  await expect(left, "Enter on a live link must focus the conversation it opens").toBeFocused();
+
+  await openAgentFromRail(page, first.id);
+  await expectPane(left, first);
+  // A browser can activate a link without focusing it on mousedown.
+  const preventMouseFocus = () =>
+    transcriptLink.evaluate((link) => {
+      link.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
+    });
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await preventMouseFocus();
+  await transcriptLink.click();
+  await expectPane(left, second);
+  await expect(left, "A pointer-opened live link must focus its destination too").toBeFocused();
+
+  await openAgentFromRail(page, first.id);
+  await expectPane(left, first);
+  await row(second).focus();
+  await preventMouseFocus();
+  await transcriptLink.click();
+  await expectPane(left, second);
+  await expect(row(second), "A surviving control must keep its focus").toBeFocused();
+
+  const invalid = "/agents/not%20a%20session/live";
+  await page.goto(invalid);
+  await expect(left.getByTestId("agent-stream-unavailable")).toBeVisible();
+  await left.focus();
+  await expect(left).toBeFocused();
+  await press("w");
+  await expect(page).toHaveURL(invalid);
+  await expect(left, "An invalid address has no pane to close with w").toBeFocused();
+});
+
+// SLOW(>=2s): read back in a streamed transcript and use its temporary jump control.
+test("workspace focus returns to the pane when Jump to latest disappears", async ({ page }) => {
+  const [first] = await seedWorkspaceAgents(1);
+  await seedFocusTranscript(
+    first.id,
+    Array.from({ length: 40 }, (_, index) => `Transcript turn ${index + 1}.`)
+  );
+  await page.goto(liveAddress(first));
+  const left = pane(page, "left");
+  const thread = left.getByTestId("agent-thread");
+  await expect(thread.locator("[data-message-id]")).toHaveCount(40);
+  await expect
+    .poll(() =>
+      thread.evaluate(
+        (node) =>
+          node.scrollHeight > node.clientHeight &&
+          node.scrollHeight - node.scrollTop - node.clientHeight < 8
+      )
+    )
+    .toBe(true);
+  await thread.hover();
+  await page.mouse.wheel(0, -1000);
+
+  const jump = left.getByRole("button", { name: /^Jump to latest/ });
+  await jump.focus();
+  await expect(jump).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(jump).toHaveCount(0);
+  await expect(left, "The pane must take focus when the jump control disappears").toBeFocused();
 });
 
 // SLOW(>=2s): exercise each workspace shortcut and check actual text entry in the composer.
