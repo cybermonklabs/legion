@@ -528,11 +528,11 @@ stacks' bucket names are made. A run starts one stack per Playwright worker
 (packages/dispatch/e2e/global-setup.ts reads `config.workers`), and each stack of a run of more
 than one makes a bucket of its own named by that file's `stackBucketName`, `<bucket>-worker-<index>`
 over the indexes 0 to the count less one that the stack pool starts
-(packages/dispatch/e2e/harness-pool.ts#stackBucket), beside `bucket`, the one the store's readiness
+(`packages/dispatch/e2e/harness-pool.ts#stackBucket`), beside `bucket`, the one the store's readiness
 wait writes into. The step runs that file under the bun the job set up before it, and its
 `fileStoreBuckets` is that whole list, so `buckets` is every bucket the run writes into. Every
 consumer reads the outputs: the browser step passes `count` to its script, which hands it
-Playwright as `--workers` (.github/scripts/dispatch-browser-shard-suite.sh's `<stacks>`), and its
+Playwright as `--workers` (its `<stacks>` argument, in .github/scripts/dispatch-browser-shard-suite.sh), and its
 `env:` names `bucket`; the PostgreSQL reading takes `count`; the store is started with `bucket` as
 its `-filer.collection`; and the store's wait and its check after the browser step hand `buckets`
 to packages/envoy/internal/tests3/one-collection.sh, whose prepare grows each one's collection
@@ -706,7 +706,7 @@ what makes the rule a read at bump time rather than a check on every run. Read i
 
 The readiness wait of the step that started it. Anonymous PUTs make the run's buckets first:
 this wait's own and each stack's (dispatch-e2e-files-worker-N), which the stack then takes as
-made (e2e/harness-pool.ts#stackBucket). Then an object is written, read back and deleted, because a
+made (`packages/dispatch/e2e/harness-pool.ts#stackBucket`). Then an object is written, read back and deleted, because a
 bucket PUT is answered by the filer alone and says nothing about the volume server the
 objects land in: run 42404500479's job 128499619657 passed this wait with a bucket and
 then failed ten upload rows nineteen minutes later, every one of them a 502 from the
@@ -776,7 +776,7 @@ Playwright's own Node runner needs, for the reason that step gives.
 
 The browser step's body, its command, flags and sampler included, is .github/scripts/dispatch-browser-shard-suite.sh.
 
-`.github/scripts/dispatch-browser-shard-suite.sh#--workers 4` is how many stacks this leg starts, one per Playwright worker, each
+`.github/scripts/dispatch-browser-shard-suite.sh#--workers "$stacks"` is how many stacks this leg starts, one per Playwright worker, each
 a harness, a bucket and a Postgres of its own, that last one an initdb and a pg_ctl out
 of DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts), this image's PostgreSQL 18
 with pgvector. They are set on the command line, not in this step's `env:`, for the

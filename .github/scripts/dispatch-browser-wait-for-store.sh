@@ -55,7 +55,7 @@ until s3 10 "the S3 port's first request" -o /dev/null http://127.0.0.1:18333/; 
 done
 # Every bucket before its collection is grown: SeaweedFS refuses a bucket whose collection exists
 # (one-collection.sh, step 2), so prepare grows each one's collection only once all are made, and
-# the stacks take their own as made (packages/dispatch/e2e/harness-pool.ts#stackBucket).
+# the stacks take their own as made (`packages/dispatch/e2e/harness-pool.ts#stackBucket`).
 for bucket in "$@"; do
   s3 10 "the bucket $bucket" -X PUT -o /dev/null -- "http://127.0.0.1:18333/$bucket" ||
     { echo "::error::the file store made no bucket $bucket"; cat "$RUNNER_TEMP/weed.log"; exit 1; }
