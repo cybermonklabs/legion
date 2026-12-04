@@ -4,7 +4,7 @@ import { type ReactNode, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
-import type { SliceYield } from "./reconcile-markdown";
+import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
 import { RecordIssue } from "./role-holders";
 import { drawTaskCheckboxes } from "./task-checkboxes";
@@ -153,15 +153,6 @@ function* buildBlockInSlices(
   }
   finishBlock(element);
   return element;
-}
-
-/** Count only far enough to decide whether the node fits in an attach batch. */
-function nodeCount(node: Node, limit: number): number {
-  let count = 1;
-  for (let child = node.firstChild; child !== null && count < limit; child = child.nextSibling) {
-    count += nodeCount(child, limit - count);
-  }
-  return count;
 }
 
 /** Attach a small subtree whole. Attach a larger subtree's shell first, then its children. */

@@ -95,7 +95,7 @@ function* identify(
 }
 
 /** Count just enough to decide whether a subtree can be attached as one piece. */
-function nodeCount(node: Node, limit: number): number {
+export function nodeCount(node: Node, limit: number): number {
   let count = 1;
   for (let child = node.firstChild; child !== null && count < limit; child = child.nextSibling) {
     count += nodeCount(child, limit - count);
@@ -122,16 +122,14 @@ function* pairSiblings(
   const pairs = new Int32Array(incoming.length).fill(-1);
   const used = new Uint8Array(old.length);
   let matched = 0;
-  const exactMatch = 2;
-  function claim(fresh: number, live: number, exact = false): void {
+  function claim(fresh: number, live: number): void {
     pairs[fresh] = live;
-    used[live] = exact ? exactMatch : 1;
+    used[live] = 1;
     matched += 1;
   }
 
   function* pairKeys<Key>(
-    keyOf: (node: Node, paint: PaintOutlets | undefined) => Key,
-    exact = false
+    keyOf: (node: Node, paint: PaintOutlets | undefined) => Key
   ): Generator<SliceYield> {
     const available = new Map<Key, number[]>();
     // Index backwards so duplicate keys can be popped in their original order.
@@ -147,7 +145,7 @@ function* pairSiblings(
     for (let at = 0; at < incoming.length; at += 1) {
       if (pairs[at] === -1) {
         const match = available.get(keyOf(incoming[at], next))?.pop();
-        if (match !== undefined) claim(at, match, exact);
+        if (match !== undefined) claim(at, match);
       }
       yield;
     }
@@ -161,11 +159,17 @@ function* pairSiblings(
     for (let at = 0; at < incoming.length; at += 1) {
       const live = pairs[at];
       if (live !== -1) {
-        if (used[live] === exactMatch) preceding = live;
+        if (ids.get(incoming[at]) === ids.get(old[live])) preceding = live;
       } else {
         while (following < incoming.length) {
           const candidate = pairs[following];
-          if (following > at && candidate !== -1 && used[candidate] === exactMatch) break;
+          if (
+            following > at &&
+            candidate !== -1 &&
+            ids.get(incoming[following]) === ids.get(old[candidate])
+          ) {
+            break;
+          }
           following += 1;
           yield;
         }
@@ -351,7 +355,7 @@ function* pairSiblings(
     });
   }
 
-  yield* pairKeys((node) => ids.get(node), true);
+  yield* pairKeys((node) => ids.get(node));
   const pairLimit = Math.min(old.length, incoming.length);
   // If only one shell remains on each side, compatibility decides.
   if (matched < pairLimit && (old.length - matched > 1 || incoming.length - matched > 1)) {
@@ -361,9 +365,14 @@ function* pairSiblings(
   return { pairs, used };
 }
 
-/** Leave a longest increasing subsequence of old positions in place. When all matches are
- * already in order, leave every one in place without allocating the subsequence. */
-function* stationarySiblings(pairs: Int32Array): Generator<SliceYield, Set<number> | undefined> {
+/** Keep the longest increasing sequence of old positions, preferring more unchanged nodes
+ * among sequences of the same length. Already ordered matches need no sequence index. */
+function* stationarySiblings(
+  pairs: Int32Array,
+  old: readonly ChildNode[],
+  incoming: readonly ChildNode[],
+  ids: ReadonlyMap<Node, number>
+): Generator<SliceYield, Set<number> | undefined> {
   let last = -1;
   let reordered = false;
   for (let at = 0; at < pairs.length; at += 1) {
@@ -379,27 +388,44 @@ function* stationarySiblings(pairs: Int32Array): Generator<SliceYield, Set<numbe
   }
   if (!reordered) return undefined;
 
-  // tails[n] is the new position ending the best increasing sequence of length n + 1:
-  // the one whose final old position is lowest and therefore easiest to extend.
-  const tails: number[] = [];
-  const predecessor: number[] = [];
+  // A one-based Fenwick tree finds the best sequence ending before a given old position.
+  const prefixBest = new Int32Array(old.length + 1).fill(-1);
+  const predecessor = new Int32Array(pairs.length);
+  const lengths = new Uint32Array(pairs.length);
+  const unchanged = new Uint32Array(pairs.length);
+  function ranksAhead(candidate: number, current: number): boolean {
+    if (candidate === -1) return false;
+    if (current === -1) return true;
+    return (
+      (lengths[candidate] - lengths[current] ||
+        unchanged[candidate] - unchanged[current] ||
+        pairs[current] - pairs[candidate]) > 0
+    );
+  }
+
+  let best = -1;
   for (let at = 0; at < pairs.length; at += 1) {
     const live = pairs[at];
     if (live !== -1) {
-      let lo = 0;
-      let hi = tails.length;
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1;
-        if (pairs[tails[mid]] < live) lo = mid + 1;
-        else hi = mid;
+      let previous = -1;
+      for (let index = live; index > 0; index -= index & -index) {
+        const candidate = prefixBest[index];
+        if (ranksAhead(candidate, previous)) previous = candidate;
       }
-      predecessor[at] = tails[lo - 1] ?? -1;
-      tails[lo] = at;
+      predecessor[at] = previous;
+      lengths[at] = 1 + (previous === -1 ? 0 : lengths[previous]);
+      unchanged[at] =
+        Number(ids.get(old[live]) === ids.get(incoming[at])) +
+        (previous === -1 ? 0 : unchanged[previous]);
+      for (let index = live + 1; index < prefixBest.length; index += index & -index) {
+        if (ranksAhead(at, prefixBest[index])) prefixBest[index] = at;
+      }
+      if (ranksAhead(at, best)) best = at;
     }
     yield;
   }
   const keep = new Set<number>();
-  for (let at = tails[tails.length - 1]; at !== -1; at = predecessor[at]) {
+  for (let at = best; at !== -1; at = predecessor[at]) {
     keep.add(at);
     yield;
   }
@@ -429,8 +455,8 @@ export function* reconcileMarkdown(
   ignoreGeneratedBlockIds: boolean
 ): Generator<SliceYield, ReadonlyMap<HTMLElement, HTMLElement>> {
   const outlets = new Map<HTMLElement, HTMLElement>();
-  let ids: Map<Node, number>;
-  let timings: Set<Node> | undefined;
+  const ids = new Map<Node, number>();
+  const timings = new Set<Node>();
   let left = batchLimit;
 
   function* spent(count: number): Generator<SliceYield> {
@@ -453,7 +479,6 @@ export function* reconcileMarkdown(
     rememberAttributes(source);
     if (!source.hasAttribute(PAINT_TIMING)) return;
     // Visit equal subtrees too when the new paint explicitly supplies a timing marker.
-    timings ??= new Set();
     for (let at: Node | null = node; at !== null && !timings.has(at); at = at.parentNode) {
       timings.add(at);
     }
@@ -528,7 +553,7 @@ export function* reconcileMarkdown(
     }
     if (live instanceof Element && fresh instanceof Element) {
       let writes = 0;
-      const hasTiming = timings?.has(fresh) === true;
+      const hasTiming = timings.has(fresh);
       if (hasTiming) {
         const value = fresh.getAttribute(PAINT_TIMING);
         if (value !== null) writes += setAttribute(live, PAINT_TIMING, value);
@@ -615,7 +640,7 @@ export function* reconcileMarkdown(
       const old = yield* siblingRange(live, oldAfter);
       const nodes = yield* siblingRange(incoming, newAfter);
       const { pairs, used } = yield* pairSiblings(old, nodes, ids, previous, next);
-      const stationary = yield* stationarySiblings(pairs);
+      const stationary = yield* stationarySiblings(pairs, old, nodes, ids);
       for (let at = 0; at < old.length; at += 1) {
         if (!used[at]) yield* remove(old[at]);
         else yield;
@@ -658,7 +683,6 @@ export function* reconcileMarkdown(
     while (root.firstChild !== null) yield* remove(root.firstChild);
     while (draft.firstChild !== null) yield* attach(root, draft.firstChild, null);
   } else {
-    ids = new Map();
     const interned = new Map<string, number>();
     for (let node = root.firstChild; node !== null; node = node.nextSibling) {
       yield* identify(node, previous, ids, interned, ignoreGeneratedBlockIds);
