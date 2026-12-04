@@ -1,3 +1,4 @@
+/** @stack real Keep and Change are writes, and "out of date" is the server's judgement */
 import {
   createIssue,
   createIssueArtifact,

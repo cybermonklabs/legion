@@ -1,3 +1,4 @@
+/** @stack real two contexts, live document marks, suggestion accepts */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import {
   acceptSuggestion,

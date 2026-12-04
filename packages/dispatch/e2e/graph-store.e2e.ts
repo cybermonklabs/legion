@@ -5,6 +5,11 @@
  * Both rows read the store through the server's own reads. What the store holds is written
  * through the real API wherever this harness can reach it, and in SQL exactly where it cannot -
  * each such place is named where it is written, with what writes it in a deployment.
+ *
+ * @stack real both rows read the node and tuple store back through the server's own reads over a
+ * real database: one applies a supertag migration under an open editor and reads the version the
+ * live document room admits after it, and the other reads one person's page, whose rows are the
+ * authored_by and delivered_to tuples the server wrote as those comments were posted and delivered
  */
 import { setTimeout as sleep } from "node:timers/promises";
 

@@ -1,4 +1,5 @@
-/** An asterisk beside a tilde, read in a past version of the spec: the tree the server read that
+/** @stack stub
+ *  An asterisk beside a tilde, read in a past version of the spec: the tree the server read that
  *  version's markdown into, which the page draws from one fixed answer, so it runs against a
  *  recording
  *  (packages/dispatch/README.md, "The stubbed layer").

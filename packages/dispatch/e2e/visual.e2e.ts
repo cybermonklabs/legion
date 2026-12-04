@@ -73,6 +73,9 @@
  *  - The rail's Inbox number after that wait. CI drew a value that a host run of the same seed
  *    never reaches, so the rail's Inbox entry is masked (the mask list below says what was
  *    measured).
+ *
+ *  @stack real it compares a page against a committed baseline inside the pinned Playwright image,
+ *  which is its own pair of projects
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

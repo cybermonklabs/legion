@@ -1,4 +1,5 @@
-/** The marks a leaf block keeps, read in a past version of the spec: the tree the server read that
+/** @stack stub
+ *  The marks a leaf block keeps, read in a past version of the spec: the tree the server read that
  *  version's markdown into, drawn by the engine from one fixed answer, so it runs against a
  *  recording
  *  (packages/dispatch/README.md, "The stubbed layer").

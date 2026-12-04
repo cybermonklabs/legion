@@ -1,3 +1,6 @@
+/** @stack real which person a question reaches is the server's own expression over three tables,
+ *  and each of the two writes that move it must reach the open Inboxes, issue page and document
+ *  page over the live socket with no reload */
 import {
   createArtifactAsk,
   createAsk,

@@ -1,3 +1,4 @@
+/** @stack real Legion's record of the issue and a role mention delivered */
 import { type LegionRole, roleToken } from "@legion/contracts";
 
 import {

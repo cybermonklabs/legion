@@ -1,3 +1,5 @@
+/** @stack real each asserts where a send, reply, retry or upload was addressed, and the server's
+ *  refusals */
 import {
   agentRow,
   issueListOf,

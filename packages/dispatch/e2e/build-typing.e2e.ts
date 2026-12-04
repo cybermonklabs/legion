@@ -1,3 +1,5 @@
+/** @stack real its row types into the live document editor and reads back the markdown the server
+ *  stored */
 // Keys pressed in a document as its editor is built, read back from the document the server
 // stores. This file holds two rows.
 //

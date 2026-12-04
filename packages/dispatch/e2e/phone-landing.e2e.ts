@@ -1,3 +1,4 @@
+/** @stack real each row holds a conversation read open and continues it to a server */
 import { createAsk, createComment, createIssue, createMessage, createProject } from "./api";
 import { boxesApart } from "./layout";
 import { type BrowserContext, expect, type Locator, type Page, type Route, test } from "./test";

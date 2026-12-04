@@ -1,3 +1,5 @@
+/** @stack real sends a BTW message and asserts the exchange; Clear is a write re-read after a
+ *  reload; needs a session reply delivered live */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { CreateBroadcastInput, Message } from "../web/src/api/types";

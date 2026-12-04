@@ -1,4 +1,5 @@
-/** What the application shell draws when its own assets fail to download, and what it reserves
+/** @stack stub
+ *  What the application shell draws when its own assets fail to download, and what it reserves
  *  for the rails beside a route.
  *
  *  Every row here is about the page: a chunk the browser could not download, a `whoami` the row

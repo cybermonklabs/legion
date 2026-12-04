@@ -1,3 +1,4 @@
+/** @stack real rows move because writes land elsewhere and arrive live under the reader's hand */
 import type { Ask, Issue } from "../web/src/api/types";
 import {
   answerAsk,

@@ -1,3 +1,5 @@
+/** @stack real opens the document's live room; the reply is delivered and re-read; the session's
+ *  turn comes from the relay */
 import { exchangeDelivery } from "../web/src/features/agents/exchange-delivery";
 import { setLiveSessions } from "./agents";
 import {

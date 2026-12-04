@@ -1,3 +1,5 @@
+/** @stack real facet counts come from the server; a reconcile error must arrive from the server
+ *  mid-gesture; the title says it: the server narrows */
 import { mintAgentToken } from "./api";
 import {
   FIXTURE_WINDOW as MEASURES_WINDOW,

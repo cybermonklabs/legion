@@ -1,4 +1,5 @@
-/** The Inbox drawer over a page that is not the Inbox: where it opens from, what it covers,
+/** @stack stub
+ *  The Inbox drawer over a page that is not the Inbox: where it opens from, what it covers,
  *  what Escape and a click outside do, and the key that toggles it.
  *
  *  Each reads what the page draws over one fixed answer, so each runs against a recording

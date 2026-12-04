@@ -1,3 +1,4 @@
+/** @stack real each operator form and each chip narrows a list the server answers */
 import { createComment, createIssue, createProject, patchIssue } from "./api";
 import { controlRow, openFilterPanel } from "./filters";
 import { usesFakeEmbedder } from "./harness-embedder";

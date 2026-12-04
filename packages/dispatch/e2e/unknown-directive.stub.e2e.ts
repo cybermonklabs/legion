@@ -1,4 +1,5 @@
-/** A directive the schema does not know, drawn wherever the page draws a body: what the renderer
+/** @stack stub
+ *  A directive the schema does not know, drawn wherever the page draws a body: what the renderer
  *  does with one fixed answer, so it runs against a recording (packages/dispatch/README.md, "The
  *  stubbed layer").
  */

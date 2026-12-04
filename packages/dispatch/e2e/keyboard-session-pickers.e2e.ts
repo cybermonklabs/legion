@@ -1,3 +1,4 @@
+/** @stack real the switch is sent to the live session and its answer read */
 import { type FakeSession, getSentMessages, setLiveSessions } from "./agents";
 import { listAgentMessages, publishAgentStreamFrame, replyToMessageDelivery } from "./api";
 import { type Browser, type BrowserContext, expect, type Page, test } from "./test";

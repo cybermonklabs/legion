@@ -1,4 +1,5 @@
-/** These rows need the real server to index ask blocks and decision ties, determine whose turn
+/** @stack real
+ *  These rows need the real server to index ask blocks and decision ties, determine whose turn
  *  it is, render the approval of a stored document version, and read back the answers, Keeps
  *  and anchored Changes the reader sends. The inventory reads the same records on both builds. */
 

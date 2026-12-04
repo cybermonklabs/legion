@@ -1,3 +1,5 @@
+/** @stack real gate state is the server's computation over versions; server-computed gate state;
+ *  the write answers both steps server-side */
 import {
   createIssue,
   createIssueArtifact,

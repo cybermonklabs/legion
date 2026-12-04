@@ -1,3 +1,4 @@
+/** @stack real opens the spec's live editor and its margin for every assertion */
 import { DISPATCH_TEXT_REFERENCES, isIdPrefix } from "@legion/contracts";
 
 import {

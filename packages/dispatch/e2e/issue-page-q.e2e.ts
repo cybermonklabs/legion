@@ -1,3 +1,4 @@
+/** @stack real the server's decisions read sorts the view; a sent Change is re-read */
 import { isIdPrefix } from "@legion/contracts";
 import type { Page } from "@playwright/test";
 

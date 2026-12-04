@@ -1,4 +1,5 @@
-/** Which links are references is the origin list the server's /auth/whoami names, one list at
+/** @stack real
+ *  Which links are references is the origin list the server's /auth/whoami names, one list at
  *  every Host the server answers, and the row reads it under two servers started with two lists,
  *  where a recording would answer one list for both. */
 

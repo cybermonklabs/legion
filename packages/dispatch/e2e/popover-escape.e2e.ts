@@ -1,3 +1,5 @@
+/** @stack real the command bar's own search reads `/api/v1/search`, and the inbox peek lists the
+ *  asks the server holds for the reader */
 import { createAsk, createIssue, createProject } from "./api";
 import { expect, test } from "./test";
 import { asUser } from "./users";

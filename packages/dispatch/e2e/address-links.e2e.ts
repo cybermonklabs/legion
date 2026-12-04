@@ -1,3 +1,4 @@
+/** @stack real asserts in the live spec editor (`/ws/doc`) as well as the Conversation */
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createComment, createIssue, createProject, getArtifactText } from "./api";
 import { documentEditor, openSpec } from "./editor";

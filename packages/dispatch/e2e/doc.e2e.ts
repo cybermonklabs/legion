@@ -1,3 +1,4 @@
+/** @stack real every row lives in the live document room, its connections and versions */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

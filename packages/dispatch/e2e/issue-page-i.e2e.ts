@@ -1,3 +1,4 @@
+/** @stack real the server's reads fold the outline; read marks and typed words persist */
 import AxeBuilder from "@axe-core/playwright";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 

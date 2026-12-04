@@ -1,4 +1,5 @@
-/** Every registered palette token read off the live elements of the Inbox, a spec and a
+/** @stack stub
+ *  Every registered palette token read off the live elements of the Inbox, a spec and a
  *  Conversation, in light and in dark: a computed colour is the browser's answer and not the
  *  server's, so it runs against a recording (packages/dispatch/README.md, "The stubbed layer").
  */

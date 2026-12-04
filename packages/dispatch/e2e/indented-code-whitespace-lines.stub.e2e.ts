@@ -1,4 +1,5 @@
-/** An indented code block's whitespace-only lines, read in a past version of the spec: the tree
+/** @stack stub
+ *  An indented code block's whitespace-only lines, read in a past version of the spec: the tree
  *  the server read that version's markdown into, drawn by the engine from one fixed answer, so it
  *  runs against a recording (packages/dispatch/README.md, "The stubbed layer").
  */

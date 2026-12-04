@@ -1,3 +1,5 @@
+/** @stack real the header's pin is written to Dispatch and read back from its stored state, and
+ *  every row opens on a view the relay builds from the session's replay */
 import { type FakeSession, setLiveSessions } from "./agents";
 import { getAgentStates, publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";

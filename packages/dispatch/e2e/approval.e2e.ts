@@ -1,3 +1,5 @@
+/** @stack real approval currency and staleness are the server's computation over versions, with
+ *  writes and reloads */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { WriteAdvice } from "@legion/contracts";

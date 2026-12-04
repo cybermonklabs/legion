@@ -1,3 +1,5 @@
+/** @stack real every decline is a write the server takes and the surfaces re-read; the kind it
+ *  refuses to decline is the server's; the note's bound is the route's */
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 

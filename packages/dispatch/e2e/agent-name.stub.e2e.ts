@@ -1,4 +1,5 @@
-/** The agent component as the page draws one fixed answer: the ask card's asker on a phone,
+/** @stack stub
+ *  The agent component as the page draws one fixed answer: the ask card's asker on a phone,
  *  the width a claimed Conversation keeps, the keys and taps that open a claimed issue or its
  *  agent, and a name with no space in it.
  *

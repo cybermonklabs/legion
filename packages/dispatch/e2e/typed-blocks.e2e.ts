@@ -1,3 +1,4 @@
+/** @stack real asserts inside the live project-document editor */
 import {
   baseUrl,
   createComment,

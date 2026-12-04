@@ -1,3 +1,4 @@
+/** @stack real opens the margin ask composer on the live document */
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, patchIssue } from "./api";
 import { expect, test } from "./test";

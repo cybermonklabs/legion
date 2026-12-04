@@ -1,4 +1,5 @@
-/** The shared search, sort and filter controls where proving them needs a server: seeded counts,
+/** @stack real
+ *  The shared search, sort and filter controls where proving them needs a server: seeded counts,
  *  writes, reloads, the keyboard, and the two pages a recording cannot answer - the Agents page,
  *  whose groups are a session's last-seen time against the clock, and the Delivery page, whose
  *  window is a range of dates. The rows are those of the pages that draw the shared controls: the

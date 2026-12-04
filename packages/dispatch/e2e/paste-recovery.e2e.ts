@@ -1,3 +1,4 @@
+/** @stack real pastes into the live document */
 import { documentEditor, openWithCaret, paste } from "./editor";
 import { expect, test } from "./test";
 

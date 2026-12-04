@@ -1,4 +1,5 @@
-/** Where the application's own routing takes a reader: the issue tabs and their addresses, the
+/** @stack stub
+ *  Where the application's own routing takes a reader: the issue tabs and their addresses, the
  *  page a missing issue draws after the reads it is allowed, the dialog the rail's New issue
  *  button opens, and the Inbox badge a phone draws twice.
  *

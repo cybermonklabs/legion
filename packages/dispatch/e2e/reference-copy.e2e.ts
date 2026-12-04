@@ -1,4 +1,5 @@
-/** The drawn citation and the copied address read back the comment the row wrote, its author
+/** @stack real
+ *  The drawn citation and the copied address read back the comment the row wrote, its author
  *  named by the live session list, and the pasted reply is a write the server stores and the
  *  thread then reads back and draws: a read of the row's own write. */
 import { setLiveSessions } from "./agents";

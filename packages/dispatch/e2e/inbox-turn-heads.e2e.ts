@@ -1,4 +1,5 @@
-/** Each head reads what the server answers for the messages of a thread the row wrote: the issue
+/** @stack real
+ *  Each head reads what the server answers for the messages of a thread the row wrote: the issue
  *  or project document each is on, the issue's title and the author's session title, and the
  *  issue page's Conversation reads the same ask back: a read of the row's own write. */
 import { type FakeSession, setLiveSessions } from "./agents";

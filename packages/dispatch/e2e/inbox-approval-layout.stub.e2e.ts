@@ -1,4 +1,6 @@
-/** The Inbox's reading of an open approval on the layout layer's stress seed (`e2e/layout-seed.ts`),
+/** @stack stub
+ *  The Inbox's reading of an open approval on the layout layer's stress seed
+ *  (`e2e/layout-seed.ts`),
  *  read for one fact the layout rule's own rows (`e2e/layout-rule.stub.e2e.ts`) do not read: from
  *  the moment the reader opens the approval until its document's text is drawn, the pane's content
  *  never grows shorter, so nothing above a reader's place in it moves (point 6 of "Layout" in

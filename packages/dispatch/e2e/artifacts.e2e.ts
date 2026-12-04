@@ -1,3 +1,4 @@
+/** @stack real uploads, version compare, document sockets and a 503 refetch */
 import { writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 

@@ -1,3 +1,5 @@
+/** @stack real the picker's rows come from the server's search and its registry read, and the row
+ *  that reaches another project's node is that search answering across projects */
 import { DISPATCH_WRITING_BOXES, type DispatchWritingBox } from "@legion/contracts";
 
 import { searchResponse } from "../web/src/__tests__/search-fixture";

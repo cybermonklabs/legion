@@ -1,4 +1,5 @@
-/** The Inbox's **View** menu and its **Filter** bar over one fixed list: what a row wears, what
+/** @stack stub
+ *  The Inbox's **View** menu and its **Filter** bar over one fixed list: what a row wears, what
  *  each of the five fields filters, bands and orders by, how a band folds, and how the two
  *  columns are sized.
  *

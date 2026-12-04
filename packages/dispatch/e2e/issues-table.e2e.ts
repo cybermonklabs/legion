@@ -1,3 +1,6 @@
+/** @stack real every row writes and then reads its own write: parents, ranks, epics and merges
+ *  patched through the API and read back through `getIssue`, plus a refused write retried from the
+ *  store and an interrupted action finished after a reload */
 import type { Issue } from "../web/src/api/types";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {

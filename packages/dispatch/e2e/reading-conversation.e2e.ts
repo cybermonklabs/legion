@@ -1,3 +1,7 @@
+/** @stack real each row writes a record and then reads its own write, as the server resolves it:
+ *  the bare key and the address read as the titles of issues the server holds, the party as the
+ *  name of a session in the fake registry, and the decision is the server's reading of
+ *  decisions.md; the Activity row pins an event and reads it back in the margin */
 import type { Locator } from "@playwright/test";
 
 import { issueProject } from "../web/src/lib/issue-key";

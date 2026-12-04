@@ -1,3 +1,5 @@
+/** @stack real its claim is a wall-clock time, so it runs one row at a time in the -alone projects
+ *  and in no other */
 // What a heavy body costs a reader's own thread, in the surfaces that draw one: the Conversation,
 // the Inbox's ask card and a hover card. Six of the seven shapes drawn here are written as
 // documents through the API by Go, in `packages/envoy/internal/dispatch/api`'s

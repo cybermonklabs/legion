@@ -1,3 +1,4 @@
+/** @stack real `sql` writes delivered as live frames */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";

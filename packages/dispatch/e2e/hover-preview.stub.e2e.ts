@@ -1,4 +1,5 @@
-/** The preview card a `dispatch://` reference opens: what it draws, when it opens and closes,
+/** @stack stub
+ *  The preview card a `dispatch://` reference opens: what it draws, when it opens and closes,
  *  and which pointer gestures must not take it away.
  *
  *  Every row reads the card and the page around it against one fixed answer for the issue it

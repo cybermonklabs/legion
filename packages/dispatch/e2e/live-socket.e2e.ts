@@ -1,3 +1,4 @@
+/** @stack real the `/ws/live` socket's own behaviour */
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
   createComment,

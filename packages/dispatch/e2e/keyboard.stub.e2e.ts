@@ -1,4 +1,5 @@
-/** The global keyboard as the page draws it: the chord indicator and its expiry, the shortcut
+/** @stack stub
+ *  The global keyboard as the page draws it: the chord indicator and its expiry, the shortcut
  *  help's own listing and filter, the Inbox selection the keys walk, and the board's roving.
  *
  *  Each reads what the browser does over one fixed answer, so each runs against a recording

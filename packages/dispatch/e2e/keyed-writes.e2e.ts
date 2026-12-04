@@ -1,3 +1,4 @@
+/** @stack real idempotency keys, 409 KEY_IN_FLIGHT, reload resumption, sign-out races */
 import { type AddressInfo, createServer, type Socket } from "node:net";
 
 import { type DispatchEvent, IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
