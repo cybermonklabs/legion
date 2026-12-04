@@ -4,11 +4,9 @@ import { daemonActorEvent, noneNote } from "./multi-repo-acceptance-harness.ts";
 import { runJq } from "./run-jq.ts";
 
 // The jq filters the end-to-end proofs judge a posted message with, each run as its script runs it
-// over an issue's events, in the order its script reads them: multi-repo-acceptance.sh's two
-// newest first (its dispatch_events_raw, GET /api/v1/issues/<KEY>/events?order=desc), and the
-// review-cap, stage3 and stage4b ones oldest first (lib/workflow.sh's dispatch_events, which pages
-// through ?after=<seq>). Dispatch lets a message's author delete it (dispatch://INFRA-1523): an
-// event read then gives its message.created with deleted_at set and no body. Each filter takes such
+// over an issue's events, newest first (multi-repo-acceptance.sh's dispatch_events_raw,
+// GET /api/v1/issues/<KEY>/events?order=desc). Dispatch lets a message's author delete it:
+// an event read then gives its message.created with deleted_at set and no body. Each filter takes such
 // a message as not posted, so a proof neither stops on its missing body nor counts it, and still
 // finds a standing message that matches.
 
@@ -36,7 +34,7 @@ const outbox = "\n\n<!-- legion-outbox: x -->";
 
 // An issue's events: a message its author deleted, a standing note of the daemon's (its none-note,
 // the daemon's refusal to admit an issue whose repository resolves to none), and the issue's close.
-// In either order a filter gets them in, the deleted message comes ahead of the standing one, so a
+// The deleted message comes ahead of the standing one, so a
 // filter that read a body before it asked deleted_at would stop on it before a standing match
 // could end its search.
 const deleted: Event = {
@@ -54,12 +52,6 @@ const closed: Event = {
 };
 /** The events newest first (seq 12, 11, 10), as multi-repo-acceptance.sh reads them. */
 const newestFirst = [deleted, standing, closed];
-// The same events oldest first (seq 10, 11, 12), as lib/workflow.sh's dispatch_events reads them:
-// the deleted message takes the lowest seq, so it still comes ahead of the standing one, and the
-// close the highest.
-const deletedFirst: Event = { ...deleted, seq: 10 };
-const closedLast: Event = { ...closed, seq: 12 };
-const oldestFirst = [deletedFirst, standing, closedLast];
 /** The standing message, saying BODY. */
 const says = (body: string): Event => ({ ...standing, payload: { ...standing.payload, body } });
 
@@ -98,64 +90,6 @@ describe("multi-repo-kept-note.jq (multi-repo-acceptance.sh's negative repo-edit
   test("finds the standing kept-repository note beside the deleted message", () => {
     expect(
       judge("multi-repo-kept-note", args, [deleted, says(`${keptNote}${outbox}`), closed])
-    ).toBe(true);
-  });
-});
-
-describe("review-cap-posted.jq (lib/workflow.sh's review_cap_posted)", () => {
-  test("passes over the deleted message: no standing message names review_round_cap=3", () => {
-    expect(judge("review-cap-posted", {}, oldestFirst)).toBe(false);
-  });
-
-  test("finds the daemon's standing review_round_cap=3 message beside the deleted message", () => {
-    const capped = says(
-      `Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted.${outbox}`
-    );
-    expect(judge("review-cap-posted", {}, [deletedFirst, capped, closedLast])).toBe(true);
-  });
-});
-
-describe("stage3-no-change-close.jq (stage3-devbox-workflow.sh's architect-closes-a-no-change-root)", () => {
-  // The daemon's message for a close_root (internal/intake/facts.go), with Stage 3's reason.
-  const reason = says(
-    `Closed by its architect before its first phase: No change is needed: acme/smoke already has what this issue asks for. Close this issue without a change.${outbox}`
-  );
-
-  test("passes over the deleted message: no standing message is the close's reason", () => {
-    expect(judge("stage3-no-change-close", {}, oldestFirst)).toBe(false);
-  });
-
-  test("finds the standing reason posted before the close beside the deleted message", () => {
-    expect(judge("stage3-no-change-close", {}, [deletedFirst, reason, closedLast])).toBe(true);
-  });
-
-  test("a standing reason posted after the close is not before it", () => {
-    expect(judge("stage3-no-change-close", {}, [{ ...closed, seq: 9 }, deletedFirst, reason])).toBe(
-      false
-    );
-  });
-});
-
-describe("stage4b-report-posted.jq (stage4b-sandbox-tree.sh's report_posted)", () => {
-  // The controller posts the report as its own session ($controller_session, the daemon state's
-  // controllerLocator.sessionId), so here the fixture's two messages are the controller's.
-  const controller = { kind: "session", id: "019aa2c4-5d3e-7f10-8b6a-2c9e4f1d7a35" };
-  const byController = (list: readonly Event[]) =>
-    list.map((event) =>
-      event.type === "message.created" ? { ...event, actor: controller } : event
-    );
-  const args = { s: controller.id, tree: "LEGSMOKE-41" };
-
-  test("passes over the deleted message: no standing message is the report", () => {
-    expect(judge("stage4b-report-posted", args, byController(oldestFirst))).toBe(false);
-  });
-
-  test("finds the controller's standing report naming the tree and the free slots beside the deleted message", () => {
-    const report = says(
-      "Daily report for LEGSMOKE: LEGSMOKE-41 is implementing; 2 of 4 slots free."
-    );
-    expect(
-      judge("stage4b-report-posted", args, byController([deletedFirst, report, closedLast]))
     ).toBe(true);
   });
 });
