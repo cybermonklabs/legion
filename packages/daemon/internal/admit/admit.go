@@ -1135,7 +1135,7 @@ type phaseWorker struct {
 func (a *Admission) phaseWorkersOf(project string, issue record.Issue, byKey map[string]record.Issue,
 	facts record.LineFacts, entries map[record.PhaseRole]record.PhaseEntry,
 ) []phaseWorker {
-	steps := workflow.OpenRoleSteps(issue)
+	steps := workflow.OpenStepsOf(issue)
 	if len(steps) == 0 || !record.AtWork(issue, facts.Gates[issue.Tree]) {
 		return nil
 	}
@@ -1145,11 +1145,24 @@ func (a *Admission) phaseWorkersOf(project string, issue record.Issue, byKey map
 	}
 	var workers []phaseWorker
 	for _, step := range steps {
-		token, err := record.WorkerClaimOf(project, issue.Key, step.Role, entries)
-		if err != nil || slices.ContainsFunc(workers, func(worker phaseWorker) bool { return worker.token == token }) {
+		token, ok, err := record.StepAgentClaim(project, issue.Key, step)
+		if err != nil {
 			continue
 		}
-		workers = append(workers, phaseWorker{issue: workflow.IssueAtStep(issue, step), root: root, role: step.Role, token: token})
+		if !ok {
+			token, err = record.WorkerClaimOf(project, issue.Key, step.Role, entries)
+			if err != nil {
+				continue
+			}
+		}
+		if slices.ContainsFunc(workers, func(worker phaseWorker) bool { return worker.token == token }) {
+			continue
+		}
+		at := workflow.IssueAtStep(issue, step)
+		if step.ClaimsByTask {
+			at.ViewTask = step.Task
+		}
+		workers = append(workers, phaseWorker{issue: at, root: root, role: step.Role, token: token})
 	}
 	return workers
 }
