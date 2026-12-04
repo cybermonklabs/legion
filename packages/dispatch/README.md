@@ -408,6 +408,7 @@ The rules a row follows:
   From this package, run `bun e2e/tools/report-gate.ts <report.json>` to check a merged report of this tree.
   Use `--earlier-tree` for one report from before a row was renamed or removed; the gate lists those rows without judging them.
   The gate reads the committed slowest-run record for a single report; for a directory of reports, it takes the slowest passing result across the reports instead.
+  Pass `--base <commit>` to also check that neither allow-list grew since that commit, where its list already existed.
 - A helper whose next step depends on what the page shows reads it with `settledState`
   (`e2e/settled.ts`), never with a one-instant read such as `isVisible()` or `count()`.
 - An assertion fails with the change reverted, and what decides its scope, such as the seeding

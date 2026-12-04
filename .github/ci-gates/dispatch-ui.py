@@ -32,6 +32,8 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
      f"`packages/dispatch/e2e/__tests__/merge-reports.test.ts` runs it on a failed tagged row in the merged report; {DISPATCH_UI_HARNESS} runs that suite"),
     (".github/scripts/edited-migrations-base.sh",
      f"the merge step run by `packages/dispatch/e2e/__tests__/merge-reports.test.ts` uses it to find the base for the report gate; {DISPATCH_UI_HARNESS} runs that suite"),
+    (".github/scripts/fetch-depth-if-shallow.sh",
+     f"edited-migrations-base.sh fetches the report gate's base through it when {DISPATCH_UI_HARNESS} runs the merge step's event tests"),
     # why: .github/ci-notes/ci.md#dispatch_references-the-reference-rows-preview-dispatch-references-the-eleven-spec-files
     (".github/ci-gates/dispatch-references.py", f"`packages/dispatch/web/src/features/refs/surface-lists.test.ts#referenceFilter` reads the dispatch_references filter's hand-kept patterns out of it, at the path `packages/dispatch/web/src/features/refs/surface-lists.test.ts#REFERENCE_GATE` names, patterns every covered box's file must match, and {at('dispatch-ui', 'Test dispatch dashboard')} runs it"),
     (f"{FIX}/live/**", "`packages/dispatch/web/src/features/delivery/lib/applyDelta.test.ts#fixtures/live/` and `packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts#fixtures/live/` import the frames under it"),

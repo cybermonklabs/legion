@@ -1,5 +1,5 @@
-// Job: Check what CI writes and reads when Playwright merges browser leg blobs.
-import { beforeAll, expect, test } from "bun:test";
+// Job: Check what CI writes and reads when Playwright merges browser leg blobs and runs the gate.
+import { beforeAll, describe, expect, test } from "bun:test";
 import {
   copyFileSync,
   mkdirSync,
@@ -9,10 +9,11 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import type { JSONReport } from "@playwright/test/reporter";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
@@ -26,12 +27,13 @@ let report: JSONReport;
 let uploadedBlobs: string[];
 
 const jq = hostTool("jq");
+const git = hostTool("git");
 
-function run(argv: string[], env: Record<string, string> = {}) {
+function run(argv: string[], env: Record<string, string> = {}, cwd = dispatch) {
   return runBounded({
     argv,
     bound: "short",
-    cwd: dispatch,
+    cwd,
     env: {
       HOME: process.env.HOME,
       PATH: process.env.PATH,
@@ -211,3 +213,141 @@ test(
   },
   rowLimit("short")
 );
+
+describe("the merge step's report gate", () => {
+  const repo = join(scratch, "repo");
+  const pkg = join(repo, "packages/dispatch");
+  const source = join(pkg, "e2e");
+  const lists = join(source, "report-gate");
+  const added = JSON.stringify(["merge-roots.fixture.ts", "shared row"]);
+  let gitEnv: Record<string, string>;
+
+  beforeAll(async () => {
+    requireHostTools("git");
+    gitEnv = versionControlEnvironment(join(scratch, "git-home"));
+    gitEnv.PATH = `${dirname(git ?? "git")}:${process.env.PATH}`;
+    mkdirSync(lists, { recursive: true });
+    mkdirSync(join(repo, ".github"));
+    symlinkSync(scripts, join(repo, ".github/scripts"), "dir");
+    symlinkSync(join(dispatch, "node_modules"), join(pkg, "node_modules"), "dir");
+    symlinkSync(join(dispatch, "e2e/tools"), join(source, "tools"), "dir");
+    copyFileSync(join(dispatch, "e2e/merge.config.ts"), join(source, "merge.config.ts"));
+    const first = join(scratch, "first");
+    copyFileSync(join(first, "merge-roots.config.ts"), join(source, "playwright.config.ts"));
+    // One real blob and its two matching rows keep the gate's listings small.
+    const spec = readFileSync(join(first, "merge-roots.fixture.ts"), "utf8");
+    writeFileSync(
+      join(source, "merge-roots.fixture.ts"),
+      spec.replaceAll(/^test\(/gm, "// SLOW(>=2s): Ignore fixture timing in the base tests.\ntest(")
+    );
+    writeFileSync(join(lists, "slowest.json"), '{"rows":{}}\n');
+
+    const result = await run(
+      [
+        "bash",
+        "-ec",
+        `
+git init -q -b main
+git config user.name 'Legion Test'
+git config user.email legion-test@example.invalid
+git remote add origin .
+git commit --allow-empty -qm 'Main without lists'
+git tag unlisted
+add_lists() {
+  touch packages/dispatch/e2e/report-gate/{slow-rows,timeouts}.txt
+  git add packages/dispatch/e2e/report-gate/{slow-rows,timeouts}.txt
+  git commit -qm 'Add empty lists'
+}
+add_key() {
+  printf '%s\\n' "$1" > packages/dispatch/e2e/report-gate/slow-rows.txt
+  git commit -qam 'Add a slow-row key'
+}
+add_lists
+add_key "$1"
+git switch -qc topic
+git commit --allow-empty -qm 'First topic change'
+git commit --allow-empty -qm 'Second topic change'
+git switch -qc pr main
+git merge -q --no-ff topic -m 'Pull request merge'
+git switch -qc queue
+git commit --allow-empty -qm 'Merge-group entry'
+git switch -qc bootstrap unlisted
+add_lists
+add_key "$1"
+        `,
+        "fixture",
+        added,
+      ],
+      gitEnv,
+      repo
+    );
+    expect(result.code, result.stdout + result.stderr).toBe(0);
+  }, rowLimit("short"));
+
+  for (const [event, name, head, base, verdict, migrationBase = ""] of [
+    ["pull_request", "uses the merge commit's first parent", "pr", "main", "pass"],
+    ["pull_request_review", "uses the same merge commit", "pr", "main", "pass"],
+    ["merge_group", "uses the entry's first parent", "queue", "pr", "pass"],
+    ["schedule", "checks main against its first parent", "main", "main^1", "added"],
+    ["workflow_dispatch", "uses the branch merge base, not HEAD^1", "topic", "main", "pass"],
+    ["workflow_dispatch", "uses main's named base", "main", "unlisted", "unlisted", "unlisted"],
+    ["workflow_dispatch", "main skips without migration-base", "main", "", "no base"],
+    ["workflow_dispatch", "accepts a key without base lists", "bootstrap", "unlisted", "unlisted"],
+  ]) {
+    test(
+      `${event}: ${name}`,
+      async () => {
+        const setup = await run(
+          [
+            "bash",
+            "-ec",
+            `
+git switch --detach -q "$1"
+git rev-parse HEAD
+if [ -n "$2" ]; then git rev-parse "$2"; else echo; fi
+if [ -n "$3" ]; then git rev-parse "$3"; else echo; fi
+            `,
+            "fixture",
+            head,
+            base,
+            migrationBase,
+          ],
+          gitEnv,
+          repo
+        );
+        expect(setup.code, setup.stdout + setup.stderr).toBe(0);
+        const [sha, baseSha, migrationSha] = setup.stdout.split("\n");
+        const runnerTemp = join(scratch, `${event}-${name.replaceAll(/[^a-z0-9]+/gi, "-")}`);
+        const blobs = join(runnerTemp, "selected-blobs/blob-report");
+        mkdirSync(blobs, { recursive: true });
+        const blob = "report-multiprocess.zip";
+        copyFileSync(join(selected, "blob-report", blob), join(blobs, blob));
+        const result = await run(
+          ["bash", join(scripts, "dispatch-browser-merge-reports.sh")],
+          {
+            ...gitEnv,
+            GITHUB_WORKSPACE: repo,
+            GITHUB_EVENT_NAME: event,
+            GITHUB_SHA: sha,
+            GITHUB_REF: `refs/heads/${head}`,
+            MIGRATION_BASE: migrationSha,
+            RUNNER_TEMP: runnerTemp,
+          },
+          pkg
+        );
+        expect(result.code, result.stdout + result.stderr).toBe(verdict === "added" ? 1 : 0);
+        expect(result.stdout).toContain("Resolved: 2 (2 job/project observations)");
+        if (baseSha) expect(result.stderr).toContain(`edited-migrations base: ${baseSha},`);
+        if (verdict === "unlisted") expect(result.stdout).toContain(`${baseSha} holds no list.`);
+        if (verdict === "no base") {
+          expect(result.stdout).toContain(
+            "The only-shrink check did not run: no --base was given."
+          );
+        }
+        if (verdict === "added") expect(result.stdout).toContain(`only-shrink: ${added}`);
+        else expect(result.stdout).not.toContain("::error::");
+      },
+      rowLimit("short", "short")
+    );
+  }
+});

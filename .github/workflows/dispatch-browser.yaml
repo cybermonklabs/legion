@@ -40,6 +40,11 @@ on:
           neither of which reports a check.
         type: string
         default: ""
+      migration-base:
+        description: The commit main pointed at before the push this run tests, if the caller names one.
+        type: string
+        required: false
+        default: ""
 
 env:
   # why: .github/ci-notes/dispatch-browser.md#why-goproxy-falls-through-to-direct
@@ -700,6 +705,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget
     # 240 + 37 = 277 s, which is 4 min 37 s, so 5 min.
+    # The contracts build and report gate are new and not yet included in this measurement.
     timeout-minutes: 5
     env:
       JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -724,8 +730,14 @@ jobs:
       - name: Take the newest attempt of each leg's blob report
         id: select-blobs
         run: .github/scripts/dispatch-browser-latest-blobs.sh "$RUNNER_TEMP/blobs" "$RUNNER_TEMP/selected-blobs" "${{ inputs.job }}"
+      # why: .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
+      - name: Build contracts for dispatch e2e
+        run: bun run build:dispatch
+        working-directory: packages/contracts
       - name: Merge the legs' blob reports into one report
         # why: .github/ci-notes/dispatch-browser.md#what-the-merged-reports-three-outputs-are-for
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-merge-reports.sh"
         working-directory: packages/dispatch

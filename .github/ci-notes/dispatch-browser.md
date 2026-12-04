@@ -605,6 +605,8 @@ this step. It runs `build:dispatch`, the contracts entries Dispatch imports and 
 how that list grows), so it compiles no module the dispatch_browser filter's listed
 block leaves out.
 
+The merge job builds contracts for the same reason: the report gate lists rows in the current checkout using this config and can evaluate timeout expressions that import `@legion/contracts`.
+
 ## What the shard job's PostgreSQL reading records, and why it is a script
 
 What the stacks' databases are, and who runs them, read from the same binaries they use
@@ -1636,17 +1638,17 @@ failed row", names both as it names the rest.
 ## Why the merge job runs on arm64
 
 arm64, for the reason .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
-gives (INFRA-4222). This job
-runs JavaScript actions, `bunx playwright merge-reports` and two scripts over gh and jq, with
-the runner image's own node, python3, gh and jq. The one toolchain it installs is Bun, from
-the aarch64 row of .github/actions/setup-bun that ci.yaml's tool-fallback-arm job proves.
-Playwright's report merge starts no browser. At busy
-hours the x64 pool held this 35-second job for about 35 minutes (run 44126172228 on
-2026-11-17), and it holds every browser run's verdict, after the legs and before ci-ok.
+gives (INFRA-4222).
+This job runs JavaScript actions, builds Dispatch's contracts, merges the Playwright reports, and runs the report gate and the scripts that read the report.
+It uses the runner image's node, python3, gh, jq and git.
+It installs only Bun, from the aarch64 row of .github/actions/setup-bun that ci.yaml's tool-fallback-arm job proves.
+Neither the merge nor the gate's Playwright listings start a browser.
+At busy hours the x64 pool held this 35-second job for about 35 minutes (run 44126172228 on 2026-11-17), and it holds every browser run's verdict, after the legs and before ci-ok.
 
 ## The merge job's measured steps and its budget
 
-The budget is measured. Over the 32 concluded `dispatch-browser / merge` jobs of the last
+The measured budget below predates the contracts build and the report gate, including the base fetch.
+Over the 32 concluded `dispatch-browser / merge` jobs of the last
 43 completed ci.yaml runs, read from the jobs API on 2026-11-08, the job's maximum is
 34 s: job 128737694112 of run 42481906495, 12:57:25Z to 12:57:59Z. The 37 s this comment
 carried before was measured on another branch and is replaced by that sample.
@@ -1765,7 +1767,12 @@ uploaded before the job started.
 ## What the merged report's three outputs are for
 
 The JSON report holds the rows of every leg and the `job-visual`, `job-embedder` and `job-multiprocess` tags on the rows of those jobs.
-The report gate reads that file to check slow-row markers and row timeouts.
+After writing the JSON report, the merge step runs `bun e2e/tools/report-gate.ts "$RUNNER_TEMP/report.json"` to check slow-row markers and row timeouts against the current tree.
+It passes `--base` with the commit that `.github/scripts/edited-migrations-base.sh` finds and fetches, so neither allow-list can grow once it exists at that commit.
+The base follows the same [event rules as the changes job](ci.md#the-commit-a-change-is-measured-against), with the caller's `migration-base` input passed as `MIGRATION_BASE`.
+A manual run of `main` without that input runs the gate without `--base`, and the gate reports that the only-shrink check did not run.
+Any other failure to find the base fails the step; otherwise the gate's status is the step's status.
+Failed rows in a successfully merged report do not make Playwright's merge command fail; the verdict step checks `stats.unexpected`.
 The HTML report is for a person, and the list reporter prints the run's result in the step's own log.
 The step reads the selected directory holding the newest attempt of each leg.
 It merges with `e2e/merge.config.ts` so that paths are relative to `e2e/` even when the jobs wrote their blobs under different checkout paths.
