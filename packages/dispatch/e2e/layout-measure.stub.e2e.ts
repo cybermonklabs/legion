@@ -11,7 +11,7 @@
 import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { expect, type Page, type Route } from "@playwright/test";
+import { type BrowserContext, expect, type Page, type Route } from "@playwright/test";
 
 import {
   judgeGrowth,
@@ -592,29 +592,185 @@ test("every font stack the app sets opens with a pinned face @pr", async ({ page
   ]);
 });
 
-// A page that scrolls sideways reads the same scrolled as not: the measure reads the elements
-// the page holds in the document, so a window a state left scrolled to the right reports the one
-// page-scroll breach and the same cut at the page's left edge.
-test("a window scrolled sideways reads as it does unscrolled @pr", async ({ page }) => {
-  const row =
-    '<div data-testid="left-cut" style="height: 10px; margin-left: -60px; width: 100px"></div>' +
-    '<div data-testid="row" style="display: flex; justify-content: space-between; width: 900px">' +
-    `<span>near</span><span data-testid="far">far</span></div>${entries(120)}`;
-  const said = (reading: LayoutReading) =>
-    reading.breaches.map((breach) => `${breach.kind} ${breach.locator}`);
-  const expected = ['page-scroll [data-testid="far"]', 'clipped [data-testid="left-cut"]'];
-  const unscrolled = await measure(page, row);
-  expect(said(unscrolled)).toEqual(expected);
-  await page.evaluate(() => window.scrollTo(540, 0));
-  expect(await page.evaluate(() => window.scrollX)).toBe(540);
-  expect(said(await page.evaluate(measureLayout))).toEqual(expected);
+/** These controls take no `scene` and need no replay routes. Give each a clean page, and
+ *  report its failure without stopping the other controls in the row. */
+function layoutStepRunner(context: BrowserContext, failures: string[]) {
+  return async (title: string, run: (page: Page) => Promise<void>): Promise<void> => {
+    try {
+      await test.step(title, async () => {
+        const page = await context.newPage();
+        try {
+          await run(page);
+        } finally {
+          await page.close();
+        }
+      });
+    } catch (error) {
+      failures.push(`${title}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+}
+
+// SLOW(>=2s): five self-tests of the layout instrument, one step each, folded into one row so the pull-request lane holds dispatch://INFRA-1407's 350 rows.
+test("a layout reading reports each breach once and fails where it must @pr", async ({
+  context,
+}) => {
+  const failures: string[] = [];
+  const step = layoutStepRunner(context, failures);
+
+  // A page that scrolls sideways reads the same scrolled as not: the measure reads the elements
+  // the page holds in the document, so a window a state left scrolled to the right reports the one
+  // page-scroll breach and the same cut at the page's left edge.
+  await step("a window scrolled sideways reads as it does unscrolled", async (page) => {
+    const row =
+      '<div data-testid="left-cut" style="height: 10px; margin-left: -60px; width: 100px"></div>' +
+      '<div data-testid="row" style="display: flex; justify-content: space-between; width: 900px">' +
+      `<span>near</span><span data-testid="far">far</span></div>${entries(120)}`;
+    const said = (reading: LayoutReading) =>
+      reading.breaches.map((breach) => `${breach.kind} ${breach.locator}`);
+    const expected = ['page-scroll [data-testid="far"]', 'clipped [data-testid="left-cut"]'];
+    const unscrolled = await measure(page, row);
+    expect(said(unscrolled)).toEqual(expected);
+    await page.evaluate(() => window.scrollTo(540, 0));
+    expect(await page.evaluate(() => window.scrollX)).toBe(540);
+    expect(said(await page.evaluate(measureLayout))).toEqual(expected);
+  });
+
+  await step(
+    "a layout reading fails on a blank page, and on any breach of a drawn one",
+    async (page) => {
+      const place = { route: "control", width: 360 } as const;
+      const blank = await measure(page, "<p>Loading…</p>");
+      expect(failureIdentities(judgeReading(place, blank))).toEqual([
+        { place, type: "too-few-elements" },
+      ]);
+      expect(judgeReading(place, blank)[0]?.message).toContain("fewer than 100");
+      // A route that names a lower floor for itself is still refused below it.
+      expect(judgeReading(place, blank, { minElements: 40 })[0]?.message).toContain(
+        "fewer than 40"
+      );
+      // The shell does not count: a blank region inside a shell of 200 elements is still blank.
+      await page.evaluate(() => {
+        document.body.insertAdjacentHTML(
+          "afterbegin",
+          // Spaced, so the shell's 200 words wrap and the one failure is the blank region's.
+          `<nav>${"<span>shell</span> ".repeat(200)}</nav>`
+        );
+      });
+      expect(failureIdentities(judgeReading(place, await page.evaluate(measureLayout)))).toEqual([
+        { place, type: "too-few-elements" },
+      ]);
+
+      const drawn = await measure(page, entries(120));
+      expect(judgeReading(place, drawn)).toEqual([]);
+
+      // Nothing accepts a breach: a row of chips that scrolls sideways fails the reading.
+      const scrolled = await measure(page, `${chipStrip.body}${entries(120)}`);
+      expect(failureIdentities(judgeReading(place, scrolled))).toEqual([
+        { count: 1, element: chipStrip.locator, kind: "box-scroll", place, type: "breach" },
+      ]);
+    }
+  );
+
+  await step("a layout reading counts the breaches of one element as one failure", async (page) => {
+    const place = { route: "counted", width: 360 } as const;
+    // Two cut blocks in one named region, whose nearest name is the region's.
+    const cut = '<div style="height: 20px; width: 400px">a block wider than its box</div>';
+    const two = await measure(
+      page,
+      `<div data-testid="region" style="overflow: hidden; width: 200px">${cut.repeat(2)}</div>${entries(120)}`
+    );
+    const failures = judgeReading(place, two);
+    expect(failureIdentities(failures)).toEqual([
+      { count: 2, element: '[data-testid="region"]', kind: "clipped", place, type: "breach" },
+    ]);
+    expect(failures[0]?.message).toContain("(2 of them)");
+  });
+
+  await step(
+    "a layout reading fails on a required group no shown entry marks, and names a page-scroll breach by its own locator",
+    async (page) => {
+      const place = { route: "grouped", width: 360 } as const;
+      const drawn = await measure(page, entries(120));
+      expect(failureIdentities(judgeReading(place, drawn, { groups: ["labels"] }))).toEqual([
+        { count: 1, element: "labels", kind: "group-missing", place, type: "breach" },
+      ]);
+      const marked = await measure(
+        page,
+        `<div data-layout-group="labels">${entries(3)}</div>${entries(120)}`
+      );
+      expect(judgeReading(place, marked, { groups: ["labels"] })).toEqual([]);
+      // A marked copy the page does not show - hidden, or in a closed Details - marks nothing.
+      for (const hidden of [
+        `<div data-layout-group="labels" style="display: none">${entries(3)}</div>`,
+        `<details><summary>Labels</summary><div data-layout-group="labels">${entries(3)}</div></details>`,
+      ]) {
+        const copy = await measure(page, `${hidden}${entries(120)}`);
+        expect(failureIdentities(judgeReading(place, copy, { groups: ["labels"] }))).toEqual([
+          { count: 1, element: "labels", kind: "group-missing", place, type: "breach" },
+        ]);
+      }
+
+      // Two elements past the viewport inside one region: one named for itself, one named for the
+      // region. Each is reported by its own locator, so the region's does not swallow the other's.
+      const scrolled = await measure(
+        page,
+        `<div data-testid="region"><div data-testid="deep" style="height: 10px; width: 900px"></div>` +
+          `<div style="height: 10px; width: 900px"></div></div>${entries(120)}`
+      );
+      const pageScrolls = failureIdentities(judgeReading(place, scrolled));
+      expect(pageScrolls).toHaveLength(2);
+      expect(pageScrolls).toEqual(
+        expect.arrayContaining([
+          { count: 1, element: '[data-testid="deep"]', kind: "page-scroll", place, type: "breach" },
+          {
+            count: 1,
+            element: '[data-testid="region"]',
+            kind: "page-scroll",
+            place,
+            type: "breach",
+          },
+        ])
+      );
+    }
+  );
+
+  await step(
+    "openCappedGroups opens every closed group, one press each, and stops at its bound",
+    async (page) => {
+      await measure(page, closedGroups(3));
+      expect(await openCappedGroups(page, { atLeast: 3 })).toBe(3);
+      expect(await page.locator("[data-layout-group]:not([data-layout-open])").count()).toBe(0);
+      expect(await openCappedGroups(page, { atLeast: 0 })).toBe(0);
+      // A state that needs a group to open fails where none is closed.
+      await expect(openCappedGroups(page, { atLeast: 1 })).rejects.toThrow("fewer than 1");
+
+      // Kept to one group by name, it leaves the others closed.
+      await measure(page, closedGroups(3));
+      expect(await openCappedGroups(page, { atLeast: 1, group: "g2" })).toBe(1);
+      expect(await page.locator("[data-layout-group]:not([data-layout-open])").count()).toBe(2);
+
+      // Past its bound it throws rather than pressing on.
+      await measure(page, closedGroups(3));
+      await expect(openCappedGroups(page, { atLeast: 0, maxPresses: 2 })).rejects.toThrow(
+        "still closed"
+      );
+    }
+  );
+
+  expect(failures, "steps that failed").toEqual([]);
 });
 
-test("the width rule reads the column's content edges beside the rails and panels @pr", async ({
-  page,
-}) => {
-  await page.setViewportSize({ height: 900, width: 1920 });
-  await page.setContent(`
+// SLOW(>=2s): five self-tests of the layout instrument, one step each, folded into one row so the pull-request lane holds dispatch://INFRA-1407's 350 rows.
+test("the width rule finds what R1 forbids @pr", async ({ context }) => {
+  const failures: string[] = [];
+  const step = layoutStepRunner(context, failures);
+
+  await step(
+    "the width rule reads the column's content edges beside the rails and panels",
+    async (page) => {
+      await page.setViewportSize({ height: 900, width: 1920 });
+      await page.setContent(`
     <style>
       body { margin: 0; display: flex; }
       aside { width: 56px; }
@@ -627,25 +783,26 @@ test("the width rule reads the column's content edges beside the rails and panel
     <main data-page-column>Column</main>
     <aside data-testid="desktop-margin-shell"></aside>
   `);
-  const place = { route: "width-fixture", width: 1920 };
-  const full = await page.evaluate(measureWidths, { expectColumn: true });
-  expect(full.column).toEqual({
-    content: { left: 320, right: 1512 },
-    space: { left: 296, right: 1536 },
-  });
-  expect(judgeWidths(place, full)).toEqual([]);
-  await page.addStyleTag({ content: "main { max-width: 900px; }" });
-  const capped = await page.evaluate(measureWidths, { expectColumn: true });
-  expect(judgeWidths(place, capped).map((failure) => failure.message)).toEqual([
-    expect.stringContaining("is 852 px wide where the space less the inset is 1192 px"),
-  ]);
-});
+      const place = { route: "width-fixture", width: 1920 };
+      const full = await page.evaluate(measureWidths, { expectColumn: true });
+      expect(full.column).toEqual({
+        content: { left: 320, right: 1512 },
+        space: { left: 296, right: 1536 },
+      });
+      expect(judgeWidths(place, full)).toEqual([]);
+      await page.addStyleTag({ content: "main { max-width: 900px; }" });
+      const capped = await page.evaluate(measureWidths, { expectColumn: true });
+      expect(judgeWidths(place, capped).map((failure) => failure.message)).toEqual([
+        expect.stringContaining("is 852 px wide where the space less the inset is 1192 px"),
+      ]);
+    }
+  );
 
-test("the width rule finds length caps on blocks and table wrappers, not inline text or table parts @pr", async ({
-  page,
-}) => {
-  await page.setViewportSize({ height: 900, width: 1920 });
-  await page.setContent(`
+  await step(
+    "the width rule finds length caps on blocks and table wrappers, not inline text or table parts",
+    async (page) => {
+      await page.setViewportSize({ height: 900, width: 1920 });
+      await page.setContent(`
     <style>body { margin: 0; } main { padding: 24px; }</style>
     <main data-page-column>
       <div style="padding: 0 20px; border: 2px solid">
@@ -676,23 +833,24 @@ test("the width rule finds length caps on blocks and table wrappers, not inline 
       </div>
     </main>
   `);
-  // The inline text is wider than its declared max-width, but narrower than its parent.
-  const prose = await page.locator("#inline-prose").boundingBox();
-  expect(prose?.width).toBeGreaterThan(600);
-  expect(prose?.width).toBeLessThan(1828);
-  expect((await page.evaluate(measureWidths, {})).caps).toEqual([
-    { parentWidth: 1828, selector: '[id="capped"]', width: 960 },
-    { parentWidth: 1828, selector: '[id="fixed"]', width: 600 },
-    { parentWidth: 1828, selector: '[data-control="table-shell"]', width: 800 },
-  ]);
-});
+      // The inline text is wider than its declared max-width, but narrower than its parent.
+      const prose = await page.locator("#inline-prose").boundingBox();
+      expect(prose?.width).toBeGreaterThan(600);
+      expect(prose?.width).toBeLessThan(1828);
+      expect((await page.evaluate(measureWidths, {})).caps).toEqual([
+        { parentWidth: 1828, selector: '[id="capped"]', width: 960 },
+        { parentWidth: 1828, selector: '[id="fixed"]', width: 600 },
+        { parentWidth: 1828, selector: '[data-control="table-shell"]', width: 800 },
+      ]);
+    }
+  );
 
-// A cap in any form keeps a block from growing with the window: a length in `min()` or `clamp()`
-// (`max-w-[min(1000px,100%)]` is the codebase's own idiom, `GitHubLink.tsx`), a fixed width, or a
-// grid track. A block capped by percentages alone grows with its column, so it is not named.
-test("the width rule finds blocks that do not grow from 2560 to 3840 px @pr", async ({ page }) => {
-  await page.setViewportSize({ height: 900, width: 2560 });
-  await page.setContent(`
+  // A cap in any form keeps a block from growing with the window: a length in `min()` or `clamp()`
+  // (`max-w-[min(1000px,100%)]` is the codebase's own idiom, `GitHubLink.tsx`), a fixed width, or a
+  // grid track. A block capped by percentages alone grows with its column, so it is not named.
+  await step("the width rule finds blocks that do not grow from 2560 to 3840 px", async (page) => {
+    await page.setViewportSize({ height: 900, width: 2560 });
+    await page.setContent(`
     <style>body { margin: 0; } main { padding: 24px; }</style>
     <main data-page-column>
       <div id="min-capped" style="max-width: min(1000px, 100%)">Capped by min()</div>
@@ -728,48 +886,51 @@ test("the width rule finds blocks that do not grow from 2560 to 3840 px @pr", as
       </div>
     </main>
   `);
-  const narrow = await page.evaluate(measureWidths, {});
-  await page.setViewportSize({ height: 900, width: 3840 });
-  const wide = await page.evaluate(measureWidths, {
-    grownFrom: Object.fromEntries(narrow.blocks.map(({ key, width }) => [key, width])),
+    const narrow = await page.evaluate(measureWidths, {});
+    await page.setViewportSize({ height: 900, width: 3840 });
+    const wide = await page.evaluate(measureWidths, {
+      grownFrom: Object.fromEntries(narrow.blocks.map(({ key, width }) => [key, width])),
+    });
+    expect(wide.blocks).toContainEqual(
+      expect.objectContaining({
+        contentWidth: expect.any(Number),
+        selector: '[id="content-sized"]',
+      })
+    );
+    const fillingRow = wide.blocks.find((block) => block.selector === '[id="filling-row"]');
+    expect(fillingRow?.contentWidth).toBeLessThan(480);
+    expect(fillingRow?.fillingParent).toEqual({
+      autoWidth: true,
+      blockFlow: true,
+      key: wide.blocks.find((block) => block.selector === '[id="intrinsic-parent"]')?.key,
+      noMaxWidth: true,
+    });
+    for (const [child, parent] of [
+      ["nested-max-capped", "nested-max-parent"],
+      ["nested-width-capped", "nested-width-parent"],
+    ] as const) {
+      const parentKey = wide.blocks.find((block) => block.selector === `[id="${parent}"]`)?.key;
+      expect(parentKey).toBeDefined();
+      expect(
+        wide.blocks.find((block) => block.selector === `[id="${child}"]`)?.fillingParent?.key
+      ).toBe(parentKey);
+    }
+    const place = { route: "width-fixture", width: 3840 };
+    expect(judgeGrowth(place, narrow, wide).map((failure) => failure.message)).toEqual([
+      'width-fixture in plain load at 3840 px: [id="min-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
+      'width-fixture in plain load at 3840 px: [id="clamp-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
+      'width-fixture in plain load at 3840 px: [id="min-sized"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
+      'width-fixture in plain load at 3840 px: [id="grid-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
+      'width-fixture in plain load at 3840 px: [id="nested-max-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
+      'width-fixture in plain load at 3840 px: [id="nested-width-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
+    ]);
   });
-  expect(wide.blocks).toContainEqual(
-    expect.objectContaining({ contentWidth: expect.any(Number), selector: '[id="content-sized"]' })
-  );
-  const fillingRow = wide.blocks.find((block) => block.selector === '[id="filling-row"]');
-  expect(fillingRow?.contentWidth).toBeLessThan(480);
-  expect(fillingRow?.fillingParent).toEqual({
-    autoWidth: true,
-    blockFlow: true,
-    key: wide.blocks.find((block) => block.selector === '[id="intrinsic-parent"]')?.key,
-    noMaxWidth: true,
-  });
-  for (const [child, parent] of [
-    ["nested-max-capped", "nested-max-parent"],
-    ["nested-width-capped", "nested-width-parent"],
-  ] as const) {
-    const parentKey = wide.blocks.find((block) => block.selector === `[id="${parent}"]`)?.key;
-    expect(parentKey).toBeDefined();
-    expect(
-      wide.blocks.find((block) => block.selector === `[id="${child}"]`)?.fillingParent?.key
-    ).toBe(parentKey);
-  }
-  const place = { route: "width-fixture", width: 3840 };
-  expect(judgeGrowth(place, narrow, wide).map((failure) => failure.message)).toEqual([
-    'width-fixture in plain load at 3840 px: [id="min-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
-    'width-fixture in plain load at 3840 px: [id="clamp-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
-    'width-fixture in plain load at 3840 px: [id="min-sized"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
-    'width-fixture in plain load at 3840 px: [id="grid-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
-    'width-fixture in plain load at 3840 px: [id="nested-max-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
-    'width-fixture in plain load at 3840 px: [id="nested-width-capped"] is 1000 px wide at 2560 px and 1000 px wide at 3840 px',
-  ]);
-});
 
-test("the width rule compares each open overlay and the sign-in card to its own 1440 px width @pr", async ({
-  page,
-}) => {
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await page.setContent(`
+  await step(
+    "the width rule compares each open overlay and the sign-in card to its own 1440 px width",
+    async (page) => {
+      await page.setViewportSize({ height: 900, width: 1440 });
+      await page.setContent(`
     <div role="dialog" aria-label="Growing" style="width: 50vw">Growing dialog</div>
     <div role="dialog" aria-label="Fixed" style="width: 500px">Fixed dialog</div>
     <div role="dialog" style="display: none">Hidden dialog</div>
@@ -780,35 +941,41 @@ test("the width rule compares each open overlay and the sign-in card to its own 
     <div data-testid="connection-pill" style="width: 150px">Toast</div>
     <main><section style="width: 50vw; max-width: 448px"><a href="/auth/start">Sign in</a></section></main>
   `);
-  const baseline = await page.evaluate(measureWidths, {});
-  expect(baseline.column).toBeUndefined();
-  expect(baseline.missing).toEqual([]);
-  expect(baseline.overlays.map((box) => box.width)).toEqual([
-    720, 500, 384, 240, 200, 300, 150, 448,
-  ]);
-  await page.setViewportSize({ height: 900, width: 3840 });
-  const place = { route: "overlay-fixture", state: "open", width: 3840 };
-  const wide = await page.evaluate(measureWidths, {});
-  expect(judgeWidths(place, wide, baseline.overlays).map((failure) => failure.message)).toEqual([
-    'overlay-fixture in open at 3840 px: [aria-label="Growing"][role="dialog"] is 1920 px wide, more than its 720 px at 1440 px',
-  ]);
-  await page.addStyleTag({ content: "main > section { max-width: none !important; }" });
-  const uncapped = await page.evaluate(measureWidths, {});
-  expect(
-    judgeWidths(place, uncapped, baseline.overlays).map((failure) => failure.message)
-  ).toContain(
-    "overlay-fixture in open at 3840 px: main > section (sign-in card) is 1920 px wide, more than its 448 px at 1440 px"
+      const baseline = await page.evaluate(measureWidths, {});
+      expect(baseline.column).toBeUndefined();
+      expect(baseline.missing).toEqual([]);
+      expect(baseline.overlays.map((box) => box.width)).toEqual([
+        720, 500, 384, 240, 200, 300, 150, 448,
+      ]);
+      await page.setViewportSize({ height: 900, width: 3840 });
+      const place = { route: "overlay-fixture", state: "open", width: 3840 };
+      const wide = await page.evaluate(measureWidths, {});
+      expect(judgeWidths(place, wide, baseline.overlays).map((failure) => failure.message)).toEqual(
+        [
+          'overlay-fixture in open at 3840 px: [aria-label="Growing"][role="dialog"] is 1920 px wide, more than its 720 px at 1440 px',
+        ]
+      );
+      await page.addStyleTag({ content: "main > section { max-width: none !important; }" });
+      const uncapped = await page.evaluate(measureWidths, {});
+      expect(
+        judgeWidths(place, uncapped, baseline.overlays).map((failure) => failure.message)
+      ).toContain(
+        "overlay-fixture in open at 3840 px: main > section (sign-in card) is 1920 px wide, more than its 448 px at 1440 px"
+      );
+    }
   );
-});
 
-// Keep the Details cases in one pull-request row. Each step sets its own fixture.
-test("the issue layout readings find Details overlap and moved boxes @pr", async ({ page }) => {
-  await test.step("Details clears the column from 762 px but can cover the phone page", () =>
-    checkDetailsColumnFixture(page));
-  await test.step("header and view controls clear one another and the Details box", () =>
-    checkDetailsControlsFixture(page));
-  await test.step("whole-page movement is allowed but a 2 px change inside it fails", () =>
-    checkIssueBoxFixture(page));
+  // Keep the Details cases in one pull-request row. Each step sets its own fixture.
+  await step("the issue layout readings find Details overlap and moved boxes", async (page) => {
+    await test.step("Details clears the column from 762 px but can cover the phone page", () =>
+      checkDetailsColumnFixture(page));
+    await test.step("header and view controls clear one another and the Details box", () =>
+      checkDetailsControlsFixture(page));
+    await test.step("whole-page movement is allowed but a 2 px change inside it fails", () =>
+      checkIssueBoxFixture(page));
+  });
+
+  expect(failures, "steps that failed").toEqual([]);
 });
 
 async function checkDetailsColumnFixture(page: Page): Promise<void> {
@@ -1075,95 +1242,6 @@ test("the settle wait waits on the shown document's Inbox reads and on no replac
   expect(settledAt - answeredAt).toBeGreaterThanOrEqual(250);
 });
 
-test("a layout reading fails on a blank page, and on any breach of a drawn one @pr", async ({
-  page,
-}) => {
-  const place = { route: "control", width: 360 } as const;
-  const blank = await measure(page, "<p>Loading…</p>");
-  expect(failureIdentities(judgeReading(place, blank))).toEqual([
-    { place, type: "too-few-elements" },
-  ]);
-  expect(judgeReading(place, blank)[0]?.message).toContain("fewer than 100");
-  // A route that names a lower floor for itself is still refused below it.
-  expect(judgeReading(place, blank, { minElements: 40 })[0]?.message).toContain("fewer than 40");
-  // The shell does not count: a blank region inside a shell of 200 elements is still blank.
-  await page.evaluate(() => {
-    document.body.insertAdjacentHTML(
-      "afterbegin",
-      // Spaced, so the shell's 200 words wrap and the one failure is the blank region's.
-      `<nav>${"<span>shell</span> ".repeat(200)}</nav>`
-    );
-  });
-  expect(failureIdentities(judgeReading(place, await page.evaluate(measureLayout)))).toEqual([
-    { place, type: "too-few-elements" },
-  ]);
-
-  const drawn = await measure(page, entries(120));
-  expect(judgeReading(place, drawn)).toEqual([]);
-
-  // Nothing accepts a breach: a row of chips that scrolls sideways fails the reading.
-  const scrolled = await measure(page, `${chipStrip.body}${entries(120)}`);
-  expect(failureIdentities(judgeReading(place, scrolled))).toEqual([
-    { count: 1, element: chipStrip.locator, kind: "box-scroll", place, type: "breach" },
-  ]);
-});
-
-test("a layout reading counts the breaches of one element as one failure @pr", async ({ page }) => {
-  const place = { route: "counted", width: 360 } as const;
-  // Two cut blocks in one named region, whose nearest name is the region's.
-  const cut = '<div style="height: 20px; width: 400px">a block wider than its box</div>';
-  const two = await measure(
-    page,
-    `<div data-testid="region" style="overflow: hidden; width: 200px">${cut.repeat(2)}</div>${entries(120)}`
-  );
-  const failures = judgeReading(place, two);
-  expect(failureIdentities(failures)).toEqual([
-    { count: 2, element: '[data-testid="region"]', kind: "clipped", place, type: "breach" },
-  ]);
-  expect(failures[0]?.message).toContain("(2 of them)");
-});
-
-test("a layout reading fails on a required group no shown entry marks, and names a page-scroll breach by its own locator @pr", async ({
-  page,
-}) => {
-  const place = { route: "grouped", width: 360 } as const;
-  const drawn = await measure(page, entries(120));
-  expect(failureIdentities(judgeReading(place, drawn, { groups: ["labels"] }))).toEqual([
-    { count: 1, element: "labels", kind: "group-missing", place, type: "breach" },
-  ]);
-  const marked = await measure(
-    page,
-    `<div data-layout-group="labels">${entries(3)}</div>${entries(120)}`
-  );
-  expect(judgeReading(place, marked, { groups: ["labels"] })).toEqual([]);
-  // A marked copy the page does not show - hidden, or in a closed Details - marks nothing.
-  for (const hidden of [
-    `<div data-layout-group="labels" style="display: none">${entries(3)}</div>`,
-    `<details><summary>Labels</summary><div data-layout-group="labels">${entries(3)}</div></details>`,
-  ]) {
-    const copy = await measure(page, `${hidden}${entries(120)}`);
-    expect(failureIdentities(judgeReading(place, copy, { groups: ["labels"] }))).toEqual([
-      { count: 1, element: "labels", kind: "group-missing", place, type: "breach" },
-    ]);
-  }
-
-  // Two elements past the viewport inside one region: one named for itself, one named for the
-  // region. Each is reported by its own locator, so the region's does not swallow the other's.
-  const scrolled = await measure(
-    page,
-    `<div data-testid="region"><div data-testid="deep" style="height: 10px; width: 900px"></div>` +
-      `<div style="height: 10px; width: 900px"></div></div>${entries(120)}`
-  );
-  const pageScrolls = failureIdentities(judgeReading(place, scrolled));
-  expect(pageScrolls).toHaveLength(2);
-  expect(pageScrolls).toEqual(
-    expect.arrayContaining([
-      { count: 1, element: '[data-testid="deep"]', kind: "page-scroll", place, type: "breach" },
-      { count: 1, element: '[data-testid="region"]', kind: "page-scroll", place, type: "breach" },
-    ])
-  );
-});
-
 /** `count` closed groups of eleven, each with a "+1" control as `CappedGroup` draws it: it reads
  *  `aria-expanded="false"`, names its group in `aria-controls`, and opens it when pressed. */
 function closedGroups(count: number): string {
@@ -1175,25 +1253,3 @@ function closedGroups(count: number): string {
       `onclick="this.parentElement.setAttribute('data-layout-open', ''); this.setAttribute('aria-expanded', 'true')">+1</button></div>`
   ).join("");
 }
-
-test("openCappedGroups opens every closed group, one press each, and stops at its bound @pr", async ({
-  page,
-}) => {
-  await measure(page, closedGroups(3));
-  expect(await openCappedGroups(page, { atLeast: 3 })).toBe(3);
-  expect(await page.locator("[data-layout-group]:not([data-layout-open])").count()).toBe(0);
-  expect(await openCappedGroups(page, { atLeast: 0 })).toBe(0);
-  // A state that needs a group to open fails where none is closed.
-  await expect(openCappedGroups(page, { atLeast: 1 })).rejects.toThrow("fewer than 1");
-
-  // Kept to one group by name, it leaves the others closed.
-  await measure(page, closedGroups(3));
-  expect(await openCappedGroups(page, { atLeast: 1, group: "g2" })).toBe(1);
-  expect(await page.locator("[data-layout-group]:not([data-layout-open])").count()).toBe(2);
-
-  // Past its bound it throws rather than pressing on.
-  await measure(page, closedGroups(3));
-  await expect(openCappedGroups(page, { atLeast: 0, maxPresses: 2 })).rejects.toThrow(
-    "still closed"
-  );
-});
