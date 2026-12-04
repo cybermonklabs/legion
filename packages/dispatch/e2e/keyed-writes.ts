@@ -186,6 +186,27 @@ export function keptWrites(page: Page): Promise<number> {
   );
 }
 
+/** One write the tab keeps, as a reload will read it: where it stood when it was last kept, and
+ *  how long before now, on the page's own clock, it was pressed. */
+export interface KeptAge {
+  readonly age: number;
+  readonly status: KeptWrite["state"]["status"];
+}
+
+/** Each write the tab keeps for a reload to resume, leaving out read marks as `keptWrites` does,
+ *  with where it stood and how long ago it was pressed. A reload makes a write still out again on
+ *  its own only within `KEPT_SEND_RESUME_MS` of its press, so a row that reloads past that reads
+ *  here that the page's clock has gone past it, and that the write is still out. */
+export function keptAges(page: Page): Promise<KeptAge[]> {
+  return page.evaluate(() =>
+    Object.entries(window.sessionStorage)
+      .filter(([name]) => name.startsWith("dispatch.write:"))
+      .map(([, json]): KeptWrite => JSON.parse(json))
+      .filter((kept) => kept.presentation !== "quiet")
+      .map((kept) => ({ age: Date.now() - kept.pressedAt, status: kept.state.status }))
+  );
+}
+
 /** Records every matching PUT under the write store's own key. A PUT sends no `Idempotency-Key`
  *  (`goesUnderKey` in the API client). The store saves the key and request before sending, so
  *  read that entry while the route still holds the request and before an answer can remove it.
