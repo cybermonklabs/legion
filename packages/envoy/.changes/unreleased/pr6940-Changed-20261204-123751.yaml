@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch makes fewer database calls to read or answer an ask, read or post an issue comment,
+  and send a direct message. Ask answer history is looked up by ask ID. Large display-tree reads
+  can use a bulk index scan and return only the requested text, mode, and parser version.
+time: 2026-12-04T12:37:51Z
+custom:
+    Issue: pr6940
