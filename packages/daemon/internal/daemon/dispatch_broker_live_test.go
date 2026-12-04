@@ -1830,7 +1830,7 @@ func daemonPlan() dispatch.PlanWrite {
 }
 
 // daemonScript is K4's script through the daemon's client: one call of each method of
-// internal/dispatch's HTTPClient, its fourteen writes and every read, Whoami among them, on the
+// internal/dispatch's HTTPClient, its fifteen writes and every read, Whoami among them, on the
 // daemon's issue of P. The document UploadArtifact writes is named for the run, as the role
 // scripts' documents are, so each run's upload is a first upload, which names no token. The step
 // record PutStep writes is a fresh one at each run of the script, the first write of its run
@@ -1858,6 +1858,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	}
 	call("Whoami", true, func() error { _, err := client.Whoami(ctx); return err })
 	call("ListIssues", true, func() error { _, err := client.ListIssues(ctx, rigP, nil); return err })
+	call("ListChildren", true, func() error { _, err := client.ListChildren(ctx, issueKey); return err })
 	call("ParkedLabelled", true, func() error { _, err := client.ParkedLabelled(ctx, rigP); return err })
 	call("IssueRow", true, readIssue)
 	call("IssueChildren", true, func() error { _, err := client.IssueChildren(ctx, issueKey); return err })
@@ -1891,6 +1892,12 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("ChangeStatus", false, func() error {
 		_, err := client.ChangeStatus(ctx, issueKey, dispatch.StatusChange{Status: "in_progress", ExpectedSequence: issue.LastSeq,
 			IdempotencyKey: "rig-k4-" + uuid.NewString()})
+		return err
+	})
+	call("IssueRow", true, readIssue)
+	call("SetAcceptanceStatus", false, func() error {
+		_, err := client.SetAcceptanceStatus(ctx, dispatch.AcceptanceWrite{
+			Key: "rig-k4-accept-" + uuid.NewString(), Issue: issueKey, Status: "retro", Sequence: issue.LastSeq})
 		return err
 	})
 	stepID, step := uuid.NewString(), daemonStep(issueKey, time.Now().UTC())
@@ -1975,8 +1982,8 @@ func (r *dispatchBrokerRig) statusScopeScript(client *dispatch.HTTPClient) ([]ri
 //
 // R26 of dispatch://INFRA-3320: the rig's Dispatch runs with DISPATCH_LEGION_STATUS_SCOPE on, and
 // the daemon's issue of P is a Legion issue, which the person labels before the daemon's script
-// runs. So Dispatch judges each status write the daemon's client makes on it (SetStatus,
-// SetStatusAt, HandOver and ChangeStatus) and its role-holder publication (PutRoleHolders) by R26,
+// runs. So Dispatch judges each status write the daemon's client makes on it (SetStatusAt,
+// HandOver, ChangeStatus and SetAcceptanceStatus) and its role-holder publication (PutRoleHolders) by R26,
 // and takes each only from a token that holds legion-status. The broker grants that scope to the
 // token of the daemon's own entry, DaemonExchangeAccount's, which names P and fixes the session
 // legion-daemon:<P> (isLegionDaemon in packages/envoy/internal/cipher/exchange/exchange.go), so
@@ -2090,7 +2097,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	// Each status write of the daemon's issue, a Legion issue, and its role-holder publication are
 	// the writes Dispatch takes only from the daemon's own broker token (R26), so under the broker
 	// each must carry the daemon's DPoP token, not only be answered 2xx.
-	judged := []string{"SetStatusAt", "HandOver", "ChangeStatus", "PutRoleHolders"}
+	judged := []string{"SetStatusAt", "HandOver", "ChangeStatus", "SetAcceptanceStatus", "PutRoleHolders"}
 	for _, write := range withP {
 		if write.client != "the daemon's client" || !slices.Contains(judged, write.write) {
 			continue
@@ -2110,7 +2117,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	// Legion issue, only from a token that holds legion-status, which the control's does not. R26's
 	// control with the setting on refuses the shared token's writes with the same codes.
 	refusedRecords := map[string]string{"PutStep": steprecord.CodeWriter, "PutStepRating": steprecord.CodeWriter, "PutStepExperiment": steprecord.CodeWriter, "PutPlan": steprecord.CodeWriter, "PutRoleHolders": roleHolderForbiddenCode,
-		"SetStatusAt": statusScopeCode, "HandOver": statusScopeCode, "ChangeStatus": statusScopeCode}
+		"SetStatusAt": statusScopeCode, "HandOver": statusScopeCode, "ChangeStatus": statusScopeCode, "SetAcceptanceStatus": statusScopeCode}
 	for _, write := range scopeOn {
 		if write.read {
 			if !write.ok {

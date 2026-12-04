@@ -1294,9 +1294,9 @@ func (r *outbox) settleMoved(ctx context.Context, row record.OutboxRow, write re
 		return err
 	}
 	if kept && write.TracksCount {
-		// Successful replies and matching no-ops settled above. This row found
-		// nothing it could write. Its last read may show another actor's move;
-		// only the event can tell the workflow whether to take that move.
+		// Accepted replies, even without an issue, and matching no-ops settled above.
+		// This row found nothing it could write. Its last read may show another actor's
+		// move; only the event can tell the workflow whether to take that move.
 		var moved []record.MovedStatus
 		if write.Moved != nil {
 			moved = *write.Moved
@@ -1320,7 +1320,10 @@ func (r *outbox) settleMoved(ctx context.Context, row record.OutboxRow, write re
 
 // settleCounts applies the exact answer to every tracked count in one fact.
 func (r *outbox) settleCounts(ctx context.Context, row record.OutboxRow, write record.StatusWrite, entries []dispatch.StatusChangeEntry, kept bool, cause error) error {
-	answers := statusEntryIssues(entries)
+	return r.settleCountAnswers(ctx, row, write, statusEntryIssues(entries), kept, cause)
+}
+
+func (r *outbox) settleCountAnswers(ctx context.Context, row record.OutboxRow, write record.StatusWrite, answers map[string]*dispatch.Issue, kept bool, cause error) error {
 	var shown []record.StatusObservation
 	if write.TracksCount {
 		var err error

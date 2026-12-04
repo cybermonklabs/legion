@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -15,6 +18,61 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+func TestR13AnAcceptedPlainWriteWithNoIssueKeepsItsCount(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-843"
+	pool := isolatedOutboxPool(t)
+	seedRecord(t, pool, record.Issue{Key: key, Status: "todo", DispatchStatus: "triage", LastDispatchSeq: 10, SeenSeq: 10})
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger())
+	write := record.OrdinaryStatusWrite("todo", "triage", "")
+	write.TracksCount, write.Call, write.ObservedSeq = true, string(intake.ReleaseChildrenCall), 10
+	q := queueStatusRow(t, pool, key, write, []intake.Handler{engine})
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.SetStatusOwner(ctx, tx, key, q.id, false)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var accepted atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v2/issues/"+key, func(w http.ResponseWriter, _ *http.Request) {
+		status, seq := "triage", 10
+		if accepted.Load() {
+			status, seq = "todo", 11
+		}
+		fmt.Fprintf(w, `{"key":%q,"project":"LEGION","status":%q,"last_seq":%d}`, key, status, seq)
+	})
+	mux.HandleFunc("PATCH /api/v1/issues/"+key, func(w http.ResponseWriter, _ *http.Request) {
+		accepted.Store(true)
+		fmt.Fprint(w, `{}`)
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	q.runner.dispatch = dispatch.New(server.URL, server.Client().Transport)
+
+	q.run()
+	got := recordOf(t, pool, records, key)
+	if got.Status != "todo" || !record.InLegionsWork(got) {
+		t.Fatalf("accepted PATCH left %s in %s; want todo in Legion's work", got.Status, got.Phase)
+	}
+	if got.DispatchStatus != "todo" || got.StatusOwner != 0 || q.queued() {
+		t.Fatalf("count did not settle: Dispatch status %q, owner %d, row queued %t", got.DispatchStatus, got.StatusOwner, q.queued())
+	}
+	if got.LastDispatchSeq != 10 {
+		t.Fatalf("settlement read applied an event: last Dispatch sequence = %d, want 10", got.LastDispatchSeq)
+	}
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		marked, err := records.StatusCallWriteAfter(ctx, tx, key, 10, 0)
+		if marked {
+			t.Error("settlement read recorded a write receipt for the caller")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestR13AMatchingReadDoesNotApplyAnUnseenStatusEvent(t *testing.T) {
 	t.Parallel()
