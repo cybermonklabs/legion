@@ -3,7 +3,7 @@
 //
 // # What it is for
 //
-// The growth rules of dispatch://INFRA-7288 need one size of each table each day, read from one
+// Rules for the growth of Dispatch's tables need one size of each table each day, read from one
 // record. Nothing else keeps such a record: the pre-deploy migration census reads only the tables
 // a pending migration touches, at a deploy, and `envoy-dispatch census --store --sizing` reads only
 // the graph store's tables, when someone runs it. The census writes the record into the server's
@@ -22,12 +22,13 @@
 // Period is handed as it is and never through duty.LeasePeriod, whose 24 hours less a tenth is
 // 21.6 hours, a period that is no UTC day.
 //
-// The pass reports whether it served the day, which it does only once it has written its total
-// line, and duty records the day only then. A pass whose list of tables or whose total read
-// failed, or that shutdown cut short, leaves the day unserved, and the next tick, an hour later in
-// whichever process takes the lease, logs the day's set. A tick every hour, rather than one a day,
-// is what makes a failed pass good within the day. A table that a migration adds is in the next
-// day's lines, since each pass lists the tables afresh.
+// The pass reports whether it served the day, which it does once it has written its total line,
+// and duty records the day then, also where shutdown cancels the pass's context after that line
+// (duty.ExclusiveServing). A pass whose list of tables or whose total read failed, or that
+// shutdown cut short before its total line, leaves the day unserved, and the next tick, an hour
+// later in whichever process takes the lease, logs the day's set. A tick every hour, rather than
+// one a day, is what makes a failed pass good within the day. A table that a migration adds is in
+// the next day's lines, since each pass lists the tables afresh.
 //
 // # The reads
 //
@@ -73,10 +74,12 @@
 //   - FailedMsg, at ERROR, for a list or total read that failed: error, which names the read. The
 //     pass then reports that it did not serve the day.
 //
-// A reader takes, for each day, the pass whose total line exists, and counts its table lines
-// against its tables. Two passes of one day can both have written table lines - one whose total
-// read failed, and the one that served the day an hour later - and only the second has a total
-// line.
+// A reader takes, for each day, the first pass whose total line exists, and counts its table lines
+// against its tables. One day can hold the table lines of more than one pass. A pass whose total
+// read fails, or that shutdown cuts short, writes table lines and no total line, and a later tick
+// logs the day's set. And when the record of a day a pass served fails to write, duty logs the
+// failure and the day stays unserved, so a later tick of that day logs a second whole set, total
+// line and all.
 //
 // # Reading one day's lines
 //
@@ -90,11 +93,10 @@
 //
 // is read with
 //
-//	gcloud logging read '<filter>' --project=theorem-agent-infra --freshness=2d --format=json
+//	gcloud logging read '<filter>' --project=<project> --freshness=2d --format=json
 //
-// The filter was checked on 2026-12-02 against production's github_rate_reading lines: the
-// server's container is envoy-dispatch, jsonPayload carries the JSON handler's fields, and the
-// value list in parentheses parses. Over a process's stderr the same lines are
+// The server's container is envoy-dispatch, and Cloud Logging puts the JSON handler's fields in
+// jsonPayload. Over a process's stderr the same lines are
 //
 //	jq -cR 'fromjson?
 //	  | select(.msg == "dispatch_table_size" or .msg == "dispatch_database_size")

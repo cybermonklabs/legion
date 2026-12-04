@@ -570,13 +570,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
 // one more, the per-issue Legion facts one more, the merge window reconcile one more, the merge
 // window's evaluator one more, the search items fill one more and the table census one more, and
-// that is what they cost the instance: a serving process opens at most 125
-// (ConnectionsPerProcess), where it opened 112 without them. The default tier's 500 connections
-// less PostgreSQL's 3 reserved slots now admit three app pods holding connections at once (375 of
-// 497) and refuse four (500), where at 112 they admitted four (448) and refused five (560): the
-// table census, the last of these callers, is the one that moves that boundary. A tier of 800
-// connections, less the same 3, still admits six pods (750) and refuses seven (875), as it did at
-// 124. A deployment on another tier reads SHOW max_connections against its own roll, as
+// that is what they cost the instance: thirteen of the at most 125 connections a serving process
+// opens (ConnectionsPerProcess). The default tier's 500 connections less PostgreSQL's 3 reserved
+// slots, 497, admit three app pods holding connections at once (375) and refuse four (500). A tier
+// of 800 connections, less the same 3, 797, admits six pods (750) and refuses seven (875). A
+// deployment on another tier reads SHOW max_connections against its own roll, as
 // sharedPoolSize's note says.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name

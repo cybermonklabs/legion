@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"os"
@@ -129,9 +130,9 @@ func newProcess(t *testing.T, database *store.Store) process {
 }
 
 // census is the census this process's loop runs: Run's, reading through refuse's wrap of the
-// process's pool, with the run's control set on it.
-func (p process) census(ctrl string, refuse *atomic.Bool) *census {
-	c := newCensus(refusingDB{DB: p.database.Pool, refuse: refuse}, slog.New(slog.NewJSONHandler(p.log, nil)))
+// process's pool and writing its lines to log, with the run's control set on it.
+func (p process) census(ctrl string, refuse *atomic.Bool, log io.Writer) *census {
+	c := newCensus(refusingDB{DB: p.database.Pool, refuse: refuse}, slog.New(slog.NewJSONHandler(log, nil)))
 	switch ctrl {
 	case skipAndDuplicate:
 		c.listed = skipOneRepeatOne
@@ -143,27 +144,70 @@ func (p process) census(ctrl string, refuse *atomic.Bool) *census {
 
 // loops is the census loops of one test on one fake clock.
 type loops struct {
-	t       *testing.T
-	fake    *clocktest.Fake
-	running int
+	t    *testing.T
+	fake *clocktest.Fake
+	// started counts the loops started, and running those of them whose context no cut ended.
+	started, running int
+	// cutDay is the day whose first total line, of all the loops' lines, ends the context of the
+	// loop that writes it (cuttingLog).
+	cutDay string
+	// cutOnce makes that one cut; cut is closed once it is made, and cutEnded is the ended channel
+	// of the loop it ended.
+	cutOnce  sync.Once
+	cut      chan struct{}
+	cutEnded <-chan struct{}
 }
 
-// start runs c's loop on the fake until the test ends, when it is stopped and waited for. The
-// cleanup is registered after the store the loop reads through was opened, so it runs before that
-// store closes.
-func (l *loops) start(c *census, leases duty.Leases) {
+// newLoops is the census loops of one test on a fake clock that reads start, of which the one that
+// writes the first total line of cutDay has its context ended there.
+func newLoops(t *testing.T, start time.Time, cutDay string) *loops {
+	return &loops{t: t, fake: clocktest.New(start), cutDay: cutDay, cut: make(chan struct{})}
+}
+
+// start runs p's census loop on the fake, with the run's control and refuse's switch set on it
+// (process.census), until the test ends, when it is stopped and waited for, or until its log cuts
+// it (cuttingLog). The cleanup is registered after the store the loop reads through was opened,
+// so it runs before that store closes.
+func (l *loops) start(p process, ctrl string, refuse *atomic.Bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	ended := make(chan struct{})
+	c := p.census(ctrl, refuse, &cuttingLog{loops: l, log: p.log, cancel: cancel, ended: ended})
 	go func() {
 		defer close(ended)
-		c.run(ctx, l.fake, leases)
+		c.run(ctx, l.fake, p.leases)
 	}()
+	l.started++
 	l.running++
-	loop := l.running
+	loop := l.started
 	l.t.Cleanup(func() {
 		cancel()
 		testwait.Receive(l.t, fmt.Sprintf("census loop %d to return once its context ended", loop), ended)
 	})
+}
+
+// cuttingLog is the log a census loop of the census test writes to: its process's log, which
+// ends the loop's context as the loop writes the first total line of the loops' cutDay, as a
+// shutdown that arrives after the pass wrote that line and before duty records the day. Only the
+// first such line of all the loops makes the cut, so any later pass of that day writes its lines
+// whole. slog's JSON handler writes each line in one write.
+type cuttingLog struct {
+	loops  *loops
+	log    *logtest.Buffer
+	cancel context.CancelFunc
+	ended  <-chan struct{}
+}
+
+func (w *cuttingLog) Write(p []byte) (int, error) {
+	written, err := w.log.Write(p)
+	line := string(p)
+	if strings.Contains(line, `"msg":"`+TotalMsg+`"`) && strings.Contains(line, `"day":"`+w.loops.cutDay+`"`) {
+		w.loops.cutOnce.Do(func() {
+			w.cancel()
+			w.loops.cutEnded = w.ended
+			close(w.loops.cut)
+		})
+	}
+	return written, err
 }
 
 // ticked waits until the tick of every running loop at the fake's present has returned: a loop
@@ -179,6 +223,18 @@ func (l *loops) ticked() {
 func (l *loops) advance() {
 	l.t.Helper()
 	l.fake.Advance(Interval)
+	l.ticked()
+}
+
+// cutAndTicked moves the fake an hour, which ticks every loop once and makes the cut
+// (cuttingLog), waits for the loop the cut ended to return, and then for the ticks of the loops
+// still running, which no longer count that one.
+func (l *loops) cutAndTicked() {
+	l.t.Helper()
+	l.fake.Advance(Interval)
+	testwait.Receive(l.t, "a census loop to write the first total line of "+l.cutDay+", which ends its context", l.cut)
+	testwait.Receive(l.t, "the census loop whose context the first total line of "+l.cutDay+" ended to return", l.cutEnded)
+	l.running--
 	l.ticked()
 }
 
@@ -476,12 +532,18 @@ func addTable(t *testing.T, database *store.Store) {
 // schema, carrying what the size functions and pg_stat_all_tables read of it, and a total line.
 // The other hours of a day log nothing, nor does a third process started later the same day. A
 // table added during a day is in the next day's set. A pass whose list read fails leaves its day
-// unserved, and the next tick, an hour on, logs the day's set.
+// unserved, and the next tick, an hour on, logs the day's set. A pass whose loop's context ends
+// just after it wrote its total line, as a shutdown that lands then, has served its day: duty
+// records the day, and the next tick of the day, an hour on in the loops still running, logs
+// nothing.
 //
 // Controls: skip-and-duplicate leaves public.issues out of every pass and lists public.comments
 // twice, and the test fails naming both; served-regardless reports the third day's failed pass as
 // one that served its day, so the day is recorded served, no set of it comes, and the test fails
-// naming 2026-12-03.
+// naming 2026-12-03. A third control is an edit of duty rather than a value of controlEnv: an
+// exclusiveOn that reads ctx before the pass's report reads the fourth day's first pass, whose
+// context ended after its total line, as one shutdown cut short, so 2026-12-04 is left unserved,
+// a later tick logs a second set of it, and the test fails naming 2026-12-04.
 //
 // It stays serial: its passes read every table of its database, sizes included, and it changes
 // nothing another test shares, so it could run beside others, but the package keeps the default.
@@ -492,9 +554,10 @@ func TestTheCensusLogsEveryTableOfTheDatabaseOnceADayAcrossTwoProcesses(t *testi
 	first := newProcess(t, database)
 	second := newProcess(t, storetest.SecondProcess(t, database))
 	refuse := &atomic.Bool{}
-	l := &loops{t: t, fake: clocktest.New(time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC))}
-	l.start(first.census(ctrl, refuse), first.leases)
-	l.start(second.census(ctrl, refuse), second.leases)
+	const day4 = "2026-12-04"
+	l := newLoops(t, time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC), day4)
+	l.start(first, ctrl, refuse)
+	l.start(second, ctrl, refuse)
 	l.ticked()
 
 	const day1 = "2026-12-01"
@@ -508,7 +571,7 @@ func TestTheCensusLogsEveryTableOfTheDatabaseOnceADayAcrossTwoProcesses(t *testi
 	// 12:30: a process restarted in the day, on a store of its own.
 	l.advance()
 	third := newProcess(t, storetest.SecondProcess(t, database))
-	l.start(third.census(ctrl, refuse), third.leases)
+	l.start(third, ctrl, refuse)
 	l.ticked()
 	for range 11 {
 		l.advance()
@@ -570,6 +633,28 @@ func TestTheCensusLogsEveryTableOfTheDatabaseOnceADayAcrossTwoProcesses(t *testi
 		t.Errorf("%s's set is pass %s's, which also logged that its list read failed", day3, thirdDay.pass)
 	}
 	requireTheTables(t, day3, thirdDay, database)
+	for range 22 {
+		l.advance()
+	}
+	oneSet(t, day3, all...)
+
+	// 00:30: the first pass of the fourth day, in whichever loop takes the lease, has its loop's
+	// context ended just after it writes its total line (cuttingLog), and that loop returns.
+	flushProcesses(t, first, second, third)
+	l.cutAndTicked()
+	flushProcesses(t, first, second, third)
+	served, err = duty.PeriodServed(ctx, database.Pool, Lease, l.fake.Now(), Period)
+	if err != nil {
+		t.Fatalf("read whether %s is served: %v", day4, err)
+	}
+	if !served {
+		t.Errorf("duty.PeriodServed reads %s unserved after its first pass wrote its total line, whose loop's context ended only after that line",
+			day4)
+	}
+	fourthDay := oneSet(t, day4, all...)
+	requireTheTables(t, day4, fourthDay, database)
+	l.advance()
+	oneSet(t, day4, all...)
 }
 
 // stampedLog is the census's log writer in the lock test: a logtest.Buffer that keeps the moment
@@ -962,8 +1047,8 @@ func TestTheCensusBoundsEachReadAndOnlyItsOwnTransaction(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	leases := storetest.Leases(t, database.Pool)
-	// The spec's bounds (dispatch://INFRA-7320/spec#b-r-no-stall), as Postgres shows them, written
-	// out rather than read from the package's constants, so a change of a constant fails here.
+	// The spec's bounds, as Postgres shows them, written out rather than read from the package's
+	// constants, so a change of a constant fails here.
 	census := censusstore.Bounds{LockTimeout: "1s", StatementTimeout: "1min"}
 	var before censusstore.Bounds
 	if err := database.Pool.QueryRow(ctx, showBounds).Scan(&before.LockTimeout, &before.StatementTimeout); err != nil {

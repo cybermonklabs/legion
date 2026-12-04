@@ -281,8 +281,11 @@ type ExclusiveFunc func(ctx context.Context, logger *slog.Logger, leases Leases,
 // is a skip and not a queue, because the other process is running that very pass and waiting for it
 // would only run the same work again, late. The lease's own statements run under LeaseCall, never
 // ctx, so a shutdown ends no statement on that connection. A shutdown that Exclusive sees after the
-// take or after the period read starts no pass; one that comes later is the pass's own to see. The
-// pass is called on ctx, and the lease is given back when it returns, however it returns.
+// take or after the period read starts no pass. One that comes while the pass runs is the pass's
+// own to see, and Exclusive reads ctx again once the pass returns: a pass that reports nothing
+// served its period only when ctx has not ended by then (alwaysServes), so the period of a pass
+// shutdown cut short is left unserved. The pass is called on ctx, and the lease is given back when
+// it returns, however it returns.
 //
 // Everything the period decides happens under the lease: the record is read after the lease is
 // taken and written before it is given back, so the two processes' passes are ordered by the one
@@ -318,22 +321,32 @@ func Exclusive(ctx context.Context, logger *slog.Logger, leases Leases, name str
 // period of exactly 24 hours), would lose the rest of that period to one failed pass under
 // Exclusive, and under this runs the pass again at its next tick.
 //
-// It takes the lease, reads the period, skips and stops for shutdown exactly as Exclusive does,
-// with every lease statement bounded on clock.Real(). After a pass that returned false with ctx
-// not ended it records nothing, writes one line saying the period is left unserved, with the
-// tick's due and its period as the line of a pass that ran carries them, and answers false. It
-// answers true only when a pass ran and served its period. The line names no cause, which is the
-// pass's own to write.
+// It takes the lease, reads the period, and skips or stops for shutdown before the pass exactly
+// as Exclusive does, with every lease statement bounded on clock.Real(). Once the pass returns,
+// its report decides, and ctx does not. A pass that returned true served its period: the period
+// is recorded, the line of a pass that ran is written, and the call answers true, also where
+// shutdown cancelled ctx after the pass's work was done. The pass is the one that knows its work
+// got done - a census that wrote its total line before a SIGTERM arrived has logged its whole
+// day - and a period left unserved there would have a later tick do that work a second time. A
+// pass that returned false leaves its period unserved, and the call answers false: with ctx
+// ended, it writes Exclusive's line of a pass shutdown cut short; with ctx not ended, one line
+// saying the period is left unserved, with the tick's due and its period as the line of a pass
+// that ran carries them. That line names no cause, which is the pass's own to write. So a pass
+// whose work shutdown cut short reports false: one that reported true for work it did not finish
+// would record a period that nothing served.
 func ExclusiveServing(ctx context.Context, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context) bool) bool {
 	return exclusiveOn(ctx, clock.Real(), logger, leases, name, due, period, pass)
 }
 
 // alwaysServes is the pass Exclusive hands exclusiveOn for one that reports nothing: such a pass
-// serves its period whenever it returns, unless shutdown cut it short.
+// serves its period whenever it returns before shutdown, so it reports its period served exactly
+// when ctx has not ended once it returns. A pass that reports nothing cannot tell its caller that
+// its work got done, so a shutdown that comes after its last step and before this read counts it
+// cut short as well (exclusiveOn).
 func alwaysServes(pass func(context.Context)) func(context.Context) bool {
 	return func(ctx context.Context) bool {
 		pass(ctx)
-		return true
+		return ctx.Err() == nil
 	}
 }
 
@@ -404,7 +417,7 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		return false
 	}
 	passServed := pass(ctx)
-	if ctx.Err() != nil {
+	if !passServed && ctx.Err() != nil {
 		// Shutdown cut this pass short, so what it did is a part of a pass and not one: the
 		// period is left unserved deliberately, and whichever process is up at the next tick
 		// makes the pass. A record here would be a period served by work that did not finish -
@@ -413,9 +426,13 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		// update, which sends SIGTERM, is how that would ordinarily happen rather than rarely.
 		// The line says so, so the tick that looks like a skip is findable afterwards.
 		//
-		// A pass that finished microseconds before the cancellation arrived is read as cut short
-		// too, and costs one early pass next period. That is the safe direction of the two and
-		// is deliberately not tightened: the reverse error is the silent gap above.
+		// The pass's report is read before ctx, so a pass that reported its period served is
+		// recorded below however ctx reads: shutdown came after its work was done
+		// (ExclusiveServing). One of Exclusive's passes, which report nothing, reports its
+		// period served only when ctx had not ended once it returned (alwaysServes), so such
+		// a pass that finished microseconds before the cancellation arrived is read as cut
+		// short, and costs one early pass next period. That is the safe direction of the two
+		// and is deliberately not tightened: the reverse error is the silent gap above.
 		logTo(logger).Info("dispatch duty: leased pass cut short by shutdown; its period is left unserved", "lease", name)
 		return false
 	}
@@ -521,17 +538,17 @@ func PeriodServed(ctx context.Context, db LeaseReader, name string, due time.Tim
 // is absent or carries this period (readPeriod).
 //
 // It runs on the lease's own connection and before the lease is given back, on a context of its
-// own because the pass's own may already be cancelled. It is never called for a pass shutdown cut
-// short, since a part of a pass serves no period (Exclusive). This comment said the opposite until
-// INFRA-66's second round: that a pass cut short by shutdown still ran and still served its
-// period, which was the behaviour and was wrong both times it was written. Nor is it called for a
-// pass that reported it did not serve its period, whose period is left unserved so that a later
-// tick of it runs the pass again (ExclusiveServing); a pass that reports nothing, which is every
-// pass Exclusive runs, serves its period whenever shutdown did not cut it short. A record that
-// never lands only costs one early pass, which is why its failure is logged and not returned - and
-// why it runs under LeaseCallOn, bounded as well as detached, since an upsert that never answers
-// costs this loop its goroutine and the lease behind it rather than one record. A pass with no
-// period records nothing. Its failure goes to logger (logTo).
+// own (LeaseCallOn) because the pass's own may already be cancelled: a pass that reported it
+// served its period is recorded even where shutdown cancelled its context after its work was
+// done (ExclusiveServing). It is never called for a pass that reported it did not serve its
+// period, whether shutdown cut it short, since a part of a pass serves no period, or its work
+// failed: that period is left unserved, so that a later tick of it runs the pass again. A pass
+// that reports nothing, which is every pass Exclusive runs, reports its period served whenever
+// shutdown did not cut it short (alwaysServes). A record that never lands only costs one early
+// pass, which is why its failure is logged and not returned - and why it runs under LeaseCallOn,
+// bounded as well as detached, since an upsert that never answers costs this loop its goroutine
+// and the lease behind it rather than one record. A pass with no period records nothing. Its
+// failure goes to logger (logTo).
 func recordPassOn(c clock.Clock, logger *slog.Logger, conn *pgxpool.Conn, name string, boundary time.Time, period time.Duration) {
 	if period <= 0 {
 		return
