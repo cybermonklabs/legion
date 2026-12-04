@@ -1,10 +1,11 @@
 package transform
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
-	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -27,17 +28,25 @@ type Specifier struct {
 // end (an unterminated comment, string, template literal or template substitution, or an unclosed
 // bracket at end of file) is refused with a *refuse.Refusal of kind "unscanned-module".
 func ScanSpecifiers(path string, src []byte) ([]Specifier, error) {
-	s := &tsScanner{
+	s := newTSScanner(path, src)
+	if err := s.scan(); err != nil {
+		return nil, err
+	}
+	// A matcher may record a call's argument before the import types in the call's type
+	// arguments (require<typeof import("./a")>("./b")), and two matchers may record one
+	// literal: the specifiers go out in source order, each once.
+	slices.SortStableFunc(s.specs, func(a, b Specifier) int { return cmp.Compare(a.Start, b.Start) })
+	return slices.CompactFunc(s.specs, func(a, b Specifier) bool { return a.Start == b.Start && a.End == b.End }), nil
+}
+
+func newTSScanner(path string, src []byte) *tsScanner {
+	return &tsScanner{
 		tsState: tsState{regexAllowed: true, stmtStart: true},
 		path:    path,
 		src:     src,
 		jsx:     isJSXPath(path),
 		js:      isJSPath(path),
 	}
-	if err := s.scan(); err != nil {
-		return nil, err
-	}
-	return s.specs, nil
 }
 
 func isJSXPath(path string) bool {
@@ -176,6 +185,10 @@ type tsScanner struct {
 	specs      []Specifier
 	stack      []bracketFrame
 	trialDepth int
+	// jsxFailed holds the offset of each "<" whose JSX trial failed, which a restore keeps, so
+	// that no "<" starts a second failed trial; jsxTrials counts the trials started.
+	jsxFailed map[int]bool
+	jsxTrials int
 }
 
 func (s *tsScanner) save() scannerState {
@@ -386,10 +399,15 @@ func (s *tsScanner) skipTrivia() (bool, error) {
 	return newline, nil
 }
 
-// isUnicodeSpace reports whether r, a rune of U+0080 or above, is white space: a space separator
-// or the byte order mark.
+// isUnicodeSpace reports whether r, a rune of U+0080 or above, is white space on a line, as
+// TypeScript 5.9.3's isWhiteSpaceSingleLine reads it.
 func isUnicodeSpace(r rune) bool {
-	return unicode.Is(unicode.Zs, r) || r == '\uFEFF'
+	switch {
+	case r == '\u0085', r == '\u00A0', r == '\u1680', r >= '\u2000' && r <= '\u200B',
+		r == '\u202F', r == '\u205F', r == '\u3000', r == '\uFEFF':
+		return true
+	}
+	return false
 }
 
 func (s *tsScanner) nextToken() (tsToken, error) {
@@ -844,6 +862,13 @@ func (p *tsLookahead) next() (tsToken, bool) {
 }
 
 func (s *tsScanner) tryScanJSX(ltPos int) bool {
+	// A "<" whose trial failed is read as an operator again with no second trial: so each "<"
+	// starts at most one failed trial, and nested malformed JSX costs one trial per "<" rather
+	// than one for each way the scan comes back to it.
+	if s.jsxFailed[ltPos] {
+		return false
+	}
+	s.jsxTrials++
 	saved := s.save()
 	s.pos = ltPos
 	s.trialDepth++
@@ -853,6 +878,10 @@ func (s *tsScanner) tryScanJSX(ltPos int) bool {
 		return true
 	}
 	s.restore(saved)
+	if s.jsxFailed == nil {
+		s.jsxFailed = map[int]bool{}
+	}
+	s.jsxFailed[ltPos] = true
 	return false
 }
 
@@ -948,8 +977,13 @@ func (s *tsScanner) scanJSXOpeningTag(elemStack *[]string) error {
 			return nil
 		}
 		if c == '/' {
-			if s.pos+1 < n && src[s.pos+1] == '>' {
-				s.pos += 2
+			// TypeScript reads "/" and ">" as two tokens, with trivia between them: <a / >.
+			s.pos++
+			if _, err := s.skipTrivia(); err != nil {
+				return errJSXAbort
+			}
+			if s.pos < n && src[s.pos] == '>' {
+				s.pos++
 				return nil
 			}
 			return errJSXAbort
@@ -1187,9 +1221,6 @@ func (s *tsScanner) recordLiteral(lit tsToken, form string) {
 	// A string or no-substitution template token holds both its quotes.
 	val := decodeJSStringBody(raw[1:len(raw)-1], lit.kind == tokNoSubTemplate)
 	if !isRelativeSpecifier(val) {
-		return
-	}
-	if n := len(s.specs); n > 0 && s.specs[n-1].Start == lit.start && s.specs[n-1].End == lit.end {
 		return
 	}
 	s.specs = append(s.specs, Specifier{
@@ -1813,7 +1844,11 @@ func (s *tsScanner) advanceState(tok tsToken) {
 			case "function", "class":
 				// Read where an operand goes, it is an expression, whose "}" ends an expression;
 				// after export default it is a declaration. A decorated class is read where its
-				// first decorator is.
+				// first decorator is. In a type, as a member's name ({ class: a < b }), and
+				// before a token no head begins with, the word is a name.
+				if s.inAnyType() || s.startsMember(prev, tok) || !s.beginsHead(word, tok.end) {
+					break
+				}
 				exportDefault := prev.isWord(s.src, "default") || (prev.isWord(s.src, "async") && prevPrev.isWord(s.src, "default"))
 				expr := s.regexAllowed && !s.stmtStart && !exportDefault
 				if word == "class" {
@@ -1972,6 +2007,26 @@ func (s *tsScanner) isInsideTypeContext() bool {
 		if s.stack[i].typeBody || s.stack[i].inParenOfType {
 			return true
 		}
+	}
+	return false
+}
+
+// beginsHead reports whether the token after the class or function that ends at pos can begin
+// its head: a name, "<", or a class's "{" or a function's "*" or "(". A ":", ",", "}", "?" or
+// "=" after it makes the word a property's name.
+func (s *tsScanner) beginsHead(word string, pos int) bool {
+	p := tsLookahead{src: s.src, pos: pos}
+	next, ok := p.next()
+	if !ok {
+		return false
+	}
+	switch next.kind {
+	case tokIdent, tokLT:
+		return true
+	case tokLBrace:
+		return word == "class"
+	case tokStar, tokLParen:
+		return word == "function"
 	}
 	return false
 }

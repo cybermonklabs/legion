@@ -873,6 +873,28 @@ func tsHazards() []tsRow {
 			`const r = require<Roving>("../shell/roving");`,
 			`mock.module<Roving>("../shell/roving", () => ({}));`,
 			`const u = new URL<Roving>("../shell/roving.ts", import.meta.url);`)),
+		// An import type in the type arguments comes before the call's argument, and both name
+		// the moved file: the specifiers go out in source order, each rewritten.
+		moved("require_type_argument_import", ".ts", tsLines(
+			`const r = require<typeof import("../shell/roving")>("../shell/roving");`)),
+		moved("mock_module_type_argument_import", ".ts", tsLines(
+			`mock.module<typeof import("../shell/roving")>("../shell/roving", () => ({}));`)),
+		moved("new_url_type_argument_import", ".ts", tsLines(
+			`const u = new URL<typeof import("../shell/roving")>("../shell/roving.ts", import.meta.url);`)),
+		// Nested JSX that never matches its closing tags, 30 deep: each "<" starts one failed
+		// trial, and the scan reads to the trailing import, as TypeScript's parser does.
+		moved("nested_malformed_jsx", ".tsx",
+			"const x = "+strings.Repeat("<a>{", 30)+strings.Repeat("}</b>\n", 30)+";\n"),
+		// "/" and ">" of a self-closing tag, with a space between them.
+		moved("jsx_self_closing_spaced", ".tsx", tsLines(`const a = <a title="C:\" / >;`)),
+		// class and function as an object literal's keys and method names are names, before
+		// which no head starts.
+		moved("jsx_after_keyword_keys", ".tsx", tsLines(
+			`const o = { class: a < b, c: <p>x's</p> }; import("../shell/roving");`,
+			`const p = { function<T>() { return <p>it's</p> }, b: import("../shell/roving") };`)),
+		// U+200B and U+0085 are white space, as in TypeScript, not part of a name.
+		moved("unicode_space_after_keyword", ".ts",
+			"import\u200b(\"../shell/roving\");\nconst r = require\u0085(\"../shell/roving\");\n"),
 		// A statement ends at the line break after an import or export declaration, a
 		// declaration list, a label's or a case's function, and an ambient block; a type alias
 		// starts a line after an expression with no ";".

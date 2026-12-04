@@ -120,3 +120,58 @@ func TestScanSpecifiersImportTypeInTypeLists(t *testing.T) {
 		})
 	}
 }
+
+// TestScanSpecifiersSourceOrder holds calls whose matcher records the call's argument before the
+// scan reaches the import type in the call's type arguments: ScanSpecifiers returns both in
+// source order.
+func TestScanSpecifiersSourceOrder(t *testing.T) {
+	src := `const r = require<typeof import("./a")>("./b");` + "\n" +
+		`mock.module<typeof import("./c")>("./d", () => ({}));` + "\n" +
+		`const u = new URL<typeof import("./e")>("./f", import.meta.url);` + "\n"
+	specs, err := transform.ScanSpecifiers("src/a.ts", []byte(src))
+	if err != nil {
+		t.Fatalf("ScanSpecifiers error: %v", err)
+	}
+	want := []struct{ value, form string }{
+		{"./a", "import-type"}, {"./b", "require"},
+		{"./c", "import-type"}, {"./d", "mock-module"},
+		{"./e", "import-type"}, {"./f", "new-url"},
+	}
+	if len(specs) != len(want) {
+		t.Fatalf("got %d specs, want %d: %+v", len(specs), len(want), specs)
+	}
+	for i, w := range want {
+		if specs[i].Value != w.value || specs[i].Form != w.form {
+			t.Errorf("specs[%d] = {Value:%q Form:%q}, want {Value:%q Form:%q}", i, specs[i].Value, specs[i].Form, w.value, w.form)
+		}
+		if i > 0 && specs[i].Start < specs[i-1].End {
+			t.Errorf("specs[%d] starts at %d, before specs[%d] ends at %d", i, specs[i].Start, i-1, specs[i-1].End)
+		}
+	}
+}
+
+// TestScanSpecifiersKeywordNames reads class and function as an object literal's keys and a
+// class field's name, before which no head starts, so a "<" after them compares.
+func TestScanSpecifiersKeywordNames(t *testing.T) {
+	rows := []struct {
+		name string
+		path string
+		src  string
+	}{
+		{"object_keys_ts", "src/a.ts", `const o = { class: "x", yield: a < b, b: () => import("./real") };` + "\n"},
+		{"object_keys_js", "src/a.js", `const o = { class: "x", yield: a < b, b: () => import("./real") };` + "\n"},
+		{"object_method", "src/a.ts", `const o = { class() { return a < b }, b: import("./real") };` + "\n"},
+		{"class_field", "src/a.ts", `class C { class = a < b; m() { return import("./real") } }` + "\n"},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			specs, err := transform.ScanSpecifiers(tc.path, []byte(tc.src))
+			if err != nil {
+				t.Fatalf("ScanSpecifiers(%s) error: %v", tc.path, err)
+			}
+			if len(specs) != 1 || specs[0].Value != "./real" || specs[0].Form != "import-call" {
+				t.Fatalf("got %+v, want one {Value:\"./real\" Form:\"import-call\"}", specs)
+			}
+		})
+	}
+}
