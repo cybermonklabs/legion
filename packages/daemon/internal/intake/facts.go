@@ -1811,6 +1811,8 @@ type StatusRefused struct {
 	Issues     []string
 	Controller bool
 	Undo       []record.MovedStatus
+	// Shown contains Dispatch's exact status for the tracked counts, named issue first.
+	Shown []record.StatusObservation
 }
 
 // StatusWriteLanded and StatusWriteNotLanded are the two lines a status call's write leaves in
@@ -1870,6 +1872,9 @@ type MovedSettled struct {
 	Row int64
 	// Undo lists moved issues Dispatch did not move across the work status boundary.
 	Undo []record.MovedStatus
+	// Shown contains Dispatch's exact status for the tracked counts, named issue first.
+	// Undo is only used by rows or facts that do not carry exact observations.
+	Shown []record.StatusObservation
 	// Kept says the row's own issue keeps the count the record put on it: every end but a
 	// refusal for good of the row's status, where it stands at the status Dispatch moved it to
 	// (landed, or refused only the reason posted beside the status) or where the record has moved

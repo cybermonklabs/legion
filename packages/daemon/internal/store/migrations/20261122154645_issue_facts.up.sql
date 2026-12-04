@@ -167,6 +167,11 @@
 -- update issues set holds_gate = holds_gate and gate_mark_owner is null,
 --     gate_mark_owner = null, status_owner = null, status_unlink = false
 --   where project = '<PROJECT>' and (gate_mark_owner is not null or status_owner is not null);
+-- update issues set status_replay = null where project = '<PROJECT>' and status_replay is not null;
+-- update outbox set attempt_body = null, attempt_number = null
+--   where split_part(issue, '-', 1) = '<PROJECT>' and kind = 'dispatch_status'
+--     and not (payload ?| array['includeChildren', 'unlinkChildren', 'includeParent'])
+--     and attempt_body is not null;
 -- delete from outbox where split_part(issue, '-', 1) = '<PROJECT>' and kind = 'dispatch_status'
 --   and payload ?| array['includeChildren', 'unlinkChildren', 'includeParent'];
 -- -- The rows of one project the release before cannot run.

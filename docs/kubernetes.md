@@ -4809,6 +4809,8 @@ Its migration `20261122154645_issue_facts` adds seven columns of `issues` (`reta
 It also adds three functions that this release uses to read design news for the gate root on the Dispatch chain: `design_news_counts`, `design_news_credits_under` and `design_news_openings_under`.
 The release before does not call these functions.
 `20261203194600_status_count_owners` adds `issues.status_owner`, `issues.status_unlink` and `issues.gate_mark_owner`.
+`issues.status_replay` keeps a later caller's decision while a request it dropped can still write to Dispatch.
+The way back clears that decision and the attempt markers for plain status writes.
 Its partial index `issues_gate_mark_owner` contains only issues with a provisional gate mark.
 The columns let the daemon take back only the status or gate mark a refused row still owns.
 Before deleting queued status writes with options, the rollback resets the counted status of each issue they still own to `issues.dispatch_status`.
@@ -4905,6 +4907,11 @@ update issues i set status = i.dispatch_status
 update issues set holds_gate = holds_gate and gate_mark_owner is null,
     gate_mark_owner = null, status_owner = null, status_unlink = false
   where project = '<PROJECT>' and (gate_mark_owner is not null or status_owner is not null);
+update issues set status_replay = null where project = '<PROJECT>' and status_replay is not null;
+update outbox set attempt_body = null, attempt_number = null
+  where split_part(issue, '-', 1) = '<PROJECT>' and kind = 'dispatch_status'
+    and not (payload ?| array['includeChildren', 'unlinkChildren', 'includeParent'])
+    and attempt_body is not null;
 delete from outbox where split_part(issue, '-', 1) = '<PROJECT>' and kind = 'dispatch_status'
   and payload ?| array['includeChildren', 'unlinkChildren', 'includeParent'];
 -- The rows of one project the release before cannot run.

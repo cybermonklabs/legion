@@ -97,6 +97,9 @@ func (e *Engine) planAndCountCall(ctx context.Context, tx pgx.Tx, call intake.St
 		if err := e.applyCallWrite(ctx, tx, call, write, rows); err != nil {
 			return intake.Result{}, err
 		}
+		if err := e.rememberStatusDecision(ctx, tx, write.issue.Key, rows[write.issue.Key], drops.sent[write.issue.Key]); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	var queued []intake.QueuedWrite
 	for _, write := range writes {
@@ -137,6 +140,8 @@ type callDrops struct {
 	carried map[string][]movedWrite
 	// parents lists ancestors whose status the drop might restore.
 	parents map[string][]string
+	// sent holds the dropped rows whose requests may still write.
+	sent map[string]map[int64]record.StatusObservation
 	// chains holds the pre-drop read for reuse if nothing was dropped.
 	chains *record.Chains
 }
@@ -154,7 +159,7 @@ func (e *Engine) prepareCallDrops(ctx context.Context, tx pgx.Tx, call intake.St
 	if err != nil {
 		return callDrops{}, err
 	}
-	drops = callDrops{carried: map[string][]movedWrite{}, parents: map[string][]string{}, chains: before}
+	drops = callDrops{carried: map[string][]movedWrite{}, parents: map[string][]string{}, sent: map[string]map[int64]record.StatusObservation{}, chains: before}
 	for _, request := range call.Issues {
 		issue, recorded := before.Record(request.Key)
 		if !recorded || !record.OutOfWorkflow(request.Status) {
@@ -181,6 +186,14 @@ func (e *Engine) prepareIssueCallDrops(ctx context.Context, tx pgx.Tx, request i
 ) error {
 	keep := map[string]bool{}
 	for _, row := range slices.Backward(dropped) {
+		if row.SentAfter != nil {
+			sent := drops.sent[request.Key]
+			if sent == nil {
+				sent = make(map[int64]record.StatusObservation)
+				drops.sent[request.Key] = sent
+			}
+			sent[row.Row] = record.StatusObservation{MovedStatus: record.MovedStatus{Issue: request.Key, Status: row.Status}, Seq: *row.SentAfter}
+		}
 		if err := e.tellDroppedStatusCall(ctx, tx, request.Key, row, "A later status call replaced it."); err != nil {
 			return err
 		}

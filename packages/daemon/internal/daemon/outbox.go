@@ -1247,10 +1247,9 @@ var errLateStatusWrite = errors.New("status write's run or entry changed before 
 // only the counts it still owns (MovedSettled.Unsent). It makes no Dispatch read and does
 // not restore the run or phase entry at which the row was queued.
 //
-// At other ends, it reads each issue the option moved (movedToUndo), including after a
-// refusal: Dispatch may have committed some steps before it refused the next one. It takes
-// back counts on issues that Dispatch still shows on the opposite side of the workflow
-// boundary. Any step that commits after the read has its own Dispatch event.
+// At other ends, a tracked row settles every count from Dispatch's exact answer or a fresh
+// read. A refusal can include committed steps. Legacy rows without owners still use the
+// boundary comparison for any moved issues.
 //
 // A permanent refusal of the status also settles the named issue before the moved issues,
 // even when the row has no option. The fact reads the row's status and fence before the row
@@ -1277,39 +1276,106 @@ func (r *outbox) settleMoved(ctx context.Context, row record.OutboxRow, write re
 		return err
 	}
 	kept := err == nil || statusWritesOf(err).status
-	if write.Moved == nil && kept && !write.UnlinkChildren {
+	if write.Moved == nil && kept && !write.UnlinkChildren && !write.TracksCount {
 		return err
 	}
-	refusedID := parentRuleFactID(row)
-	applied, appliedErr := intake.Applied(ctx, r.pool, "outbox", []string{refusedID})
+	refusedID, settledID := parentRuleFactID(row), movedSettledFactID(row)
+	applied, appliedErr := intake.Applied(ctx, r.pool, "outbox", []string{refusedID, settledID})
 	if appliedErr != nil {
-		return fmt.Errorf("read whether outbox row %d of %s was refused by Dispatch's parent rule: %w", row.ID, row.Issue, appliedErr)
+		return fmt.Errorf("read whether outbox row %d of %s settled: %w", row.ID, row.Issue, appliedErr)
 	}
-	if applied[refusedID] {
+	if applied[refusedID] || applied[settledID] {
 		return err
+	}
+	if kept && write.TracksCount {
+		// Successful replies and matching no-ops settled above. This row found
+		// nothing it could write. Its last read may show another actor's move;
+		// only the event can tell the workflow whether to take that move.
+		var moved []record.MovedStatus
+		if write.Moved != nil {
+			moved = *write.Moved
+		}
+		fact := intake.MovedSettled{Issue: row.Issue, Row: row.ID, Undo: moved, Kept: true}
+		if _, applyErr := intake.ApplyFact(ctx, r.pool, "outbox", settledID, fact, r.handlers...); applyErr != nil {
+			return fmt.Errorf("release the counts of unwritten status row %d of %s: %w", row.ID, row.Issue, applyErr)
+		}
+		return err
+	}
+	var refusal *dispatch.Error
+	var entries []dispatch.StatusChangeEntry
+	if errors.As(err, &refusal) {
+		entries = refusal.Changed
+	}
+	if settleErr := r.settleCounts(ctx, row, write, entries, kept, err); settleErr != nil {
+		return settleErr
+	}
+	return err
+}
+
+// settleCounts applies the exact answer to every tracked count in one fact.
+func (r *outbox) settleCounts(ctx context.Context, row record.OutboxRow, write record.StatusWrite, entries []dispatch.StatusChangeEntry, kept bool, cause error) error {
+	var shown []record.StatusObservation
+	if write.TracksCount {
+		var err error
+		shown, err = r.statusAnswers(ctx, row, write, entries)
+		if err != nil {
+			return err
+		}
 	}
 	var moved, undo []record.MovedStatus
-	if write.Moved != nil {
+	if write.Moved != nil && !write.TracksCount {
 		moved = *write.Moved
 		var readErr error
 		if undo, readErr = r.movedToUndo(ctx, row, moved); readErr != nil {
 			return readErr
 		}
 	}
-	if len(undo) > 0 || !kept || write.UnlinkChildren {
-		fact := intake.MovedSettled{Issue: row.Issue, Row: row.ID, Undo: undo, Kept: kept}
+	if len(shown) > 0 || len(undo) > 0 || !kept || write.UnlinkChildren {
+		fact := intake.MovedSettled{Issue: row.Issue, Row: row.ID, Undo: undo, Shown: shown, Kept: kept}
 		handlers := r.handlers
 		if !kept {
 			// Check the fence before the settle can change it by returning the issue to work.
-			handlers = append([]intake.Handler{r.statusRefusalTold(row, write, err)}, r.handlers...)
+			handlers = append([]intake.Handler{r.statusRefusalTold(row, write, cause)}, r.handlers...)
 		}
 		if _, applyErr := intake.ApplyFact(ctx, r.pool, "outbox", movedSettledFactID(row), fact, handlers...); applyErr != nil {
-			return fmt.Errorf("take back the counts of the issues outbox row %d of %s moved that Dispatch did not move: %w", row.ID, row.Issue, applyErr)
+			return fmt.Errorf("settle the counts of status row %d of %s: %w", row.ID, row.Issue, applyErr)
 		}
 	}
-	r.log.Info("outbox status write ended; each issue its option moved that Dispatch shows unmoved takes back the status Dispatch shows",
-		"row", row.ID, "issue", row.Issue, "moved", moved, "unmoved", undo, "issue_kept", kept)
-	return err
+	return nil
+}
+
+// statusAnswers uses the changed list when it names an issue. In particular, a descendant
+// that Dispatch skipped because it was already in the target group needs its exact status read.
+func (r *outbox) statusAnswers(ctx context.Context, row record.OutboxRow, write record.StatusWrite, entries []dispatch.StatusChangeEntry) ([]record.StatusObservation, error) {
+	counts := []record.MovedStatus{{Issue: row.Issue, Status: write.Status}}
+	if write.Moved != nil {
+		counts = append(counts, *write.Moved...)
+	}
+	changed := make(map[string]*dispatch.Issue, len(entries))
+	for _, entry := range entries {
+		if entry.Issue != nil {
+			changed[entry.Key] = entry.Issue
+		}
+	}
+	shown := make([]record.StatusObservation, 0, len(counts))
+	for _, count := range counts {
+		observation := record.StatusObservation{MovedStatus: record.MovedStatus{Issue: count.Issue}}
+		if issue := changed[count.Issue]; issue != nil {
+			observation.Status, observation.Seq = issue.Status, issue.LastSeq
+		}
+		if observation.Status == "" {
+			issue, err := r.dispatch.IssueRow(ctx, count.Issue)
+			if err != nil {
+				if _, gone := dispatch.PermanentRefusal(err); !gone {
+					return nil, fmt.Errorf("read Dispatch's status of %s to settle row %d: %w", count.Issue, row.ID, err)
+				}
+			} else {
+				observation.Status, observation.Seq = issue.Status, issue.LastSeq
+			}
+		}
+		shown = append(shown, observation)
+	}
+	return shown, nil
 }
 
 // outboxFollow runs an outbox write in the transaction of a fact that applies the row's answer.

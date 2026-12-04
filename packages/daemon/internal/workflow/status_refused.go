@@ -39,6 +39,9 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 	if err != nil {
 		return intake.Result{}, err
 	}
+	if err := e.statusDecisionEnded(ctx, tx, fact.Issue, fact.Row, false); err != nil {
+		return intake.Result{}, err
+	}
 	if err := e.store.SettleGateMarks(ctx, tx, fact.Row, false); err != nil {
 		return intake.Result{}, err
 	}
@@ -46,11 +49,16 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 	if err != nil {
 		return intake.Result{}, err
 	}
+	undone, err := e.settleStatusAnswers(ctx, tx, owner, fact.Shown)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	if record.LateAt(fence, record.StatusWrite{Generation: fact.Generation, Entry: fact.Entry, Returns: fact.Returns}) {
-		undone, err := e.undoMoved(ctx, tx, fact.Undo, owner)
+		legacy, err := e.undoMoved(ctx, tx, fact.Undo, owner)
 		if err != nil {
 			return intake.Result{}, err
 		}
+		undone = append(undone, legacy...)
 		e.logOnCommit(ctx, "workflow: a refused status write of an earlier run or phase entry changes nothing of its issue", "issue", fact.Issue,
 			"status", fact.Status, "generation", fact.Generation, "entry", fact.Entry, "undone", undone)
 		return intake.Result{}, nil
@@ -62,18 +70,21 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 	holds := "the daemon records nothing of it"
 	if issue != nil {
 		holds = fmt.Sprintf("the daemon's record of it reads %s", issue.Status)
-		back, err := e.undoRefusedStatus(ctx, tx, *issue, fact.Status, owner)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		if back {
-			holds = fmt.Sprintf("the daemon takes %s again, the status Dispatch shows of it", issue.DispatchStatus)
+		if len(fact.Shown) == 0 {
+			back, err := e.undoRefusedStatus(ctx, tx, *issue, fact.Status, owner)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			if back {
+				holds = fmt.Sprintf("the daemon takes %s again, the status Dispatch shows of it", issue.DispatchStatus)
+			}
 		}
 	}
-	undone, err := e.undoMoved(ctx, tx, fact.Undo, owner)
+	legacy, err := e.undoMoved(ctx, tx, fact.Undo, owner)
 	if err != nil {
 		return intake.Result{}, err
 	}
+	undone = append(undone, legacy...)
 	var reason string
 	if fact.Code == "ISSUE_CHANGED" {
 		reason = issueChangedReason(fact, holds)
@@ -182,6 +193,17 @@ func (e *Engine) movedSettled(ctx context.Context, tx pgx.Tx, fact intake.MovedS
 	if err != nil {
 		return intake.Result{}, err
 	}
+	if len(fact.Shown) > 0 {
+		if _, err := e.settleStatusAnswers(ctx, tx, owner, fact.Shown); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.statusDecisionEnded(ctx, tx, fact.Issue, fact.Row, fact.Kept)
+	}
+	if fact.Kept && owner > 0 {
+		if err := e.store.ClearStatusOwnersFromDrop(ctx, tx, fact.Issue, []int64{owner}); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	var undone []string
 	if !fact.Kept {
 		back, err := e.undoRefusedRow(ctx, tx, fact.Issue, fact.Row, owner)
@@ -197,7 +219,46 @@ func (e *Engine) movedSettled(ctx context.Context, tx pgx.Tx, fact intake.MovedS
 	undone = append(undone, moved...)
 	e.logOnCommit(ctx, "workflow: each count a status write put that Dispatch did not write takes back the status Dispatch shows",
 		"issue", fact.Issue, "row", fact.Row, "refused", !fact.Kept, "undone", undone)
-	return intake.Result{}, nil
+	return intake.Result{}, e.statusDecisionEnded(ctx, tx, fact.Issue, fact.Row, fact.Kept)
+}
+
+// settleStatusAnswers restores the named issue first, then the option's counts in reverse
+// write order. A newer event or a different owner always wins over the answer.
+func (e *Engine) settleStatusAnswers(ctx context.Context, tx pgx.Tx, row int64, shown []record.StatusObservation) ([]string, error) {
+	if len(shown) == 0 {
+		return nil, nil
+	}
+	var changed []string
+	settle := func(answer record.StatusObservation) error {
+		issue, err := e.store.Issue(ctx, tx, answer.Issue)
+		if err != nil || issue == nil || issue.StatusOwner != row {
+			return err
+		}
+		previous := issue.Status
+		if answer.Status != "" && answer.Seq >= issue.LastDispatchSeq {
+			issue.DispatchStatus = answer.Status
+		}
+		back, err := e.undoRefusedStatus(ctx, tx, *issue, previous, row)
+		if err != nil {
+			return err
+		}
+		if back {
+			changed = append(changed, fmt.Sprintf("%s (%s)", issue.Key, issue.DispatchStatus))
+		} else if answer.Status != "" && answer.Seq >= issue.LastDispatchSeq {
+			// Even if the count was already exact, keep the Dispatch status on record.
+			return e.store.PutIssue(ctx, tx, *issue)
+		}
+		return nil
+	}
+	if err := settle(shown[0]); err != nil {
+		return nil, err
+	}
+	for _, answer := range slices.Backward(shown[1:]) {
+		if err := settle(answer); err != nil {
+			return nil, err
+		}
+	}
+	return changed, nil
 }
 
 // undoUnsentRow takes back the counts a late row still owns, in reverse order,
@@ -206,6 +267,9 @@ func (e *Engine) movedSettled(ctx context.Context, tx pgx.Tx, fact intake.MovedS
 func (e *Engine) undoUnsentRow(ctx context.Context, tx pgx.Tx, key string, id int64) error {
 	write, queued, err := e.store.QueuedStatusWrite(ctx, tx, id, key)
 	if err != nil || !queued || !write.TracksCount {
+		return err
+	}
+	if err := e.statusDecisionEnded(ctx, tx, key, id, false); err != nil {
 		return err
 	}
 	if write.UnlinkChildren {

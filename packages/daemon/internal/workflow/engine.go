@@ -593,9 +593,12 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
+	if handled, err := e.replayStatusEcho(ctx, tx, *issue, fact); err != nil || handled {
+		return intake.Result{}, err
+	}
 	// The owning row's reply confirms its count. So does an unfenced status move
 	// by a person, or an unfenced daemon echo that matches the recorded status.
-	confirmed := fact.StatusRow != 0 && fact.StatusRow == issue.StatusOwner
+	confirmed := fact.StatusRow != 0 && fact.StatusRow == issue.StatusOwner && fact.Status == issue.Status
 	if issue.StatusOwner != 0 && (confirmed ||
 		fact.StatusRow == 0 && (fact.StatusMove || fact.Status != issue.DispatchStatus) &&
 			(!fact.DaemonActor || fact.Status == issue.Status)) {

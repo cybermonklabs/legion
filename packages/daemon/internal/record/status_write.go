@@ -186,6 +186,22 @@ type MovedStatus struct {
 	Status string `json:"status"`
 }
 
+// StatusObservation is the exact Dispatch status and sequence used to settle a count.
+type StatusObservation struct {
+	MovedStatus
+	Seq int64
+}
+
+// StatusReplay keeps a later call's decision while a request it dropped might still move
+// the same issue. It owns no status count. Row is zero once the decision's active row ends.
+type StatusReplay struct {
+	Row     int64
+	Write   StatusWrite
+	Pending map[int64]StatusObservation
+	// Echo records a dropped write seen while the decision's own row was still ending.
+	Echo int64
+}
+
 // DroppedStatusWrite is a status write Store.DropStatusWrites deleted. It names the issues its
 // option moved (StatusWrite.Moved) and whether the row tracked ownership of those counts.
 type DroppedStatusWrite struct {
@@ -203,6 +219,9 @@ type DroppedStatusWrite struct {
 	Controller bool
 	// Moved lists the other issues the row's option counted in write order.
 	Moved []MovedStatus
+	// SentAfter is the Dispatch sequence the open request was sent at, or nil
+	// if no request was sent or Dispatch's answer has been recorded.
+	SentAfter *int64
 }
 
 // EnqueueCountedStatus queues a fenced status write that will own a count.

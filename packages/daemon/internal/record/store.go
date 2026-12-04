@@ -758,6 +758,33 @@ func (s *Postgres) ClearStatusOwnersFromDrop(ctx context.Context, tx pgx.Tx, key
 	return nil
 }
 
+// StatusReplay reads the surviving decision of a caller whose call dropped a request.
+func (s *Postgres) StatusReplay(ctx context.Context, tx pgx.Tx, key string) (*StatusReplay, error) {
+	var replay *StatusReplay
+	err := tx.QueryRow(ctx, `select status_replay from issues where key = $1`, key).Scan(&replay)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return replay, err
+}
+
+func (s *Postgres) SetStatusReplay(ctx context.Context, tx pgx.Tx, key string, replay *StatusReplay) error {
+	var value any
+	if replay != nil {
+		value = replay
+	}
+	_, err := tx.Exec(ctx, `update issues set status_replay = $2 where key = $1`, key, value)
+	return err
+}
+
+// StatusSendExplains reports whether a live request on this issue can account for an echo.
+func (s *Postgres) StatusSendExplains(ctx context.Context, tx pgx.Tx, key, status string) (bool, error) {
+	var explains bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from outbox where `+statusWritesOfIssue+`
+		and attempt_body is not null and payload->>'status' = $3)`, string(OutboxKindDispatchStatus), key, status).Scan(&explains)
+	return explains, err
+}
+
 // MarkHoldsGate marks the recorded issues as permanent gate holders.
 func (s *Postgres) MarkHoldsGate(ctx context.Context, tx pgx.Tx, keys []string) error {
 	return s.MarkProvisionalGates(ctx, tx, keys, 0)
@@ -5551,7 +5578,8 @@ func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string
 	rows, err := tx.Query(ctx, `delete from outbox where `+statusWritesOfIssue+`
 		returning id, coalesce(payload->>'status', ''), coalesce((payload->>'tracksCount')::boolean, false),
 			coalesce((payload->>'unlinkChildren')::boolean, false), coalesce(payload->>'call', ''),
-			coalesce((payload->>'controller')::boolean, false), payload->'moved'`,
+			coalesce((payload->>'controller')::boolean, false), payload->'moved',
+			(attempt_body->>'expected_sequence')::bigint`,
 		string(OutboxKindDispatchStatus), issue)
 	if err != nil {
 		return nil, fmt.Errorf("drop the queued status writes of %s: %w", issue, err)
@@ -5566,7 +5594,7 @@ func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string
 
 func scanStatusWriteMove(row pgx.CollectableRow) (DroppedStatusWrite, error) {
 	var write DroppedStatusWrite
-	err := row.Scan(&write.Row, &write.Status, &write.TracksCount, &write.Unlink, &write.Call, &write.Controller, &write.Moved)
+	err := row.Scan(&write.Row, &write.Status, &write.TracksCount, &write.Unlink, &write.Call, &write.Controller, &write.Moved, &write.SentAfter)
 	return write, err
 }
 

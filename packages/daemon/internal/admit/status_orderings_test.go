@@ -178,7 +178,11 @@ type orderRequest struct {
 	// plan is the simulated Dispatch state when the request started.
 	plan map[string]orderIssue
 	// steps is the request's original step order.
-	steps []orderStep
+	// changes carries the status and sequence of each successful Dispatch step.
+	changes []record.StatusObservation
+	// attempt numbers requests sent under the same row.
+	attempt int
+	steps   []orderStep
 	// refusal is the simulated refusal or the reason the request was never sent.
 	refusal string
 	// written reports whether Dispatch committed any step.
@@ -305,6 +309,7 @@ func (r *statusOrderRig) send(req *orderRequest) {
 	}
 	write := req.row.write
 	req.steps = nil
+	req.changes = nil
 	req.plan = maps.Clone(r.dispatch)
 	if write.TracksCount {
 		inTx(r.t, r.pool, func(tx pgx.Tx) {
@@ -320,8 +325,28 @@ func (r *statusOrderRig) send(req *orderRequest) {
 			return
 		}
 	}
+	var expected = r.dispatch[req.key].seq
 	if write.CallFenced() && r.dispatch[req.key].humanSeq > write.ObservedSeq {
-		req.refusal = "changed" // The caller's reading was overtaken before send.
+		expected = write.ObservedSeq // Dispatch refuses the write at the caller's reading.
+	}
+	if !write.HasOption() && expected == r.dispatch[req.key].seq && write.Status == r.dispatch[req.key].status {
+		req.written = true
+		return // A PATCH is not sent if Dispatch already shows the target.
+	}
+	req.attempt++
+	inTx(r.t, r.pool, func(tx pgx.Tx) {
+		if _, err := tx.Exec(r.t.Context(), `update outbox set lease_token = 'test-send',
+			lease_until = now() + interval '1 hour' where id = $1`, req.row.id); err != nil {
+			r.t.Fatal(err)
+		}
+		body := fmt.Appendf(nil, `{"status":%q,"expected_sequence":%d,"include_children":%t,"include_parent":%t,"unlink_children":%t}`,
+			write.Status, expected, write.IncludeChildren, write.IncludeParent, write.UnlinkChildren)
+		if err := record.NewStore().PutOutboxAttempt(r.t.Context(), tx, req.row.id, "test-send", record.OutboxAttempt{Number: req.attempt, Body: body}); err != nil {
+			r.t.Fatal(err)
+		}
+	})
+	if expected != r.dispatch[req.key].seq {
+		req.refusal = "changed"
 		return
 	}
 	child, root := r.dispatch[ownerChild], r.dispatch[ownerRoot]
@@ -379,6 +404,7 @@ func (r *statusOrderRig) step(req *orderRequest, step orderStep) {
 	}
 	v.seq++
 	r.dispatch[step.key] = v
+	req.changes = append(req.changes, record.StatusObservation{MovedStatus: record.MovedStatus{Issue: step.key, Status: v.status}, Seq: v.seq})
 	got := issue(r.t, r.pool, step.key)
 	r.applyEvent(fmt.Sprintf("echo-%s-%d", step.key, v.seq), intake.DispatchIssue{
 		Key: step.key, ResolvedRepo: got.Repo, Seq: v.seq, Type: "issue.updated", Status: v.status,
@@ -418,8 +444,34 @@ func (r *statusOrderRig) answer(req *orderRequest) {
 	req.dropped = !r.queued(req)
 	req.finished = true
 	row, w := req.row.id, req.row.write
+	if !req.dropped && req.attempt > 0 {
+		inTx(r.t, r.pool, func(tx pgx.Tx) {
+			if err := record.NewStore().PutOutboxAttempt(r.t.Context(), tx, row, "test-send", record.OutboxAttempt{Number: req.attempt}); err != nil {
+				r.t.Fatal(err)
+			}
+		})
+	}
+	var shown []record.StatusObservation
+	if w.TracksCount {
+		observe := func(key string) {
+			for _, change := range req.changes {
+				if change.Issue == key {
+					shown = append(shown, change)
+					return
+				}
+			}
+			remote := r.dispatch[key]
+			shown = append(shown, record.StatusObservation{MovedStatus: record.MovedStatus{Issue: key, Status: remote.status}, Seq: remote.seq})
+		}
+		observe(req.key)
+		if w.Moved != nil {
+			for _, moved := range *w.Moved {
+				observe(moved.Issue)
+			}
+		}
+	}
 	var undo []record.MovedStatus
-	if w.Moved != nil {
+	if w.Moved != nil && !w.TracksCount {
 		for _, moved := range *w.Moved {
 			if record.OutOfWorkflow(r.dispatch[moved.Issue].status) != record.OutOfWorkflow(moved.Status) {
 				undo = append(undo, moved)
@@ -438,12 +490,12 @@ func (r *statusOrderRig) answer(req *orderRequest) {
 		}
 		ansFact(r.t, r.ownerRig, fmt.Sprintf("status-refused:%s:%d", req.key, row), intake.StatusRefused{
 			Issue: req.key, Row: row, Code: code, Generation: w.Generation, Entry: w.Entry, Returns: w.Returns,
-			Status: w.Status, Seq: w.ObservedSeq, Call: w.Call, Controller: w.Controller, Undo: undo,
+			Status: w.Status, Seq: w.ObservedSeq, Call: w.Call, Controller: w.Controller, Undo: undo, Shown: shown,
 		})
 	default:
-		if len(undo) != 0 || req.refusal != "" || w.UnlinkChildren {
+		if len(shown) != 0 || len(undo) != 0 || req.refusal != "" || w.UnlinkChildren {
 			ansFact(r.t, r.ownerRig, fmt.Sprintf("status-moved:%s:%d", req.key, row), intake.MovedSettled{
-				Issue: req.key, Row: row, Undo: undo, Kept: req.refusal == "",
+				Issue: req.key, Row: row, Undo: undo, Shown: shown, Kept: req.refusal == "",
 			})
 		}
 	}
@@ -461,16 +513,13 @@ func (r *statusOrderRig) finish(key string, id int64) {
 	}
 }
 
-// drain delivers ordinary phase writes without synthesizing a caller's response or notice.
+// drain delivers phase writes and new writes queued in response to a late echo.
 func (r *statusOrderRig) drain() {
 	r.t.Helper()
 	for range 16 {
 		worked := false
 		for _, key := range []string{ownerRoot, ownerChild} {
 			for _, row := range ansStatusRows(r.t, r.ownerRig, key) {
-				if row.write.Call != "" {
-					continue
-				}
 				req := orderRequest{key: key, row: row}
 				r.send(&req)
 				if req.plan == nil {
@@ -478,10 +527,10 @@ func (r *statusOrderRig) drain() {
 				}
 				if req.refusal == "" {
 					shown := r.dispatch[key].status
-					if shown == row.write.ObservedStatus || shown == row.write.Status || shown == row.write.DispatchStatus {
-						r.step(&req, req.steps[0])
-					} else {
-						req.refusal = "for-good"
+					if row.write.CallFenced() || shown == row.write.ObservedStatus || shown == row.write.Status || shown == row.write.DispatchStatus {
+						for _, step := range req.steps {
+							r.step(&req, step)
+						}
 					}
 				}
 				r.answer(&req)

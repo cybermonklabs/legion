@@ -4278,6 +4278,9 @@ type Store interface {
 	// A runner must check its lease again before sending; a request Dispatch already
 	// received may still complete, and its events describe what it wrote.
 	DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) ([]DroppedStatusWrite, error)
+	StatusReplay(ctx context.Context, tx pgx.Tx, key string) (*StatusReplay, error)
+	SetStatusReplay(ctx context.Context, tx pgx.Tx, key string, replay *StatusReplay) error
+	StatusSendExplains(ctx context.Context, tx pgx.Tx, key, status string) (bool, error)
 	// CountedStatusWriteQueued says whether the outbox still holds a Dispatch status write of issue
 	// that its record has already passed — due, running, backing off or waiting behind an older
 	// row: every kind of status row but a person's handover (PersonHandoverStatusRow). An ordinary
