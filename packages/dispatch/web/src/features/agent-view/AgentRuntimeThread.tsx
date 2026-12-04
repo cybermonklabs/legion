@@ -28,7 +28,7 @@ import {
 } from "./dispatch-marks";
 import { type LivePlace, useLiveViews } from "./live-views";
 import { storedMessages } from "./stored-messages";
-import type { AgentHistoryView } from "./useAgentStream";
+import type { AgentHistoryView, GapControl } from "./useAgentStream";
 
 /** Who wrote a stored message, when it was not the viewer: its author as Dispatch recorded it
  *  (a session's stamped title with it, for `AgentName` to name it by), and its issue if any. */
@@ -307,6 +307,19 @@ export function AgentRuntimeThread({
     }
     return ids;
   }, [contentIds, historyMessages, messages]);
+  const gapControls = useMemo(() => {
+    if (history.gaps === undefined) return undefined;
+    const byStreamId = new Map(history.gaps.map((gap) => [gap.beforeMessageId, gap]));
+    const byTurn = new Map<string, GapControl>();
+    for (const [index, message] of messages.entries()) {
+      // Match by stream ID, then render at the same key as the turn (possibly a Dispatch ID).
+      const gap = message.id === undefined ? undefined : byStreamId.get(message.id);
+      const key = contentIds[index];
+      if (gap !== undefined && key !== undefined) byTurn.set(key, gap);
+    }
+    return byTurn;
+  }, [contentIds, history.gaps, messages]);
+  const top = history.control;
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -314,9 +327,10 @@ export function AgentRuntimeThread({
         commands={commands}
         contentIds={contentIds}
         earlierIds={earlierIds}
-        earlierTurns={history.control}
+        earlierTurns={top !== undefined && "beforeMessageId" in top ? undefined : top}
         empty={empty}
         front={front}
+        gapControls={gapControls}
         held={sendDisabled}
         historyPages={history.pages}
         initialPlace={initialPlace}

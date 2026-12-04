@@ -13,6 +13,13 @@ The host reads from its replay ring and, if needed, from the transcript of the a
 The page uses the replay's frame-count and UTF-8 byte limits.
 The browser adds missing turns without replacing a live frame.
 The browser keeps the turns in the mounted view across reconnects to the same conversation and discards them when the view sleeps.
+If a bounded replay starts after the newest turn the browser kept, the browser requests pages before the replay until they reach the older turns it kept.
+The browser remembers the prior run's last turn before the relay can forward live frames that overtake a late replay.
+It compares turns in transcript order, not by gaps in stream sequence numbers.
+The cursor for the gap is separate from the cursor for prepending one page at the top.
+On a failed read, the browser keeps both runs and shows a retry control before the first turn in the newer run.
+The follow hook restores the reader's place after insertion, or stays at the latest turn if the reader was following.
+When the socket reconnects or the subscription starts a new replay, the browser cancels pending history reads.
 If the host switches conversations without changing the session ID, its replay and live notice identify the new conversation.
 The browser drops the old streamed turns and cursor, but keeps messages it read from Dispatch and any unsent text.
 At the same timestamp, the page cursor and the browser use the same tie order.

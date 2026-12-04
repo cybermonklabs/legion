@@ -393,6 +393,8 @@ links to its conversation as it happens, at `/agents/<session>/live`.
   You can read turns from before a compaction if the host still has them.
   The control goes away at the first turn.
   While the view is open, reconnecting to the same conversation keeps the turns it showed.
+  If turns are missing between those turns and the latest replay, the view loads them from the host.
+  If a page fails, choose **Retry missing turns** at the gap, just above the first turn after it.
   If Oh My Pi clears the conversation or switches branches, the view replaces the old streamed turns.
   Messages sent through Dispatch and any unsent text stay in the view.
   If the session runs an older plugin, the view says it cannot send earlier turns.

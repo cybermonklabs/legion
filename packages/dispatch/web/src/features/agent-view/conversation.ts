@@ -237,7 +237,7 @@ export function isRenderableFrame(
   });
 }
 
-function compareMessages(left: AgentStreamMessage, right: AgentStreamMessage): number {
+export function compareMessages(left: AgentStreamMessage, right: AgentStreamMessage): number {
   if (left.at !== right.at) return left.at - right.at;
   // Use the cursor's bytewise order for keyed turns. Keep legacy turns in their own group;
   // comparing IDs only in mixed pairs would make the order non-transitive.

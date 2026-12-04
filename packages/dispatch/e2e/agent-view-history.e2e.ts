@@ -1,3 +1,7 @@
+/**
+ * Dispatch's live relay must end and rebuild the authenticated agent subscription. Its
+ * history route must forward the fake host's pages and report when a cursor has no answer.
+ */
 import {
   AGENT_STREAM_PROTOCOL,
   type AgentStreamConversationFrame,
@@ -11,6 +15,7 @@ import {
   rebuildThroughResubscribe,
 } from "./api";
 import { frontLiveView } from "./live-views";
+import { expandedState } from "./settled";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
@@ -154,7 +159,8 @@ test("earlier turns load one page at a time and stay on screen after a smaller r
     });
     await expect(thread.getByText("New while reconnecting.")).toBeVisible();
     await expect(turns).toHaveCount(11);
-    if ((await tool.getAttribute("aria-expanded")) === "false") await tool.click();
+    await expect(thread.getByTestId("agent-history-gap")).toHaveCount(0);
+    if ((await expandedState("the replayed tool call", tool)) === "shut") await tool.click();
     await expect(thread.getByTestId("agent-tool-result")).toHaveText("The live tool result.");
     await expect(anchor).toHaveText("First replayed turn.");
 
@@ -178,7 +184,7 @@ test("earlier turns load one page at a time and stay on screen after a smaller r
 
     await rebuildThroughResubscribe(sessionId, {
       earlier: "before even smaller replay",
-      frames: [turn(19, "New after reaching the start.")],
+      frames: [turn(18, "New while reconnecting."), turn(19, "New after reaching the start.")],
       session_id: sessionId,
       v: 1,
     });
@@ -186,6 +192,140 @@ test("earlier turns load one page at a time and stay on screen after a smaller r
     await expect(turns).toHaveCount(20);
     await expect(load).toHaveCount(0);
   } finally {
+    await context.close();
+  }
+});
+
+test("a disjoint replay fills its gap and retries a failed page at that gap @phone", async ({
+  browser,
+}, testInfo) => {
+  await setLiveSessions([session]);
+  const initial = "before original replay";
+  const top = "before retained top";
+  const bridge = "before disjoint replay";
+  const retryCursor = "before part of the gap";
+  const conversation = {
+    id: "gap chain",
+    kind: "conversation",
+    seq: 1,
+    v: AGENT_STREAM_PROTOCOL,
+  } satisfies AgentStreamConversationFrame;
+  await publishAgentStreamFrame(
+    sessionId,
+    {
+      conversation,
+      earlier: initial,
+      frames: earlierPage(12, 16),
+      session_id: sessionId,
+      v: AGENT_STREAM_PROTOCOL,
+    },
+    "replay"
+  );
+  await publishAgentStreamHistory(sessionId, initial, earlierPage(8, 12), top);
+  await publishAgentStreamHistory(sessionId, top, earlierPage(4, 8));
+  await publishAgentStreamHistory(sessionId, bridge, earlierPage(20, 24), retryCursor);
+  // The fake host has no page for retryCursor until the failure is visible.
+
+  const context = await asUser(browser, "alice");
+  const releaseFirstPage = Promise.withResolvers<void>();
+  try {
+    const page = await context.newPage();
+    if (testInfo.project.name === "iphone") await page.setViewportSize(phone);
+    const historyPath = `/api/v1/agents/${sessionId}/stream/history`;
+    const requested: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      const before = url.searchParams.get("before");
+      if (url.pathname === historyPath && before !== null) requested.push(before);
+    });
+    await page.route(
+      (url) => url.pathname === historyPath && url.searchParams.get("before") === bridge,
+      async (route) => {
+        await releaseFirstPage.promise;
+        await route.continue();
+      }
+    );
+    await page.goto(`/agents/${sessionId}/live`);
+    const view = frontLiveView(page);
+    const thread = view.getByTestId("agent-thread");
+    const turns = thread.locator("[data-message-id]");
+    const load = thread.getByRole("button", { name: "Load earlier turns" });
+    await load.click();
+    await expect(turns).toHaveCount(8);
+    await expect(turns.first()).toHaveAttribute("data-message-id", "turn-8");
+
+    // The bounded replay omits turns 16–23, written after the last turn the viewer retained.
+    await rebuildThroughResubscribe(sessionId, {
+      conversation,
+      earlier: bridge,
+      frames: earlierPage(24, 36),
+      session_id: sessionId,
+      v: AGENT_STREAM_PROTOCOL,
+    });
+    const gap = thread.getByTestId("agent-history-gap");
+    await expect(gap.getByRole("button", { name: "Load missing turns" })).toBeDisabled();
+    await expect.poll(() => requested).toEqual([initial, bridge]);
+    await expect(turns).toHaveCount(20);
+    await expect(
+      thread.locator('[data-testid="agent-history-gap"] + [data-message-id="turn-24"]')
+    ).toHaveCount(1);
+
+    const anchor = thread.locator('[data-message-id="turn-24"]');
+    await anchor.evaluate((element) => {
+      const box = element.closest('[data-testid="agent-thread"]');
+      if (box === null) throw new Error("turn is outside its transcript");
+      box.scrollBy(0, element.getBoundingClientRect().top - box.getBoundingClientRect().top + 8);
+    });
+    await expect(view.getByTestId("jump-to-latest")).toBeVisible();
+    await expect
+      .poll(async () => Math.abs((await offsetInThread(anchor)) + 8))
+      .toBeLessThanOrEqual(1);
+    const position = await offsetInThread(anchor);
+    releaseFirstPage.resolve();
+
+    const retry = gap.getByRole("button", { name: "Retry missing turns" });
+    await expect(retry).toBeEnabled();
+    await expect(gap.getByRole("status")).toHaveText("Could not load missing turns.");
+    await expect.poll(() => requested).toEqual([initial, bridge, retryCursor]);
+    await expect(turns).toHaveCount(24);
+    await expect(
+      thread.locator('[data-testid="agent-history-gap"] + [data-message-id="turn-20"]')
+    ).toHaveCount(1);
+    await expect
+      .poll(async () => Math.abs((await offsetInThread(anchor)) - position))
+      .toBeLessThanOrEqual(1);
+    await expect(load).toBeEnabled();
+
+    // The host restarted after the first refusal. Its new replay can supply a fresh cursor.
+    const fresh = "before the disjoint replay after restart";
+    await publishAgentStreamFrame(
+      sessionId,
+      {
+        conversation,
+        earlier: fresh,
+        frames: earlierPage(24, 36),
+        session_id: sessionId,
+        v: AGENT_STREAM_PROTOCOL,
+      },
+      "replay"
+    );
+    await publishAgentStreamHistory(sessionId, fresh, earlierPage(15, 24));
+    await retry.click();
+    await expect(gap).toHaveCount(0);
+    await expect
+      .poll(() =>
+        turns.evaluateAll((elements) =>
+          elements.map((element) => element.getAttribute("data-message-id"))
+        )
+      )
+      .toEqual(Array.from({ length: 28 }, (_, index) => `turn-${index + 8}`));
+    await load.click();
+    await expect(turns).toHaveCount(32);
+    await expect(turns.first()).toHaveAttribute("data-message-id", "turn-4");
+    await expect(load).toHaveCount(0);
+    expect(requested).toEqual([initial, bridge, retryCursor, retryCursor, fresh, top]);
+  } finally {
+    releaseFirstPage.resolve();
     await context.close();
   }
 });

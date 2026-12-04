@@ -181,7 +181,7 @@ export function useLiveFollow({
   const wasFront = useRef(front);
   // A rebuild waiting for its turns to reach the DOM, with the ids that were on screen when it
   // arrived: the watcher below settles it as soon as they differ.
-  const pendingRebuild = useRef(false);
+  const pendingRebuild = useRef<"history" | "replay" | null>(null);
   const armedIds = useRef<readonly string[]>([]);
   const rebuildWatcher = useRef<MutationObserver | null>(null);
   // The scroll listener, the resize observer and the `jumpToEnd` the caller holds all outlive the
@@ -424,13 +424,13 @@ export function useLiveFollow({
     const watcher = new MutationObserver(() => {
       if (
         !pendingRebuild.current ||
-        (landingPrepend.current
+        (pendingRebuild.current === "history"
           ? !showsIds(element, ids.current)
           : showsIds(element, armedIds.current))
       ) {
         return;
       }
-      pendingRebuild.current = false;
+      pendingRebuild.current = null;
       watcher.disconnect();
       if (inFront.current) settleRebuild(element);
     });
@@ -547,9 +547,12 @@ export function useLiveFollow({
       remember(prepend);
       setAtEnd(false);
     }
-    const waitingForPrepend = landingPrepend.current;
-    const follows = !waitingForPrepend && observe(element);
-    if (rebuilt || waitingForPrepend) {
+    const waitingForHistory =
+      prepended || landingPrepend.current || pendingRebuild.current === "history";
+    // Gap pages have no top-prepend anchor. Restore the remembered turn or the live end.
+    // Do not mistake a clamp from removing the gap for the reader moving.
+    const follows = !waitingForHistory && observe(element);
+    if (rebuilt || waitingForHistory) {
       if (contentIds.length === 0) {
         // A rebuild carrying no turn at all: the transcript the reader's place was in is gone,
         // and no later commit will draw it, so the view follows the empty conversation rather
@@ -559,15 +562,15 @@ export function useLiveFollow({
       }
       // assistant-ui can apply the new turn list after this commit.
       if (showsIds(element, contentIds)) {
-        pendingRebuild.current = false;
+        pendingRebuild.current = null;
         rebuildWatcher.current?.disconnect();
         settleRebuild(element);
         return;
       }
-      pendingRebuild.current = true;
-      armedIds.current = renderedIds(element);
+      pendingRebuild.current = waitingForHistory ? "history" : "replay";
+      if (!waitingForHistory) armedIds.current = renderedIds(element);
       rebuildWatcher.current?.observe(element, { childList: true, subtree: true });
-      if (waitingForPrepend) return;
+      if (waitingForHistory) return;
     }
     if (follows) {
       jumpToEnd();

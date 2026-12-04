@@ -1,6 +1,7 @@
 import {
   ComposerPrimitive,
   MessagePrimitive,
+  type MessageState,
   type ReasoningMessagePartComponent,
   type TextMessagePartComponent,
   ThreadPrimitive,
@@ -13,7 +14,16 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
-import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -60,7 +70,7 @@ import type { LivePlace } from "./live-views";
 import { type ReferenceKeys, ReferenceTriggers } from "./ReferenceTriggers";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { useLiveFollow } from "./use-live-follow";
-import type { EarlierTurns } from "./useAgentStream";
+import type { EarlierTurns, GapControl } from "./useAgentStream";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
 /**
@@ -561,6 +571,42 @@ function SlashCommands({
   );
 }
 
+function EarlierTurnsControl({
+  control,
+  keepPlace,
+}: {
+  control: Extract<EarlierTurns, { kind: "page" }>;
+  keepPlace: () => void;
+}): ReactNode {
+  const gap = "beforeMessageId" in control;
+  let label = "Load earlier turns";
+  if (gap) label = control.error ? "Retry missing turns" : "Load missing turns";
+  return (
+    <div className="pb-2" data-testid={gap ? "agent-history-gap" : undefined}>
+      {gap ? (
+        <p className={`text-sm ${control.error ? dangerText : textMutedOnCanvas}`} role="status">
+          {control.error ? "Could not load missing turns." : "Some turns may be missing."}
+        </p>
+      ) : (
+        <p className={`text-sm ${textMutedOnCanvas}`}>Earlier turns are available.</p>
+      )}
+      <button
+        className={`mt-1 min-h-11 rounded-md border px-3 text-sm ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText} disabled:opacity-50`}
+        disabled={control.disabled}
+        onClick={() => void control.load(keepPlace)}
+        type="button"
+      >
+        {label}
+      </button>
+      {!gap && control.error ? (
+        <p className={`mt-1 text-sm ${dangerText}`} role="status">
+          Could not load earlier turns. Try again.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * `resetKey` clears a caught error when the viewer moves to another session.
  *
@@ -577,6 +623,7 @@ export function AgentThread({
   earlierTurns,
   empty,
   front,
+  gapControls,
   held,
   historyPages,
   initialPlace,
@@ -604,6 +651,7 @@ export function AgentThread({
    *  the one in front is laid out over the page rather than in it, so its own geometry is the
    *  shell's doing and never the reader moving (`useLiveFollow`). */
   front: boolean;
+  gapControls?: ReadonlyMap<string, GapControl> | undefined;
   /** Whether a model or thinking switch is pending on this session: Send is disabled, still
    *  reading "Send", until it ends, and `placeholder` is what says why. */
   held: boolean;
@@ -653,6 +701,22 @@ export function AgentThread({
     replayCount,
     viewport,
   });
+  const renderMessage = useCallback(
+    ({ message }: { message: MessageState }) => {
+      if (message.role !== "user" && message.role !== "assistant") return null;
+      const gap = gapControls?.get(turnKey(message.metadata.custom, message.id));
+      const Turn = message.role === "user" ? UserMessage : AssistantMessage;
+      return (
+        <>
+          {gap === undefined ? null : (
+            <EarlierTurnsControl control={gap} keepPlace={follow.keepPlaceForPrepend} />
+          )}
+          <Turn />
+        </>
+      );
+    },
+    [follow.keepPlaceForPrepend, gapControls]
+  );
   // What `ThreadPrimitive.Empty` below reads, so the line above the transcript and the empty slot
   // turn on the same commit.
   const threadEmpty = useAuiState((state) => state.thread.isEmpty);
@@ -760,22 +824,10 @@ export function AgentThread({
                 measures the viewport's first element child as the transcript's height. */}
             <div>
               {earlierTurns?.kind === "page" ? (
-                <div className="pb-2">
-                  <p className={`text-sm ${textMutedOnCanvas}`}>Earlier turns are available.</p>
-                  <button
-                    className={`mt-1 min-h-11 rounded-md border px-3 text-sm ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText} disabled:opacity-50`}
-                    disabled={earlierTurns.disabled}
-                    onClick={() => void earlierTurns.load(follow.keepPlaceForPrepend)}
-                    type="button"
-                  >
-                    Load earlier turns
-                  </button>
-                  {earlierTurns.error ? (
-                    <p className={`mt-1 text-sm ${dangerText}`} role="status">
-                      Could not load earlier turns. Try again.
-                    </p>
-                  ) : null}
-                </div>
+                <EarlierTurnsControl
+                  control={earlierTurns}
+                  keepPlace={follow.keepPlaceForPrepend}
+                />
               ) : earlierTurns?.kind === "unavailable" ? (
                 <p className={`pb-2 text-sm ${textMutedOnCanvas}`} role="status">
                   This session cannot send earlier turns.
@@ -789,7 +841,7 @@ export function AgentThread({
                   {empty}
                 </p>
               </ThreadPrimitive.Empty>
-              <ThreadPrimitive.Messages components={{ AssistantMessage, UserMessage }} />
+              <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
               {pending.map((send) => (
                 <PendingSendTurn held={send} key={send.id} sends={sends} />
               ))}
