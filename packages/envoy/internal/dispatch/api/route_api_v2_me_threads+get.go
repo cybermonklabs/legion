@@ -42,8 +42,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"mark when it has been dismissed, and, on an agent row, the session and the ids of its unread replies.",
 		Handler:  s.listMyThreadsV2,
 		Resource: "threads", Kind: kindLog, Position: dismissedPosition,
-		Query:       myThreadsV2Query{},
-		Shape:       routeShape{Status: http.StatusOK, Response: myThreadsV2{}},
+		Query: myThreadsV2Query{},
+		Shape: routeShape{
+			Status: http.StatusOK, Response: myThreadsV2{},
+			NoETag: "Its as_of is the read's now(), the time of the snapshot it reads in (readMyReplies, which " +
+				"listMyThreadsV2 calls).",
+		},
 		OAuthScopes: routeScopeSet{model.ScopePerson},
 		Refusals:    listRefusals(positionRefusal),
 	}

@@ -38,8 +38,12 @@ var _ = declareRow(func(s *server) routeRow {
 		CrossProject: true,
 		Query:        askListV2Query{},
 		List:         v2AskList,
-		Shape:        routeShape{Status: http.StatusOK, Response: askListV2{}},
-		Authorities:  []authorityRule{askWaitingOnMeAuthority, askMarkAuthority},
+		Shape: routeShape{
+			Status: http.StatusOK, Response: askListV2{},
+			NoETag: "Its as_of is the read's statement_timestamp() (listAsksV2), and INFRA-7292's Decisions give " +
+				"it no validator.",
+		},
+		Authorities: []authorityRule{askWaitingOnMeAuthority, askMarkAuthority},
 		Refusals: listRefusals(
 			actingSessionMismatchRefusal, assigneeNotSignedInRefusal, refPrefixAmbiguousRefusal,
 			apicode.Refusal{Condition: apicode.QuestionSourceWithoutDocument, Code: apicode.NotFound},

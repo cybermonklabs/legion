@@ -58,6 +58,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -241,6 +244,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           }
         },
         "x-auth": "any",
@@ -289,6 +295,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           }
         },
         "x-auth": "any",
@@ -404,6 +413,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           }
         },
         "x-auth": "any",
@@ -639,6 +651,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           }
         },
         "x-auth": "any",
@@ -761,6 +776,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           }
         },
         "x-auth": "any",
@@ -922,6 +940,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -1186,6 +1207,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -1486,6 +1510,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -1721,6 +1748,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -2234,6 +2264,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -2495,6 +2528,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -2608,6 +2644,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -2719,7 +2758,7 @@
             }
           },
           "304": {
-            "description": "Not Modified"
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -3180,6 +3219,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -3558,6 +3600,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -3672,6 +3717,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -3928,6 +3976,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -4177,6 +4228,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -4423,6 +4477,9 @@
               },
               "text/markdown": {}
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -4761,6 +4818,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -5504,6 +5564,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -5587,6 +5650,9 @@
             "content": {
               "application/json": {}
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -5672,6 +5738,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -5883,6 +5952,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -6003,6 +6075,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -6113,6 +6188,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -6474,6 +6552,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -7076,6 +7157,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -7457,6 +7541,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -7964,6 +8051,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -8384,6 +8474,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -8491,6 +8584,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -8737,6 +8833,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -8844,6 +8943,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -9129,6 +9231,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -9364,6 +9469,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -9671,6 +9779,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -10100,6 +10211,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -10424,6 +10538,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -10698,6 +10815,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -11082,6 +11202,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -11204,7 +11327,7 @@
             }
           },
           "304": {
-            "description": "Not Modified"
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -11448,6 +11571,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -11572,6 +11698,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -11890,7 +12019,7 @@
             }
           },
           "304": {
-            "description": "Not Modified"
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -12046,6 +12175,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -12275,6 +12407,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -12647,7 +12782,7 @@
             }
           },
           "304": {
-            "description": "Not Modified"
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -12995,6 +13130,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -13216,6 +13354,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -13329,6 +13470,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -13944,6 +14088,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -14177,6 +14324,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -14267,6 +14417,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -14575,6 +14728,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -15126,6 +15282,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -15222,6 +15381,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -15653,6 +15815,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -15787,6 +15952,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -16025,6 +16193,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -16312,6 +16483,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -16835,6 +17009,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -17191,6 +17368,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -17719,6 +17899,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -17834,6 +18017,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -17969,6 +18155,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -18418,6 +18607,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -18537,6 +18729,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -18883,6 +19078,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -18990,6 +19188,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -19506,6 +19707,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -19777,6 +19981,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -20118,6 +20325,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -20288,6 +20498,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           }
         },
         "x-auth": "any"
@@ -20466,6 +20679,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -20605,6 +20821,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -20853,7 +21072,7 @@
             }
           },
           "304": {
-            "description": "Not Modified"
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -21015,6 +21234,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -21147,6 +21369,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -21245,6 +21470,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -21472,6 +21700,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -21680,6 +21911,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -21984,6 +22218,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -22409,6 +22646,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -22499,6 +22739,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           }
         },
         "x-auth": "any"
@@ -22587,6 +22830,9 @@
               }
             }
           },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
           "400": {
             "description": "Bad Request",
             "content": {
@@ -22665,6 +22911,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",
@@ -22763,6 +23012,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
           },
           "400": {
             "description": "Bad Request",

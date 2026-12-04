@@ -268,12 +268,14 @@ func (s *server) listETag(hash hash.Hash, trees bool) string {
 }
 
 // answerNotModified answers a request whose If-None-Match names etag, and reports whether it did.
-// The ETag goes on the answer either way, as RFC 9110 §15.4.5 asks of a 304, and so do the two
-// Vary headers every route carries (varyOnDisplayTrees, compressAnswers), which the layers above
-// this one have already set on both answers.
+// The field is read as every route reads it (ifNoneMatchMatches): a list of tags, compared weakly,
+// or `*`. The ETag goes on the answer either way, as RFC 9110 §15.4.5 asks of a 304, and so do the
+// two Vary headers every route carries (varyOnDisplayTrees, compressAnswers), which the layers
+// above this one have already set on both answers. On a /api/v2 route the conditional-read layer
+// passes both answers through with this ETag and adds their Cache-Control (tagAnswers).
 func answerNotModified(w http.ResponseWriter, r *http.Request, etag string) bool {
 	w.Header().Set("ETag", etag)
-	if r.Header.Get("If-None-Match") != etag {
+	if !ifNoneMatchMatches(r.Header.Values("If-None-Match"), etag) {
 		return false
 	}
 	w.WriteHeader(http.StatusNotModified)
