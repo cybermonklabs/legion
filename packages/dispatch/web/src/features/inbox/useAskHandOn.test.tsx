@@ -12,6 +12,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { settle } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { pickNamed } from "../../__tests__/list-picks";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskHandOns } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
@@ -210,11 +211,10 @@ function handOnPage(client: QueryClient, ask: Ask): ReactNode {
 /** Hands the ask the control is drawn for to `login`, as the reader picks them. */
 async function handTo(login: string): Promise<void> {
   const user = userEvent.setup();
-  const control = await screen.findByLabelText<HTMLSelectElement>("Hand this question to");
-  // The people are read only once the reader reaches for the control (`AskHandOn`).
-  await user.click(control);
-  await waitFor(() => expect(within(control).getByRole("option", { name: login })).toBeTruthy());
-  await user.selectOptions(control, login);
+  // The people are read only once the reader reaches for the control, and listed while its list
+  // stands open (`AskHandOn`); the list is portalled onto the body.
+  await user.click(await screen.findByRole("button", { name: pickNamed("Hand this question to") }));
+  await user.click(await screen.findByRole("option", { name: new RegExp(`^${login}\\b`) }));
 }
 
 // A hand-on a reload interrupted before any request of it went out reached nothing: the control

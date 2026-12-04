@@ -482,8 +482,9 @@ test("unknown outcome: a reply a reload interrupted after its request went out s
 });
 
 // A kept reply the composer made again is the composer's own send in all but name while it is
-// out: the field is off and Reply says Replying… and takes no press, so the same words never go
-// out a second time under a new key.
+// out: the field is held (read-only, `aria-disabled`, never `disabled`, as for the composer's own
+// send) and Reply says Replying… and takes no press, so the same words never go out a second time
+// under a new key.
 test("a kept reply's Retry holds the composer as Replying… while it is out, and Reply sends nothing more", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const before = signedInClient();
@@ -514,7 +515,9 @@ test("a kept reply's Retry holds the composer as Replying… while it is out, an
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
     expect(posted.mock.calls[1]?.[2].key).toBe(key);
 
-    expect(screen.getByRole("textbox", { name: "Reply" })).toBeDisabled();
+    const field = screen.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
+    await waitFor(() => expect(field).toHaveAttribute("aria-disabled", "true"));
+    expect(field.readOnly).toBe(true);
     const busy = screen.getByRole("button", { name: "Replying…" });
     expect(busy).toHaveAttribute("aria-disabled", "true");
     await user.click(busy);

@@ -18,14 +18,24 @@ export function controlRow(within: Locator | Page): Locator {
   return control(within, CONTROL.controlRow);
 }
 
+/** Where the controls of the row `within` holds stand: the row, and on a phone's Inbox the panel
+ *  its Inbox options opens over the page, which holds the row's filter trigger, its own controls
+ *  and its display menu while it is open (`ControlRow`'s `phone`) and is no second control row.
+ *  Off a phone that panel is never drawn, so this is the row alone. */
+export function rowControls(within: Locator | Page): Locator {
+  const page = "mainFrame" in within ? within : within.page();
+  return controlRow(within).or(page.getByRole("dialog", { exact: true, name: "Inbox options" }));
+}
+
 /**
  * Opens the row's one filter panel unless it is open already, and hands back the panel.
  * `AnchoredPanel` portals it to the body, so the panel is read off the page however deep the
  * row that opened it sits; `within` is the surface whose row holds the trigger - the page, or
- * the Inbox drawer.
+ * the Inbox drawer. On a phone's Inbox the trigger stands in the panel Inbox options opens
+ * (`rowControls`), which the caller opens first.
  */
 export async function openFilterPanel(page: Page, within: Locator | Page = page): Promise<Locator> {
-  const trigger = control(controlRow(within), CONTROL.panelTrigger);
+  const trigger = control(rowControls(within), CONTROL.panelTrigger);
   if ((await expandedState("the row's filter trigger", trigger)) === "shut") await trigger.click();
   // `Filter` on the Inbox, the Agents page, the Delivery page and the search bar; `Filters` on
   // the project List and Board, where the trigger also counts what is on.

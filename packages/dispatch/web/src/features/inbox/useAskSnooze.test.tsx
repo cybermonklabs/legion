@@ -1,6 +1,6 @@
 /**
- * The snooze writes (`useAskSnooze`, `useAskSnoozeMany`) against the Inbox read they move the
- * rows in: a read asked while a snooze is out waits for Dispatch's answer.
+ * The snooze writes (`useAskSnoozeWrites`, `useAskSnoozeMany`) against the Inbox read they move
+ * the rows in: a read asked while a snooze is out waits for Dispatch's answer.
  */
 
 import { expect, spyOn, test } from "bun:test";
@@ -11,6 +11,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
+import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskSnoozes, answerAskUnsnoozes } from "../../__tests__/send-answers";
@@ -29,6 +30,7 @@ import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { plainWrite, writesOf } from "../writes/write-store";
+import { SnoozeWrites } from "./ask-snooze-fixture";
 import { issueAsk } from "./inbox-fixture";
 import { SnoozeControl } from "./SnoozeControl";
 import { type AskSnoozeFailure, useAskSnooze, useAskSnoozeMany } from "./useAskSnooze";
@@ -36,16 +38,18 @@ import { type AskSnoozeFailure, useAskSnooze, useAskSnoozeMany } from "./useAskS
 const UNTIL = "2026-11-20T09:00:00Z";
 
 /**
- * `use` beside the Inbox's read, under Dispatch's own client signed in as alice, with
- * `GET /api/v1/inbox` answering what `served.rows` holds when it is asked: what Dispatch holds,
- * which the test moves as Dispatch takes each write.
+ * `use` beside the Inbox's read and under the Inbox's snooze writes, under Dispatch's own client
+ * signed in as alice, with `GET /api/v1/inbox` answering what `served.rows` holds when it is
+ * asked: what Dispatch holds, which the test moves as Dispatch takes each write.
  */
 function renderBesideInbox<T>(served: { rows: InboxRow[] }, use: () => T) {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served.rows);
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    <QueryClientProvider client={client}>
+      <SnoozeWrites>{children}</SnoozeWrites>
+    </QueryClientProvider>
   );
   const hook = renderHook(() => ({ inbox: useQuery(inboxQuery()).data, write: use() }), {
     wrapper,
@@ -686,6 +690,58 @@ test("a snooze Dispatch refuses waits for no event, and the next snooze event en
   }
 });
 
+// A refusal puts back the refused ask's own moment and nothing else. Another ask's snooze, pressed
+// after it and taken while it was out, keeps the moment Dispatch took, though the read of the
+// Inbox that would bring that moment is still to come: the cache as it stood at the refused press
+// would bring that ask back out of Later.
+test("a refused snooze puts back its own ask's moment alone, and keeps the moment of another ask Dispatch took while it was out", async () => {
+  const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
+  const verdicts = heldSnoozeVerdicts();
+  const { client, getInbox, hook } = renderBesideInbox(served, () => ({
+    first: useAskSnooze("ask-1"),
+    second: useAskSnooze("ask-2"),
+  }));
+  const reads = Promise.withResolvers<void>();
+  try {
+    await waitFor(() => expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, null]));
+    // Every read of the Inbox from here waits, so the cache holds what the writes made of it.
+    getInbox.mockImplementation(async () => {
+      await reads.promise;
+      return served.rows;
+    });
+    act(() => hook.result.current.write.second.submit(UNTIL));
+    await waitFor(() => expect([...verdicts.keys()]).toEqual(["ask-2"]));
+    act(() => hook.result.current.write.first.submit(UNTIL));
+    await waitFor(() => expect([...verdicts.keys()].sort()).toEqual(["ask-1", "ask-2"]));
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
+
+    served.rows = [issueAsk({ id: "ask-1", snoozed_until: UNTIL }), issueAsk({ id: "ask-2" })];
+    await act(async () => {
+      verdicts.get("ask-1")?.resolve({ snoozed_until: UNTIL });
+      await settle();
+    });
+    await waitFor(() => expect(hook.result.current.write.first.pending).toBe(false));
+    await act(async () => {
+      verdicts.get("ask-2")?.reject(refusal());
+      await settle();
+    });
+    await waitFor(() => expect(hook.result.current.write.second.failed).toBe(true));
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, null]);
+
+    // The read then answers what Dispatch holds, which is the same.
+    await act(async () => {
+      reads.resolve();
+      await settle();
+    });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, null]);
+  } finally {
+    reads.resolve();
+    hook.unmount();
+    getInbox.mockRestore();
+  }
+});
+
 /**
  * Has Dispatch take a first snooze whose answer is lost on the way back, and refuse the page's
  * retry of it, the snooze's moment having passed: a snooze is a `PUT`, which sends no key, so the
@@ -878,21 +934,30 @@ const S4_SNOOZE =
   "Not sent: this page was closed before the snooze went out. A Retry sends the same change again, which is the same however often it is made.";
 
 /** The row's snooze control beside the shell's Pending changes, as a page draws them over
- *  `client`. */
+ *  `client`, under the Inbox's snooze writes (`SnoozeWrites`). */
 function snoozePage(client: QueryClient): ReactNode {
   return (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <PendingWritesIndicator />
-        <SnoozeControl askId="ask-1" label="CORE-1" onLive={() => {}} snoozedUntil={null} />
+        <SnoozeWrites>
+          <SnoozeControl askId="ask-1" label="CORE-1" snoozedUntil={null} />
+        </SnoozeWrites>
       </QueryClientProvider>
     </MemoryRouter>
   );
 }
 
-/** Snoozes the row until tomorrow morning, as the reader picks it. */
+/** Snoozes the row until tomorrow morning, as the reader picks it from the control's list. */
 async function snoozeTillTomorrow(): Promise<void> {
-  await userEvent.setup().selectOptions(await screen.findByLabelText("Snooze CORE-1"), "tomorrow");
+  await screen.findByLabelText("Snooze CORE-1");
+  await pickIn(userEvent.setup(), () => screen.getByLabelText("Snooze CORE-1"), "Tomorrow");
+}
+
+/** What every polite status on the page says: the control's own one status, which says nothing
+ *  while no write of its row is out (`SnoozeControl`). */
+function statusWords(): (string | null)[] {
+  return screen.queryAllByRole("status").map((status) => status.textContent);
 }
 
 // A snooze a reload interrupted before any request of it went out reached nothing: the control
@@ -931,7 +996,7 @@ test("nothing went out: a snooze a reload interrupted before its request went ou
   try {
     const note = await screen.findByText(S4_SNOOZE);
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(statusWords()).toEqual([""]);
     const corner = screen.getByTestId("pending-writes");
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
     expect(
@@ -987,7 +1052,7 @@ test("unknown outcome: a snooze a reload interrupted after its request went out 
   try {
     const note = await screen.findByText(S3_SNOOZE);
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(statusWords()).toEqual([""]);
     const corner = screen.getByTestId("pending-writes");
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
     expect(
@@ -1037,11 +1102,14 @@ async function keptSave(
   }
 }
 
-/** `useAskSnooze` of ask-1 over `client`, as the row's control draws it. */
+/** `useAskSnooze` of ask-1 over `client`, as the row's control draws it, under the Inbox's snooze
+ *  writes (`SnoozeWrites`). */
 function renderSnoozeOver(client: QueryClient) {
   return renderHook(() => useAskSnooze("ask-1"), {
     wrapper: ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      <QueryClientProvider client={client}>
+        <SnoozeWrites>{children}</SnoozeWrites>
+      </QueryClientProvider>
     ),
   });
 }

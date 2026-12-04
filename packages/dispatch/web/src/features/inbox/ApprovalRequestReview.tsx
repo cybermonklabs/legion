@@ -3,6 +3,7 @@ import { type ReactNode, useState } from "react";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -29,7 +30,8 @@ import { LateStatus } from "../writes/LateStatus";
 import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
 import { stillSendingText } from "../writes/write-words";
 import { answerAskInput } from "./answer-ask";
-import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
+import type { AskPress } from "./ask-writes";
+import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
 import { artifactQueryOptions } from "./PaneDocument";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
@@ -213,9 +215,10 @@ function invalidateRequestReviewReads(queryClient: QueryClient, ask: Ask, lead: 
  * document's header chip reads that key at those versions, it shows the refusal and opens
  * Request changes with Dispatch's reason. Otherwise the request's own alert shows the refusal.
  *
- * The answer is the reader's own, as a card's is (`useOutstandingAnswerWrite`): the row leaves
- * the Inbox as it goes and comes back if Dispatch refuses it, and the ask is held under the
- * column while the answer is out or refused, so the column shows the refusal.
+ * The answer is the reader's own, as a card's is (`useOutstandingAnswerWrite`, the Inbox's answer
+ * writes): the row leaves the Inbox as it goes and comes back if Dispatch refuses it, and the
+ * Inbox holds the ask under the column while the answer is out or refused, so the column shows
+ * the refusal.
  *
  * Past `SEND_DEADLINE_MS` the column says Dispatch has not confirmed the approval yet with Stop
  * trying; once stopped, or after a reload that interrupted a kept approval, it offers Retry under
@@ -245,7 +248,7 @@ export function ApprovalRequestReview({
   } | null>(null);
   const chipRead = approvalRefusalRead(artifact);
   const chipShowsFormRefusal = chipRead.key === formRefusalKey && chipRead.versions === versions;
-  const approve = useOutstandingAnswerWrite<Ask, ApprovePress>({
+  const approve = useOutstandingAnswerWrite<Ask, ApprovePress>(AskAnswerWritesContext, ask.id, {
     drawnFor: approvalSubject(ask.id),
     label: (press) => `Approval of ${press.names}`,
     made: APPROVAL_REQUEST_WORDS.made,
@@ -286,7 +289,9 @@ export function ApprovalRequestReview({
     },
   });
   const ownRefusal =
-    approve.isError && approve.variables?.ask.id === ask.id && !isSpecFormRefusal(approve.error)
+    approve.error !== null &&
+    approve.variables?.ask.id === ask.id &&
+    !isSpecFormRefusal(approve.error)
       ? approve.error
       : undefined;
   const keptError =
@@ -321,13 +326,12 @@ export function ApprovalRequestReview({
       </ul>
       {awaitsReview(documents) ? (
         <button
-          // While the answer is out a press does nothing, and the button keeps the focus: a
-          // `disabled` button drops it to the page.
-          aria-disabled={pending || undefined}
+          // While the answer is out Approve is held (`heldPress`): `aria-disabled`, a press of it
+          // doing nothing, so the button keeps the focus, where a `disabled` button drops it to
+          // the page. A kept Approve of this request that is out holds it the same way.
           className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
           data-approval-request-approve=""
-          onClick={() => {
-            if (pending) return;
+          {...heldPress(pending, () =>
             submitGuard.guard(() => {
               setKeptRefusal(null);
               setFormRefusal(formRefusalKey, undefined);
@@ -336,8 +340,8 @@ export function ApprovalRequestReview({
                 at: pressOn(refusalSurface, versions),
                 names: documents.map(({ document }) => document.name).join(" and "),
               });
-            });
-          }}
+            })
+          )}
           type="button"
         >
           {pending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}

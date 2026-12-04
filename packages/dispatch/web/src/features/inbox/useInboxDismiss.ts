@@ -47,7 +47,7 @@ import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxShow } from "../refs/routes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { type KeptSurfaceWrite, keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import type { InboxFilters } from "./InboxBar";
+import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
 import { inboxWriteScope, inWriteScope } from "./write-scope";
 
@@ -303,9 +303,9 @@ export interface InboxDismiss {
  * with it every control drawn on it - off the page, so a refusal owned by the row would be
  * unmounted before it arrived. The drawer mounts its own Inbox, so it gets its own.
  *
- * `onSettled` is told the rows one press named once Dispatch has decided it, either way: the
- * Inbox keeps those rows out of its hand-hold while the press is out, and a row the rollback put
- * back is an ordinary row again.
+ * `onSettled` is told the rows one press named once Dispatch has decided it, and whether it
+ * refused them: a row the rollback put back is an ordinary row again at once, and a row Dispatch
+ * took is still leaving until the page no longer draws it.
  *
  * Each press is the view's it was made in (`dismiss:inbox` for a dismissal, `dismiss:dismissed`
  * for a move back): a list drawn for that view (`show`) takes up a press of it a reload ended
@@ -316,7 +316,7 @@ export function useInboxDismiss({
   onSettled,
   show,
 }: {
-  readonly onSettled?: (ids: readonly string[]) => void;
+  readonly onSettled?: (ids: readonly string[], refused: boolean) => void;
   /** The view the list this write is drawn for shows (`InboxShow`). */
   readonly show?: InboxShow;
 } = {}): InboxDismiss {
@@ -431,16 +431,20 @@ export function useInboxDismiss({
       void queryClient.invalidateQueries({ queryKey: myRepliesKey });
       void queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey });
     },
-    onSettled: (_data, _error, input, context) => {
+    onSettled: (_data, error, input, context) => {
+      const refused = error !== null;
       if ("rows" in input) {
         const ids = input.rows.map(({ id }) => id);
         live(ids, false);
-        onSettled?.(ids);
+        onSettled?.(ids, refused);
         return;
       }
       // A press under the narrowing names no row, so the rows it settles are the ones its own
       // optimistic apply took out of the view.
-      onSettled?.(droppedRows(context).map(({ row }) => rowId({ kind: "thread", thread: row })));
+      onSettled?.(
+        droppedRows(context).map(({ row }) => rowId({ kind: "thread", thread: row })),
+        refused
+      );
     },
     request: (input) => inboxDismissRequest(inboxDismissBody(input)),
     subject: (input) => dismissSubject(input.restore === true ? "dismissed" : "inbox"),

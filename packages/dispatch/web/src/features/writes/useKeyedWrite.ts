@@ -47,8 +47,9 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
   readonly label: (variables: TVariables) => string;
   /** What the write does once it lands, in the reader's words (`WriteSpec.made`): what the
    *  shell's rows say it may have been once it ends without Dispatch's verdict. Left out,
-   *  `saved`. */
-  readonly made?: string;
+   *  `saved`. A function names it per press, for one hook whose presses are made for surfaces
+   *  that say it in words of their own (an Inbox's answers, `outstanding-answers.ts`). */
+  readonly made?: string | ((variables: TVariables) => string | undefined);
   /** Whether this surface shows a refusal itself (a form the reader is in front of): the
    *  indicator then shows the write only while it is out. A function decides it per write, from
    *  its variables and the refusal, when Dispatch refuses it. */
@@ -72,8 +73,15 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
   readonly keyed?: false;
   /** Names the surface subject each press belongs to (`WriteSpec.subject`), such as
    *  `answer:<ask id>`, kept with the write across a reload so a surface drawn for that subject
-   *  takes it up again (`drawnFor`, `kept`). */
-  readonly subject?: (variables: TVariables) => string;
+   *  takes it up again (`drawnFor`, `kept`); `undefined` for a press of no subject. */
+  readonly subject?: (variables: TVariables) => string | undefined;
+} & SubjectWriteOptions<TData> &
+  KeyedWriteMade<TData, TVariables> &
+  KeyedWriteKind<TVariables, D, K>;
+
+/** What a surface drawn for a subject reads of that subject's writes beside its own presses
+ *  (`useSubjectWrites`), and what it is told of them. */
+export interface SubjectWriteOptions<TData> {
   /** The subject this surface is drawn for now: while set, the hook reads the newest kept write
    *  of that subject from the store that this instance did not press and that ended without
    *  Dispatch's verdict (`SendStoppedError`). Every surface drawn for the subject shows it as
@@ -96,8 +104,7 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
    *  a surface that leaves Dispatch's refusals to Pending changes names no `onKeptError`, and the
    *  row stays there. */
   readonly onKeptError?: (error: Error, write: Write) => void;
-} & KeyedWriteMade<TData, TVariables> &
-  KeyedWriteKind<TVariables, D, K>;
+}
 
 /** The kind of write each press is (`WriteKind`), with its record made from the press's
  *  variables: what the store keeps of it beyond its request, and what its kind reads - the
@@ -250,6 +257,15 @@ export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
    *  it a second time (`endedStopped`, `stoppedWriteNote`); `undefined` while the newest press did
    *  not end stopped. */
   readonly method: WriteMethod | undefined;
+  /** Whether the write pressed under `key` is one of this hook's own presses, which it shows
+   *  through its own state: a host that shows them on surfaces of their own reads each one's
+   *  subject beside them with this (`useSubjectWrites`, `useAskWrites`). */
+  readonly owns: (key: string) => boolean;
+} & SubjectWrites;
+
+/** What a surface drawn for a subject (`SubjectWriteOptions.drawnFor`) reads of that subject's
+ *  writes in the store beside its own presses (`useSubjectWrites`). */
+export interface SubjectWrites {
   /** Set while the newest press of `drawnFor` (when set) is past `SEND_DEADLINE_MS` and still
    *  being tried, or, where none is, any non-own write of `drawnFor` that is out (`keptPending`);
    *  `live` is `true` only for this surface's own press or own `kept.retry()`, and `false` for
@@ -275,7 +291,24 @@ export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
    *  the moment a `PUT` saves; `undefined` while `keptPending` is `false`, and for a write the
    *  store holds no request of. */
   readonly keptPendingRequest: WriteRequest | undefined;
-};
+}
+
+/** The presses a surface shows through its own state, which `useSubjectWrites` tells from every
+ *  other write of the surface's subject: a hook's own (`useKeyedWrite`), or every press of an
+ *  Inbox's writes of one kind, which each surface drawn for the press's ask shows as its own
+ *  (`useAskWrites`). */
+export interface OwnPresses {
+  /** Whether the write pressed under `key` is one of them: the surface never shows it as kept,
+   *  nor counts it in `keptPending`. */
+  readonly owns: (key: string) => boolean;
+  /** How the surface shows `row`, a late write of them of its subject: as its own live late state
+   *  (`true`, `LateWrite.live`), the one press it made or retried that went late; as a late state
+   *  that is not its own to announce (`false`), a press of them another surface made; or not at
+   *  all (`undefined`). */
+  readonly lateOf: (row: Write) => boolean | undefined;
+  /** Names what `lateOf` answers, for the store's selection: it changes whenever that does. */
+  readonly lateName: string;
+}
 
 /** Whether the newest press of `write` ended with the reader's stop: its `error` is then that
  *  `SendStoppedError`, and its `method` the method of that press's request. */
@@ -343,33 +376,6 @@ export function useRefusalOfSubject<TVariables>(
     if (gone) reset();
   }, [gone, reset]);
   return write.isError && !gone;
-}
-
-/** The variables of `write`'s newest press while that press is out or refused: the press the
- *  surface still shows, with its `…ing` or its refusal and Retry; `undefined` once Dispatch has
- *  decided it, or before any press. A host may draw one control for one subject after another,
- *  so what a live write asks the list around it to hold is this press's subject, never the one
- *  the control is drawn for by then (`useLiveRegistration`). */
-export function livePress<TVariables>(write: {
-  readonly isError: boolean;
-  readonly isPending: boolean;
-  readonly variables: TVariables | undefined;
-}): TVariables | undefined {
-  return write.isPending || write.isError ? write.variables : undefined;
-}
-
-/** Registers `subject` with `register` while a write of it is live: `true` once it is, and
- *  `false` once the write is decided, the subject changes, or the surface goes. `subject` is the
- *  live press's own (`livePress`), and `undefined` registers nothing. */
-export function useLiveRegistration(
-  subject: string | undefined,
-  register: (subject: string, live: boolean) => void
-): void {
-  useEffect(() => {
-    if (subject === undefined) return;
-    register(subject, true);
-    return () => register(subject, false);
-  }, [register, subject]);
 }
 
 /** The callbacks a surface hands one `mutate`, as TanStack calls them with the press the hook made
@@ -524,7 +530,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         keyed,
         kind: (kind ?? plainWrite) as WriteKind<D, K>,
         label: label(variables),
-        made,
+        made: typeof made === "function" ? made(variables) : made,
         presentation: "indicator",
         subject: subject?.(variables),
       } as const;
@@ -666,6 +672,77 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   const retry = useCallback(() => {
     if (newest !== undefined && !again(newest)) mutate(newest.variables);
   }, [again, mutate, newest]);
+  const owns = useCallback((key: string) => ownKeys.current.has(key), []);
+  // What this surface reads of `drawnFor` beside its own presses: the late state of its newest
+  // press (matched by `Write.pressedKey`), and every write of the subject it did not press.
+  const lateKey = newest?.key;
+  const subjectWrites = useSubjectWrites<TData>({
+    drawnFor,
+    onKeptError,
+    onKeptSuccess,
+    own: {
+      lateName: lateKey ?? "",
+      lateOf: (row) => (lateKey !== undefined && row.pressedKey === lateKey ? true : undefined),
+      owns,
+    },
+  });
+
+  // A held press the shell's Retry lands, or the shell's Discard drops (the hook's doc says what
+  // follows): it is let go, and where it is the press the hook made last, its error is cleared.
+  // That is read from the press as it was made (`newestMade`) and not as React last drew it, so a
+  // press made just before the landing, which React has not drawn yet, keeps its own state. The
+  // outcome is known by the key the write was pressed under (`Write.pressedKey`), which the write
+  // its kind made in its place keeps though it went under a key of its own (`WriteKind.fallback`).
+  const { reset } = mutation;
+  useEffect(
+    () =>
+      writes.onOutcome((outcome) => {
+        const key = outcome.write.pressedKey;
+        if (outcome.kind === "refused" || !held.current.some((press) => press.key === key)) return;
+        held.current = held.current.filter((press) => press.key !== key);
+        if (key === newestMade.current?.key) reset();
+      }),
+    [reset, writes]
+  );
+  // TanStack's result is a union over `status`, each member with the press it ran, and the
+  // press's own variables stand in for it member by member, which the spread does not show.
+  return {
+    ...mutation,
+    ...subjectWrites,
+    again,
+    forgetUnanswered,
+    method: newestMethod,
+    mutate,
+    mutateAsync,
+    owns,
+    retry,
+    stopped,
+    unanswered,
+    variables: newest?.variables,
+  } as KeyedWriteResult<TData, TVariables, TContext>;
+}
+
+/**
+ * What a surface drawn for a subject (`drawnFor`) reads of that subject's writes in the store,
+ * beside the presses it shows through its own state (`own`): the newest kept write of it that
+ * none of them made, whether such a write is out and its request, and the late state the surface
+ * shows, with its Stop trying (`SubjectWrites`). `useKeyedWrite` reads it beside its own presses;
+ * a surface drawn under an Inbox reads it beside the presses of the Inbox's writes of its kind,
+ * which every surface drawn for the press's ask shows as its own (`useAskWrites`).
+ *
+ * The surface's own Retry of the kept write (`kept.retry()`) is followed while it is out, as
+ * `late`, `keptPending` and `onKeptSuccess` say, and the kept note becomes an `alert` on this
+ * surface alone where that Retry ends stopped in this page.
+ */
+export function useSubjectWrites<TData>({
+  drawnFor,
+  onKeptError,
+  onKeptSuccess,
+  own,
+}: SubjectWriteOptions<TData> & { readonly own: OwnPresses }): SubjectWrites {
+  const writes = useWrites();
+  const ownRef = useRef(own);
+  ownRef.current = own;
   // Track the id of any kept write this surface retried via `kept.retry()`, so `late`/`stop`,
   // `keptPending` and `onKeptSuccess` follow it while it is out, and the body of the request it
   // was kept as, which `onKeptSuccess` hands on: the store lets the request go as it lands.
@@ -693,7 +770,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   // when `drawnFor` is unset). Read straight from the store by `subject`.
   const keptOut = (row: Write): boolean =>
     isLive(row) &&
-    !ownKeys.current.has(row.pressedKey) &&
+    !own.owns(row.pressedKey) &&
     (drawnFor === undefined ? row.id === retriedKeptId : row.subject === drawnFor);
 
   // The id of the kept write that is out (`keptOut`), a number, so the host is drawn again only
@@ -706,30 +783,30 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   const keptPendingRequest =
     keptPendingId === undefined ? undefined : writes.requestOf(keptPendingId);
 
-  // Late state of the newest press (matched by `Write.pressedKey`), scoped to `drawnFor` when set
-  // so switching subjects never shows an earlier subject's late row; else of any non-own write of
-  // the subject that is out (`keptOut`). `live` is true only for this surface's own press or own
-  // `kept.retry()`, so duplicate surfaces of a resumed or sibling write do not announce twice.
-  const lateKey = newest?.key;
+  // Late state of the surface's own press it shows as its own (`OwnPresses.lateOf`), scoped to
+  // `drawnFor` when set so switching subjects never shows an earlier subject's late row; else of
+  // any non-own write of the subject that is out (`keptOut`); else of a press of the surface's
+  // own presses another surface made (an Inbox's). `live` is true only for this surface's own
+  // press or own `kept.retry()`, so duplicate surfaces of a resumed or sibling write do not
+  // announce twice.
   const lateRow = useWriteSelection(
-    `late:${lateKey ?? ""}:${retriedKeptId ?? ""}:${drawnFor ?? ""}`,
+    `late:${own.lateName}:${retriedKeptId ?? ""}:${drawnFor ?? ""}`,
     (rows) => {
-      const own =
-        lateKey === undefined
-          ? undefined
-          : rows.find(
-              (row) =>
-                row.pressedKey === lateKey &&
-                row.status === "late" &&
-                (drawnFor === undefined || row.subject === drawnFor)
-            );
-      if (own?.status === "late") return [own.id, own.stopping, true] as const;
+      let quiet: Write | undefined;
+      for (const row of rows) {
+        if (row.status !== "late" || !own.owns(row.pressedKey)) continue;
+        if (drawnFor !== undefined && row.subject !== drawnFor) continue;
+        const live = own.lateOf(row);
+        if (live === true) return [row.id, row.stopping, true] as const;
+        if (live === false) quiet ??= row;
+      }
       const other = rows.find((each) => each.status === "late" && keptOut(each));
       // Only what `late` and `stop` read: an upload's progress and each failed attempt make the
       // late row anew, and the host is drawn again only when one of these three changes.
-      return other?.status === "late"
-        ? ([other.id, other.stopping, other.id === retriedKeptId] as const)
-        : undefined;
+      if (other?.status === "late") {
+        return [other.id, other.stopping, other.id === retriedKeptId] as const;
+      }
+      return quiet?.status === "late" ? ([quiet.id, quiet.stopping, false] as const) : undefined;
     }
   );
   const lateIdRef = useRef<number | undefined>(undefined);
@@ -747,9 +824,9 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     if (lateIdRef.current !== undefined) writes.stop(lateIdRef.current);
   }, [writes]);
 
-  // The newest refused write of `drawnFor` that this instance did not press, ended without
+  // The newest refused write of `drawnFor` that this surface did not press, ended without
   // Dispatch's verdict (`SendStoppedError`), and has a kept request in the store. Every surface
-  // drawn for `drawnFor` reads it straight from the store and never claims it; an instance that
+  // drawn for `drawnFor` reads it straight from the store and never claims it; a surface that
   // pressed it says it through its own error (`stoppedNote`).
   const keptRow = useWriteSelection(`kept:${drawnFor ?? ""}`, (rows) => {
     if (drawnFor === undefined) return undefined;
@@ -759,7 +836,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         row !== undefined &&
         isStoppedRow(row) &&
         row.subject === drawnFor &&
-        !ownKeys.current.has(row.pressedKey) &&
+        !own.owns(row.pressedKey) &&
         writes.requestOf(row.id) !== undefined
       ) {
         return row;
@@ -794,13 +871,6 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     };
   }, [alertedKeptId, keptRow, writes]);
 
-  // A held press the shell's Retry lands, or the shell's Discard drops (the hook's doc says what
-  // follows): it is let go, and where it is the press the hook made last, its error is cleared.
-  // That is read from the press as it was made (`newestMade`) and not as React last drew it, so a
-  // press made just before the landing, which React has not drawn yet, keeps its own state. The
-  // outcome is known by the key the write was pressed under (`Write.pressedKey`), which the write
-  // its kind made in its place keeps though it went under a key of its own (`WriteKind.fallback`).
-  const { reset } = mutation;
   useEffect(
     () =>
       writes.onOutcome((outcome) => {
@@ -840,34 +910,12 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
           outcome.kind === "landed" &&
           drawnForRef.current !== undefined &&
           outcome.write.subject === drawnForRef.current &&
-          !ownKeys.current.has(outcome.write.pressedKey)
+          !ownRef.current.owns(outcome.write.pressedKey)
         ) {
           onKeptSuccessRef.current?.(outcome.answer as TData | null, outcome.write);
         }
-        const key = outcome.write.pressedKey;
-        if (outcome.kind === "refused" || !held.current.some((press) => press.key === key)) return;
-        held.current = held.current.filter((press) => press.key !== key);
-        if (key === newestMade.current?.key) reset();
       }),
-    [reset, writes]
+    [writes]
   );
-  // TanStack's result is a union over `status`, each member with the press it ran, and the
-  // press's own variables stand in for it member by member, which the spread does not show.
-  return {
-    ...mutation,
-    again,
-    forgetUnanswered,
-    kept,
-    keptPending,
-    keptPendingRequest,
-    late,
-    method: newestMethod,
-    mutate,
-    mutateAsync,
-    retry,
-    stop,
-    stopped,
-    unanswered,
-    variables: newest?.variables,
-  } as KeyedWriteResult<TData, TVariables, TContext>;
+  return { kept, keptPending, keptPendingRequest, late, stop };
 }

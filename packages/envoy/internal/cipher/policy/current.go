@@ -261,7 +261,7 @@ func (c *Current) reload(ctx context.Context) (reads []valueRead, first bool, er
 	// profiles applied, before any value refusal: a profile's requesters may name a group its
 	// source's do not, and a secret whose value is refused now still names its groups.
 	if c.loader.Groups != nil {
-		c.loader.Groups.Want(c.loader.Profiles.apply(c.base, c.loader.Prefix).GroupNames())
+		c.loader.Groups.Want(c.loader.Profiles.apply(c.base, c.loader.Prefix, c.loader.UppercaseNamesOff).GroupNames())
 	}
 	return reads, first, nil
 }
@@ -272,11 +272,22 @@ func (c *Current) reload(ctx context.Context) (reads []valueRead, first bool, er
 // on it too.
 var ErrValueUnchecked = errors.New("the reread merged the secret's tags, and its context ended before its value read was recorded")
 
+// ErrWordNameUnread is a reread (RefreshOne) of a name of an access word's shape that merged the
+// word's App into the live policy and whose own read of that name then failed. ErrValueUnchecked
+// does not say it, since it says that a context ended during a value read, and this is a store
+// call for the name that failed, or a wait for the writer lock that ended, after the App's
+// reread had published. It wraps that failure, so errors.Is matches it too. A caller that tells
+// the other pods of a reread that merged (the reread route) tells them of this one, since the
+// App's new state is live here.
+var ErrWordNameUnread = errors.New("the reread merged the word's App, and its read of the word's own name then failed")
+
 // RefreshOne rereads name alone (Loader.LoadOne) and merges the answer into the live policy: a
 // served secret replaces or adds name, a refused one takes it out of what is served and records
 // its refusal, and an absent one takes it out of both. Every other name stays as the live policy
-// had it. A failed read leaves the live policy as it was and writes nothing, and a name no secret
-// can carry is ErrNameInvalid before the writer lock (CheckName). A reread that finds what the
+// had it. A failed read leaves the live policy as it was and writes nothing, but for a word's
+// App that the reread merged before the read of the word's own name failed (ErrWordNameUnread,
+// below), and a name no secret can carry is ErrNameInvalid before the writer lock (CheckName). A
+// reread that finds what the
 // live policy already held - the same secret served at the same value version, the same refusal,
 // or neither - changes nothing and writes nothing; one that changes it is published (publish) and
 // writes the lines that change calls for. Refresh keeps a reread for the store's ListLag only when
@@ -293,12 +304,16 @@ var ErrValueUnchecked = errors.New("the reread merged the secret's tags, and its
 // A type secret whose value this pod has not decoded at the version and type the reread
 // lists is then read and decoded (readValues), on ctx, and the answer is the policy's after that:
 // a served secret the live policy refuses answers that refusal, ReasonValueMalformed for a value
-// refused, or a reason of the profiles file's (ReasonGitHubAppNoProfile, ReasonGitHubInstallationsNoProfile, ReasonProfileNameTaken).
+// refused, or a reason of the profiles file's (ReasonGitHubAppByName, ReasonGitHubInstallationsNoProfile, ReasonProfileNameTaken).
 // A stored secret profiles of other names use answers as the store holds it, served, since what
 // a reread tells its caller is whether the write it made took; a request names one of its
-// profiles. A profile's name (Profiles.Lookup) rereads the profile's source, which is the secret
-// the store holds for it, and answers the profile as the live policy then serves or refuses it.
-// The value read waits for
+// profiles. A profile's name (Profiles.Lookup), or a name of an access word's shape (WordName),
+// rereads the profile's source or the word's App, which is the secret the store holds for it, and
+// answers the profile or word as the live policy then serves or refuses it; a name of a word's
+// shape that the live policy neither serves nor refuses, because its App gets no words, is then
+// reread itself as a stored secret, and answers as its reread does, merged and recorded as every
+// reread records it: the refusal of a stored secret of it, which the live policy now holds, or
+// absent, and never the App's own lookup. The value read waits for
 // the writer lock to record that read only while ctx lives, and records nothing once ctx has
 // ended: a caller may be waiting on it, and a reread nobody waits on is bounded by ctx's own
 // deadline. When ctx ends before that read is recorded - its Store.Read cut
@@ -310,7 +325,11 @@ var ErrValueUnchecked = errors.New("the reread merged the secret's tags, and its
 // logs it as a failed reread when it ran after a 202 that nobody waits on, and tells the other
 // pods to reread the name either way, since this pod now serves the tags it read; the miss path
 // takes it as its request's own failure; and the reread listener (cmd/cipherd), which a peer's
-// notification drives, takes it as a reread that ran.
+// notification drives, takes it as a reread that ran. A reread of a word's name whose App's
+// reread has merged and whose own read of the name then fails answers ErrWordNameUnread, which
+// the reread route tells the other pods of as it does an ErrValueUnchecked, since the App's new
+// state is live here, and which the miss path and the reread listener take as any other failed
+// reread.
 //
 // Once name passes CheckName, the answer's Moved is every name whose value the reread may have
 // moved (movedByReread), read against the live set as it stood when RefreshOne began, whatever
@@ -330,26 +349,72 @@ func (c *Current) RefreshOne(ctx context.Context, name string) (Lookup, error) {
 
 // refreshOne is RefreshOne for a name CheckName passed, but for Moved.
 func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
-	// A profile's name is no secret in the store: the secret a reread of it reads is its source,
-	// and the answer is the profile as the policy then serves or refuses it.
-	read, profile := c.loader.Profiles.SourceOf(name)
-	lk, reads, err := c.reread(ctx, read)
+	// A profile's or access word's name is no secret in the store: the secret a reread of it reads
+	// is its source, and the answer is the profile or word as the policy then serves or refuses it.
+	read, profile := rereadSource(c.Get().profiles, name)
+	lk, err := c.rereadAndRead(ctx, read)
+	if err != nil {
+		return Lookup{}, err
+	}
+	live := c.Get()
+	if profile {
+		if got := profileLookup(live, name); got.Served || got.Reason != "" {
+			return got, nil
+		}
+		if refusal, refused := live.Refused[c.storeID(read)]; refused {
+			return Lookup{Reason: refusal.Reason, Owner: refusal.Owner}, nil
+		}
+		// The live set neither serves nor refuses the name as a profile or word, as when the App a
+		// word's shape names gets no words, so the name is whatever the store holds under it: the
+		// App's own lookup, which the reread above answered, is the answer for no name but the
+		// App's. The name is reread itself, so its answer is merged and recorded as every reread
+		// records it (a stored secret of it records ReasonNameIsAccessWord in the live set); the
+		// App's reread has merged and published by now, so a failure here is not one that merged
+		// nothing (ErrWordNameUnread). A word's shape is never served as a stored secret (the load
+		// refuses it), so what that reread answers needs no check against the live set.
+		own, err := c.rereadAndRead(ctx, name)
+		if err != nil && !errors.Is(err, ErrValueUnchecked) {
+			err = fmt.Errorf("%w: %w", ErrWordNameUnread, err)
+		}
+		return own, err
+	}
+	if lk.Served {
+		if refusal, refused := live.Refused[c.storeID(name)]; refused {
+			return Lookup{Reason: refusal.Reason, Owner: refusal.Owner}, nil
+		}
+		if refusal, refused := live.profileRefused[name]; refused {
+			return Lookup{Reason: refusal.Reason, Owner: refusal.Owner}, nil
+		}
+	}
+	return lk, nil
+}
+
+// rereadAndRead is reread of name and the value read it calls for (readValues), on ctx: the
+// reread's Lookup once both are recorded; its error where the reread merged nothing; and
+// ErrValueUnchecked wrapping ctx's error where the reread merged and the value read was cut.
+func (c *Current) rereadAndRead(ctx context.Context, name string) (Lookup, error) {
+	lk, reads, err := c.reread(ctx, name)
 	if err != nil {
 		return Lookup{}, err
 	}
 	if err := c.readValues(ctx, ctx, reads, false); err != nil {
 		return Lookup{}, fmt.Errorf("%w: %w", ErrValueUnchecked, err)
 	}
-	live := c.Get()
-	if profile {
-		return profileLookup(live, name), nil
-	}
-	if lk.Served {
-		if refusal, refused := live.Refused[c.storeID(name)]; refused {
-			return Lookup{Reason: refusal.Reason, Owner: refusal.Owner}, nil
-		}
-	}
 	return lk, nil
+}
+
+// rereadSource is the stored secret a reread of name reads, and whether name is a profile's or an
+// access word's: a profile's source (Profiles.SourceOf), the App a name of a word's shape names
+// (WordName) where p holds no profile of it, so a reread of a word of an App the live set does not
+// hold yet, one created since the last load, reads that App; and name itself for any other name.
+func rereadSource(p Profiles, name string) (source string, profile bool) {
+	if source, profile = p.SourceOf(name); profile {
+		return source, true
+	}
+	if app, _, word := WordName(name); word {
+		return app, true
+	}
+	return name, false
 }
 
 // profileLookup is the Lookup of the profile name as set holds it: served, as the Secret its
@@ -363,17 +428,24 @@ func profileLookup(set *Set, name string) Lookup {
 }
 
 // RereadNames is every name a reread of name may have given a new value: the stored secret the
-// reread reads, which is name or, for a profile's name, the profile's source (RefreshOne), and
-// each profile of that source (Profiles.Of), since every one of them is served from that one
-// stored value. The airlock's proxy holds a grant's values by the name the grant was released
+// reread reads, which is name or, for a profile's name, the profile's source, or, for a name of
+// an access word's shape, the word's App (RefreshOne, rereadSource), and each profile of that
+// source (Profiles.Of), since every one of them is served from that one stored value. The
+// airlock's proxy holds a grant's values by the name the grant was released
 // under, a profile's own name for a profile, so a reread that moved that value (Lookup.Moved)
 // drops each of these from it (cmd/cipherd), and a new value of a source reaches every profile of
 // it rather than only a grant of the name that was reread. A name no profile is of, or that the
 // policy has never heard of, is itself alone.
 func (c *Current) RereadNames(name string) []string {
-	source, _ := c.loader.Profiles.SourceOf(name)
+	return rereadNames(c.Get().profiles, name)
+}
+
+// rereadNames is the names associated with name under p: the stored secret a reread of it reads
+// (rereadSource), every profile or access word of that source, and name itself.
+func rereadNames(p Profiles, name string) []string {
+	source, _ := rereadSource(p, name)
 	names := []string{source}
-	for _, profile := range c.loader.Profiles.Of(source) {
+	for _, profile := range p.Of(source) {
 		if !slices.Contains(names, profile) {
 			names = append(names, profile)
 		}
@@ -397,8 +469,13 @@ func (c *Current) RereadNames(name string) []string {
 // its names is moved. The live set is read after the reread, so a reload that moved a version in
 // between counts as moved too.
 func (c *Current) movedByReread(name string, before *Set) []string {
-	names := c.RereadNames(name)
 	live := c.Get()
+	names := rereadNames(live.profiles, name)
+	for _, was := range rereadNames(before.profiles, name) {
+		if !slices.Contains(names, was) {
+			names = append(names, was)
+		}
+	}
 	listed := false
 	for _, served := range names {
 		was := before.ValueVersion(served)
@@ -661,10 +738,10 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 // gone still marks the value, and one past its bound marks nothing, leaving the next mint of the
 // secret, or the next load that reads a new version, to mark it then.
 func (c *Current) RefuseValue(ctx context.Context, name, version, secretType string, cause error) {
-	// A profile has no value of its own: what a release of it decoded is its source's, so the
-	// refusal is the source's, as a load's would be, and every profile of the source is refused
-	// with it (withhold).
-	name, _ = c.loader.Profiles.SourceOf(name)
+	// A profile or access word has no value of its own: what a release of it decoded is its
+	// source's, so the refusal is the source's, as a load's would be, and every profile or word
+	// of the source is refused or withdrawn with it (withhold).
+	name, _ = c.Get().profiles.SourceOf(name)
 	if c.lock(ctx) != nil {
 		return
 	}
@@ -710,7 +787,7 @@ func (c *Current) withhold() *Set {
 	if served != nil {
 		set = setOf(c.loader.Profiles, served, refused, c.base.Pending, c.base.versions)
 	}
-	return c.loader.Profiles.apply(set, c.loader.Prefix)
+	return c.loader.Profiles.apply(set, c.loader.Prefix, c.loader.UppercaseNamesOff)
 }
 
 // publish makes next the live policy, first writing a line for each secret whose state next
@@ -814,18 +891,23 @@ func (c *Current) profilesApplied(next *Set) {
 
 // serves reports whether set serves the secret whose whole name in the store is id, or, for a
 // profile's key (profileKey), the profile of that name. One outside the prefix, or whose name
-// under it is no slug (ReasonNameMalformed), maps to no name a session asks for, so it is served
-// by no set and never taken for the secret its name would fold onto.
+// under it gives back no name of either form (SlugToName, ReasonNameMalformed), maps to no name a
+// session asks for, so it is served by no set and never taken for the secret its name would fold
+// onto.
 func (c *Current) serves(set *Set, id string) bool {
 	if name, profile := strings.CutPrefix(id, profileKeyPrefix); profile {
 		_, served := set.Secrets[name]
 		return served
 	}
 	slug, ok := strings.CutPrefix(id, c.loader.Prefix)
-	if !ok || !slugPattern.MatchString(slug) {
+	if !ok {
 		return false
 	}
-	_, served := set.Secrets[SlugToName(slug)]
+	name, ok := NameOfSlug(slug)
+	if !ok {
+		return false
+	}
+	_, served := set.Secrets[name]
 	return served
 }
 

@@ -27,7 +27,6 @@ import type {
   AskEditWithTrees,
   AskRead,
   AskWithTrees,
-  Comment,
 } from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -45,12 +44,18 @@ import {
   useRefusalSurface,
 } from "../doc/form-refusals";
 import { isViewer } from "../refs/actor";
-import { type KeyedWriteResult, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { stoppedNote } from "../writes/useKeyedWrite";
 import { answerAskInput } from "./answer-ask";
 import { clearAnswerDraft, setAnswerDraft, useAnswerDraft } from "./answer-drafts";
 import { askCommentRequest } from "./ask-comment";
+import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
-import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
+import {
+  AskAnswerWritesContext,
+  AskClarificationWritesContext,
+  type OutstandingAnswerWrite,
+  useOutstandingAnswerWrite,
+} from "./outstanding-answers";
 import { invalidateOwnerReads } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
@@ -153,14 +158,12 @@ export interface AskAnswerForm {
   readonly changing: boolean;
   /** Whether the choice a question-shaped answer offers is drawn, read as `answerRefusal` is. */
   readonly choiceShown: boolean;
-  readonly clarification: KeyedWriteResult<Comment, ClarificationPress, unknown>;
+  readonly clarification: OutstandingAnswerWrite<ClarificationPress>;
   /** Why Ask back refuses the draft as it stands: it posts what the box holds, and the box is
    *  empty. Read as `answerRefusal` is. */
   readonly clarificationRefusal: string | null;
   /** The settled ask whose record stands in place of the form, or null while the form is drawn. */
   readonly completed: AskWithTrees | null;
-  /** Outside `NoTooltips`, whether a write of the form is out, which disables its controls. */
-  readonly disabledWhileOut: boolean;
   /** The ask the form is drawn for: the thread read's once the question changed or the ask
    *  closed under the reader, else the one its caller handed. */
   readonly displayedAsk: AskWithTrees;
@@ -168,7 +171,7 @@ export interface AskAnswerForm {
   /** Dispatch's refusal of this form's Approve for the form of The Spec, kept for the ask. */
   readonly formRefusal: ApiError | null;
   readonly isApproval: boolean;
-  readonly mutation: KeyedWriteResult<Ask, AnswerPress, unknown>;
+  readonly mutation: OutstandingAnswerWrite<AnswerPress>;
   readonly otherSelected: boolean;
   /** Reads the names of the references the question's projection holds, for the labels of this
    *  form's writes; the card mounts it wherever it draws. */
@@ -180,8 +183,8 @@ export interface AskAnswerForm {
   readonly reasonRequired: boolean;
   /** Whether picking the option of this label makes the answer box stand for a reason. */
   readonly requiresReason: (label: string) => boolean;
-  /** Inside `NoTooltips`, the refusal of every control of the form, as `true` for its
-   *  `aria-disabled`; undefined while the form refuses nothing or outside `NoTooltips`. */
+  /** The refusal of every control of the form, as `true` for its `aria-disabled`; undefined
+   *  while the form refuses nothing. */
   readonly refusedWhileOut: true | undefined;
   /** Whether the form refuses a press: a write of it is out, or, inside `NoTooltips`, the read of
    *  the thread after its landing is not yet drawn. */
@@ -217,9 +220,10 @@ export interface AskAnswerForm {
  * text (`ApiError.refusal`), with its own next step: Dispatch's names Request changes, which the
  * card has already picked, so the card's names the press that is left (`CARD_FORM_NEXT_STEP`).
  * An answer the reader stopped may have been saved, and the card's Retry makes that very press
- * again (`retryLast`). Any other failure may pass on a retry.
+ * again (`retryLast`). Any other failure may pass on a retry. The Inbox's short row says the same
+ * words of a refused answer (`AskShortRow`).
  */
-function answerFailure(answer: {
+export function answerFailure(answer: {
   readonly error: Error;
   readonly method: WriteMethod | undefined;
 }): AskAnswerFailure {
@@ -299,6 +303,22 @@ function keptClarificationText(body: unknown): string | undefined {
   if (typeof body !== "object" || body === null) return undefined;
   const { body: text } = body as { readonly body?: unknown };
   return typeof text === "string" ? text : undefined;
+}
+
+/** What the card says of a question back the reader stopped, or that Dispatch refused: a stopped
+ *  one may have been sent, and the card's Retry makes that very press again (`retryLast`). The
+ *  Inbox's short row says the same words of it (`AskShortRow`). */
+export function clarificationFailure(clarification: {
+  readonly error: unknown;
+  readonly method: WriteMethod | undefined;
+}): string {
+  return (
+    stoppedNote(
+      clarification,
+      ASK_FORM_WORDS.stopped.clarification,
+      ASK_FORM_WORDS.stopped.clarification_done
+    ) ?? ASK_FORM_WORDS.clarification_failed
+  );
 }
 
 export function useAskAnswerForm({
@@ -439,13 +459,13 @@ export function useAskAnswerForm({
   };
   // The card says why an answer was refused, in the ask's own words, beside the draft it holds;
   // the shell's indicator shows the answer only while it is out. The row's removal from the
-  // Inbox, its restore on a refusal and the hold that keeps the question where the reader
-  // pressed it are the decline's too, and are written once beside the hold itself. Each press
+  // Inbox and its restore on a refusal are the decline's too, and are written once, beside the
+  // Inbox's own hold on the row while the write is out (`outstanding-answers.ts`). Each press
   // carries the ask it answers: `retry()` runs the newest render's `request` and callbacks with
   // the press's own values (`useKeyedWrite`), and a host may draw this card for one ask after
   // another, so a Retry sends the stopped answer to its own ask under its key, and its landing
   // reads that ask again.
-  const mutation = useOutstandingAnswerWrite({
+  const mutation = useOutstandingAnswerWrite(AskAnswerWritesContext, ask.id, {
     drawnFor: answerSubject(ask.id),
     // A write's label is one line the Writes indicator reads as text, so it holds the question's
     // plain-text projection: the reading list's `write-label` (`DISPATCH_READING_SURFACES`).
@@ -524,12 +544,13 @@ export function useAskAnswerForm({
       invalidateOwnerReads(queryClient, press.ask);
     },
   });
-  // A question back carries its ask as an answer does, for the same reason. It is the ask's
-  // (`clarification:<ask id>`), so a card drawn for the ask after a reload takes up one the
-  // reload ended without Dispatch's verdict (`kept`), with Retry under its own key.
-  const clarification = useKeyedWrite({
+  // A question back carries its ask as an answer does, for the same reason, and inside an Inbox
+  // the Inbox holds it by ask as it holds the answer, so its refusal outlives this card. It
+  // leaves the ask's row in the Inbox's read: the turn it hands the asker is read afresh. It is
+  // the ask's (`clarification:<ask id>`), so a card drawn for the ask after a reload takes up one
+  // the reload ended without Dispatch's verdict (`kept`), with Retry under its own key.
+  const clarification = useOutstandingAnswerWrite(AskClarificationWritesContext, ask.id, {
     drawnFor: clarificationSubject(ask.id),
-    inline: true,
     // The same line of the Writes indicator: `write-label` again (see above).
     label: (press: ClarificationPress) => `Question back on “${press.questionWords}”`,
     made: ASK_FORM_WORDS.stopped.clarification_done,
@@ -543,6 +564,7 @@ export function useAskAnswerForm({
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
       invalidateOwnerReads(queryClient, ask);
     },
+    removesRow: () => false,
     onSettled: () => {
       submitGuard.release();
     },
@@ -560,7 +582,6 @@ export function useAskAnswerForm({
     // the store keeps it from the press and a reload before it went out still holds it.
     request: (press: ClarificationPress) => askCommentRequest(press.ask, press.text),
     subject: (press: ClarificationPress) => clarificationSubject(press.ask.id),
-    target: () => undefined,
   });
 
   // The thread read is the truth once the question changed under the draft, and once the ask
@@ -752,16 +773,17 @@ export function useAskAnswerForm({
     if (askId === ask.id) setQuestionChoice(false);
   });
   const tooltips = useTooltips();
-  // Inside `NoTooltips` the form refuses itself from the press of an answer or a clarification
-  // until that write is done with: while it is out, and, once it lands, until a read of the ask's
-  // thread newer than the landing is drawn (`awaitingRead`). Until then the form on the page is
-  // stale: after an answer that landed with no body to show, its options are still picked, and
-  // Answer would send a second answer. A landing that starts no read of the thread ends the
-  // refusal as it lands (a first answer that comes back with its body, whose record replaces the
-  // form at once), and so does a read that fails, so the form never stays refused. Each control it
-  // refuses - the answer box, Answer (Save answer), Ask back, Ask back instead, Answer with it
-  // anyway, the Cancel of a change, and the options with Other - is `aria-disabled` in place of
-  // `disabled`: the box is `readOnly`, and the options are refused by their group. `disabled`
+  // The form refuses itself from the press of an answer or a clarification until that write is
+  // done with: while it is out, and inside `NoTooltips`, once it lands, until a read of the ask's
+  // thread newer than the landing is drawn as well (`awaitingRead`). Until then the form on that
+  // page is stale: after an answer that landed with no body to show, its options are still
+  // picked, and Answer would send a second answer. A landing that starts no read of the thread
+  // ends the refusal as it lands (a first answer that comes back with its body, whose record
+  // replaces the form at once), and so does a read that fails, so the form never stays refused.
+  // Outside `NoTooltips` the refusal ends as the write is done with. Each control it refuses - the
+  // answer box, Answer (Save answer), Ask back, Ask back instead, Answer with it anyway, the
+  // Cancel of a change, and the options with Other - is `aria-disabled` in place of `disabled` on
+  // every page: the box is `readOnly`, and the options are refused by their group. `disabled`
   // drops the focus to the body in a browser; this way the control the reader pressed keeps it.
   // A press of any of them does nothing then, and neither does Ctrl+Enter, a paste or a drop in
   // the box, or the form's submit. Each is drawn from the form as it stood when the refusal began
@@ -771,11 +793,9 @@ export function useAskAnswerForm({
   // hand-off of the focus moves none while the form refuses, and nothing holding the focus
   // leaves. The one move of the focus comes as the refusal ends: the form's hand-off, or Ask back
   // instead's, as it leaves the page; a focus the reader moved out of the form meanwhile stays
-  // where they put it. An upload still out still disables a send, on both
-  // sides, and a refusal of the draft (`answerRefusal`, `clarificationRefusal`) refuses it on both
-  // sides with its reason. Outside `NoTooltips` each is `disabled` while the write is out and no
-  // longer, as on `main`.
-  const holdsFocus = !tooltips;
+  // where they put it. An upload still out still disables a send, and a refusal of the draft
+  // (`answerRefusal`, `clarificationRefusal`) refuses it with its reason.
+  const waitsForRead = !tooltips;
   // The newest write of the form that has landed, by when it was sent: 0 while none has.
   const landedWrite = Math.max(
     mutation.isSuccess ? mutation.submittedAt : 0,
@@ -793,18 +813,17 @@ export function useAskAnswerForm({
   const landedNow = landedWrite > landing.write;
   let readAfter = landedNow ? threadQuery.dataUpdatedAt : landing.readAfter;
   const awaitingRead =
-    holdsFocus &&
+    waitsForRead &&
     readAfter !== null &&
     threadQuery.isFetching &&
     threadQuery.dataUpdatedAt <= readAfter;
   if (!awaitingRead) readAfter = null;
-  if (holdsFocus && (landedNow || readAfter !== landing.readAfter)) {
+  if (waitsForRead && (landedNow || readAfter !== landing.readAfter)) {
     setLanding({ readAfter, write: Math.max(landedWrite, landing.write) });
   }
-  // The one flag every refusal of the form reads: outside `NoTooltips` it is `isSubmitting`.
+  // The one flag every refusal of the form reads.
   const refusing = isSubmitting || awaitingRead;
-  const refusedWhileOut = (holdsFocus && refusing) || undefined;
-  const disabledWhileOut = !holdsFocus && isSubmitting;
+  const refusedWhileOut = refusing || undefined;
   // What a refused control is drawn from, recorded while rendering as the landing is, in the
   // first render that refuses: the press, before the landing empties the box.
   const formNow = { answerRefusal, choice: questionChoice, clarificationRefusal };
@@ -819,7 +838,9 @@ export function useAskAnswerForm({
   // error: a host may draw the card for another request while the answer is out, and that
   // request was not refused. Every other failure is the press's, with its Retry.
   const pressFailure =
-    mutation.error !== null && !isSpecFormRefusal(mutation.error) ? answerFailure(mutation) : null;
+    mutation.error === null || isSpecFormRefusal(mutation.error)
+      ? null
+      : answerFailure({ error: mutation.error, method: mutation.method });
   const keptFailure =
     keptRefusal !== null && keptRefusal.askId === ask.id
       ? answerFailure({ error: keptRefusal.error, method: undefined })
@@ -844,7 +865,6 @@ export function useAskAnswerForm({
     clarification,
     clarificationRefusal: shown.clarificationRefusal,
     completed,
-    disabledWhileOut,
     displayedAsk,
     edits,
     formRefusal: formRefusal ?? null,
