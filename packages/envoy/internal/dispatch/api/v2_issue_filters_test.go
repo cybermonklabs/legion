@@ -1688,13 +1688,16 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	})
 }
 
-// TestTheV2IssueListServesNoReadAtACut verifies that both /api/v2 issue-list routes, plain and
-// with each new filter, refuse as_of= with 400 QUERY_KEY_UNKNOWN naming as_of, and refuse a
-// read-only broker token carrying a cut with 403 AS_OF_TOKEN_NOT_SERVED.
+// TestTheV2IssueListServesNoReadAtACut verifies that both /api/v2 issue-list routes, plain, with
+// each new filter, with continuation=true and with a live page_token (the one each route's first
+// page with continuation=true links, its continuation kept), refuse as_of= with 400
+// QUERY_KEY_UNKNOWN naming as_of, and refuse a read-only broker token carrying a cut with 403
+// AS_OF_TOKEN_NOT_SERVED, and that neither refusal writes a row in either continuation table.
 //
 // Base verdict: fails at the base commit (ancestor=, key= and changed_after= are themselves unknown
 // query keys, so a request carrying ancestor=&as_of= can refuse ancestor before as_of, and a cut
-// token on ancestor=, key= or changed_after= is refused 400 for the filter, not 403 for its cut).
+// token on ancestor=, key= or changed_after= is refused 400 for the filter, not 403 for its cut;
+// and a first page with continuation=true links no page_token).
 func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1717,10 +1720,19 @@ func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 		{"GET /api/v2/issues", "/api/v2/issues"},
 		{"GET /api/v2/projects/{key}/issues", "/api/v2/projects/" + corpus.PublicProject + "/issues"},
 	}
-	filters := []struct {
-		name  string
-		query string
-	}{
+	// A live page_token of each route: the one its first page with continuation=true links, as the
+	// owner reads it, which keeps the continuation it names.
+	tokens := map[string]string{}
+	for _, route := range routes {
+		first := dispatchRequest(t, rig.handler, http.MethodGet, route.path+"?continuation=true&limit=1", nil, corpus.Owner)
+		if first.Code != http.StatusOK {
+			t.Fatalf("the first page of %s with continuation=true: status=%d body=%s", route.path, first.Code, first.Body.String())
+		}
+		_, token := nextLinkOf(t, first)
+		tokens[route.path] = token.Encode()
+	}
+	type cutRow struct{ name, query string }
+	filters := []cutRow{
 		{"plain", ""},
 		{"ancestor", "ancestor=" + corpus.Root},
 		{"key", "key=" + corpus.Root},
@@ -1731,8 +1743,12 @@ func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 	}
 
 	for _, route := range routes {
-		for _, f := range filters {
+		rows := append(slices.Clone(filters),
+			cutRow{"continuation", "continuation=true&limit=1"},
+			cutRow{"page_token", "page_token=" + tokens[route.path]})
+		for _, f := range rows {
 			t.Run(route.pattern+"/"+f.name, func(t *testing.T) {
+				before := continuationTablesDigest(t, rig.database)
 				// 1. as_of= is 400 QUERY_KEY_UNKNOWN naming as_of (and never naming ancestor or key).
 				q := "as_of=" + url.QueryEscape(asOfValue)
 				if f.query != "" {
@@ -1756,6 +1772,11 @@ func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 				cutResp := rig.serve(caller.presenting(t, http.MethodGet, target, cutToken, nil))
 				if diff := cutTokenRefusalDifference(cutResp, cut, route.pattern); diff != "" {
 					t.Fatalf("cut token GET %s: %s", target, diff)
+				}
+
+				// 3. Neither refusal keeps a continuation or touches the one the live token names.
+				if after := continuationTablesDigest(t, rig.database); after != before {
+					t.Fatalf("the refusals on %s changed the continuation tables from %s to %s", target, before, after)
 				}
 			})
 		}

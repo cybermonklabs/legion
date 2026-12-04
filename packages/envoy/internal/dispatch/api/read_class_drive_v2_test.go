@@ -21,7 +21,7 @@ func init() {
 		"", "/agents", "/agents/{session_id}/messages", "/artifacts/{id}/blocks/{block_id}",
 		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",
 		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
-		"/handoffs/{id}", "/issues", "/issues/{key}/collaborators", "/issues/{key}/coverage",
+		"/handoffs/{id}", "/issues/{key}/collaborators", "/issues/{key}/coverage",
 		"/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps",
 		"/me/agent-tokens", "/me/answers", "/near-copy-checks/{id}", "/priorities", "/projects/{key}/architecture",
 		"/projects/{key}/architecture-sources", "/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
@@ -67,7 +67,6 @@ func init() {
 	copyRead("/nodes", "/people/{login}/nodes", "/nodes?person=$person")
 	copyRead("/priorities/{id}/acts", "/priorities/{id}/history", "/priorities/$priority/acts")
 	copyRead("/search-coverage", "/search/coverage", "/search-coverage")
-	copyRead("/projects/{key}/issues", "/issues", "/projects/$project/issues")
 	copyRead("/projects/{key}/near-copy-checks", "/near-copy-checks", "/projects/$project/near-copy-checks")
 	copyRead("/references", "/references", "/references?to=$issueRef&after=0")
 	copyRead("/related-check-stats", "/related-checks", "/related-check-stats")
@@ -100,6 +99,13 @@ func init() {
 	read("/me/marks/{kind}/{id}", "/me/marks/document/$notes", `\bfrom\s+user_document_reads\b`)
 	read("/projects", "/projects?include=default_assignee", `\bfrom\s+projects\b`)
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
+	// Both issue lists read a first page with continuation=true at limit=1 of the drive project,
+	// which holds more than one issue, so rows stay after the page and the read keeps its list: one
+	// statement inserts the continuation's row and its key rows (issueContinuationWrite), the write a
+	// read makes on these two rows alone (readMayWrite).
+	continued := `\binsert\s+into\s+issue_continuations\b.*\binsert\s+into\s+issue_continuation_keys\b`
+	read("/issues", "/issues?project=$project&continuation=true&limit=1", continued)
+	read("/projects/{key}/issues", "/projects/$project/issues?continuation=true&limit=1", continued)
 	copyRead("/repositories/{owner}/{repo}/app-installation", "/github/app-installation/{owner}/{repo}", "/repositories/acme/widgets/app-installation")
 
 	for _, pattern := range []string{"/delivery/timeline", "/delivery/measures", "/delivery/pipeline"} {

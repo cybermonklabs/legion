@@ -19,7 +19,7 @@ const (
 	readWritesUnset readWrites = iota
 	// readWritesNothing is a read: a route a read-only credential may call. Wherever its writes
 	// run, on the request's own context or on the server's context in work the request starts or
-	// waits on, such a route writes nothing but these nine:
+	// waits on, such a route writes nothing but these ten:
 	//
 	//   - the insert into dpop_proofs that spends a broker token's proof;
 	//   - the update of a personal token's last_used_at;
@@ -31,7 +31,12 @@ const (
 	//   - the GitHub client recording GitHub's rate limit in github_rate_limits;
 	//   - a compaction's rewrite and delete in doc_updates and doc_compaction_owed;
 	//   - a search's record, the insert into search_records each search the search routes serve
-	//     makes once it has answered (storeSearchRecord), so a read-only token still searches.
+	//     makes once it has answered (storeSearchRecord), so a read-only token still searches;
+	//   - a continued issue list, the inserts into issue_continuations and
+	//     issue_continuation_keys that a first page of GET /api/v2/issues or GET
+	//     /api/v2/projects/{key}/issues sent with continuation=true makes where rows stay after
+	//     the page, in the request's own transaction (issueContinuationWriteNote), on those two
+	//     rows alone, so a read-only token still reads a list page by page.
 	//
 	// A read that writes any of them on the server's context carries a WriteNote saying so. Every
 	// other GET route is a GET that writes (readWritesState), which no read-only credential may
@@ -106,6 +111,14 @@ type readEntry struct {
 // the document service (docs.Service's Text, TextWithBlocks, TextWithToken,
 // TextWithTokenAndBlocks, Blocks and BlockPath, each through its readDocument).
 const docsCompactionNote = "Writes nothing itself. A cold read of a document whose stored history holds more than one doc_updates row queues the document on the document service's compaction queue (noteStoredUpdates), and the queue's worker compacts it later on its own context: it updates and deletes doc_updates and deletes doc_compaction_owed, as the hourly sweep does for every due document, whoever reads it. A compaction changes nothing a reader reads."
+
+// issueContinuationWriteNote is the WriteNote of the two continued issue lists, GET /api/v2/issues
+// and GET /api/v2/projects/{key}/issues, each of which takes it in a read entry of its own
+// (readNoHistoryNoted) rather than GET /api/v1/issues's class (declaredRead): GET /api/v1/issues
+// keeps no continuation and does not gain the write. The two stay reads (readWritesNothing), so a
+// read-only token still reads a list page by page, and the continuation's inserts are one of the
+// writes a read may make (readWritesNothing's list).
+const issueContinuationWriteNote = "A first page sent with continuation=true, where rows stay after the page, keeps its whole list as a continuation: one statement (issueContinuationWrite) inserts the list's row into issue_continuations and its key rows into issue_continuation_keys, in the request's own transaction, the one that reads the page (readContinuedFirstPage), whatever the credential, a read-only token's included. A page without continuation=true, a first page whose list fits it and a later page read by page_token keep nothing. Only the list's later pages read the rows, and the maintenance pass deletes them once they expire (sweepIssueContinuations)."
 
 // asOfDescription is the paragraph that routes() adds to the description of each GET row, from
 // the row's read class (routeDecl.Read): how the row answers as_of and a read-only token that

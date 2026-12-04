@@ -105,7 +105,8 @@ func (p *poolStatements) since(from int) []drivenStatement {
 }
 
 // auditGap checks every statement since the preceding window's snapshot. Advancing by exactly
-// that snapshot's length leaves a concurrently appended statement for the next check.
+// that snapshot's length leaves a concurrently appended statement for the next check. A gap is no
+// row's window, so it holds no write a read makes on one row alone (requireReadsWrites with "").
 func (p *poolStatements) auditGap(t *testing.T, what string) {
 	t.Helper()
 	if !p.checkGaps {
@@ -113,7 +114,7 @@ func (p *poolStatements) auditGap(t *testing.T, what string) {
 	}
 	statements := p.since(p.checked)
 	p.checked += len(statements)
-	requireReadsWrites(t, "between windows "+what, nonOracleStatements(statements))
+	requireReadsWrites(t, "", "between windows "+what, nonOracleStatements(statements))
 }
 
 // nonOracleStatements filters a snapshot in place, never the tracer's recorded statements.
@@ -236,19 +237,26 @@ func TestTheDriveReadsOnlyACompactionsUpdateColumnAsNoVerb(t *testing.T) {
 			continue
 		}
 		verb, table, _ := strings.Cut(row.write, " ")
-		if allowed := readMayWrite(verb, table, row.sql); allowed != row.allowed {
-			t.Errorf("%s: readMayWrite(%s, %s) = %v, want %v", row.name, verb, table, allowed, row.allowed)
+		if allowed := readMayWrite("", verb, table, row.sql); allowed != row.allowed {
+			t.Errorf(`%s: readMayWrite("", %s, %s) = %v, want %v`, row.name, verb, table, allowed, row.allowed)
 		}
 	}
 }
 
-// readMayWrite is whether a read may write table with verb, statement being the whole statement.
-// A read writes nothing but the spec's closed list, wherever the write runs: the insert that
-// spends a broker token's proof, a personal token's last use, the inserts of the display trees,
-// the route roster and the event horizon (writesOf reads an upsert as the insert it is), a
-// project's term statistics, GitHub's rate limits, a compaction's rewrite and delete of a
-// document's updates, and a search's record.
-func readMayWrite(verb, table, statement string) bool {
+// continuedIssueLists are the two read rows whose read may keep a continued list, the inserts into
+// issue_continuations and issue_continuation_keys that a first page sent with continuation=true
+// makes (issueContinuationWriteNote), and no other row's.
+var continuedIssueLists = []string{"GET /api/v2/issues", "GET /api/v2/projects/{key}/issues"}
+
+// readMayWrite is whether the read row names may write table with verb, statement being the whole
+// statement, and row "<method> <pattern>", or "" for a window that is no row's: the pre-check's,
+// the end of a world's and a gap between windows. A read writes nothing but the spec's closed
+// list, wherever the write runs: the insert that spends a broker token's proof, a personal token's
+// last use, the inserts of the display trees, the route roster and the event horizon (writesOf
+// reads an upsert as the insert it is), a project's term statistics, GitHub's rate limits, a
+// compaction's rewrite and delete of a document's updates, a search's record, and, in the window of
+// one of continuedIssueLists alone, a continued list's two inserts.
+func readMayWrite(row, verb, table, statement string) bool {
 	switch table {
 	case "dpop_proofs", "text_trees", "route_roster", "event_horizon", "search_records":
 		return verb == "insert"
@@ -260,8 +268,71 @@ func readMayWrite(verb, table, statement string) bool {
 		return verb == "update" || verb == "delete"
 	case "doc_compaction_owed":
 		return verb == "delete"
+	case "issue_continuations", "issue_continuation_keys":
+		return verb == "insert" && slices.Contains(continuedIssueLists, row)
 	}
 	return false
+}
+
+// TestTheDriveAllowsTheContinuationInsertOnTheTwoIssueListsAlone holds readMayWrite to the read
+// class of the continued issue lists (issueContinuationWriteNote): the drive reads each key
+// statement the builder writes (v2IssueListBuiltByKey's continued texts) as the insert into
+// issue_continuations and the insert into issue_continuation_keys and no other write, and of every
+// GET row of the table with its test hooks in (readOnlyTable) and of "", the name of a window that
+// is no row's, the rows under which a read may make each of the two inserts are GET /api/v2/issues
+// and GET /api/v2/projects/{key}/issues and no other. GET /api/v1/issues, whose core the two share
+// and which keeps no continuation, is one of the others, and must be a row of the table, so the
+// walk shows it refused rather than missing. An update or a delete of either table is a read's
+// write under no row.
+//
+// Base verdict: fails at the base commit (readMayWrite reads no row, and allows neither insert
+// under any).
+func TestTheDriveAllowsTheContinuationInsertOnTheTwoIssueListsAlone(t *testing.T) {
+	t.Parallel()
+	inserts := []string{"insert issue_continuations", "insert issue_continuation_keys"}
+	var statements []string
+	for key, text := range v2IssueListBuiltByKey {
+		if !key.continued {
+			continue
+		}
+		statements = append(statements, text)
+		if writes, readable := driveWritesOf(text); !readable || !slices.Equal(writes, inserts) {
+			t.Errorf("the drive reads the key statement %+v as the writes %v (every write word placed: %v), want %v", key, writes, readable, inserts)
+		}
+	}
+	if len(statements) == 0 {
+		t.Fatal("the builder writes no key statement, so no read keeps a continuation")
+	}
+	const v1Issues = "GET /api/v1/issues"
+	rows := []string{""}
+	for _, route := range readOnlyTable() {
+		if route.Method == http.MethodGet {
+			rows = append(rows, route.Method+" "+route.Pattern)
+		}
+	}
+	if !slices.Contains(rows, v1Issues) {
+		t.Fatalf("%s is no GET row of the table, so the walk cannot show that it keeps no continuation", v1Issues)
+	}
+	inserting := []string{"GET /api/v2/issues", "GET /api/v2/projects/{key}/issues"}
+	for _, table := range []string{"issue_continuations", "issue_continuation_keys"} {
+		for _, verb := range []string{"insert", "update", "delete"} {
+			var allowed []string
+			for _, row := range rows {
+				if slices.ContainsFunc(statements, func(statement string) bool { return readMayWrite(row, verb, table, statement) }) {
+					allowed = append(allowed, row)
+				}
+			}
+			var want []string
+			if verb == "insert" {
+				want = inserting
+			}
+			slices.Sort(allowed)
+			if !slices.Equal(allowed, want) {
+				t.Errorf("readMayWrite allows %s %s under the rows %q of %d, want %q", verb, table, allowed, len(rows), want)
+			}
+		}
+	}
+	t.Logf("walked %d GET rows and the window of no row against %d key statements", len(rows)-1, len(statements))
 }
 
 // writesIn is every write statements make, as "<verb> <table>", for a failure to name.
@@ -276,10 +347,10 @@ func writesIn(statements []drivenStatement) []string {
 	return written
 }
 
-// requireReadsWrites fails what for every write of statements a read may not make (readMayWrite),
-// and for every statement holding a write this test cannot read a table for. It answers every
-// write it saw, as "<verb> <table>".
-func requireReadsWrites(t *testing.T, what string, statements []drivenStatement) []string {
+// requireReadsWrites fails what for every write of statements that the read row names may not make
+// (readMayWrite), "" naming a window that is no row's, and for every statement holding a write
+// this test cannot read a table for. It answers every write it saw, as "<verb> <table>".
+func requireReadsWrites(t *testing.T, row, what string, statements []drivenStatement) []string {
 	t.Helper()
 	var written []string
 	for _, statement := range statements {
@@ -289,7 +360,7 @@ func requireReadsWrites(t *testing.T, what string, statements []drivenStatement)
 		for _, write := range statement.writes {
 			written = append(written, write)
 			verb, table, _ := strings.Cut(write, " ")
-			if !readMayWrite(verb, table, statement.sql) {
+			if !readMayWrite(row, verb, table, statement.sql) {
 				t.Errorf("%s: the window holds %s %s, which a read may not write: %s", what, verb, table, oneLine(statement.sql))
 			}
 		}
