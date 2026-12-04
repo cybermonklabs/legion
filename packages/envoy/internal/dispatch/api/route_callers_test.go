@@ -177,11 +177,11 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 // nobody has said who may call, so register refuses a table that holds one, naming it
 // (callerRuleRefusals): a route file's declaration, a row file's row at both of its versions, a
 // test hook at both of its paths on a server that mounts the hooks, and a socket, each planted with
-// no rule; a bearer rule, a Legion daemon's rule, a results token's rule, an author's rule and a
-// follower's rule planted with no Refusal; a Legion daemon's rule planted with no Record, the
-// record its refusal names; and a route of the table planted with callerBrowser, which only a
-// socket's gate serves. With every plant at once, the one refusal names each of them. The table as
-// it stands is refused nothing, with the test hooks off and on.
+// no rule; a bearer rule, a Legion daemon's rule, a results token's rule, an author's rule, a
+// follower's rule and an access account's rule planted with no Refusal; a Legion daemon's rule
+// planted with no Record, the record its refusal names; and a route of the table planted with
+// callerBrowser, which only a socket's gate serves. With every plant at once, the one refusal
+// names each of them. The table as it stands is refused nothing, with the test hooks off and on.
 func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 	// Not parallel: it writes the package variables routeRegistry, rowRegistry and socketMounts,
 	// the declarations every server of the package reads at register (plantedRefusal,
@@ -202,6 +202,7 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		results = "POST /api/v1/projects/{key}/results"
 		author  = "POST /api/v1/going/requests"
 		follow  = "PUT /api/v1/asks/{id}/followers/{session_id}"
+		access  = "GET /api/v1/access/projects/{key}"
 		browser = "GET /api/v1/whoami"
 	)
 	undeclared := func(route *routeDecl) { route.Caller = callerRule{} }
@@ -221,6 +222,7 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		{why: "a results token's rule with no refusal", declarations: []routeChange{{results, unrefused}}, named: []string{results}},
 		{why: "an author's rule with no refusal", declarations: []routeChange{{author, unrefused}}, named: []string{author}},
 		{why: "a follower's rule with no refusal", declarations: []routeChange{{follow, unrefused}}, named: []string{follow}},
+		{why: "an access account's rule with no refusal", declarations: []routeChange{{access, unrefused}}, named: []string{access}},
 		{why: "a route of the table whose rule is callerBrowser", declarations: []routeChange{{browser, atABrowser}}, named: []string{browser}},
 	}
 	for _, plant := range plants {

@@ -176,7 +176,7 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 		}
 		switch route.Caller.Kind {
 		case callerNone, callerSignedIn, callerBearer, callerPerson, callerPersonApprove, callerOwnSession, callerLegionDaemon,
-			callerRoleHolderDaemon, callerResultsToken, callerAuthor, callerFollower:
+			callerRoleHolderDaemon, callerResultsToken, callerAuthor, callerFollower, callerAccessAccount:
 		default:
 			t.Fatalf("route %q has caller rule %s", key, route.Caller.Kind)
 		}
@@ -698,10 +698,12 @@ func routeProbeBody(route apiRoute) string {
 // results token of project resultsTokenProject (resultsOnlyToken), which the stub broker of the
 // server it was made for answers for its holder's key (newAdmittedCallers). The project check
 // admits that token on a path that names that project, on a server that holds it
-// (withinProjectScope).
+// (withinProjectScope). service is a workload's service-account token that the server verifies
+// and lists in Deps.AccessAccounts, which a walk whose server does sets, and empty for every other.
 type admittedCallers struct {
 	holder  *brokerCaller
 	results string
+	service string
 }
 
 // newAdmittedCallers has rig's broker answer a results token of project resultsTokenProject,
@@ -717,11 +719,12 @@ func newAdmittedCallers(t *testing.T, rig *brokerTokenRig) admittedCallers {
 // admit sets on request the credential of a caller route's rule admits: on a route whose rule
 // admits a CI job's results token alone (callerResultsToken, gateCallerRuleLate), the results
 // token under the DPoP scheme with a fresh proof of its holder's key for the request's method and
-// path; on a route whose rule refuses a person at a browser (refusesAPersonAtABrowser), the
-// deployment's shared token, which acts for no person; and on every other route the person alice
-// by the test identity's header, whose credential holds every scope a row asks for. A Legion
-// daemon's route admits the shared token for a body that names the daemon of the issue its path
-// names alone (admittedBody).
+// path; on a route whose rule admits a listed service account alone (callerAccessAccount), the
+// walk's service-account token; on a route whose rule refuses a person at a browser
+// (refusesAPersonAtABrowser), the deployment's shared token, which acts for no person; and on
+// every other route the person alice by the test identity's header, whose credential holds every
+// scope a row asks for. A Legion daemon's route admits the shared token for a body that names the
+// daemon of the issue its path names alone (admittedBody).
 func (c admittedCallers) admit(t *testing.T, route apiRoute, request *http.Request) {
 	t.Helper()
 	switch {
@@ -730,6 +733,12 @@ func (c admittedCallers) admit(t *testing.T, route apiRoute, request *http.Reque
 		signed := c.holder.caller.Signed(t, request.Method, testServerURL+request.URL.Path, c.results)
 		request.Header.Set("Authorization", signed.Header.Get("Authorization"))
 		request.Header.Set("DPoP", signed.Header.Get("DPoP"))
+	case route.Caller.Kind == callerAccessAccount:
+		if c.service == "" {
+			t.Fatalf("%s %s admits a service account Deps.AccessAccounts lists alone, and this walk holds no such token: "+
+				"build its server with oidc and accessAccounts and set admittedCallers.service", route.Method, route.Pattern)
+		}
+		request.Header.Set("Authorization", "Bearer "+c.service)
 	case refusesAPersonAtABrowser(route):
 		request.Header.Set("Authorization", "Bearer agent-token")
 	default:
@@ -739,10 +748,10 @@ func (c admittedCallers) admit(t *testing.T, route apiRoute, request *http.Reque
 
 // refusesAPersonAtABrowser reports whether route's rule refuses a person at a browser in the early
 // part of the caller gate, before any layer that reads the request's query, body or path runs
-// (callerBearer, callerLegionDaemon, callerRoleHolderDaemon, gateCallerRule).
+// (callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerAccessAccount, gateCallerRule).
 func refusesAPersonAtABrowser(route apiRoute) bool {
 	switch route.Caller.Kind {
-	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon:
+	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerAccessAccount:
 		return true
 	}
 	return false
@@ -861,7 +870,10 @@ func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, sco
 // A row whose rule admits a CI job's results token alone (callerResultsToken) refuses the
 // cookie, the shared token and the person's token with its rule's code, and a row whose rule
 // admits a credential that names an author (callerAuthor) admits the cookie and the person's
-// token and refuses the shared token, which names nobody, with its rule's code.
+// token and refuses the shared token, which names nobody, with its rule's code. A row whose rule
+// admits a service account Deps.AccessAccounts lists alone (callerAccessAccount), whose cell is
+// bearer, refuses the cookie, the shared token and the person's token with its rule's code, and
+// admits the listed service account's token.
 func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -878,7 +890,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	probe := func(t *testing.T, route apiRoute, credential string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := httptest.NewRequest(route.Method, routeProbePath(route.Pattern), bytes.NewReader([]byte(routeProbeBody(route))))
-		if accessAnswerPattern(route.Pattern) {
+		if route.Caller.Kind == callerAccessAccount {
 			query := request.URL.Query()
 			query.Set("person", "alice")
 			request.URL.RawQuery = query.Encode()
@@ -928,8 +940,8 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 			t.Fatalf("%s %s needs %v but answers a %s caller %d %s", route.Method, route.Pattern, route.Caller.scopes(), credential, response.Code, response.Body.String())
 		}
 	}
-	// A results token's rule and an author's rule answer the callers they refuse with the route's
-	// own code (callerRule.Refusal), which no auth cell names: the cell of each is any.
+	// A results token's rule, an author's rule and an access account's rule answer the callers
+	// they refuse with the route's own code (callerRule.Refusal), which no auth cell names.
 	expectRuleRefusal := func(t *testing.T, route apiRoute, credential string) {
 		t.Helper()
 		response := probe(t, route, credential)
@@ -974,25 +986,18 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 			case "bearer":
 				expectRefused(t, route, "anonymous")
 				expectRefused(t, route, "cookie")
-				if accessAnswerPattern(route.Pattern) {
+				if route.Caller.Kind == callerAccessAccount {
+					expectRuleRefusal(t, route, "cookie")
 					expectRefused(t, route, "bearer")
+					expectRuleRefusal(t, route, "bearer")
 					expectRefused(t, route, personal)
+					expectRuleRefusal(t, route, personal)
 					expectAdmitted(t, route, service)
 				} else {
 					expectAdmitted(t, route, "bearer")
 				}
 			}
 		})
-	}
-}
-
-// accessAnswerPattern identifies the bearer rows that require an allowlisted service identity.
-func accessAnswerPattern(pattern string) bool {
-	switch pattern {
-	case "/api/v1/access/person", "/api/v1/access/projects/{key}", "/api/v2/access/person", "/api/v2/access-answers/{key}":
-		return true
-	default:
-		return false
 	}
 }
 

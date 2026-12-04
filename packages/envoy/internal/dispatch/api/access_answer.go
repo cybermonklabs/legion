@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -18,20 +19,21 @@ type projectAccessAnswerParams struct {
 	Person string `query:"person"`
 }
 
-// accessAnswerQuery admits only configured service accounts before using the query or database.
-// A broker token can name a service but also proves a session. It is not a service-account token.
-func (s *server) accessAnswerQuery(w http.ResponseWriter, r *http.Request, person string, personRequired bool) (*store.Pool, string, bool) {
-	actor, _, ok := s.admittedCaller(w, r)
-	if !ok {
-		return nil, "", false
-	}
+// isAccessAccount is whether actor is a verified service account that Deps.AccessAccounts lists:
+// a service actor that acts for no person, owns nothing, and proves no session and no personal
+// token. A broker-issued token can name a service as well, but it proves a session, so it is no
+// service account's token. It is the check of the access answers' caller rule
+// (callerAccessAccount, gateCallerRule).
+func (s *server) isAccessAccount(actor model.Actor) bool {
 	cred := actor.Credential
-	if actor.Service == nil || actor.Kind != "" || actor.Owner != nil || cred == nil ||
-		cred.Session != "" || cred.TokenID != "" || !slices.Contains(s.deps.AccessAccounts, *actor.Service) {
-		writeError(w, r, apicode.AccessAccountRequired,
-			"this route requires a verified service account listed in DISPATCH_ACCESS_ACCOUNTS")
-		return nil, "", false
-	}
+	return actor.Service != nil && actor.Kind == "" && actor.Owner == nil && cred != nil &&
+		cred.Session == "" && cred.TokenID == "" && slices.Contains(s.deps.AccessAccounts, *actor.Service)
+}
+
+// accessAnswerQuery is the person an access answer is read for and the system pool it is read
+// on. Its route's caller rule has admitted a configured service account alone before anything
+// reads the query or the database (callerAccessAccount).
+func (s *server) accessAnswerQuery(w http.ResponseWriter, r *http.Request, person string, personRequired bool) (*store.Pool, string, bool) {
 	person = strings.TrimSpace(person)
 	if personRequired && person == "" {
 		writeError(w, r, apicode.InvalidQuery, "person is required")

@@ -1941,10 +1941,11 @@ Dispatch with its own pod's token. Turning it on opens Dispatch to every workloa
 token for that audience under that issuer — such a caller reaches, as a service actor, every one of
 Dispatch's routes whose caller rule a bearer token with no scope passes: `callerSignedIn`,
 `callerBearer` and `callerAuthor`, `callerOwnSession` for any session, since the token proves
-none, `callerLegionDaemon` where the body names an issue's daemon session (`isIssueDaemon`), and
-`callerRoleHolderDaemon` there too while `DISPATCH_LEGION_STATUS_SCOPE` is off,
-the writes among them (an issue's create and status, a message). That actor holds no scope and has
-a subject Dispatch does not check against any list, so the audience is the whole of the bound. Pick one no other workload of the cluster asks the
+none, `callerLegionDaemon` where the body names an issue's daemon session (`isIssueDaemon`),
+`callerRoleHolderDaemon` there too while `DISPATCH_LEGION_STATUS_SCOPE` is off, and
+`callerAccessAccount`, the access answers, where `DISPATCH_ACCESS_ACCOUNTS` lists its subject,
+the writes among them (an issue's create and status, a message). That actor holds no scope, and
+outside the access answers Dispatch checks its subject against no list, so the audience is the whole of the bound. Pick one no other workload of the cluster asks the
 kubelet for, and leave `oidcAudience` unset where no caller needs it, which is how Dispatch
 behaves today: neither variable renders and no token is verified.
 

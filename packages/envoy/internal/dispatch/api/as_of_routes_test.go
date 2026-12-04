@@ -288,8 +288,9 @@ func TestTheAsOfKindsAreThePlansTable(t *testing.T) {
 // (routeHandler), test hooks in, with the row's handler replaced by a recorder, and sends each a
 // request with as_of, its probe body and a valid Idempotency-Key from a caller its rule admits
 // (asOfProbe): a person whose credential holds every scope, the shared token on a row that
-// refuses a person at a browser, or a CI job's results token on the row whose rule admits that
-// token alone. Every row that does not answer as_of, every method, answers 400
+// refuses a person at a browser, a CI job's results token on the row whose rule admits that
+// token alone, or a workload's service-account token the server lists on a row whose rule admits
+// such an account alone. Every row that does not answer as_of, every method, answers 400
 // AS_OF_NOT_SERVED naming the row, and its handler never runs. So does each request whose as_of
 // pair does not decode (a % that escapes nothing, an escape that is no hex, a semicolon), which
 // url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
@@ -305,8 +306,10 @@ func TestTheAsOfKindsAreThePlansTable(t *testing.T) {
 // both versions, so a walk that skipped a row fails.
 func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
+	issuer := newServiceTokenIssuer(t)
+	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true, oidc: issuer.verifier(t), accessAccounts: []string{serviceTokenSubject}})
 	served, admitted := rig.served, newAdmittedCallers(t, rig)
+	admitted.service = issuer.mint(t, serviceTokenAudience)
 	mounted := len(served.routeIndex) + len(served.routeIndexV2)
 	const (
 		asOf    = "2026-01-02T03:04:05.123456789Z"

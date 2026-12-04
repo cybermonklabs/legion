@@ -89,6 +89,11 @@ const (
 	// not the rows of one session, so it is no callerOwnSession rule, and a route that states it
 	// with no Refusal is refused at register (refusesWithItsOwnCode).
 	callerFollower
+	// callerAccessAccount admits a verified service account that Deps.AccessAccounts lists, and
+	// no other credential, refusing every other caller with the rule's Refusal,
+	// ACCESS_ACCOUNT_REQUIRED (isAccessAccount). It is the rule of the access answers the secrets
+	// broker reads with its own workload's token.
+	callerAccessAccount
 )
 
 // String is the kind's name as this file declares it.
@@ -120,13 +125,16 @@ func (kind callerKind) String() string {
 		return "callerAuthor"
 	case callerFollower:
 		return "callerFollower"
+	case callerAccessAccount:
+		return "callerAccessAccount"
 	}
 	return "callerKind(" + strconv.Itoa(int(kind)) + ")"
 }
 
 // callerRule is who may call a route: the kind of caller it admits, and, where the code a refused
 // caller gets depends on the route rather than on the kind (a bearer route, a Legion daemon's
-// route, a results token's route, an author's route and a follower's route), that code.
+// route, a results token's route, an author's route, a follower's route and an access answer's
+// route), that code.
 type callerRule struct {
 	Kind    callerKind
 	Refusal apicode.Code
@@ -136,13 +144,13 @@ type callerRule struct {
 }
 
 // auth is who may call the route as the route indexes (GET /api/v1, GET /api/v2) and the OpenAPI
-// documents' x-auth name it: public for callerNone, bearer for callerBearer, and any for every
-// other kind.
+// documents' x-auth name it: public for callerNone, bearer for callerBearer and
+// callerAccessAccount, and any for every other kind.
 func (rule callerRule) auth() string {
 	switch rule.Kind {
 	case callerNone:
 		return "public"
-	case callerBearer:
+	case callerBearer, callerAccessAccount:
 		return "bearer"
 	}
 	return "any"
@@ -198,10 +206,10 @@ func (rule callerRule) scopes() routeScopeSet {
 
 // callerRuleRefusals names, sorted, each route of the table and each socket of sockets whose
 // caller rule register cannot mount: one that states no rule (callerUndeclared); a callerBearer,
-// callerLegionDaemon, callerRoleHolderDaemon, callerResultsToken, callerAuthor or callerFollower
-// rule that names no Refusal, the code such a route gives the caller it refuses; a
-// callerLegionDaemon rule that names no Record, the record its refusal names; and a route of the
-// table whose rule is callerBrowser, which only a socket's gate serves (socketGate,
+// callerLegionDaemon, callerRoleHolderDaemon, callerResultsToken, callerAuthor, callerFollower or
+// callerAccessAccount rule that names no Refusal, the code such a route gives the caller it
+// refuses; a callerLegionDaemon rule that names no Record, the record its refusal names; and a
+// route of the table whose rule is callerBrowser, which only a socket's gate serves (socketGate,
 // gateBrowserCaller): the caller gate of a row has no part for it. register refuses to mount a
 // table this names anything for, so a route or a socket added later is mounted only once its
 // declaration says who may call it.
@@ -234,7 +242,7 @@ func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 // (callerRule.Refusal), which callerRuleRefusals then requires the declaration to name.
 func refusesWithItsOwnCode(kind callerKind) bool {
 	switch kind {
-	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerResultsToken, callerAuthor, callerFollower:
+	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerResultsToken, callerAuthor, callerFollower, callerAccessAccount:
 		return true
 	}
 	return false
@@ -385,6 +393,11 @@ func (s *server) passed(r *http.Request, layer chainLayer) {
 //     rule's Refusal: the deployment's shared token, which names nobody. The refusal comes before
 //     anything is recorded, so no run of a going request is stored and no quota is spent on an
 //     answer that nobody could read.
+//   - callerAccessAccount refuses every credential but a verified service account that
+//     Deps.AccessAccounts lists (isAccessAccount) with the rule's Refusal: a person at a browser,
+//     a personal token, the shared token, a broker-issued token, which proves a session even where
+//     it names a service, and a service account the list does not name. The refusal comes before
+//     the access answer's query or the system pool is read.
 func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule := route.Caller
 	if rule.Kind == callerNone {
@@ -426,6 +439,11 @@ func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.Hand
 			}
 		case callerAuthor:
 			if !graphstore.ProvesAuthor(actor.Recorded()) {
+				writeError(w, r, rule.Refusal, ruleRefusalMessage(rule.Refusal))
+				return
+			}
+		case callerAccessAccount:
+			if !s.isAccessAccount(actor) {
 				writeError(w, r, rule.Refusal, ruleRefusalMessage(rule.Refusal))
 				return
 			}
@@ -642,8 +660,6 @@ func bearerRefusalMessage(refusal apicode.Code) string {
 	switch refusal {
 	case apicode.AcceptForbidden:
 		return "accept requires an agent bearer token"
-	case apicode.AccessAccountRequired:
-		return "this route requires a verified service account listed in DISPATCH_ACCESS_ACCOUNTS"
 	case apicode.HandoffForbidden:
 		return "a handoff is written by an agent session under a bearer token, naming itself in actor"
 	case apicode.ReplyForbidden:
@@ -652,8 +668,9 @@ func bearerRefusalMessage(refusal apicode.Code) string {
 	return "this route takes an agent's bearer token, and this request presents a person's sign-in"
 }
 
-// ruleRefusalMessage is the message of the 403 a callerResultsToken rule, a callerAuthor rule and
-// a callerFollower rule answer a caller they do not admit with, by the rule's Refusal.
+// ruleRefusalMessage is the message of the 403 a callerResultsToken rule, a callerAuthor rule, a
+// callerFollower rule and a callerAccessAccount rule answer a caller they do not admit with, by
+// the rule's Refusal.
 func ruleRefusalMessage(refusal apicode.Code) string {
 	switch refusal {
 	case apicode.ResultsScopeRequired:
@@ -662,6 +679,8 @@ func ruleRefusalMessage(refusal apicode.Code) string {
 		return "this credential names nobody, so the run it asked for would be nobody's to read: ask under a credential that names a session, a person or a workload"
 	case apicode.FollowerForbidden:
 		return "a session may follow or unfollow only itself; acting for another session needs the person scope"
+	case apicode.AccessAccountRequired:
+		return "this route requires a verified service account listed in DISPATCH_ACCESS_ACCOUNTS"
 	}
 	return "this route's caller rule does not admit this request's credential"
 }

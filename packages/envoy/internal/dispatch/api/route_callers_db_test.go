@@ -56,7 +56,7 @@ var captureCallerAnswers = flag.Bool("capture-caller-answers", false,
 const (
 	// callerAnswersBaseCommit is the commit whose product code the table was captured from, which
 	// the table names. Whoever captures it again at another base writes that base here first.
-	callerAnswersBaseCommit = "aad745bdf1a01eed457768b5b2183dbe8ab1aac8"
+	callerAnswersBaseCommit = "4c0b976615f4f347a4ac581d7e66be2b1f249dbf"
 	// callerAnswersCommand is the command that captures the table, from packages/envoy.
 	callerAnswersCommand = "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -count=1 -json " +
 		"-run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' ./internal/dispatch/api/ -args -capture-caller-answers"
@@ -533,9 +533,10 @@ var callerRefusalRules = map[string]string{
 		"SESSION_SCOPE on a route whose path names its one session and that declares no scope (withinSessionScope, on the raw path " +
 		"value); the 403 a route of auth bearer gives a caller that presents no Authorization header (requireBearerCaller, and the " +
 		"header checks of the reply, accept and handoff handlers); the 403 STEP_WRITER or ROLE_HOLDER_FORBIDDEN a Legion " +
-		"daemon's route gives a person at a browser or a credential that holds person (isIssueDaemon); and 403 " +
+		"daemon's route gives a person at a browser or a credential that holds person (isIssueDaemon); 403 " +
 		"GOING_ASKER_NAMES_NOBODY on a going request, for a credential that names no author (goingAsker, which an author's rule " +
-		"takes over).",
+		"takes over); and 403 ACCESS_ACCOUNT_REQUIRED on an access answer's route, for every credential but a verified service " +
+		"account that Deps.AccessAccounts lists (accessAnswerQuery, which the access account's rule takes over).",
 	refusalLate: "The base refuses the caller behind the project check, in a check that the late part of a caller rule takes over: " +
 		"once the body is read, for a session or an actor the body names, 403 SESSION_SCOPE on a route whose decoded body names " +
 		"the sessions it writes into (gateV2Authorities); 403 ACTOR_SESSION_MISMATCH on a Legion daemon's route or a route of the " +
@@ -629,7 +630,8 @@ func (mount callerMount) refusal(kind capturedCaller, reply callerReply, daemon 
 		return refusalLate
 	case route.Caller.Kind == callerBearer && !kind.bearer:
 		return refusalEarly
-	case route.Caller.Kind == callerAuthor && answers(route.Caller.Refusal):
+	case route.Caller.Kind == callerAuthor && answers(route.Caller.Refusal),
+		route.Caller.Kind == callerAccessAccount && answers(route.Caller.Refusal):
 		return refusalEarly
 	case route.Caller.Kind == callerResultsToken && answers(route.Caller.Refusal),
 		route.Caller.Kind == callerFollower && answers(route.Caller.Refusal):
