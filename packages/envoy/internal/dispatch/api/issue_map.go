@@ -119,7 +119,11 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 			if err := rows.Scan(&cardKey, &priority, &resolved, &source); err != nil {
 				return err
 			}
-			node := &nodes[indexes[cardKey]]
+			i, ok := indexes[cardKey]
+			if !ok {
+				return fmt.Errorf("issue map priority row names unwalked issue %q", cardKey)
+			}
+			node := &nodes[i]
 			node.Priority, node.ResolvedPriority, node.PriorityFrom = priority, resolved, source
 		}
 		return rows.Err()

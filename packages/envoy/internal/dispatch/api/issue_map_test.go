@@ -114,7 +114,7 @@ func issueMapCards(answer issueMapResponse) map[string]issueMapCard {
 	cards := map[string]issueMapCard{}
 	for _, lane := range answer.Lanes {
 		if lane.Head != nil {
-			cards[lane.Head.Key] = *lane.Head
+			cards[lane.Head.Key] = issueMapCard{issueMapHead: *lane.Head}
 		}
 		for _, card := range lane.Cards {
 			cards[card.Key] = card
@@ -129,7 +129,14 @@ func TestIssueMapAnswersTheSeed(t *testing.T) {
 	f := seedIssueMap(t)
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		t.Run(version, func(t *testing.T) {
-			answer := readIssueMap(t, f.handler, version, f.keys["R"])
+			response := dispatchRequest(t, f.handler, http.MethodGet, version+"/issues/"+f.keys["R"]+"/map", nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("read seed map: %d %s", response.Code, response.Body.String())
+			}
+			if err := issueMapSeedJSONKeys(response.Body.Bytes(), f.keys["B"]); err != nil {
+				t.Fatal(err)
+			}
+			answer := decodeBody[issueMapResponse](t, response)
 			if len(answer.Lanes) != 3 {
 				t.Fatalf("lanes=%+v", answer.Lanes)
 			}
@@ -140,13 +147,10 @@ func TestIssueMapAnswersTheSeed(t *testing.T) {
 			if b.Head == nil || b.Head.Key != f.keys["B"] || c.Head == nil || c.Head.Key != f.keys["C"] {
 				t.Fatalf("heads: B=%+v C=%+v", b.Head, c.Head)
 			}
-			if b.Head.Column != nil || c.Head.Column != nil {
-				t.Error("lane head has a column")
-			}
-			if len(b.Cards) != 2 || b.Cards[0].Key != f.keys["B1"] || b.Cards[1].Key != f.keys["B2"] || b.Cards[0].Column == nil || b.Cards[1].Column == nil || *b.Cards[0].Column != 0 || *b.Cards[1].Column != 1 {
+			if len(b.Cards) != 2 || b.Cards[0].Key != f.keys["B1"] || b.Cards[1].Key != f.keys["B2"] || b.Cards[0].Column != 0 || b.Cards[1].Column != 1 {
 				t.Errorf("B cards=%+v", b.Cards)
 			}
-			if len(c.Cards) != 1 || c.Cards[0].Key != f.keys["C1"] || c.Cards[0].Column == nil || *c.Cards[0].Column != 0 {
+			if len(c.Cards) != 1 || c.Cards[0].Key != f.keys["C1"] || c.Cards[0].Column != 0 {
 				t.Errorf("C cards=%+v", c.Cards)
 			}
 			want := []issueMapArrow{{From: f.keys["B1"], To: f.keys["B2"], Links: 1}, {From: f.keys["B2"], To: f.keys["C1"], Links: 1}}
@@ -290,13 +294,13 @@ func TestIssueMapLoops(t *testing.T) {
 							}
 						}
 						slices.Sort(group)
-						if card.Column == nil || *card.Column != 0 || !slices.Equal(card.Group, group) {
+						if card.Column != 0 || !slices.Equal(card.Group, group) {
 							t.Errorf("%s card=%+v want group=%v column=0", name, card, group)
 						}
 					}
 					if withT {
 						card := cards[f.keys["T"]]
-						if card.Column == nil || *card.Column != 1 || len(card.Group) != 0 {
+						if card.Column != 1 || len(card.Group) != 0 {
 							t.Errorf("dependent card=%+v", card)
 						}
 					}
@@ -496,7 +500,7 @@ func (mapReadChangeTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, dat
 }
 
 func (mapReadChangeTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-func (mapReadChangeTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+func (mapReadChangeTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
 
 // A reparent between the walk and the remaining reads must not pair the old tree with its new
 // inherited priority and links. Every field of one answer must come from one database snapshot.
@@ -605,5 +609,157 @@ func TestIssueMapCrossProjectTreeAndAncestorBlockers(t *testing.T) {
 		if !reflect.DeepEqual(answer.Outside, want) {
 			t.Errorf("%s ancestor blockers=%+v want=%+v", version, answer.Outside, want)
 		}
+	}
+}
+
+type mapUnexpectedPriorityTracer struct{ mapReadChangeTracer }
+
+func (mapUnexpectedPriorityTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		if query.SQL == issueMapPrioritiesStatement {
+			query.SQL += ` union all select 'MAP-999999', null::integer, null::integer, null::text`
+		}
+	}
+	return ctx
+}
+
+// A priority row for a key absent from the walk is an invariant error, not permission to
+// overwrite the first node through the zero value of a failed map lookup.
+func TestIssueMapRefusesAPriorityForAnUnwalkedIssue(t *testing.T) {
+	t.Parallel()
+	f := newIssueMapFixtureWithOptions(t, testServerOptions{tracer: mapUnexpectedPriorityTracer{}})
+	root := f.create(t, "R", "", "")
+	f.create(t, "A", "R", "")
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		response := dispatchRequest(t, f.handler, http.MethodGet, version+"/issues/"+root+"/map", nil, "alice")
+		if response.Code != http.StatusInternalServerError {
+			t.Errorf("%s: unexpected priority row answered %d, want 500: %s", version, response.Code, response.Body.String())
+		}
+	}
+}
+
+func issueMapJSONKeysError(what string, object map[string]json.RawMessage, want ...string) error {
+	got := make([]string, 0, len(object))
+	for key := range object {
+		got = append(got, key)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		return fmt.Errorf("%s keys=%v, want=%v", what, got, want)
+	}
+	return nil
+}
+
+// The seed has no grouped cards or too_many. Exactly one card is claimed.
+func issueMapSeedJSONKeys(body []byte, claimed string) error {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(body, &object); err != nil {
+		return err
+	}
+	if err := issueMapJSONKeysError("top", object, "lanes", "arrows", "outside"); err != nil {
+		return err
+	}
+	var answer struct {
+		Lanes   []map[string]json.RawMessage `json:"lanes"`
+		Arrows  []map[string]json.RawMessage `json:"arrows"`
+		Outside []map[string]json.RawMessage `json:"outside"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return err
+	}
+	if len(answer.Lanes) == 0 || len(answer.Arrows) == 0 || len(answer.Outside) == 0 {
+		return fmt.Errorf("seed JSON keys check needs nonempty lanes, arrows and outside")
+	}
+	checkCard := func(card map[string]json.RawMessage, head bool) error {
+		var key string
+		if err := json.Unmarshal(card["key"], &key); err != nil {
+			return err
+		}
+		want := []string{"key", "title", "status", "priority", "resolved_priority", "priority_from", "subtree_done", "subtree_total", "active_at"}
+		if !head {
+			want = append(want, "column")
+		}
+		if key == claimed {
+			want = append(want, "claim")
+		}
+		return issueMapJSONKeysError("card "+key, card, want...)
+	}
+	for _, lane := range answer.Lanes {
+		if err := issueMapJSONKeysError("lane", lane, "head", "cards"); err != nil {
+			return err
+		}
+		var head map[string]json.RawMessage
+		if err := json.Unmarshal(lane["head"], &head); err != nil {
+			return err
+		}
+		if head != nil {
+			if err := checkCard(head, true); err != nil {
+				return err
+			}
+		}
+		var cards []map[string]json.RawMessage
+		if err := json.Unmarshal(lane["cards"], &cards); err != nil {
+			return err
+		}
+		for _, card := range cards {
+			if err := checkCard(card, false); err != nil {
+				return err
+			}
+		}
+	}
+	for _, arrow := range answer.Arrows {
+		if err := issueMapJSONKeysError("arrow", arrow, "from", "to", "links"); err != nil {
+			return err
+		}
+	}
+	for _, outside := range answer.Outside {
+		if err := issueMapJSONKeysError("outside", outside, "key", "title", "status", "waited_on_by"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// This control proves unknown members are rejected at each level, not silently discarded by
+// unmarshalling the wire answer into the Go response type.
+func TestIssueMapSeedJSONKeysRejectExtraMembers(t *testing.T) {
+	t.Parallel()
+	nodes, links, outside, _ := mapSeed()
+	body, err := json.Marshal(layoutIssueMap("R", nodes, links, outside))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := issueMapSeedJSONKeys(body, "B2"); err != nil {
+		t.Fatalf("unchanged seed: %v", err)
+	}
+	for _, level := range []string{"top", "lane", "head", "card", "arrow", "outside"} {
+		t.Run(level, func(t *testing.T) {
+			var payload map[string]any
+			if err := json.Unmarshal(body, &payload); err != nil {
+				t.Fatal(err)
+			}
+			object := payload
+			switch level {
+			case "lane":
+				object = payload["lanes"].([]any)[0].(map[string]any)
+			case "head":
+				object = payload["lanes"].([]any)[1].(map[string]any)["head"].(map[string]any)
+			case "card":
+				object = payload["lanes"].([]any)[0].(map[string]any)["cards"].([]any)[0].(map[string]any)
+			case "arrow":
+				object = payload["arrows"].([]any)[0].(map[string]any)
+			case "outside":
+				object = payload["outside"].([]any)[0].(map[string]any)
+			}
+			object["unexpected"] = true
+			changed, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := issueMapSeedJSONKeys(changed, "B2"); err == nil {
+				t.Fatal("seed keys check accepted an extra member")
+			}
+		})
 	}
 }

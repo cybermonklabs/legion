@@ -26537,6 +26537,63 @@
           "priority_from",
           "subtree_done",
           "subtree_total",
+          "active_at",
+          "column"
+        ],
+        "type": "object"
+      },
+      "IssueMapHead": {
+        "properties": {
+          "active_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "claim": {
+            "$ref": "#/components/schemas/IssueClaim"
+          },
+          "key": {
+            "type": "string"
+          },
+          "priority": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "priority_from": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "resolved_priority": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "subtree_done": {
+            "type": "integer"
+          },
+          "subtree_total": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "status",
+          "priority",
+          "resolved_priority",
+          "priority_from",
+          "subtree_done",
+          "subtree_total",
           "active_at"
         ],
         "type": "object"
@@ -26555,7 +26612,7 @@
           "head": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/IssueMapCard"
+                "$ref": "#/components/schemas/IssueMapHead"
               },
               {
                 "type": "null"

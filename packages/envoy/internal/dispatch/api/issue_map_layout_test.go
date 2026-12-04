@@ -20,18 +20,17 @@ var mapSeedTime = time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
 func mapAt(minutes int) time.Time { return mapSeedTime.Add(time.Duration(minutes) * time.Minute) }
 
 // mapLaneShapes writes each lane as its head's key ("-" for none), a colon, then each card as
-// key@column, with the card's group in braces. A head with a column, or a lane card without one,
-// shows it, so a wrong one fails the comparison by name.
+// key@column, with the card's group in braces.
 func mapLaneShapes(lanes []issueMapLane) []string {
 	shapes := make([]string, 0, len(lanes))
 	for _, lane := range lanes {
 		head := "-"
 		if lane.Head != nil {
-			head = lane.Head.Key + mapColumnShape(lane.Head.Column, "")
+			head = lane.Head.Key
 		}
 		parts := []string{head + ":"}
 		for _, card := range lane.Cards {
-			part := card.Key + mapColumnShape(card.Column, "@none")
+			part := card.Key + "@" + strconv.Itoa(card.Column)
 			if len(card.Group) > 0 {
 				part += "{" + strings.Join(card.Group, ",") + "}"
 			}
@@ -42,20 +41,13 @@ func mapLaneShapes(lanes []issueMapLane) []string {
 	return shapes
 }
 
-func mapColumnShape(column *int, none string) string {
-	if column == nil {
-		return none
-	}
-	return "@" + strconv.Itoa(*column)
-}
-
 // mapCard is the drawn card of key, a head or a lane's card, and fails the test when the map
 // draws none.
 func mapCard(t *testing.T, answer issueMapResponse, key string) issueMapCard {
 	t.Helper()
 	for _, lane := range answer.Lanes {
 		if lane.Head != nil && lane.Head.Key == key {
-			return *lane.Head
+			return issueMapCard{issueMapHead: *lane.Head}
 		}
 		for _, card := range lane.Cards {
 			if card.Key == key {
@@ -298,31 +290,31 @@ func TestLayoutIssueMapOutsideSibling(t *testing.T) {
 	requireMapLanes(t, answer, "-: A@0", "B: B1@0")
 }
 
-// Lanes follow their heads' board ranks, from any project, then their keys, so ROADMAP-9 stands
-// before ROADMAP-10. In one column the cards stand by resolved priority, P0 first and none last,
+// Lanes follow their heads' board ranks, from any project, then their keys, so ACME-9 stands
+// before ACME-10. In one column the cards stand by resolved priority, P0 first and none last,
 // then by rank, then by key, and a later column stands after them whatever its priority. With
 // every child a head, no lane has no head.
 func TestLayoutIssueMapOrder(t *testing.T) {
 	t.Parallel()
 	nodes := []issueMapNode{
-		{Key: "ROADMAP-10", Parent: "R", Title: "Ten", Status: "todo", Rank: "b"},
+		{Key: "ACME-10", Parent: "R", Title: "Ten", Status: "todo", Rank: "b"},
 		{Key: "OTHER-1", Parent: "R", Title: "Other", Status: "todo", Rank: "b"},
-		{Key: "ROADMAP-9", Parent: "R", Title: "Nine", Status: "todo", Rank: "a"},
-		{Key: "T1", Parent: "ROADMAP-10", Title: "T1", Status: "todo", Rank: "a"},
+		{Key: "ACME-9", Parent: "R", Title: "Nine", Status: "todo", Rank: "a"},
+		{Key: "T1", Parent: "ACME-10", Title: "T1", Status: "todo", Rank: "a"},
 		{Key: "O1", Parent: "OTHER-1", Title: "O1", Status: "todo", Rank: "a"},
-		{Key: "W1", Parent: "ROADMAP-9", Title: "W1", Status: "todo", ResolvedPriority: new(2), Rank: "m"},
-		{Key: "W2", Parent: "ROADMAP-9", Title: "W2", Status: "todo", Rank: "a"},
-		{Key: "W3", Parent: "ROADMAP-9", Title: "W3", Status: "todo", ResolvedPriority: new(0), Rank: "z"},
-		{Key: "W5", Parent: "ROADMAP-9", Title: "W5", Status: "todo", Priority: new(2), ResolvedPriority: new(2), Rank: "c"},
-		{Key: "W4", Parent: "ROADMAP-9", Title: "W4", Status: "todo", ResolvedPriority: new(2), Rank: "c"},
-		{Key: "W6", Parent: "ROADMAP-9", Title: "W6", Status: "todo", Priority: new(0), ResolvedPriority: new(0), Rank: "a"},
+		{Key: "W1", Parent: "ACME-9", Title: "W1", Status: "todo", ResolvedPriority: new(2), Rank: "m"},
+		{Key: "W2", Parent: "ACME-9", Title: "W2", Status: "todo", Rank: "a"},
+		{Key: "W3", Parent: "ACME-9", Title: "W3", Status: "todo", ResolvedPriority: new(0), Rank: "z"},
+		{Key: "W5", Parent: "ACME-9", Title: "W5", Status: "todo", Priority: new(2), ResolvedPriority: new(2), Rank: "c"},
+		{Key: "W4", Parent: "ACME-9", Title: "W4", Status: "todo", ResolvedPriority: new(2), Rank: "c"},
+		{Key: "W6", Parent: "ACME-9", Title: "W6", Status: "todo", Priority: new(0), ResolvedPriority: new(0), Rank: "a"},
 	}
 	links := []issueMapLink{{Waiter: "W6", Target: "W2"}}
 	answer := layoutIssueMap("R", nodes, links, nil)
 	requireMapLanes(t, answer,
-		"ROADMAP-9: W3@0 W4@0 W5@0 W1@0 W2@0 W6@1",
-		"OTHER-1: O1@0",
-		"ROADMAP-10: T1@0")
+		"ACME-9: W3@0 W4@0 W5@0 W1@0 W2@0 W6@1",
+		"ACME-10: T1@0",
+		"OTHER-1: O1@0")
 }
 
 // mapWideTree is R with one child H and grandchildren under H, so that drawn cards count H and
@@ -362,4 +354,67 @@ func TestLayoutIssueMapTooMany(t *testing.T) {
 	if strings.Contains(string(encoded), `"too_many"`) {
 		t.Fatalf("the answer for 200 cards names too_many: %s", encoded)
 	}
+}
+
+// A lane card's zero-value column is the first column, never an absent layout instruction.
+func TestLayoutIssueMapLaneCardAlwaysEncodesColumn(t *testing.T) {
+	t.Parallel()
+	encoded, err := json.Marshal(issueMapCard{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if string(fields["column"]) != "0" {
+		t.Fatalf("lane card omits its first column: %s", encoded)
+	}
+}
+
+// A dependent waits for its latest prerequisite, not the first link the layout reads.
+func TestLayoutIssueMapFanInUsesLatestColumn(t *testing.T) {
+	t.Parallel()
+	for _, reverse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reversed_links=%t", reverse), func(t *testing.T) {
+			nodes := []issueMapNode{
+				{Key: "A", Parent: "R", Rank: "a"},
+				{Key: "B", Parent: "R", Rank: "b"},
+				{Key: "C", Parent: "R", Rank: "c"},
+				{Key: "D", Parent: "R", Rank: "d"},
+			}
+			links := []issueMapLink{
+				{Waiter: "B", Target: "A"},
+				{Waiter: "C", Target: "B"},
+				{Waiter: "D", Target: "A"},
+				{Waiter: "D", Target: "C"},
+			}
+			if reverse {
+				slices.Reverse(links)
+			}
+			answer := layoutIssueMap("R", nodes, links, nil)
+			requireMapLanes(t, answer, "-: A@0 B@1 C@2 D@3")
+			requireMapArrows(t, answer,
+				issueMapArrow{From: "A", To: "B", Links: 1},
+				issueMapArrow{From: "A", To: "D", Links: 1},
+				issueMapArrow{From: "B", To: "C", Links: 1},
+				issueMapArrow{From: "C", To: "D", Links: 1})
+		})
+	}
+}
+
+// An incoming prerequisite moves every member of a loop, including members with no direct link.
+func TestLayoutIssueMapLoopFollowsItsPrerequisite(t *testing.T) {
+	t.Parallel()
+	nodes, links := mapLoopSeed()
+	nodes = append(nodes, issueMapNode{Key: "A", Parent: "L", Rank: "a"})
+	links = append(links, issueMapLink{Waiter: "p1", Target: "A"})
+	answer := layoutIssueMap("R2", nodes, links, nil)
+	requireMapLanes(t, answer, "L: A@0 P@1{Q,S} Q@1{P,S} S@1{P,Q}")
+	requireMapArrows(t, answer,
+		issueMapArrow{From: "A", To: "P", Links: 1},
+		issueMapArrow{From: "P", To: "Q", Links: 1},
+		issueMapArrow{From: "P", To: "S", Links: 1},
+		issueMapArrow{From: "Q", To: "P", Links: 1},
+		issueMapArrow{From: "S", To: "Q", Links: 1})
 }

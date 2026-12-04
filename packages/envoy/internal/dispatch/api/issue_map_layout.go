@@ -56,15 +56,14 @@ type issueMapResponse struct {
 // issueMapLane is a child with children of its own, at Head, and the cards of its children; the
 // first lane's Head is null and its cards are the children that have no children.
 type issueMapLane struct {
-	Head  *issueMapCard  `json:"head"`
+	Head  *issueMapHead  `json:"head"`
 	Cards []issueMapCard `json:"cards"`
 }
 
-// issueMapCard is a drawn card. SubtreeDone, SubtreeTotal and ActiveAt are the values the issue
-// read gives a child (model.IssueChild): its subtree, itself included, every status. Column is
-// the card's dependency step in its lane, absent on a head. Group is absent unless the card
-// waits on other cards of its lane in a loop: it then names the loop's other cards, by key.
-type issueMapCard struct {
+// issueMapHead is a lane's head and the common fields of every drawn card. SubtreeDone,
+// SubtreeTotal and ActiveAt are the values the issue read gives a child (model.IssueChild):
+// its subtree, itself included, every status.
+type issueMapHead struct {
 	Key              string            `json:"key"`
 	Title            string            `json:"title"`
 	Status           string            `json:"status"`
@@ -75,8 +74,14 @@ type issueMapCard struct {
 	SubtreeTotal     int               `json:"subtree_total"`
 	ActiveAt         time.Time         `json:"active_at"`
 	Claim            *model.IssueClaim `json:"claim,omitempty"`
-	Column           *int              `json:"column,omitempty"`
-	Group            []string          `json:"group,omitempty"`
+}
+
+// issueMapCard stands in a dependency column of its lane. Group is absent unless the card
+// waits on other cards of its lane in a loop: it then names the loop's other cards, by key.
+type issueMapCard struct {
+	issueMapHead
+	Column int      `json:"column"`
+	Group  []string `json:"group,omitempty"`
 }
 
 // issueMapArrow runs from a card to a card that waits on it. Links counts the blocked-by links
@@ -151,8 +156,8 @@ func layoutIssueMap(root string, nodes []issueMapNode, links []issueMapLink, out
 		node := nodes[i]
 		place := places[node.Key]
 		if place.depth <= 2 {
-			card := &issueMapCard{Key: node.Key, Title: node.Title, Status: node.Status,
-				Priority: node.Priority, ResolvedPriority: node.ResolvedPriority, PriorityFrom: node.PriorityFrom, Claim: node.Claim}
+			card := &issueMapCard{issueMapHead: issueMapHead{Key: node.Key, Title: node.Title, Status: node.Status,
+				Priority: node.Priority, ResolvedPriority: node.ResolvedPriority, PriorityFrom: node.PriorityFrom, Claim: node.Claim}}
 			cards[node.Key], ranks[node.Key] = card, node.Rank
 			if place.depth == 1 {
 				children = append(children, node.Key)
@@ -187,7 +192,7 @@ func layoutIssueMap(root string, nodes []issueMapNode, links []issueMapLink, out
 	for key, lane := range laneCards {
 		placeIssueMapColumns(lane, laneArrows[key])
 		slices.SortFunc(lane, func(a, b *issueMapCard) int {
-			return cmp.Or(cmp.Compare(*a.Column, *b.Column),
+			return cmp.Or(cmp.Compare(a.Column, b.Column),
 				compareIssueMapPriorities(a.ResolvedPriority, b.ResolvedPriority),
 				cmp.Compare(ranks[a.Key], ranks[b.Key]),
 				cmp.Compare(a.Key, b.Key))
@@ -199,7 +204,7 @@ func layoutIssueMap(root string, nodes []issueMapNode, links []issueMapLink, out
 	}
 	slices.SortFunc(heads, func(a, b string) int { return cmp.Or(cmp.Compare(ranks[a], ranks[b]), cmp.Compare(a, b)) })
 	for _, head := range heads {
-		answer.Lanes = append(answer.Lanes, issueMapLane{Head: cards[head], Cards: derefIssueMapCards(laneCards[head])})
+		answer.Lanes = append(answer.Lanes, issueMapLane{Head: &cards[head].issueMapHead, Cards: derefIssueMapCards(laneCards[head])})
 	}
 	return answer
 }
@@ -326,7 +331,7 @@ func placeIssueMapColumns(lane []*issueMapCard, arrows []issueMapArrow) {
 			}
 		}
 		for _, card := range members {
-			lane[card].Column = new(columns[c])
+			lane[card].Column = columns[c]
 			if len(members) < 2 {
 				continue
 			}
