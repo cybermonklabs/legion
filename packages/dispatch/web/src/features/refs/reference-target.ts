@@ -1034,12 +1034,10 @@ export function useReferenceTarget(
       break;
   }
   // The tree is the reading Go made of this text, and where there is one nothing here parses
-  // markdown. An answer that carries none still has a title: a server that has not rolled yet,
-  // or any caller that did not ask for trees, answers the markdown alone, and a deploy serving
-  // two builds has a dashboard reading both at once. `useMarkdownHeadline` reads the fallback
-  // only where `tree` is undefined, so a stored text that came with its tree is still parsed
-  // nowhere (`e2e/parse-count.e2e.ts`). The title reads none of the references in it, so each
-  // `dispatch://` one reads as its short form with either reading (`TITLE_NAMING`).
+  // markdown. `useMarkdownHeadline` (`features/refs/display-reading.ts`) owns the tree-or-
+  // markdown choice and any missing-tree fallback, so a stored text that came with its tree is
+  // parsed nowhere (`e2e/parse-count.e2e.ts`). The title reads none of the references in it, so
+  // each `dispatch://` one reads as its short form with either reading (`TITLE_NAMING`).
   const headline = useMarkdownHeadline(authoredTree, linkTitleMax(route), authored, TITLE_NAMING);
   const post =
     kind === "comment" ? comment?.comment : kind === "message" ? message?.message : undefined;

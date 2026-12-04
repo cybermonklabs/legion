@@ -54,9 +54,9 @@ import { ACTOR, documentReading, type TreeContext } from "./target-naming";
  * conversation for an ask, a comment and a message, and the one batched reference read for every
  * other block, whose `name` for a block is that block's stored excerpt. No document's text is
  * read, and no request is made per node. Where the read sends the server's reading of those
- * words beside them - every one of these reads does, a result's (`observed_tree`) included,
- * though a server of the build before sends none for a result - the draft keeps it with the
- * record the words are, which is what the row draws (`TreeNode.tree`).
+ * words beside them - every one of these reads does, a result's (`observed_tree`) included -
+ * the draft keeps it with the record the words are, which is what the row draws
+ * (`TreeNode.tree`); `features/refs/display-reading.ts` handles any missing-tree fallback.
  *
  * The tree is the issue's conversation and what it revealed: a document, an artifact and a
  * handoff are nodes of the issue and not of its conversation, so no builder here drafts one. A
@@ -813,10 +813,10 @@ function requirementGaps(
  * (`CheckBlock` carries none), so its placement is the block's own pointer, below.
  *
  * A result is drawn from the server's reading of its observed text (`observed_tree`) where the
- * read carries one, so the page parses no result's text; only from a server that sends none, a
- * build before it, is that text parsed from its stored markdown (`storedReading`). Its node names
- * no `source`: a result is no record the reference graph indexes a text under (`TextSource`), so
- * a `#id` in its observed text declares nothing.
+ * read carries one, so the page parses no result's text; `features/refs/display-reading.ts`
+ * handles any missing-tree fallback. Its node names no `source`: a result is no record the
+ * reference graph indexes a text under (`TextSource`), so a `#id` in its observed text declares
+ * nothing.
  */
 function addChecks(drafts: Map<string, Draft>, reads: IssueTreeReads, context: TreeContext): void {
   for (const check of reads.results?.checks ?? []) {

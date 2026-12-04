@@ -8,9 +8,9 @@ import type { TextSource } from "../refs/text-references";
  * The reading of a decision's heading, taken from the tree Go read its text into: a decision's
  * text runs from its own heading to the end of its section (`api/decisions.go`'s
  * `decisionSections`), so the first heading of that tree is the decision's heading, and a view
- * draws it from there rather than parsing the heading's markdown in the page. `undefined` where
- * the answer carried no reading - a pod of the build before this one during a rolling deploy -
- * and the heading is then parsed as every view falls back to parsing.
+ * draws it from there rather than parsing the heading's markdown in the page. Returns `undefined`
+ * where the answer carried no reading; `features/refs/display-reading.ts` handles the
+ * missing-tree fallback.
  */
 export function decisionHeadingTree(
   decision: Pick<Decision, "text_tree">

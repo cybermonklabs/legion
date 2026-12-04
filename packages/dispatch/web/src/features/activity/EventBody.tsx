@@ -30,8 +30,8 @@ export function isAskEvent(event: DispatchEvent): event is AskEvent {
 /** The tree of one stored text an event's payload carries, by that text's path in the envelope
  *  (`payload.body`, `payload.resolution.reason`). A payload keeps the shape every reader of the
  *  message bus knows, so its trees ride beside it in `trees` rather than on it
- *  (`api/event_trees.go`); a frame from a Dispatch older than the map carries none, and the
- *  body then renders as its own literal text. */
+ *  (`api/event_trees.go`); `features/refs/display-reading.ts` handles any missing-tree
+ *  fallback. */
 function payloadTree(event: DispatchEvent, path: string): DisplayTree | undefined {
   return event.trees?.[path];
 }
@@ -99,9 +99,8 @@ function AskEventBody({
                     {index === 0 ? null : ", "}
                     {/* A label the replaced answer chose is drawn from its own tree, which the
                         event carries by the label's place in that answer's list: it can name an
-                        option the ask no longer holds. Only a server older than those trees
-                        sends a label with none, and the renderer then parses it, as it parses
-                        every stored text of that server's events. */}
+                        option the ask no longer holds. `features/refs/display-reading.ts`
+                        handles any missing-tree fallback. */}
                     <MarkdownBody
                       markdown={label}
                       onRendered={onRendered}
