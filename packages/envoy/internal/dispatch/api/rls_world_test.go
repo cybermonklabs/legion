@@ -245,7 +245,10 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	deps.LiveSocketClock = config.liveSocketClock
 	mux := newRecordingMux()
 	served := register(mux, t.Context(), deps)
-	served.readWorkers = &backgroundWork{}
+	// The quiet wait (awaitQuietDatabase) finds the server by its database's name and waits out its
+	// background work and its document service's; the registration counts its read workers too,
+	// which awaitWork waits for.
+	registerQuietServer(t, database, served, documents)
 	t.Cleanup(func() { waitBackgroundOf(t, served) })
 	return &rlsServer{handler: mux, served: served, deps: deps, mux: mux, database: database}
 }

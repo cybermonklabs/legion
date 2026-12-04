@@ -80,6 +80,9 @@ const (
 	RowSecuritySearchRecords RowSecurityClass = "SR"
 	// RowSecurityThroughSearchRecord (SH): through the search record the row names.
 	RowSecurityThroughSearchRecord RowSecurityClass = "SH"
+	// RowSecurityFastPath (FP): the fast path alone: an open viewer while no project is private;
+	// any other request role statement reads and writes no row.
+	RowSecurityFastPath RowSecurityClass = "FP"
 	// RowSecurityNoPrivilege (X): no policy, row security off, and no privilege for dispatch_app,
 	// which the role migration revokes: the old build's deployment-wide coverage counters, and the
 	// tables of every project's rows that only the system pool touches in this release.
@@ -178,7 +181,6 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"user_issue_state":        {RowSecurityIssue, reasonThroughIssue},
 	"pull_request_heads":      {RowSecurityIssue, "the issue it names (issue_key), else the repository rule (dispatch_repo_visible)"},
 	"search_coverage_issues":  {RowSecurityIssue, "the issue its key names, under the row security of issues"},
-	"priority_members":        {RowSecurityIssue, reasonThroughIssue},
 
 	// L: two issues.
 	"issue_links": {RowSecurityTwoIssues, "both issues it names (issue_key and target_key), each under the row security of issues"},
@@ -308,11 +310,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"commit_holds":               {RowSecurityRepositories, reasonRepository},
 	"deploys":                    {RowSecurityRepositories, reasonRepository},
 	"merge_window_merge_groups":  {RowSecurityRepositories, reasonRepository},
-	"merge_window_passes":        {RowSecurityRepositories, reasonRepository},
-	"merge_window_post_attempts": {RowSecurityRepositories, reasonRepository},
 	"merge_window_repositories":  {RowSecurityRepositories, reasonRepository},
-	"merge_window_verdicts":      {RowSecurityRepositories, reasonRepository},
-	"pull_request_link_reads":    {RowSecurityRepositories, reasonRepository},
 	"pull_request_reviews":       {RowSecurityRepositories, reasonRepository},
 	"pull_request_window_checks": {RowSecurityRepositories, reasonRepository},
 	"pull_request_window_facts":  {RowSecurityRepositories, reasonRepository},
@@ -322,6 +320,9 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"pull_request_reads_owed": {RowSecurityRepositories, reasonPullRequest},
 	"pull_request_attribution_moves": {RowSecurityRepositories, "each issue it names (from_key, to_key), through dispatch_issue_visible, so a viewer who sees one of the two does not read the other's key; " +
 		"a row that names no issue passes the repository rule on repo (dispatch_repo_visible)"},
+	"pull_request_link_reads": {RowSecurityRepositories, "the repository rule on repo (dispatch_repo_visible), or the rule of its pull request (dispatch_pull_request_visible): " +
+		"a read of a pull request owed the merge window, which names no issue; an issue write that changes the issue's links owes it under the request role " +
+		"whether the pull request's head row is hidden from the viewer or missing, and a results read's head write owes it for a head row the viewer passes"},
 
 	// SR: search records.
 	"search_records": {RowSecuritySearchRecords, "the words a viewer searched for and the projects its filters named: the viewer who made it alone " +
@@ -332,6 +333,12 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 
 	// SH: through a search record.
 	"search_opened_hits": {RowSecurityThroughSearchRecord, "the search record it names, under the row security of search_records (dispatch_search_record_id_visible)"},
+
+	// FP: the fast path alone.
+	"priority_members": {RowSecurityFastPath, "the stored `advances` membership, computed as the owner over every issue (priority_members_recompute): " +
+		"a visible issue that takes a priority only through an issue above it the viewer does not see is no member in the walk that viewer reads, " +
+		"and a policy on the member's own issue would show its row and so tell the viewer that a hidden issue advances the priority; " +
+		"the priorities read reads it only on the fast path (api's readPriorities, model.Viewer.ReadsEveryRow) and walks the issues otherwise"},
 
 	// N: no policy.
 	"people":                          {RowSecurityNone, reasonMachinery},
@@ -393,5 +400,8 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"search_coverage_filled":          {RowSecurityNoPrivilege, reasonMainCoverage},
 	"search_items":                    {RowSecurityNoPrivilege, "holds searchable text of every project, written only on the system pool by the search items worker and fill (store.DrainSearchItemsQueue, store.FillSearchItems) and read by nothing in this release; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's text through it"},
 	"pull_request_closes":             {RowSecurityNoPrivilege, "holds the stale pull request close pass's attempts on the pull requests of every project's issues (repo, number, issue_key), read and written only on the system pool by the closer (prclose) and the boot's repository rename pass (store.RewriteRenamedRepositories); dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's issue or repository through it"},
+	"merge_window_verdicts":           {RowSecurityNoPrivilege, "holds the merge-window check run Dispatch last posted to each head of every project's repositories (repo, head_sha, its conclusion and title), read and written only on the system pool by the merge window's evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's repository or verdict through it"},
+	"merge_window_passes":             {RowSecurityNoPrivilege, "holds the merge window evaluator's pass over each repository of every project (repo, the fingerprints of the inputs it completed and has pending, its retry), read and written only on the system pool by the evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's repository through it"},
+	"merge_window_post_attempts":      {RowSecurityNoPrivilege, "holds the merge window evaluator's tries to post a check run, by installation, with the repository and head of every project's pull request each posted to, read and written only on the system pool by the evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it or on its identity sequence (the role migration revokes both), so no request can read a private project's repository or head through it"},
 	"search_coverage_project_filled":  {RowSecurityNone, "the fill marker of the search coverage counts by project: one row, the moment the fill ended, with no project column for a predicate to read"},
 }

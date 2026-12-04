@@ -2826,10 +2826,11 @@ So a statement sent past the settings, on a bare connection of the request pool,
 The two builds of a release share these names ("Two builds at once", above).
 
 **The role, `dispatch_app`.**
-Migration `20261203163700_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
+Migration `20261203222853_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
 So the login may `set role dispatch_app`, and never holds the role's privileges as its own.
 The role reads and writes every table and uses every sequence of schema `public`, and default privileges give it the same on each table and sequence a later migration makes.
 It holds no privilege on `search_coverage_counts`, `search_coverage_deltas` and `search_coverage_filled`, nor on the deltas' sequence — they count every project, and only the release before this one uses them (`20261128230939`, below) — nor on `search_items`, which holds searchable text of every project, is written only on the system pool, and is read by nothing in this release (`20261201082431`), nor on `pull_request_closes` or its identity sequence, which hold the close pass's attempts on the pull requests of every project's issues and are read and written only on the system pool, by the closer (`prclose`) and the boot's repository rename pass (`20261202061244`).
+Nor does it hold one on the merge window evaluator's tables, `merge_window_verdicts`, `merge_window_passes` and `merge_window_post_attempts`, or on the last one's identity sequence, which hold the check runs posted to, the passes judged over and the posts tried on the heads of every project's repositories and are read and written only on the system pool, by the evaluator (`mergewindow.Run`, `20261129143843` and `20261129191113`).
 The migrating login needs `CREATEROLE`, which production's `dispatch` login holds as a Cloud SQL built-in user, a member of `cloudsqlsuperuser` (`infra/gcp/dispatch_cloud.go` creates it with `sql.NewUser` and no user type); on PostgreSQL 16 and later such a login holds `ADMIN` on a role it makes, and may grant it to itself.
 No down migration and no test drops the role, and the release before this one never takes it, so a rollback is an image rollback.
 The census does not read what the migration's `do` block, `grant`, `revoke` and `alter default privileges` change, so it exempts no pending migration after it from `CensusTableLimit` (`internal/pgmigrate`): after it, a catalog-only change, a concurrent index build and a bounded write of a table above that limit are each refused on size ("Pre-deploy census", below).
@@ -2886,8 +2887,10 @@ A session group's membership of that same session, which puts itself in a group 
 Where a group write decides on that membership, it reads it as the owner too (`delivery`'s `holdsActor` and `refuseHeldSessions`), so the session takes itself out, renames a group that holds only itself, and is refused `409 SESSION_IN_GROUP` where another group holds it.
 The title rule reads that session's own title as the owner too, by its id alone (`delivery`'s `actorTitle`), so a write that would leave the session outside a group named its title is refused `409 SESSION_GROUP_NAME_IS_SESSION_TITLE` while a project is private, as with every project public.
 The node of the session a delivery attempt's stored row names is written the same way, once a settle of the write's own send reached it or its answer flips the attempt to sent, with that answer's `delivered_to` (`graphstore.QueueSessionRecorded`, `api`'s `queueAnsweredDelivery`).
-Before each owner section keyed on a session that the request only claims, which a shared-token or personal-token request names in its body, the write asks one test as the owner (`store.ClaimedSessionHidden`, over `store.ClaimedSessionHiddenSQL`): whether a `session_projects` pair of that session names a project the viewer does not see (`dispatch_sees_project`).
+Before each owner section keyed on a session that the request only claims, which a shared-token or personal-token request names in its body, the write asks one test as the owner (`store.ClaimedSessionHidden`, over `store.ClaimedSessionHiddenSQL`): whether the session rule hides that session from the viewer by a tie to a project the viewer does not see, or because that tie cannot be known yet.
 A session that the request's broker token proved is the viewer's own and is never hidden, and no session is hidden from an open viewer while no project is private.
+Past those guards, the test holds in three cases: a project is private and `session_projects_filled` has no row; a `session_projects` pair of that session names a project the viewer does not see (`dispatch_sees_project`); or the session has no pair and its listener record (`route_roster_session_projects.projects`, under its id) lists such a project.
+A session tied only to projects the viewer sees, or that nothing ties to a project (no pair, and no listener record or an empty list), passes.
 Where the test holds, a group write that adds, removes or tests that session as a member, or whose title rule reads its title, answers `404 NOT_FOUND`, as for a hidden object, and changes nothing (`delivery.ErrSessionHidden`).
 A write that only records that session as its actor answers as for a session that no row holds: it writes the session's node with `do nothing` and the facts of what it makes, such as `authored_by`, and leaves the session's title as it is (`events_session_title`).
 A stale document's links that its version no longer holds are retracted by one statement that reads them itself (`graphstore.UnheldLinks`).
@@ -2976,25 +2979,31 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
   `search_opened_hits` (class SH) follows the record it names (`dispatch_search_record_id_visible`), so a hit opened on another viewer's record, while a project is private, answers as one on a record no search has.
   The read route reads both tables as the owner under its own rule (`searchRecordSeenSQL`), and the sweep deletes on the system pool.
 
-- `20261202101357_row_security_merge_window_verdicts` gives `merge_window_verdicts`, `merge_window_passes`, `merge_window_post_attempts` and `pull_request_link_reads` (class R-repo) the repository policy of `20261130162054_row_security_merge_window`, with catalog-only statements as above.
-  An issue write that changes its links writes `pull_request_link_reads` on the request pool (`delivery.Attributor.QueueLinkedReads`), so it writes the rows of the repositories its viewer sees.
-
 - `20261202101359_row_security_spec_check_run_reads` gives `spec_check_run_reads` (class P) the project policy of `spec_check_results`, with catalog-only statements as above.
 
 - `20261202101400_row_security_legion_facts` gives a project policy (class P) to `issue_facts` and `issue_filings`, with catalog-only statements as above.
   `issue_facts_cursor`, `issue_facts_computed` and `delivery_changes_pending` hold no content of a project and stay class N.
 
-- `20261203101735_row_security_priority_members` gives `priority_members` (class I) the issue policy of `issue_external_links`, with catalog-only statements as above, so the priorities read on the request pool reads only the memberships of the issues its viewer sees.
-  It replaces `priority_members_recompute`, which the deferred triggers on `issues` and `priority_tuples` call at the commit of each write, as `security definer`, so a request's write keeps the membership that an ancestor issue its viewer does not see gives; `create or replace function` writes the catalog alone.
-  `priority_members_fill` holds no content of a project and stays class N.
-
 - `20261202234015_limited_member_own_writes` makes `delivery_change_log`, the function each Delivery table's trigger calls to write the change log's row of its write, `security definer`, so a limited member's write of a session group or of the delivery settings, which names no repository, commits; and its `alter policy` lets `projects`' policy admit, in `using` and `with check`, a row whose `owner` is the viewer's person and which is public or met through the person's browser, as `access.VisibleProjectsSQL` admits a project, so a limited member's create of a project of her own commits, while an agent credential still reads no private project its list does not name.
 
 - `20261203094538_events_session_title_claimed` replaces `events_session_title` so that it writes no title for a claimed session that `store.ClaimedSessionHiddenSQL` hides from the request's viewer, a session that a shared-token or personal-token request names in its body and that is tied to a project the viewer does not see; `create or replace function` writes the catalog alone.
 
+- `20261203101735_row_security_priority_members` gives `priority_members` (class FP, brought by a later merge of `main`) a policy that passes every role but `dispatch_app`, and `dispatch_app` on the fast path alone, an open viewer while no project is private, with catalog-only statements as above.
+  So while a project is private no request reads a row of it: the table is computed as the owner over every issue, and it holds a pair that the walk under a viewer leaves out, a visible issue that takes a priority only through an issue above it the viewer does not see, which a policy on the member's own issue would show.
+  The priorities read sends the statement over `priority_members` only on the fast path, and walks the issues otherwise, as at a cut (`api/priority_queries.go`, `readPriorities`).
+  It replaces `priority_members_recompute`, which the deferred triggers on `issues` and `priority_tuples` call at the commit of each write, as `security definer`, so a request's write keeps the membership that an ancestor issue its viewer does not see gives; `create or replace function` writes the catalog alone.
+  `priority_members_fill` holds no content of a project and stays class N; the fill and the priorities read's check of its record run as the server's own work, on the system pool.
+
 - `20261203163628_row_security_keyed_lookups` replaces twelve id-keyed rule functions so each evaluates its visibility rule only on the row its key matches, using a scalar subquery wrapped in `coalesce(..., false)` where the key is a primary key or unique constraint and an `offset 0` barrier for `document_blocks.node_id` in `dispatch_ref_visible`, keeping every signature and cost unchanged; `create or replace function` writes the catalog alone.
 
-- `20261203163700_dispatch_app_role`, the role above, last.
+- `20261203200909_events_session_title_tied` replaces `events_session_title` so that it asks the three-arm `store.ClaimedSessionHiddenSQL`: it leaves the title of a claimed session as it is while a project is private and `session_projects_filled` has no row, where a `session_projects` pair names a project the viewer does not see, or where it has no pair and its listener record lists such a project; `create or replace function` writes the catalog alone.
+
+- `20261203222711_row_security_pull_request_link_reads` gives `pull_request_link_reads` (class R-repo, brought by a later merge of `main`) a policy, with catalog-only statements as above.
+  It holds no issue, and it passes by the repository rule or by its pull request's rule (`dispatch_pull_request_visible`), each arm for one of the writes the request role makes of it.
+  An issue write that changes the issue's links owes the read of a pull request whose head row the viewer cannot see as of one that has no head row, so the repository arm commits it as it commits a link to a pull request Dispatch has not seen.
+  A results read's head write owes the read of a head row the viewer passes, which the pull request's arm passes by the same rule.
+
+- `20261203222853_dispatch_app_role`, the role above, last.
 
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`), with its census as `<same timestamp>_<name>.census.sql`.
 The numbered versions are the sequence the set grew up with;
@@ -3969,7 +3978,7 @@ So the newest titled event keeps the title, and an event that carries no title t
 Every event of one transaction has the transaction's start as its `created_at`, and of two titled events of one session in one transaction the one inserted first keeps the title, which is the order the read it replaces took.
 Two transactions of one session that start in the same microsecond also give their events one `created_at`: the one that commits first keeps the title, where the read it replaces could name the other, and a later titled event of the session replaces either.
 The row is written in the event's own transaction, at its commit: a reader sees the new title exactly when it sees the event, and the title row is locked after every lock the transaction's statements took.
-It writes no row for a claimed session that the request's viewer may not see (`store.ClaimedSessionHiddenSQL`, migration `20261203094538_events_session_title_claimed`): a session that a shared-token or personal-token request names in its body, and that a `session_projects` pair ties to a project the viewer does not see, keeps the title it stamped itself.
+It writes no row for a claimed session that `store.ClaimedSessionHiddenSQL` hides from the request's viewer (migrations `20261203094538_events_session_title_claimed` and `20261203200909_events_session_title_tied`): a session that a shared-token or personal-token request names in its body keeps the title it stamped itself while a project is private and `session_projects_filled` has no row, where a `session_projects` pair names a project the viewer does not see, or where it has no pair and its listener record lists such a project.
 It is a trigger rather than a write in `events.Broker.Append` because a process of an earlier release over this schema, and every test that seeds events with a bare insert, write events without that code.
 A function and a trigger are the migration's only two statements, which exempts it from the census's table-size limit (`internal/pgmigrate/exempt.go`): neither reads a row of `events`.
 `create trigger` takes `SHARE ROW EXCLUSIVE` on `events`, which waits for every transaction that has inserted an event and holds new inserts back while it waits, under `pgmigrate.LockTimeout`'s five seconds a try.

@@ -20,8 +20,8 @@
 -- title stays the one the session itself stamped, and the write answers as a write of a session
 -- no row holds does. Every other event writes the row as before: a session's own write under its
 -- broker token, a claimed session tied to no project or only to projects the viewer sees, every
--- write while no project is private, and the server's own work on the system pool, which sets no
--- viewer. The body is what store's sessionTitleFunctionBody renders
+-- write of an open viewer while no project is private, and the server's own work on the system
+-- pool, which sets no viewer. The body is what store's sessionTitleFunctionBody renders
 -- (TestTheSessionTitleTriggerIsTheBodyGoRenders), security definer with search_path pinned to
 -- pg_catalog, public and every table and function named by its schema, as before
 -- (TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole).
@@ -34,7 +34,7 @@
 -- before this one runs as the owner and sets no viewer, for which the function writes the row it
 -- wrote before, so rollback is an image rollback alone.
 --
--- It names no role, so it comes before 20261203163700_dispatch_app_role.
+-- It names no role, so it comes before 20261203222853_dispatch_app_role.
 
 create or replace function public.events_session_title() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public as $$

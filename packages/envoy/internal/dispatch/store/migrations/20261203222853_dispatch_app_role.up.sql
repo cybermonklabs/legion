@@ -1,4 +1,4 @@
--- 20261203163700_dispatch_app_role.up.sql — the request role, dispatch_app, and its grants (plan D7).
+-- 20261203222853_dispatch_app_role.up.sql — the request role, dispatch_app, and its grants (plan D7).
 --
 -- The request pool runs every statement as dispatch_app (set role), which meets the policies the
 -- row-security migrations before this one made. The role is NOLOGIN (only the migrating login
@@ -28,7 +28,12 @@
 -- so the request role holds no privilege on it either. Nor on pull_request_closes
 -- (20261202061244) or its identity sequence: it holds the close pass's attempts on the pull
 -- requests of every project's issues, read and written only on the system pool by the closer
--- (prclose) and the boot's repository rename pass.
+-- (prclose) and the boot's repository rename pass. Nor on the merge window evaluator's tables,
+-- merge_window_verdicts (20261129143843), merge_window_passes and merge_window_post_attempts
+-- (20261129191113), or the last one's identity sequence: they hold the merge-window check runs
+-- posted to, the passes judged over and the posts tried on the heads of every project's
+-- repositories, read and written only on the system pool by the window's evaluator
+-- (mergewindow.Run).
 --
 -- A DO block, a GRANT, a REVOKE and ALTER DEFAULT PRIVILEGES are no statements the census reads,
 -- so the census exempts no pending migration after this one from pgmigrate.CensusTableLimit: a
@@ -56,5 +61,5 @@ grant usage, select, update on all sequences in schema public to dispatch_app;
 alter default privileges in schema public grant select, insert, update, delete on tables to dispatch_app;
 alter default privileges in schema public grant usage, select, update on sequences to dispatch_app;
 
-revoke all on table public.search_coverage_counts, public.search_coverage_deltas, public.search_coverage_filled, public.search_items, public.pull_request_closes from dispatch_app;
-revoke all on sequence public.search_coverage_deltas_id_seq, public.pull_request_closes_id_seq from dispatch_app;
+revoke all on table public.search_coverage_counts, public.search_coverage_deltas, public.search_coverage_filled, public.search_items, public.pull_request_closes, public.merge_window_verdicts, public.merge_window_passes, public.merge_window_post_attempts from dispatch_app;
+revoke all on sequence public.search_coverage_deltas_id_seq, public.pull_request_closes_id_seq, public.merge_window_post_attempts_id_seq from dispatch_app;

@@ -1,17 +1,20 @@
 -- 20261203101735_row_security_priority_members.up.sql — row security on main's stored priority
--- membership (20261203101732): priority_members takes the issue policy (class I of plan D4), and
+-- membership (20261203101732): priority_members takes the fast-path policy (class FP), and
 -- priority_members_recompute, the table's one writer, runs as its owner.
 --
--- Class I: priority_members holds one row for each priority and each issue the `advances` walk
--- reaches, the issue by its key (issue_key), through dispatch_issue_visible(issue_key), as
--- 20261128165630_row_security_issue_rows does for issue_external_links. The priorities read
--- (api's priorityReadQuery and prioritySummaryQuery, `from priority_members m`) reads it on the
--- request pool, so a viewer reads only the memberships of the issues it sees, as the walk it
--- replaces reads only those issues. The table gets row security, not forced, and one policy named
--- viewer, for all commands and to public, whose USING and WITH CHECK are the same three arms: the
--- statement does not run as the request role (dispatch_request_role), or the viewer is open while
--- no project is private (the R5 fast path), or the issue rule. Only dispatch_app meets the third
--- arm. The table's owner bypasses row security, which is not forced, so the migrations, the
+-- Class FP: priority_members holds one row for each priority and each issue the `advances` walk
+-- reaches, computed as the owner over every issue. A visible issue that takes a priority only
+-- through an issue above it the viewer does not see (a public child of a private parent, or a
+-- private issue between two public ones) is no member in the walk that viewer reads, which reads
+-- only the issues and tuples it sees, while priority_members holds that pair; a policy on the
+-- member's own issue would show it and tell the viewer that a hidden issue advances the priority.
+-- So the priorities read (api's readPriorities) reads priority_members only on the fast path, an
+-- open viewer while no project is private, and walks the issues otherwise, as at a cut. The table
+-- gets row security, not forced, and one policy named viewer, for all commands and to public,
+-- whose USING and WITH CHECK are the same two arms: the statement does not run as the request role
+-- (dispatch_request_role), or the viewer is open while no project is private (the R5 fast path).
+-- While a project is private, no request reads a row of it, so any reader nobody listed fails
+-- closed. The table's owner bypasses row security, which is not forced, so the migrations, the
 -- system pool, the boot fill (store.FillPriorityMembers) and the release before this one, which
 -- run as the owner, read and write every row as before, and every other role (the read login)
 -- passes the first arm. priority_members_fill (20261203101734), the fill's one progress row, holds
@@ -47,16 +50,14 @@
 -- policy, and its writes fire the triggers, for which the function writes the rows it wrote
 -- before.
 --
--- It names no role, so it comes before 20261203163700_dispatch_app_role.
+-- It names no role, so it comes before 20261203222853_dispatch_app_role.
 
 alter table public.priority_members enable row level security;
 create policy viewer on public.priority_members for all to public
 	using ((select not dispatch_request_role())
-		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or dispatch_issue_visible(priority_members.issue_key))
+		or (select dispatch_viewer_open() and not dispatch_viewer_private()))
 	with check ((select not dispatch_request_role())
-		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or dispatch_issue_visible(priority_members.issue_key));
+		or (select dispatch_viewer_open() and not dispatch_viewer_private()));
 
 create or replace function public.priority_members_recompute(
   p_root_keys text[],

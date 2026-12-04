@@ -13,17 +13,17 @@ import (
 // TestARequestWriteKeepsThePriorityMembershipOfAnAncestorItDoesNotSee (20261203101735): a write
 // of the request role keeps the stored priority membership that an ancestor issue its viewer does
 // not see gives, since priority_members_recompute, which the write's deferred triggers on issues
-// call at its commit, reads every issue and every tuple as its owner; and the writer reads back,
-// through priority_members' policy (class I), the rows of the issues it sees and none of the
-// hidden ancestor's.
+// call at its commit, reads every issue and every tuple as its owner; and while any project is
+// private, priority_members' policy (class FP) passes no request role read, so carol reads no row
+// of it.
 //
 // PRIV-1, of the private PRIV, advances the priority X, and PUB-2, of the public PUB, is its child,
 // each written on the system pool, whose triggers store (X, PRIV-1) own and (X, PUB-2) inherited.
 // carol (seesPublic) sees PUB and not PRIV. As the request role under her viewer, she writes PUB-3
 // under PUB-2 and moves PUB-1 under PUB-2, in one transaction, and commits it, which runs the
 // triggers. Then the system pool holds (X, PUB-1) and (X, PUB-3), each inherited and not own,
-// beside (X, PRIV-1) own and (X, PUB-2); and carol, reading priority_members on the request pool,
-// reads X's rows of PUB-1, PUB-2 and PUB-3, and none of PRIV-1, which the system pool holds.
+// beside (X, PRIV-1) own and (X, PUB-2); and carol, reading priority_members on the request pool
+// while PRIV is private, reads no row of it, while the system pool holds all four.
 //
 // Negative control: with priority_members_recompute made security invoker in 20261203101735, its
 // climb from PUB-3 and from PUB-1 reads issues and priority_tuples under carol's row security, so
@@ -95,8 +95,8 @@ func TestARequestWriteKeepsThePriorityMembershipOfAnAncestorItDoesNotSee(t *test
 		t.Errorf("after carol's writes as the request role priority_members holds %v of %s, want %v: PUB-3 and PUB-1 inherit %s from PRIV-1 through PUB-2, which the recompute reads as its owner",
 			stored, priority, want, priority)
 	}
-	if read, want := members(viewed, request), []string{"PUB-1 inherited", "PUB-2 inherited", "PUB-3 inherited"}; !slices.Equal(read, want) {
-		t.Errorf("carol reads %v of %s's rows of priority_members as the request role, want %v: the rows of the issues she sees, and none of PRIV-1, whose project she does not see",
-			read, priority, want)
+	if read := members(viewed, request); len(read) != 0 {
+		t.Errorf("carol reads %v of %s's rows of priority_members as the request role while PRIV is private, want none: class FP passes the request role on the fast path alone",
+			read, priority)
 	}
 }

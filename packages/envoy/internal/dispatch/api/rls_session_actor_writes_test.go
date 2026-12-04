@@ -374,11 +374,13 @@ func (request actorRequest) encoded(t *testing.T, body map[string]any) any {
 // the sweep ties acts for, bob where it is empty.
 type actorSweep struct {
 	*routeTour
-	refused *refusedStatements
-	project string
-	caller  writeCaller
-	stand   string
-	owner   string
+	refused      *refusedStatements
+	project      string
+	caller       writeCaller
+	stand        string
+	owner        string
+	readyProject string
+	readyIssues  []tourIssue
 }
 
 // as is the write of who, failing t unless it answers want: the sweep's caller at a browser where
@@ -404,10 +406,39 @@ func (s *actorSweep) as(t *testing.T, who, method, target string, body map[strin
 // next is a number no other name the sweep makes holds.
 func (s *actorSweep) next() int { return int(s.keys.Add(1)) }
 
+// preseedIssues files count issues on the phase's project, as alice, and waits once for every
+// spec's settlement, queuing them for issue to hand out while s.project stays unchanged. Any call
+// past count falls back to filing an issue on demand.
+func (s *actorSweep) preseedIssues(t *testing.T, count int) {
+	t.Helper()
+	issues := make([]tourIssue, 0, count)
+	documents := make([]string, 0, count)
+	for range count {
+		created := dispatchRequest(t, s.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": s.project, "title": fmt.Sprintf("The sweep's issue %d", s.next()),
+			"spec": "# Spec\n\nA passage the sweep reads.\n", "force": true,
+		}, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("file an issue on %s: %d %s", s.project, created.Code, created.Body.String())
+		}
+		issue := decodeBody[tourIssue](t, created)
+		issues = append(issues, issue)
+		documents = append(documents, issue.Document)
+	}
+	awaitSettled(t, s.database, documents...)
+	s.readyProject = s.project
+	s.readyIssues = issues
+}
+
 // issue files an issue on the phase's project, as alice, answering it once its spec owes no
-// settlement.
+// settlement, or pops the next issue preseedIssues already filed and settled on that project.
 func (s *actorSweep) issue(t *testing.T) tourIssue {
 	t.Helper()
+	if len(s.readyIssues) > 0 && s.project == s.readyProject {
+		issue := s.readyIssues[0]
+		s.readyIssues = s.readyIssues[1:]
+		return issue
+	}
 	created := dispatchRequest(t, s.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": s.project, "title": fmt.Sprintf("The sweep's issue %d", s.next()),
 		"spec": "# Spec\n\nA passage the sweep reads.\n", "force": true,

@@ -1604,44 +1604,46 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			values ('acme/widgets', 81, 'head-81')`)
 		seed(t, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
 			values ('acme/widgets', 81, 'head-81', '{}'::jsonb, '{}')`)
-		seed(t, `insert into merge_window_verdicts (repo, head_sha, check_run_id, conclusion, title, summary_sha256, posted_at)
-			values ('acme/widgets', 'head-81', 8102, 'success', 'Merge window', 'sha-81', now())`)
-		seed(t, `insert into merge_window_passes (repo) values ('acme/widgets')`)
-		seed(t, `insert into merge_window_post_attempts (installation, attempted_at, repo, head_sha)
-			values ('installation-81', now(), 'acme/widgets', 'head-81')`)
-		seed(t, `insert into pull_request_link_reads (repo, number, generation, due_at)
-			values ('acme/widgets', 81, nextval('pull_request_link_read_generations'), now())`)
 		const windowRows = `select (select count(*) from merge_window_repositories where repo = 'acme/widgets')
 			+ (select count(*) from merge_window_merge_groups where repo = 'acme/widgets' and head_sha = 'group-81')
 			+ (select count(*) from pull_request_reviews where repo = 'acme/widgets' and number = 81)
 			+ (select count(*) from pull_request_window_facts where repo = 'acme/widgets' and number = 81)
-			+ (select count(*) from pull_request_window_checks where repo = 'acme/widgets' and number = 81)
-			+ (select count(*) from merge_window_verdicts where repo = 'acme/widgets' and head_sha = 'head-81')
-			+ (select count(*) from merge_window_passes where repo = 'acme/widgets')
-			+ (select count(*) from merge_window_post_attempts where repo = 'acme/widgets' and head_sha = 'head-81')
-			+ (select count(*) from pull_request_link_reads where repo = 'acme/widgets' and number = 81)`
+			+ (select count(*) from pull_request_window_checks where repo = 'acme/widgets' and number = 81)`
 		if read := countAs(t, bobSees, windowRows); read != 0 {
 			t.Errorf("bob, an unlisted open viewer while HUSH is private, reads %d of HUSH's merge-window rows, want none", read)
 		}
-		if read := countAs(t, aliceSees, windowRows); read != 9 {
-			t.Errorf("alice, who sees HUSH, reads %d of HUSH's merge-window rows, want all 9", read)
+		if read := countAs(t, aliceSees, windowRows); read != 5 {
+			t.Errorf("alice, who sees HUSH, reads %d of HUSH's merge-window rows, want all 5", read)
 		}
-		if read := countAs(t, personViewer(t, w.database, rlsGrouped), windowRows); read != 9 {
-			t.Errorf("lena, a limited member HUSH lists, reads %d of HUSH's merge-window rows, want all 9", read)
+		if read := countAs(t, personViewer(t, w.database, rlsGrouped), windowRows); read != 5 {
+			t.Errorf("lena, a limited member HUSH lists, reads %d of HUSH's merge-window rows, want all 5", read)
 		}
 	})
 
-	t.Run("a_priority_members_row_of_a_hush_issue_is_read_only_by_a_viewer_who_sees_hush", func(t *testing.T) {
-		// priority_members (class I) goes by the issue it names: alice, who sees HUSH, reads the row
-		// of HUSH's issue, and bob, an unlisted open viewer while HUSH is private, reads none. The
-		// row names a priority no priority node holds, so no read of the priorities counts it.
-		seed(t, `insert into priority_members (priority_id, issue_key, own, inherited) values ('prio-rls-hush', $1, true, false)`, hush.issue)
-		const members = `select count(*) from priority_members where priority_id = 'prio-rls-hush' and issue_key = $1`
-		if read := countAs(t, bobSees, members, hush.issue); read != 0 {
-			t.Errorf("bob, an unlisted open viewer while HUSH is private, reads %d priority_members rows of %s, want none", read, hush.issue)
+	t.Run("priority_members_passes_no_request_while_hush_is_private_and_passes_every_row_when_every_project_is_public", func(t *testing.T) {
+		// priority_members (class FP) passes every role but dispatch_app, and dispatch_app on the
+		// fast path alone (an open viewer while no project is private): with HUSH private, neither
+		// bob, alice nor lena reads a row of it; with every project public (AnyPrivate false), an
+		// open viewer reads all of its rows. The rows name a priority no priority node holds, so no
+		// read of the priorities counts them.
+		seed(t, `insert into priority_members (priority_id, issue_key, own, inherited) values
+			('prio-rls-fp', $1, true, false), ('prio-rls-fp', $2, false, true)`, hush.issue, open.issue)
+		const members = `select count(*) from priority_members where priority_id = 'prio-rls-fp'`
+		for _, viewer := range []struct {
+			who    string
+			viewer model.Viewer
+		}{
+			{"bob, an unlisted open viewer while HUSH is private", bobSees},
+			{"alice, who sees every project while HUSH is private", aliceSees},
+			{"lena, a limited member HUSH lists", personViewer(t, w.database, rlsGrouped)},
+		} {
+			if read := countAs(t, viewer.viewer, members); read != 0 {
+				t.Errorf("%s, reads %d priority_members rows, want none", viewer.who, read)
+			}
 		}
-		if read := countAs(t, aliceSees, members, hush.issue); read != 1 {
-			t.Errorf("alice, who sees HUSH, reads %d priority_members rows of %s, want 1", read, hush.issue)
+		allPublic := model.Viewer{Person: rlsMember, Open: true, Sees: []string{rlsHush, rlsList, rlsOpen, rlsVeil}, AnyPrivate: false}
+		if read := countAs(t, allPublic, members); read != 2 {
+			t.Errorf("bob, an open viewer with every project public, reads %d priority_members rows, want all 2", read)
 		}
 	})
 
@@ -1748,6 +1750,44 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 		if read := countAs(t, bobSees, `select count(*) from pull_request_reads_owed where repo = 'acme/widgets' and number = 87`); read != 1 {
 			t.Errorf("bob reads the read his own write owes %d times, want 1", read)
+		}
+	})
+
+	t.Run("an_owed_link_read_of_a_pull_request_is_read_by_its_repository_or_its_pull_request", func(t *testing.T) {
+		// pull_request_link_reads (class R-repo) holds a read of a pull request the merge window is
+		// owed, keyed by its repository's name in lower case and its number; it names no issue.
+		// HUSH's default repository is acme/widgets, whose pull request 88 is HUSH-1's, and OPEN's
+		// is acme/gadgets, whose pull request 89 has no head row, so its read goes by the repository.
+		// bob, an unlisted open viewer while HUSH is private, sees neither acme/widgets nor HUSH-1,
+		// so he reads the owed read of 89 alone; alice, who sees every project, reads both; lena, a
+		// limited member HUSH lists, reads the one of 88 alone. OPEN's default repository is cleared
+		// after the row, so the rows after it find OPEN with none.
+		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
+		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsOpen+"/default-repository", map[string]any{"repo": "acme/gadgets"}, http.StatusOK)
+		t.Cleanup(func() {
+			w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsOpen+"/default-repository", map[string]any{"repo": nil}, http.StatusOK)
+		})
+		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
+			values ('acme/widgets', 88, 'head-88', 'feature/88', 'main', 'open', $1)`, hush.issue)
+		seed(t, `insert into pull_request_link_reads (repo, number, generation, due_at) values
+			('acme/widgets', 88, nextval('pull_request_link_read_generations'), now()),
+			('acme/gadgets', 89, nextval('pull_request_link_read_generations'), now())`)
+		const owed = `select count(*) from pull_request_link_reads where repo = $1 and number = $2`
+		readBy := func(viewer model.Viewer) []int {
+			return []int{countAs(t, viewer, owed, "acme/widgets", 88), countAs(t, viewer, owed, "acme/gadgets", 89)}
+		}
+		for _, reader := range []struct {
+			who    string
+			viewer model.Viewer
+			want   []int
+		}{
+			{"bob, an unlisted open viewer while HUSH is private,", bobSees, []int{0, 1}},
+			{"alice, who sees every project,", aliceSees, []int{1, 1}},
+			{"lena, a limited member HUSH lists,", personViewer(t, w.database, rlsGrouped), []int{1, 0}},
+		} {
+			if read := readBy(reader.viewer); !slices.Equal(read, reader.want) {
+				t.Errorf("%s reads the owed link reads of [HUSH's acme/widgets#88, OPEN's acme/gadgets#89] %v times, want %v", reader.who, read, reader.want)
+			}
 		}
 	})
 

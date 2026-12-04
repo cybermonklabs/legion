@@ -260,11 +260,9 @@ func fillPriorityMembers(t testing.TB, database *store.Store) {
 // requirePriorityMembersRead stops the test unless s reads the fill of priority_members done
 // where want is set, so its reads take the stored membership, and not done where it is not, so
 // they walk the issues (priorityMembersFilled). over names the store s serves, for the message.
-// The read is the server's own (store.WithSystemWork): a request store refuses a statement that
-// carries neither a viewer nor that mark.
 func requirePriorityMembersRead(t testing.TB, s *server, want bool, over string) {
 	t.Helper()
-	if got := s.priorityMembersFilled(store.WithSystemWork(context.Background())); got != want {
+	if got := s.priorityMembersFilled(context.Background()); got != want {
 		t.Fatalf("the server over %s reads the fill of priority_members done = %t, want %t", over, got, want)
 	}
 }
