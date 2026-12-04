@@ -653,7 +653,7 @@ func TestALimitThatHoldsBackTheRoundAClaimWaitsOnIsToldOnce(t *testing.T) {
 // alone, which shows the walk still tells over that limit. The sweeps whose asks noRoundOver
 // counts come after the other issue's claim records its round, so the ask of that round is queued
 // before them. The control is waitingRoles taking every role of a claim that waits on the pod
-// (awaitingRoles with no waitsOnPod), which names the implementer in a notice in both rows.
+// (awaitingPodClaims with no waitsOnPod), which names the implementer in a notice in both rows.
 func TestALimitHeldClaimThatWaitsOnThePodForAnotherCauseIsToldNothingOfIt(t *testing.T) {
 	t.Parallel()
 	const otherIssue, otherPod = "LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47"

@@ -176,10 +176,10 @@ func declinedHold(declined pods.IdleDecline) workflow.IdleHold {
 
 // waitingRoles is each role that waits on pod, issue's pod, for its update round because the pod
 // was built without it (waitsOnPod): the role of each start of waiting, then the role of each
-// claim of group whose launch waits on the pod (awaitingRoles), each once. A launch that waits on
-// the pod for another cause, a pod with no exchange identity or a reviewer's pod below the
-// contract floor, names no role here: every notice the walk words from these roles says the pod
-// was made before the deployment defined them.
+// claim of group whose launch waits on the pod for that cause (awaitingPodClaims), each once. A
+// launch that waits on the pod for another cause, a pod with no exchange identity or a reviewer's
+// pod below the contract floor, names no role here: every notice the walk words from these roles
+// says the pod was made before the deployment defined them.
 func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, waiting []record.WaitingStart) []claim.Role {
 	var roles []claim.Role
 	for _, start := range waiting {
@@ -187,24 +187,26 @@ func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, w
 			roles = append(roles, start.Role)
 		}
 	}
-	for _, role := range awaitingRoles(group, pod) {
-		if waitsOnPod(s.runtime, issue, pod, role) && !slices.Contains(roles, role) {
-			roles = append(roles, role)
+	for _, c := range awaitingPodClaims(s.runtime, issue, pod, group) {
+		if !slices.Contains(roles, c.Role) {
+			roles = append(roles, c.Role)
 		}
 	}
 	return roles
 }
 
-// awaitingRoles is the role of each claim of group that records no process and whose launch waits
-// on pod (supervise.Claim.AwaitsPod), each once, in the group's order.
-func awaitingRoles(group []supervise.Claim, pod string) []claim.Role {
-	var roles []claim.Role
+// awaitingPodClaims is each claim of group that records no process and whose launch waits on pod
+// (supervise.Claim.AwaitsPod) because the pod was built without its role (waitsOnPod), in the
+// group's order. waitingRoles and waitBegan both read through it so the claims that name a notice
+// and the claims that date its wait are always the same set.
+func awaitingPodClaims(rt runtime.Runtime, issue, pod string, group []supervise.Claim) []supervise.Claim {
+	var claims []supervise.Claim
 	for _, c := range group {
-		if c.Locator == nil && podOf(c.AwaitsPod) == pod && !slices.Contains(roles, c.Role) {
-			roles = append(roles, c.Role)
+		if c.Locator == nil && podOf(c.AwaitsPod) == pod && waitsOnPod(rt, issue, pod, c.Role) {
+			claims = append(claims, c)
 		}
 	}
-	return roles
+	return claims
 }
 
 // tellWaitOnce queues one pod-wait-held notice of issue, in words, of each role of waiting the walk

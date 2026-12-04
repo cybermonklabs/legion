@@ -327,9 +327,9 @@ func TestTwoDeploymentStepsAreTwoPlaces(t *testing.T) {
 // issue's phase, and nothing moves; with one earlier step that runs as step, the move goes there
 // and starts its role. The earlier steps are counted before where the task stands in the issue's
 // phase (Walk.placeIn): a task at no act whose issue already stands in accepting stands at the
-// place of the acceptance, and is refused the same way, though no step of it runs there, so the
-// refusal names no role, only the role running accepting; while the task of a held issue stands at
-// no place of held, so no backward row of held serves the move, which is the refusal it gets.
+// place of the acceptance so backwardPlace finds the two earlier steps, yet no role runs accepting,
+// so the move gets the role refusal instead of naming returnTo; while the task of a held issue
+// stands at no place of held, so no backward row of held serves the move, which is the refusal it gets.
 func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 	t.Parallel()
 	const refusal = "task a of LEGION-208 has more than one earlier step that runs as step; the two nearest are %s and %s, so a move back to " +
@@ -353,7 +353,7 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 		{name: "three earlier steps, the two nearest named", words: []string{"implementer", "checker", "critic", "linter", "acceptance:owner"},
 			two: []record.TaskPlace{stepPlace(3), stepPlace(4)}, refused: fmt.Sprintf(refusal, "3 (critic)", "4 (linter)", "the architect")},
 		{name: "a task at no place in accepting", words: twoEarlier, noAct: true, two: []record.TaskPlace{stepPlace(2), stepPlace(3)},
-			refused: fmt.Sprintf(refusal, "2 (checker)", "3 (linter)", "the role running accepting")},
+			refused: "a backward move is the role running the issue's phase: accepting of LEGION-208 is no role's, so the architect's move to step changed nothing"},
 		{name: "a held issue", words: twoEarlier, held: true, refused: noRow},
 		{name: "one earlier step", words: []string{"implementer", "checker", "acceptance:owner"}, returnTo: stepPlace(2)},
 	} {

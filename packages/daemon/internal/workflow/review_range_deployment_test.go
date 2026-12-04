@@ -208,13 +208,17 @@ func TestACompletionOfTheEntryBeforeAResetMovesNoStepCommit(t *testing.T) {
 // A review step of a deployment role that is resumed, not started by a move, is told the commit its
 // step read too, as a resumed reviewer is (namingTheReviewRound reads the role's phases row): the
 // ready of the critic's claim at step 2 of `implementer critic`, whose row holds X, sends a resume
-// task naming X; the same ready with the row holding none names no commit.
+// task naming X; the same ready with the row holding none or a non-head spelling names no commit.
 func TestAResumedReviewStepIsToldTheCommitItsStepRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		head string
-	}{{"the row holds X", stepCommitX}, {"the row holds none", ""}} {
+	}{
+		{"the row holds X", stepCommitX},
+		{"the row holds none", ""},
+		{"the row holds a non-head spelling", "not-a-head"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			const key = "LEGION-209"
@@ -234,8 +238,12 @@ func TestAResumedReviewStepIsToldTheCommitItsStepRead(t *testing.T) {
 				t.Fatalf("the ready queued starts %+v, want the critic's one", starts)
 			}
 			says := reviewedPartOf(stepCommitX)
-			if named := strings.Contains(starts[0].Task, says); named != (tc.head != "") {
-				t.Fatalf("the critic's resume task = %q; saying %q is %t, want %t", starts[0].Task, says, named, tc.head != "")
+			wantNamed := tc.head == stepCommitX
+			if named := strings.Contains(starts[0].Task, says); named != wantNamed {
+				t.Fatalf("the critic's resume task = %q; saying %q is %t, want %t", starts[0].Task, says, named, wantNamed)
+			}
+			if !wantNamed && strings.Contains(starts[0].Task, reviewround.CommitLabel) {
+				t.Fatalf("the critic's resume task = %q; want no %s", starts[0].Task, reviewround.CommitLabel)
 			}
 		})
 	}

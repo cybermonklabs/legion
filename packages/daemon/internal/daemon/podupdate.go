@@ -311,7 +311,7 @@ func (s *supervisor) podUpdateGroups(claims []supervise.Claim) ([]string, map[st
 		}
 		// c is a copy of the claim in claims, so what is set on it stays in the group. Only a
 		// claim that records no process is read for the pod its launch waits on, and since when,
-		// since every reader takes c.Locator first (podLocator, awaitsRoundPod, awaitingRoles,
+		// since every reader takes c.Locator first (podLocator, awaitsRoundPod, awaitingPodClaims,
 		// waitBegan). Every claim is read for the pods an agent of it registered a session in,
 		// which keep a pod the claim has left since (workOnRoundPod).
 		if m, ok := s.Machine(c.Token); ok {
@@ -4520,10 +4520,8 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 			older(start.Since)
 		}
 	}
-	for _, c := range group {
-		if c.Locator == nil && podOf(c.AwaitsPod) == pod && waitsOnPod(rt, issue, pod, c.Role) {
-			older(c.AwaitsPodSince)
-		}
+	for _, c := range awaitingPodClaims(rt, issue, pod, group) {
+		older(c.AwaitsPodSince)
 	}
 	return oldest
 }

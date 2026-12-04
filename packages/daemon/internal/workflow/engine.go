@@ -2797,7 +2797,7 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // first (Walk.backwardPlace): the move does not say which, and the refusal names those two and who
 // names one, with request_backward_move and returnTo: the role running the issue's phase, the one
 // its own role check takes (record.Issue.RolesAt), whether the task stands at a step, its retro or
-// its merge; where no step runs at the phase, no role, only the role running it.
+// its merge.
 //
 // It is a function of the issue, its walk and the fact alone and reads no pull request, so the
 // rule that a merged change never moves back is none of its readings: backward, which holds the
@@ -2808,17 +2808,13 @@ func backwardRefusal(issue record.Issue, w Walk, fact intake.BackwardMove, serve
 	case fact.To == "":
 		return fmt.Sprintf("a backward move names the phase it moves to; the %s's move of %s named none, so it changed nothing",
 			fact.Requester, issue.Key)
-	case len(two) == 2:
-		sender := theRoles(roles)
-		if sender == "" {
-			sender = "the role running " + string(issue.Phase)
-		}
+	case len(two) == 2 && len(roles) > 0:
 		return fmt.Sprintf("task %s of %s has more than one earlier step that runs as step; the two nearest are %d (%s) and %d (%s), "+
 			"so a move back to step does not say which one the task returns to; this move changed nothing. A move back from %s names "+
 			"the place with request_backward_move and returnTo, sent by %s.",
 			w.Task, issue.Key, two[0].Position, w.Steps[two[0].Position-1].Role, two[1].Position, w.Steps[two[1].Position-1].Role,
-			issue.Phase, sender)
-	case !served:
+			issue.Phase, theRoles(roles))
+	case !served && len(two) != 2:
 		return fmt.Sprintf("a backward move reaches an earlier step of the task, at an earlier phase or at step, and no backward row of %s serves %s; the %s's move of %s changed nothing",
 			issue.Phase, fact.To, fact.Requester, issue.Key)
 	case !slices.Contains(roles, fact.Requester):

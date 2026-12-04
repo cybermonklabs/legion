@@ -287,10 +287,10 @@ func (c Config) withRoles(legion []claim.Role) []claim.Role {
 
 // checkDeploymentRoleKeys is the one check across keys of the names a role-keyed setting takes:
 // each key's reader takes any name of a key's shape or of the role grammar (nameShape), and a
-// hook's reader any role of an issue of the role grammar (readHookRoles), since `roles` may be
-// read after it, and this check, run once every key it judges is set, refuses a name that is
-// neither one of Legion's roles for that key nor a role of `roles`, listing both. It is the one
-// refusal of such a name. Its keys: `worker_backends`, `role_config_files`,
+// hook's reader any name of the role grammar other than the architect (readHookRoles), since
+// `roles` may be read after it, and this check, run once every key it judges is set, refuses a
+// name that is neither one of Legion's roles for that key nor a role of `roles`, listing both. It
+// is the one refusal of such a name. Its keys: `worker_backends`, `role_config_files`,
 // `worker_stall_backstop_hours` and each hook's `roles`. Then it judges each project's
 // `default_steps`, which readDefaultSteps only parses, in the order of the projects' keys
 // (checkDefaultSteps).

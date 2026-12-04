@@ -54,8 +54,8 @@ func Sentences(commit string, entry int64) string {
 // CommitSentence is the sentence " Last reviewed commit: <commit>.", naming commit as it is given.
 // It is the one place that sentence is written: the first of the reviewer's two (Sentences), and
 // alone the last sentence of a task of a review step of a role the deployment defines, which the
-// workflow writes only where that step's row holds a commit (workflow's namingTheReviewRound), so
-// alone it never names `none`.
+// workflow writes only where that step's row holds a head (IsHead, workflow's
+// namingTheReviewRound).
 func CommitSentence(commit string) string {
 	return " " + CommitLabel + ": " + commit + "."
 }
@@ -66,9 +66,9 @@ func CommitSentence(commit string) string {
 // Sentences writes them: a commit spelled as a head is (IsHead, the spelling a review's Legion
 // footer must give for the record to keep it) or `none`, then an entry above 0 in digits or
 // `none`. The other is the one sentence of a review step's commit alone, as CommitSentence writes
-// it, its commit spelled as a head is, and never `none`, which that sentence alone never names. Any
-// other task answers task whole, "" and false, so a task whose earlier text quotes the words, a
-// retry's reason among it, is never cut there.
+// it, its commit spelled as a head is, never `none`. Any other task answers task whole, "" and
+// false, so a task whose earlier text quotes the words, a retry's reason among it, is never cut
+// there.
 func Split(task string) (body, sentences string, named bool) {
 	label := " " + CommitLabel + ": "
 	at := strings.LastIndex(task, label)
@@ -108,11 +108,9 @@ func Split(task string) (body, sentences string, named bool) {
 // IsHead says whether commit is spelled as GitHub spells every head it reports: exactly 40
 // lowercase hexadecimal characters. Nothing shorter is compared with a head, since a prefix names
 // a commit only by chance. It is the one test of that spelling: the head a review's Legion footer
-// names is read through it (intake.PullRequestReview.LegionHead), so a commit the record keeps
-// for the reviewer (record.PhaseRow.ReviewedHead), which Sentences names, is one Split reads back.
-// The commit a review step of a role the deployment defines keeps, which CommitSentence names, is
-// the one that step's completion reported, which is not read through it, so Split reads that
-// sentence back only where the step reported its commit so spelled.
+// names is read through it (intake.PullRequestReview.LegionHead), and workflow's
+// namingTheReviewRound reads a deployment review step's recorded commit through it before calling
+// CommitSentence, so every commit either form writes is one Split reads back.
 func IsHead(commit string) bool {
 	if len(commit) != 40 {
 		return false
