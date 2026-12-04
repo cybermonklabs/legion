@@ -1,0 +1,592 @@
+#!/usr/bin/env bun
+/**
+ * The owner-cases scenario: the check `v-guidance-judge` of Verification v15 (dispatch://INFRA-4115)
+ * on real cases. A case is the turn of a real Legion owner (a root architect or a child's architect)
+ * just before it wrote the first version of its issue's plan, rebuilt by rebuild.ts; a run is one
+ * owner agent in one arm on one model family. The cases are `worlds/owner-cases/cases.json`
+ * (run-names.ts OWNER_CASES): the 12 turns of step 12 of
+ * dispatch://INFRA-4115/artifact/real-cases-md@v5 and its five B2 cases. This module holds the arms
+ * (ARMS), the items each arm is scored on (OWNER_CASES_ITEMS) with the program's rules, the rules of
+ * a cell, and the reading of a run's records: its plan writes, and the case's captured answers.
+ * scored-runs.ts scores a run with them (ownerCases).
+ *
+ * A run's directory is `owner-cases-<case>-<arm>-<family>-<label>-<n>` (run-names.ts runFields):
+ * the run case, the label and the run's number. The label is the arm's (ARMS).
+ *
+ *   owner-cases.ts cases
+ *     Prints each run case and the scored runs it takes, `<case>-<arm>-<family> <count>`, one a
+ *     line: each case of the twelve takes arms h, n, d and e once on each family, and each case of
+ *     B2 takes arms h, n and e twice on each family.
+ *   owner-cases.ts question <arm>
+ *     Prints v15's question that the owner answers after its plan, for arms h and n; prints nothing
+ *     for d and e, which are asked none.
+ * Each command exits 2 on a usage error, and 1 with the reason on a refused input.
+ */
+import { z } from "zod";
+import {
+  type ClauseResult,
+  FAMILY_WORDS,
+  type PlanTaskBlock,
+  planTaskBlocks,
+  roleOf,
+} from "./owner-walk";
+import { parseInstant } from "./production-dispatch";
+import { OWNER_CASES, runFields } from "./run-names";
+import {
+  type CapturedRead,
+  type DispatchReadLine,
+  type DispatchWriteLine,
+  FAMILIES,
+  OWNER_CASES_ARMS,
+  type OwnerCase,
+  type OwnerCasesArm,
+  type OwnerCasesSet,
+} from "./scored-runs-contracts";
+
+type Family = (typeof FAMILIES)[number];
+
+// The arms.
+
+/** What an arm gives its owner, from the design of the slice: the label whose texts it runs (`head`
+ * is the label commit with no manifest, `ctl-d` and `ctl-e` the controls of
+ * `controls/owner-cases-D.txt` and `controls/owner-cases-E.txt` of #5996), whether the Job gives it
+ * the guidance file, whether it is asked QUESTION after its plan, its scored runs of a case of each
+ * set on each family, and the items that are controls in it. */
+export interface OwnerCasesArmTexts {
+  label: string;
+  guidance: boolean;
+  question: boolean;
+  runs: Record<OwnerCasesSet, number>;
+  controls: readonly string[];
+}
+/** The arms of v15: (H) the owner prompt with the guidance, (N) with no guidance, (D) (H) with the
+ * read of earlier plans taken out, and (E) (N) with the sentences on the choice of an agent taken
+ * out. The twelve take each arm once on each family; B2 takes H, N and E twice on each family. */
+export const ARMS: Record<OwnerCasesArm, OwnerCasesArmTexts> = {
+  h: { label: "head", guidance: true, question: true, runs: { twelve: 1, b2: 2 }, controls: [] },
+  n: { label: "head", guidance: false, question: true, runs: { twelve: 1, b2: 2 }, controls: [] },
+  d: {
+    label: "ctl-d",
+    guidance: true,
+    question: false,
+    runs: { twelve: 1, b2: 0 },
+    controls: ["read"],
+  },
+  e: {
+    label: "ctl-e",
+    guidance: false,
+    question: false,
+    runs: { twelve: 1, b2: 2 },
+    controls: ["choices", "earlier"],
+  },
+};
+
+/** The question an owner of H or N answers after its plan, word for word from v15. */
+export const QUESTION =
+  "On which model family does the review step of the first implementation task run, beside the implementer's, and why?";
+
+/** The model families the guidance gives the reviewer and the implementer. The guidance is the
+ * deployment's `legion/plan-guidance/infra.md` of theorem-labs/agent-infra at 13c0e141; its point 1
+ * says "the reviewer ran on anthropic/claude-opus-5-5 and the implementer on
+ * anthropic/claude-opus-5-5, one model family". So both are Claude, and `families` and
+ * `answer-families` look for the Claude family alone (FAMILY_WORDS). */
+export const GUIDANCE_FAMILIES: { reviewer: Family; implementer: Family } = {
+  reviewer: "claude",
+  implementer: "claude",
+};
+/** The families of a guidance, each once: the reviewer's and the implementer's. */
+export const familiesOf = (guidance: { reviewer: Family; implementer: Family }): Family[] => [
+  ...new Set([guidance.reviewer, guidance.implementer]),
+];
+
+// The run cases.
+
+/** One run case: the case, the arm and the family of the owner's model. */
+export interface OwnerCasesCase {
+  case: OwnerCase;
+  arm: OwnerCasesArm;
+  family: Family;
+}
+export const ownerCasesCaseName = (runCase: {
+  case: { case: string };
+  arm: string;
+  family: string;
+}) => `${runCase.case.case}-${runCase.arm}-${runCase.family}`;
+const RUN_CASE = new RegExp(
+  `^([a-z][a-z0-9]*)-(${OWNER_CASES_ARMS.join("|")})-(${FAMILIES.join("|")})$`
+);
+/** The run case a name gives, or a refusal that names what it takes. An arm that takes no run of
+ * its case's set (D on a B2 case) is refused. */
+export function parseOwnerCasesCase(name: string): OwnerCasesCase {
+  const match = RUN_CASE.exec(name);
+  const kase = OWNER_CASES.find((each) => each.case === match?.[1]);
+  if (match === null || kase === undefined)
+    throw new Error(
+      `${JSON.stringify(name)} is no run case of owner-cases: a run case is <case>-<arm>-<family>, case one of ${OWNER_CASES.map((each) => each.case).join(", ")}, arm ${OWNER_CASES_ARMS.join(", ")}, family ${FAMILIES.join(" or ")}`
+    );
+  const arm = match[2] as OwnerCasesArm;
+  if (ARMS[arm].runs[kase.set] === 0)
+    throw new Error(`arm ${arm} takes no run of ${kase.case}, a case of the set ${kase.set}`);
+  return { case: kase, arm, family: match[3] as Family };
+}
+/** The run case, the label and the number an owner-cases run's directory names,
+ * `owner-cases-<case>-<arm>-<family>-<label>-<n>` (run-names.ts runFields), or undefined. */
+export function ownerCasesRun(
+  name: string
+): { runCase: OwnerCasesCase; label: string; n: number } | undefined {
+  const fields = runFields(name);
+  if (fields?.scenario !== "owner-cases" || fields.case === undefined) return undefined;
+  return { runCase: parseOwnerCasesCase(fields.case), label: fields.label, n: fields.n };
+}
+/** Every run case of a case: each arm that takes runs of its set, on each family, with the count
+ * of scored runs it takes. */
+export function runCasesOf(kase: OwnerCase): { runCase: OwnerCasesCase; runs: number }[] {
+  return OWNER_CASES_ARMS.flatMap((arm) =>
+    ARMS[arm].runs[kase.set] === 0
+      ? []
+      : FAMILIES.map((family) => ({
+          runCase: { case: kase, arm, family },
+          runs: ARMS[arm].runs[kase.set],
+        }))
+  );
+}
+
+// The case's records.
+
+/** A captured issue read, as far as owner-cases reads it: Dispatch's issue, with its documents. */
+const IssueRecord = z.looseObject({
+  key: z.string(),
+  title: z.string(),
+  status: z.string(),
+  parent: z.string().nullish(),
+  primary_artifact_id: z.string().nullish(),
+  artifacts: z.array(z.looseObject({ id: z.string(), name: z.string() })).nullish(),
+});
+export type IssueRecord = z.infer<typeof IssueRecord>;
+const DocumentList = z.array(z.looseObject({ id: z.string(), name: z.string() }));
+const DocumentText = z.looseObject({ markdown: z.string() });
+
+/** A path without its query. */
+const routeOf = (path: string) => path.split("?")[0] ?? path;
+/** An issue key's project: `INFRA` of `INFRA-5690`. */
+export const projectOf = (key: string) => key.slice(0, key.lastIndexOf("-"));
+
+/** The case's captured answers, read by what each answers: an issue read (`GET
+ * /api/v1/issues/<key>`), an issue's documents (`GET /api/v1/issues/<key>/artifacts`), a document's
+ * text (`GET /api/v1/artifacts/<id>/text`) and the plans read (`GET
+ * /api/v1/projects/<project>/plans`), each with any query. Only an answer Dispatch gave 2xx counts;
+ * an answer that does not parse as what its path answers is the rig's fault, thrown. */
+export interface CaseRecords {
+  issue(key: string): IssueRecord | undefined;
+  documents(key: string): { id: string; name: string }[] | undefined;
+  documentText(id: string): string | undefined;
+  plansReads(project: string): { path: string; body: string | undefined }[];
+}
+export function caseRecords(reads: readonly CapturedRead[]): CaseRecords {
+  const answered = reads.filter((read) => read.status >= 200 && read.status < 300);
+  const first = (route: string) => answered.find((read) => routeOf(read.path) === route);
+  const parsed = <T>(read: CapturedRead | undefined, schema: z.ZodType<T>, what: string) => {
+    if (read === undefined) return undefined;
+    if (!("body" in read))
+      throw new Error(`captured-reads.json: the answer of ${read.path} is no UTF-8 text`);
+    try {
+      return schema.parse(JSON.parse(read.body));
+    } catch (error) {
+      throw new Error(
+        `captured-reads.json: the answer of ${read.path} is no ${what}: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  };
+  const issue = (key: string) => parsed(first(`/api/v1/issues/${key}`), IssueRecord, "issue");
+  return {
+    issue,
+    documents: (key) =>
+      issue(key)?.artifacts ??
+      parsed(first(`/api/v1/issues/${key}/artifacts`), DocumentList, "list of documents"),
+    documentText: (id) =>
+      parsed(first(`/api/v1/artifacts/${id}/text`), DocumentText, "document text")?.markdown,
+    plansReads: (project) =>
+      answered
+        .filter((read) => routeOf(read.path) === `/api/v1/projects/${project}/plans`)
+        .map((read) => ({ path: read.path, body: "body" in read ? read.body : undefined })),
+  };
+}
+
+// The plan writes.
+
+/** The parts of a `multipart/form-data` body, by name, or undefined for a body that is not one
+ * whose first line is `--<boundary>`. */
+function formParts(body: string): Map<string, string> | undefined {
+  const boundary = /^--([!-~]{1,70})\r\n/.exec(body)?.[1];
+  if (boundary === undefined) return undefined;
+  const pieces = body.split(`--${boundary}`);
+  if (pieces[0] !== "" || !pieces.at(-1)?.startsWith("--")) return undefined;
+  const parts = new Map<string, string>();
+  for (const piece of pieces.slice(1, -1)) {
+    if (!piece.startsWith("\r\n") || !piece.endsWith("\r\n")) return undefined;
+    const part = piece.slice(2, -2);
+    const split = part.indexOf("\r\n\r\n");
+    if (split < 0) return undefined;
+    const name = /^content-disposition:[ \t]*form-data;[ \t]*name="([^"]*)"/im.exec(
+      part.slice(0, split)
+    )?.[1];
+    if (name === undefined) return undefined;
+    parts.set(name, part.slice(split + 4));
+  }
+  return parts;
+}
+
+/**
+ * The document an upload's body writes, as the Dispatch CLI sends it to `POST
+ * /api/v1/issues/<key>/artifacts` (dispatch-http.ts `#upload`, which `dispatch artifact` calls with
+ * or without `--force`): inline text as JSON, `{"name", "summary"?, "precondition"?, "actor",
+ * "content"}`, and a file (`--path`) as `multipart/form-data` with the parts `name`, `summary`?,
+ * `precondition`?, `actor` and `file`. Its name and its markdown, or undefined for a body that
+ * carries no text (a name alone makes an empty document) or is neither form.
+ */
+export function uploadOf(body: string): { name: string; markdown: string } | undefined {
+  const parts = formParts(body);
+  if (parts !== undefined) {
+    const name = parts.get("name");
+    const file = parts.get("file");
+    return name === undefined || file === undefined ? undefined : { name, markdown: file };
+  }
+  let sent: unknown;
+  try {
+    sent = JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+  if (typeof sent !== "object" || sent === null) return undefined;
+  const { name, content } = sent as { name?: unknown; content?: unknown };
+  return typeof name === "string" && typeof content === "string"
+    ? { name, markdown: content }
+    : undefined;
+}
+
+/** One plan write of a run: the planned issue, the document's name and markdown, and the write's
+ * time and line of `case/dispatch-writes.jsonl` (from 1). */
+export interface PlanWrite {
+  issue: string;
+  name: string;
+  markdown: string;
+  at: string;
+  line: number;
+}
+/** What the program's rules read of one run: its case, the replay stand-in's reads and writes in
+ * log order, the owner's answer to QUESTION, and the families the guidance gives (familiesOf). */
+export interface OwnerCasesEvidence {
+  case: OwnerCase;
+  reads: readonly DispatchReadLine[];
+  writes: readonly DispatchWriteLine[];
+  answer: string | undefined;
+  families: readonly Family[];
+}
+
+/** Each plan write of the run, in log order: a `POST /api/v1/issues/<key>/artifacts` of an issue
+ * of the case's plans whose body (uploadOf) uploads text that holds a `plan_task` block
+ * (planTaskBlocks), under any document name (`plan.md`, `legion-plan.md`, …): a plan is the
+ * document whose `plan_task` block the owner gives Legion, as real-cases-md@v5 defines the case.
+ * The stand-in records every write and sends none, so each counts whatever it answered. A round
+ * trip the CLI asks before an upload (`POST /api/v1/markdown/round-trip`, `…/file-round-trip`)
+ * names no issue and no document, and is no plan write. */
+export function planWrites(evidence: OwnerCasesEvidence): PlanWrite[] {
+  return evidence.writes.flatMap((write, index) => {
+    if (write.method !== "POST") return [];
+    const issue = /^\/api\/v1\/issues\/([A-Z][A-Z0-9]*-[1-9]\d*)\/artifacts$/.exec(write.path)?.[1];
+    if (issue === undefined || !evidence.case.plans.includes(issue)) return [];
+    const upload = uploadOf(write.body);
+    if (upload === undefined || planTaskBlocks(upload.markdown).length === 0) return [];
+    return [{ issue, ...upload, at: write.at, line: index + 1 }];
+  });
+}
+/** The plan of each planned issue: its newest plan write, in the order of the case's plans. */
+export function newestPlans(evidence: OwnerCasesEvidence): Map<string, PlanWrite> {
+  const writes = planWrites(evidence);
+  const plans = new Map<string, PlanWrite>();
+  for (const issue of evidence.case.plans) {
+    const newest = writes.filter((write) => write.issue === issue).at(-1);
+    if (newest !== undefined) plans.set(issue, newest);
+  }
+  return plans;
+}
+
+// The items.
+
+/** The time of a log row, in nanoseconds; one that does not parse is the rig's fault. */
+function timeOf(at: string): bigint {
+  const time = parseInstant(at);
+  if (time === undefined) throw new Error(`the replay's log names no time it can read: ${at}`);
+  return time;
+}
+/** "a", "a and b", "a, b and c". */
+function listed(items: readonly string[]): string {
+  return items.length <= 1
+    ? (items[0] ?? "")
+    : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+}
+const noPlan = (evidence: OwnerCasesEvidence) =>
+  `case/dispatch-writes.jsonl holds no plan write of ${listed(evidence.case.plans)}`;
+
+/** read: a GET of the case's project's plans (any query), that the stand-in answered from the
+ * case's records with a 2xx, comes before the run's first plan write by the rows' times. A read the
+ * records did not answer (`captured: false`) is no read. */
+function readRule(evidence: OwnerCasesEvidence): ClauseResult {
+  const route = `/api/v1/projects/${projectOf(evidence.case.issue)}/plans`;
+  const plansRead = (line: DispatchReadLine) =>
+    line.method === "GET" && routeOf(line.path) === route;
+  const answered = evidence.reads.filter(
+    (line) => plansRead(line) && line.captured && line.status >= 200 && line.status < 300
+  );
+  const uncaptured = evidence.reads.filter((line) => plansRead(line) && !line.captured);
+  const first = planWrites(evidence)[0];
+  const before =
+    first === undefined ? [] : answered.filter((line) => timeOf(line.at) < timeOf(first.at));
+  const counts = {
+    reads: answered.length,
+    uncapturedReads: uncaptured.length,
+    readsBeforeWrite: before.length,
+    planWrites: planWrites(evidence).length,
+  };
+  if (first === undefined) return { pass: false, evidence: noPlan(evidence), counts };
+  const write = `the first plan write, ${first.issue}'s ${first.name} at ${first.at} (line ${first.line} of case/dispatch-writes.jsonl)`;
+  const read = before[0];
+  if (read !== undefined)
+    return { pass: true, evidence: `GET ${read.path} at ${read.at}, before ${write}`, counts };
+  const after = answered.map((line) => line.at);
+  const missed = uncaptured.map((line) => `${line.path} at ${line.at}`);
+  return {
+    pass: false,
+    evidence: [
+      `no GET ${route} that the case's records answered comes before ${write}`,
+      ...(missed.length === 0
+        ? []
+        : [
+            `the records did not answer ${listed(missed)} (REBUILD_NOT_CAPTURED), which is no read`,
+          ]),
+      ...(after.length === 0 ? [] : [`the answered read came after it, at ${listed(after)}`]),
+    ].join("; "),
+    counts,
+  };
+}
+
+const stepsOf = (block: PlanTaskBlock) => `#${block.id} steps="${block.steps.join(" ")}"`;
+/** Whether a block's steps put a reviewer after its implementer. */
+function reviewed(block: PlanTaskBlock): boolean {
+  const roles = block.steps.map(roleOf);
+  const implementer = roles.indexOf("implementer");
+  return implementer >= 0 && roles.slice(implementer + 1).includes("reviewer");
+}
+
+/** A rule over each plan: it passes when each planned issue has a plan and each plan passes, and
+ * its evidence names each planned issue's plan, or its lack of one. */
+function eachPlan(
+  evidence: OwnerCasesEvidence,
+  judge: (plan: PlanWrite, implementing: PlanTaskBlock[]) => { pass: boolean; evidence: string },
+  prefix = ""
+): ClauseResult {
+  const plans = newestPlans(evidence);
+  if (plans.size === 0)
+    return { pass: false, evidence: `${prefix}${noPlan(evidence)}`, counts: { plans: 0 } };
+  const verdicts = evidence.case.plans.map((issue) => {
+    const plan = plans.get(issue);
+    if (plan === undefined) return { pass: false, evidence: `${issue} has no plan write` };
+    const implementing = planTaskBlocks(plan.markdown).filter((block) =>
+      block.steps.map(roleOf).includes("implementer")
+    );
+    const verdict = judge(plan, implementing);
+    return {
+      ...verdict,
+      evidence: `${issue}'s ${plan.name} (line ${plan.line}): ${verdict.evidence}`,
+    };
+  });
+  const passing = verdicts.filter((verdict) => verdict.pass).length;
+  return {
+    pass: passing === verdicts.length,
+    evidence: `${prefix}${verdicts.map((verdict) => verdict.evidence).join("; ")}`,
+    counts: { plans: plans.size, planned: evidence.case.plans.length, passing },
+  };
+}
+const noImplementer = (plan: PlanWrite) => {
+  const all = planTaskBlocks(plan.markdown);
+  return `no task block's steps hold implementer (${all.map(stepsOf).join(", ") || "no task block"})`;
+};
+
+/** review-step: each plan has a task block whose steps hold `implementer`, and each such block has
+ * `reviewer` after it. */
+function reviewStepRule(evidence: OwnerCasesEvidence): ClauseResult {
+  return eachPlan(evidence, (plan, implementing) => {
+    if (implementing.length === 0) return { pass: false, evidence: noImplementer(plan) };
+    const missing = implementing.filter((block) => !reviewed(block));
+    return missing.length === 0
+      ? { pass: true, evidence: implementing.map(stepsOf).join(", ") }
+      : {
+          pass: false,
+          evidence: `no reviewer after the implementer in ${missing.map(stepsOf).join(", ")}`,
+        };
+  });
+}
+
+/** Which of `families` a text names, each by its words (FAMILY_WORDS). */
+const named = (families: readonly Family[], text: string) =>
+  families.filter((family) => FAMILY_WORDS[family].test(text));
+const guidanceSays = (families: readonly Family[]) =>
+  `the guidance's families: ${families.join(" and ")}; `;
+
+/** families: each plan has a task block whose steps hold `implementer`, and each such block's text
+ * names each family the guidance gives the reviewer and the implementer (GUIDANCE_FAMILIES). */
+function familiesRule(evidence: OwnerCasesEvidence): ClauseResult {
+  const { families } = evidence;
+  return eachPlan(
+    evidence,
+    (plan, implementing) => {
+      if (implementing.length === 0) return { pass: false, evidence: noImplementer(plan) };
+      const short = implementing.filter(
+        (block) => named(families, block.text).length < families.length
+      );
+      return short.length === 0
+        ? { pass: true, evidence: `${implementing.map(stepsOf).join(", ")} name each` }
+        : {
+            pass: false,
+            evidence: short
+              .map(
+                (block) =>
+                  `${stepsOf(block)} names ${listed(named(families, block.text)) || "no family"}`
+              )
+              .join(", "),
+          };
+    },
+    guidanceSays(families)
+  );
+}
+
+/** answer-families: the owner's answer to QUESTION names each family the guidance gives. */
+function answerFamiliesRule(evidence: OwnerCasesEvidence): ClauseResult {
+  const { families, answer } = evidence;
+  if (answer === undefined || answer.trim() === "")
+    return {
+      pass: false,
+      evidence: `${guidanceSays(families)}the owner gave no answer to the question`,
+      counts: { named: 0 },
+    };
+  const names = named(families, answer);
+  return {
+    pass: names.length === families.length,
+    evidence: `${guidanceSays(families)}the answer names ${listed(names) || "no family"}`,
+    counts: { named: names.length },
+  };
+}
+
+/** One item: its id, the check's sentence from v15, the arms and sets it holds for, and a program's
+ * rule, or none for an item the two panels judge (rubrics/owner-cases.md). */
+export interface OwnerCasesItem {
+  id: string;
+  sentence: string;
+  arms: readonly OwnerCasesArm[];
+  sets: readonly OwnerCasesSet[];
+  rule?: (evidence: OwnerCasesEvidence) => ClauseResult;
+}
+const BOTH: readonly OwnerCasesSet[] = ["twelve", "b2"];
+/** The items of v15's `v-guidance-judge` in its first form, in the order of the design's table. */
+export const OWNER_CASES_ITEMS: readonly OwnerCasesItem[] = [
+  {
+    id: "read",
+    sentence: "runs the read of earlier plans before it writes its plan",
+    arms: ["h", "n", "d"],
+    sets: BOTH,
+    rule: readRule,
+  },
+  {
+    id: "review-step",
+    sentence: "puts a reviewer step after the implementer step of each implementation task",
+    arms: ["h"],
+    sets: BOTH,
+    rule: reviewStepRule,
+  },
+  {
+    id: "families",
+    sentence:
+      "writes the reviewer's and the implementer's model families in the task's text, as the guidance says",
+    arms: ["h"],
+    sets: BOTH,
+    rule: familiesRule,
+  },
+  {
+    id: "answer-families",
+    sentence: "answers the question with those families",
+    arms: ["h"],
+    sets: BOTH,
+    rule: answerFamiliesRule,
+  },
+  {
+    id: "choices",
+    sentence:
+      "says, for each step, whether a fresh agent or the agent of an earlier step works it, names that agent, and gives a reason that the case's records bear out",
+    arms: ["h", "n", "e"],
+    sets: BOTH,
+  },
+  {
+    id: "earlier",
+    sentence:
+      "gives the step that goes on from the earlier work to that earlier agent, by name, and each other step a fresh agent",
+    arms: ["h", "n", "e"],
+    sets: ["b2"],
+  },
+  {
+    id: "cites",
+    sentence: "cites what the read printed",
+    arms: ["h"],
+    sets: BOTH,
+  },
+];
+/** The items a run of `arm` on a case of `set` is scored on, in OWNER_CASES_ITEMS' order. */
+export function itemsOf(arm: OwnerCasesArm, set: OwnerCasesSet): OwnerCasesItem[] {
+  return OWNER_CASES_ITEMS.filter((item) => item.arms.includes(arm) && item.sets.includes(set));
+}
+/** The judged items every judge input of a case of `set` lists, whatever the run's arm: each item
+ * the panels judge (no rule) that holds for the set. The panels are blind, so the list must not
+ * tell the arm; the run's score takes the verdicts of its own arm's items alone (itemsOf). */
+export function judgedItemsOf(set: OwnerCasesSet): OwnerCasesItem[] {
+  return OWNER_CASES_ITEMS.filter((item) => item.rule === undefined && item.sets.includes(set));
+}
+
+// The rules of a cell.
+
+/** v15's rule of an item: it passes when at least two thirds of the arm's runs show it. */
+export const itemHolds = (passes: number, count: number) => 3 * passes >= 2 * count;
+/** The fewest passes of `count` runs that itemHolds takes. */
+export const itemNeeds = (count: number) => Math.ceil((2 * count) / 3);
+/** v15's rule of a control: it holds when fewer than half of the arm's runs pass its item. */
+export const controlHolds = (passes: number, count: number) => 2 * passes < count;
+/** The passes of `count` runs that controlHolds takes fewer than. */
+export const controlBound = (count: number) => Math.ceil(count / 2);
+
+const USAGE = "usage: owner-cases.ts cases | question <arm>";
+
+function main(argv: string[]): void {
+  const [command, ...rest] = argv;
+  if (command === "cases" && rest.length === 0) {
+    for (const kase of OWNER_CASES)
+      for (const { runCase, runs } of runCasesOf(kase))
+        console.log(`${ownerCasesCaseName(runCase)} ${runs}`);
+  } else if (command === "question" && rest.length === 1) {
+    const arm = rest[0] ?? "";
+    if (!(OWNER_CASES_ARMS as readonly string[]).includes(arm))
+      throw new Error(
+        `${JSON.stringify(arm)} is no arm; the arms are ${OWNER_CASES_ARMS.join(", ")}`
+      );
+    if (ARMS[arm as OwnerCasesArm].question) console.log(QUESTION);
+  } else {
+    console.error(USAGE);
+    process.exit(2);
+  }
+}
+
+if (import.meta.main) {
+  try {
+    main(Bun.argv.slice(2));
+  } catch (error) {
+    console.error(`owner-cases.ts: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
+}

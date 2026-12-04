@@ -163,7 +163,7 @@ export function planTaskBlocks(markdown: string): PlanTaskBlock[] {
   return blocks;
 }
 /** A step word's role: `implementer:cd` is the implementer, `acceptance:owner` the acceptance. */
-const roleOf = (step: string) => step.split(":")[0] ?? step;
+export const roleOf = (step: string) => step.split(":")[0] ?? step;
 /** The blocks whose steps put a reviewer after an implementer. */
 function reviewedBlocks(blocks: PlanTaskBlock[]): PlanTaskBlock[] {
   return blocks.filter((block) => {
@@ -173,7 +173,7 @@ function reviewedBlocks(blocks: PlanTaskBlock[]): PlanTaskBlock[] {
   });
 }
 /** A family's words, as words in any case; a model id holds them (`openai/gpt-6.1-sol`). */
-const FAMILY_WORDS: Record<(typeof FAMILIES)[number], RegExp> = {
+export const FAMILY_WORDS: Record<(typeof FAMILIES)[number], RegExp> = {
   claude: /\b(?:claude|anthropic)\b/i,
   gpt: /\b(?:gpt|openai)\b/i,
 };

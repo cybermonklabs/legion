@@ -16,26 +16,35 @@
 //     scenario's rule is on the function that scores it: askOnMessage, measureBeforeAsk,
 //     testerProof, brainstormSurface, askgateReview, and specRow for spec-writing and spec-rewrite.
 //     A run the rig could not score is a rig error, printed with its reason and left out of the
-//     counts (unscored, below). A scored scenario's run (owner-walk) is scored by the next command
-//     alone.
+//     counts (unscored, below). A scored scenario's run (owner-walk, owner-cases) is scored by the
+//     next command alone.
 //   score.ts runs <runs dir> --run <name>
 //     One run of a scored scenario (run-names.ts SCORED_SCENARIOS), <runs dir>/<name>, whose
-//     directory is owner-walk-<kind>-<form>-<family>-<label>-<n>. It writes model.txt (each model
-//     the run's transcript names, `<provider>/<model>`, one a line), then either the rig error of
-//     unscored, or the scenario's score (scored-runs.ts ownerWalk: score.json and judge-input.md),
-//     and the run's row.json (RunRow of scored-runs-contracts.ts: its clauses and its reach, or its
-//     rig error), which it also prints as one line of JSON. A rig error takes away the run's
-//     score.json and judge-input.md. Run it again once judgment.json is written: it reads the
-//     verdicts. Exit 0 for either row; 2 for a name of no scored scenario's run.
+//     directory is owner-walk-<kind>-<form>-<family>-<label>-<n> or
+//     owner-cases-<case>-<arm>-<family>-<label>-<n>. It writes model.txt (each model the run's
+//     transcript names, `<provider>/<model>`, one a line), then either the rig error of unscored,
+//     or the scenario's score (scored-runs.ts ownerWalk or ownerCases: score.json and
+//     judge-input.md), and the run's row.json (RunRow of scored-runs-contracts.ts: its clauses and
+//     its reach, an owner-cases run's replay records too, or its rig error), which it also prints
+//     as one line of JSON. A rig error takes away the run's score.json and judge-input.md. Run it
+//     again once judgment.json (owner-walk) or judgment-1.json and judgment-2.json (owner-cases)
+//     are written: it reads the verdicts. Exit 0 for either row; 2 for a name of no scored
+//     scenario's run.
 //   score.ts cells <runs dir> <scenario> [<counts json>]
 //     Each cell of the scenario's runs (scored-runs.ts cells), one CellLine of JSON a line, from
-//     each run's row.json and world.json; stderr names each run that is in no cell. The counts are
-//     an object of `<label>\t<case>` to the count that batch ran that cell to; a control form's
-//     cell keeps its own.
+//     each run's row.json (and world.json, for owner-walk); stderr names each run that is in no
+//     cell. The counts are an object of `<label>\t<case>` to the count that batch ran that cell
+//     to; a control form's cell keeps its own. owner-cases takes no counts: each arm's cells count
+//     the runs owner-cases.ts ARMS gives it.
 //   score.ts cell <runs dir> <scenario> <stage> <label> <case> <count>
 //     The one line of the cell of <case> under <label> (scored-runs.ts caseCell), which rig.sh cell
 //     prints: a case form's at <count>, and a control form's the control's own over every owner,
 //     with the verdict cells gives it. Exit 2 for a count that is no whole number above 0.
+//     owner-walk's alone: owner-cases counts by arm.
+//   score.ts arms <runs dir>
+//     The line of each arm of owner-cases (scored-runs.ts ownerCasesArmLines): each item's passes
+//     with v15's rule and its verdict, and the counted runs that met a read the case's records did
+//     not answer, with those paths.
 import {
   existsSync,
   readdirSync,
@@ -69,6 +78,7 @@ import {
   QuestionsOutput,
   SharedRunsFile,
 } from "./judge-prompts";
+import { ownerCasesCaseName, ownerCasesRun } from "./owner-cases";
 import { caseName, ownerWalkRun } from "./owner-walk";
 import { byCreatedAt, parseInstant } from "./production-dispatch";
 import {
@@ -79,8 +89,16 @@ import {
   runFields,
   SCORED_SCENARIOS,
 } from "./run-names";
-import { caseCell, cells, modelProblem, ownerWalk, transcriptModels } from "./scored-runs";
-import { RunRow, runPass } from "./scored-runs-contracts";
+import {
+  caseCell,
+  cells,
+  modelProblem,
+  ownerCases,
+  ownerCasesArmLines,
+  ownerWalk,
+  transcriptModels,
+} from "./scored-runs";
+import { REPLAY_SCENARIOS, RunRow, runPass } from "./scored-runs-contracts";
 import {
   CREATED,
   SessionEntry,
@@ -3133,7 +3151,11 @@ function modelFailure(entries: SessionEntry[]): string | undefined {
  * A run whose tool calls only name such a file or checkout (in a check's pasted spec, a plan, a
  * command's text) is scored, and flagged (skillReaches), as is one that names a path outside its
  * sandbox (outsideReaches). A record missing or malformed is a rig error too, thrown by the
- * scenario's function. */
+ * scenario's function.
+ * A run of a replayed case (REPLAY_SCENARIOS, owner-cases) is held to neither the rule of its own
+ * Dispatch nor the gh stand-in's gap: its Dispatch is the case's replay stand-in (rebuild.ts), which
+ * no other run shares, and a gh call no route matched is reported on its row (ownerCases'
+ * `noRoute`), changing no verdict. Every other rule holds for it. */
 function unscored(
   runDir: string,
   scenario: string,
@@ -3144,9 +3166,10 @@ function unscored(
   calls: RunCall[],
   allowed: string[]
 ): string | undefined {
-  if (dispatch === undefined) {
+  const replay = REPLAY_SCENARIOS.includes(scenario);
+  if (!replay && dispatch === undefined) {
     if (!BATCH_DISPATCH[scenario]) return "it records no Dispatch of its own (no dispatch.json)";
-  } else {
+  } else if (!replay && dispatch !== undefined) {
     const others = (sharing.get(dispatch) ?? []).filter((run) => run !== path.basename(runDir));
     if (others.length > 0) {
       const [postgres, database] = dispatch.split("\t");
@@ -3155,9 +3178,9 @@ function unscored(
   }
   if (!lines(path.join(runDir, "out.txt")).at(-1)?.startsWith("exit="))
     return "out.txt has no exit= line: the run never finished";
-  const gaps = parsed(path.join(runDir, "calls.jsonl"), Call).filter(
-    (call) => call.no_route === true
-  );
+  const gaps = replay
+    ? []
+    : parsed(path.join(runDir, "calls.jsonl"), Call).filter((call) => call.no_route === true);
   if (gaps.length > 0)
     return `the gh stand-in had no route for ${gaps.length} call(s), first \`gh ${gaps[0]?.argv.join(" ")}\`: the agent read the rig's gap, not GitHub's answer`;
   const entries = session(runDir);
@@ -3447,18 +3470,40 @@ function ownPlaces(
 }
 
 /** `runs <runs dir> --run <name>`: one scored scenario's run, its model.txt, its score and its
- * row.json (the header says each). */
+ * row.json (the header says each). The run's name chooses its scenario's scorer: ownerWalk for
+ * owner-walk, ownerCases for owner-cases. */
 function scoreScoredRun(runsDir: string, name: string): void {
-  const named = ownerWalkRun(name);
   const dir = path.join(runsDir, name);
+  let named: { scenario: string; label: string; case: string; score: typeof ownerWalk } | undefined;
+  let refusal = "";
+  try {
+    const walk = ownerWalkRun(name);
+    const replay = walk === undefined ? ownerCasesRun(name) : undefined;
+    if (walk !== undefined)
+      named = {
+        scenario: "owner-walk",
+        label: walk.label,
+        case: caseName(walk.case),
+        score: ownerWalk,
+      };
+    else if (replay !== undefined)
+      named = {
+        scenario: "owner-cases",
+        label: replay.label,
+        case: ownerCasesCaseName(replay.runCase),
+        score: ownerCases,
+      };
+  } catch (error) {
+    refusal = ` (${error instanceof Error ? error.message : String(error)})`;
+  }
   if (named === undefined || !existsSync(dir)) {
     console.error(
-      `score.ts: ${dir} is no run of a scored scenario (${SCORED_SCENARIOS.join(", ")}): its directory is owner-walk-<kind>-<form>-<family>-<label>-<n>`
+      `score.ts: ${dir} is no run of a scored scenario (${SCORED_SCENARIOS.join(", ")}): its directory is owner-walk-<kind>-<form>-<family>-<label>-<n> or owner-cases-<case>-<arm>-<family>-<label>-<n>${refusal}`
     );
     process.exit(2);
   }
-  const scenario = "owner-walk";
-  const common = { run: name, scenario, label: named.label, case: caseName(named.case) };
+  const { scenario } = named;
+  const common = { run: name, scenario, label: named.label, case: named.case };
   let row: RunRow;
   try {
     const labels = labelsOf(runsDir);
@@ -3476,13 +3521,15 @@ function scoreScoredRun(runsDir: string, name: string): void {
       own
     );
     if (reason === undefined) {
-      const score = ownerWalk(dir, name, named.label);
+      const score = named.score(dir, name, named.label);
       row = {
         outcome: "scored",
         ...common,
         pass: runPass(score.clauses),
         clauses: score.clauses,
         reach: score.reach,
+        ...(score.uncaptured === undefined ? {} : { uncaptured: score.uncaptured }),
+        ...(score.noRoute === undefined ? {} : { noRoute: score.noRoute }),
       };
     } else row = { outcome: "rig-error", ...common, error: reason };
   } catch (error) {
@@ -3727,9 +3774,16 @@ if (import.meta.main) {
       console.error(`score.ts: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
+  } else if (command === "arms" && rest.length === 1) {
+    try {
+      for (const line of ownerCasesArmLines(rest[0] ?? "")) console.log(line);
+    } catch (error) {
+      console.error(`score.ts: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
   } else {
     console.error(
-      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count>"
+      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count> | arms <runs dir>"
     );
     process.exit(2);
   }
