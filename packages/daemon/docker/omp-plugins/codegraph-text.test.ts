@@ -1604,6 +1604,18 @@ const exclusions: Exclusion[] = [
     reason:
       "interactive clack.select option; the plugin spawns the CLI with stdin ignored, so it never prints",
   },
+  {
+    file: "bin/codegraph.js",
+    fragment: " re-indexing…",
+    reason:
+      "offerIndexIgnoredRepos prints this only after interactive confirmation; the plugin spawns the CLI with stdin ignored.",
+  },
+  {
+    file: "extraction/index.js",
+    fragment: "until the file is re-indexed",
+    reason:
+      "The CLI prints its own salvaged_stripped summary and writes the full message to .codegraph/errors.log; the plugin never runs files --json.",
+  },
   ...[
     ["bin/codegraph.js", "chalk.cyan('codegraph init')"],
     ["bin/codegraph.js", "when something re-indexes it"],
@@ -1624,6 +1636,11 @@ const exclusions: Exclusion[] = [
     fragment,
     reason: "Only the browser viewer, its API, or the CLI viewer entrypoint uses this string.",
   })),
+  {
+    file: "ui-server/api/node.js",
+    fragment: "whenever the file is re-indexed",
+    reason: "Only the viewer's /api/node route emits this; no plugin action serves it.",
+  },
   {
     file: "bin/codegraph.js",
     fragment: "After wiring agents, also run `codegraph init`",

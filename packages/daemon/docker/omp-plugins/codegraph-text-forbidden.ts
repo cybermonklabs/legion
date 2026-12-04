@@ -11,8 +11,9 @@ const FORBIDDEN_PATTERNS = [
   },
   {
     id: 3,
-    name: "re-index, re-run, re-sync, or run init()",
-    pattern: /\bre-?(index|run|sync)\b|\brun\s+init\(\)/gi,
+    name: "re-index, re-run, re-sync, run indexing, or run init()",
+    pattern:
+      /\bre-?(index(?:ed|es|ing)?|run(?:ning|s)?|ran|sync(?:ed|s|ing)?)\b|\brun\s+(?:init\(\)|indexing\b)/gi,
   },
   {
     id: 4,
