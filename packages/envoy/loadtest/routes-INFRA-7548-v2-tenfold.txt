@@ -5,7 +5,9 @@
 # of every weight here, drives each form at its rate. Each line's caller is the form's name, which
 # its requests carry as the User-Agent loadgen-issue-list/<form>, so the access-log judge joins
 # Dispatch's lines to the forms without reading a query. The Job's v2-explain mode
-# (job/issue-list-run.sh) sends each form's first page and its last.
+# (job/issue-list-run.sh) sends each form's first page and its last; its v2-tenfold mode runs the
+# mix for c-v2-tenfold's 30 minutes, judges each form (loadgen accesslog -v2-forms) and compares
+# each form's totals with routes-INFRA-7548-v2-tenfold.counts.sql, the SQL count of each form.
 #
 # Source: R7 and c-v2-tenfold. Each form is 1 a second, the plain forms too: their rate is the
 # larger of ten times their baseline mean and 1 a second, and ten times the baseline's 297
@@ -18,6 +20,11 @@
 # Accept-Encoding) and a person's own token, as the scripts read it; the pinned listing reads as
 # person-0, who pins the corpus's issues (its pinned_by, which loadgen run holds the line to), as
 # routes-INFRA-7548.txt's pinned form reads, since a token line's person is drawn for each request.
+# Each form pages through its whole answer, one page a request at the form's rate, and then from
+# its first page again (issuelist.go, formPager): by offset ({il_page_offset}: 0, 250, 500, ...,
+# until a page holds fewer than 250 issues or the offset reaches its total), and the changed_after
+# forms by changed_through ({il_page_cursor}: the corpus's cursor, then each page's
+# changed_through, until a page says changed_complete: true).
 #
 # Format, one route per line (README.md, "Route mix"):
 #   <weight> <form> <identity: person|person:<login>|agent|token> GET <path template> <identity|gzip> [trees]
@@ -26,43 +33,42 @@
 # {il_largest_subtree} the root of its subtree of 8,690 issues, {il_parent_20} an issue with 20
 # children, {il_leaf} an issue with none, {il_largest_priority} the priority of the largest list,
 # {il_updated_from} to {il_updated_to} and {il_closed_from} to {il_closed_to} the windows of the
-# newest tenth of the updates and of the closes, {il_keys_100} its 100 keys as repeated key= pairs,
-# and {il_changed_after} each changed_after line's own cursor, which starts at the corpus's and
-# then sends the changed_through of the line's newest answer.
+# newest tenth of the updates and of the closes, and {il_keys_100} its 100 keys as repeated key=
+# pairs; {il_page_offset} and {il_page_cursor} are each line's own next page.
 
 # GET /api/v2/issues: 17.0
-1 v2-plain token GET /api/v2/issues?limit=250 identity
-1 v2-status token GET /api/v2/issues?status=in_progress&limit=250 identity
-1 v2-parent token GET /api/v2/issues?parent={il_parent_20}&limit=250 identity
-1 v2-label token GET /api/v2/issues?label=bug&limit=250 identity
-1 v2-priority token GET /api/v2/issues?priority=0&limit=250 identity
-1 v2-advances token GET /api/v2/issues?advances={il_largest_priority}&limit=250 identity
-1 v2-advances-own token GET /api/v2/issues?advances={il_largest_priority}&own=true&limit=250 identity
-1 v2-open token GET /api/v2/issues?open=true&limit=250 identity
-1 v2-moved token GET /api/v2/issues?moved=true&limit=250 identity
-1 v2-pinned person:person-0 GET /api/v2/issues?pinned=true&limit=250 identity
-1 v2-route-status token GET /api/v2/issues?route_status=no_holder&limit=250 identity
-1 v2-updated token GET /api/v2/issues?updated_from={il_updated_from}&updated_to={il_updated_to}&limit=250 identity
-1 v2-closed token GET /api/v2/issues?closed_from={il_closed_from}&closed_to={il_closed_to}&limit=250 identity
-1 v2-ancestor token GET /api/v2/issues?ancestor={il_largest_subtree}&limit=250 identity
-1 v2-changed-after token GET /api/v2/issues?changed_after={il_changed_after}&limit=250 identity
-1 v2-keys token GET /api/v2/issues?{il_keys_100}&limit=250 identity
-1 v2-ref token GET /api/v2/issues?ref={il_leaf}&limit=250 identity
+1 v2-plain token GET /api/v2/issues?limit=250&offset={il_page_offset} identity
+1 v2-status token GET /api/v2/issues?status=in_progress&limit=250&offset={il_page_offset} identity
+1 v2-parent token GET /api/v2/issues?parent={il_parent_20}&limit=250&offset={il_page_offset} identity
+1 v2-label token GET /api/v2/issues?label=bug&limit=250&offset={il_page_offset} identity
+1 v2-priority token GET /api/v2/issues?priority=0&limit=250&offset={il_page_offset} identity
+1 v2-advances token GET /api/v2/issues?advances={il_largest_priority}&limit=250&offset={il_page_offset} identity
+1 v2-advances-own token GET /api/v2/issues?advances={il_largest_priority}&own=true&limit=250&offset={il_page_offset} identity
+1 v2-open token GET /api/v2/issues?open=true&limit=250&offset={il_page_offset} identity
+1 v2-moved token GET /api/v2/issues?moved=true&limit=250&offset={il_page_offset} identity
+1 v2-pinned person:person-0 GET /api/v2/issues?pinned=true&limit=250&offset={il_page_offset} identity
+1 v2-route-status token GET /api/v2/issues?route_status=no_holder&limit=250&offset={il_page_offset} identity
+1 v2-updated token GET /api/v2/issues?updated_from={il_updated_from}&updated_to={il_updated_to}&limit=250&offset={il_page_offset} identity
+1 v2-closed token GET /api/v2/issues?closed_from={il_closed_from}&closed_to={il_closed_to}&limit=250&offset={il_page_offset} identity
+1 v2-ancestor token GET /api/v2/issues?ancestor={il_largest_subtree}&limit=250&offset={il_page_offset} identity
+1 v2-changed-after token GET /api/v2/issues?changed_after={il_page_cursor}&limit=250 identity
+1 v2-keys token GET /api/v2/issues?{il_keys_100}&limit=250&offset={il_page_offset} identity
+1 v2-ref token GET /api/v2/issues?ref={il_leaf}&limit=250&offset={il_page_offset} identity
 
 # GET /api/v2/projects/{key}/issues on the largest project: 16.0
-1 v2-project-plain token GET /api/v2/projects/{il_big_project}/issues?limit=250 identity
-1 v2-project-status token GET /api/v2/projects/{il_big_project}/issues?status=in_progress&limit=250 identity
-1 v2-project-parent token GET /api/v2/projects/{il_big_project}/issues?parent={il_parent_20}&limit=250 identity
-1 v2-project-label token GET /api/v2/projects/{il_big_project}/issues?label=bug&limit=250 identity
-1 v2-project-priority token GET /api/v2/projects/{il_big_project}/issues?priority=0&limit=250 identity
-1 v2-project-advances token GET /api/v2/projects/{il_big_project}/issues?advances={il_largest_priority}&limit=250 identity
-1 v2-project-advances-own token GET /api/v2/projects/{il_big_project}/issues?advances={il_largest_priority}&own=true&limit=250 identity
-1 v2-project-open token GET /api/v2/projects/{il_big_project}/issues?open=true&limit=250 identity
-1 v2-project-moved token GET /api/v2/projects/{il_big_project}/issues?moved=true&limit=250 identity
-1 v2-project-pinned person:person-0 GET /api/v2/projects/{il_big_project}/issues?pinned=true&limit=250 identity
-1 v2-project-route-status token GET /api/v2/projects/{il_big_project}/issues?route_status=no_holder&limit=250 identity
-1 v2-project-updated token GET /api/v2/projects/{il_big_project}/issues?updated_from={il_updated_from}&updated_to={il_updated_to}&limit=250 identity
-1 v2-project-closed token GET /api/v2/projects/{il_big_project}/issues?closed_from={il_closed_from}&closed_to={il_closed_to}&limit=250 identity
-1 v2-project-ancestor token GET /api/v2/projects/{il_big_project}/issues?ancestor={il_largest_subtree}&limit=250 identity
-1 v2-project-changed-after token GET /api/v2/projects/{il_big_project}/issues?changed_after={il_changed_after}&limit=250 identity
-1 v2-project-keys token GET /api/v2/projects/{il_big_project}/issues?{il_keys_100}&limit=250 identity
+1 v2-project-plain token GET /api/v2/projects/{il_big_project}/issues?limit=250&offset={il_page_offset} identity
+1 v2-project-status token GET /api/v2/projects/{il_big_project}/issues?status=in_progress&limit=250&offset={il_page_offset} identity
+1 v2-project-parent token GET /api/v2/projects/{il_big_project}/issues?parent={il_parent_20}&limit=250&offset={il_page_offset} identity
+1 v2-project-label token GET /api/v2/projects/{il_big_project}/issues?label=bug&limit=250&offset={il_page_offset} identity
+1 v2-project-priority token GET /api/v2/projects/{il_big_project}/issues?priority=0&limit=250&offset={il_page_offset} identity
+1 v2-project-advances token GET /api/v2/projects/{il_big_project}/issues?advances={il_largest_priority}&limit=250&offset={il_page_offset} identity
+1 v2-project-advances-own token GET /api/v2/projects/{il_big_project}/issues?advances={il_largest_priority}&own=true&limit=250&offset={il_page_offset} identity
+1 v2-project-open token GET /api/v2/projects/{il_big_project}/issues?open=true&limit=250&offset={il_page_offset} identity
+1 v2-project-moved token GET /api/v2/projects/{il_big_project}/issues?moved=true&limit=250&offset={il_page_offset} identity
+1 v2-project-pinned person:person-0 GET /api/v2/projects/{il_big_project}/issues?pinned=true&limit=250&offset={il_page_offset} identity
+1 v2-project-route-status token GET /api/v2/projects/{il_big_project}/issues?route_status=no_holder&limit=250&offset={il_page_offset} identity
+1 v2-project-updated token GET /api/v2/projects/{il_big_project}/issues?updated_from={il_updated_from}&updated_to={il_updated_to}&limit=250&offset={il_page_offset} identity
+1 v2-project-closed token GET /api/v2/projects/{il_big_project}/issues?closed_from={il_closed_from}&closed_to={il_closed_to}&limit=250&offset={il_page_offset} identity
+1 v2-project-ancestor token GET /api/v2/projects/{il_big_project}/issues?ancestor={il_largest_subtree}&limit=250&offset={il_page_offset} identity
+1 v2-project-changed-after token GET /api/v2/projects/{il_big_project}/issues?changed_after={il_page_cursor}&limit=250 identity
+1 v2-project-keys token GET /api/v2/projects/{il_big_project}/issues?{il_keys_100}&limit=250&offset={il_page_offset} identity

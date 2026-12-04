@@ -27,7 +27,8 @@ import (
 // rate a second, sent with the headers of the clients that send it in production, over the corpus
 // `loadgen seed-issue-lists` writes (issuelistseed.Production), whose keys the line's placeholders
 // take. routes-INFRA-7548-v2-tenfold.txt is the same kind of mix of every /api/v2 form R7 names,
-// over the corpus at ten times the data (seed-issue-lists -profile tenfold, issuelistseed.Tenfold).
+// over the corpus at ten times the data (seed-issue-lists -profile tenfold, issuelistseed.Tenfold),
+// each of whose lines pages through its form's whole answer (formPager).
 
 // issueListCorpusFileName is the issue list's corpus under $LOADTEST_ROOT, which loadgen
 // seed-issue-lists writes (issuelistseed.Corpus) and the issue list's placeholders read.
@@ -64,12 +65,15 @@ const issueListUserAgent = "loadgen-issue-list/"
 // trees header where the line names it, and the form's User-Agent; and each body is read to its
 // last byte, one that ends early counted apart from a transport error (callResult.cut). keep says
 // the form's 2xx bodies are kept, which bindIssueList sets on a changed_after line, whose cursor
-// reads its pages.
+// reads its pages, and on a line that pages, whose pager reads them. pager is the page a line that
+// pages ({il_page_offset} or {il_page_cursor}) reads next, which bindIssueList gives it; nil on
+// every other line.
 type routeForm struct {
 	gzip      bool
 	trees     bool
 	userAgent string
 	keep      bool
+	pager     *formPager
 }
 
 // parseRouteForm reads the words of a line after its template: none is no form, else the encoding
@@ -112,10 +116,10 @@ func (f *routeForm) setHeaders(h http.Header) {
 
 // read reads an answer's body to its last byte and answers how many bytes of it came over the
 // wire. A 2xx body is kept only where the form keeps its bodies (a changed_after line's page, which
-// its cursor reads) and is discarded as it arrives otherwise, so a listing of megabytes takes none
-// of the client's memory; a body outside 2xx is kept for its error code. A kept body that Dispatch
-// gzipped is decoded. The error is a body that ended before its last byte, or one that does not
-// decode.
+// its cursor reads, and a paging line's page, which its pager reads) and is discarded as it arrives
+// otherwise, so a listing of megabytes takes none of the client's memory; a body outside 2xx is
+// kept for its error code. A kept body that Dispatch gzipped is decoded. The error is a body that
+// ended before its last byte, or one that does not decode.
 func (f *routeForm) read(resp *http.Response) ([]byte, int64, error) {
 	wire := &countedReader{r: resp.Body}
 	if !f.keep && resp.StatusCode/100 == 2 {
@@ -147,9 +151,10 @@ func (c *countedReader) Read(p []byte) (int, error) {
 }
 
 // send sends one request of the route to path as w: a form through the forms' client with its
-// headers (api.callForm), which keeps the body of a changed_after line's page for its cursor, and
-// any other route as a route has always been sent (api.call). It answers what the answer did to
-// the line's cursor (changedAfterLine.observe), "" for a route with none.
+// headers (api.callForm), which keeps the body of a changed_after line's page for its cursor and of
+// a paging line's page for its pager, and any other route as a route has always been sent
+// (api.call). It answers what the answer did to the line's cursor (changedAfterLine.observe) or to
+// its pager (formPager.observe), "" for a route with neither.
 func (rt *route) send(ctx context.Context, a *api, path string, w who) (callResult, string) {
 	var res callResult
 	if rt.form != nil {
@@ -157,10 +162,13 @@ func (rt *route) send(ctx context.Context, a *api, path string, w who) (callResu
 	} else {
 		res = a.call(ctx, http.MethodGet, path, w, nil)
 	}
-	if rt.cursor == nil {
-		return res, ""
+	switch {
+	case rt.cursor != nil:
+		return res, rt.cursor.observe(res)
+	case rt.form != nil && rt.form.pager != nil:
+		return res, rt.form.pager.observe(path, res)
 	}
-	return res, rt.cursor.observe(res)
+	return res, ""
 }
 
 // changedAfterHole is the placeholder of a changed_after line's own cursor (changedAfterLine).
@@ -170,14 +178,23 @@ const changedAfterHole = "il_changed_after"
 // priority page reads (listForm.priorityPage).
 const largestPriorityHole = "il_largest_priority"
 
+// pageOffsetHole and pageCursorHole are the placeholders of a line that pages through its form's
+// whole answer (formPager): {il_page_offset} the offset= of the line's next page, and
+// {il_page_cursor} the changed_after= of a changed_after line's next page.
+const (
+	pageOffsetHole = "il_page_offset"
+	pageCursorHole = "il_page_cursor"
+)
+
 // issueListPlaceholders are the placeholders of the issue list's mixes, in the order the refusal of
 // an unknown placeholder lists them. Each takes its value from the corpus loadgen
-// seed-issue-lists wrote (issueListValues), {il_changed_after} from its line's cursor.
+// seed-issue-lists wrote (issueListValues), {il_changed_after} from its line's cursor and
+// {il_page_offset} and {il_page_cursor} from its line's pager.
 var issueListPlaceholders = []string{
 	"il_big_project", "il_project_2243", "il_project_108", "il_project_12_to_49", "il_one_issue_project",
 	"il_subtree_869", "il_subtree_869_project", "il_largest_subtree", "il_largest_subtree_project", "il_parent_20", "il_leaf",
 	largestPriorityHole, "il_open_priority", "il_keys_100", changedAfterHole, "il_after_every_update",
-	"il_updated_from", "il_updated_to", "il_closed_from", "il_closed_to",
+	"il_updated_from", "il_updated_to", "il_closed_from", "il_closed_to", pageOffsetHole, pageCursorHole,
 }
 
 // issueListValues are the values the issue list's placeholders take from corpus, each URL-escaped
@@ -266,15 +283,23 @@ func routesUseIssueList(mixes ...routeMix) bool {
 
 func isIssueListHole(hole string) bool { return slices.Contains(issueListPlaceholders, hole) }
 
+// isPagingHole says whether hole moves with its line's answers: a changed_after line's cursor
+// ({il_changed_after}) or a paging line's page ({il_page_offset}, {il_page_cursor}).
+func isPagingHole(hole string) bool {
+	return hole == changedAfterHole || hole == pageOffsetHole || hole == pageCursorHole
+}
+
 // bindIssueList gives each route of mixes that uses a placeholder of the issue list's the values
-// of corpus (issueListValues), and each that uses {il_changed_after} a cursor of its own, which
-// starts at the corpus's (issuelistseed.Corpus.ChangedAfter), its form keeping the pages the
-// cursor reads (routeForm.keep). It refuses a placeholder the corpus
-// holds no value of, naming it, its route and the corpus file source, so no request goes out with
-// an empty key in it; and a line of pinned=true that reads as anyone but the person who pins the
-// corpus's issues (Corpus.PinnedBy), naming both, since anyone else's pins are none and the form's
-// answer would leave its size class. A mix given twice (the one population's routes as both of a
-// step's mixes) is bound once.
+// of corpus (issueListValues), each that uses {il_changed_after} a cursor of its own, which starts
+// at the corpus's (issuelistseed.Corpus.ChangedAfter), and each form that uses {il_page_offset} or
+// {il_page_cursor} a pager of its own (formPager), which starts at offset 0 or at the corpus's
+// cursor; the form keeps the pages its cursor or its pager reads (routeForm.keep). It refuses a
+// placeholder the corpus holds no value of, naming it, its route and the corpus file source, so no
+// request goes out with an empty key in it; a line that pages more than one way, or a paging
+// placeholder on a line that names no encoding, whose answers no pager reads; and a line of
+// pinned=true that reads as anyone but the person who pins the corpus's issues (Corpus.PinnedBy),
+// naming both, since anyone else's pins are none and the form's answer would leave its size class.
+// A mix given twice (the one population's routes as both of a step's mixes) is bound once.
 func bindIssueList(corpus issuelistseed.Corpus, source string, mixes ...routeMix) error {
 	values := issueListValues(corpus)
 	for _, m := range mixes {
@@ -291,9 +316,18 @@ func bindIssueList(corpus issuelistseed.Corpus, source string, mixes ...routeMix
 			if !slices.ContainsFunc(rt.holes, isIssueListHole) {
 				continue
 			}
+			paging := 0
+			for _, hole := range rt.holes {
+				if isPagingHole(hole) {
+					paging++
+				}
+			}
+			if paging > 1 {
+				return fmt.Errorf("route mix %s: %s uses %d of {%s}, {%s} and {%s}, and a line pages one way", m.Source, rt.Name, paging, changedAfterHole, pageOffsetHole, pageCursorHole)
+			}
 			for _, hole := range rt.holes {
 				switch {
-				case hole == changedAfterHole && corpus.ChangedAfter <= 0:
+				case (hole == changedAfterHole || hole == pageCursorHole) && corpus.ChangedAfter <= 0:
 					return fmt.Errorf("route mix %s: %s uses {%s}, and the issue list's corpus %s names no cursor (changed_after)", m.Source, rt.Name, hole, source)
 				case hole == changedAfterHole:
 					if rt.cursor == nil {
@@ -302,6 +336,13 @@ func bindIssueList(corpus issuelistseed.Corpus, source string, mixes ...routeMix
 					if rt.form != nil {
 						rt.form.keep = true
 					}
+				case (hole == pageOffsetHole || hole == pageCursorHole) && rt.form == nil:
+					return fmt.Errorf("route mix %s: %s uses {%s}, which pages a form of the issue list's, and the line names no encoding", m.Source, rt.Name, hole)
+				case hole == pageOffsetHole || hole == pageCursorHole:
+					if rt.form.pager == nil {
+						rt.form.pager = newFormPager(hole, corpus.ChangedAfter)
+					}
+					rt.form.keep = true
 				case isIssueListHole(hole) && values[hole] == "":
 					return fmt.Errorf("route mix %s: %s uses {%s}, and the issue list's corpus %s holds no value of it", m.Source, rt.Name, hole, source)
 				}
@@ -313,11 +354,16 @@ func bindIssueList(corpus issuelistseed.Corpus, source string, mixes ...routeMix
 }
 
 // writeIssueList writes the value of a placeholder of the issue list's: its line's cursor for
-// {il_changed_after}, else the corpus's value, both of which bindIssueList gave the route. A
-// placeholder with no value bound is written as the template holds it.
+// {il_changed_after}, its line's pager's next page for {il_page_offset} and {il_page_cursor}, else
+// the corpus's value, each of which bindIssueList gave the route. A placeholder with no value
+// bound is written as the template holds it.
 func (r route) writeIssueList(b *strings.Builder, hole string) {
-	if hole == changedAfterHole && r.cursor != nil {
+	switch {
+	case hole == changedAfterHole && r.cursor != nil:
 		b.WriteString(strconv.FormatInt(r.cursor.next.Load(), 10))
+		return
+	case (hole == pageOffsetHole || hole == pageCursorHole) && r.form != nil && r.form.pager != nil:
+		b.WriteString(strconv.FormatInt(r.form.pager.next.Load(), 10))
 		return
 	}
 	if value, ok := r.issueList[hole]; ok {
@@ -329,10 +375,11 @@ func (r route) writeIssueList(b *strings.Builder, hole string) {
 
 // issueListFormLine is one form of a route mix as `loadgen issue-list-forms` prints it, a JSON
 // line each: the form's name, its rate a second, the path of its first request as the load client
-// renders it over the corpus (route.render after bindIssueList: the corpus's values, and a
-// changed_after line's seed cursor), who it is sent as (its line's identity word, person:<login>
-// for a line of one person), its encoding, whether it sends Dispatch-Trees, and whether it is a
-// form of the web app's priority page (listForm.priorityPage).
+// renders it over the corpus (route.render after bindIssueList: the corpus's values, a
+// changed_after line's seed cursor, and a paging line's first page, offset=0 or the corpus's
+// cursor), who it is sent as (its line's identity word, person:<login> for a line of one person),
+// its encoding, whether it sends Dispatch-Trees, and whether it is a form of the web app's
+// priority page (listForm.priorityPage).
 type issueListFormLine struct {
 	Form         string  `json:"form"`
 	Rate         float64 `json:"rate"`
@@ -439,10 +486,11 @@ func newChangedAfterLine(seed int64) *changedAfterLine {
 	return c
 }
 
-// The outcomes of one answer to a changed_after line (changedAfterLine.observe), which the line's
-// route summary counts (cursorSummary).
+// The outcomes of one answer to a changed_after line (changedAfterLine.observe) or to a paging line
+// (formPager.observe), which the line's route summary counts (cursorSummary).
 const (
 	cursorPage    = "page"
+	cursorLast    = "last"
 	cursorRefusal = "refusal"
 	cursorFault   = "fault"
 )
@@ -474,13 +522,94 @@ func (c *changedAfterLine) observe(res callResult) string {
 	return cursorFault
 }
 
+// formPager is the page a line that pages ({il_page_offset} or {il_page_cursor}) reads next, which
+// is how the deployed readers page the /api/v2 issue list: through the form's whole answer, a page
+// a request in the line's own slots of the open loop, and then from its first page again. By
+// offset (key offset, start 0): each answer's next page is at its offset plus its items, until a
+// page holds fewer items than its limit or the offset reaches its total, after which the line
+// reads offset 0 again. By cursor (key changed_after, start the corpus's cursor): each answer's
+// next page is at its changed_through, until a page says changed_complete: true, after which the
+// line reads from the corpus's cursor again. A refusal reads the first page again; any other
+// failure reads the same page again. An answer moves the pager only from the page its own request
+// read (the key's value in its path), so two requests of one page in flight together move it once,
+// and an answer that comes after the pager moved on moves it nowhere.
+type formPager struct {
+	key   string
+	start int64
+	next  atomic.Int64
+}
+
+// newFormPager is the pager of a line that uses hole, pageOffsetHole or pageCursorHole, cursor the
+// corpus's changed_after cursor, where a cursor pager starts.
+func newFormPager(hole string, cursor int64) *formPager {
+	p := &formPager{key: "offset"}
+	if hole == pageCursorHole {
+		p.key, p.start = "changed_after", cursor
+	}
+	p.next.Store(p.start)
+	return p
+}
+
+// observe moves the pager by one answer to a request of path, and says which outcome the answer
+// was: a page, a 200 whose next page the line reads next; the last page, a 200 after which the line
+// reads its first page again; a refusal, a 4xx other than the outage statuses (httpoutage.Is: 408
+// and 429), after which it reads its first page again; or a fault, any other answer (a transport
+// error, a body that ended early, a 5xx, a 200 that holds no page of the pager's kind), after which
+// it reads the same page again.
+func (p *formPager) observe(path string, res callResult) string {
+	_, query, _ := strings.Cut(path, "?")
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return cursorFault
+	}
+	sent, err := strconv.ParseInt(values.Get(p.key), 10, 64)
+	switch {
+	case err != nil || res.err != nil:
+		return cursorFault
+	case res.status == http.StatusOK:
+		var page struct {
+			Items           []struct{} `json:"items"`
+			Total           *int64     `json:"total"`
+			Limit           int64      `json:"limit"`
+			ChangedThrough  *int64     `json:"changed_through"`
+			ChangedComplete *bool      `json:"changed_complete"`
+		}
+		if json.Unmarshal(res.body, &page) != nil {
+			return cursorFault
+		}
+		next, outcome := p.start, cursorLast
+		switch {
+		case p.key == "changed_after" && (page.ChangedThrough == nil || page.ChangedComplete == nil):
+			return cursorFault
+		case p.key == "changed_after" && !*page.ChangedComplete:
+			next, outcome = *page.ChangedThrough, cursorPage
+		case p.key == "offset" && page.Limit <= 0:
+			return cursorFault
+		case p.key == "offset":
+			n := int64(len(page.Items))
+			if n == page.Limit && (page.Total == nil || sent+n < *page.Total) {
+				next, outcome = sent+n, cursorPage
+			}
+		}
+		p.next.CompareAndSwap(sent, next)
+		return outcome
+	case res.status/100 == 4 && !httpoutage.Is(res.status):
+		p.next.CompareAndSwap(sent, p.start)
+		return cursorRefusal
+	}
+	return cursorFault
+}
+
 // cursorSummary is what a changed_after line's answers in the window did to its cursor
-// (changedAfterLine.observe): the pages it read on from, the refusals after which it sent the seed
-// cursor again, and the faults after which it sent the same cursor again.
+// (changedAfterLine.observe), or a paging line's to its pager (formPager.observe): the pages it
+// read on from, the refusals after which it sent the first cursor or page again, and the faults
+// after which it sent the same one again; and, of a paging line alone, LastPages, the last pages
+// after each of which it read its form's answer from the first page again.
 type cursorSummary struct {
-	Pages    int `json:"pages"`
-	Refusals int `json:"refusals"`
-	Faults   int `json:"faults"`
+	Pages     int `json:"pages"`
+	Refusals  int `json:"refusals"`
+	Faults    int `json:"faults"`
+	LastPages int `json:"last_pages,omitempty"`
 }
 
 // add counts one answer's outcome.
@@ -488,6 +617,8 @@ func (s *cursorSummary) add(outcome string) {
 	switch outcome {
 	case cursorPage:
 		s.Pages++
+	case cursorLast:
+		s.LastPages++
 	case cursorRefusal:
 		s.Refusals++
 	default:

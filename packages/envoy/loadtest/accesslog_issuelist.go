@@ -22,7 +22,9 @@ import (
 // of the mix, the most connections the streamed listings held at one time, and the stack's Postgres
 // cores. Each row has the figures of a route's row (reportRoute: each line judged to first_byte_ms
 // where it carries one, else to elapsed_ms, and a line with aborted=true a 5xx), and beside them
-// the percentiles of its lines' first_byte_ms, elapsed_ms and db_ms.
+// the percentiles of its lines' first_byte_ms, elapsed_ms and db_ms. Under -v2-forms, for a mix of
+// /api/v2 forms alone (routes-INFRA-7548-v2-tenfold.txt, c-v2-tenfold), the report holds the /api/v2
+// routes, the filters and the forms, and judges each form on the read limits (keepV2Forms).
 
 // The issue list's routes as the report keys them (accessLine.routeKey), and the row of the list
 // of one priority, GET /api/v1/issues?advances=<id>, which the spec names a route of its own.
@@ -362,7 +364,8 @@ func readSamples(path string) ([]sample, error) {
 // route's lines less those of the priority page's forms (answerClass). Routes are the issue list's
 // routes with the list of one priority after GET /api/v1/issues, then the filters; Classes the size
 // classes; Forms the mix's forms in its order. Cores is nil when not known, and CoresWhy then says
-// why.
+// why. V2Forms says the report is of a mix of /api/v2 forms alone (keepV2Forms), which holds no
+// size class and judges each form on the read limits.
 type issueListReport struct {
 	Requests   int
 	ClassLines []int
@@ -372,6 +375,7 @@ type issueListReport struct {
 	Holds      streamHolds
 	Cores      *postgresCores
 	CoresWhy   string
+	V2Forms    bool
 }
 
 // issueListReportOf is the report of the lines of the issue list's routes, by the mix's forms where
@@ -513,13 +517,37 @@ func (rep *issueListReport) sharesOutside() []string {
 	return out
 }
 
+// keepV2Forms makes the report the /api/v2 forms' (loadgen accesslog -v2-forms, c-v2-tenfold's run
+// of routes-INFRA-7548-v2-tenfold.txt): the rows of the two /api/v2 routes and of the filters, and
+// each form of the mix, which judgeRows then judges on the read limits as it judges a route, since
+// R7 holds each form to them. It leaves out GET /api/v1/issues, the list of one priority and the
+// size classes, which no line of such a mix reads, and refuses a mix that names no form and one
+// with a line of GET /api/v1/issues, whose rows it would leave out.
+func (rep *issueListReport) keepV2Forms(mix *routeMix) error {
+	if !mixNamesAForm(mix) {
+		return errors.New("-v2-forms judges each form of a -mix of the /api/v2 issue list's forms (routes-INFRA-7548-v2-tenfold.txt), and no -mix names a form")
+	}
+	for _, rt := range mix.Routes {
+		if templateForm(rt.Template).route == issueListV1Route {
+			return fmt.Errorf("route mix %s: %s reads %s, whose size classes and list of one priority -v2-forms leaves out: judge the mix without -v2-forms", mix.Source, rt.Name, issueListV1Route)
+		}
+	}
+	rep.Routes = slices.DeleteFunc(rep.Routes, func(r issueListRow) bool {
+		return r.Route == issueListV1Route || r.Route == issueListOnePriority
+	})
+	rep.Classes = nil
+	rep.V2Forms = true
+	return nil
+}
+
 // judgeRows sets each row's failures and answers how many rows failed. A route, the list of one
 // priority, a filter and a size class are judged on the read limits (routeReport.judge), each line
 // to its first_byte_ms where it carries one, so a class of streamed answers is judged to its first
 // byte as its route is: the route's line is mostly small answers, so only a class's own line shows
 // that the large answers, the streamed unpaged listing among them, meet the limits. A form is
-// reported and fails only when unmeasured; at the head, a form whose answers streamed fails on a
-// 499, since no client of the run closes a request. A row with no line is unmeasured.
+// reported and fails only when unmeasured, but in the /api/v2 forms' report (V2Forms), which
+// judges each form on the read limits as a route is; at the head, a form whose answers streamed
+// fails on a 499, since no client of the run closes a request. A row with no line is unmeasured.
 func (rep *issueListReport) judgeRows(head bool) int {
 	failed := 0
 	for _, rows := range [][]issueListRow{rep.Routes, rep.Classes} {
@@ -530,6 +558,9 @@ func (rep *issueListReport) judgeRows(head bool) int {
 	for i := range rep.Forms {
 		r := &rep.Forms[i]
 		r.Failures = nil
+		if rep.V2Forms {
+			r.judge()
+		}
 		if head && r.Streamed && r.Left > 0 {
 			r.Failures = append(r.Failures, fmt.Sprintf("%d answers of a streamed form were 499 at the head, where no client of the run closes a request", r.Left))
 		}
@@ -615,34 +646,47 @@ func (rep *issueListReport) writeStreams(md *markdown) {
 // whose share of a size class is off production's is refused on its shares alone, and its report
 // gives the shares and no latency, since it measured another load than production's; otherwise
 // each row is judged (judgeRows, head the run's build), and the error names how many rows failed.
+// The /api/v2 forms' report (V2Forms) has no size class, so it gives no shares and refuses none.
 // offersKnown says whether a summary.json was read.
 func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnown bool) error {
 	var md markdown
-	rep.writeShares(&md)
 	var verdict error
-	if outside := rep.sharesOutside(); judge && len(outside) > 0 {
-		md.line("\nFAIL: the run's share of GET /api/v1/issues's requests in %s is off production's by more than its tolerance, so its latency is neither reported nor judged: set the forms' weights so the shares fall within production's, and run it again.", strings.Join(outside, ", "))
-		verdict = fmt.Errorf("the run's shares of GET /api/v1/issues's size classes are outside production's in %s: no latency is judged", strings.Join(outside, ", "))
-		_, err := io.WriteString(w, md.String())
-		return errors.Join(verdict, err)
+	if !rep.V2Forms {
+		rep.writeShares(&md)
+		if outside := rep.sharesOutside(); judge && len(outside) > 0 {
+			md.line("\nFAIL: the run's share of GET /api/v1/issues's requests in %s is off production's by more than its tolerance, so its latency is neither reported nor judged: set the forms' weights so the shares fall within production's, and run it again.", strings.Join(outside, ", "))
+			verdict = fmt.Errorf("the run's shares of GET /api/v1/issues's size classes are outside production's in %s: no latency is judged", strings.Join(outside, ", "))
+			_, err := io.WriteString(w, md.String())
+			return errors.Join(verdict, err)
+		}
 	}
 	failed := 0
 	if judge {
 		failed = rep.judgeRows(head)
 	}
-	writeIssueListRows(&md, "The issue list's routes and filters", "Each route of the issue list; the list of one priority, `GET /api/v1/issues` whose advances filter names one priority id (a form of the mix by its template, any other line by `advances_form=one`); and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template, any other line by `query_keys`). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`.", rep.Routes, judge)
-	writeIssueListRows(&md, "The size classes", "Each size class of `GET /api/v1/issues` by its lines' `bytes`, judged on the read limits as a route is, each line to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise, so a class of streamed answers is judged to its first byte; its offered count is each form's offered count spread over the classes of that form's lines.", rep.Classes, judge)
-	if len(rep.Forms) > 0 {
-		writeIssueListRows(&md, "The forms", "Each form of the mix, by the `User-Agent` loadgen-issue-list/<form> its requests carry, at the base and at the head alike. A form is reported and fails only when unmeasured or, at the head, on a `499` of a form whose answers streamed.", rep.Forms, judge)
+	subject := "the issue list"
+	if rep.V2Forms {
+		subject = "the /api/v2 issue list"
+		writeIssueListRows(&md, "The /api/v2 issue list's routes and filters", "Each /api/v2 route of the issue list, and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`.", rep.Routes, judge)
+		writeIssueListRows(&md, "The forms", "Each form of the mix, by the `User-Agent` loadgen-issue-list/<form> its requests carry, judged on the read limits as a route is: p95 at most 300 ms and p99 at most 1,000 ms of its judged time, at most one 5xx in 1,000, no 4xx, and at least 95% of what it was offered served.", rep.Forms, judge)
+	} else {
+		writeIssueListRows(&md, "The issue list's routes and filters", "Each route of the issue list; the list of one priority, `GET /api/v1/issues` whose advances filter names one priority id (a form of the mix by its template, any other line by `advances_form=one`); and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template, any other line by `query_keys`). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`.", rep.Routes, judge)
+		writeIssueListRows(&md, "The size classes", "Each size class of `GET /api/v1/issues` by its lines' `bytes`, judged on the read limits as a route is, each line to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise, so a class of streamed answers is judged to its first byte; its offered count is each form's offered count spread over the classes of that form's lines.", rep.Classes, judge)
+		if len(rep.Forms) > 0 {
+			writeIssueListRows(&md, "The forms", "Each form of the mix, by the `User-Agent` loadgen-issue-list/<form> its requests carry, at the base and at the head alike. A form is reported and fails only when unmeasured or, at the head, on a `499` of a form whose answers streamed.", rep.Forms, judge)
+		}
 	}
 	rep.writeStreams(&md)
 	if judge {
 		if !offersKnown {
 			md.line("\nNo summary.json was given, so no row's offered count is known and none is judged on it.")
 		}
-		if failed > 0 {
-			verdict = fmt.Errorf("%d of %d rows of the issue list fail the read limits", failed, rep.rows())
-		} else {
+		switch {
+		case failed > 0:
+			verdict = fmt.Errorf("%d of %d rows of %s fail the read limits", failed, rep.rows(), subject)
+		case rep.V2Forms:
+			md.line("\nPASS: every one of %d rows of the /api/v2 issue list meets the read limits (each /api/v2 route, each filter and each form of the mix, a line judged to its first byte where it carries one)", rep.rows())
+		default:
 			md.line("\nPASS: every one of %d rows of the issue list meets the read limits (each route, the list of one priority, each filter and each size class within them, a line judged to its first byte where it carries one; each form measured, and at the head a streamed form with no 499), and the run's shares of GET /api/v1/issues's size classes are within production's", rep.rows())
 		}
 	}
