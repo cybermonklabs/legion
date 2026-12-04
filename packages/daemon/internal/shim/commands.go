@@ -193,12 +193,7 @@ func describedArgs(jj, dir string) []string {
 
 // runAdoption runs the adoption under the requested identity and budget, with PATH's jj
 // (openWorkspace): the one the pane's own shell runs, since no runtime pins a jj on a pane or pod.
-// It runs in the working copy of the task whose branch the request names (adoptionDir): the
-// workspace the shim's environment names in LEGION_WORKSPACE, which the runtime sets on every
-// role, for "" or the issue's own branch, and the task's working copy beside the issue's own
-// workspace otherwise (for the reviewer too, whose LEGION_WORKSPACE is its own clone, mapped to
-// the issue's workspace by workspace.IssueWorkspace), made first when it is not there and checked
-// out when its checkout never finished. Every role of a task
+// It runs in the working copy adoptionDir names for the request's branch. Every role of a task
 // shares its working copy, so a working copy the previous role left described (its pushed commit)
 // is kept as it is, and the incoming role starts on a fresh one of its own (`jj new`): otherwise
 // its work would land in the previous role's commit, authored by the previous role's App. One read
