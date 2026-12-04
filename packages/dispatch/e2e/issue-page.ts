@@ -45,7 +45,8 @@ import { asUser } from "./users";
  *   named `CONTROL_LABELS.outline`, the view row's first control, which opens the same slot in
  *   `[data-testid="issue-outline-sheet"]` (`contents-frame.tsx`, dispatch://INFRA-6968's design
  *   part 3). Under a view that draws none (Threads, Dashboard), a pane that has stood in the load
- *   stays in the document, hidden with no box (part 3.2), so `contentsPane` is the one shown.
+ *   stays in the document, out of the column's flow, with `visibility: hidden`,
+ *   `content-visibility: hidden` and `inert` (part 3.2), so `contentsPane` is the one shown.
  */
 
 /** The size every row's page opens at. The `iphone` project runs each `@phone` row too, so a
@@ -111,9 +112,10 @@ export async function gotoIssue(page: Page, path: string, rowsWithin?: number): 
  *  task of its own (`useRowChunks.ts`), and a row that reads the rows reads the whole list once
  *  the mark is gone, with every row in the document. A list that draws rows to come holds its
  *  first chunk, so it has a box. The Contents pane hidden under a view that draws none keeps
- *  its list as the move left it, with its effects stopped (`contents-frame.tsx`'s `Activity`):
- *  the address of a message only Threads draws opens Conversation, whose pane starts its list's
- *  chunks, and then Threads, so that list keeps its mark, hidden, until the pane is shown again.
+ *  its list as the move left it, with `visibility: hidden` and its chunks stopped
+ *  (`contents-frame.tsx`, `pane-shown.ts`): the address of a message only Threads draws opens
+ *  Conversation, whose pane starts its list's chunks, and then Threads, so that list keeps its
+ *  mark, hidden, until the pane is shown again.
  *  `within` is the wait's bound in ms, the expect timeout where it is not given: a row on an
  *  issue of thousands of rows gives a bound of its own, which says why. */
 export async function expectRowsDrawn(page: Page, within?: number): Promise<void> {

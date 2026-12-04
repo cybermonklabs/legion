@@ -62,6 +62,7 @@ import {
   NODE_TYPE_NAMES,
   sentenceCase,
 } from "./page-words";
+import { usePaneShown } from "./pane-shown";
 import { abortOnReaderAct } from "./reader-acts";
 import { ROWS_PENDING_ATTRIBUTE } from "./row-chunks";
 import { indentOf, pathTo } from "./tree-fold";
@@ -418,11 +419,13 @@ function spanIn(scroller: HTMLElement, element: Element): ScrollerSpan {
  * the list places the scroller again, by the same rule, on the sections as they are drawn now:
  * opened anew while the place has not moved since, and its line kept in view once it has.
  *
- * Where a view draws no pane, React's `Activity` hides the pane (`contents-frame.tsx`): it runs
- * the cleanups of these effects and keeps the scroller, with its scroll as the reader left it,
- * and runs them again as it shows the pane. A place that has not moved since its last placing is
- * placed nothing then, so the pane shown again stands where the reader scrolled it; a place that
- * moved while it was hidden is kept in view as any move is.
+ * In a pane hidden under a view that draws none (`PaneShown`), the list places nothing and
+ * watches nothing, and its scroller keeps its layout and its scroll as the reader left them
+ * (`contents-frame.tsx`). As the pane shows again, the place and the state the scroller was last
+ * placed for are placed nothing again, so the pane stands where the reader scrolled it; a place
+ * that moved while the pane was hidden is kept in view as any move is. The watch over what stands
+ * above the list ends as the pane hides: it lasts until the reader's first act, which nothing
+ * hears while the pane is hidden, so it does not start again.
  *
  * The placing reads the page's layout - the head's and the heading's heights, the scroller's own
  * box, each entry's - so it runs as a passive effect and not a layout effect: a layout effect of
@@ -438,26 +441,21 @@ function useScrollerPlace(
   drawn: boolean,
   place: string | undefined
 ): void {
+  const shown = usePaneShown();
   const opened = useRef(false);
-  // The place the opening read, whether it has moved since the opening, the place the scroller
-  // was last placed for, whether the effects were taken off since (as `Activity` hides the pane),
-  // and the watch over what stands above the list, which ends at the reader's first act, or as
-  // the list leaves the page.
+  // The place the opening read, whether it has moved since the opening, the state and the place
+  // the scroller was last placed for, and the watch over what stands above the list, which ends at
+  // the reader's first act, or as the list leaves the page or the pane hides.
   const openedFor = useRef(place);
   const moved = useRef(false);
-  const placedFor = useRef(place);
-  const away = useRef(false);
+  const placedFor = useRef({ drawn, place });
   const above = useRef<AbortController | undefined>(undefined);
-  useEffect(
-    () => () => {
-      above.current?.abort();
-      away.current = true;
-    },
-    []
-  );
+  useEffect(() => () => above.current?.abort(), []);
   useEffect(() => {
-    const shownAgain = away.current;
-    away.current = false;
+    if (!shown) {
+      above.current?.abort();
+      return;
+    }
     const element = section.current;
     const scroller = element?.closest<HTMLElement>(`[${CONTENTS_SCROLLER_ATTRIBUTE}]`);
     if (element === null || element === undefined || scroller === null || scroller === undefined) {
@@ -514,7 +512,7 @@ function useScrollerPlace(
       if (!drawn) return;
       opened.current = true;
       openedFor.current = place;
-      placedFor.current = place;
+      placedFor.current = { drawn, place };
       placeScroller();
       if (typeof ResizeObserver === "undefined") return;
       const watch = abortOnReaderAct();
@@ -546,11 +544,11 @@ function useScrollerPlace(
       watch.signal.addEventListener("abort", () => sizes.disconnect());
       return;
     }
-    if (shownAgain && place === placedFor.current) return;
-    placedFor.current = place;
+    if (drawn === placedFor.current.drawn && place === placedFor.current.place) return;
+    placedFor.current = { drawn, place };
     if (place !== openedFor.current) moved.current = true;
     placeScroller();
-  }, [drawn, place, section]);
+  }, [drawn, place, section, shown]);
 }
 
 /** The ids of `entries` and of every entry under them. */

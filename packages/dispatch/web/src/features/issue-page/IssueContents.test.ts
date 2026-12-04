@@ -2,10 +2,11 @@ import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createElement, Fragment, type ReactElement, type ReactNode } from "react";
+import { createElement, Fragment, type ReactElement, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Actor } from "../../api/types";
@@ -29,6 +30,7 @@ import * as oneLine from "./one-line";
 import { type LineNames, useIssueNames } from "./one-line";
 import { OutlineRequestProvider, useAskOutline } from "./outline-request";
 import { CONTROL_LABELS, type NodeType } from "./page-words";
+import { PaneShown } from "./pane-shown";
 import { presetView } from "./presets";
 import { lineNamesOf, Publisher, publishedNames } from "./projection-fixture";
 import { RowText } from "./RowText";
@@ -1094,10 +1096,14 @@ test("Contents folded stays folded in a list drawn again, and opens again on a p
 class HeldResizeObserver {
   static readonly made: HeldResizeObserver[] = [];
   readonly targets: Element[] = [];
+  /** Whether it still watches its targets: false once it is disconnected. */
+  watching = true;
   constructor(readonly report: ResizeObserverCallback) {
     HeldResizeObserver.made.push(this);
   }
-  disconnect(): void {}
+  disconnect(): void {
+    this.watching = false;
+  }
   observe(target: Element): void {
     this.targets.push(target);
   }
@@ -1178,6 +1184,131 @@ test("the scroller is placed once as the list opens, and again only when a secti
   } finally {
     view.unmount();
     boxes.mockRestore();
+    globalThis.ResizeObserver = original;
+    if (ownTop === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollTop");
+    else Object.defineProperty(HTMLElement.prototype, "scrollTop", ownTop);
+  }
+});
+
+/** `children` in a Contents pane, shown first, then shown or hidden as `held.show` says
+ *  (`PaneShown`), as the pane is under a view that draws it and one that draws none. */
+function InPane({
+  children,
+  held,
+}: {
+  readonly children?: ReactNode;
+  readonly held: { show?: (shown: boolean) => void };
+}): ReactElement {
+  const [shown, setShown] = useState(true);
+  held.show = setShown;
+  return createElement(PaneShown.Provider, { value: shown }, children);
+}
+
+// A pane hidden under a view that draws none stays in the document, its list with it
+// (`contents-frame.tsx`), and the list does no work there (`PaneShown`): no chunk of entries
+// comes (`useRowChunks`) and its reading of its own width watches nothing (`useOneLineBox`).
+// Shown again, the reading watches the list again and the chunks go on from the entries it holds.
+test("a list in a hidden pane draws no chunk and watches no size, and shown again watches its box and draws the rest", async () => {
+  const total = 300;
+  const original = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = HeldResizeObserver as unknown as typeof ResizeObserver;
+  HeldResizeObserver.made.length = 0;
+  const held: { show?: (shown: boolean) => void } = {};
+  const root = manyQuestions(total);
+  const view = drawMeasured(
+    600,
+    createElement(InPane, { held }, listOf(root, undefined)),
+    undefined,
+    (box) => box.querySelectorAll("[data-contents-entry]").length * ENTRY_HEIGHT
+  );
+  try {
+    const tree = view.container.querySelector('[role="tree"]');
+    if (tree === null) throw new Error("the list drew no tree");
+    const watched = () =>
+      HeldResizeObserver.made.some(
+        (observer) => observer.watching && observer.targets.includes(tree)
+      );
+    expect(watched(), "the list in the shown pane does not watch its box").toBe(true);
+    expect(entriesPending(view.container), "the list drew every entry at once").toBe(true);
+
+    act(() => held.show?.(false));
+    const kept = [...view.container.querySelectorAll("[data-contents-entry]")];
+    const drawn = drawnEntries(view.container);
+    expect(watched(), "the list in the hidden pane still watches its box").toBe(false);
+    // A chunk comes in a zero-delay task of its own: one scheduled before the pane hid would come
+    // in these turns.
+    await afterFrameAndTasks();
+    expect(
+      drawnEntries(view.container),
+      "a chunk of entries came while the pane was hidden"
+    ).toEqual(drawn);
+    expect(
+      entriesPending(view.container),
+      "the hidden list says no entries are still to come"
+    ).toBe(true);
+
+    act(() => held.show?.(true));
+    expect(watched(), "the list in the pane shown again does not watch its box").toBe(true);
+    await waitFor(() => expect(drawnEntries(view.container)).toHaveLength(total));
+    await waitFor(() => expect(entriesPending(view.container)).toBe(false));
+    expect(
+      kept.every((entry) => entry.isConnected),
+      "the list shown again drew anew an entry it held while hidden"
+    ).toBe(true);
+  } finally {
+    view.unmount();
+    globalThis.ResizeObserver = original;
+  }
+});
+
+// A pane's scroller keeps its scroll while the pane is hidden (`contents-frame.tsx`), so the list
+// places it nothing then (`useScrollerPlace`), nor as the pane shows again at the place it last
+// placed it for, where a placing would take the scroll the reader left. A place that moved while
+// the pane was hidden is kept in view as the pane shows, as any move is.
+test("a hidden pane's scroller is placed nothing, nor as the pane shows again at the same place, and shown again after its place moved it is placed once", () => {
+  const writes: number[] = [];
+  const ownTop = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollTop");
+  Object.defineProperty(HTMLElement.prototype, "scrollTop", {
+    configurable: true,
+    get: () => 0,
+    set(this: HTMLElement, top: number) {
+      if (this.hasAttribute("data-contents-scroller")) writes.push(top);
+    },
+  });
+  const original = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = HeldResizeObserver as unknown as typeof ResizeObserver;
+  const held: { show?: (shown: boolean) => void } = {};
+  const root = node("CORE-1", "issue", [node("ask-1", "ask"), node("ask-2", "ask")]);
+  const client = readerClient();
+  const inPane = (current: string | undefined) =>
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(
+        InPane,
+        { held },
+        createElement("div", { "data-contents-scroller": "" }, listOf(root, current))
+      )
+    );
+  const view = render(inPane(undefined));
+  try {
+    expect(writes, "the list did not place the scroller as it opened").toHaveLength(1);
+    act(() => held.show?.(false));
+    act(() => held.show?.(true));
+    expect(
+      writes,
+      "the pane shown again at the place it was placed for was placed again, away from the reader's scroll"
+    ).toHaveLength(1);
+    act(() => held.show?.(false));
+    view.rerender(inPane("ask-2"));
+    expect(writes, "the hidden pane's scroller was placed as its place moved").toHaveLength(1);
+    act(() => held.show?.(true));
+    expect(
+      writes,
+      "the pane shown again was not placed once for the place that moved while it was hidden"
+    ).toHaveLength(2);
+  } finally {
+    view.unmount();
     globalThis.ResizeObserver = original;
     if (ownTop === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollTop");
     else Object.defineProperty(HTMLElement.prototype, "scrollTop", ownTop);

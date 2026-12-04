@@ -53,8 +53,10 @@
  *   600 px and 400 px from the left over a shade from 600 to 1023 px. Each is one scroller from
  *   its head to its foot, and its head's control (Close, or Hide) is inside it (parts 3, 3.2).
  *   Under a view that draws none (Threads, Dashboard), the pane that has stood in the load stays
- *   in the document, by its own test id, with no box; a cold load of either draws none at all
- *   (part 3.2). `contentsPane` (`e2e/issue-page.ts`) is the pane that is shown.
+ *   in the document, by its own test id, out of the column's flow, with `visibility: hidden`,
+ *   `content-visibility: hidden` and `inert`, its Contents landmark out of the accessibility tree
+ *   and no node of it at the centre of its box (`elementFromPoint`); a cold load of either draws
+ *   none at all (part 3.2). `contentsPane` (`e2e/issue-page.ts`) is the pane that is shown.
  * - `button` "Hide" in the pane's head; the pane stays hidden across loads until the Outline
  *   control shows it again (parts 3, 3.3).
  * - The sections' heading lines in the pane and the sheet: `button`s with `aria-expanded` named
@@ -2757,17 +2759,48 @@ function paneScroll(page: Page, what: string): Promise<number> {
   );
 }
 
-// SLOW(>=2s): the views seed, then Decisions loaded at 1440 px, an entry of the pane folded and
-// the pane turned down by the wheel, then Threads pressed and Decisions pressed.
-test("A17 a press of Threads under Decisions leaves the pane in the document with no box, and a press of Decisions shows it again with its scroll and its folds @views", async ({
+/** The content column's left edge and width (`[data-testid="issue-column"]`), once two reads a
+ *  poll apart agree. */
+function columnEdges(
+  page: Page,
+  what: string
+): Promise<{ readonly left: number; readonly width: number }> {
+  return settledValue(what, () =>
+    page.getByTestId("issue-column").evaluate((column) => {
+      const { left, width } = column.getBoundingClientRect();
+      return { left, width };
+    })
+  );
+}
+
+// SLOW(>=2s): the views seed, then Threads loaded cold at 1440 px and its column read, Decisions
+// loaded, an entry of the pane folded and the pane turned down by the wheel, then Threads pressed
+// and Decisions pressed.
+test("A17 a press of Threads under Decisions leaves the pane in the document, hidden and out of the column's flow, and a press of Decisions shows it again with its scroll and its folds @views", async ({
   browser,
 }) => {
   test.setTimeout(300_000);
   const seed = seeded();
   await withViews(browser, seed, DESKTOP, async (page) => {
+    // Threads' column at a cold load, where no pane has stood: the room it takes with no pane
+    // beside it.
+    const traffic = watchApiRequests(page);
+    await gotoIssue(page, presetPath(seed.key, "threads"));
+    await expectLoadSettled(traffic);
+    await expect(threadsView(page), "a cold load of Threads drew no Threads view").toBeVisible();
+    const cold = await columnEdges(page, "Threads' column at a cold load");
     await openView(page, seed, "decisions");
     const pane = contentsPane(page);
     await expect(pane, "the pane does not stand under Decisions at 1440×900").toBeVisible();
+    // The pane's landmark, as the accessibility tree names it: here once, and under Threads none.
+    const landmark = page.getByRole("complementary", {
+      exact: true,
+      name: CONTROL_LABELS.contents,
+    });
+    await expect(
+      landmark,
+      "the pane under Decisions is not the one Contents landmark of the accessibility tree"
+    ).toHaveCount(1);
     // The pane's first Contents entry that holds entries, folded by its fold control: the list's
     // folds are its own state (`IssueContents.tsx`'s `ContentsList`), which a pane taken out of
     // the document and drawn again has lost.
@@ -2791,9 +2824,31 @@ test("A17 a press of Threads under Decisions leaves the pane in the document wit
     // The pane's own mark, shown or hidden: `contentsPane` is the one shown.
     const kept = page.getByTestId("issue-contents");
     await expect(kept, "the press of Threads took the pane out of the document").toHaveCount(1);
-    await expect
-      .poll(() => kept.boundingBox(), { message: "the pane under Threads still has a box" })
-      .toBeNull();
+    await expect(kept, "the pane under Threads is still shown").toBeHidden();
+    await expect(
+      kept,
+      "the pane under Threads has no `content-visibility: hidden`, so the browser renders what it holds"
+    ).toHaveCSS("content-visibility", "hidden");
+    await expect(
+      kept,
+      "the pane under Threads is not inert: it stays in the tab order and the accessibility tree, and takes presses"
+    ).toHaveJSProperty("inert", true);
+    await expect(
+      landmark,
+      "the hidden pane's Contents landmark is still in the accessibility tree under Threads"
+    ).toHaveCount(0);
+    expect(
+      await kept.evaluate((hidden) => {
+        const box = hidden.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return hit !== null && hidden.contains(hit);
+      }),
+      "document.elementFromPoint at the centre of the hidden pane's box answers a node of the pane, so it takes presses under Threads"
+    ).toBe(false);
+    expect(
+      await columnEdges(page, "Threads' column after the press of Threads"),
+      "Threads' column beside the hidden pane does not take the room it takes at a cold load of Threads: the pane still stands in the column's flow"
+    ).toEqual(cold);
     await settleAfter(page, () => pickPreset(page, PRESET_NAMES.decisions));
     await expect(pane, "the press of Decisions did not show the pane again").toBeVisible();
     await expect(
@@ -3901,7 +3956,7 @@ test("A26 each view's column is the window less the rail, the insets and the pan
           page.evaluate((column) => {
             const width = (selector: string) => {
               const element = document.querySelector<HTMLElement>(selector);
-              return element === null || !element.checkVisibility()
+              return element === null || !element.checkVisibility({ visibilityProperty: true })
                 ? 0
                 : element.getBoundingClientRect().width;
             };

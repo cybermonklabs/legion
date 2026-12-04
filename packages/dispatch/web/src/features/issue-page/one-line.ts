@@ -1,8 +1,9 @@
-import { type RefObject, useLayoutEffect, useMemo, useState } from "react";
+import { type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { type AgentText, useAgentText } from "../refs/AgentName";
 import { type KnownReferences, useKnownReferences } from "../refs/reference-names";
 import { cutMayEndAfter, drawnLine, firstLineOf, TRAILING_MARKS } from "./first-line";
+import { usePaneShown } from "./pane-shown";
 import { withoutDirectiveLines } from "./RowText";
 import {
   knownIssueKeys,
@@ -71,12 +72,19 @@ function sharedCanvasContext(): NonNullable<typeof measuring> | null {
  * word its box has room for, and where it is narrower its line runs past its box. So each
  * `loadingdone` - a face the document was loading has arrived, or failed - makes a new reading
  * whatever the width, and each entry measures its words again in the face that now draws them.
+ *
+ * In a Contents pane hidden under a view that draws none (`PaneShown`), it watches neither the
+ * box nor the fonts. Shown again, it reads the box again, and reads it as a `loadingdone` would
+ * where a face settled meanwhile (`settledFaces`), which no listener heard.
  */
 export function useOneLineBox(tree: RefObject<HTMLElement | null>): OneLineBox | undefined {
   const [box, setBox] = useState<OneLineBox | undefined>(undefined);
+  const shown = usePaneShown();
+  // The faces settled as the watch last stopped, undefined before its first.
+  const facesAtStop = useRef<number | undefined>(undefined);
   useLayoutEffect(() => {
     const element = tree.current;
-    if (element === null) return;
+    if (!shown || element === null) return;
     const shared = sharedCanvasContext();
     if (shared === null) return;
     let width = element.getBoundingClientRect().width;
@@ -108,8 +116,8 @@ export function useOneLineBox(tree: RefObject<HTMLElement | null>): OneLineBox |
         };
       });
     };
-    read(false);
     const fonts = "fonts" in document ? document.fonts : undefined;
+    read(facesAtStop.current !== undefined && facesAtStop.current !== settledFaces(fonts));
     const loaded = () => read(true);
     fonts?.addEventListener("loadingdone", loaded);
     const observer =
@@ -125,9 +133,20 @@ export function useOneLineBox(tree: RefObject<HTMLElement | null>): OneLineBox |
     return () => {
       fonts?.removeEventListener("loadingdone", loaded);
       observer?.disconnect();
+      facesAtStop.current = settledFaces(fonts);
     };
-  }, [tree]);
+  }, [shown, tree]);
   return box;
+}
+
+/** How many of the document's faces have finished loading or failed: what a `loadingdone`
+ *  follows, as each face goes from unloaded through loading to one of the two. */
+function settledFaces(fonts: FontFaceSet | undefined): number {
+  let settled = 0;
+  for (const face of fonts ?? []) {
+    if (face.status === "loaded" || face.status === "error") settled += 1;
+  }
+  return settled;
 }
 
 /** What a one-line entry draws of its node's first line. */

@@ -18,8 +18,8 @@ import { ViewRowSlot } from "./slots/view-row";
 /**
  * The Contents pane drawn at the address the router holds (`contents-frame.tsx`'s
  * `IssueContentsPane`), where a view that draws no pane hides the pane that stood under the view
- * before it (design part 3.2): the pane stays in the document, hidden, and what it holds reads the
- * address it last stood at, so the address the page moves to draws none of it again.
+ * before it (design part 3.2): the pane stays in the document, hidden and inert, and what it holds
+ * reads the address it last stood at, so the address the page moves to draws none of it again.
  */
 
 const ISSUE = issueDetails();
@@ -57,13 +57,17 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
+/** The classes that hide the pane, out of the column's flow, by their Tailwind names: happy-dom
+ *  loads no style sheet, so a computed style reads none of them. */
+const HIDING_CLASSES = ["absolute", "invisible", "[content-visibility:hidden]"];
+
 // Under Decisions the pane holds Decisions' index; under Threads the pane does not stand, and a
 // pane drawn for Threads' address would hold no index at all (`slots/contents.tsx`'s
 // `ViewIndex`). So the index section that stood under Decisions, still the same element under
-// Threads, is a pane that drew nothing again for the address the page moved to: a hidden
-// `Activity` renders what it holds again for new props, and its sections read the address the
-// pane last stood at.
-test("a move to Threads hides the pane that stood under Decisions, in the document, and draws none of it again for Threads' address", async () => {
+// Threads, is a pane that drew nothing again for the address the page moved to: the hidden pane
+// stays mounted and renders what it holds again for new props, and its sections read the address
+// the pane last stood at.
+test("a move to Threads hides the pane that stood under Decisions, in the document, inert and out of the column's flow, and draws none of it again for Threads' address", async () => {
   const reads = stubReads();
   const widthBefore = testWindow.innerWidth;
   testWindow.happyDOM.setViewport({ width: DESKTOP_WIDTH });
@@ -91,6 +95,11 @@ test("a move to Threads hides the pane that stood under Decisions, in the docume
     });
     const index = pane.querySelector('[data-contents-section="index"]');
     expect(standingPane(), "the pane that stands under Decisions is no standing pane").toBe(pane);
+    expect(pane.inert, "the pane that stands under Decisions is inert").toBe(false);
+    expect(
+      HIDING_CLASSES.filter((name) => pane.classList.contains(name)),
+      "the pane that stands under Decisions carries a class that hides it"
+    ).toEqual([]);
 
     await act(async () => {
       held.navigate?.(presetPath(ISSUE.key, "threads"));
@@ -100,24 +109,33 @@ test("a move to Threads hides the pane that stood under Decisions, in the docume
       document.querySelector('[data-testid="issue-contents"]'),
       "the move to Threads took the pane out of the document"
     ).toBe(pane);
-    expect(pane.checkVisibility(), "the pane is shown under Threads").toBe(false);
+    expect(pane.inert, "the pane hidden under Threads is not inert").toBe(true);
+    expect(
+      HIDING_CLASSES.filter((name) => !pane.classList.contains(name)),
+      "the pane under Threads lacks a class that takes it out of the column's flow and hides it"
+    ).toEqual([]);
+    expect(
+      pane.classList.contains("sticky"),
+      "the pane hidden under Threads still sticks in the column's flow"
+    ).toBe(false);
     expect(
       standingPane(),
       "a reader of the standing pane found the pane hidden under Threads"
     ).toBe(null);
     expect(
-      index?.isConnected,
+      pane.querySelector('[data-contents-section="index"]'),
       "the hidden pane drew its sections again for Threads' address, which holds no index"
-    ).toBe(true);
+    ).toBe(index);
 
     await act(async () => {
       held.navigate?.(presetPath(ISSUE.key, "decisions"));
     });
     await act(() => nextFrame());
     expect(standingPane(), "the move back to Decisions did not show the pane again").toBe(pane);
-    expect(index?.isConnected, "the pane shown again under Decisions drew its index anew").toBe(
-      true
-    );
+    expect(
+      pane.querySelector('[data-contents-section="index"]'),
+      "the pane shown again under Decisions drew its index anew"
+    ).toBe(index);
   } finally {
     view.unmount();
   }

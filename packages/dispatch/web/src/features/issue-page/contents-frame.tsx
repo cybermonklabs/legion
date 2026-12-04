@@ -1,6 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
 import {
-  Activity,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -53,6 +52,7 @@ import { useIssueNames } from "./one-line";
 import { useOutlineReads } from "./outline-reads";
 import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS, type Preset } from "./page-words";
+import { PaneShown } from "./pane-shown";
 import { isFilter } from "./presets";
 import { abortOnReaderAct } from "./reader-acts";
 import type { SlotProps } from "./slot-props";
@@ -323,11 +323,11 @@ function focusNextFrame(mark: string): void {
 
 /** The Contents pane where it stands on the page, for a reader that finds it by a search of the
  *  whole document: its element, else null where no pane is drawn or where the pane is hidden, as
- *  it stays in the document under a view that draws none once it has stood
+ *  it stays in the document, `inert`, under a view that draws none once it has stood
  *  (`IssueContentsPane`), so such a reader acts on a hidden pane as on no pane. */
 export function standingPane(): HTMLElement | null {
   const pane = document.querySelector<HTMLElement>(CONTENTS_PANE);
-  return pane?.checkVisibility() === true ? pane : null;
+  return pane === null || pane.inert ? null : pane;
 }
 
 /**
@@ -393,6 +393,17 @@ const HEAD_CONTROL = `inline-flex shrink-0 items-center rounded-[7px] border px-
 /** The pane's top on the screen, on the pane's own element, which its height is the window
  *  less (`usePaneOnScreen`); until it is read, the band's height stands for it. */
 const PANE_TOP_PROPERTY = "--issue-pane-top";
+
+/** Where the pane stands while the view draws it: stuck under the band that stays at the top of
+ *  the screen, beside the content column. */
+const STANDING_PANE = "sticky top-[var(--issue-identity-height,0px)]";
+
+/** The pane hidden under a view that draws none (`IssueContentsPane`): absolute with no inset, so
+ *  it is out of the content column's flow and keeps its place at the frame's left edge and its
+ *  width, and the column takes its room; `content-visibility: hidden`, so the browser skips the
+ *  rendering of what it holds and keeps its layout and its scroll; and `visibility: hidden`, so
+ *  its own box, border and background draw nothing. */
+const HIDDEN_PANE = "absolute invisible [content-visibility:hidden]";
 
 /** What stands above the pane and changes its place as it changes size: the header, and the
  *  view row under it. */
@@ -473,18 +484,21 @@ function useStoodAt(drawn: boolean, location: Location, route: IssueRoute): Stoo
  * changes no box of the page's frame.
  *
  * Where the view draws no pane (Threads and Dashboard, `drawsContents`) once the pane has stood
- * in this page's life, React's `Activity` hides it: its nodes stay in the document with
- * `display: none`, and its effects' cleanups run. So a press of Threads takes out none of its
- * lines, and a press back shows it again with its scroll position and its folds as they were and
- * no line built again (design part 3.2; the architect's ruling,
- * dispatch://INFRA-6968/comment/628a5274-fb23-465f-976e-66813d2c6595). A hidden `Activity` still
- * renders what it holds ahead of time, so the pane is drawn hidden only once it has stood: a cold
- * load of either view draws none at all. While hidden, its sections read the address it last
- * stood at (`useStoodAt`), which react-router's `<Routes location>` gives them (its documented
- * way to draw a part of the page at another location than the address's), so the address the
- * page holds now draws none of them again; shown again, they read the address then. The reader's
- * Hide, the pane giving way to Details and a window below 1024 px take it away as before: where
- * it does not stand (`usePane`), under any view, it is not drawn.
+ * in this page's life, it stays in the document, hidden (`HIDDEN_PANE`) and `inert`, so a press
+ * of Threads takes out none of its lines and a press back shows it again with its scroll and its
+ * folds as they were (design part 3.2; the architect's ruling,
+ * dispatch://INFRA-6968/comment/628a5274-fb23-465f-976e-66813d2c6595). It is hidden by
+ * `content-visibility: hidden` because the browser then keeps the layout of what it holds and
+ * only skips drawing it, where a pane taken out of the layout cost the press of Threads 2,666 ms
+ * of style recalculation at 1440 px (the architect's ruling,
+ * dispatch://INFRA-6968/comment/7442a22c-0a98-4168-8a6d-c6d58c0d217a). While hidden, the hooks
+ * inside it that observe, listen or schedule work do none (`PaneShown`), and its sections read
+ * the address it last stood at (`useStoodAt`), which react-router's `<Routes location>` gives
+ * them (its documented way to draw a part of the page at another location than the address's),
+ * so the address the page holds now draws none of them again; shown again, they read the address
+ * then. It is drawn hidden only once it has stood: a cold load of either view draws none. The
+ * reader's Hide, the pane giving way to Details and a window below 1024 px take it away as
+ * before: where it does not stand (`usePane`), under any view, it is not drawn.
  *
  * Hide takes it away for the reader (`usePaneHidden`) and hands the focus to the Outline control
  * that stands in its place; that control shows it again (`OutlineSheet`), with the focus on its
@@ -525,11 +539,12 @@ export function IssueContentsPane({ issue, route }: SlotProps): ReactNode {
   }, [detailsOpen, drawn, pane.fits]);
   if (!pane.stands || stood === undefined) return null;
   return (
-    <Activity mode={drawn ? "visible" : "hidden"}>
+    <PaneShown.Provider value={drawn}>
       <aside
         aria-label={CONTROL_LABELS.contents}
-        className={`sticky top-[var(--issue-identity-height,0px)] mr-7 flex h-[calc(100dvh-var(--issue-pane-top,var(--issue-identity-height,0px)))] shrink-0 flex-col overflow-y-auto overscroll-contain border-r ${pageLineBorder} ${pagePaneBg}`}
+        className={`${drawn ? STANDING_PANE : HIDDEN_PANE} mr-7 flex h-[calc(100dvh-var(--issue-pane-top,var(--issue-identity-height,0px)))] shrink-0 flex-col overflow-y-auto overscroll-contain border-r ${pageLineBorder} ${pagePaneBg}`}
         data-testid="issue-contents"
+        inert={!drawn}
         ref={box}
         style={{ width: `${pane.width}px` }}
         {...{ [CONTENTS_SCROLLER_ATTRIBUTE]: "" }}
@@ -559,7 +574,7 @@ export function IssueContentsPane({ issue, route }: SlotProps): ReactNode {
           </>
         ) : null}
       </aside>
-    </Activity>
+    </PaneShown.Provider>
   );
 }
 
