@@ -3,10 +3,11 @@
  * the contract between those rows and the Threads view, the seed, the reads that say what each row
  * expects, and the readers of what the view draws.
  *
- * The rows are written before the view exists. This file and its rows are copied alone into a
- * build of the stack base for the before-and-after run (c-before-after), so both import only
- * modules that exist there: nothing under `features/issue-page/threads/` and not the view's words
- * file. Every word and selector the rows read is a literal constant under "The contract" below.
+ * The rows were written before the view existed, so neither this file nor its rows import anything
+ * under `features/issue-page/threads/` or the view's words file: every word and selector the rows
+ * read is a literal constant under "The contract" below. `seedThreads` restores its corpus through
+ * `e2e/corpus-snapshot.ts` on the current tree; a caller running against an older build without
+ * the snapshot harness calls `writeThreads` directly.
  *
  * Each row derives what it expects from the server's records, read through the API with the reads
  * the view sends, and never from a count written here. The oracles below hold the spec's rules
@@ -58,6 +59,8 @@ import {
   resolveAsk,
   userHeaders,
 } from "./api";
+import { seededCorpus } from "./corpus-snapshot";
+import { expectTimeout } from "./expect-timeout";
 import { issuePage, openMenu, presetChooser, presetRow } from "./issue-page";
 
 // =============================================================================================
@@ -621,17 +624,44 @@ async function writeResolvedQuestion(key: string): Promise<string> {
   return question.id;
 }
 
+/** The variant flags that shape what `writeThreads` and `seedThreads` write: `resolved` adds
+ *  row 3's resolved question, and `second` adds the second issue with more than 200 events past
+ *  the reader's last read (rows 4 and 10). */
+export interface ThreadsSeedOptions {
+  readonly resolved?: boolean;
+  readonly second?: boolean;
+}
+
+/** The snapshot key `seedThreads` stores a variant of the threads corpus under
+ *  (`e2e/corpus-snapshot.ts`). Only flags that add records enter the key, in fixed order, so
+ *  `{}` and `{ resolved: false }` share one snapshot while `{ resolved: true }` and
+ *  `{ second: true }` each hold their own. */
+export function threadsCorpusKey(options: ThreadsSeedOptions = {}): string {
+  const shaped: { resolved?: true; second?: true } = {};
+  if (options.resolved === true) shaped.resolved = true;
+  if (options.second === true) shaped.second = true;
+  return `seedThreads(${JSON.stringify(shaped)})`;
+}
+
+/** The longest after its seed began that a snapshot of the threads corpus may still be restored:
+ *  ten minutes. No row of `e2e/issue-page-threads.e2e.ts` reads a clock window against restored
+ *  Postgres timestamps (every entry time is compared by its ISO `datetime` attribute, `viewWords`
+ *  skips `time` elements, no row opens `/agents`, `/priorities` or `/delivery`, and `seedParties`
+ *  writes fresh `last_seen` and `startedAt` values on every row that calls it); ten minutes covers
+ *  a shard leg on one worker while keeping rendered relative labels in the minute-scale range a
+ *  slow row (up to 420 s) already draws, and `seededCorpus` also refuses a snapshot from another
+ *  UTC day. */
+const THREADS_SNAPSHOT_MAX_AGE_MS = 10 * 60_000;
+
 /**
- * The Verification document's "The seed", with its quoting message reply (R8), written through the
- * routes a person and an agent write through, in an order that sets each thread's last activity
- * and the reader's last read of the issue where the rows need them. The project's key is fresh,
- * as `mainHolds` in `e2e/dashboard-seed.ts` makes one, so no row depends on another's records.
+ * Writes the Verification document's "The seed", with its quoting message reply (R8), directly
+ * through the routes a person and an agent write through, without taking or reading a snapshot, in
+ * an order that sets each thread's last activity and the reader's last read of the issue where the
+ * rows need them. Each call draws a fresh project key. Playwright worker rows call `seedThreads`.
  * With `second`, the second issue too (rows 4 and 10). With `resolved`, a question the reader
  * wrote in that the planner resolves after the replies in the reader's remark (row 3).
  */
-export async function seedThreads(
-  options: { readonly resolved?: boolean; readonly second?: boolean } = {}
-): Promise<ThreadsSeed> {
+export async function writeThreads(options: ThreadsSeedOptions = {}): Promise<ThreadsSeed> {
   const project = `P${randomUUID().replaceAll("-", "").slice(0, 8).toUpperCase()}`;
   const daemon: Actor = { id: `legion-daemon:${project}`, kind: "session" };
   await createProject({ key: project, name: "Threads" });
@@ -924,6 +954,24 @@ export async function seedThreads(
     project,
     second: secondIssue,
   };
+}
+/** Seeds the threads corpus variant `options` names into an empty database, or restores it from
+ *  this stack's snapshot where this worker holds a current one (`seededCorpus`,
+ *  `e2e/corpus-snapshot.ts`); the caller resets first. Restored rows reuse the snapshot's project
+ *  key and record ids cleanly after each row's reset and list-answer cache clear. */
+export function seedThreads(options: ThreadsSeedOptions = {}): Promise<ThreadsSeed> {
+  return seededCorpus({
+    boundMs: expectTimeout,
+    key: threadsCorpusKey(options),
+    maxAgeMs: THREADS_SNAPSHOT_MAX_AGE_MS,
+    // `writeThreads` writes no fake Envoy, fake GitHub, fake broker or fake embedder state: every
+    // row that needs New thread's chooser or the `@` picker calls `seedParties` after
+    // `seedThreads`, and every targeted message `writeThreads` sends settles synchronously during
+    // its create call (`failed` for roles with no holder, `queued` for the unknown session),
+    // leaving no pending delivery attempt.
+    replay: async () => {},
+    seed: () => writeThreads(options),
+  });
 }
 
 /** The planner as a live session holding its role, which takes every delivery mode, as the

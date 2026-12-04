@@ -4,7 +4,8 @@
  *  Every row of the real-stack suite starts from the database the reset empties (`resetDatabase`,
  *  e2e/seed.ts, which e2e/test.ts runs before each row), so a row reads nothing the row before it
  *  wrote. A few helpers then write a corpus that many rows read whole, through the API, for
- *  seconds a row: `seedReviewRoutes` (e2e/review-seed.ts) is the first that goes through here.
+ *  seconds a row: `seedReviewRoutes` (e2e/review-seed.ts), `seedThreads`
+ *  (e2e/issue-page-threads.ts) and `seedAskToday` (e2e/dashboard-seed.ts) go through here.
  *  Such a helper calls `seededCorpus`. The first row of a worker that asks for the corpus seeds it
  *  as before and then copies it into its stack's database (`snapshotCorpus`); each later row of
  *  that worker that asks for it, right after its own reset, puts the copy back (`restoreCorpus`),

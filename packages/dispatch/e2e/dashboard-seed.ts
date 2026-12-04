@@ -42,6 +42,8 @@ import {
   userHeaders,
   withOpenedAsk,
 } from "./api";
+import { seededCorpus } from "./corpus-snapshot";
+import { expectTimeout } from "./expect-timeout";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { awaitBlockAsk, pause } from "./issue-layout-seed-support";
 import { LEGION_PROJECT } from "./legion-seed";
@@ -284,6 +286,9 @@ export interface TileCount {
 export interface DashboardSeed {
   readonly holds: MainHolds;
   readonly key: string;
+  /** The Dashboard project's default repository (`acme/dashboard-<random>`), which `seedAskToday`
+   *  passes to `seedFakeGithub` again after each SQL restore. */
+  readonly repository: string;
   /** The document the Changes of the issue's decisions are anchored in: `decisions.md` on a bare
    *  main, the spec where decisions are nodes. */
   readonly decisionsDocumentId: string;
@@ -618,6 +623,28 @@ async function awaitApproval(
   }
 }
 
+/** Seeds the fake GitHub for the Dashboard project's `repository` and issue `key`, with
+ *  installation 512 and the two pull requests whose heads `seedDashboard` records check results
+ *  at. Both `seedDashboard` and `seedAskToday`'s restore replay call this so the fake holds the
+ *  exact same installation, pulls and commit-to-pull mapping after a restore. */
+function seedDashboardGithub(repository: string, key: string): Promise<void> {
+  return seedFakeGithub({
+    [repository]: {
+      commit_pulls: { [EARLIER_SHA]: [EARLIER_PULL_NUMBER], [HEAD_SHA]: [PULL_NUMBER] },
+      contents: "read",
+      installation_id: 512,
+      pull_requests: "read",
+      pulls: {
+        [EARLIER_PULL_NUMBER]: {
+          head_sha: EARLIER_SHA,
+          state: "open",
+          title: `${key} the first tiles`,
+        },
+        [PULL_NUMBER]: { head_sha: HEAD_SHA, state: "open", title: `${key} the Dashboard` },
+      },
+    },
+  });
+}
 /**
  * The Dashboard seed of the Verification document's "The seed", on the `main` `holds` names: an
  * issue Legion runs, in the Dashboard project, assigned to the reader, with
@@ -646,8 +673,10 @@ export async function seedDashboard(
   legion: LegionStateSeed = SEEDED_LEGION
 ): Promise<DashboardSeed> {
   await createProject({ key: DASHBOARD_PROJECT, name: "Acme" });
-  // The server keeps what it last read of a repository for five minutes across rows, so each
-  // seed reads one of its own (`issue-layout-seed-support.ts`, `seedIssueWithDocuments`).
+  // The server keeps what it last read of a repository for five minutes across rows, so each API
+  // seed reads one of its own (`issue-layout-seed-support.ts`, `seedIssueWithDocuments`). A
+  // restored `seedAskToday` corpus repeats its snapshot's repository and replays the exact same
+  // fake GitHub state for it (`seedDashboardGithub`).
   const repository = `acme/dashboard-${randomUUID().slice(0, 8)}`;
   await putProjectDefaultRepository(DASHBOARD_PROJECT, repository);
   const issue = await createIssue({
@@ -657,22 +686,7 @@ export async function seedDashboard(
   });
   const key = issue.key;
   const specArtifactId = issue.primary_artifact_id ?? "";
-  await seedFakeGithub({
-    [repository]: {
-      commit_pulls: { [EARLIER_SHA]: [EARLIER_PULL_NUMBER], [HEAD_SHA]: [PULL_NUMBER] },
-      contents: "read",
-      installation_id: 512,
-      pull_requests: "read",
-      pulls: {
-        [EARLIER_PULL_NUMBER]: {
-          head_sha: EARLIER_SHA,
-          state: "open",
-          title: `${key} the first tiles`,
-        },
-        [PULL_NUMBER]: { head_sha: HEAD_SHA, state: "open", title: `${key} the Dashboard` },
-      },
-    },
-  });
+  await seedDashboardGithub(repository, key);
   if (holds.treeRead) {
     // dispatch://INFRA-1253: the issue is born converted, and the rows read its converted path.
     const tree = await fetch(new URL(`/api/v1/issues/${key}/tree`, baseUrl), {
@@ -897,6 +911,7 @@ export async function seedDashboard(
       ...children,
       ...legion.roles.map(({ role }) => role),
     ],
+    repository,
     specArtifactId,
     threads: { comment: comment.id, daemon: daemon.id, message: message.id },
     tiles: {
@@ -1152,7 +1167,38 @@ export interface AskTodaySeed extends DashboardSeed {
   readonly decisionCases: readonly AskTodayDecision[];
 }
 
-export async function seedAskToday(holds: MainHolds): Promise<AskTodaySeed> {
+/** The snapshot key `seedAskToday` stores the ask-today corpus under (`e2e/corpus-snapshot.ts`),
+ *  keyed by `holds`: `decisionsAreNodes` shapes whether decisions are written as spec blocks or
+ *  as `decisions.md`, and `treeRead` records the server mode checked during seeding. */
+export function askTodayCorpusKey(holds: MainHolds): string {
+  return `seedAskToday(${JSON.stringify({
+    decisionsAreNodes: holds.decisionsAreNodes,
+    treeRead: holds.treeRead,
+  })})`;
+}
+
+/** The longest after its seed began that a snapshot of the ask-today corpus may still be restored:
+ *  ten minutes. The shortest clock window in the ask-today corpus is `legion_reads.read_at`'s
+ *  one-hour lead (`READ_AHEAD` in `e2e/legion-state-seed.ts`), past which the Legion sampler's
+ *  own per-minute failed reads would overtake the seeded read; reseeding after ten minutes leaves
+ *  at least fifty minutes of lead (well past the longest row's 240 s timeout) without mutating
+ *  restored rows after `restoreCorpus`, keeps rendered relative times on ask cards within the
+ *  short minute-scale range while spanning an entire shard leg on one worker, and `seededCorpus`
+ *  also refuses a snapshot from another UTC day. (No live sessions are seeded, so `/agents` draws
+ *  no Active/Idle session groups.) */
+const ASK_TODAY_SNAPSHOT_MAX_AGE_MS = 10 * 60_000;
+
+/**
+ * Writes the ask-today corpus into an empty database through the API, without taking or reading a
+ * snapshot; the caller resets first. Playwright worker rows call `seedAskToday`.
+ *
+ * The uploaded picture (`rollout.png`) survives later database resets and restores without
+ * re-upload: when `DISPATCH_E2E_FILE_STORE_ENDPOINT` is set, the server stores file bytes in the
+ * stack's S3 bucket under their SHA-256 (`files.Store` has no delete operation and `resetDatabase`
+ * never empties the bucket); when unset, the bytes live in `artifact_versions`, which the
+ * snapshot copies and restores.
+ */
+export async function writeAskToday(holds: MainHolds): Promise<AskTodaySeed> {
   const seed = await seedDashboard(holds);
   const { key } = seed;
   const picture = await uploadIssueFile(key, {
@@ -1343,4 +1389,25 @@ export async function seedAskToday(holds: MainHolds): Promise<AskTodaySeed> {
       },
     ] as const,
   };
+}
+/** Seeds the ask-today corpus for `holds` into an empty database, or restores it from this
+ *  stack's snapshot where this worker holds a current one (`seededCorpus`,
+ *  `e2e/corpus-snapshot.ts`); the caller resets first. */
+export function seedAskToday(holds: MainHolds): Promise<AskTodaySeed> {
+  return seededCorpus({
+    boundMs: expectTimeout,
+    key: askTodayCorpusKey(holds),
+    maxAgeMs: ASK_TODAY_SNAPSHOT_MAX_AGE_MS,
+    // Re-seed the fake GitHub for the restored repository with the exact installation, pulls and
+    // commit_pulls `seedDashboard` seeded, then replay the results read `seedDashboard` made
+    // after `seedFakeGithub` so every check's standing is verified against the restored heads and
+    // any per-process GitHub state agrees with the fake. `writeAskToday` writes no fake Envoy,
+    // fake broker or fake embedder state; `legion_reads` and `legion_settings` are in the
+    // restored closure and kept within `READ_AHEAD` by `ASK_TODAY_SNAPSHOT_MAX_AGE_MS`.
+    replay: async (seed) => {
+      await seedDashboardGithub(seed.repository, seed.key);
+      await awaitCheckStates(seed.key);
+    },
+    seed: () => writeAskToday(holds),
+  });
 }
