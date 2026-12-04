@@ -870,6 +870,10 @@ type server struct {
 	// related_checks and near_copy_checks rows, run as detached work) hold or wait on a pool
 	// connection right now, at most relatedRecordRetryLimit.
 	relatedRecordRetrying atomic.Int32
+	// priorityMembers is what this process has read of the fill of priority_members, which the
+	// priorities read reads its member issues from once the fill is done (priorityMembersFilled):
+	// a done read is kept for the process's life, a not-done one for a second.
+	priorityMembers priorityMembersRead
 	// branches is what the results reads last learned about each repository's default branch
 	// (delivery.Branches), held across requests so the Verification tab's refetch on every
 	// result.recorded does not spend one GET /repos/{owner}/{repo} apiece. It answers about
@@ -1604,10 +1608,11 @@ type apiError struct {
 	statusOverride int // ANSWER_NOT_KEPT uses the original answer's status.
 	// retryAfter is the Retry-After the answer carries, in whole seconds, and 0 for an answer
 	// that carries none. Only a refusal that knows when the caller may come back sets it:
-	// brokerTokenActor's 429, the results write's 409 CHECK_CONTENDED, both deletes' 409
+	// brokerTokenActor's 429 and its 503 BROKER_UNAVAILABLE where the broker's own 503
+	// named a wait, the results write's 409 CHECK_CONTENDED, both deletes' 409
 	// DELETE_CONTENDED, linkedReadRefusal's 502 for a linked repository's read GitHub
-	// rate-limited with a wait, and the keyed layer's 409 KEY_IN_FLIGHT (writeKeyInFlight,
-	// writeKeyFreed). writeHandlerError writes the header.
+	// rate-limited with a wait, admitInteractive's 503 SEARCH_BUSY, and the keyed layer's 409
+	// KEY_IN_FLIGHT (writeKeyInFlight, writeKeyFreed). writeHandlerError writes the header.
 	retryAfter int
 	// scope is the OAuth scope a missing-scope refusal names, and is empty for every other
 	// refusal. Only missingScopeError sets it; writeHandlerError writes the challenge header

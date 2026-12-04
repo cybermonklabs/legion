@@ -1,5 +1,6 @@
 import { type FakeSession, setLiveSessions } from "./agents";
 import { dropAgentStreamViewers, publishAgentStreamFrame } from "./api";
+import { modKey } from "./keyboard-palette";
 import { frontLiveView } from "./live-views";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -30,6 +31,7 @@ const ZERO_ID = "01a0e812-0003-7000-8000-000000000002";
 const SILENT_ID = "01a0e812-0003-7000-8000-000000000003";
 const PHONE_ID = "01a0e812-0003-7000-8000-000000000004";
 const CLEARED_ID = "01a0e812-0003-7000-8000-000000000005";
+const UNDER_BAR_ID = "01a0e812-0003-7000-8000-000000000006";
 
 /** A live session for a row to open. `last_seen` is taken when the row seeds, never at this
  *  module's scope, which a worker evaluates once and every later spec of that worker ages. */
@@ -244,6 +246,48 @@ test("a cleared context window takes the ring away, live and after a rebuild fro
     // A window the session really has, on the same page: the ring is drawn again.
     await publishAgentStreamFrame(CLEARED_ID, contextFrame(3, 68_000, 200_000));
     await expect(contextRing(page)).toContainText("34%");
+  } finally {
+    await context.close();
+  }
+});
+// A ring with no reading is drawn only while its panel is open. The search bar opening over that
+// panel closes it, and the ring goes with it, so the bar had no control to give the focus back to
+// as it closed, and the focus fell to the page's body. It goes back to the group the ring stood in,
+// beside the question mark, which stays and takes the focus.
+// SLOW(>=2s): a live view opened on the session's replay, the panel opened, a clearing frame
+// waited on, and the search bar opened and closed over it.
+test("the search bar over the open panel of a ring with no reading gives the focus back to the ring's group as it closes", async ({
+  browser,
+}) => {
+  await setLiveSessions([session(UNDER_BAR_ID, "Under the bar")]);
+  await publishAgentStreamFrame(
+    UNDER_BAR_ID,
+    replayOf(UNDER_BAR_ID, [turnFrame(1), contextFrame(1, 8_192, 32_768)]),
+    "replay"
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.goto(livePath(UNDER_BAR_ID));
+    await contextRing(page).click();
+    await expect(contextRing(page)).toHaveAttribute("aria-expanded", "true");
+    await publishAgentStreamFrame(UNDER_BAR_ID, clearedFrame(2));
+    await expect(frontLiveView(page).getByTestId("agent-context-share")).toHaveText("No reading");
+
+    await page.keyboard.press(`${await modKey(page)}+k`);
+    const bar = page.getByRole("dialog", { name: "Search" });
+    await expect(bar).toBeVisible();
+    await expect(contextRing(page)).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(bar).toHaveCount(0);
+    // The group holds the question mark, and is the element the page marks as the place a
+    // dialog returns to (`data-dialog-return`): not the body.
+    const help = frontLiveView(page).getByTestId("agent-help");
+    await expect
+      .poll(() =>
+        help.evaluate((node) => node.closest("[data-dialog-return]") === document.activeElement)
+      )
+      .toBe(true);
   } finally {
     await context.close();
   }
