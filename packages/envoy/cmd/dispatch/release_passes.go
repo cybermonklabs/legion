@@ -20,6 +20,14 @@ type releasePass struct {
 	Run  func(ctx context.Context, env releasePassEnv) error
 }
 
+// run executes a pass that opens and finishes its own transactions before returning. It is the
+// named function that internal/dispatch/api's copy-lock guard lists in ownTransactionFunctions:
+// the passes are function literals, so a call of Run itself would read to the guard as one
+// transaction with its caller's later passes.
+func (p releasePass) run(ctx context.Context, env releasePassEnv) error {
+	return p.Run(ctx, env)
+}
+
 type releasePassEnv struct {
 	Database             *store.Store
 	Build                string

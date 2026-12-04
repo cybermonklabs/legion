@@ -729,7 +729,7 @@ func main() {
 			{sessionTitlesReleasePass, "dispatch: fill session_titles for the events stored before this release"},
 			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
 		} {
-			if err := releasePasses[pass.index].Run(ctx, releaseEnv); err != nil {
+			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
 				slog.Error(pass.failure, "error", err)
 				os.Exit(1)
 			}
@@ -742,7 +742,7 @@ func main() {
 		} else if outside > 0 {
 			slog.Warn("dispatch: anchored asks left out of asks_anchor_artifact_id: their anchor's artifact_id is not a lower-case document id, so settlement records no mark for them", "count", outside)
 		}
-		if err := releasePasses[dashboardReleasePass].Run(ctx, releaseEnv); err != nil {
+		if err := releasePasses[dashboardReleasePass].run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: publish dashboard assets", "error", err)
 			os.Exit(1)
 		}
@@ -1120,7 +1120,7 @@ func main() {
 		releaseEnv.ParentStatusRule = boot.ParentStatusRule
 		releaseEnv.ParentStatusDeps = api.Deps{Store: database, Docs: documentService, Events: broker}
 		releaseEnv.ParentStatusLeases = parentStatusFixLeases
-		if err := releasePasses[parentStatusReleasePass].Run(ctx, releaseEnv); err != nil {
+		if err := releasePasses[parentStatusReleasePass].run(ctx, releaseEnv); err != nil {
 			if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 				slog.Info("dispatch: stopped while waiting for the parent status fix")
 				return
@@ -1139,7 +1139,7 @@ func main() {
 	}
 	if !boot.MigrateStep {
 		releaseEnv.ProjectOwnerFallback = boot.ProjectOwnerFallback
-		if err := releasePasses[projectOwnersReleasePass].Run(ctx, releaseEnv); err != nil {
+		if err := releasePasses[projectOwnersReleasePass].run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: give every project an owner", "error", err)
 			os.Exit(1)
 		}
