@@ -6,7 +6,7 @@
  * Pure: it takes the answer the map read and gives the lines each card draws, with the cards its
  * own arrows join, which is what pointing at it marks. It reads and draws nothing.
  */
-import type { IssueMapCard, IssueMapLane, IssueMapResponse } from "@legion/contracts";
+import type { IssueMapCard, IssueMapHead, IssueMapLane, IssueMapResponse } from "@legion/contracts";
 
 import { issueStatusWord } from "../issue-page/page-words";
 
@@ -22,12 +22,14 @@ export interface CardWords {
 
 /** Every card of one lane, its head first: a head is a card like any other, drawn before the
  *  first column and carrying arrows of its own (spec R2 and R6). */
-function laneCards(lane: IssueMapLane): readonly IssueMapCard[] {
+function laneCards(lane: IssueMapLane): readonly (IssueMapHead | IssueMapCard)[] {
   return [...(lane.head === null ? [] : [lane.head]), ...(lane.cards ?? [])];
 }
 
 /** Every card the answer draws, lane by lane, each lane's head first. */
-export function drawnCards(answer: IssueMapResponse | undefined): readonly IssueMapCard[] {
+export function drawnCards(
+  answer: IssueMapResponse | undefined
+): readonly (IssueMapHead | IssueMapCard)[] {
   return (answer?.lanes ?? []).flatMap(laneCards);
 }
 
@@ -61,7 +63,7 @@ export function issueMapWords(
   for (const card of drawnCards(answer)) {
     const waitsOn = after.get(card.key) ?? [];
     const unblocked = unblocks.get(card.key) ?? [];
-    const loop = card.group ?? [];
+    const loop = "group" in card ? (card.group ?? []) : [];
     words.set(card.key, {
       joins: new Set([...waitsOn, ...unblocked]),
       lines: [

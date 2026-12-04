@@ -356,8 +356,8 @@ class Grid {
       const high = vertical ? Math.max(ay, by) : Math.max(ax, bx);
       const edges: number[] = [];
       const [first, past] = linesNear(across, at, at);
+      const from = Math.max(0, firstLine(lengthwise, low, false) - 1);
       for (let line = first; line < past; line++) {
-        const from = Math.max(0, firstLine(lengthwise, low, false) - 1);
         for (let step = from; step < lengthwise.length - 1 && lengthwise[step] < high; step++) {
           const px = Math.min(high, lengthwise[step + 1]) - Math.max(low, lengthwise[step]);
           if (px <= 0) continue;

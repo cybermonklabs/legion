@@ -12,9 +12,8 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import { Timestamp } from "../refs/Timestamp";
 import { GitHubLink } from "./GitHubLink";
 
-/** The map of the issue's tree, above the list below (`features/issue-map/IssueMap.tsx`, spec
- *  R1): its own chunk, which the browser fetches only for an issue that has children, since no
- *  other page of the app draws it (as `IssuePage.tsx` loads `DashboardTab`). */
+/** The map has its own chunk, fetched only while the Children tab is visible and has children.
+ *  The tab's list stays mounted across tab switches, but the map's read does not. */
 const IssueMap = lazy(() =>
   import("../issue-map/IssueMap").then((it) => ({ default: it.IssueMap }))
 );
@@ -25,16 +24,24 @@ const IssueMap = lazy(() =>
  * much of its subtree is done, one group that does not split), when it was last active, and its
  * links (at most 10, then "+N"). When a line is too narrow, a group moves to the next line whole.
  */
-export function ChildrenTab({ issue }: { issue: IssueDetails }): ReactNode {
+export function ChildrenTab({
+  issue,
+  visible,
+}: {
+  issue: IssueDetails;
+  visible: boolean;
+}): ReactNode {
   if ((issue.children ?? []).length === 0) {
     return <EmptyState label="Children empty state" message="No child issues" />;
   }
 
   return (
     <>
-      <Suspense fallback={null}>
-        <IssueMap issueKey={issue.key} />
-      </Suspense>
+      {visible ? (
+        <Suspense fallback={null}>
+          <IssueMap issueKey={issue.key} />
+        </Suspense>
+      ) : null}
       <ul className="space-y-2">
         {(issue.children ?? []).map((child) => (
           <li className={`rounded-lg p-3 ${card}`} key={child.key}>

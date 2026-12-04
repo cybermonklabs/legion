@@ -20,7 +20,7 @@
 // - A card's words: "After <keys>", "Unblocks <keys>", "In a loop with <keys>", and
 //   "Waits on <key> <title> · <status>" for each issue outside the tree it waits on.
 
-import { patchIssue } from "./api";
+import { createIssue, patchIssue } from "./api";
 import { nextFrames } from "./frames";
 import { type MapSeed, type SeededIssue, seedLoop, seedMap } from "./issue-map-seed";
 import { expect, type Locator, type Page, test } from "./test";
@@ -70,15 +70,85 @@ function drawnLanes(page: Page): Promise<string[][]> {
     );
 }
 
-/** Each arrow the map draws, or only the marked ones, as `<from>-><to>`, sorted. */
+/** Each arrow must be drawn ink with a real head and endpoints on its cards, not just metadata. */
 function drawnArrows(page: Page, only: "all" | "marked" = "all"): Promise<string[]> {
   return issueMap(page)
     .locator(only === "marked" ? "[data-map-arrow][data-map-marked]" : "[data-map-arrow]")
     .evaluateAll((paths) =>
       paths
-        .map((path) => `${path.getAttribute("data-from")}->${path.getAttribute("data-to")}`)
+        .map((path) => {
+          const name = `${path.getAttribute("data-from")}->${path.getAttribute("data-to")}`;
+          const fail = (why: string): never => {
+            throw new Error(`${name}: ${why}`);
+          };
+          if (!(path instanceof SVGPathElement)) return fail("not an SVG path");
+          if (!path.getAttribute("d")?.trim() || !(path.getTotalLength() > 0))
+            fail("no drawn path");
+          const ink = getComputedStyle(path);
+          if (
+            ink.stroke === "none" ||
+            ink.stroke === "transparent" ||
+            ink.stroke === "rgba(0, 0, 0, 0)" ||
+            !(Number.parseFloat(ink.strokeWidth) > 0) ||
+            !(Number.parseFloat(ink.strokeOpacity) > 0) ||
+            !(Number.parseFloat(ink.opacity) > 0)
+          )
+            fail("no visible stroke");
+          const marker = /#([^)"']+)/.exec(ink.markerEnd)?.[1];
+          if (
+            !marker ||
+            document.getElementById(decodeURIComponent(marker))?.localName !== "marker"
+          ) {
+            fail("no resolving arrowhead");
+          }
+          const map = path.closest('[data-testid="issue-map"]');
+          const from = map?.querySelector(`[data-map-card="${path.getAttribute("data-from")}"]`);
+          const to = map?.querySelector(`[data-map-card="${path.getAttribute("data-to")}"]`);
+          const matrix = path.getScreenCTM();
+          if (!from || !to || !matrix) return fail("no card or coordinate frame");
+          const start = path.getPointAtLength(0).matrixTransform(matrix);
+          const end = path.getPointAtLength(path.getTotalLength()).matrixTransform(matrix);
+          const fromBox = from.getBoundingClientRect();
+          const toBox = to.getBoundingClientRect();
+          const loop =
+            from.closest("[data-map-lane]") === to.closest("[data-map-lane]") &&
+            from.getAttribute("data-map-column") === to.getAttribute("data-map-column");
+          if (
+            Math.abs(start.x - fromBox.right) > 1 ||
+            start.y < fromBox.top ||
+            start.y > fromBox.bottom
+          ) {
+            fail("start misses the from card's right edge");
+          }
+          if (
+            Math.abs(end.x - (loop ? toBox.right : toBox.left)) > 1 ||
+            end.y < toBox.top ||
+            end.y > toBox.bottom
+          ) {
+            fail("end misses the to card's edge");
+          }
+          return name;
+        })
         .sort()
     );
+}
+
+/** Computed paint before and after a mark, including cards and arrows unrelated to that mark. */
+function mapPaint(page: Page) {
+  return issueMap(page).evaluate((map) => ({
+    cards: Object.fromEntries(
+      [...map.querySelectorAll("[data-map-card]")].map((card) => [
+        card.getAttribute("data-map-card"),
+        getComputedStyle(card).boxShadow,
+      ])
+    ),
+    arrows: Object.fromEntries(
+      [...map.querySelectorAll("[data-map-arrow]")].map((path) => [
+        `${path.getAttribute("data-from")}->${path.getAttribute("data-to")}`,
+        getComputedStyle(path).strokeWidth,
+      ])
+    ),
+  }));
 }
 
 /** The keys of the marked cards, sorted. */
@@ -226,10 +296,14 @@ test("R's Children tab draws the map of its tree above its list of children: the
 test("pointing at B2 marks its arrows, from B1 and to C1, and the cards B1 and C1", async ({
   page,
 }) => {
-  const { b1, b2, c1, r } = await seedMap();
+  const { a, b, b1, b2, c, c1, r, x } = await seedMap();
+  await patchIssue(a.key, { blocked_by: [x.key, c.key] });
   await page.setViewportSize(WIDE);
   await page.goto(`/issues/${r.key}/children`);
-  await expect.poll(() => drawnArrows(page)).toEqual([arrow(b1, b2), arrow(b2, c1)].sort());
+  await expect
+    .poll(() => drawnArrows(page))
+    .toEqual([arrow(b1, b2), arrow(b2, c1), arrow(c, a)].sort());
+  const before = await mapPaint(page);
   expect(await markedCards(page), "the marked cards before the pointer reaches the map").toEqual(
     []
   );
@@ -237,15 +311,29 @@ test("pointing at B2 marks its arrows, from B1 and to C1, and the cards B1 and C
   await mapCard(page, b2).hover();
   await expect.poll(() => markedCards(page)).toEqual([b1.key, b2.key, c1.key].sort());
   expect(await drawnArrows(page, "marked")).toEqual([arrow(b1, b2), arrow(b2, c1)].sort());
+  const after = await mapPaint(page);
+  for (const issue of [b1, b2, c1])
+    expect(after.cards[issue.key]).not.toBe(before.cards[issue.key]);
+  for (const issue of [a, b, c]) expect(after.cards[issue.key]).toBe(before.cards[issue.key]);
+  for (const key of [arrow(b1, b2), arrow(b2, c1)]) {
+    expect(Number.parseFloat(after.arrows[key] ?? "0")).toBeGreaterThan(
+      Number.parseFloat(before.arrows[key] ?? "0")
+    );
+  }
+  expect(after.arrows[arrow(c, a)]).toBe(before.arrows[arrow(c, a)]);
 });
 
 test("focusing B2 from the keyboard marks its arrows, from B1 and to C1, and the cards B1 and C1", async ({
   page,
 }) => {
-  const { b1, b2, c1, r } = await seedMap();
+  const { a, b, b1, b2, c, c1, r, x } = await seedMap();
+  await patchIssue(a.key, { blocked_by: [x.key, c.key] });
   await page.setViewportSize(WIDE);
   await page.goto(`/issues/${r.key}/children`);
-  await expect.poll(() => drawnArrows(page)).toEqual([arrow(b1, b2), arrow(b2, c1)].sort());
+  await expect
+    .poll(() => drawnArrows(page))
+    .toEqual([arrow(b1, b2), arrow(b2, c1), arrow(c, a)].sort());
+  const before = await mapPaint(page);
 
   // B1 is the card before B2 in the order of the page, so Tab moves the focus from one to the other.
   await mapCard(page, b1).focus();
@@ -253,6 +341,16 @@ test("focusing B2 from the keyboard marks its arrows, from B1 and to C1, and the
   await expect(mapCard(page, b2)).toBeFocused();
   await expect.poll(() => markedCards(page)).toEqual([b1.key, b2.key, c1.key].sort());
   expect(await drawnArrows(page, "marked")).toEqual([arrow(b1, b2), arrow(b2, c1)].sort());
+  const after = await mapPaint(page);
+  for (const issue of [b1, b2, c1])
+    expect(after.cards[issue.key]).not.toBe(before.cards[issue.key]);
+  for (const issue of [a, b, c]) expect(after.cards[issue.key]).toBe(before.cards[issue.key]);
+  for (const key of [arrow(b1, b2), arrow(b2, c1)]) {
+    expect(Number.parseFloat(after.arrows[key] ?? "0")).toBeGreaterThan(
+      Number.parseFloat(before.arrows[key] ?? "0")
+    );
+  }
+  expect(after.arrows[arrow(c, a)]).toBe(before.arrows[arrow(c, a)]);
 });
 
 // SLOW(>=2s): nine issues written through the API and read back, and three pages drawn and waited
@@ -260,7 +358,7 @@ test("focusing B2 from the keyboard marks its arrows, from B1 and to C1, and the
 test("opening R's Children tab reads its map once and lists no project, and a page that draws no list of children reads no map and fetches no map chunk", async ({
   page,
 }) => {
-  const { r, x } = await seedMap();
+  const { a, b, b1, b2, c, c1, r, x } = await seedMap();
   await page.setViewportSize(WIDE);
   const traffic = watchApiRequests(page);
   const chunks: string[] = [];
@@ -293,6 +391,13 @@ test("opening R's Children tab reads its map once and lists no project, and a pa
       .filter((request) => /^\/api\/v1\/issues\?(.*&)?project=/.test(request.path))
       .map((request) => request.path),
     "listings of a project's issues once R's Children tab opened"
+  ).toEqual([]);
+  const perCardReads = new Set([a, b, b1, b2, c, c1].map((card) => `/api/v1/issues/${card.key}`));
+  expect(
+    traffic.requests.filter(
+      (request) => request.method === "GET" && perCardReads.has(request.path.split("?")[0] ?? "")
+    ),
+    "per-card issue reads while the map loads"
   ).toEqual([]);
   expect(chunks, "map chunks fetched once R's Children tab opened").toHaveLength(1);
 });
@@ -411,4 +516,84 @@ test("a status write and a new wait reach R's open map live, with no reload, and
   await page.clock.runFor(60_000);
   await expectLoadSettled(traffic);
   expect(mapReads(traffic, r) - before, "reads of R's map in a minute with no write").toBe(0);
+});
+
+test("a first child arriving while Children is hidden loads no map read or chunk until Children opens", async ({
+  page,
+}) => {
+  const { x } = await seedMap();
+  const traffic = watchApiRequests(page);
+  const chunks: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (MAP_CHUNK.test(path)) chunks.push(path);
+  });
+  await page.goto(`/issues/${x.key}/children`);
+  await expect(childrenPanel(page).getByText("No child issues")).toBeVisible();
+  await page.getByRole("tab", { name: "Activity", exact: true }).click();
+  await expect(page.getByRole("list", { name: "Issue activity" })).toBeVisible();
+  const child = await createIssue({
+    force: true,
+    parent: x.key,
+    project: "MAP",
+    title: "First child",
+  });
+  // The hidden list proves the event refreshed the issue before the absence of a map is checked.
+  await expect(childrenPanel(page)).toContainText(child.key);
+  await expectLoadSettled(traffic);
+  expect(mapReads(traffic, x), "hidden map requests after the first child arrives").toBe(0);
+  expect(chunks, "hidden map chunks after the first child arrives").toEqual([]);
+  await page.getByRole("tab", { name: "Children", exact: true }).click();
+  await expect(mapCard(page, child)).toBeVisible();
+  await expectLoadSettled(traffic);
+  expect(mapReads(traffic, x)).toBe(1);
+  expect(chunks).toHaveLength(1);
+});
+
+test("reparenting a drawn subtree updates the old open map's cards, arrows and counts live without a reload", async ({
+  page,
+}) => {
+  const { b, b1, b2, c1, r, x } = await seedMap();
+  await page.setViewportSize(WIDE);
+  await page.goto(`/issues/${r.key}/children`);
+  await expect.poll(() => drawnArrows(page)).toEqual([arrow(b1, b2), arrow(b2, c1)].sort());
+  await expect(mapCard(page, b).getByText("1 of 4 done", { exact: true })).toBeVisible();
+  await page.evaluate(() => {
+    Object.assign(window, { mapPageSentinel: "same document" });
+  });
+  await patchIssue(b2.key, { parent: x.key });
+  await expect(mapCard(page, b2)).toHaveCount(0);
+  await expect(issueMap(page).locator("[data-map-card]")).toHaveCount(5);
+  await expect.poll(() => drawnArrows(page)).toEqual([]);
+  await expect(mapCard(page, b).getByText("1 of 2 done", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => Reflect.get(window, "mapPageSentinel"))).toBe("same document");
+});
+
+test("one open map switches its arrows and stacked or column geometry across 1023 and 1024 px", async ({
+  page,
+}) => {
+  const { b, b1, b2, c1, r } = await seedMap();
+  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.goto(`/issues/${r.key}/children`);
+  for (const width of [1024, 1023, 1024]) {
+    await page.setViewportSize({ height: 900, width });
+    await nextFrames(page);
+    if (width === 1023) {
+      await expect(issueMap(page).locator("[data-map-arrow]")).toHaveCount(0);
+      const boxes = await Promise.all([b, b1, b2].map((card) => boxOf(mapCard(page, card))));
+      for (let i = 1; i < boxes.length; i += 1) {
+        const above = boxes[i - 1];
+        const below = boxes[i];
+        if (above === undefined || below === undefined) throw new Error("a lane card has no box");
+        expect(below.y).toBeGreaterThanOrEqual(above.y + above.height);
+        expect(below.x).toBe(above.x);
+      }
+    } else {
+      await expect.poll(() => drawnArrows(page)).toEqual([arrow(b1, b2), arrow(b2, c1)].sort());
+      const left = await boxOf(mapCard(page, b1));
+      const right = await boxOf(mapCard(page, b2));
+      expect(right.x).toBeGreaterThan(left.x + left.width);
+      expect(right.y).toBe(left.y);
+    }
+  }
 });

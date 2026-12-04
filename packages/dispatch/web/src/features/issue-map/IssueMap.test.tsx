@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
-import type { IssueMapCard, IssueMapResponse } from "@legion/contracts";
+import type { IssueMapCard, IssueMapHead, IssueMapResponse } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { appQueryClient } from "../../__tests__/app-query-client";
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
 import { IssueMap } from "./IssueMap";
+import * as arrowRouter from "./issue-map-arrows";
 
 afterEach(cleanup);
 
@@ -34,8 +37,8 @@ afterEach(() => {
   setSystemTime();
 });
 
-/** A card of the answer: the members the route always sends, with the row's own over them. */
-function card(over: Partial<IssueMapCard> & { key: string }): IssueMapCard {
+/** A lane head has the shared facts, with no dependency column of its own. */
+function head(over: Partial<IssueMapHead> & { key: string }): IssueMapHead {
   return {
     active_at: YESTERDAY,
     priority: null,
@@ -49,8 +52,12 @@ function card(over: Partial<IssueMapCard> & { key: string }): IssueMapCard {
   };
 }
 
+function card(over: Partial<IssueMapCard> & { key: string }): IssueMapCard {
+  return { ...head(over), column: 0, ...over };
+}
+
 /**
- * The seed of `dispatch://INFRA-7670/artifact/verification-md`, as the route answers it for R: A
+ * The verification seed, as the route answers it for R: A
  * with no children of its own in the first lane, B's lane with B1 before B2, C's lane with C1,
  * the two lifted arrows, and X, the issue outside the tree that A waits on.
  */
@@ -67,11 +74,11 @@ function seed(): IssueMapResponse {
           card({ column: 0, key: "B1", status: "done", subtree_done: 1 }),
           card({ column: 1, key: "B2", status: "in_progress", subtree_total: 2 }),
         ],
-        head: card({ key: "B", status: "in_progress", subtree_done: 1, subtree_total: 4 }),
+        head: head({ key: "B", status: "in_progress", subtree_done: 1, subtree_total: 4 }),
       },
       {
         cards: [card({ column: 0, key: "C1" })],
-        head: card({ key: "C", status: "backlog", subtree_total: 2 }),
+        head: head({ key: "C", status: "backlog", subtree_total: 2 }),
       },
     ],
     outside: [{ key: "X", status: "todo", title: "The outside issue", waited_on_by: ["A"] }],
@@ -92,7 +99,7 @@ function loopSeed(): IssueMapResponse {
     lanes: [
       {
         cards: [member("P", ["Q", "S"]), member("Q", ["P", "S"]), member("S", ["P", "Q"])],
-        head: card({ key: "L", status: "in_progress", subtree_total: 7 }),
+        head: head({ key: "L", status: "in_progress", subtree_total: 7 }),
       },
     ],
     outside: [],
@@ -270,6 +277,110 @@ test("a bright card changed today is marked, a card changed yesterday and a dim 
   expect(cardOf("A").hasAttribute("data-map-today")).toBe(false);
 });
 
+test.each([
+  ["in_progress", "bright", true, false],
+  ["testing", "bright", true, false],
+  ["needs_review", "bright", true, false],
+  ["retro", "dim", false, false],
+  ["todo", "dim", false, false],
+  ["done", "done", false, true],
+] as const)(
+  "a %s card has its visible state and Today mark",
+  async (status, state, today, struck) => {
+    await drawMap({
+      arrows: [],
+      lanes: [{ cards: [card({ active_at: TODAY, column: 0, key: "A", status })], head: null }],
+      outside: [],
+    });
+    const drawn = cardOf("A");
+    expect(drawn.getAttribute("data-map-state")).toBe(state);
+    expect(drawn.hasAttribute("data-map-today")).toBe(today);
+    expect(within(drawn).queryByText("Today", { exact: true }) !== null).toBe(today);
+    expect(within(drawn).getByText("The A issue").classList.contains("line-through")).toBe(struck);
+  }
+);
+
+test("Today leaves a bright card after local midnight without another map read", async () => {
+  const zone = process.env.TZ;
+  process.env.TZ = "America/Los_Angeles";
+  try {
+    await onFakeClock(async () => {
+      const before = new Date(2026, 10, 19, 23, 59, 50);
+      expect(before.getTimezoneOffset()).toBe(480);
+      setSystemTime(before);
+      getIssueMap.mockResolvedValue({
+        arrows: [],
+        lanes: [
+          {
+            cards: [
+              card({ active_at: before.toISOString(), column: 0, key: "A", status: "testing" }),
+            ],
+            head: null,
+          },
+        ],
+        outside: [],
+      });
+      render(
+        <MemoryRouter>
+          <IssueMap issueKey="R" />
+        </MemoryRouter>
+      );
+      await tick(10);
+      expect(cardOf("A").hasAttribute("data-map-today")).toBe(true);
+      within(cardOf("A")).getByText("Today", { exact: true });
+      await tick(30_000);
+      expect(new Date().getDate()).toBe(20);
+      expect(cardOf("A").hasAttribute("data-map-today")).toBe(false);
+      expect(within(cardOf("A")).queryByText("Today", { exact: true })).toBeNull();
+      expect(getIssueMap.mock.calls).toEqual([["R"]]);
+      cleanup();
+    });
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
+});
+
+test("production retries a 503 twice but never repeats the bounded map refusal", async () => {
+  await onFakeClock(async () => {
+    const client = appQueryClient();
+    getIssueMap.mockImplementation(async (key) => {
+      if (key === "TOO-LARGE") {
+        throw new ApiError(422, {
+          code: "MAP_TOO_LARGE",
+          error: "too large",
+          found: 10_001,
+          limit: 10_000,
+        });
+      }
+      throw new ApiError(503, { code: "UNAVAILABLE", error: "try again" });
+    });
+    try {
+      render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <IssueMap issueKey="TOO-LARGE" />
+            <IssueMap issueKey="TRANSIENT" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+      await tick(10);
+      expect(getIssueMap.mock.calls).toEqual([["TOO-LARGE"], ["TRANSIENT"]]);
+      await tick(500);
+      expect(getIssueMap.mock.calls.filter(([key]) => key === "TRANSIENT")).toHaveLength(2);
+      await tick(500);
+      expect(getIssueMap.mock.calls.filter(([key]) => key === "TRANSIENT")).toHaveLength(3);
+      await tick(2_000);
+      expect(getIssueMap.mock.calls.filter(([key]) => key === "TOO-LARGE")).toHaveLength(1);
+      expect(getIssueMap.mock.calls.filter(([key]) => key === "TRANSIENT")).toHaveLength(3);
+      screen.getByText("The tree holds more than 10000 issues: too many to read.");
+    } finally {
+      cleanup();
+      client.clear();
+    }
+  });
+});
+
 test("pointing at a card marks it and the cards its arrows join, and so does focusing it", async () => {
   const user = userEvent.setup();
   await drawMap(seed());
@@ -308,10 +419,10 @@ test("a new card and arrow wait for their measurement without reporting a routin
   const matchMedia = spyOn(window, "matchMedia").mockReturnValue(media);
   let newCardLaidOut = false;
   // happy-dom has no layout. Supply only the browser boxes, not a router or an arrow layer.
-  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
   ) {
-    const key = this.dataset.mapCard;
+    const key = this.getAttribute("data-map-card");
     if (key === "A") return new DOMRect(48, 16, 256, 120);
     if (key === "B") return new DOMRect(352, 16, 256, 120);
     if (key === "C" && newCardLaidOut) return new DOMRect(656, 16, 256, 120);
@@ -364,6 +475,7 @@ test("a new card and arrow wait for their measurement without reporting a routin
     boxes.mockRestore();
     matchMedia.mockRestore();
     document.documentElement.style.fontSize = rootFontSize;
+    expect(Object.hasOwn(HTMLElement.prototype, "getBoundingClientRect")).toBe(false);
   }
 });
 
@@ -376,14 +488,14 @@ test.each(["medium", "0px"])(
     const media = window.matchMedia("(min-width: 64rem)");
     Object.defineProperty(media, "matches", { value: true });
     const matchMedia = spyOn(window, "matchMedia").mockReturnValue(media);
-    const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
-      function (this: HTMLElement) {
-        if (this.dataset.mapCard === "A") return new DOMRect(48, 16, 256, 120);
-        if (this.dataset.mapCard === "B") return new DOMRect(352, 16, 256, 120);
-        if (this.querySelector("[data-map-lane]")) return new DOMRect(0, 0, 656, 152);
-        return new DOMRect();
-      }
-    );
+    const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element
+    ) {
+      if (this.getAttribute("data-map-card") === "A") return new DOMRect(48, 16, 256, 120);
+      if (this.getAttribute("data-map-card") === "B") return new DOMRect(352, 16, 256, 120);
+      if (this.querySelector("[data-map-lane]")) return new DOMRect(0, 0, 656, 152);
+      return new DOMRect();
+    });
     try {
       expect(getComputedStyle(document.documentElement).fontSize).toBe(fontSize);
       await drawMap({
@@ -409,6 +521,7 @@ test.each(["medium", "0px"])(
       boxes.mockRestore();
       matchMedia.mockRestore();
       document.documentElement.style.fontSize = rootFontSize;
+      expect(Object.hasOwn(HTMLElement.prototype, "getBoundingClientRect")).toBe(false);
     }
   }
 );
@@ -438,3 +551,132 @@ test("a tree too large to walk says so, and is read once", async () => {
   await screen.findByText("The tree holds more than 10000 issues: too many to read.");
   await waitFor(() => expect(getIssueMap).toHaveBeenCalledTimes(1));
 });
+
+test.each([false, true])(
+  "a failed map read keeps a cached answer or names the failure (cached=%s)",
+  async (cached) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    getIssueMap.mockRejectedValue(new ApiError(503, { code: "UNAVAILABLE", error: "unavailable" }));
+    if (cached) getIssueMap.mockResolvedValueOnce(seed());
+    try {
+      render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <IssueMap issueKey="R" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+      if (cached) await waitFor(() => expect(cardOf("B2").textContent).toContain("The B2 issue"));
+      await act(async () => {
+        await client.refetchQueries({ queryKey: ["issue-map", "R"] });
+      });
+      await waitFor(() => expect(client.getQueryState(["issue-map", "R"])?.status).toBe("error"));
+      if (cached) expect(cardOf("B2").textContent).toContain("The B2 issue");
+      else expect(screen.getByRole("alert").textContent).toContain("Could not load the map.");
+    } finally {
+      cleanup();
+      client.clear();
+    }
+  }
+);
+
+test.each(["user", "session"] as const)(
+  "the map's dates and %s claim holder carry no tooltip",
+  async (kind) => {
+    const answer = seed();
+    const head = answer.lanes?.[1]?.head;
+    if (head == null) throw new Error("the seed has no B lane");
+    head.claim = { actor: { id: "alice", kind }, at: TODAY };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["agents"], []);
+    getIssueMap.mockResolvedValue(answer);
+    try {
+      render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <IssueMap issueKey="R" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+      await screen.findByTestId("issue-map");
+      if (kind === "session")
+        expect(cardOf("B").querySelector('[data-agent-name="alice"]')).not.toBeNull();
+      else within(cardOf("B")).getByText("alice");
+      expect(screen.getByTestId("issue-map").querySelector("[title]")).toBeNull();
+    } finally {
+      cleanup();
+      client.clear();
+    }
+  }
+);
+
+test.each(["arrows", "measurement"] as const)(
+  "repaired %s restore arrows after a routing fault with the same card keys",
+  async (repair) => {
+    const errors = quietConsoleError();
+    const rootFontSize = document.documentElement.style.fontSize;
+    document.documentElement.style.fontSize = "16px";
+    const media = window.matchMedia("(min-width: 64rem)");
+    Object.defineProperty(media, "matches", { value: true });
+    const matchMedia = spyOn(window, "matchMedia").mockReturnValue(media);
+    let shifted = false;
+    const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element
+    ) {
+      if (this.getAttribute("data-map-card") === "A") return new DOMRect(48, 16, 256, 120);
+      if (this.getAttribute("data-map-card") === "B")
+        return new DOMRect(shifted ? 656 : 352, 16, 256, 120);
+      if (this.querySelector("[data-map-lane]")) return new DOMRect(0, 0, 960, 152);
+      return new DOMRect();
+    });
+    const realRoute = arrowRouter.routeArrows;
+    let broken = true;
+    const router = spyOn(arrowRouter, "routeArrows").mockImplementation((layout) => {
+      if (broken) throw new Error("injected routing fault");
+      return realRoute(layout);
+    });
+    const answer: IssueMapResponse = {
+      arrows: [{ from: "A", links: 1, to: "B" }],
+      lanes: [
+        { cards: [card({ column: 0, key: "A" }), card({ column: 1, key: "B" })], head: null },
+      ],
+      outside: [],
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    getIssueMap.mockResolvedValue(answer);
+    try {
+      render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <IssueMap issueKey="R" />
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+      await waitFor(() => expect(errors).toHaveBeenCalled());
+      expect(document.querySelector("[data-map-arrow]")).toBeNull();
+      expect(cardOf("A")).not.toBeNull();
+      broken = false;
+      if (repair === "arrows") {
+        act(() =>
+          client.setQueryData(["issue-map", "R"], {
+            ...answer,
+            arrows: [{ from: "B", links: 1, to: "A" }],
+          })
+        );
+      } else {
+        shifted = true;
+        act(() => window.dispatchEvent(new Event("resize")));
+      }
+      await waitFor(() => expect(document.querySelectorAll("[data-map-arrow]").length).toBe(1), {
+        timeout: 1_000,
+      });
+    } finally {
+      cleanup();
+      client.clear();
+      router.mockRestore();
+      boxes.mockRestore();
+      matchMedia.mockRestore();
+      document.documentElement.style.fontSize = rootFontSize;
+    }
+  }
+);

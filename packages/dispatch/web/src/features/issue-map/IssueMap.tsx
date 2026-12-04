@@ -1,4 +1,4 @@
-import type { IssueMapCard, IssueMapLane } from "@legion/contracts";
+import type { IssueMapCard, IssueMapHead, IssueMapLane } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import {
   Component,
@@ -14,8 +14,10 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 
-import { ApiError, isMapTooLarge } from "../../api/client";
+import { isMapTooLarge } from "../../api/client";
 import { issueMapQuery } from "../../api/issue-map";
+import { QueryError } from "../../components/QueryError";
+import { MOVING_STATUSES } from "../../components/status-glyph";
 import {
   textMutedOnCanvas,
   textPrimaryOnSurface,
@@ -30,13 +32,15 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { issueStatusWord } from "../issue-page/page-words";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
-import { Timestamp } from "../refs/Timestamp";
+import { Timestamp, useRelativeTimeTick } from "../refs/Timestamp";
 import { useMediaQuery } from "../shell/useDialog";
 import { type Box, type MapArrow, routeArrows } from "./issue-map-arrows";
 import {
+  type CardWords,
   drawnCards,
   issueMapWords,
   tooLargeToReadLine,
@@ -62,19 +66,13 @@ import {
  *  one width whatever the reader's default font size (`features/shell/useDialog.ts`). */
 const ARROWS_QUERY = "(min-width: 64rem)";
 
-/** The statuses a card is drawn bright for (spec R4 and its decision): `retro` is dim, because
- *  its work has merged. */
-const BRIGHT_STATUSES: Readonly<Record<string, true>> = {
-  in_progress: true,
-  needs_review: true,
-  testing: true,
-};
-
 type CardState = "bright" | "dim" | "done";
 
+/** A card is bright in the statuses of work that moves (spec R4 and its decision), the app's one
+ *  typed set of them (`MOVING_STATUSES`): `retro` is dim, because its work has merged. */
 function cardState(status: string): CardState {
   if (status === "done") return "done";
-  return BRIGHT_STATUSES[status] === true ? "bright" : "dim";
+  return MOVING_STATUSES.has(status) ? "bright" : "dim";
 }
 
 /** Whether the newest change under a card falls since 00:00 in the reader's own time zone. */
@@ -84,9 +82,9 @@ function changedToday(activeAt: string): boolean {
   return Date.parse(activeAt) >= midnight.getTime();
 }
 
-/** Where a card stands in its lane's grid: the column it shares with the cards of its dependency
- *  step, counted from 1 among the steps the lane holds, and its row inside that column. The cards
- *  of a lane arrive in column order, so the columns are collected in order as they are read. */
+/** Where a card stands in its lane's grid: the column of its dependency step, which the server
+ *  numbers from 0 with no gap (`placeIssueMapColumns`), counted from 1, and its row inside that
+ *  column, counted in the order the cards arrive in. */
 interface Placed {
   readonly card: IssueMapCard;
   readonly column: number;
@@ -94,18 +92,12 @@ interface Placed {
 }
 
 function placeCards(cards: readonly IssueMapCard[]): readonly Placed[] {
-  const steps: number[] = [];
   const rows = new Map<number, number>();
   return cards.map((card) => {
-    const step = card.column ?? 0;
-    let column = steps.indexOf(step);
-    if (column === -1) {
-      column = steps.length;
-      steps.push(step);
-    }
-    const row = (rows.get(step) ?? 0) + 1;
-    rows.set(step, row);
-    return { card, column: column + 1, row };
+    const column = card.column + 1;
+    const row = (rows.get(column) ?? 0) + 1;
+    rows.set(column, row);
+    return { card, column, row };
   });
 }
 
@@ -219,10 +211,10 @@ function useMeasuredCards(
  * Keeps a failure to route the arrows inside the arrow layer: `routeArrows` throws where it finds
  * no route, which is a defect of the layout rather than of the answer, and the cards and their
  * link words carry every link in words. So the failure is reported to the console and the layer
- * draws nothing, in place of taking the map down with it. A map that reads again resets it.
+ * draws nothing, in place of taking the map down with it. Changed arrows or boxes reset it.
  */
 class ArrowBoundary extends Component<
-  { children: ReactNode; resetKey: string },
+  { children: ReactNode; arrows: readonly MapArrow[]; measured: Measured | undefined },
   { failed: boolean }
 > {
   state = { failed: false };
@@ -235,8 +227,14 @@ class ArrowBoundary extends Component<
     console.error("Dispatch: the issue map could not route its arrows", error, info.componentStack);
   }
 
-  componentDidUpdate(previous: { resetKey: string }): void {
-    if (previous.resetKey !== this.props.resetKey && this.state.failed) {
+  componentDidUpdate(previous: {
+    arrows: readonly MapArrow[];
+    measured: Measured | undefined;
+  }): void {
+    if (
+      (previous.arrows !== this.props.arrows || previous.measured !== this.props.measured) &&
+      this.state.failed
+    ) {
       this.setState({ failed: false });
     }
   }
@@ -250,16 +248,13 @@ class ArrowBoundary extends Component<
  *  waits on it, and each marked with the card the reader points at. */
 function ArrowLayer({
   arrows,
-  host,
-  keys,
+  measured,
   marked,
 }: {
   arrows: readonly MapArrow[];
-  host: RefObject<HTMLElement | null>;
-  keys: readonly string[];
+  measured: Measured | undefined;
   marked: string | undefined;
 }): ReactNode {
-  const measured = useMeasuredCards(host, keys);
   const markerId = `issue-map-arrow-${useId()}`;
   const routed = useMemo(
     () =>
@@ -317,6 +312,26 @@ function ArrowLayer({
   );
 }
 
+/** Measurement stays outside the error boundary so a resized layout can recover a failed route. */
+function MeasuredArrows({
+  arrows,
+  host,
+  keys,
+  marked,
+}: {
+  arrows: readonly MapArrow[];
+  host: RefObject<HTMLElement | null>;
+  keys: readonly string[];
+  marked: string | undefined;
+}): ReactNode {
+  const measured = useMeasuredCards(host, keys);
+  return (
+    <ArrowBoundary arrows={arrows} measured={measured}>
+      <ArrowLayer arrows={arrows} marked={marked} measured={measured} />
+    </ArrowBoundary>
+  );
+}
+
 const CARD_CLASS = "block w-64 rounded-lg border p-3 text-sm";
 
 /** One ground and one border colour, never two of either: two utilities of one property leave
@@ -338,9 +353,7 @@ function MapCard({
   onHoverChange,
   style,
   words,
-}: {
-  card: IssueMapCard;
-  head?: boolean;
+}: ({ card: IssueMapHead; head: true } | { card: IssueMapCard; head?: false }) & {
   marked: boolean;
   onFocusChange: (key: string | undefined) => void;
   onHoverChange: (key: string | undefined) => void;
@@ -348,6 +361,7 @@ function MapCard({
   words: readonly string[];
 }): ReactNode {
   const state = cardState(card.status);
+  useRelativeTimeTick(state === "bright");
   const today = state === "bright" && changedToday(card.active_at);
   const struck = state === "done" ? "line-through" : "";
   const title = state === "bright" ? textPrimaryOnSurface : textSecondaryOnSurfaceMuted;
@@ -356,7 +370,7 @@ function MapCard({
     <Link
       className={cardClassName(state, marked)}
       data-map-card={card.key}
-      data-map-column={head ? undefined : (card.column ?? 0)}
+      data-map-column={"column" in card ? card.column : undefined}
       data-map-head={head ? "" : undefined}
       data-map-marked={marked ? "" : undefined}
       data-map-state={state}
@@ -416,7 +430,7 @@ function Lane({
   onHoverChange: (key: string | undefined) => void;
   reserveHeadColumn: boolean;
   wide: boolean;
-  words: ReadonlyMap<string, { readonly lines: readonly string[] }>;
+  words: ReadonlyMap<string, CardWords>;
 }): ReactNode {
   const placed = placeCards(lane.cards ?? []);
   return (
@@ -457,9 +471,11 @@ function Lane({
 
 function MapRegion({ children }: { children: ReactNode }): ReactNode {
   return (
-    <section aria-label="Map" className="mb-3" data-testid="issue-map">
-      {children}
-    </section>
+    <NoTooltips>
+      <section aria-label="Map" className="mb-3" data-testid="issue-map">
+        {children}
+      </section>
+    </NoTooltips>
   );
 }
 
@@ -474,16 +490,15 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
   const words = useMemo(() => issueMapWords(answer), [answer]);
   const keys = useMemo(() => drawnCards(answer).map((card) => card.key), [answer]);
   const arrows = useMemo((): readonly MapArrow[] => {
-    const groups = new Map(
-      drawnCards(answer)
-        .filter((card) => card.group !== undefined)
-        .map((card) => [card.key, new Set(card.group)] as const)
-    );
-    return (answer?.arrows ?? []).map((arrow) => ({
-      from: arrow.from,
-      loop: groups.get(arrow.from)?.has(arrow.to) === true,
-      to: arrow.to,
-    }));
+    const cards = new Map(drawnCards(answer).map((card) => [card.key, card]));
+    return (answer?.arrows ?? []).map((arrow) => {
+      const from = cards.get(arrow.from);
+      return {
+        from: arrow.from,
+        loop: from !== undefined && "group" in from && from.group?.includes(arrow.to) === true,
+        to: arrow.to,
+      };
+    });
   }, [answer]);
   const markedCards = useMemo(
     () =>
@@ -492,22 +507,27 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
         : new Set([marked, ...(words.get(marked)?.joins ?? [])]),
     [marked, words]
   );
-  const signature = keys.join(" ");
 
   const refusal = map.error;
-  if (refusal !== null) {
-    // Every other failure leaves the list of children below it alone and says nothing: the map is
-    // an extra view of what that list already holds.
-    if (!(refusal instanceof ApiError) || !isMapTooLarge(refusal) || refusal.limit === undefined) {
-      return null;
-    }
+  if (isMapTooLarge(refusal) && refusal.limit !== undefined) {
     return (
       <MapRegion>
         <p className={`text-sm ${textSecondaryOnCanvas}`}>{tooLargeToReadLine(refusal.limit)}</p>
       </MapRegion>
     );
   }
-  if (answer === undefined) return null;
+  if (answer === undefined) {
+    return refusal === null ? null : (
+      <MapRegion>
+        <QueryError
+          error={refusal}
+          message="Could not load the map."
+          onRetry={() => void map.refetch()}
+          retrying={map.isFetching}
+        />
+      </MapRegion>
+    );
+  }
   if (answer.too_many !== undefined) {
     return (
       <MapRegion>
@@ -543,11 +563,7 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
               words={words}
             />
           ))}
-          {wide ? (
-            <ArrowBoundary resetKey={signature}>
-              <ArrowLayer arrows={arrows} host={host} keys={keys} marked={marked} />
-            </ArrowBoundary>
-          ) : null}
+          {wide ? <MeasuredArrows arrows={arrows} host={host} keys={keys} marked={marked} /> : null}
         </div>
       </div>
     </MapRegion>

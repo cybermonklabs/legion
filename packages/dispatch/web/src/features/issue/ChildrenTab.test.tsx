@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { settle } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
@@ -103,7 +103,7 @@ function renderChildren() {
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <ChildrenTab issue={issue} />
+        <ChildrenTab issue={issue} visible />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -184,7 +184,7 @@ test("an issue with no children draws no map, and reads none", async () => {
       <QueryClientProvider
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
-        <ChildrenTab issue={{ ...issue, children: [] }} />
+        <ChildrenTab issue={{ ...issue, children: [] }} visible />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -196,5 +196,43 @@ test("an issue with no children draws no map, and reads none", async () => {
     expect(getIssueMap).not.toHaveBeenCalled();
   } finally {
     view.unmount();
+  }
+});
+
+test("a hidden Children tab does not read its first child's map until it becomes visible", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const firstChild = issue.children?.[0];
+  if (firstChild === undefined) throw new Error("the fixture has no child");
+  const child = { ...firstChild, external_links: [] };
+  const draw = (visible: boolean, children: IssueDetails["children"]) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ChildrenTab issue={{ ...issue, children }} visible={visible} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(draw(true, []));
+  try {
+    screen.getByText("No child issues");
+    view.rerender(draw(false, []));
+    await act(async () => {
+      view.rerender(draw(false, [child]));
+      // Wait for the lazy boundary, so an unfinished import cannot hide an unwanted read.
+      await import("../issue-map/IssueMap");
+    });
+    expect(getIssueMap).not.toHaveBeenCalled();
+
+    view.rerender(draw(true, [child]));
+    await screen.findByRole("link", { name: "CORE-2 · Branch" });
+    await waitFor(() => expect(getIssueMap).toHaveBeenCalledTimes(1));
+    expect(getIssueMap.mock.calls).toEqual([["CORE-1"]]);
+
+    view.rerender(draw(false, [child]));
+    await client.invalidateQueries({ queryKey: ["issue-map", issue.key] });
+    await settle();
+    expect(getIssueMap.mock.calls).toEqual([["CORE-1"]]);
+  } finally {
+    view.unmount();
+    client.clear();
   }
 });
