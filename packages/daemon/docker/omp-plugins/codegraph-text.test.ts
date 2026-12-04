@@ -1879,4 +1879,12 @@ describe("J — forbidden patterns", () => {
     test(`rejects ${text}`, () => {
       expect([...new Set(findForbiddenMatches(text).map(({ id }) => id))]).toEqual(ids);
     });
+  // Advice that F must reject, whichever pattern takes it: the first line is the pinned CLI
+  // 1.6.4's own advice after `unlock` (bin/codegraph.js), the second an inflected re-index advice
+  // line that a later CLI can add. Row I claims only the bundle lines F matches, so a line F
+  // passes reaches a session unfiltered.
+  for (const text of ["You can now run indexing again.", "Consider re-indexing the project."])
+    test(`rejects advice ${text}`, () => {
+      expect(findForbiddenMatches(text), `F passes ${JSON.stringify(text)}`).not.toEqual([]);
+    });
 });
