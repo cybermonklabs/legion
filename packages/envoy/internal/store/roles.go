@@ -155,12 +155,11 @@ func (c RoleClaim) HolderEpoch() uint64 {
 }
 
 // epochFloor returns the highest holder epoch recorded on the claim: the greater
-// of HolderEpoch() and BoundEpoch. Every floor this build raises from or carries
-// onto a delete marker reads it (readRoleRecordFromLeader, renewRoleClaim,
-// RaiseHolderEpochs, releaseReadRoleClaim, releaseReadExpiredRoleClaim), because
-// a new bound epoch or grant must rise above an epoch a former holder's claim
-// carried even when a build that keeps unknown fields copied holder_epoch onto a
-// newer grant whose grant_id no longer matches holder_epoch_grant_id.
+// of HolderEpoch() and BoundEpoch. Every floor this build raises from, and every
+// epoch it carries onto a delete marker, reads it, because a new bound epoch or
+// grant must rise above an epoch a former holder's claim carried even when a
+// build that keeps unknown fields copied holder_epoch onto a newer grant whose
+// grant_id no longer matches holder_epoch_grant_id.
 func (c RoleClaim) epochFloor() uint64 {
 	return max(c.HolderEpoch(), c.BoundEpoch)
 }

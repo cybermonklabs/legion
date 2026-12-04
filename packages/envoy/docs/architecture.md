@@ -598,7 +598,8 @@ holder again and forwards the same envelope 100 ms later (one `event_id` and one
 the stream keeps one copy however many attempts there are), until the stream acknowledges one or
 four seconds from the request's arrival have passed. No attempt
 forwards to a holder that is not live. It answers `200` with the `holder` and its `holder_state`
-once the stream stored the forward. It answers `202` when no live session holds the role and the
+once the stream stored the forward, and, where it names the holder, with the forward's
+`holder_epoch`. It answers `202` when no live session holds the role and the
 listener kept the message for one hour for the role's next live holder. The 202 carries
 `kept: true`, `kept_reason` and `kept_until`, the end of that hour in Unix milliseconds.
 `kept_reason` is `unclaimed` when nothing claims the role, and `holder_lapsed` when the claim's

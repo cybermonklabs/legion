@@ -13,7 +13,9 @@ body: |-
   (it prints `raised <n>; left <m> that a write changed first; left <k> unreadable; failed <f>` and
   exits 1 unless the last three are 0). `GET /v1/roles/<role>` reads the claim from the role bucket
   stream's leader and names `holder_epoch` on its 200 and on its lapsed-holder 404; `POST
-  /v1/roles/set` names it on its 200 and on each 409 that names the holder; each role message the
+  /v1/roles/set` names it on its 200 and on each 409 that names the holder; `POST
+  /v1/messages/publish` names the stored forward's on a role publish's 200 that names the holder,
+  and none on one that names no holder; each role message the
   listener stores for a holder on its own agent subject carries it in the envelope; a copy on a
   role's kept lane, and a role frame that Dispatch's outbox stores itself, carries none. `POST
   /v1/interests/subscribe` and `/unsubscribe` take an optional `holder_epochs` map and answer
