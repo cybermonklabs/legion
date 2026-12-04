@@ -40,7 +40,8 @@ The schema is at version 13. A manifest element can name `since`, the version fr
 `TypeWaitsOnPerson` tests membership in the installed manifest's set of waiting types, and `WaitingTypes` lists them in manifest order.
 The embedded manifest marks exactly one type, `ask`, as waiting; the process refuses to start if the file marks none or more than one.
 A waiting type must use the content rule `paragraph+ bullet_list?`.
-It must declare each attribute that the embedded waiting type reads from version 1, with the same kind, `server` flag, effective `markdown` flag (true when omitted), `since` version and, for an enum, the same choices in order as of the store's schema version.
+It must declare each attribute that the embedded waiting type reads from version 1, with the same kind, `server` flag, effective `markdown` flag (true when omitted), `since` version and, for an enum, each choice that this build reads as of the store's schema version, in order.
+A choice counts only as of the lower of the store's version and this build's, so a choice that only a newer release reads, which a store that release migrated holds, does not refuse the store.
 `shaped` is not required because it is read from version 12.
 This server rule does not change the schema version.
 

@@ -359,8 +359,10 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 	}
 	// During initialization the embedded manifest is itself the source of these attributes.
 	var waitingAttributes BlockAttributes
+	buildVersion := value.Version
 	if embedded != nil {
 		waitingAttributes = embedded.types[embedded.waitingOrder[0]].Attributes
+		buildVersion = embedded.schema.Version
 	}
 	for _, typ := range value.Types {
 		if compiled.nodes[typ.Name] {
@@ -371,7 +373,7 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		}
 		compiled.types[typ.Name] = typ
 		if typ.WaitsOnPerson {
-			if err := validateWaitingType(typ, waitingAttributes, value.Version); err != nil {
+			if err := validateWaitingType(typ, waitingAttributes, value.Version, buildVersion); err != nil {
 				return nil, fmt.Errorf("invalid: %w", err)
 			}
 			compiled.waitingTypes[typ.Name] = true
@@ -437,8 +439,11 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 	return compiled, nil
 }
 
-// A waiting type uses the same content rule and version-1 attributes as the ask lifecycle.
-func validateWaitingType(typ BlockTypeSchema, requiredAttributes BlockAttributes, version int) error {
+// A waiting type uses the same content rule and version-1 attributes as the ask lifecycle. An
+// enum must hold, in order, each choice this build reads as of the store's version, and the
+// store's choices count only as of the lower of the store's version and this build's: a choice
+// that only a newer release reads, which a store that release migrated holds, does not count.
+func validateWaitingType(typ BlockTypeSchema, requiredAttributes BlockAttributes, storeVersion, buildVersion int) error {
 	if typ.Content != BlockContentParagraphsOptionalBulletList {
 		return fmt.Errorf("waiting type %q must have content %q", typ.Name, BlockContentParagraphsOptionalBulletList)
 	}
@@ -459,8 +464,10 @@ func validateWaitingType(typ BlockTypeSchema, requiredAttributes BlockAttributes
 			return fmt.Errorf("waiting type %q attribute %q must have markdown: %t", typ.Name, required.Name, want.InMarkdown())
 		case attr.Since != want.Since:
 			return fmt.Errorf("waiting type %q attribute %q must have since: %d, got %d", typ.Name, required.Name, want.Since, attr.Since)
-		case attr.Kind == BlockAttributeEnum && !equalChoicesAsOf(attr.Choices, want, version):
-			return fmt.Errorf("waiting type %q attribute %q must have choices %q, got %q", typ.Name, required.Name, slices.Collect(readableChoices(want, version)), attr.Choices)
+		case attr.Kind == BlockAttributeEnum && !slices.Equal(
+			slices.Collect(readableChoices(attr, min(storeVersion, buildVersion))), slices.Collect(readableChoices(want, storeVersion))):
+			return fmt.Errorf("waiting type %q attribute %q must have choices %q as of version %d, got %q", typ.Name, required.Name,
+				slices.Collect(readableChoices(want, storeVersion)), storeVersion, slices.Collect(readableChoices(attr, min(storeVersion, buildVersion))))
 		}
 	}
 	return nil
@@ -475,16 +482,6 @@ func readableChoices(attr BlockAttributeSchema, version int) iter.Seq[string] {
 			}
 		}
 	}
-}
-
-func equalChoicesAsOf(choices []string, reference BlockAttributeSchema, version int) bool {
-	for choice := range readableChoices(reference, version) {
-		if len(choices) == 0 || choices[0] != choice {
-			return false
-		}
-		choices = choices[1:]
-	}
-	return len(choices) == 0
 }
 
 func normalizeVersions(value *BlockSchema) {
