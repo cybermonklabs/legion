@@ -4921,9 +4921,15 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 	weighed := kept[:0]
 	tokens := make([]claim.Token, 0, len(kept))
 	for _, keptRow := range kept {
-		token, err := record.WorkerClaimOf(project, keptRow.owed.Issue, keptRow.owed.Role, entries)
+		token, ok, err := owedStartClaim(project, byKey[keptRow.owed.Issue], keptRow.owed)
 		if err != nil {
 			continue
+		}
+		if !ok {
+			token, err = record.WorkerClaimOf(project, keptRow.owed.Issue, keptRow.owed.Role, entries)
+			if err != nil {
+				continue
+			}
 		}
 		keptRow.token = token
 		weighed = append(weighed, keptRow)
@@ -4952,6 +4958,26 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		})
 	}
 	return finished, nil
+}
+
+// owedStartClaim is the claim token a held start row owed targets where the row or its task's
+// running step names it: owed.Claim where the start named its claim directly, else
+// record.StepAgentClaim of the running step matching owed.PlanTask and owed.Role on a plan of
+// several tasks. ok is false where finishFencedStarts falls back to record.WorkerClaimOf over the
+// role's phases row.
+func owedStartClaim(project string, issue record.Issue, owed record.OwedStart) (claim.Token, bool, error) {
+	if owed.Claim != "" {
+		return owed.Claim, true, nil
+	}
+	if owed.PlanTask == "" {
+		return "", false, nil
+	}
+	for _, step := range issue.Running {
+		if step.Task == owed.PlanTask && step.Role == owed.Role {
+			return record.StepAgentClaim(project, owed.Issue, step)
+		}
+	}
+	return "", false, nil
 }
 
 // stopOutlivedStart says whether owed is a start the stop of its worker outlived, and so a row
