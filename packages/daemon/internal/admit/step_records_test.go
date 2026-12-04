@@ -180,6 +180,7 @@ func conflictReadOfAwaiting(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ in
 // finds the run ended already, by the mark the store keeps, and writes no second end, and the
 // promotion of the new root starts its new generation's step.
 func TestAHandedOverMemberWhoseLingerEndedItsStepGetsNoSecondEnd(t *testing.T) {
+	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
 	countStart(t, pool, engine, heldTesting)
 	closeFinishingTree(t, pool, admission, engine)
@@ -193,6 +194,7 @@ func TestAHandedOverMemberWhoseLingerEndedItsStepGetsNoSecondEnd(t *testing.T) {
 // handed to Legion by a person. Its readmit ends the old generation's run stopped, before the
 // promotion starts the tester of the new generation.
 func TestAHandedOverIssueEndsItsOldRun(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -234,6 +236,7 @@ func TestAHandedOverIssueEndsItsOldRun(t *testing.T) {
 // beginLinger), and the linger closes with no merge: the member is handed over, and its readmit
 // ends that merge step stopped, once, before the promotion starts the new generation's merger.
 func TestALingeringMemberThatNeverMergesEndsItsMergeStepOnce(t *testing.T) {
+	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
 	countStart(t, pool, engine, awaiting)
 	closeFinishingTree(t, pool, admission, engine)
@@ -247,6 +250,7 @@ func TestALingeringMemberThatNeverMergesEndsItsMergeStepOnce(t *testing.T) {
 // again; the merge, landing between the root's readmit and that promotion; or the hand-over at the
 // linger's close, where readmit ends it and the promotion of the new root ends nothing more.
 func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *testing.T) {
+	t.Parallel()
 	t.Run("the promotion", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		seedAwaitingPullRequest(t, pool)
@@ -341,6 +345,7 @@ func putOwnArchitect(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimStat
 // before the operator's resume, changes nothing of that: the new run names the member's own
 // architect too, never the tree's.
 func TestATreeAdmittedAgainStartsEachMemberAgain(t *testing.T) {
+	t.Parallel()
 	tree, own := architectToken(t, finishedRoot), architectToken(t, inAccepting)
 	for _, tc := range []struct {
 		name string

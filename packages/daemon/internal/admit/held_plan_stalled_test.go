@@ -23,6 +23,7 @@ import (
 // Dispatch blocker shape holds: every issue of it waits by design, so it is silent, and a pass
 // that names the two trees of a plan's holds is a pass that still leaves a waiting tree alone.
 func TestAHoldOfAPlanIsNoWaitByDesign(t *testing.T) {
+	t.Parallel()
 	bound := deploymentBound(t, "")
 	pool := migratedPool(t)
 	admission := quiet(t, 4)

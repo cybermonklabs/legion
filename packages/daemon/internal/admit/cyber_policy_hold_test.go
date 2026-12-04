@@ -42,6 +42,7 @@ func failWorkerClaim(t *testing.T, pool *pgxpool.Pool, key string, role claim.Ro
 // error that cannot clear, which the repair does start again: the fixture is one the repair
 // reaches, and what the held run reads is the hold.
 func TestTheRepairWritesNoStartForAWorkerHeldForCyberPolicy(t *testing.T) {
+	t.Parallel()
 	const root, member = "LEGION-240", "LEGION-241"
 	failed := func(t *testing.T, heldFor string) *pgxpool.Pool {
 		t.Helper()
@@ -81,6 +82,7 @@ func TestTheRepairWritesNoStartForAWorkerHeldForCyberPolicy(t *testing.T) {
 // that launches again, in a new session, an architect held for OpenAI's cyber-policy refusal: the
 // controller restarts the tree as for any stuck tree and needs to know nothing of the hold.
 func TestTheRestartOfATreeStartsItsRootArchitectAsADecidedStart(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission, _ := readmittedAdmission(t, 1)
 	readmittedTree(t, pool, admission, false)
