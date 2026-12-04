@@ -178,6 +178,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"user_issue_state":        {RowSecurityIssue, reasonThroughIssue},
 	"pull_request_heads":      {RowSecurityIssue, "the issue it names (issue_key), else the repository rule (dispatch_repo_visible)"},
 	"search_coverage_issues":  {RowSecurityIssue, "the issue its key names, under the row security of issues"},
+	"priority_members":        {RowSecurityIssue, reasonThroughIssue},
 
 	// L: two issues.
 	"issue_links": {RowSecurityTwoIssues, "both issues it names (issue_key and target_key), each under the row security of issues"},
@@ -379,6 +380,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"parent_status_fix":               {RowSecurityNone, reasonMachinery},
 	"document_search_backfill":        {RowSecurityNone, reasonMachinery},
 	"search_text_versions_fill":       {RowSecurityNone, reasonMachinery},
+	"priority_members_fill":           {RowSecurityNone, reasonMachinery},
 	"search_items_fill":               {RowSecurityNone, reasonMachinery},
 	"search_items_queue":              {RowSecurityNone, "machinery: the queue of (kind, item_id) pairs written by triggers on searchable item writes and drained into search_items on the system pool (store.DrainSearchItemsQueue), holding no content of a project"},
 	"session_titles_backfill":         {RowSecurityNone, reasonMachinery},

@@ -1631,6 +1631,20 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 	})
 
+	t.Run("a_priority_members_row_of_a_hush_issue_is_read_only_by_a_viewer_who_sees_hush", func(t *testing.T) {
+		// priority_members (class I) goes by the issue it names: alice, who sees HUSH, reads the row
+		// of HUSH's issue, and bob, an unlisted open viewer while HUSH is private, reads none. The
+		// row names a priority no priority node holds, so no read of the priorities counts it.
+		seed(t, `insert into priority_members (priority_id, issue_key, own, inherited) values ('prio-rls-hush', $1, true, false)`, hush.issue)
+		const members = `select count(*) from priority_members where priority_id = 'prio-rls-hush' and issue_key = $1`
+		if read := countAs(t, bobSees, members, hush.issue); read != 0 {
+			t.Errorf("bob, an unlisted open viewer while HUSH is private, reads %d priority_members rows of %s, want none", read, hush.issue)
+		}
+		if read := countAs(t, aliceSees, members, hush.issue); read != 1 {
+			t.Errorf("alice, who sees HUSH, reads %d priority_members rows of %s, want 1", read, hush.issue)
+		}
+	})
+
 	t.Run("a_row_of_githubs_reads_of_a_pull_request_is_read_by_its_repository_or_the_issue_it_is_of", func(t *testing.T) {
 		// The four tables of GitHub's reads of a pull request (class R-repo). HUSH's default
 		// repository is acme/widgets, and no issue or project names acme/elsewhere, which every
