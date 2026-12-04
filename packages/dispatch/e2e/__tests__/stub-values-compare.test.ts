@@ -2,11 +2,13 @@
  *  value comparison": a builder's answer for an entry against the real server's answer to its
  *  request, the summary of a run, and the before-and-after field count of plan D7.
  *
- *  The server's side of each row is an answer the real server gave, copied byte for byte from a
- *  committed recording of the base into e2e/__tests__/fixtures/server-answers/ (each file's header
- *  names the base, the recording and the command that captured it). A row that needs the server
- *  to answer otherwise changes that copy in the row itself and says how. Row C12, a 204 with no
- *  body, waits for the value test's own capture of one. */
+ *  The server's side of each row is an answer the real server gave, copied byte for byte into
+ *  e2e/__tests__/fixtures/server-answers/: from a committed recording of the base, or, for the 204
+ *  with no body that no recording of the base holds, from the raw answer the value test wrote in
+ *  a run of CI's stub-values job. Each file's header names its source: the base, the recording and
+ *  the command that captured it, or the run, its head commit and the command that downloads the
+ *  run's capture. A row that needs the server to answer otherwise changes that copy in the row
+ *  itself and says how. */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -21,23 +23,32 @@ import {
   summariseRun,
 } from "../stub/answers/compare";
 import type { AnswerBody } from "../stub/answers/contract";
+import { proofThreadReadMark } from "../stub/answers/inventory/proof";
 import type { AnswerComparison } from "../stub/answers/types";
 
-interface CapturedAnswer {
-  readonly recording: string;
+/** Where a file's answers came from: a committed recording of the base, which the record command
+ *  captured from the real harness, or a run of CI's stub-values job at a head commit, whose value
+ *  test wrote each 204 it was answered raw and uploaded it (plan section 5, "No body, 204"). */
+type CaptureSource =
+  | { readonly recording: string; readonly command: string }
+  | { readonly run: string; readonly head: string; readonly command: string };
+
+type CapturedAnswer = ({ readonly recording: string } | { readonly run: string }) & {
   readonly request: { readonly method: string; readonly url: string };
   readonly response: {
     readonly status: number;
-    readonly contentType: string;
+    readonly contentType: string | null;
+    readonly contentLength?: string | null;
     readonly text?: string;
     readonly base64?: string;
   };
-}
+};
 
 interface Capture {
   readonly header: {
-    readonly base: string;
-    readonly sources: readonly { readonly recording: string; readonly command: string }[];
+    /** The base commit whose recordings the `recording` sources name. */
+    readonly base?: string;
+    readonly sources: readonly CaptureSource[];
     readonly taken: string;
   };
   readonly answers: readonly CapturedAnswer[];
@@ -52,6 +63,7 @@ const CAPTURES = [
   "null-body",
   "picture",
   "block-address",
+  "no-content",
 ] as const;
 type CaptureName = (typeof CAPTURES)[number];
 
@@ -179,18 +191,31 @@ const picture = defineBytesBuilder(
 );
 
 describe("the captured server answers", () => {
-  test("each names the base, the recording it was copied from and the command that captured it", () => {
+  test("each names its source: the base, the recording and the command that captured it, or the run, its head commit and the command that downloads its capture", () => {
     for (const name of CAPTURES) {
       const { header, answers } = capture(name);
-      expect(header.base).toBe("6fe28d84be4f");
       expect(header.sources.length).toBeGreaterThan(0);
       for (const source of header.sources) {
-        expect(source.recording).toStartWith("packages/dispatch/e2e/__recordings__/stub/");
-        expect(source.command).toMatch(/^bun run e2e:stub:record -- [a-z-]+\.stub$/);
+        if ("recording" in source) {
+          expect(header.base).toBe("6fe28d84be4f");
+          expect(source.recording).toStartWith("packages/dispatch/e2e/__recordings__/stub/");
+          expect(source.command).toMatch(/^bun run e2e:stub:record -- [a-z-]+\.stub$/);
+        } else {
+          expect(source.run).toMatch(/^[0-9]+$/);
+          expect(source.head).toMatch(/^[0-9a-f]{40}$/);
+          expect(source.command).toMatch(
+            new RegExp(
+              `^gh run download ${source.run} -R cybermonklabs/legion -n [a-z-]+-stub-values-captures-[0-9]+$`
+            )
+          );
+        }
       }
       expect(answers.length).toBeGreaterThan(0);
+      const sourceNames = header.sources.map((source) =>
+        "recording" in source ? source.recording : source.run
+      );
       for (const answer of answers) {
-        expect(header.sources.map(({ recording }) => recording)).toContain(answer.recording);
+        expect(sourceNames).toContain("recording" in answer ? answer.recording : answer.run);
         expect(answer.response.status).toBeGreaterThan(0);
         expect(answer.response.text === undefined).toBe(answer.response.base64 !== undefined);
       }
@@ -531,6 +556,41 @@ describe("the value comparison (plan section 5)", () => {
         expected: "null",
         got: JSON.stringify(setting),
       },
+    ]);
+  });
+
+  test('C12: an entry compared by empty agrees with the captured 204; the captured null is a body where none was expected; a value comparison at "" finds no body where null was expected', () => {
+    const noContent = serverAnswer("no-content");
+    expect(noContent).toEqual({ status: 204, contentType: null, body: new Uint8Array(0) });
+    // The entry the value test sent in the run that captured this 204, with its comparisons.
+    const threadRead = proofThreadReadMark.answer({});
+    expect(compareAnswer(threadRead, proofThreadReadMark, noContent)).toEqual([]);
+
+    const nullBody = serverAnswer("null-body");
+    const threadRoute = "PUT /api/v1/me/threads/{id}/read";
+    // As captured, C11's null differs first by its status, and the comparison stops there.
+    expect(compareAnswer(threadRead, proofThreadReadMark, nullBody)).toEqual([
+      { route: threadRoute, pointer: "status", expected: "204", got: "200" },
+    ]);
+    // Its bytes under the 204's status: the body alone tells "null\n" from no body at all.
+    expect(
+      compareAnswer(threadRead, proofThreadReadMark, { ...noContent, body: nullBody.body })
+    ).toEqual([
+      { route: threadRoute, pointer: "body", expected: "no body", got: '5 bytes: "null\\n"' },
+    ]);
+
+    // C11's builder, whose whole body is null, against the 204: as captured its status differs;
+    // with the server answering 200 and the 204's empty body, the null it expects is not there.
+    const whole = { compare: [{ kind: "value", pointer: "" }], minted: [] } satisfies {
+      compare: AnswerComparison[];
+      minted: string[];
+    };
+    const daemonRoute = "GET /api/v1/projects/{key}/legion/daemon";
+    expect(compareAnswer(daemon(), whole, noContent)).toEqual([
+      { route: daemonRoute, pointer: "status", expected: "200", got: "204" },
+    ]);
+    expect(compareAnswer(daemon(), whole, { ...noContent, status: 200 })).toEqual([
+      { route: daemonRoute, pointer: "", expected: "null", got: "no body" },
     ]);
   });
 });
