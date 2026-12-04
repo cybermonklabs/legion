@@ -18,8 +18,6 @@ type Extracted struct {
 	Counts map[Kind]int
 }
 
-// The forms of the lines that the extractor reads, each built through the guard (wordRegexp), as
-// every pattern of the package is.
 var (
 	// entryTail is what follows the bold statement of an entry line, the form of the how-to of The
 	// Spec ("- **<statement>** `<id>` · under: …"): the id in code font, then " · under:".
@@ -32,9 +30,6 @@ var (
 	definitionTail = wordRegexp(`^: (.*)$`)
 )
 
-// extraction is ExtractDocument's state: what it read, how many texts each node and kind has and
-// each text it kept, the level of the heading Terms whose part the walk is in (0 outside one), and
-// the footnotes of the document.
 type extraction struct {
 	where      string
 	out        Extracted
@@ -48,9 +43,6 @@ type extraction struct {
 	byKey   map[string][]*Footnote
 }
 
-// add keeps a text once for each body, what it holds and the footnotes it refers to: the same
-// node, kind, body, held and footnotes again is the same text, and the same node and kind with
-// another of them is another text, named "<node> (2)", "<node> (3)".
 func (e *extraction) add(node string, kind Kind, body string, held Held, notes []*Footnote) {
 	key := [2]string{node, string(kind)}
 	labels := make([]string, len(notes))
@@ -84,9 +76,6 @@ func (e *UnreadableError) Error() string {
 
 func (e *UnreadableError) Unwrap() error { return e.Err }
 
-// Finding is the finding of a version that the parser refuses, which a judgment that names the
-// version refuses: Dispatch cannot judge a text that it cannot read, and its detail says that a
-// new version of the document is what it takes.
 func (e *UnreadableError) Finding() Finding {
 	return Finding{
 		Node: e.Document, Kind: KindDocument, Where: fmt.Sprintf("%s version %d", e.Document, e.Version), Rule: ruleUnreadable,
@@ -157,8 +146,6 @@ func ExtractDocument(document string, version int, markdown string) (Extracted, 
 // unread. That is one footnote more for each definition, so the work stays in proportion to the
 // footnotes.
 func (e *extraction) readFootnotes(tree *pmdoc.Node) {
-	// defined is one definition: its footnote, its node, the key of its label, and its place among
-	// the definitions of that key.
 	type defined struct {
 		note *Footnote
 		node *pmdoc.Node
@@ -229,8 +216,6 @@ func (e *extraction) notesOf(labels []string) []*Footnote {
 	return notes
 }
 
-// blocks reads each block of one container in document order. container is the container's node
-// type, so a list item knows its list.
 func (e *extraction) blocks(nodes []*pmdoc.Node, container string) {
 	for index, node := range nodes {
 		switch node.Type {
@@ -266,9 +251,6 @@ func (e *extraction) blocks(nodes []*pmdoc.Node, container string) {
 	}
 }
 
-// container reads the blocks of a container that starts in the part of Terms of the given level
-// (0 for none). A heading in it opens or closes a part only up to the container's end, and the
-// blocks after the container are in the part that they were in before it.
 func (e *extraction) container(nodes []*pmdoc.Node, container string, termsLevel int) {
 	outer := e.termsLevel
 	e.termsLevel = termsLevel
@@ -276,11 +258,6 @@ func (e *extraction) container(nodes []*pmdoc.Node, container string, termsLevel
 	e.termsLevel = outer
 }
 
-// heading reads a heading, with the blocks after it in its container: the heading Terms opens a
-// Terms part, which the next heading of its level or above closes, a heading that reads as Terms
-// in another form is a text of Kind heading, and a heading of a component or an interface is a
-// name, with the paragraph right under it as its purpose. Whether a heading reads as Terms is
-// decided on its words as the page shows them, with no mark of code font or of emphasis.
 func (e *extraction) heading(node *pmdoc.Node, after []*pmdoc.Node) {
 	level := pmdoc.HeadingLevel(node)
 	if e.termsLevel > 0 && level <= e.termsLevel {
@@ -310,7 +287,6 @@ func (e *extraction) heading(node *pmdoc.Node, after []*pmdoc.Node) {
 	}
 }
 
-// paragraph reads a paragraph: a purpose line, or under a heading Terms a line.
 func (e *extraction) paragraph(node *pmdoc.Node) {
 	paragraph := e.read(node.Children)
 	if match := purposeLine.FindStringSubmatch(paragraph.words); match != nil {
@@ -322,16 +298,12 @@ func (e *extraction) paragraph(node *pmdoc.Node) {
 	e.line(paragraph.words)
 }
 
-// line keeps body, a block under a heading Terms that is no term line, as a text of Kind line
-// named by its body in quotes. Outside a Terms part, or for a block with no text, it keeps nothing.
 func (e *extraction) line(body string) {
 	if e.termsLevel > 0 && body != "" {
 		e.add(fmt.Sprintf("%q", body), KindLine, body, Held{}, nil)
 	}
 }
 
-// listItem reads a list item of list, the type of its list: its first paragraph as the line of
-// the item (itemLine), then its other blocks, as a container.
 func (e *extraction) listItem(node *pmdoc.Node, list string) {
 	children := node.Children
 	if len(children) > 0 && children[0].Type == "paragraph" {
@@ -389,16 +361,10 @@ func (e *extraction) termLineElsewhere(name, definition string, held Held) {
 	e.out.Texts = append(e.out.Texts, Text{Node: name, Kind: KindTermLine, Body: definition, Where: e.where, Held: held})
 }
 
-// readsAsTerms reports whether heading, the text of a heading as a person reads it and not
-// "Terms", reads as Terms: the word terms in any case, after one last colon is taken away. Another
-// word, such as Glossary, or Terms in a longer text, does not.
 func readsAsTerms(heading string) bool {
 	return strings.EqualFold(strings.TrimSpace(strings.TrimSuffix(heading, ":")), "terms")
 }
 
-// table reads a table: the rows of a table whose head starts Id, Kind, Name and Purpose are each
-// a name and a purpose of the component that its Id cell names; under a heading Terms, each row
-// of any other table is a line, of its cells.
 func (e *extraction) table(node *pmdoc.Node) {
 	var rows [][]reading
 	for _, row := range node.Children {
@@ -448,7 +414,6 @@ func blockID(node *pmdoc.Node) string {
 	return id
 }
 
-// paragraphs is the reading of each paragraph of a typed block.
 func (e *extraction) paragraphs(node *pmdoc.Node) []reading {
 	var readings []reading
 	for _, child := range node.Children {
@@ -457,7 +422,6 @@ func (e *extraction) paragraphs(node *pmdoc.Node) []reading {
 	return readings
 }
 
-// strongLead splits inline content after the strong text it starts with, if any.
 func strongLead(nodes []*pmdoc.Node) (lead, rest []*pmdoc.Node) {
 	end := 0
 	for end < len(nodes) && pmdoc.HasMark(nodes[end], "strong") {
@@ -466,9 +430,6 @@ func strongLead(nodes []*pmdoc.Node) (lead, rest []*pmdoc.Node) {
 	return nodes[:end], nodes[end:]
 }
 
-// reading is inline content as a person reads it: its words, with code in code font, the same
-// words exactly as the page shows them (shown), the label of each footnote that it refers to, as
-// the tree writes it, in order (notesOf), and what it holds beside its words.
 type reading struct {
 	words, shown string
 	notes        []string
@@ -487,8 +448,6 @@ func (r reading) part(before, after int) reading {
 	return r
 }
 
-// joined is readings read one after the other, their words parted by sep, and so are their shown
-// words.
 func joined(sep string, readings []reading) reading {
 	var out reading
 	var words, shown []string
@@ -503,9 +462,6 @@ func joined(sep string, readings []reading) reading {
 	return out
 }
 
-// text is the body of a text of readings, the words of each on a line, everything they hold, each
-// address and title once, with the same lines as the page shows them (Held.Shown), and each
-// footnote that they refer to, once and in the order of the first reference.
 func (e *extraction) text(readings ...reading) (string, Held, []*Footnote) {
 	out := joined("\n", readings)
 	held := out.held.unique()
@@ -513,8 +469,6 @@ func (e *extraction) text(readings ...reading) (string, Held, []*Footnote) {
 	return out.words, held, e.notesOf(out.notes)
 }
 
-// read is inline content as a person reads it (inline), without the white space at the ends of
-// its words.
 func (e *extraction) read(nodes []*pmdoc.Node) reading {
 	out := e.inline(nodes)
 	out.words, out.shown = strings.TrimSpace(out.words), strings.TrimSpace(out.shown)
@@ -596,13 +550,11 @@ func linkHeld(held Held, nodes []*pmdoc.Node, index int) Held {
 	return held.withTitle(title)
 }
 
-// wholeEmail reports whether words are one email address and nothing else (email).
 func wholeEmail(words string) bool {
 	found := email.find(words)
 	return len(found) == 1 && found[0].start == 0 && found[0].end == len(words)
 }
 
-// link is the address and the title of the link that node carries, and whether it carries one.
 func link(node *pmdoc.Node) (href, title string, ok bool) {
 	for _, mark := range node.Marks {
 		if mark.Type == "link" {
@@ -614,8 +566,6 @@ func link(node *pmdoc.Node) (href, title string, ok bool) {
 	return "", "", false
 }
 
-// shownWords is the words that the page shows for one inline node (inline): a run's characters,
-// code among them, a space for a hard break, an image's alternative text and inline HTML.
 func shownWords(node *pmdoc.Node) string {
 	var value string
 	switch node.Type {
@@ -631,8 +581,6 @@ func shownWords(node *pmdoc.Node) string {
 	return value
 }
 
-// codeSpan is code in code font: between runs of backticks longer than any run in it, with a space
-// inside each run when the code starts or ends with a backtick.
 func codeSpan(code string) string {
 	longest, run := 0, 0
 	for _, char := range code {

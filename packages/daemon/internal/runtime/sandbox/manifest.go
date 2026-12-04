@@ -438,9 +438,12 @@ type launch struct {
 	// launch.shapeKey, and an issue pod's disk's class, diskSpec); a role started in a pod the
 	// launch keeps reads none of them.
 	microVM *MicroVM
-	// roles are the pod's launcher roles, all of them served by the pod's one container: the roles
-	// of the kind its labels name (podKindOf).
+	// roles are the pod's launcher slots, all of them served by the pod's one container: the kind's
+	// roles (podKindOf), and for an issue pod the slots issueSlots adds.
 	roles []claim.Role
+	// agentRoles holds the role of each plan agent that gets a slot (Runtime.agentSlots), by its
+	// name: the App its slot holds until a claim of it runs there (gitHubBundles).
+	agentRoles map[claim.Agent]claim.Role
 	// workspace is the launchers' working directory (podKind.prepare): an issue pod's workspace,
 	// which workspace-init provisions on the issue's volume (WorkspaceDir), or the root of
 	// the controller's own volume, TreeRoot.
@@ -535,12 +538,6 @@ type keptPod struct {
 	// overlaysRecord is how the launch read the pod's settings overlays record for its role
 	// (recordedOverlays).
 	overlaysRecord overlayRecordState
-	// store is the session store this pod was built under (heldSessionStore), the kind alone: it
-	// is all a start command names, since the URL itself is in the file the pod projects or its
-	// own launcher writes (sessionDSNFile). A pod created before the store was configured carries
-	// none, and its role is told neither of Oh My Pi's two session variables rather than a URL
-	// file it cannot read.
-	store ompsessions.StoreKind
 	// checker is the manifest digest of the deployment's leak check this pod's install holds, as
 	// the pod records it (recordedLeakChecker): the digest its template was built under
 	// (leakCheckerAnnotation), the install made at the image's own pin, or else the digest of the
@@ -780,23 +777,6 @@ func withVariantOverlays(own, variants []string) []string {
 		return own
 	}
 	return slices.Concat(own, variants)
-}
-
-// sessionStore is the kind of store this launch's generation keeps its session in: the one the
-// kept pod was built under, which is the only one its role can reach (keptPod.store), and the
-// configuration's for a launch that builds the pod itself. The kind is all of a store a start
-// command names, since the URL itself is in the file the pod projects or its own launcher writes
-// (sessionDSNFile). Oh My Pi refuses to start on a URL file it cannot read, so a role of a kept
-// pod told the configuration's store — a key the pod's providers volume does not project, a
-// proxy its launcher does not serve — would never register and never answer the round that is to
-// replace that pod (INFRA-484). What it costs is that such a role writes its session into the
-// store its pod has until the round replaces the pod, which a role that never started could not
-// do at all.
-func (l launch) sessionStore(r *Runtime) ompsessions.StoreKind {
-	if l.kept != nil {
-		return l.kept.store
-	}
-	return r.sessionStore.Kind
 }
 
 // claudeInputs are the parts of a Claude Code launch that are decided before the pod is touched:
@@ -1671,11 +1651,9 @@ func (r *Runtime) sessionDSNPointer() []corev1.EnvVar {
 
 // sessionDSNFile is the file a generation of l reads its session database's URL from: the
 // providers mount's projection of the Secret key under postgres, and, under cloudsql-iam, the file
-// the generation's own launcher writes in its private directory beside the socket it proxies. The
-// store is the one the pod that generation runs in was built under, which is the configuration's
-// for a launch that builds the pod and the kept pod's own otherwise (launch.sessionStore).
+// the generation's own launcher writes in its private directory beside the socket it proxies.
 func (r *Runtime) sessionDSNFile(l launch) string {
-	if l.sessionStore(r) == ompsessions.StoreCloudSQLIAM {
+	if r.sessionStore.Kind == ompsessions.StoreCloudSQLIAM {
 		return generationDir(l.spec.Generation) + "/" + ompsessions.DSNFileName
 	}
 	return providersDSNFile
@@ -2023,20 +2001,10 @@ func (r *Runtime) ProvisionBound() time.Duration {
 	return r.provisionBound
 }
 
-// LaunchBound satisfies runtime.Runtime: the longest one launch try may run once it holds its
-// pod's launch turn (relaunch), the sum of a replacing try's waits and of its bounded calls at
-// their full budgets (launchBound): the boot timeout three times — ensureSandbox's wait for a
-// Sandbox being deleted, awaitPodGone, awaitNewPod — then awaitRoleLauncher's backstop, the
-// longest start bound a pod of the runtime gets (startBound: the kept-volume bound where the
-// microvm block keeps an issue pod's volume and that bound is longer, the boot timeout otherwise)
-// plus the boot timeout, ProvisionBound and two recheck intervals (launcherBackstop), then the
-// termination grace the start frame has past the launcher deadline, then relaunchCalls times
-// apiTimeout for every client call, mint, store read and launcher frame between those waits. The
-// wait for the launch turn itself (lockPod) is outside it: that is another launch's time, bounded
-// by that launch's own try, and counting it here would end a try that had not yet begun. Generous
-// by design — a try that runs every call to its budget is still legitimate, and the one thing the
-// bound must never be is shorter than a provisioning pod's rightful wait; a hung try ends at the
-// bound either way, charged to the launch budget, and the next try runs. A test shortens it
+// LaunchBound satisfies runtime.Runtime: the runtime's launchBound, the bound of a try of a pod of
+// its roles alone once it holds its pod's launch turn (relaunch), whose formula launchBound states.
+// The wait for the launch turn itself (lockPod) is outside it, bounded by the launch whose turn it
+// is. A pod with more slots than its roles runs to tryBound instead. A test shortens it
 // (launchBound).
 func (r *Runtime) LaunchBound() time.Duration {
 	return r.launchBound
@@ -2053,14 +2021,8 @@ func (r *Runtime) LaunchBound() time.Duration {
 // attributes, so every pod's attributes name the issue it serves — roleOperatorEnv), then the
 // spec's own, then one `<NAME>_FILE` pointer per secret into the generation's private launcher
 // directory, then one per providers secret into the providers mount, then OMP_SESSION_STORAGE=sql
-// and OMP_SESSION_SQL_DSN_FILE naming the URL file of the
-// session database every session is a row in (Options.SessionStore, sessionDSNFile) — of the pod
-// the generation runs in, which is the configuration's store for a launch that builds the pod and
-// the kept pod's own otherwise (launch.sessionStore). Oh My Pi refuses to start on an unreadable
-// URL file, so a generation told a file its pod does not carry never starts, never registers and
-// never answers the round that is to replace that pod (INFRA-484); a pod created before the store
-// was configured carries no URL file at all, and its generation is told neither variable rather
-// than one it cannot read, until the round replaces the pod (movedSessionStore, keptPod.store).
+// and OMP_SESSION_SQL_DSN_FILE naming the configured store's URL file (sessionDSNFile). An issue
+// pod with a different store or none waits for replacement before it starts a role (relaunch).
 // None of them repeats another: the runtime refuses a spec naming one of its own (runtimeOwned),
 // and the daemon an operator's variable naming one of the runtime's or a spec's. The temporary
 // directory, XDG homes and tool caches are the issue pod's disk's (roleEnvironment) — the issue's
@@ -2208,13 +2170,8 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	// probe's). A Claude role is told them too: Claude Code ignores them, and its launcher reaches
 	// the table through them to keep the Claude session's files (claudelaunch.SessionVariable).
 	//
-	// They are gated on the store of the pod the generation runs in, as the broker's two are on
-	// that pod's enrollment (launch.sessionStore, l.enrolls): a kept pod created before any store
-	// was configured projects no URL file, and a role told one it cannot read would refuse to
-	// start, never register and never answer the round that is to replace that pod — so it is told
-	// neither and keeps its session as a file on the pod's disk until the round replaces the pod
-	// (INFRA-484, keptPod.store).
-	if store := l.sessionStore(r); store.InDatabase() {
+	// A launch cannot keep a pod whose session store differs from the configuration.
+	if r.sessionStore.Kind.InDatabase() {
 		add(ompsessions.StorageVariable, ompsessions.SQLStorage)
 		add(ompsessions.DSNFileVariable, r.sessionDSNFile(l))
 	}
