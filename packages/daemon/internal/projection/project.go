@@ -363,10 +363,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 
 		rows := phases[issue.Key]
-		// The reviewer's row now (record.PhaseRowOf), the role's one row while the phases table keys
-		// a row by issue and role: the round's decision is read from it, and so is what the round
-		// waits on from GitHub (mergeWaitView). The zero row is an issue whose reviewer has never
-		// had one.
+		// The reviewer's row now (record.PhaseRowOf), the row of the step the reviewer works now or
+		// worked last: the round's decision is read from it, and so is what the round waits on from
+		// GitHub (mergeWaitView). The zero row is an issue whose reviewer has never had one.
 		reviewer := record.PhaseRowOf(rows, claim.RoleReviewer)
 		// The entry the role of this issue's current phase stands on and the entry that role was
 		// given: what a reader tells a role holding the work its row names from one the daemon has

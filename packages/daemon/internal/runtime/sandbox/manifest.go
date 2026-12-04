@@ -275,7 +275,11 @@ type launch struct {
 	kind podKind
 	// Nil for a gVisor pod; ignored when starting a role in a kept pod.
 	microVM *MicroVM
-	roles   []claim.Role
+	// The kind's roles and, for an issue pod, the slots issueSlots adds.
+	roles []claim.Role
+	// The role of each plan agent that gets a slot, by its name: it picks the App the slot holds
+	// until a claim of that agent runs there.
+	agentRoles map[claim.Agent]claim.Role
 	// Launcher working directory: the issue workspace, or TreeRoot for the controller.
 	workspace string
 	// LEGION_WORKSPACE: the issue workspace, but the reviewer's own clone for the reviewer and
@@ -1317,12 +1321,10 @@ func (r *Runtime) ProvisionBound() time.Duration {
 	return r.provisionBound
 }
 
-// LaunchBound satisfies runtime.Runtime: the longest one launch try may run once it holds its
-// pod's launch turn. The wait for the launch turn itself is outside it: that is another launch's
-// time, bounded by that launch's own try, and counting it here would end a try that had not yet
-// begun. Generous by design: the one thing the bound must never be is shorter than a provisioning
-// pod's rightful wait; a hung try ends at the bound either way, charged to the launch budget, and
-// the next try runs.
+// LaunchBound satisfies runtime.Runtime: the longest one launch try of a pod of its roles alone may
+// run once it holds its pod's launch turn. The wait for the launch turn itself is outside it: that
+// is another launch's time, bounded by that launch's own try, and counting it here would end a try
+// that had not yet begun. A pod with more slots than its roles runs to tryBound instead.
 func (r *Runtime) LaunchBound() time.Duration {
 	return r.launchBound
 }
