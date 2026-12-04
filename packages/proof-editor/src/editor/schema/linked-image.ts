@@ -16,7 +16,11 @@
  *   (`[![x](i.png)<https://u.test>](u)`) is not one whole image.
  * - The image schema declares both attributes as the preset declares `title` (default `""`), and
  *   its markdown reader passes `null` for an absent link or title, as the preset passes `title`.
- *   Its writer puts a link around the image when `link` is set, its title left out when empty.
+ *   Its writer puts a link around the image when `link` is set, its title left out when empty,
+ *   and writes each line feed and carriage return of the link title as `&#10;` and `&#13;`, as Go's
+ *   writer does (`linkTitleSuffix`, packages/envoy/internal/dispatch/pmdoc/render.go): a raw line
+ *   ending would end a heading or a table row, and two would end the paragraph
+ *   (`linkedImageToMarkdown`).
  * - Drawn, the `<img>` carries the link as `data-link` and `data-link-title`: the preset's drawing
  *   spreads every attribute onto the `<img>`, which has no `link` attribute. An address a text link
  *   would draw (the preset's `sanitizeLinkHref`, or a `dispatch://` address, ../../dispatch-links.ts)
@@ -38,7 +42,8 @@ import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { Root } from "@milkdown/kit/transformer";
 import { $prose, $remark } from "@milkdown/kit/utils";
 import { imageAttr, imageSchema, linkSchema, sanitizeLinkHref } from "@milkdown/preset-commonmark";
-import type { Transformer } from "unified";
+import type { Options as RemarkStringifyOptions } from "remark-stringify";
+import type { Processor, Transformer } from "unified";
 import { dispatchHrefAttribute } from "../../dispatch-links";
 
 type MdastNode = {
@@ -76,12 +81,68 @@ function readLinkedImages(node: MdastNode): void {
   }
 }
 
+/** The mdast node the writer puts around the link of a linked image whose link title holds a line
+ *  ending: `linkedImageToMarkdown` writes its one child, that `link`. A writer that does not know
+ *  it - an Ask span's own text (../../dispatch-marks.ts) - writes its children, so the link is
+ *  written as that writer writes any link. */
+const LINE_ENDS_TITLED_LINK = "linkedImageLink";
+
+type Handle = NonNullable<NonNullable<RemarkStringifyOptions["handlers"]>["link"]>;
+
 /**
- * remark transformer: every parse seam registers it, after remark-inline-links (so a reference
- * link around an image is a link already) and before the nested-link hoist. Import only: a unified
- * transformer runs on parse and never on `stringify`.
+ * Writes the link a `linkedImageLink` holds as remark-stringify writes a `link`, except that each
+ * line feed and carriage return of its title is `&#10;` or `&#13;`. remark-stringify writes a line
+ * ending in a title raw, and would escape an `&#10;` the title held as text (`\&#10;`), which
+ * reads back as those five characters. The label and the destination are the link handler's own:
+ * it writes the link with a one-letter title, and the title is written where that letter stands,
+ * a run between line endings at a time, each escaped as that handler escapes a title, with what
+ * follows it.
  */
-export function remarkLinkedImages() {
+const writeLineEndsTitledLink: Handle = (node: MdastNode, parent, state, info) => {
+  const [link] = node.children ?? [];
+  if (link?.type !== "link") {
+    throw new Error(`a ${LINE_ENDS_TITLED_LINK} holds no link`);
+  }
+  const written = state.handle({ ...link, title: "t" }, parent, state, info);
+  const quote = written.at(-2) ?? "";
+  if (!written.endsWith(`${quote}t${quote})`)) {
+    throw new Error(`a linked image's link written as ${written} does not end in its title`);
+  }
+  let value = written.slice(0, -3);
+  const exitLink = state.enter("link");
+  const exitTitle = state.enter(quote === "'" ? "titleApostrophe" : "titleQuote");
+  const runs = (link.title ?? "").split(/([\n\r])/);
+  for (const [index, run] of runs.entries()) {
+    if (index % 2 === 1) {
+      value += run === "\n" ? "&#10;" : "&#13;";
+    } else {
+      value += state.safe(run, { after: index + 1 < runs.length ? "&" : quote, before: value });
+    }
+  }
+  exitTitle();
+  exitLink();
+  return `${value}${quote})`;
+};
+
+/** The mdast-util-to-markdown extension that writes a `linkedImageLink`
+ *  (`writeLineEndsTitledLink`); every other link is a `link` its own handler writes. */
+const linkedImageToMarkdown = {
+  handlers: {
+    [LINE_ENDS_TITLED_LINK]: Object.assign(writeLineEndsTitledLink, { peek: () => "[" }),
+  },
+} as RemarkStringifyOptions;
+
+/**
+ * remark plugin: every parse seam registers it, after remark-inline-links (so a reference link
+ * around an image is a link already) and before the nested-link hoist, and the headless engine's
+ * writer registers it beside remark-gfm. Its transformer reads a linked image, and runs on parse
+ * and never on `stringify`; its writer (`linkedImageToMarkdown`, registered as remark-gfm registers
+ * its own) writes one, and runs on `stringify` alone. The live editor's one remark processor parses
+ * and writes, so its `$remark` plugin (`libraryRemarkLinkedImagesPlugin`) installs both.
+ */
+export function remarkLinkedImages(this: Processor) {
+  const data = this.data();
+  data.toMarkdownExtensions = [...(data.toMarkdownExtensions ?? []), linkedImageToMarkdown];
   return (tree: MdastNode) => {
     readLinkedImages(tree);
   };
@@ -163,6 +224,8 @@ const linkedImageSchema = imageSchema.extendSchema((prev) => (ctx) => {
           image.toMarkdown.runner(state, node);
           return;
         }
+        const lineEnds = /[\n\r]/.test(linkTitle ?? "");
+        if (lineEnds) state.openNode(LINE_ENDS_TITLED_LINK);
         state.openNode(
           "link",
           undefined,
@@ -170,6 +233,7 @@ const linkedImageSchema = imageSchema.extendSchema((prev) => (ctx) => {
         );
         image.toMarkdown.runner(state, node);
         state.closeNode();
+        if (lineEnds) state.closeNode();
       },
     },
   };

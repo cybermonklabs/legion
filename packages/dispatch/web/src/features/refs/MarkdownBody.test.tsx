@@ -506,6 +506,155 @@ describe("Dispatch pictures", () => {
       view.unmount();
     }
   });
+
+  // A link around one whole picture (`[![x](i.png)](https://u.com "lt")`), drawn from the tree
+  // the server sends with a stored body, is one anchor around the picture, as a text link is one
+  // anchor around its words (dispatch://INFRA-7437). A Dispatch picture inside it is the link's:
+  // a plain click opens no full-size view, and where no picture can be drawn it is its short form
+  // as words, never a link of its own inside the link.
+  const linkedBody = (picture: string, link: string) => {
+    const markdown = `See [${picture}](${link}) here.`;
+    return <MarkdownBody markdown={markdown} tree={displayTree(markdown)} />;
+  };
+
+  test("a linked picture from another website is drawn inside its link", async () => {
+    const view = render(
+      withQueries(linkedBody("![chart](https://example.com/a.png)", 'https://u.com "lt"'))
+    );
+
+    try {
+      const image = await within(view.container).findByRole("img", { name: "chart" });
+      expect(image.closest("a")?.getAttribute("href")).toBe("https://u.com");
+      expect(image.closest("a")?.getAttribute("title")).toBe("lt");
+      expect(view.container.querySelectorAll("a")).toHaveLength(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("a linked Dispatch picture at a version is drawn inside the link's one anchor, whose click it is", async () => {
+    const view = render(
+      withQueries(
+        linkedBody("![shot.png](dispatch://CORE-1/artifact/shot-png@v1)", 'https://u.com "lt"')
+      )
+    );
+
+    try {
+      const shot = await within(view.container).findByRole("img", { name: "shot.png" });
+      expect(shot).toHaveAttribute("src", "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1");
+      expect(shot.closest("a")?.getAttribute("href")).toBe("https://u.com");
+      expect(shot.closest("a")?.getAttribute("title")).toBe("lt");
+      expect(view.container.querySelectorAll("a")).toHaveLength(1);
+      const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
+      shot.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(false);
+      expect(document.querySelector('[data-testid="picture-lightbox"]')).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("a linked Dispatch picture that pins no version is its short form inside the link until its latest version is read", async () => {
+    // The summary names the artifact's latest version; it answers once the row says so.
+    const summaryRead = Promise.withResolvers<IssueReferenceSummary>();
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(
+      () => summaryRead.promise
+    );
+    const view = render(
+      withQueries(linkedBody("![shot.png](dispatch://CORE-1/artifact/shot-png)", "https://u.com"))
+    );
+
+    try {
+      const words = await within(view.container).findByText("CORE-1 shot-png");
+      expect(words.tagName).toBe("SPAN");
+      expect(words.closest("a")?.getAttribute("href")).toBe("https://u.com");
+      expect(view.container.querySelectorAll("a")).toHaveLength(1);
+      await waitFor(() => expect(getIssueSummary).toHaveBeenCalled());
+      await act(async () => {
+        summaryRead.resolve(issueSummary([picture]));
+      });
+      const shot = await within(view.container).findByRole("img", { name: "shot.png" });
+      expect(shot).toHaveAttribute("src", "/api/v1/issues/CORE-1/artifacts/shot-png/versions/2");
+      expect(shot.closest("a")?.getAttribute("href")).toBe("https://u.com");
+      expect(within(view.container).queryByText("CORE-1 shot-png")).not.toBeInTheDocument();
+    } finally {
+      getIssueSummary.mockRestore();
+      view.unmount();
+    }
+  });
+
+  test("a linked Dispatch picture whose version fails is its short form inside the link", async () => {
+    const view = render(
+      withQueries(linkedBody("![notes](dispatch://CORE-1/artifact/notes-pdf@v1)", "https://u.com"))
+    );
+
+    try {
+      const image = await within(view.container).findByRole("img", { name: "notes" });
+      // A picture failing to load is an `error` event, which user-event has no form for.
+      fireEvent.error(image);
+      const words = await within(view.container).findByText("CORE-1 notes-pdf");
+      expect(words.tagName).toBe("SPAN");
+      expect(words.closest("a")?.getAttribute("href")).toBe("https://u.com");
+      expect(view.container.querySelectorAll("a")).toHaveLength(1);
+      expect(within(view.container).queryByRole("img")).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("a picture linked to dispatch:// keeps its picture inside a link to the issue's page", async () => {
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+      ...issueSummary([]),
+      key,
+    }));
+    const view = render(
+      withQueries(
+        <>
+          {linkedBody("![chart](https://example.com/a.png)", "dispatch://CORE-2")}
+          {linkedBody("![shot.png](dispatch://CORE-1/artifact/shot-png@v1)", "dispatch://CORE-2")}
+        </>
+      )
+    );
+
+    try {
+      for (const name of ["chart", "shot.png"]) {
+        const image = await within(view.container).findByRole("img", { name });
+        const link = image.closest("a");
+        expect(link?.getAttribute("href"), name).toBe("/issues/CORE-2");
+        expect(link?.getAttribute("data-dispatch-ref"), name).toBe("dispatch://CORE-2");
+        expect(link?.parentElement?.closest("a") ?? null, name).toBeNull();
+      }
+      expect(view.container.querySelectorAll("a")).toHaveLength(2);
+    } finally {
+      getIssueSummary.mockRestore();
+      view.unmount();
+    }
+  });
+
+  test("a link no text link would draw is no anchor: the picture is drawn as an unlinked one", async () => {
+    const view = render(
+      withQueries(
+        <>
+          {linkedBody("![chart](https://example.com/a.png)", "javascript:alert(1)")}
+          {linkedBody("![shot.png](dispatch://CORE-1/artifact/shot-png@v1)", "javascript:alert(1)")}
+        </>
+      )
+    );
+
+    try {
+      const chart = await within(view.container).findByRole("img", { name: "chart" });
+      expect(chart.closest("a")).toBeNull();
+      const shot = await within(view.container).findByRole("img", { name: "shot.png" });
+      expect(shot.closest("a")?.getAttribute("href")).toBe("/issues/CORE-1/artifacts/shot-png?v=1");
+      expect(view.container.querySelector('[href^="javascript"]')).toBeNull();
+      const click = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
+      shot.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(true);
+      expect(document.querySelector('[data-testid="picture-lightbox"]')).not.toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
 });
 
 test("a typed callout in a body draws its name, kind and title above its content, as a document does", async () => {

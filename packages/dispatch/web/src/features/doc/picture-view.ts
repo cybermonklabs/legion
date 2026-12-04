@@ -51,6 +51,27 @@ function fallbackLink(
   return link;
 }
 
+/** What a linked picture falls back to: the reference's short form as words, with no link of its
+ *  own, since the picture's link holds it and no anchor holds another. */
+function fallbackWords(route: DispatchReferenceRoute, document: Document): HTMLSpanElement {
+  const words = document.createElement("span");
+  words.textContent = shortForm(route);
+  return words;
+}
+
+/** The anchor the image node's own drawing puts around a linked picture (`@legion/proof-editor`'s
+ *  `linked-image.ts`, whose `toDOM` holds a text link's protections), emptied; undefined for a
+ *  picture no link holds and for a link whose address no text link would draw, which the drawing
+ *  leaves bare. */
+function pictureLinkAnchor(node: ProseMirrorNode, document: Document): HTMLElement | undefined {
+  const toDOM = node.type.spec.toDOM;
+  if (toDOM === undefined) return undefined;
+  const { dom } = DOMSerializer.renderSpec(document, toDOM(node));
+  if (!(dom instanceof HTMLElement) || dom.nodeName !== "A") return undefined;
+  dom.replaceChildren();
+  return dom;
+}
+
 /** Watches the bytes route of a version-less picture's latest version: calls its listener at once
  *  and on every change, with undefined while the target is unread, unreadable or no picture the
  *  browser can draw, and returns the function that stops (`watchPicturePath` in
@@ -76,7 +97,15 @@ export type WatchPicture = (
  * the editor's caret just after the node, which the link calls on a primary-button mousedown (the
  * comment in `fallbackLink` says why). Any other source - a picture on another website, a relative
  * path, a `dispatch://` string the reference grammar refuses - is drawn by the schema's own
- * `toDOM`, as today.
+ * `toDOM`, as today, which puts a linked picture inside its link's anchor.
+ *
+ * A picture whose node holds a link (`[![shot.png](dispatch://…@v1)](https://u.com)`) is drawn
+ * inside the anchor the schema's own drawing puts around a linked picture (`pictureLinkAnchor`),
+ * which is then the view's root: an address no text link would draw has no anchor, and the picture
+ * is drawn as an unlinked one. Inside its link a click is the link's, so the picture opens no
+ * full-size layer, and what it falls back to is its short form as words (`fallbackWords`), never a
+ * link of its own inside the link. Its events are the editor's, so a click selects it and the
+ * read-only view's link handler opens the link.
  */
 export function pictureView(
   node: ProseMirrorNode,
@@ -93,8 +122,10 @@ export function pictureView(
     return { dom: DOMSerializer.renderSpec(document, toDOM(node)).dom };
   }
   const { named, route } = picture;
-  const dom = document.createElement("span");
-  dom.dataset.dispatchDocPicture = buildDispatchReference(route);
+  const wrapper = document.createElement("span");
+  wrapper.dataset.dispatchDocPicture = buildDispatchReference(route);
+  const linked = pictureLinkAnchor(node, document);
+  linked?.append(wrapper);
   let link: HTMLAnchorElement | undefined;
   let lightbox: HTMLDialogElement | undefined;
   // The path the wrapper shows a picture of, undefined while it shows the link: a report of the
@@ -102,8 +133,12 @@ export function pictureView(
   let shown: string | undefined;
   const showLink = () => {
     shown = undefined;
-    link = fallbackLink(route, document, placeCaretAfter);
-    dom.replaceChildren(link);
+    if (linked === undefined) {
+      link = fallbackLink(route, document, placeCaretAfter);
+      wrapper.replaceChildren(link);
+    } else {
+      wrapper.replaceChildren(fallbackWords(route, document));
+    }
   };
   const showPicture = (src: string) => {
     const img = document.createElement("img");
@@ -114,17 +149,20 @@ export function pictureView(
     // browser raises at once is caught and replaces the picture rather than preceding it. A
     // picture a newer version already replaced falls back to nothing.
     img.addEventListener("error", () => {
-      if (img.parentNode === dom) showLink();
+      if (img.parentNode === wrapper) showLink();
     });
-    // ProseMirror selects the node on mousedown and mouseup; the click after them opens it.
-    img.addEventListener("click", (event) => {
-      if (!isPlainClick(event)) return;
-      event.preventDefault();
-      lightbox = openPictureLightbox(document, src, picture.caption) ?? lightbox;
-    });
+    // ProseMirror selects the node on mousedown and mouseup; the click after them opens it, unless
+    // a link holds the picture, whose click is the link's.
+    if (linked === undefined) {
+      img.addEventListener("click", (event) => {
+        if (!isPlainClick(event)) return;
+        event.preventDefault();
+        lightbox = openPictureLightbox(document, src, picture.caption) ?? lightbox;
+      });
+    }
     link = undefined;
     shown = src;
-    dom.replaceChildren(img);
+    wrapper.replaceChildren(img);
     img.setAttribute("src", src);
   };
   let stopWatching = () => {};
@@ -141,7 +179,7 @@ export function pictureView(
     });
   }
   return {
-    dom,
+    dom: linked ?? wrapper,
     // A click on the link is a click on a link, not ProseMirror's node-selection gesture; events
     // on the picture are the editor's, so clicking it selects it. A `dragstart` inside the link (a
     // drag of a DOM selection made over its words) is left to ProseMirror, which drags the picture

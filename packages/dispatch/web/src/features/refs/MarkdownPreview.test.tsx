@@ -4,7 +4,7 @@ import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ComponentProps, ReactNode } from "react";
 
-import { snippetSource } from "../../__tests__/display-trees";
+import { displayTree, snippetSource } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
 import type { DisplayTree, IssueReferenceSummary } from "../../api/types";
 import fixtures from "./__fixtures__/display-trees.json";
@@ -340,6 +340,40 @@ test("a Dispatch picture shows as its thumbnail beside its caption, a link only 
       "/issues/CORE-1/artifacts/shot-png?v=1"
     );
   } finally {
+    view.unmount();
+    testWindow.happyDOM.setURL(pageBefore);
+  }
+});
+
+test("a linked picture in a preview inside another control is inert, as a text link there is, and keeps its picture", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const testWindow = window as unknown as HappyDOMWindow;
+  const pageBefore = window.location.href;
+  testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/conversation");
+  const markdown = [
+    '[![chart](https://example.com/a.png)](https://u.com "lt")',
+    "[![badge](https://example.com/b.png)](dispatch://CORE-1)",
+    "[![shot.png](dispatch://CORE-1/artifact/shot-png@v1)](https://u.com)",
+    "and [a text link](https://u.com).",
+  ].join(" ");
+  const { preview, view } = renderPreview({
+    host: "control",
+    lines: 2,
+    markdown,
+    tree: displayTree(markdown),
+  });
+  try {
+    await waitFor(() =>
+      expect(
+        preview().querySelector('img[src="/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"]')
+      ).not.toBeNull()
+    );
+    expect(preview().querySelector('img[src="https://example.com/a.png"]')).not.toBeNull();
+    expect(preview().querySelector('img[src="https://example.com/b.png"]')).not.toBeNull();
+    expect(preview().querySelector("a")).toBeNull();
+    expect(preview().querySelectorAll("[data-markdown-link]")).toHaveLength(4);
+  } finally {
+    getIssueSummary.mockRestore();
     view.unmount();
     testWindow.happyDOM.setURL(pageBefore);
   }

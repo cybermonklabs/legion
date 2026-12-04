@@ -329,6 +329,10 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
 
   const serializeProcessor = unified()
     .use(remarkGfm)
+    // For its writer, as remark-gfm is here for its own: the link of a linked image whose title
+    // holds a line ending is written with `&#10;` or `&#13;` in its place
+    // (./editor/schema/linked-image.ts). Its transformer runs on a parse alone.
+    .use(remarkLinkedImages)
     .use(remarkFrontmatter, ['yaml'])
     .use(remarkContainerDirectives)
     .use(remarkStringify, {

@@ -371,3 +371,61 @@ test("an image inside an Ask span keeps its link, and the span writes it [![alt]
     );
   });
 });
+
+// Go writes each line feed and carriage return of a linked image's link title as `&#10;` or
+// `&#13;` (`linkTitleSuffix`, packages/envoy/internal/dispatch/pmdoc/render.go), and so does the
+// editor: a raw line ending ends a heading or a table row, and two of them make a blank line that
+// ends the paragraph, so the title would not read back. An `&#10;` the title holds as text is
+// still escaped (`\&#10;`). A text link's title and an image's own title are written as before.
+test("a link title's line feeds and carriage returns are written as &#10; and &#13;, and read back", async () => {
+  const { parseMarkdown, serializeMarkdown } = await createHeadlessProof();
+  const linkTitles = (doc: ProseMirrorNode) => images(doc).map(({ attrs }) => attrs.linkTitle);
+  for (const [shape, markdown, linkTitle] of [
+    ["one line feed", '[![x](i.png)](https://u.com "a&#10;b")\n', "a\nb"],
+    ["two line feeds in a row", '[![x](i.png)](https://u.com "a&#10;&#10;b")\n', "a\n\nb"],
+    ["a carriage return", '[![x](i.png)](https://u.com "a&#13;b")\n', "a\rb"],
+    ["a line feed only", '[![x](i.png)](https://u.com "&#10;")\n', "\n"],
+    [
+      "a quote, a backslash before a line feed, and a reference held as text",
+      '[![x](i.png)](https://u.com "a \\"q\\"\\\\&#10;\\&#10;b")\n',
+      'a "q"\\\n&#10;b',
+    ],
+    [
+      "a heading",
+      '## A heading [![x](i.png "t")](https://u.com "link&#10;title")\n',
+      "link\ntitle",
+    ],
+    ["a list item", '* An item [![x](i.png)](https://u.com "a&#13;&#10;b")\n', "a\r\nb"],
+    [
+      "a table cell",
+      '| Linked image                                     | Cell  |\n| ------------------------------------------------ | ----- |\n| [![x](i.png)](https://u.com "l \\| a&#10;&#10;b") | after |\n',
+      "l | a\n\nb",
+    ],
+  ] as const) {
+    const doc = parseMarkdown(markdown);
+    expect(linkTitles(doc), shape).toEqual([linkTitle]);
+    expect(serializeMarkdown(doc), shape).toBe(markdown);
+  }
+
+  // The live editor writes it the same way.
+  const twoLineFeeds = '[![x](i.png)](https://u.com "a&#10;&#10;b")\n';
+  await withMarksEditor(twoLineFeeds, ({ handle, view }) => {
+    expect(linkTitles(view.state.doc)).toEqual(["a\n\nb"]);
+    expect(handle.getMarkdown()).toBe(twoLineFeeds);
+  });
+
+  // A text link's title and an image's own title keep their raw line feed, as before.
+  const otherTitles = '[text](https://u.com "a\nb") and ![x](i.png "c\nd")\n';
+  expect(serializeMarkdown(parseMarkdown(otherTitles))).toBe(otherTitles);
+
+  // An Ask span's own writer writes the link as it writes every link, with no title.
+  await withMarksEditor(`see ${twoLineFeeds.trim()} here`, ({ view }) => {
+    const paragraph = view.state.doc.firstChild;
+    if (paragraph === null) throw new Error("the document has no paragraph");
+    const marked = createAskMark(view, { from: 1, to: 1 + paragraph.content.size }, "user:a");
+    if (marked === null) throw new Error("the ask mark was not written");
+    expect(copiedDocument(view).text).toBe(
+      `<span data-dispatch="ask" data-id="${marked.id}" data-by="user:a">see [![x](i.png)](https://u.com) here</span>\n`
+    );
+  });
+});
