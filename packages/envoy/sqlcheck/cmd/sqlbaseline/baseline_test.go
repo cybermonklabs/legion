@@ -45,6 +45,7 @@ func gitTest(t *testing.T, root string, args ...string) string {
 
 func TestTheBaselineOnlyShrinks(t *testing.T) {
 	const registry = "package sqlcheck\nconst placeRule = \"place\"\nconst ownerRule = \"owner\"\n"
+	const fullRegistry = registry + "const dynamicRule = \"dynamic\"\n"
 	const oldLine = "place func Handle sites=2 writes=entries\n"
 	const ownerLine = "owner func Handle sites=1 writes=agent_tokens\n"
 	const widerOwnerLine = "owner func Handle sites=1 writes=agent_tokens,comments\n"
@@ -63,7 +64,7 @@ func TestTheBaselineOnlyShrinks(t *testing.T) {
 ` + baseline
 	}
 	for _, tc := range []struct {
-		name, baseRegistry, oldLine, oldMoved, headLine, moved, platform, baseline, want, wantLog string
+		name, baseRegistry, headRegistry, oldLine, oldMoved, headLine, moved, platform, baseline, want, wantLog string
 	}{
 		{name: "new line", baseRegistry: registry, oldLine: oldLine, headLine: oldLine + "place func Other sites=1 writes=\n", want: "new baseline line"},
 		{name: "raised count", baseRegistry: registry, oldLine: oldLine, headLine: "place func Handle sites=3 writes=entries\n", want: "site count rose from 2 to 3"},
@@ -82,6 +83,8 @@ func TestTheBaselineOnlyShrinks(t *testing.T) {
 		{name: "duplicate holder in a new file", baseRegistry: registry, oldLine: oldLine, headLine: oldLine, moved: oldLine, want: "new baseline line"},
 		{name: "initial registry absent", headLine: oldLine},
 		{name: "first line of newly registered rule", baseRegistry: registry, oldLine: oldLine, headLine: oldLine + "dynamic func Handle sites=1 writes=\n"},
+		{name: "renamed rule", baseRegistry: fullRegistry, headRegistry: strings.Replace(fullRegistry, `"owner"`, `"owners"`, 1),
+			oldLine: ownerLine, headLine: "owners func Handle sites=99 writes=agent_tokens\n", want: "rules removed at the head: owner"},
 		{name: "base knows rule but has no line", baseRegistry: registry, headLine: oldLine, want: "new baseline line"},
 		{name: "new function line", baseRegistry: registry, moved: "owner function write_logs writes=logs\n", want: "new baseline line"},
 		{name: "new platform glob", baseRegistry: registry, platform: "            - '!**/new/**'\n", want: "new dispatch-pgx-in-stores exemption"},
@@ -103,6 +106,11 @@ func TestTheBaselineOnlyShrinks(t *testing.T) {
 			gitTest(t, r, "add", ".")
 			// Create a base commit object without making or changing a branch.
 			base := gitTest(t, r, "commit-tree", gitTest(t, r, "write-tree"), "-m", "base")
+			headRegistry := tc.headRegistry
+			if headRegistry == "" {
+				headRegistry = fullRegistry
+			}
+			put(t, r, registryPath, headRegistry)
 			put(t, r, first, tc.headLine)
 			if tc.moved != "" {
 				file := second

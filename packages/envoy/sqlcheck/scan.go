@@ -21,8 +21,6 @@ const envoyDir = "packages/envoy"
 
 type recordLoader func(fs.FS) (*tables.Set, error)
 
-func loadRecords(repo fs.FS) (*tables.Set, error) { return tables.Load(repo) }
-
 // Scanner inspects type-checked files using the repository's table records and
 // module claims. It is shared by the analyzer and the baseline command.
 type Scanner struct {
@@ -31,7 +29,7 @@ type Scanner struct {
 	functions map[string][]string
 }
 
-func NewScanner(root string) (*Scanner, error) { return newScanner(root, loadRecords) }
+func NewScanner(root string) (*Scanner, error) { return newScanner(root, tables.Load) }
 
 func newScanner(root string, load recordLoader) (*Scanner, error) {
 	root, err := filepath.Abs(root)

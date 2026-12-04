@@ -20,7 +20,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
-	"github.com/sjawhar/envoy/sqlcheck"
 )
 
 const (
@@ -202,6 +201,25 @@ func checkBaseline(ctx context.Context, root, dir, rev string, admission fileAdm
 			return fmt.Errorf("%s:%s: %w", rev, registryPath, err)
 		}
 	}
+	repo := os.DirFS(root)
+	var headRules map[string]bool
+	data, err := fs.ReadFile(repo, registryPath)
+	if err == nil {
+		headRules, err = readRegistry(data)
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("head:%s: %w", registryPath, err)
+	}
+	var removed []string
+	for rule := range baseRules {
+		if !headRules[rule] {
+			removed = append(removed, rule)
+		}
+	}
+	if len(removed) > 0 {
+		slices.Sort(removed)
+		return fmt.Errorf("%s: rules removed at the head: %s", registryPath, strings.Join(removed, ", "))
+	}
 	before := make(baselineFiles)
 	for _, name := range baseFiles {
 		if !strings.HasPrefix(name, baselinePath+"/") || !strings.HasSuffix(name, ".txt") {
@@ -218,11 +236,10 @@ func checkBaseline(ctx context.Context, root, dir, rev string, admission fileAdm
 		}
 		before[rel] = b
 	}
-	after, err := readFiles(dir, sqlcheck.IsRule)
+	after, err := readFiles(dir, func(rule string) bool { return headRules[rule] })
 	if err != nil {
 		return err
 	}
-	repo := os.DirFS(root)
 	if err := compareFiles(before, after, baseRules, repo, admission); err != nil {
 		return err
 	}

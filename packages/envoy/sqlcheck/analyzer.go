@@ -15,20 +15,8 @@ import (
 	"golang.org/x/tools/go/analysis"
 )
 
-// Analyzer runs sqlowner with a root relative to the Envoy module directory.
-// The golangci-lint plugin uses the configured root instead.
-var Analyzer = newAnalyzer("../..", loadRecords)
-
 func newAnalyzer(root string, load recordLoader) *analysis.Analyzer {
 	scanner := sync.OnceValues(func() (*Scanner, error) { return newScanner(root, load) })
-	functions := sync.OnceValue(func() error {
-		s, err := scanner()
-		if err != nil {
-			return err
-		}
-		_, err = readBaseline(os.DirFS(s.root), path.Join(tables.BaselineDir, tables.FunctionBaselineFile))
-		return err
-	})
 	return &analysis.Analyzer{
 		Name: "sqlowner",
 		Doc:  "keep Dispatch SQL in store packages and allow only a table's owner to write it",
@@ -36,7 +24,7 @@ func newAnalyzer(root string, load recordLoader) *analysis.Analyzer {
 			if len(pass.Files) == 0 {
 				return nil, nil
 			}
-			if err := reportPackage(pass, scanner, functions); err != nil {
+			if err := reportPackage(pass, scanner); err != nil {
 				pass.Reportf(pass.Files[0].Package, "sqlowner: %v", err)
 			}
 			return nil, nil
@@ -44,16 +32,13 @@ func newAnalyzer(root string, load recordLoader) *analysis.Analyzer {
 	}
 }
 
-func reportPackage(pass *analysis.Pass, scanner func() (*Scanner, error), functions func() error) error {
+func reportPackage(pass *analysis.Pass, scanner func() (*Scanner, error)) error {
 	s, err := scanner()
 	if err != nil {
 		return err
 	}
 	result, err := s.Scan(pass.Fset, pass.Files, pass.TypesInfo, false)
 	if err != nil || result.Package == "" {
-		return err
-	}
-	if err := functions(); err != nil {
 		return err
 	}
 	b, err := readBaseline(os.DirFS(s.root), path.Join(tables.BaselineDir, result.Package+".txt"))

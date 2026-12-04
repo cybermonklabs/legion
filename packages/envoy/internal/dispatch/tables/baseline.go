@@ -20,7 +20,7 @@ const (
 // ParseBaselineFile reads a baseline file named relative to BaselineDir.
 func ParseBaselineFile(name string, r io.Reader, knownRule func(string) bool) (Baseline, error) {
 	if name == FunctionBaselineFile {
-		return parseFunctionBaseline(r)
+		return parseBaseline(r, func(rule string) bool { return rule == "owner" }, true)
 	}
 	return ParseBaseline(r, knownRule)
 }
@@ -68,31 +68,6 @@ func FormatBaseline(b Baseline) string {
 // the revision the baseline comes from.
 func ParseBaseline(r io.Reader, knownRule func(string) bool) (Baseline, error) {
 	return parseBaseline(r, knownRule, false)
-}
-
-// FunctionBaseline holds the foreign-table writes allowed for each SQL function.
-type FunctionBaseline map[string][]string
-
-func (b FunctionBaseline) Allows(function, table string) bool {
-	return slices.Contains(b[function], table)
-}
-
-// ParseFunctionBaseline reads the SQL function form of the owner baseline:
-// owner function <name> writes=<table>,…
-func ParseFunctionBaseline(r io.Reader) (FunctionBaseline, error) {
-	b, err := parseFunctionBaseline(r)
-	if err != nil {
-		return nil, err
-	}
-	baseline := make(FunctionBaseline, len(b))
-	for key, allowance := range b {
-		baseline[key.Name] = allowance.Writes
-	}
-	return baseline, nil
-}
-
-func parseFunctionBaseline(r io.Reader) (Baseline, error) {
-	return parseBaseline(r, func(rule string) bool { return rule == "owner" }, true)
 }
 
 func parseBaseline(r io.Reader, knownRule func(string) bool, functions bool) (Baseline, error) {

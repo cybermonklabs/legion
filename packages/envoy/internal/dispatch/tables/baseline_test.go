@@ -1,6 +1,7 @@
 package tables
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -32,8 +33,10 @@ func TestParseBaseline(t *testing.T) {
 			t.Errorf("accepted malformed baseline %q", bad)
 		}
 	}
-	fn, err := ParseFunctionBaseline(strings.NewReader("owner function touch writes=entries,logs\n"))
-	if err != nil || !fn.Allows("touch", "logs") || fn.Allows("different", "logs") || fn.Allows("touch", "other") {
+	fn, err := ParseBaselineFile(FunctionBaselineFile, strings.NewReader("owner function touch writes=entries,logs\n"), nil)
+	touch := fn[BaselineKey{Rule: "owner", Holder: Holder{Kind: "function", Name: "touch"}}].Writes
+	different := fn[BaselineKey{Rule: "owner", Holder: Holder{Kind: "function", Name: "different"}}].Writes
+	if err != nil || !slices.Contains(touch, "logs") || slices.Contains(different, "logs") || slices.Contains(touch, "other") {
 		t.Errorf("SQL-function allowance = %v, %v", fn, err)
 	}
 }

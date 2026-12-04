@@ -227,7 +227,7 @@ func TestNoTriggerOrFunctionWritesATableItsOwnerDoesNotOwn(t *testing.T) {
 		{"dynamic execute", plantedDynamic(t), "issues", "", "unreadable body"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			baseline, err := tables.ParseFunctionBaseline(strings.NewReader(tc.baseline))
+			baseline, err := tables.ParseBaselineFile(tables.FunctionBaselineFile, strings.NewReader(tc.baseline), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -243,7 +243,7 @@ func TestNoTriggerOrFunctionWritesATableItsOwnerDoesNotOwn(t *testing.T) {
 		})
 	}
 	t.Run("malformed baseline", func(t *testing.T) {
-		_, err := tables.ParseFunctionBaseline(strings.NewReader("owner function write_entry writes=entries,\n"))
+		_, err := tables.ParseBaselineFile(tables.FunctionBaselineFile, strings.NewReader("owner function write_entry writes=entries,\n"), nil)
 		wantError(t, err, "line 1: function write_entry has an empty or repeated table")
 	})
 	t.Run("migrated schema", func(t *testing.T) {
@@ -255,7 +255,7 @@ func TestNoTriggerOrFunctionWritesATableItsOwnerDoesNotOwn(t *testing.T) {
 	})
 }
 
-func checkFunctionWrites(schema catalogstore.Schema, set *tables.Set, baseline tables.FunctionBaseline) error {
+func checkFunctionWrites(schema catalogstore.Schema, set *tables.Set, baseline tables.Baseline) error {
 	var errs []error
 	for _, fn := range schema.Functions {
 		if !fn.HasSQLBody() {
@@ -271,13 +271,14 @@ func checkFunctionWrites(schema catalogstore.Schema, set *tables.Set, baseline t
 			continue
 		}
 		owner := set.FunctionOwners[fn.Name]
+		allowed := baseline[tables.BaselineKey{Rule: "owner", Holder: tables.Holder{Kind: "function", Name: fn.Name}}].Writes
 		for _, written := range effects.Writes {
 			record, ok := set.Records[written]
 			if !ok {
 				errs = append(errs, fmt.Errorf("function %s (%s) writes %s, which has no record", fn.Name, owner, written))
 				continue
 			}
-			if record.Owner != owner && !baseline.Allows(fn.Name, written) {
+			if record.Owner != owner && !slices.Contains(allowed, written) {
 				errs = append(errs, fmt.Errorf("function %s (%s) writes %s owned by %s and not listed in baseline/functions.txt", fn.Name, owner, written, record.Owner))
 			}
 		}
@@ -315,7 +316,7 @@ func loadRecords(t *testing.T) *tables.Set {
 	return set
 }
 
-func loadFunctionBaseline(t *testing.T) tables.FunctionBaseline {
+func loadFunctionBaseline(t *testing.T) tables.Baseline {
 	t.Helper()
 	file, err := os.Open("baseline/" + tables.FunctionBaselineFile)
 	if errors.Is(err, os.ErrNotExist) {
@@ -325,7 +326,7 @@ func loadFunctionBaseline(t *testing.T) tables.FunctionBaseline {
 		t.Fatal(err)
 	}
 	defer file.Close()
-	baseline, err := tables.ParseFunctionBaseline(file)
+	baseline, err := tables.ParseBaselineFile(tables.FunctionBaselineFile, file, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

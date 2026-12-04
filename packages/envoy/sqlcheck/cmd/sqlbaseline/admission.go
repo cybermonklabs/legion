@@ -20,10 +20,6 @@ type fileAdmission struct {
 	out   io.Writer
 }
 
-func readPaths(file string) (map[string]bool, error) {
-	return tables.ReadRepositoryPaths(file)
-}
-
 func admitsRule(rule string) bool {
 	switch rule {
 	case "place", "dynamic", "owner":

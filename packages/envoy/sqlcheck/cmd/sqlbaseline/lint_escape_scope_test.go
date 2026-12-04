@@ -78,18 +78,17 @@ func TestLintEscapesUseTheLintPackages(t *testing.T) {
 	}
 }
 
-func TestLintEscapesFollowSymlinksAtTheBase(t *testing.T) {
+func TestLintEscapesRefuseSymlinkedGoFiles(t *testing.T) {
 	const name = envoyPath + "internal/contracts/listenerwire.go"
 	const target = "source.txt"
 	const plain = "package contracts\n\nfunc Handle() {}\n"
 	const silenced = "package contracts\n\n//nolint:sqlowner\nfunc Handle() {}\n"
 	for _, tc := range []struct {
 		name, base string
-		wantEscape bool
 	}{
-		{name: "existing escape", base: silenced},
-		{name: "new escape", base: plain, wantEscape: true},
-		{name: "missing base target", wantEscape: true},
+		{name: "base target has an escape", base: silenced},
+		{name: "base target has no escape", base: plain},
+		{name: "base target is missing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := t.TempDir()
@@ -113,7 +112,11 @@ func TestLintEscapesFollowSymlinksAtTheBase(t *testing.T) {
 			base := gitTest(t, r, "commit-tree", gitTest(t, r, "write-tree"), "-m", "base")
 
 			put(t, r, targetPath, silenced)
-			checkEscapeFixture(t, r, base, name, tc.wantEscape)
+			var out bytes.Buffer
+			err := run(t.Context(), []string{"-check", "-root", r, "-base", base}, &out, &out)
+			if err == nil || !strings.Contains(err.Error(), "Go source path "+name+" is a symbolic link") {
+				t.Fatalf("-check: got %v, want a symbolic link refusal for %s; output: %s", err, name, &out)
+			}
 		})
 	}
 }

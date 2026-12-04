@@ -60,7 +60,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 		*dir = filepath.Join(abs, filepath.FromSlash(tables.BaselineDir))
 	}
 	if *check {
-		paths, err := readPaths(*admitFiles)
+		paths, err := tables.ReadRepositoryPaths(*admitFiles)
 		if err != nil {
 			return err
 		}
@@ -83,7 +83,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 	}
 	var changed map[string]bool
 	if *add != "" {
-		changed, err = readPaths(*add)
+		changed, err = tables.ReadRepositoryPaths(*add)
 		if err != nil || len(changed) == 0 {
 			return err
 		}

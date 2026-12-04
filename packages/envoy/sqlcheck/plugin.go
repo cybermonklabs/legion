@@ -2,6 +2,7 @@ package sqlcheck
 
 import (
 	"github.com/golangci/plugin-module-register/register"
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"golang.org/x/tools/go/analysis"
 )
 
@@ -26,7 +27,7 @@ func New(settings any) (register.LinterPlugin, error) {
 }
 
 func (p plugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
-	return []*analysis.Analyzer{newAnalyzer(p.root, loadRecords)}, nil
+	return []*analysis.Analyzer{newAnalyzer(p.root, tables.Load)}, nil
 }
 
 func (plugin) GetLoadMode() string { return register.LoadModeTypesInfo }
