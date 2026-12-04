@@ -214,3 +214,24 @@ export async function pause(): Promise<number> {
 export async function pause(): Promise<void> {
   await Bun.sleep(29);
 }
+=== W-33 packages/dispatch/e2e/x.e2e.ts
+export async function settle(page?: { waitForTimeout(ms: number): Promise<void> }) {
+  await page?.waitForTimeout(5);
+}
+=== W-34 packages/dispatch/e2e/x.ts
+import { sleep, sleepSync } from "bun";
+
+export async function pause(): Promise<void> {
+  await sleep(10);
+  sleepSync(5);
+}
+=== W-35 packages/dispatch/e2e/x.ts
+import { scheduler } from "node:timers/promises";
+
+export async function pause(): Promise<void> {
+  await scheduler.wait(25);
+}
+=== W-36 packages/dispatch/e2e/x.ts
+export async function pause(): Promise<void> {
+  await globalThis.Bun.sleep(10);
+}

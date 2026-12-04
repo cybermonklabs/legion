@@ -185,6 +185,31 @@ const rows: readonly Row[] = [
     what: "a real wait in an acceptance .mts and in the census's own test is one each",
     spans: [on(2), on(7)],
   },
+  {
+    id: "W-33",
+    what: "optional-chained waitForTimeout on a receiver is one wait",
+    spans: [on(2)],
+  },
+  {
+    id: "W-34",
+    what: "sleep and sleepSync imported from bun are one wait each",
+    spans: [
+      [
+        [4, 4],
+        [5, 5],
+      ],
+    ],
+  },
+  {
+    id: "W-35",
+    what: "scheduler.wait imported from node:timers/promises is one wait",
+    spans: [on(4)],
+  },
+  {
+    id: "W-36",
+    what: "globalThis.Bun.sleep is one wait",
+    spans: [on(2)],
+  },
 ];
 
 for (const row of rows) {
