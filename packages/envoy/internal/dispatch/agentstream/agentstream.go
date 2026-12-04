@@ -138,9 +138,6 @@ func (n *NATS) requestControl(ctx context.Context, sessionID string, body []byte
 	}
 	reply := bus.SessionReplySubject(nats.NewInbox(), sessionID)
 	replies := make(chan *nats.Msg, nats.RequestChanLen)
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	subscription, err := n.conn.ChanSubscribe(reply, replies)
 	if err != nil {
 		return nil, err
