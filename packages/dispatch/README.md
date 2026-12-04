@@ -384,6 +384,13 @@ A does, and signs cookies with the run's shared key, so no run names a port for 
 global setup checks it like any other B. `e2e/cross-build.multiprocess.e2e.ts` splits each browser
 context, its page from one build and its API, sockets and `/auth` from the other.
 
+`e2e/issue-page-acts.multiprocess.e2e.ts` (the new issue page's row A30) compares the head's web
+build with the base's: process A serves this tree's `web/dist`, B serves the base's build that
+`DISPATCH_E2E_WEB_DIST_B` names, and each sample's browser context is pinned to one of them with the
+`dispatch-e2e-process` cookie. It runs only where `VIEWS_ACTS_BASE_COMMIT` names the commit that
+B's build was made from, which it prints with its readings. CI's two-process job sets none, so the
+row skips there and writes no seed: the comparison takes hours, in a Job of 4 CPUs of its own.
+
 `DISPATCH_E2E_SIGNIN=oidc` signs people in as a deployment does instead of through dev sign-in:
 the harness also starts `packages/envoy/cmd/dev-oidc-issuer` (`e2e/run-signin-issuer.sh`), and
 both servers take it as their sign-in issuer, under one `DISPATCH_SIGNING_KEY` per run. Only

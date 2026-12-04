@@ -3711,64 +3711,149 @@ export function landingFailures(record: LoadRecord, landing: string, where: stri
       ];
 }
 
-/** A30's readings: for each act and size, the slowest of its loads, in ms from the press or the
- *  navigation's start, keyed `<act> at <width> px`. */
-export type ActsReadings = Readonly<Record<string, number>>;
+/** A29's and A30's sizes: 1440×900 with a mouse and 390×844 by touch. */
+export const ACTS_SIZES: readonly ViewSize[] = [DESKTOP, PHONE];
+
+/** The view controls A30 presses, in the view row's own order (`PRESET_ORDER`), each from the view
+ *  before it: Conversation from Dashboard, which each sample loads first, and so on to Threads
+ *  from Decisions. A sample starts on a document of its own, so each press is its view's first in
+ *  that document. */
+const PRESSED_VIEWS = [
+  "conversation",
+  "spec",
+  "verification",
+  "plan",
+  "decisions",
+  "threads",
+] as const;
+
+/** The views whose 12,000-word statement A30 presses Enter into. */
+const ENTER_VIEWS = ["spec", "conversation"] as const;
+
+/** The name of each act A30 times, by the view it is in. Each act is a reading in ms. */
+const ACT_NAMES = {
+  coldLoad: (view: View) => `cold load of ${PRESET_NAMES[view]}`,
+  enter: (view: (typeof ENTER_VIEWS)[number]) => `Enter in ${PRESET_NAMES[view]}`,
+  longestTask: (view: View) => `longest task after the view row in ${PRESET_NAMES[view]}`,
+  press: (view: (typeof PRESSED_VIEWS)[number]) => `press of ${PRESET_NAMES[view]}`,
+};
 
 /** A30's key for an act at a size. */
 export function actKey(act: string, size: ViewSize): string {
   return `${act} at ${size.width} px`;
 }
 
-/** The readings of a base run, as `VIEWS_ACTS_BASE` holds them: the JSON of the line A30 printed
- *  (`VIEWS-ACTS {json}`), or the line itself. Anything else fails, naming what it found. */
-export function parseActsBase(text: string): ActsReadings {
-  const json = text.startsWith("VIEWS-ACTS ") ? text.slice("VIEWS-ACTS ".length) : text;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(json);
-  } catch (error) {
-    throw new Error(
-      `VIEWS_ACTS_BASE is neither "record" nor the JSON of a base run: ${error instanceof Error ? error.message : String(error)}`
-    );
-  }
-  const readings = parsed as Record<string, unknown> | null;
-  if (
-    typeof readings !== "object" ||
-    readings === null ||
-    Array.isArray(readings) ||
-    Object.values(readings).some((reading) => typeof reading !== "number")
-  ) {
-    throw new Error(
-      `VIEWS_ACTS_BASE is JSON but no object of readings in ms keyed by act and size: ${json.slice(0, 200)}`
-    );
-  }
-  return readings as ActsReadings;
+/** The key of each act A30 times at `size`, in the order a sample takes them: 18 of them, the
+ *  cold load and the longest task after the view row of each of five views, Enter in two, and the
+ *  press of each of six view controls. */
+export function actKeys(size: ViewSize): string[] {
+  return [
+    ...VIEWS.flatMap((view) => [ACT_NAMES.coldLoad(view), ACT_NAMES.longestTask(view)]),
+    ...ENTER_VIEWS.map(ACT_NAMES.enter),
+    ...PRESSED_VIEWS.map(ACT_NAMES.press),
+  ].map((act) => actKey(act, size));
 }
 
-/** Fails for each act whose slowest load at the head is slower than the base's, with no margin,
- *  naming both; and for each act that only one of the two read. `loads` are the head's loads of
- *  each act, which the failure shows beside the slowest. */
-export function slowerThanBase(
-  head: ActsReadings,
-  loads: ReadonlyMap<string, readonly number[]>,
-  base: ActsReadings
-): string[] {
-  const failures: string[] = [];
-  for (const [act, slowest] of Object.entries(head)) {
-    const was = base[act];
-    if (was === undefined) {
-      failures.push(
-        `${act}: the head's slowest of three is ${slowest} ms and the base read no such act`
+/**
+ * One sample of each act of `wanted` (keys from `actKeys`) in `page`, in ms, keyed as `actKeys`
+ * keys them, taking only the steps those acts need. The page's processor is slowed and its
+ * recorder is on (`withSlowedProcessor`, `recordActs`), and it stands where it was made: no
+ * document of the seed loaded yet.
+ *
+ * - A view's cold load and its longest task after the view row come from one cold load of the
+ *   view (`coldLoad`).
+ * - Enter is read on the statement of 12,000 words, as A12 and A24 press it: a cold load of the
+ *   view, the row focused, then the key, read from the key's `keydown` to the editor's `focusin`.
+ *   The row is focused, and the page stands still, before the key is armed.
+ * - A press is read in a chain from a fresh load of Dashboard: each view control is pressed from
+ *   the view before it, as far as the last press `wanted` holds, and only the presses `wanted`
+ *   holds are read.
+ *
+ * The waits of a slowed sample take A29's bound for a load, `LOAD_BOUND_MS`, and not
+ * `SEED_ROWS_MS`, which is sized for the processor's own speed: slowed four times, the seed's
+ * rows took longer (A30 at 29d2a97e: "an outline is still drawing the rest of its rows in chunks
+ * ... Timeout: 60000ms"), and a press's click did not come within the 45 s of the action timeout
+ * (58fcc420).
+ *
+ * An act that read no time fails the sample, naming the act: the page never had the view's first
+ * rows and the view row's words on the screen, never drew the view row, or never answered the act.
+ */
+export async function takeActs(
+  page: Page,
+  seed: ViewsSeed,
+  size: ViewSize,
+  wanted: readonly string[]
+): Promise<Map<string, number>> {
+  const readings = new Map<string, number>();
+  const wants = (act: string) => wanted.includes(actKey(act, size));
+  const take = (act: string, ms: number | undefined) => {
+    if (!wants(act)) return;
+    if (ms === undefined) {
+      throw new Error(
+        `${actKey(act, size)}: a sample read no time: the page never had the view's first rows and the view row's words on the screen, never drew the view row, or never answered the act`
       );
-    } else if (slowest > was) {
-      failures.push(
-        `${act}: the head's slowest of three is ${slowest} ms (its loads: ${(loads.get(act) ?? []).join(", ")} ms), more than the base's ${was} ms`
+    }
+    readings.set(actKey(act, size), ms);
+  };
+  for (const view of VIEWS) {
+    if (!wants(ACT_NAMES.coldLoad(view)) && !wants(ACT_NAMES.longestTask(view))) continue;
+    const record = await coldLoad(page, presetPath(seed.key, view));
+    take(ACT_NAMES.coldLoad(view), firstScreen(record));
+    take(ACT_NAMES.longestTask(view), longestTaskAfterRow(record));
+  }
+  for (const view of ENTER_VIEWS) {
+    if (!wants(ACT_NAMES.enter(view))) continue;
+    await coldLoad(page, presetPath(seed.key, view));
+    const statement = rowOf(page, seed.long).first();
+    await expect(
+      statement,
+      `${view} draws no row of the long statement at ${sizeName(size)}`
+    ).toHaveCount(1);
+    // The focus and the key take the slowed round's bound, `LOAD_BOUND_MS`, as the presses below
+    // do: at 58fcc420 the key did not land within the 45 s of the action timeout.
+    await statement.focus({ timeout: LOAD_BOUND_MS });
+    await expectPageQuiet(page);
+    await armAct(page, "enter", seed.long);
+    await statement.press("Enter", { timeout: LOAD_BOUND_MS });
+    // The act's record is frozen once the page answered it, which `actReading` waits for.
+    const act = await actReading(page, `Enter in ${PRESET_NAMES[view]} at ${sizeName(size)}`);
+    take(
+      ACT_NAMES.enter(view),
+      act.start === null || act.end === null
+        ? undefined
+        : Math.round((act.end - act.start) * 10) / 10
+    );
+  }
+  const lastPress = PRESSED_VIEWS.reduce(
+    (last, view, at) => (wants(ACT_NAMES.press(view)) ? at : last),
+    -1
+  );
+  if (lastPress >= 0) {
+    const traffic = watchApiRequests(page);
+    await page.goto("about:blank");
+    await gotoIssue(page, presetPath(seed.key, "dashboard"), LOAD_BOUND_MS);
+    await expectLoadSettled(traffic);
+    await expectPageQuiet(page);
+    for (const view of PRESSED_VIEWS.slice(0, lastPress + 1)) {
+      await settleAfter(
+        page,
+        async () => {
+          await armAct(page, "press", view);
+          await pickPreset(page, PRESET_NAMES[view], LOAD_BOUND_MS);
+          await actReading(page, `the press of ${PRESET_NAMES[view]} at ${sizeName(size)}`);
+        },
+        LOAD_BOUND_MS
+      );
+      await expectPageQuiet(page);
+      // The act's record is frozen once the page answered it, which `actReading` waits for.
+      const act = await actReading(page, `the press of ${PRESET_NAMES[view]} at ${sizeName(size)}`);
+      take(
+        ACT_NAMES.press(view),
+        act.start === null || act.onScreen === null
+          ? undefined
+          : Math.round((act.onScreen - act.start) * 10) / 10
       );
     }
   }
-  for (const act of Object.keys(base)) {
-    if (head[act] === undefined) failures.push(`${act}: the base read it and the head did not`);
-  }
-  return failures;
+  return readings;
 }

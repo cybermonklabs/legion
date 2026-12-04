@@ -1,0 +1,263 @@
+/**
+ * INFRA-6968's row A30 (check `c-acts`, Verification version 18): no view of the new issue page
+ * draws its first screen, runs a longer task after the view row's first drawing, or answers Enter
+ * or a view control's press, more slowly than the base's build does, read at 1440×900 with a mouse
+ * and at 390×844 by touch with the processor slowed four times, on the views seed
+ * (`issue-page-views-seed.ts`).
+ *
+ * **One Job, two builds.** Two Dispatch servers run on one database (two-process mode, `bun run
+ * e2e:multiprocess`): process A serves this tree's web build, the head under test, and process B
+ * serves the base's, the web dist `DISPATCH_E2E_WEB_DIST_B` names (a path from packages/envoy).
+ * Both servers are built at the head, since the pull request changes no server code. A sample of a
+ * build is a new browser context pinned to that build's process for every request
+ * (`processPinCookie`, `e2e/harness-processes.ts`), set before the context's first navigation: `a`
+ * for the head, `b` for the base. Each sample ends by reading the entry chunk the page loaded and
+ * holding it to the one that process's `index.html` names (`entryChunkOf`), as
+ * `cross-build.multiprocess.e2e.ts` does, so a pin that sent a sample to the other build is a
+ * failure and not a comparison of one build with itself. Two builds served from one dist are an
+ * A/A comparison, which passes every act.
+ *
+ * **What one sample takes.** In its context, at one size, each of the size's 18 acts once
+ * (`takeActs`, `e2e/issue-page-views.ts`): each of five views' cold load to its first screen
+ * (`firstScreen`) and the longest main-thread task after the view row's first drawing
+ * (`longestTaskAfterRow`), Enter into the 12,000-word statement's editor in Spec and in
+ * Conversation, and the press of each view control (`PRESSED_VIEWS`), each from the view before
+ * it, in a chain that starts from a fresh load of Dashboard. That is 36 acts in all.
+ *
+ * **How many samples.** A round takes a sample of each build at each size, the two builds in an
+ * order that alternates from round to round (`buildOrder`: base then head, then head then base),
+ * so neither goes first every time, in one Chromium. At least 10 samples of each build are taken,
+ * and on, a round at a time, until every act's 95 % interval is within 5 % of the base's mean on
+ * either side, up to 40 (`mayStop`, `e2e/acts-interval.ts`).
+ *
+ * **The interval and the verdict** (`e2e/acts-interval.ts`). An act's interval is the head's mean
+ * change against the base's, from Welch's t-test on the two builds' means, as a share of the
+ * base's mean. An act whose interval lies wholly above 0 % (its lower end above 0, with no margin)
+ * is flagged. After the first set ends, each flagged act is sampled again, alone, taking only the
+ * steps that act needs, with a fresh set of samples of each build under the same rule. An act
+ * fails only where that second interval also lies wholly above 0 %. An act whose interval is
+ * still wider than 5 % at 40 samples, in either set, has no pass.
+ *
+ * The row prints one line, `VIEWS-ACTS-V18 <json>`: `baseCommit`, the commit the base's build was
+ * made from (`VIEWS_ACTS_BASE_COMMIT`), and `acts`: for each act at each size, each build's
+ * sample count, mean and samples, the interval and its half-width, whether the first set flagged
+ * it, and a flagged act's second set the same way. It passes where no act fails and every act has
+ * a pass; its failure names each failed act and each act without a pass, with its interval and
+ * half-width.
+ *
+ * **Where it runs.** A Job (4 CPUs) of the orchestrator's makes the two builds; the row is no
+ * part of a run on one build. It skips, and a skip is no pass of `c-acts`, unless
+ * `VIEWS_ACTS_BASE_COMMIT` names the base's commit, `DISPATCH_E2E_PROCESSES` is `2` and the two
+ * processes serve two web dists (`webDistOf("a")` differs from `webDistOf("b")`), each with an
+ * `index.html`. CI's two-process job serves two dists as well (`web/dist` and `web/dist-b`, both
+ * built from this tree) but sets no commit, so the row skips there and writes no seed.
+ */
+
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { type Browser, expect, test } from "@playwright/test";
+
+import {
+  type ActResult,
+  type Build,
+  buildOrder,
+  type Comparison,
+  compare,
+  flagged,
+  MAX_SAMPLES,
+  mayStop,
+  narrow,
+  problems,
+  report,
+  reportJson,
+} from "./acts-interval";
+import { baseUrl } from "./api";
+import {
+  type DispatchProcess,
+  entryChunkOf,
+  harnessProcessCount,
+  processPinCookie,
+  webDistOf,
+} from "./harness-processes";
+import {
+  ACTS_SIZES,
+  actKeys,
+  recordActs,
+  sizeName,
+  takeActs,
+  type ViewSize,
+  withSlowedProcessor,
+  withViews,
+} from "./issue-page-views";
+import { expectSeedRead, type ViewsSeed, viewsSeedOnce } from "./issue-page-views-seed";
+
+// A row of this file takes no trace. It runs for hours, and every call it makes to the page would
+// be an entry of one trace that nobody reads: a failure names its act, its build, its size and
+// its round, and the line the row prints holds every sample.
+test.use({ trace: "off" });
+
+/** The process each build is served by. */
+const PROCESS_OF: Record<Build, DispatchProcess> = { base: "b", head: "a" };
+
+/** The commit the Job built into the base's web dist (`web/dist-b`, `DISPATCH_E2E_WEB_DIST_B`),
+ *  which the row prints, so a log names the base it measured against. CI's two-process job sets
+ *  none. */
+const baseCommit = (process.env.VIEWS_ACTS_BASE_COMMIT ?? "").trim();
+
+/** What the row's second process lacks, or undefined where both builds are there. */
+function missingBuild(): string | undefined {
+  if (baseCommit === "") {
+    return "VIEWS_ACTS_BASE_COMMIT is unset: the Job of check c-acts names the commit it built into the base's web dist, and CI's two-process job serves two builds of this tree's source";
+  }
+  if (harnessProcessCount !== 2) {
+    return "DISPATCH_E2E_PROCESSES is not 2, so one Dispatch server runs and there is one build";
+  }
+  const head = webDistOf("a");
+  const base = webDistOf("b");
+  if (head === base) {
+    return `both Dispatch processes serve one web dist, ${head}: name the base's build in DISPATCH_E2E_WEB_DIST_B`;
+  }
+  for (const dist of [head, base]) {
+    if (!existsSync(join(dist, "index.html"))) return `the web dist ${dist} holds no index.html`;
+  }
+  return undefined;
+}
+
+let written: ViewsSeed | undefined;
+
+test.beforeAll(async () => {
+  // The whole seed of the design's part 2 through the API, waited on until each check stands as
+  // seeded, as `issue-page-views.e2e.ts` writes it; a worker that finds it whole reads it in
+  // seconds. A run that has not both builds skips the row and writes none.
+  test.setTimeout(1_200_000);
+  if (missingBuild() !== undefined) return;
+  written = await viewsSeedOnce();
+});
+
+/**
+ * One sample of the acts `wanted` (keys from `actKeys`) at `size`, in a new context pinned to
+ * `build`'s process, with the processor slowed four times. The pin is set before the context's
+ * first navigation, so the page, its API, its event stream and its websockets all come from the
+ * one process.
+ */
+async function sampleOf(
+  browser: Browser,
+  seed: ViewsSeed,
+  size: ViewSize,
+  build: Build,
+  wanted: readonly string[]
+): Promise<Map<string, number>> {
+  const served = PROCESS_OF[build];
+  let readings = new Map<string, number>();
+  await withViews(browser, seed, size, async (page, context) => {
+    await context.addCookies([{ name: processPinCookie, url: baseUrl, value: served }]);
+    await recordActs(page);
+    await withSlowedProcessor(page, async () => {
+      readings = await takeActs(page, seed, size, wanted);
+    });
+    // The entry chunk the page loaded is the one that process's own `index.html` names. Nothing
+    // else in a sample can tell the base's page from the head's.
+    const loaded = await page
+      .locator('head > script[type="module"][src^="/assets/"]')
+      .getAttribute("src");
+    expect(
+      loaded,
+      `the ${build}'s sample was served by process ${served}'s page: ${webDistOf(served)}`
+    ).toBe(entryChunkOf(webDistOf(served)));
+  });
+  const unread = wanted.filter((key) => !readings.has(key));
+  if (unread.length > 0) {
+    throw new Error(`a sample of the ${build}'s build read no time for: ${unread.join("; ")}`);
+  }
+  return readings;
+}
+
+/**
+ * A set of samples of the acts `wanted`, round-robin between the builds, until `mayStop` says it
+ * may: one round takes a sample of each build at each size that holds a wanted act, in the order
+ * `buildOrder` gives it, and a sample takes only the steps its size's wanted acts need. `label`
+ * names the set in a failure and in the round's progress line.
+ */
+async function sampleSet(
+  browser: Browser,
+  seed: ViewsSeed,
+  wanted: readonly string[],
+  label: string
+): Promise<Map<string, Comparison>> {
+  const samples = new Map(
+    wanted.map((key) => [key, { base: [] as number[], head: [] as number[] }])
+  );
+  for (let round = 0; round < MAX_SAMPLES; round += 1) {
+    const started = Date.now();
+    for (const size of ACTS_SIZES) {
+      const wantedHere = actKeys(size).filter((key) => wanted.includes(key));
+      if (wantedHere.length === 0) continue;
+      for (const build of buildOrder(round)) {
+        let readings: Map<string, number>;
+        try {
+          readings = await sampleOf(browser, seed, size, build, wantedHere);
+        } catch (error) {
+          throw new Error(
+            `A30, ${label}, round ${round + 1}, a sample of the ${build}'s build at ${sizeName(size)}: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error }
+          );
+        }
+        for (const [key, ms] of readings) samples.get(key)?.[build].push(ms);
+      }
+    }
+    const wider =
+      round === 0
+        ? "n/a"
+        : [...samples.values()].filter((one) => !narrow(compare(one.head, one.base))).length;
+    console.log(
+      `A30 ${label}, round ${round + 1} of at most ${MAX_SAMPLES}: ${Math.round((Date.now() - started) / 1000)} s, acts wider than 5 %: ${wider}`
+    );
+    if (mayStop([...samples.values()])) break;
+  }
+  return new Map([...samples].map(([key, one]) => [key, compare(one.head, one.base)]));
+}
+
+// SLOW(>=2s): the views seed, then rounds of two builds at two sizes, each a new context taking
+// 18 acts with the processor slowed four times, from at least 10 rounds to at most 40, and the
+// flagged acts again.
+test("A30 each view's first screen at a cold load, its longest task after the view row, Enter into the 12,000-word statement's editor and each view control's press are no slower than at the base, sampled round-robin from both builds @views", async ({
+  browser,
+}) => {
+  const missing = missingBuild();
+  test.skip(
+    missing !== undefined,
+    `${missing}: A30 compares the head's build with the base's, both served in one Job of check c-acts, and a skip is no pass`
+  );
+  test.setTimeout(43_200_000);
+  const seed = expectSeedRead(written);
+
+  const first = await sampleSet(browser, seed, ACTS_SIZES.flatMap(actKeys), "first set");
+  const flaggedActs = [...first]
+    .filter(([, comparison]) => flagged(comparison))
+    .map(([act]) => act);
+  const second =
+    flaggedActs.length === 0
+      ? new Map<string, Comparison>()
+      : await sampleSet(browser, seed, flaggedActs, "second set");
+
+  const results = new Map<string, ActResult>(
+    [...first].map(([act, comparison]) => {
+      const again = second.get(act);
+      return [
+        act,
+        again === undefined ? { first: comparison } : { first: comparison, second: again },
+      ];
+    })
+  );
+  console.log(
+    `VIEWS-ACTS-V18 ${reportJson({
+      acts: Object.fromEntries([...results].map(([act, result]) => [act, report(result)])),
+      baseCommit,
+    })}`
+  );
+  const { failed, withoutPass } = problems(results);
+  expect(
+    [...failed.map((line) => `failed: ${line}`), ...withoutPass.map((line) => `no pass: ${line}`)],
+    "acts the head is measurably slower at than the base (failed: the interval of its mean change lies wholly above 0 % in each of two sets), and acts whose interval is still wider than 5 % of the base's mean at 40 samples (no pass), with the processor slowed four times"
+  ).toEqual([]);
+});
