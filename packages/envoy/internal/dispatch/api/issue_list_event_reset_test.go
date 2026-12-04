@@ -21,9 +21,10 @@ import (
 // last_event_id 1; and a delete of an issue's newest event moves its value to the event before it.
 // Each row's server starts after the reset, so its horizon is the new log's.
 //
-// The control is a build without the truncate trigger (events_issue_last_event_id_truncate), which
-// the row drops in its own database: the issue keeps the old log's id, which stands above the new
-// log's horizon, so changed_after=0 leaves it out after the new event and the row's reads fail.
+// The control is a build without the truncate trigger (events_issue_last_event_truncate), which
+// the row drops in its own database: the issue keeps its row at the old log's id, which stands
+// above the new log's horizon, so changed_after=0 leaves it out after the new event and the row's
+// reads fail.
 //
 // Base verdict: fails at the base commit (changed_after is 400 QUERY_KEY_UNKNOWN, and no item
 // carries last_event_id).
@@ -52,7 +53,7 @@ func TestTheLastEventIDFollowsAResetOfTheEventLog(t *testing.T) {
 		fixture.change("P01-2", "P01-1")
 		old := fixture.change("P01-1")["P01-1"]
 		if withoutTruncateTrigger {
-			if _, err := database.Pool.Exec(ctx, `drop trigger events_issue_last_event_id_truncate on events`); err != nil {
+			if _, err := database.Pool.Exec(ctx, `drop trigger events_issue_last_event_truncate on events`); err != nil {
 				t.Fatalf("drop the truncate trigger: %v", err)
 			}
 		}

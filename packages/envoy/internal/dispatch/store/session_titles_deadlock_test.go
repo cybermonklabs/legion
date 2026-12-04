@@ -53,8 +53,8 @@ func waitsForALock(t *testing.T, store *Store, pid int32) bool {
 // title row at the insert: the first write would hold it while it waited for the issue's row, the
 // second would hold the issue's row while it waited for the title row, and Postgres would refuse
 // one of them with `deadlock detected`. Two parallel writes of one agent are ordinary. The two
-// events are on two issues: an event's insert updates its own issue's row through the trigger of
-// issues.last_event_id (migration 20261203094525), as the broker's append does, so two writes of
+// events are on two issues: an event's insert writes its own issue's row of issue_last_event
+// through the triggers of migration 20261203094525, as the broker's append does, so two writes of
 // one issue serialize on that row whatever their lock order, and the session's title row is the
 // only row both writes here take. The stored title is the one the read of events answers: the
 // second write's, whose event is the later.

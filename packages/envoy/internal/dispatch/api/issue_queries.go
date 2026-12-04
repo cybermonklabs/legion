@@ -140,8 +140,9 @@ func issueSummaryQuery(pinned, paged, readAdvances, atCut bool) string {
 // after them. extraColumn, where it is not empty, is one more column of each issue the select
 // answers after issueSummaryColumns, which the unpaged text also takes into `filtered`. /api/v1
 // passes issueListFilters, issuePriorityFilterTerms and no extra column; the plain /api/v2 texts
-// pass issueListFiltersV2WithAccess, issuePriorityFilterTermsV2WithAccess and i.last_event_id
-// (buildV2IssueListTexts), so the two versions run one statement shape.
+// pass issueListFiltersV2WithAccess, issuePriorityFilterTermsV2WithAccess and the issue's
+// last_event_id read from issue_last_event (issueLastEventIDColumn, buildV2IssueListTexts), so
+// the two versions run one statement shape.
 func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances, atCut bool, extraColumn string) string {
 	param := nextParameters(parameters)
 	pinnedJoin := ""

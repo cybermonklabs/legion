@@ -1,7 +1,7 @@
 -- Frozen from git show 20f7ea15e309:packages/envoy/internal/dispatch/events/broker.go
 -- (QueueAppendWithLogins, plain payload without logins/ownerLastSeq/ownerClosedAt):
 -- the base build's append statement, which updates issues.last_seq, last_event_at,
--- last_event_at_seq and updated_at, and knows nothing of issues.last_event_id.
+-- last_event_at_seq and updated_at, and knows nothing of issue_last_event.
 -- Parameters: $1 issue_key text, $2 artifact_id uuid, $3 project_key text,
 -- $4 type text, $5 actor jsonb, $6 payload jsonb, $7 notify boolean.
 with appended as (

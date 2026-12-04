@@ -20,8 +20,8 @@ func IssueNewestEventID(key string) string {
 	return `(select max(e.id) from events e where e.issue_key = ` + key + ` group by e.issue_key)`
 }
 
-// IssueLastEventIDFillBatch is the number of unfilled issues each committed batch locks and
-// updates when filling issues.last_event_id at boot.
+// IssueLastEventIDFillBatch is the number of issues with an event and no row of issue_last_event
+// that each committed batch of the boot fill locks and writes a row for.
 const IssueLastEventIDFillBatch = 1000
 
 const (
@@ -31,7 +31,7 @@ const (
 )
 
 // issueLastEventIDFill holds the batch size, backoff waits, wait bound and optional test hooks
-// for filling issues.last_event_id. Production boots use FillIssueLastEventIDs with the defaults
+// for filling issue_last_event. Production boots use FillIssueLastEventIDs with the defaults
 // above; tests construct a value with shorter waits and bound directly. Every caller sets the
 // first four fields.
 type issueLastEventIDFill struct {
@@ -43,18 +43,21 @@ type issueLastEventIDFill struct {
 	afterEmpty  func(remaining int64)
 }
 
-// FillIssueLastEventIDs fills issues.last_event_id (migration 20261203094524) for every issue
-// whose events were written before 20261203094525's triggers went live, and returns the number
-// of rows it filled. Boot runs it after migrations and before the server listens
-// (cmd/dispatch/main.go), so no process of this build serves changed_after over an unfilled column.
+// FillIssueLastEventIDs writes the row of issue_last_event (migration 20261203094524) of every
+// issue whose events were written before 20261203094525's triggers went live, and returns the
+// number of rows it wrote. Boot runs it after migrations and before the server listens
+// (cmd/dispatch/main.go), so no process of this build serves changed_after over an unfilled table.
 //
-// Each batch runs in a short transaction that locks up to IssueLastEventIDFillBatch unfilled
-// issues with events `for no key update skip locked` and writes each row's max(events.id) under
-// the trigger's guard (only where last_event_id is still null or lower, so a newer id written by
-// a concurrent append stays). Because `skip locked` can yield an empty batch while another
-// transaction still holds an unfilled issue row, an empty batch is followed by a plain count with
-// no lock wait: while any issue with an event still has a null last_event_id, the fill waits
-// (backing off from 100 ms to 2 s) and tries again, failing if rows stay unfilled past 5 minutes.
+// Each batch runs in a short transaction that locks up to IssueLastEventIDFillBatch issues that
+// have an event and no row, `for no key update skip locked`, and upserts each one's
+// max(events.id) under the triggers' guard (a stored row changes only where its id is lower, so a
+// newer id written by a concurrent append stays). An append locks its issue's row before it writes
+// the issue's row of issue_last_event (events.Broker), so it waits for a batch that holds the
+// issue, and a batch skips an issue an append holds rather than wait for it. Because `skip
+// locked` can yield an empty batch while another transaction still holds such an issue's row, an
+// empty batch is followed by a plain count with no lock wait: while any issue with an event still
+// has no row, the fill waits (backing off from 100 ms to 2 s) and tries again, failing if rows
+// stay unfilled past 5 minutes.
 func (s *Store) FillIssueLastEventIDs(ctx context.Context) (int64, error) {
 	return (issueLastEventIDFill{
 		batch:       IssueLastEventIDFillBatch,
@@ -79,7 +82,7 @@ func (f issueLastEventIDFill) run(ctx context.Context, s *Store) (int64, error) 
 			batches++
 			waitingSince = time.Time{}
 			backoff.Reset()
-			slog.Info("dispatch: issues.last_event_id fill committed a batch", "rows", rows, "written", written, "batches", batches)
+			slog.Info("dispatch: issue_last_event fill committed a batch", "rows", rows, "written", written, "batches", batches)
 			if f.afterBatch != nil {
 				f.afterBatch(rows)
 			}
@@ -92,14 +95,14 @@ func (f issueLastEventIDFill) run(ctx context.Context, s *Store) (int64, error) 
 		if err := s.Pool.QueryRow(ctx, `
 			select count(*)
 			from issues i
-			where i.last_event_id is null
+			where not exists (select 1 from issue_last_event l where l.key = i.key)
 			  and exists (select 1 from events e where e.issue_key = i.key)
 		`).Scan(&remaining); err != nil {
-			return written, fmt.Errorf("count unfilled issues.last_event_id rows: %w", err)
+			return written, fmt.Errorf("count the issues with an event and no issue_last_event row: %w", err)
 		}
 		if remaining == 0 {
 			if batches > 0 {
-				slog.Info("dispatch: issues.last_event_id fill finished", "rows", written, "batches", batches)
+				slog.Info("dispatch: issue_last_event fill finished", "rows", written, "batches", batches)
 			}
 			return written, nil
 		}
@@ -109,7 +112,7 @@ func (f issueLastEventIDFill) run(ctx context.Context, s *Store) (int64, error) 
 		}
 		elapsed := time.Since(waitingSince)
 		if elapsed >= f.waitBound {
-			return written, fmt.Errorf("fill issues.last_event_id: %d issue(s) with events still have a null last_event_id after waiting %s", remaining, f.waitBound)
+			return written, fmt.Errorf("fill issue_last_event: %d issue(s) with events still have no row after waiting %s", remaining, f.waitBound)
 		}
 		if f.afterEmpty != nil {
 			f.afterEmpty(remaining)
@@ -126,35 +129,36 @@ func fillIssueLastEventIDsBatch(ctx context.Context, s *Store, batch int) (int64
 	ctx = WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("begin an issues.last_event_id fill batch: %w", err)
+		return 0, fmt.Errorf("begin an issue_last_event fill batch: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// Each issue's newest event id is IssueNewestEventID's grouped read.
+	// Each issue's newest event id is IssueNewestEventID's grouped read, and its project key the
+	// issue row's, which the batch holds.
 	tag, err := tx.Exec(ctx, `
 		with batch as materialized (
-			select i.key
+			select i.key, i.project_key
 			from issues i
-			where i.last_event_id is null
+			where not exists (select 1 from issue_last_event l where l.key = i.key)
 			  and exists (select 1 from events e where e.issue_key = i.key)
 			limit $1
 			for no key update skip locked
 		), computed as (
-			select b.key,
+			select b.key, b.project_key,
 			  `+IssueNewestEventID("b.key")+` as max_id
 			from batch b
 		)
-		update issues i
-		set last_event_id = c.max_id
+		insert into issue_last_event as l (key, project_key, last_event_id)
+		select c.key, c.project_key, c.max_id
 		from computed c
-		where i.key = c.key
-		  and c.max_id is not null
-		  and (i.last_event_id is null or i.last_event_id < c.max_id)
+		where c.max_id is not null
+		on conflict (key) do update set last_event_id = excluded.last_event_id
+		  where l.last_event_id < excluded.last_event_id
 	`, batch)
 	if err != nil {
-		return 0, fmt.Errorf("fill a batch of issues.last_event_id: %w", err)
+		return 0, fmt.Errorf("fill a batch of issue_last_event: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("commit an issues.last_event_id fill batch: %w", err)
+		return 0, fmt.Errorf("commit an issue_last_event fill batch: %w", err)
 	}
 	return tag.RowsAffected(), nil
 }

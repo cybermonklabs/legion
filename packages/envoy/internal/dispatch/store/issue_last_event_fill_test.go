@@ -14,17 +14,18 @@ import (
 )
 
 // TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled holds store.FillIssueLastEventIDs and
-// the insert trigger's unfilled-row path to their contract: every issue with an event ends with
-// its largest event id, an issue with no event stays null, a locked row is never skipped for good,
-// a row held past the wait bound fails the fill, and a second fill changes nothing.
+// the insert trigger's unfilled-row path to their contract: every issue with an event ends with a
+// row of issue_last_event at its largest event id and its own project, an issue with no event has
+// no row, a locked issue is never skipped for good, an issue held past the wait bound fails the
+// fill, and a second fill changes nothing.
 //
 // To stage rows "written before the migration" on a migrated test database, the test inserts the
-// issue and its events and then sets issues.last_event_id = null directly rather than disabling
-// triggers. That produces the exact state a deployment holds right after the column and trigger
-// migrations commit and before the boot fill runs, while keeping the live trigger enabled for
-// subsequent writes (such as the post-trigger COPY of a lower event id).
+// issue and its events and then deletes the issue's row of issue_last_event directly rather than
+// disabling triggers. That produces the exact state a deployment holds right after the table and
+// trigger migrations commit and before the boot fill runs, while keeping the live trigger enabled
+// for subsequent writes (such as the post-trigger COPY of a lower event id).
 //
-// Base verdict: fails at the base commit (FillIssueLastEventIDs and issues.last_event_id do not
+// Base verdict: fails at the base commit (FillIssueLastEventIDs and issue_last_event do not
 // exist).
 func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 	t.Parallel()
@@ -74,19 +75,19 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		return got
 	}
 
-	nullLastEventIDs := func(t *testing.T, ctx context.Context, s *Store, keys ...string) {
+	unfillLastEventIDs := func(t *testing.T, ctx context.Context, s *Store, keys ...string) {
 		t.Helper()
 		if _, err := s.Pool.Exec(ctx, `
-			update issues set last_event_id = null where key = any($1::text[])
+			delete from issue_last_event where key = any($1::text[])
 		`, keys); err != nil {
-			t.Fatalf("null last_event_id for %v: %v", keys, err)
+			t.Fatalf("delete the issue_last_event rows of %v: %v", keys, err)
 		}
 	}
 
 	readLastEventID := func(t *testing.T, ctx context.Context, s *Store, key string) *int64 {
 		t.Helper()
 		var got *int64
-		if err := s.Pool.QueryRow(ctx, `select last_event_id from issues where key = $1`, key).Scan(&got); err != nil {
+		if err := s.Pool.QueryRow(ctx, `select (select l.last_event_id from issue_last_event l where l.key = $1)`, key).Scan(&got); err != nil {
 			t.Fatalf("read last_event_id of %s: %v", key, err)
 		}
 		return got
@@ -95,23 +96,29 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 	assertEveryIssueMatchesEvents := func(t *testing.T, ctx context.Context, s *Store) {
 		t.Helper()
 		rows, err := s.Pool.Query(ctx, `
-			select i.key, i.last_event_id,
-			       (select max(e.id) from events e where e.issue_key = i.key) as want_id
+			select i.key, l.last_event_id,
+			       (select max(e.id) from events e where e.issue_key = i.key) as want_id,
+			       l.key is null or l.project_key = i.project_key as project_holds
 			from issues i
+			left join issue_last_event l on l.key = i.key
 			order by i.key
 		`)
 		if err != nil {
-			t.Fatalf("compare issues.last_event_id with events: %v", err)
+			t.Fatalf("compare issue_last_event with events: %v", err)
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var key string
 			var got, want *int64
-			if err := rows.Scan(&key, &got, &want); err != nil {
+			var projectHolds bool
+			if err := rows.Scan(&key, &got, &want, &projectHolds); err != nil {
 				t.Fatalf("scan comparison row: %v", err)
 			}
 			if (got == nil) != (want == nil) || (got != nil && *got != *want) {
 				t.Fatalf("issue %s: last_event_id = %v, want %v", key, got, want)
+			}
+			if !projectHolds {
+				t.Fatalf("issue %s: its row of issue_last_event names another project than the issue's", key)
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -143,7 +150,7 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 			insertEvent(t, ctx, s, k, 1, nil)
 			filledKeys = append(filledKeys, k)
 		}
-		nullLastEventIDs(t, ctx, s, filledKeys...)
+		unfillLastEventIDs(t, ctx, s, filledKeys...)
 
 		holderConn := connectForTest(t, ctx, s)
 		holderTx, err := holderConn.Begin(ctx)
@@ -197,7 +204,7 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		k2 := seedIssue(t, ctx, s, 2)
 		insertEvent(t, ctx, s, k1, 1, nil)
 		insertEvent(t, ctx, s, k2, 1, nil)
-		nullLastEventIDs(t, ctx, s, k1, k2)
+		unfillLastEventIDs(t, ctx, s, k1, k2)
 
 		holderConn := connectForTest(t, ctx, s)
 		holderTx, err := holderConn.Begin(ctx)
@@ -273,7 +280,7 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 
 		k1 := seedIssue(t, ctx, s, 1)
 		insertEvent(t, ctx, s, k1, 1, nil)
-		nullLastEventIDs(t, ctx, s, k1)
+		unfillLastEventIDs(t, ctx, s, k1)
 
 		holderConn := connectForTest(t, ctx, s)
 		holderTx, err := holderConn.Begin(ctx)
@@ -296,8 +303,8 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		if err == nil {
 			t.Fatal("fill succeeded while an unfilled issue row stayed locked past the bound; want an error")
 		}
-		if !strings.Contains(err.Error(), "last_event_id") {
-			t.Fatalf("fill error = %q, want it to name last_event_id", err.Error())
+		if !strings.Contains(err.Error(), "issue_last_event") {
+			t.Fatalf("fill error = %q, want it to name issue_last_event", err.Error())
 		}
 	})
 
@@ -312,7 +319,7 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		id90 := int64(90)
 		insertEvent(t, ctx, s, k1, 1, &id100)
 		insertEvent(t, ctx, s, k1, 2, &id90)
-		nullLastEventIDs(t, ctx, s, k1)
+		unfillLastEventIDs(t, ctx, s, k1)
 
 		written, err := s.FillIssueLastEventIDs(ctx)
 		if err != nil {
@@ -338,7 +345,7 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		k1 := seedIssue(t, ctx, s, 1)
 		id100 := int64(100)
 		insertEvent(t, ctx, s, k1, 1, &id100)
-		nullLastEventIDs(t, ctx, s, k1)
+		unfillLastEventIDs(t, ctx, s, k1)
 
 		// Now the trigger is live and the fill has not reached k1 yet: COPY event (seq=2, id=90).
 		// The trigger must count existing event 100 alongside 90 and write 100, not 90.
@@ -384,7 +391,7 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 		if _, err := s.Pool.Exec(ctx, `select setval('events_id_seq', 400)`); err != nil {
 			t.Fatalf("advance events_id_seq: %v", err)
 		}
-		nullLastEventIDs(t, ctx, s, k1, k2, k3)
+		unfillLastEventIDs(t, ctx, s, k1, k2, k3)
 
 		// Lock k3 while the fill starts so batch 1 fills k1 or k2; after batch 1 commits, append
 		// a new event to k3 inside the holder tx and to whichever of k1/k2 is still unfilled, so
@@ -426,10 +433,12 @@ func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 						appendErr = fmt.Errorf("commit holder tx: %w", err)
 						return
 					}
-					// Find whichever of k1/k2 is still null and append to it directly.
+					// Find whichever of k1/k2 still has no row and append to it directly.
 					var key string
 					err := s.Pool.QueryRow(ctx, `
-						select key from issues where key = any($1::text[]) and last_event_id is null limit 1
+						select i.key from issues i
+						where i.key = any($1::text[]) and not exists (select 1 from issue_last_event l where l.key = i.key)
+						limit 1
 					`, []string{k1, k2}).Scan(&key)
 					if err != nil {
 						appendErr = fmt.Errorf("find remaining unfilled issue: %w", err)
