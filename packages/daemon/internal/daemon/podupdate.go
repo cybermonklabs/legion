@@ -4392,19 +4392,23 @@ func (s *supervision) startsWaitingForPod(ctx context.Context) (map[string][]rec
 
 // waitingStartDrift is a reason of runtime.DriftRoles, the kind a start waits on, for each start
 // of waiting, the starts that wait for issue's pod (startsWaitingForPod), where the runtime still
-// says the issue's live pod is pod and was built without that start's role (waitsOnPod). It is one
-// of the two reasons the daemon decides itself (repositoryDrift is the other): such a start makes
-// no claim, so no PodDrift of a claim reads the pod for its role (the runtime reads a pod against
-// the roles it is read for, rolesDrift). Its kind drains, since every role the pod was built with
-// keeps working in it, and opens a round at once (runtime.DriftReasons.OpensRound): the round asks
-// each role to push first, and its read of the workspace keeps a pod that holds work that origin
-// does not hold (roundKeeps). A role the pod holds, another pod or none, and a runtime with no
-// pods add none: the start goes on at its row's next try.
+// says the issue's live pod is pod and was built without that start's role (waitsOnPod) or without
+// task-branch adoption for that start's task branch (waitsOnPodTaskBranch). It is one of the two
+// reasons the daemon decides itself (repositoryDrift is the other): such a start makes no claim,
+// so no PodDrift of a claim reads the pod for its role or task branch (the runtime reads a pod
+// against the roles it is read for, rolesDrift). Its kind drains, since every role the pod was
+// built with keeps working in it, and opens a round at once (runtime.DriftReasons.OpensRound): the
+// round asks each role to push first, and its read of the workspace keeps a pod that holds work
+// that origin does not hold (roundKeeps). A role and task-branch contract the pod holds, another
+// pod or none, and a runtime with no pods add none: the start goes on at its row's next try.
 func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.WaitingStart) runtime.DriftReasons {
 	var reasons runtime.DriftReasons
 	for _, start := range waiting {
 		if waitsOnPod(s.runtime, issue, pod, start.Role) {
 			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(start.Role, pod)})
+		}
+		if waitsOnPodTaskBranch(s.runtime, issue, pod, start.Branch) {
+			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingTaskBranchReason(start.Role, start.Branch, pod)})
 		}
 	}
 	return reasons
@@ -4422,16 +4426,31 @@ func waitsOnPod(rt runtime.Runtime, issue, pod string, role claim.Role) bool {
 	return lacks && live == pod
 }
 
+// waitsOnPodTaskBranch is whether a start naming branch waits on pod, issue's pod: branch is
+// non-empty and the runtime still says the issue's live pod is pod and lacks task-branch adoption
+// (runtime.IssuePodTaskBranches). A runtime with no pods, an empty branch, and no pod answer no.
+func waitsOnPodTaskBranch(rt runtime.Runtime, issue, pod, branch string) bool {
+	if branch == "" || pod == "" {
+		return false
+	}
+	podBranches, ok := rt.(runtime.IssuePodTaskBranches)
+	if !ok {
+		return false
+	}
+	live, lacks := podBranches.PodLacksTaskBranch(issue)
+	return lacks && live == pod
+}
+
 // waitBegan is the moment the oldest wait on pod, issue's pod, began: of each start of waiting,
-// the starts of the issue that wait (startsWaitingForPod), that waits on pod (waitsOnPod), the
-// moment its row records (record.WaitingStart.Since), and of each claim of group that records no
-// process and whose launch waits on pod (supervise.Claim.AwaitsPod), the moment that wait began
-// (AwaitsPodSince). Both are the daemon's clock, as the decline the walk reads against it is
-// (podKeepStands): the outbox's retry dates a start's wait (retryAt), and a claim's machine dates
-// its own, publishing the pod its launch waits on and the date of that wait together
-// (supervise.Machine.AwaitsPod). A start's date is its row's, which a restart keeps; a claim's
-// wait is memory only, and a restart begins it again. The zero time is the answer only where
-// nothing waits on pod, and then there is no wait to hold back.
+// the starts of the issue that wait (startsWaitingForPod), that waits on pod (waitsOnPod or
+// waitsOnPodTaskBranch), the moment its row records (record.WaitingStart.Since), and of each claim
+// of group that records no process and whose launch waits on pod (supervise.Claim.AwaitsPod), the
+// moment that wait began (AwaitsPodSince). Both are the daemon's clock, as the decline the walk
+// reads against it is (podKeepStands): the outbox's retry dates a start's wait (retryAt), and a
+// claim's machine dates its own, publishing the pod its launch waits on and the date of that wait
+// together (supervise.Machine.AwaitsPod). A start's date is its row's, which a restart keeps; a
+// claim's wait is memory only, and a restart begins it again. The zero time is the answer only
+// where nothing waits on pod, and then there is no wait to hold back.
 func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart) time.Time {
 	var oldest time.Time
 	older := func(at time.Time) {
@@ -4440,7 +4459,7 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 		}
 	}
 	for _, start := range waiting {
-		if waitsOnPod(rt, issue, pod, start.Role) {
+		if waitsOnPod(rt, issue, pod, start.Role) || waitsOnPodTaskBranch(rt, issue, pod, start.Branch) {
 			older(start.Since)
 		}
 	}
@@ -4457,6 +4476,12 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 // it waits for, which was built without it.
 func waitingStartReason(role claim.Role, pod string) string {
 	return "start of " + string(role) + " waits for pod " + pod + ", built without " + string(role)
+}
+
+// waitingTaskBranchReason is the text of the reason waitingStartDrift adds to a round when a start
+// on a task's branch waits on a pod whose shim lacks task-branch adoption.
+func waitingTaskBranchReason(role claim.Role, branch, pod string) string {
+	return "start of " + string(role) + " on " + branch + " waits for pod " + pod + ", built without task-branch adoption"
 }
 
 // repositoryDrift is one of the two reasons the runtime cannot state itself (waitingStartDrift is

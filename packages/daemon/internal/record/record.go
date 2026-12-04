@@ -4286,12 +4286,13 @@ type Store interface {
 	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error)
 }
 
-// WaitingStart is a role whose start row waits because its issue's pod was built before the
-// deployment defined it, and when that wait began: the oldest awaits_pod_since of the role's start
-// rows that wait (Store.StartsWaitingForPodSince).
+// WaitingStart is a role (and optional task branch) whose start row waits because its issue's pod
+// lacks that role or task-branch adoption, and when that wait began: the oldest awaits_pod_since
+// of its start rows that wait (Store.StartsWaitingForPodSince).
 type WaitingStart struct {
-	Role  claim.Role
-	Since time.Time
+	Role   claim.Role
+	Branch string
+	Since  time.Time
 }
 
 // RoleRunKey identifies one role's run of an issue generation.

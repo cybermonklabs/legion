@@ -187,6 +187,9 @@ type podUpdateRig struct {
 	// (podUpdateRigOptions.podLacks), which a restart keeps: the pod is the store's and the
 	// cluster's, not the daemon's memory, so the second daemon's runtime answers it too.
 	podLacks map[claim.Role]string
+	// podLacksTaskBranch is the uid of the issue's live pod that lacks task-branch adoption
+	// (podUpdateRigOptions.podLacksTaskBranch), kept across a restart like podLacks.
+	podLacksTaskBranch string
 }
 
 // askedRow is one update-ask row the rig has read, decoded, and the issue it was written on.
@@ -235,12 +238,13 @@ func newPodUpdateRig(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 // (supervise.Deps.DeliveryWaits), as openSupervision wires them, set before the boot restores the
 // first machine, since a machine takes its deps then. nil holds no reviewer, as before this rule.
 type podUpdateRigOptions struct {
-	beforeDecision func(claim.Token, supervise.Event)
-	wakePace       func(supervise.Clock) supervise.WakePace
-	paused         func() (int64, bool)
-	podLacks       map[claim.Role]string
-	pauseStopped   func(context.Context, supervise.Claim, supervise.PauseStop) error
-	reviewerPods   func(*fake.Runtime) func(issue string) (sandbox.PodContract, bool)
+	beforeDecision     func(claim.Token, supervise.Event)
+	wakePace           func(supervise.Clock) supervise.WakePace
+	paused             func() (int64, bool)
+	podLacks           map[claim.Role]string
+	podLacksTaskBranch string
+	pauseStopped       func(context.Context, supervise.Claim, supervise.PauseStop) error
+	reviewerPods       func(*fake.Runtime) func(issue string) (sandbox.PodContract, bool)
 }
 
 // newPodUpdateRigWith is newPodUpdateRig with the machines built with opts.
@@ -315,8 +319,8 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	// now, and the facts the silence sweep applies.
 	w := podUpdateWorkflow(pool, records, clock, log)
 	var swept runtime.Runtime = rt
-	if opts.podLacks != nil {
-		swept = podRolesRuntime{Runtime: rt, lacks: opts.podLacks}
+	if opts.podLacks != nil || opts.podLacksTaskBranch != "" {
+		swept = podRolesRuntime{Runtime: rt, lacks: opts.podLacks, lacksTaskBranch: opts.podLacksTaskBranch}
 	}
 	s := &supervision{
 		// The rig's claims run in an issue pod, so its configuration is a Kubernetes
@@ -391,7 +395,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	rig := &podUpdateRig{t: t, ctx: store.ForConcurrentWorker(ctx), s: s, sup: sup, rt: rt, pool: pool, records: records, clock: clock, conns: conns,
 		workers: map[claim.Role]*fake.Conn{}, tokens: tokens, st: st, logs: logs, log: log, engine: w.engine,
 		listener: &holderPublisher{}, asked: map[int64]askedRow{},
-		second: map[string]bool{}, wakePace: opts.wakePace, podLacks: opts.podLacks}
+		second: map[string]bool{}, wakePace: opts.wakePace, podLacks: opts.podLacks, podLacksTaskBranch: opts.podLacksTaskBranch}
 	rig.lane = &outbox{project: podUpdateProject, notices: rig.listener, supervisor: sup, log: log}
 	for _, role := range roles {
 		if !role.session {
@@ -2065,8 +2069,8 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	rt := fake.NewRuntime()
 	rt.Now = r.clock.Now
 	var swept runtime.Runtime = rt
-	if r.podLacks != nil {
-		swept = podRolesRuntime{Runtime: rt, lacks: r.podLacks}
+	if r.podLacks != nil || r.podLacksTaskBranch != "" {
+		swept = podRolesRuntime{Runtime: rt, lacks: r.podLacks, lacksTaskBranch: r.podLacksTaskBranch}
 	}
 	conns := fake.NewConns()
 	sup := newSupervisor(r.ctx, st, podUpdateProject, r.t.TempDir(), quietLogger())
@@ -2115,7 +2119,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	}
 	next := &podUpdateRig{t: r.t, ctx: r.ctx, sup: sup, rt: rt, pool: r.pool, records: r.records, clock: r.clock,
 		conns: conns, workers: workers, tokens: r.tokens, st: st, logs: r.logs, log: r.log,
-		listener: r.listener, asked: r.asked, second: r.second, keptSince: r.keptSince, wakePace: r.wakePace, podLacks: r.podLacks}
+		listener: r.listener, asked: r.asked, second: r.second, keptSince: r.keptSince, wakePace: r.wakePace, podLacks: r.podLacks, podLacksTaskBranch: r.podLacksTaskBranch}
 	next.lane = &outbox{project: podUpdateProject, notices: next.listener, supervisor: sup, log: r.log}
 	next.s = s
 	return next

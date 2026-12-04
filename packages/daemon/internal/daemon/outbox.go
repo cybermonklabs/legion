@@ -5826,11 +5826,11 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 // nothing. It answers the same wait in the same words, naming the branch too, which is
 // runtime.ErrAwaitsPodUpdate. The row tries again on its own backoff; once the pod is gone, the
 // start creates or reaches its claim, whose launch builds the new pod, which records this daemon's
-// contract. The pod's roles keep working in it: a maker below that contract is no drift the update
-// sweep reads, and this wait opens no update round of its own, as the wait of a role the pod lacks
-// opens none (the sweep opens a round over drift that breaks, reconcileIssuePodUpdate). A start on
-// the issue's own branch names no branch and never waits here, and a runtime with no pods answers
-// nothing.
+// contract. The pod's roles keep working in it: the waiting start opens the pod's update round
+// over a draining kind (waitingStartDrift, waitBegan), as roleWaitsForItsPod's wait does, so the
+// round asks each role to push first and keeps a pod that holds work origin does not hold
+// (roundKeeps). A start on the issue's own branch names no branch and never waits here, and a
+// runtime with no pods answers nothing.
 func (r *outbox) taskBranchWaitsForItsPod(issue record.Issue, start record.SuperviseRequest) error {
 	if start.Branch == "" {
 		return nil

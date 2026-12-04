@@ -24,15 +24,25 @@ import (
 )
 
 // podRolesRuntime is the fake runtime with an issue pod built before some roles of the
-// deployment: lacks names each such role with the uid of the pod (runtime.IssuePodRoles).
+// deployment or before task-branch adoption: lacks names each lacked role with the uid of the pod
+// (runtime.IssuePodRoles), and lacksTaskBranch names the uid of the pod that lacks task-branch
+// adoption (runtime.IssuePodTaskBranches).
 type podRolesRuntime struct {
 	*fake.Runtime
-	lacks map[claim.Role]string
+	lacks           map[claim.Role]string
+	lacksTaskBranch string
 }
 
 func (r podRolesRuntime) PodLacksRole(_ string, role claim.Role) (string, bool) {
 	pod, lacks := r.lacks[role]
 	return pod, lacks
+}
+
+func (r podRolesRuntime) PodLacksTaskBranch(_ string) (string, bool) {
+	if r.lacksTaskBranch == "" {
+		return "", false
+	}
+	return r.lacksTaskBranch, true
 }
 
 // podWaitRunner is the outbox over a real PostgreSQL with the issue LEGION-208 stored, the
