@@ -1523,21 +1523,28 @@ directory a pane reads is given that group:
 
 The process limit is the operator's too.
 Every pane is a process of the daemon's own tmux server, which the daemon starts, and a process starts in the cgroup of the process that forked it (cgroups(7)), so a pane runs in the daemon's own cgroup unless something of the host's moves it out: nothing Legion runs does.
-A pane that forks without end can then fill the process limit it shares with the daemon, that cgroup's `pids.max` where one is set or the host's `kernel.pid_max`, and from then on every fork of the daemon's fails, the sudo of each act as the pane user and each tmux command among them.
-Without a process limit of the pane user's own, a start while such a pane runs refuses at the first of its forks that fails, and names that step.
+A pane that forks without end can then fill the process limit it shares with the daemon, that cgroup's `pids.max` where one is set or the host's `kernel.pid_max`, and from then on every fork and every new thread of the daemon's fails, the sudo of each act as the pane user and each tmux command among them.
+The daemon is a Go program, whose runtime starts threads as it starts and while it runs, and `pids.max` counts threads: under such a full limit a start can end with `runtime: failed to create new OS thread` and `fatal error: newosproc`, naming no step, and a running daemon that needs a new thread ends the same way.
+Where a start gets as far as one of its forks, the first that fails names its own step.
 `legion start` first loads the configuration, which runs a GitHub App's `private_key_command`, or `secrets get` for its `private_key_secret`, and a failed one names that setting.
 The boot then forks `mise where <tool>`, where a role runs on Oh My Pi and `omp_invocation` names a mise tool with `LEGION_OMP_PATH` unset, and `jj --version`, where `projects` holds the daemon's own `project`: a failed `mise where` names that tool, and a failed read of jj's version names `LEGION_JJ_PATH`.
-The boot probe's sudo comes next: either the daemon's own fork of sudo fails, or sudo's fork of the helper fails and sudo exits 1, and the boot names the sudo rule.
-None of what those steps name needs a change: the fix is the limit below.
+The boot probe's sudo comes next: where the daemon's own fork of sudo fails, or sudo's fork of the helper fails and sudo exits 1, the boot names the sudo rule; a helper that starts but cannot start a thread exits 2, which the boot reads as a helper a pane ended, and warns.
+None of what a start names needs a change: the fix is the limit below.
 Give the pane user a process limit of its own, below the one it shares with the daemon, so that a pane that reaches it fails its own forks and not the daemon's; the daemon sets no such limit itself.
-One is an `nproc` limit for that user in `/etc/security/limits.conf` or a file of `/etc/security/limits.d` (`legion-pane hard nproc <n>`), which `pam_limits` applies to every helper and pane sudo starts as that user.
+One is an `nproc` limit for that user in `/etc/security/limits.conf` or a file of `/etc/security/limits.d`, which `pam_limits` applies to every helper and pane sudo starts as that user.
+Set both its soft and its hard limit for the pane user by name (`legion-pane soft nproc <n>` and `legion-pane hard nproc <n>`), since another line can match that user too, such as a `* soft nproc` default a distribution ships.
 That limit applies only where sudo opens a PAM session that loads `pam_limits.so`: not under `Defaults !pam_session`, not with a sudo built without PAM, and not where the PAM stack of sudo has no `pam_limits.so` line.
 On Debian 13, whose `/etc/pam.d/sudo` holds `session required pam_limits.so`, a process started through `sudo -n -E -u legion-pane` read `Max processes 40 40` in `/proc/self/limits` with an `nproc` limit of 40 for that user in a file of `/etc/security/limits.d`.
-Without the `nproc` line, the pane user's processes keep the limit the daemon's own process has, which is that host's value and no rule: on the measured host, where the daemon's user was root in a container, such a process read `Max processes` as `unlimited`.
+Without such a line, the pane user's limit is what the host's other limits files give it, and otherwise the limit the daemon's own process has, which is that host's value and no rule: on the measured host, where the daemon's user was root in a container and no other limits line matched, such a process read `Max processes` as `unlimited`.
 So after the change, read `Max processes` in `/proc/<pid>/limits` of a pane's process, one of those `ps -u legion-pane` lists.
-The limit is `RLIMIT_NPROC`, which counts every task of that user on the host, threads among them (getrlimit(2)): those of its panes, and those of the helpers the daemon runs as that user, such as a provision's git and jj, the gate's Oh My Pi and a codegraph build.
-A Go build or an Oh My Pi session starts many.
-Set `<n>` above what the panes and those helpers start together, and below the process limit of the daemon's own cgroup.
+The limit is `RLIMIT_NPROC`, which counts every task of that user's uid on the host, threads among them (getrlimit(2)): those of its panes, and those of the helpers the daemon runs as that user, such as a provision's git and jj, the gate's Oh My Pi and a codegraph build.
+Where the daemon runs in a container with no user namespace of its own, that host is the node, so a process of another workload that runs as the same uid counts too.
+Give the pane user a uid that nothing else on the host uses.
+Where other tasks of that uid already hold more than the limit, sudo cannot start the helper and exits 1, and the boot refuses, naming the sudo rule, which needs no change.
+In builds Jobs on Debian 13, sudo exited 1 where the pane user's uid held 41 tasks under an `nproc` limit of 40, and a uid whose limit other processes on the node had filled could run nothing through sudo, which printed `sudo: unable to execute` with `Resource temporarily unavailable`.
+A pane alone cannot pass its own limit: with the pane user's tasks at 34 to 40 of 40, the helper exited 2, which the boot reads as a helper a pane ended, and warns.
+A Go build or an Oh My Pi session starts many tasks.
+Set `<n>` above what the panes and those helpers start together, and below the daemon cgroup's `pids.max` by at least what the daemon's own tasks take there: that cgroup also holds the daemon's threads, its tmux server and the sudo of each pane and helper, which runs as root, so those count toward `pids.max` and not toward the pane user's `nproc`.
 A systemd scope or a cgroup whose `pids.max` holds the pane user's processes alone does the same, where the host places the pane user's processes in it.
 Once the panes fill the pane user's own `nproc` limit, the daemon's own forks go on, and every helper it runs as that user fails as it starts: the helper is the daemon's own Go binary, whose runtime starts a thread before it does anything else, and that limit counts threads.
 On the Debian 13 host above, with the pane user's 6 processes running under an `nproc` limit of 6, a Go program started through `sudo -n -E -u legion-pane` printed `runtime: failed to create new OS thread` and `fatal error: newosproc` and exited 2, while `id`, which starts no thread, ran and exited 0.
