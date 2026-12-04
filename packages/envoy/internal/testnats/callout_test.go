@@ -63,8 +63,8 @@ func TestTheCalloutClusterSendsUnknownClientsToTheServiceFromEveryMember(t *test
 	// A member sends the service its request through the route that brought it the service's
 	// subscription, so it can send one only once that subscription has reached it
 	// (Cluster.AwaitInterest). A member asked before then sends the request to no one, holds the
-	// client for its authorization timeout (CalloutAuthTimeout, 2 s), and the connect below, whose
-	// handshake ConnectSeed bounds at a second, ends in an i/o timeout.
+	// client for its authorization timeout (CalloutAuthTimeout, 2 s), and refuses it without
+	// reaching the service (leaving requests unchanged).
 	cluster.AwaitInterest(t, natsserver.AuthCalloutSubject)
 
 	for i, url := range cluster.URLs() {
