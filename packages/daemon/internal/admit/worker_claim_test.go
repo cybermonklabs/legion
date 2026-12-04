@@ -192,3 +192,103 @@ func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 		})
 	}
 }
+
+// On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
+// impl-b), while the implementer's phases row now names a's impl-a, finishFencedStarts judges a
+// held start of task b against b's agent impl-b and never against the role's phases row:
+//   - when impl-b was retired after the start while impl-a is ready, the start is finished;
+//   - when impl-a was retired after the start while impl-b is ready, the start stays owed.
+//
+// The fault it catches is finishFencedStarts reading record.WorkerClaimOf over entries alone (its
+// control: removing the owedStartClaim branch in finishFencedStarts, under which subtest 1 keeps
+// the dead start and subtest 2 finishes the live start).
+func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		aState    string
+		bState    string
+		wantAfter int
+	}{
+		{
+			name:      "task b's agent retired after the start while task a's is ready",
+			aState:    "ready",
+			bState:    "retired",
+			wantAfter: 0,
+		},
+		{
+			name:      "task a's agent retired after the start while task b's is ready",
+			aState:    "retired",
+			bState:    "ready",
+			wantAfter: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			const key = "LEGION-312"
+			seedSlottedInPhase(t, pool, testProject, key, "A", phase.Implementing, nil)
+			implA := keyedToken(t, key, "impl-a")
+			implB := keyedToken(t, key, "impl-b")
+			architect := keyedToken(t, key, claim.Agent(claim.RoleArchitect))
+			inTx(t, pool, func(tx pgx.Tx) {
+				records := record.NewStore()
+				v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+					Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: fixedNow}
+				tasks := []record.PlanTask{
+					{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", State: record.TaskRunning,
+						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+					{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Do b.", State: record.TaskRunning,
+						Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+				}
+				steps := []record.PlanStep{
+					{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-a"},
+					{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-b"},
+				}
+				if err := records.PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
+					t.Fatalf("seed the two-task plan: %v", err)
+				}
+				if err := records.PutPhase(context.Background(), tx,
+					record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: implB, StepTask: "b", StepPlace: 1, Entry: 1}); err != nil {
+					t.Fatalf("seed b's implementer row: %v", err)
+				}
+				if err := records.PutPhase(context.Background(), tx,
+					record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: implA, StepTask: "a", StepPlace: 1, Entry: 2}); err != nil {
+					t.Fatalf("seed a's implementer row: %v", err)
+				}
+				if err := workflow.StartOrOwe(context.Background(), tx, records, key, record.SuperviseRequest{
+					Op: "start", Tree: key, Role: claim.RoleImplementer, Claim: implB, PlanTask: "b",
+					Generation: 1, Phase: phase.Implementing, Task: "Build b.", NeedsSlot: true,
+				}, fixedNow); err != nil {
+					t.Fatalf("queue task b's held start: %v", err)
+				}
+			})
+			seedStoredClaim(t, pool, key, key, implA, claim.RoleImplementer, tc.aState, "")
+			seedStoredClaim(t, pool, key, key, implB, claim.RoleImplementer, tc.bState, "")
+			for _, retired := range []struct {
+				token claim.Token
+				state string
+			}{{implA, tc.aState}, {implB, tc.bState}} {
+				if retired.state == "retired" {
+					if _, err := pool.Exec(context.Background(),
+						`update claims set retired_at_write_mark = (select max(write_mark) + 1 from outbox) where token = $1`,
+						string(retired.token)); err != nil {
+						t.Fatalf("mark %s retired after the held start: %v", retired.token, err)
+					}
+				}
+			}
+			admission := newAdmission(t, 1, nil)
+			applyMirrored(t, pool, admission, "observe", intake.DispatchIssue{Key: "LEGION-9", Seq: 5, Type: "issue.updated", Status: "backlog",
+				Title: "someone else's", Rank: "Z", ResolvedRepo: "acme/widgets"}, workflow.New(record.NewStore(), workflow.Config{Project: testProject,
+				Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil))
+
+			var after int
+			if err := pool.QueryRow(context.Background(),
+				`select count(*) from outbox where kind = 'supervise' and issue = $1 and payload->>'role' = 'implementer'`, key).Scan(&after); err != nil {
+				t.Fatalf("read the held starts of %s: %v", key, err)
+			}
+			if after != tc.wantAfter {
+				t.Fatalf("held implementer starts of %s = %d, want %d", key, after, tc.wantAfter)
+			}
+		})
+	}
+}
