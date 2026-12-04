@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -146,6 +147,17 @@ type memoryServer struct {
 	// database is the harness's own handle on the database this server serves, which a measured
 	// window takes the block-index lease on (holdBlockIndexLease).
 	database *store.Store
+
+	// The lifecycle lines describe this process from launch to its last signal.
+	pid       int
+	testName  string
+	dbName    string
+	gogc      string
+	godebug   string
+	startedAt time.Time
+	readyAt   time.Time
+	startCPU  hostCPUTicks
+	endLog    sync.Once
 }
 
 func init() {
@@ -190,11 +202,13 @@ func (h *memoryHarness) start(t *testing.T) *memoryServer {
 	port := strconv.Itoa(held.Port)
 	h.drainBeforeStart(t, port)
 	command := exec.Command(dispatchCopy(t))
+	dbConfig := h.database.Pool.Config()
+	databaseURL := dbConfig.ConnString()
 	command.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + t.TempDir(),
 		memoryTestServeEnv + "=1",
-		"DATABASE_URL=" + h.database.Pool.Config().ConnString(),
+		"DATABASE_URL=" + databaseURL,
 		"DISPATCH_AGENT_TOKEN=" + memoryTestToken,
 		"DISPATCH_SIGNING_KEY=memory-test-signing-key",
 		"DISPATCH_IDENTITY=header:X-Dispatch-User",
@@ -222,18 +236,42 @@ func (h *memoryHarness) start(t *testing.T) *memoryServer {
 	// count fall (requireConnectionCeiling, cmdtest.StartThen); its slot goes back with it.
 	// StartThen closes the test's copy of the held socket once the server has started, so the
 	// server releases the port when it exits.
-	releaseConnections := requireConnectionCeiling(t, h.database.Pool.Config().ConnString())
+	releaseConnections := requireConnectionCeiling(t, databaseURL)
+	startCPU := readHostCPUTicks()
+	startedAt := time.Now()
 	process := cmdtest.StartThen(t, "the Dispatch server", command, func() {
 		releaseConnections()
 		releaseSlot()
 	})
-	server := &memoryServer{command: command, base: "http://127.0.0.1:" + port, output: process.Output, exited: process.Exited, database: h.database}
+	pid := command.Process.Pid
+	server := &memoryServer{
+		command:   command,
+		base:      "http://127.0.0.1:" + port,
+		output:    process.Output,
+		exited:    process.Exited,
+		database:  h.database,
+		pid:       pid,
+		testName:  t.Name(),
+		dbName:    dbConfig.ConnConfig.Database,
+		godebug:   "none",
+		startedAt: startedAt,
+		startCPU:  startCPU,
+	}
+	// A later environment entry overrides an earlier entry for the same key.
+	for _, entry := range command.Env {
+		if value, ok := strings.CutPrefix(entry, "GOGC="); ok {
+			server.gogc = value
+		} else if value, ok := strings.CutPrefix(entry, "GODEBUG="); ok {
+			server.godebug = value
+		}
+	}
 	// Registered after StartThen's own cleanup, so it runs first: the server is stopped with
 	// SIGTERM as a deploy stops it, and StartThen's kill finds it gone.
 	t.Cleanup(func() { server.stop(t) })
 	// The kernel queues a request on the held socket until the server serves it, so each one
 	// carries the shared wait's context, which ends where the wait gives up.
 	ctx := testwait.Context(t)
+	var healthzDur time.Duration
 	testwait.Until(t, "the Dispatch server to answer /healthz with 200", func() (string, bool) {
 		select {
 		case <-server.exited:
@@ -248,6 +286,9 @@ func (h *memoryHarness) start(t *testing.T) *memoryServer {
 		if err != nil {
 			return fmt.Sprintf("GET /healthz: %v; the server's output ends:\n%s", err, server.outputTail()), false
 		}
+		if response.StatusCode == http.StatusOK {
+			healthzDur = time.Since(server.startedAt)
+		}
 		_ = response.Body.Close()
 		return fmt.Sprintf("GET /healthz: %d; the server's output ends:\n%s", response.StatusCode, server.outputTail()), response.StatusCode == http.StatusOK
 	})
@@ -259,6 +300,8 @@ func (h *memoryHarness) start(t *testing.T) *memoryServer {
 	// migrations' libpg_query parse, which a start no longer runs (pgmigrate.LoadBuilt).
 	server.collect(t)
 	server.idle = server.resident(t, "VmRSS")
+	server.readyAt = time.Now()
+	t.Logf("memory server start: pid=%d test=%s db=%s healthz=%s idle=%dMiB gogc=%s godebug=%s", pid, server.testName, server.dbName, healthzDur.Round(time.Millisecond), server.idle>>20, server.gogc, server.godebug)
 	return server
 }
 
@@ -502,8 +545,105 @@ func (p *memoryServer) stop(t *testing.T) {
 		return
 	default:
 	}
+	served, cpuSec, busyShare := p.endReadings()
+	signalAt := time.Now()
 	_ = p.command.Process.Signal(syscall.SIGTERM)
 	testwait.Receive(t, "the Dispatch server to exit on SIGTERM", p.exited)
+	endDur := time.Since(signalAt)
+	p.logEnd(t, "stop", served, endDur, cpuSec, busyShare)
+}
+
+// endReadings samples CPU time before signaling, while the process's counters can still be read.
+func (p *memoryServer) endReadings() (served time.Duration, cpuSec, busyShare float64) {
+	if !p.readyAt.IsZero() {
+		served = time.Since(p.readyAt)
+	}
+	return served, readProcCPUSeconds(p.pid), cpuBusyShare(p.startCPU, readHostCPUTicks())
+}
+
+func (p *memoryServer) logEnd(t *testing.T, how string, served, endDur time.Duration, cpuSec, busyShare float64) {
+	t.Helper()
+	p.endLog.Do(func() {
+		t.Logf("memory server %s: pid=%d test=%s db=%s served=%s end=%s cpu=%.3fs busy=%.3f gogc=%s godebug=%s", how, p.pid, p.testName, p.dbName, served.Round(time.Millisecond), endDur.Round(time.Millisecond), cpuSec, busyShare, p.gogc, p.godebug)
+	})
+}
+
+// readProcCPUSeconds returns -1 when the process's CPU time cannot be read.
+func readProcCPUSeconds(pid int) float64 {
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return -1
+	}
+	// The command name can contain spaces and parentheses, so start after its last ')'.
+	end := bytes.LastIndexByte(stat, ')')
+	if end < 0 {
+		return -1
+	}
+	var ticks uint64
+	i := 0
+	for field := range bytes.FieldsSeq(stat[end+1:]) {
+		// The remaining fields begin at field 3, so utime and stime are at indexes 11 and 12.
+		if i == 11 || i == 12 {
+			value, err := strconv.ParseUint(string(field), 10, 64)
+			if err != nil {
+				return -1
+			}
+			ticks += value
+			if i == 12 {
+				// Linux exports these counts in USER_HZ, 100 ticks per second on the test runners.
+				return float64(ticks) / 100.0
+			}
+		}
+		i++
+	}
+	return -1
+}
+
+type hostCPUTicks struct {
+	total int64
+	idle  int64
+	ok    bool
+}
+
+// readHostCPUTicks reads just the first line of /proc/stat, which aggregates all CPUs.
+func readHostCPUTicks() hostCPUTicks {
+	stat, err := os.Open("/proc/stat")
+	if err != nil {
+		return hostCPUTicks{}
+	}
+	defer stat.Close()
+	scan := bufio.NewScanner(stat)
+	if !scan.Scan() {
+		return hostCPUTicks{}
+	}
+	line, ok := bytes.CutPrefix(scan.Bytes(), []byte("cpu "))
+	if !ok {
+		return hostCPUTicks{}
+	}
+	var ticks hostCPUTicks
+	i := 0
+	for field := range bytes.FieldsSeq(line) {
+		value, err := strconv.ParseInt(string(field), 10, 64)
+		if err != nil {
+			return hostCPUTicks{}
+		}
+		ticks.total += value
+		if i == 3 || i == 4 {
+			ticks.idle += value // Idle time includes I/O wait, if the kernel reports it.
+		}
+		i++
+	}
+	ticks.ok = i >= 4
+	return ticks
+}
+
+func cpuBusyShare(start, end hostCPUTicks) float64 {
+	deltaTotal := end.total - start.total
+	if !start.ok || !end.ok || deltaTotal <= 0 {
+		return 0
+	}
+	deltaIdle := end.idle - start.idle
+	return float64(deltaTotal-deltaIdle) / float64(deltaTotal)
 }
 
 // collect asks the server for a collection (collectOnSignal), waits until the server has reported

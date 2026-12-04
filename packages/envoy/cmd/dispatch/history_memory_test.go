@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 )
@@ -194,8 +195,12 @@ func (p *memoryServer) kill(t *testing.T) {
 		return
 	default:
 	}
+	served, cpuSec, busyShare := p.endReadings()
+	signalAt := time.Now()
 	_ = p.command.Process.Signal(syscall.SIGKILL)
 	<-p.exited
+	endDur := time.Since(signalAt)
+	p.logEnd(t, "kill", served, endDur, cpuSec, busyShare)
 }
 
 // storedUpdateBytes is the size of the document's stored update log.
