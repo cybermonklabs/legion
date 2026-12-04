@@ -189,10 +189,8 @@ test("the compiled manifest is the page's own: it creates the image's link and l
   expect(schemaCreatable(withoutImage)).toBe(schemaCreatable(withoutTheNewBlocks(withoutImage)));
   expect(schemaCreatable(withoutImage)).toBeLessThan(version);
   expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(version);
-  expect(schemaCreatable(raisedByOne(withoutImage))).toBe(planRole.since);
-  expect(schemaCreatable(withoutTheNewBlocks(raisedByOne(withoutImage)))).toBeLessThan(
-    planRole.since ?? 1
-  );
+  expect(schemaCreatable(raisedByOne(withoutImage))).toBe(version - 1);
+  expect(schemaCreatable(withoutTheNewBlocks(raisedByOne(withoutImage)))).toBeLessThan(version - 1);
 });
 
 // The browser's R is Go's for the same manifest. pmdoc's
