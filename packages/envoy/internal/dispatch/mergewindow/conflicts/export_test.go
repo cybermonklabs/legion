@@ -49,6 +49,25 @@ func PauseRepack(t testing.TB) (reached <-chan struct{}, release func()) {
 	return stopped, release
 }
 
+// HoldObjectStore acquires the object-store read lock for repo on h (the same lock a running
+// comparison holds) and returns an idempotent release function, also registered with t.Cleanup.
+func HoldObjectStore(t testing.TB, h http.Handler, repo string) func() {
+	t.Helper()
+	r, err := heldRepository(h, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.objects.RLock()
+	var once sync.Once
+	release := func() { once.Do(r.objects.RUnlock) }
+	t.Cleanup(release)
+	return release
+}
+
+// RollCount exposes rollCount: how many of the lightest packs, of object counts sorted ascending,
+// a maintenance pass rolls into one.
+func RollCount(weights []int64) int { return rollCount(weights) }
+
 // sumRepos adds count over every repository h holds.
 func sumRepos(h http.Handler, count func(*repository) int64) int64 {
 	wh := h.(*handler)

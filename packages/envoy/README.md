@@ -193,8 +193,9 @@ promisor remote. If the batch fetch fails, each question fetches its own commits
 origin no longer serves then fails only the questions that name it. The worker merges
 with `git merge-tree` and checks out no tree. Every git it runs ignores the system and global
 configuration and its HOME, so no merge driver, hook or filter that a pull request's tree names
-can run. After every 256 fetches, comparisons and forward-merge answers it repacks a clone's
-fetched objects into one pack, deletes the loose objects its merges wrote, and keeps the 1,024
+can run. After every 32,768 fetches, comparisons and forward-merge answers it runs a maintenance
+pass beside the questions: it rolls a clone's small promisor packs into one, choosing them as
+git's geometric repack does, deletes the loose objects its merges wrote, and keeps the 1,024
 fetched refs of the latest fetches, ordered by fetch time, never by a commit's own dates. The
 method needs git 2.43 or later.
 
