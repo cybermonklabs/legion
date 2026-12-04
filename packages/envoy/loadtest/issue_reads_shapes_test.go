@@ -579,6 +579,45 @@ func cloneShapes(t *testing.T, shapes []seedShape) []seedShape {
 	return out
 }
 
+// TestEachSessionFileVersionIsServed holds the shapes to a session page's members: the census
+// reads every version of a session's file, and the run reads each through the session's version
+// route, so each version whose bytes are in a row or an object within the store's 25 MiB is a
+// served read, which the seed writes the bytes of (a row with no object answers 500). Its negative
+// controls are a version whose bytes are nowhere and one past the store's size, which are not
+// served, and need no adjustment.
+func TestEachSessionFileVersionIsServed(t *testing.T) {
+	t.Parallel()
+	census := filepath.Join(t.TempDir(), "census.jsonl")
+	line := `{"part":"session","session":"session-1","members":[{"id":"00000000-0000-4000-8000-000000000031","kind":"file","slug":"file-31",
+		"filename":"file-31.json","created_at":"2026-11-26T10:00:00+00:00","versions":[
+		{"number":1,"representation":"bytes","mime":"application/json","bytes":40,"source":"object"},
+		{"number":2,"representation":"bytes","mime":"application/json","bytes":50,"source":"row"},
+		{"number":3,"representation":"bytes","mime":"application/json","bytes":60,"source":"none"},
+		{"number":4,"representation":"bytes","mime":"application/json","bytes":26214401,"source":"object"}]}]}`
+	if err := os.WriteFile(census, []byte(strings.Join(strings.Fields(line), "")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read, placeholderCensus, err := readShapesCensus([]string{census})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shapes, adjustments := buildShapes(read, newPlaceholders(placeholderCensus))
+	if len(shapes) != 1 || len(shapes[0].Artifacts) != 1 {
+		t.Fatalf("the session's page makes the shapes %+v, want one of its one file", shapes)
+	}
+	served := map[int]bool{}
+	for _, r := range shapes[0].Artifacts[0].Reads {
+		served[r.Number] = r.Served
+	}
+	if want := map[int]bool{1: true, 2: true, 3: false, 4: false}; !maps.Equal(served, want) {
+		t.Errorf("the session file's versions are served %v, want %v", served, want)
+	}
+	t.Logf("negative control, a version whose bytes are nowhere (3) and one past the store (4): served %v and %v", served[3], served[4])
+	if len(adjustments) > 0 {
+		t.Errorf("the session's page needs the adjustments %v, want none", adjustments)
+	}
+}
+
 // TestTheTextTargetsMarkTheDocumentsTheWritesUpload holds markTextTargets to writes.json: a
 // document it writes the newest of is a text target, and its ask blocks take that many open asks
 // from its issue's shape; a served JSON file version takes its gzip size; an empty document

@@ -3244,10 +3244,12 @@ mkdir -p "$LOADTEST_ROOT/issue-reads"
   [-census "$LOADTEST_ROOT/issue-reads/census-2.jsonl"] -map-out "$LOADTEST_ROOT/issue-reads/map.json" \
   -shapes-out "$LOADTEST_ROOT/issue-reads/shapes.json" [-text-targets "$LOADTEST_ROOT/issue-reads/writes.json"]
 # What production answers for the writes, read with the pod's own Dispatch credential (DISPATCH_URL,
-# DISPATCH_TOKEN_FILE) at 5 reads a second at most; sizes, structures and placeholders alone.
+# DISPATCH_TOKEN_FILE) at 5 reads a second at most; sizes, structures and placeholders alone. Each
+# document the v2 issue and project lists of skeletons.json list in an include=text form is a text
+# target too, so skeletons.json is captured first.
 "$LOADTEST_ROOT/bin/loadgen" issue-reads-capture-writes -census "$LOADTEST_ROOT/issue-reads/census.jsonl" \
-  -map "$LOADTEST_ROOT/issue-reads/map.json" -out "$LOADTEST_ROOT/issue-reads/writes.json" \
-  [-workload loadtest/issue-reads-workload.json]
+  -map "$LOADTEST_ROOT/issue-reads/map.json" -skeletons "$LOADTEST_ROOT/issue-reads/skeletons.json" \
+  -out "$LOADTEST_ROOT/issue-reads/writes.json" [-workload loadtest/issue-reads-workload.json]
 # Production's answers of the workload's targets (each cohort issue's, and a sample of 200 others of
 # each variant), with the pod's own Dispatch credential (DISPATCH_URL, DISPATCH_TOKEN_FILE) at 5 reads
 # a second at most, as their skeletons under the placeholders: skeletons.json.
@@ -3267,10 +3269,12 @@ From the repository root, on the stack:
 # On the seeded stack in stack.json, Dispatch running: the writes, then targets.json.
 packages/envoy/loadtest/stack.sh loadgen issue-reads-writes -shapes "$LOADTEST_ROOT/issue-reads/shapes.json" \
   -writes "$LOADTEST_ROOT/issue-reads/writes.json" -targets-out "$LOADTEST_ROOT/issue-reads/targets.json"
-# Every count of the shapes read back through the stack's API, then the skeleton comparison (each
-# schema flag once for the v1 OpenAPI document and once for the v2 one); exit 1 on a difference.
+# Every count of the shapes read back through the stack's API (each issue's asks with those the
+# writes' uploads make, from writes.json), then the skeleton comparison (each schema flag once for
+# the v1 OpenAPI document and once for the v2 one); exit 1 on a difference.
 packages/envoy/loadtest/stack.sh loadgen issue-reads-readback -shapes "$LOADTEST_ROOT/issue-reads/shapes.json" \
-  -targets "$LOADTEST_ROOT/issue-reads/targets.json" -skeletons "$LOADTEST_ROOT/issue-reads/skeletons.json" \
+  -writes "$LOADTEST_ROOT/issue-reads/writes.json" -targets "$LOADTEST_ROOT/issue-reads/targets.json" \
+  -skeletons "$LOADTEST_ROOT/issue-reads/skeletons.json" \
   [-schemas "$LOADTEST_ROOT/issue-reads/deployed-openapi.json" -schemas "$LOADTEST_ROOT/issue-reads/deployed-openapi-v2.json" \
   -base-schemas "$LOADTEST_ROOT/issue-reads/base-openapi.json" -base-schemas "$LOADTEST_ROOT/issue-reads/base-openapi-v2.json"]
 # The skeleton comparison alone.
@@ -3391,7 +3395,10 @@ The writes then set what no upload can: each version they uploaded takes the aut
 plans for it (`plannedAuthors`, the seed's rule), and each ask the settlement makes of an
 uploaded ask block takes the state `writes.json` captured of it (`asks`, beside each requirement's
 `text_bytes`, the size its uploaded text takes).
-`issue-reads-readback` then compares the skeletons, as `issue-reads-skeleton compare` does.
+`issue-reads-readback` holds each issue's asks in each state to the shape's and to those the
+writes' uploads make and set of its documents' ask blocks (`-writes writes.json`), each served
+download to its size (its body's length alone where the client decompressed a compressed JSON
+file), and then compares the skeletons, as `issue-reads-skeleton compare` does.
 
 ### Its tests
 

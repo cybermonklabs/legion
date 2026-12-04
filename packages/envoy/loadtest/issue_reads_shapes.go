@@ -440,10 +440,14 @@ func (c *shapesCensus) add(raw []byte, where string) error {
 				row.Newest = max(row.Newest, v.Number)
 			}
 			known := c.know(row, where)
+			// Every version of a session's file is read (the session's version route, a read of
+			// the run), so each is served where the store can serve its bytes (storeServes), as a
+			// version an artifact line reads is: the seed then writes its bytes, not a row whose
+			// object is missing from the file store.
 			for _, v := range member.Versions {
 				if _, held := known.reads[v.Number]; !held {
 					known.reads[v.Number] = seedRead{Number: v.Number, Representation: v.Representation, Mime: v.Mime,
-						Bytes: v.Bytes, Source: v.Source}
+						Bytes: v.Bytes, Source: v.Source, Served: storeServes(v.Representation, v.Source, v.Bytes)}
 				}
 			}
 			group.ids = append(group.ids, member.ID)
@@ -674,9 +678,7 @@ func (b *shapesBuild) knownArtifact(known *knownArtifact, entry *censusArtifactF
 			b.adjust("a served version whose bytes are nowhere")
 			r.Served = false
 		}
-		// 25<<20 is the store's cap, files.MaxObjectSize, a package loadgen does not import: it
-		// would build the file store's AWS and GCS clients into loadgen for one constant.
-		if r.Served && r.Representation == "bytes" && r.Bytes > 25<<20 {
+		if r.Served && r.Representation == "bytes" && r.Bytes > storeMaxObjectSize {
 			b.adjust("a served version past the store's size")
 			r.Served = false
 		}
@@ -710,6 +712,17 @@ func (b *shapesBuild) knownArtifact(known *knownArtifact, entry *censusArtifactF
 		a.Facts = materialiseArtifactFacts(b.netReads(*facts, a.Reads, known.readFacts), b.actorNumber)
 	}
 	return a
+}
+
+// storeMaxObjectSize is the file store's cap, files.MaxObjectSize, a package loadgen does not
+// import: it would build the file store's AWS and GCS clients into loadgen for one constant.
+const storeMaxObjectSize = 25 << 20
+
+// storeServes says a version of the representation, source and size can be served: a Markdown
+// version, or bytes somewhere (a row or an object) within the store's cap (storeMaxObjectSize),
+// as knownArtifact holds each served read.
+func storeServes(representation, source string, bytes int64) bool {
+	return representation != "bytes" || source != "none" && bytes <= storeMaxObjectSize
 }
 
 // netReads is an artifact's facts less the versions its reads name with their own facts (the
@@ -993,10 +1006,10 @@ func markTextTargets(shapes []seedShape, writes writesFile) (map[string]int, err
 
 // takeBlockAsks takes from shape's block ask groups (asks an ask block of a document made, the
 // facts contract §4) one ask of each ask block of d, the uploaded document, in the state the
-// capture read of the ask block at its place (d.Asks; open where an older writes.json read none),
-// and that ask from the shape's count of its state: the writes' upload makes those asks again, and
-// the seed writes the rest. An ask block no block ask group of its state holds, and captured asks
-// that are not one for each ask block, are counted in adjustments.
+// capture read of the ask block at its place (blockAskState), and that ask from the shape's count
+// of its state: the writes' upload makes those asks again, and the seed writes the rest. An ask
+// block no block ask group of its state holds, and captured asks that are not one for each ask
+// block, are counted in adjustments.
 func takeBlockAsks(shape *seedShape, d writesDocument, adjustments map[string]int) {
 	counts := map[string]*int{"open": &shape.OpenAsks, "answered": &shape.AnsweredAsks, "resolved": &shape.ResolvedAsks}
 	blocks := 0
@@ -1004,10 +1017,7 @@ func takeBlockAsks(shape *seedShape, d writesDocument, adjustments map[string]in
 		if block.Type != "ask" {
 			continue
 		}
-		state := "open"
-		if blocks < len(d.Asks) {
-			state = d.Asks[blocks].State
-		}
+		state := blockAskState(d, blocks)
 		blocks++
 		groups := shape.Facts.Asks
 		at := slices.IndexFunc(groups, func(g seedAskGroup) bool { return g.Block && g.State == state })
@@ -1025,6 +1035,16 @@ func takeBlockAsks(shape *seedShape, d writesDocument, adjustments map[string]in
 	if d.Asks != nil && len(d.Asks) != blocks {
 		adjustments["an uploaded document whose captured asks are not one for each of its ask blocks"]++
 	}
+}
+
+// blockAskState is the state the capture read of the place'th ask block of d's newest version, in
+// document order (d.Asks, one entry for each ask block; "" for a block no ask indexed in
+// production): open where an older writes.json read none.
+func blockAskState(d writesDocument, place int) string {
+	if place < len(d.Asks) {
+		return d.Asks[place].State
+	}
+	return "open"
 }
 
 // runIssueReadsShapes is loadgen issue-reads-shapes.

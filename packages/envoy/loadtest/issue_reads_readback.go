@@ -26,12 +26,14 @@ import (
 // The counts: each shaped issue's v1 read (found; its artifacts, children, the issues it blocks,
 // its own comments; a route_status where it has a route and no claim, since the roster read then
 // ran; its claim's kind) and its asks in each state (GET /api/v1/issues/{key}/asks, by state, so
-// a seed whose open count matches and whose total does not fails); each artifact of the shapes in
+// a seed whose open count matches and whose total does not fails), the shape's and those the
+// writes' uploads make of its documents' ask blocks (uploadedAsks); each artifact of the shapes in
 // targets.json, of its kind, at its newest version, holding its count of versions; each served
-// version by a download, of its content type and exactly its size, in the body and its
-// Content-Length, from the source production's is in (the row, or the file store by its hash:
-// the row's own bytes, read in Postgres); each text target's text read, never empty, and within
-// 1% of its newest version's size where it answers that version; each project's v1 list, which
+// version by a download, of its content type and exactly its size, in the body and, where the
+// client did not decompress it, its Content-Length, from the source production's is in (the row,
+// or the file store by its hash: the row's own bytes, read in Postgres); each text target's text
+// read, never empty, and within 1% of its newest version's size where it answers that version;
+// each project's v1 list, which
 // answers every artifact of the project but an issue's primary document, at the shapes' count of
 // them (and what the writes added); and each session's v1 list, its newest 100, and its v2 list's
 // total, under a person's credential.
@@ -40,11 +42,13 @@ import (
 // runs it, with the schema flags passed to it): every target of skeletons.json read on the stack
 // and its skeleton held to production's, the coverage and steps targets' answers among them.
 
-// readbackRun is one read-back: the stack, the shapes, the targets and the differences found.
+// readbackRun is one read-back: the stack, the shapes, writes.json, the targets and the
+// differences found.
 type readbackRun struct {
 	api         *api
 	pool        *pgxpool.Pool
 	shapes      []seedShape
+	writes      writesFile
 	targets     issueReadsTargets
 	differences []string
 	reads       int
@@ -55,12 +59,22 @@ func (r *readbackRun) differ(target, path, format string, args ...any) {
 	r.differences = append(r.differences, target+" "+path+": "+fmt.Sprintf(format, args...))
 }
 
-// get reads path as who and answers its status, headers and body.
-func (r *readbackRun) get(ctx context.Context, path string, as who) (int, http.Header, []byte, error) {
+// readbackAnswer is one answer of the stack: its status, its headers, its body, and whether the
+// client decompressed it (http.Response.Uncompressed: the server compressed the answer, and Go's
+// transport, which asked for gzip itself, took Content-Encoding and Content-Length off it).
+type readbackAnswer struct {
+	status       int
+	header       http.Header
+	body         []byte
+	uncompressed bool
+}
+
+// read reads path as who and answers its answer.
+func (r *readbackRun) read(ctx context.Context, path string, as who) (readbackAnswer, error) {
 	r.reads++
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.api.base+path, nil)
 	if err != nil {
-		return 0, nil, nil, err
+		return readbackAnswer{}, err
 	}
 	req.Header.Set("User-Agent", "loadgen-issue-reads/readback")
 	if as.person != "" {
@@ -70,11 +84,17 @@ func (r *readbackRun) get(ctx context.Context, path string, as who) (int, http.H
 	}
 	resp, err := r.api.client.Do(req)
 	if err != nil {
-		return 0, nil, nil, err
+		return readbackAnswer{}, err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
-	return resp.StatusCode, resp.Header, body, err
+	return readbackAnswer{status: resp.StatusCode, header: resp.Header, body: body, uncompressed: resp.Uncompressed}, err
+}
+
+// get reads path as who and answers its status, headers and body (a stackGetter).
+func (r *readbackRun) get(ctx context.Context, path string, as who) (int, http.Header, []byte, error) {
+	answer, err := r.read(ctx, path, as)
+	return answer.status, answer.header, answer.body, err
 }
 
 // getJSON reads path and decodes its 200 answer into v, recording a difference where it is not.
@@ -101,6 +121,7 @@ func runIssueReadsReadback(args []string) error {
 	var ep endpointFlags
 	ep.register(fs)
 	shapesFile := fs.String("shapes", "", "the shape file the SQL seed wrote")
+	writesPath := fs.String("writes", "", "writes.json (loadgen issue-reads-capture-writes): the asks the writes' uploads make, beside the shapes'")
 	targetsFile := fs.String("targets", "", "targets.json (loadgen issue-reads-writes)")
 	skeletons := fs.String("skeletons", "", "skeletons.json (loadgen issue-reads-skeleton capture)")
 	var schemas, baseSchemas fileList
@@ -112,11 +133,14 @@ func runIssueReadsReadback(args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	if *shapesFile == "" || *targetsFile == "" || *skeletons == "" {
-		return errors.New("-shapes, -targets and -skeletons are required")
+	if *shapesFile == "" || *writesPath == "" || *targetsFile == "" || *skeletons == "" {
+		return errors.New("-shapes, -writes, -targets and -skeletons are required")
 	}
 	r := &readbackRun{}
 	if err := readJSONFile(*shapesFile, &r.shapes); err != nil {
+		return err
+	}
+	if err := readJSONFile(*writesPath, &r.writes); err != nil {
 		return err
 	}
 	if err := readJSONFile(*targetsFile, &r.targets); err != nil {
@@ -163,6 +187,7 @@ func runIssueReadsReadback(args []string) error {
 
 // checkIssues reads each shaped issue back.
 func (r *readbackRun) checkIssues(ctx context.Context) error {
+	uploaded := uploadedAsks(r.writes)
 	type read struct {
 		Key          string            `json:"key"`
 		Blocks       []string          `json:"blocks"`
@@ -236,20 +261,53 @@ func (r *readbackRun) checkIssues(ctx context.Context) error {
 			}
 			counts[state] = len(asks)
 		}
+		made := uploaded[key]
 		for _, count := range []struct {
 			state     string
 			got, want int
 		}{
-			{"open", counts["open"], shape.OpenAsks},
-			{"answered", counts["answered"], shape.AnsweredAsks},
-			{"all", counts["all"], shape.OpenAsks + shape.AnsweredAsks + shape.ResolvedAsks},
+			{"open", counts["open"], shape.OpenAsks + made["open"]},
+			{"answered", counts["answered"], shape.AnsweredAsks + made["answered"]},
+			{"all", counts["all"], shape.OpenAsks + shape.AnsweredAsks + shape.ResolvedAsks + made["open"] + made["answered"] + made["resolved"]},
 		} {
 			if count.got != count.want {
-				r.differ(key, path+"/asks?state="+count.state, "%d asks, and the shape gives %d", count.got, count.want)
+				r.differ(key, path+"/asks?state="+count.state, "%d asks, and the shape and the writes' uploads give %d", count.got, count.want)
 			}
 		}
 	}
 	return nil
+}
+
+// uploadedAsks is, by issue and state, the asks the writes' uploads make of the ask blocks of the
+// issue's documents and set: one of each ask block of the newest version of each issue document
+// the writes upload (writesDocument.uploadsNewest), in the state the capture read of the ask block
+// at its place as the shapes builder reads it (blockAskState, takeBlockAsks), which the writes set
+// where it is answered or resolved (setAskStates) and leave open otherwise. The shapes builder
+// takes those asks out of the issue's counts, which the seed writes, so the stack holds them beside
+// the shape's.
+func uploadedAsks(writes writesFile) map[string]map[string]int {
+	made := map[string]map[string]int{}
+	for _, d := range writes.Documents {
+		if d.OwnerKind != "issue" || !d.uploadsNewest() {
+			continue
+		}
+		place := 0
+		for _, block := range d.Newest.Blocks {
+			if block.Type != "ask" {
+				continue
+			}
+			state := blockAskState(d, place)
+			place++
+			if state != "answered" && state != "resolved" {
+				state = "open"
+			}
+			if made[d.Owner] == nil {
+				made[d.Owner] = map[string]int{}
+			}
+			made[d.Owner][state]++
+		}
+	}
+	return made
 }
 
 // writtenArtifacts is each artifact of targets.json no shape holds: the documents the writes
@@ -326,23 +384,26 @@ func (r *readbackRun) checkArtifacts(ctx context.Context) error {
 }
 
 // checkDownload downloads one served version and holds its content type, its size and its source
-// to the shape's.
+// to the shape's. The size is the body's and its Content-Length; but the server compresses a JSON
+// file's download (its response compression), and where Go's client then decompressed the answer
+// (readbackAnswer.uncompressed) it took Content-Length off, so the body's length alone holds it.
 func (r *readbackRun) checkDownload(ctx context.Context, id string, ref artifactRef, read seedRead) {
 	path := "/api/v1/artifacts/" + id + "/versions/" + strconv.Itoa(read.Number) + "?download=true"
-	status, header, body, err := r.get(ctx, path, who{})
-	if err != nil || status != http.StatusOK {
-		r.differ(ref.refKey(), path, "answers %d (%v)", status, err)
+	answer, err := r.read(ctx, path, who{})
+	if err != nil || answer.status != http.StatusOK {
+		r.differ(ref.refKey(), path, "answers %d (%v)", answer.status, err)
 		return
 	}
 	mime := read.Mime
 	if read.Representation == "markdown" {
 		mime = "text/markdown; charset=utf-8"
 	}
-	if got := header.Get("Content-Type"); got != mime {
+	if got := answer.header.Get("Content-Type"); got != mime {
 		r.differ(ref.refKey(), path+" Content-Type", "%q, and the shape gives %q", got, mime)
 	}
-	if int64(len(body)) != read.Bytes || header.Get("Content-Length") != strconv.FormatInt(read.Bytes, 10) {
-		r.differ(ref.refKey(), path, "%d bytes (Content-Length %s), and the shape gives %d", len(body), header.Get("Content-Length"), read.Bytes)
+	length := answer.header.Get("Content-Length")
+	if int64(len(answer.body)) != read.Bytes || !answer.uncompressed && length != strconv.FormatInt(read.Bytes, 10) {
+		r.differ(ref.refKey(), path, "%d bytes (Content-Length %s), and the shape gives %d", len(answer.body), length, read.Bytes)
 	}
 	if read.Representation != "bytes" {
 		return

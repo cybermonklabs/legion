@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,17 +22,18 @@ import (
 // cannot make, with the pod's own Dispatch credential (DISPATCH_URL, DISPATCH_TOKEN_FILE, as
 // replay-fetch reads them) and at most -rate reads a second, and records of them only sizes,
 // structures, counts and placeholders (writes.json, the contract of the run's tools): for each
-// document an artifact line of the census targets, its text read (production's live text: its
-// size and block structure, which version it is, newest, an older one by its distance from the
-// newest, or none, from the answer's unsettled and version, and the state of each ask block's ask)
-// and its newest version's own text; each other Markdown version a line targets, its structure;
-// each JSON file version a line targets, the gzip size of its bytes; each coverage target's GET
-// /api/v1/issues/{key}/coverage, each requirement's text by its size, and each steps target's GET
-// /api/v1/issues/{key}/steps. The coverage and steps targets are the issues the workload's
-// coverage and steps variants weigh (-workload), or every issue of the census where no workload
-// is given. No production text, slug, name, session id or caller enters the file; the map from
-// each production name to its placeholder (-map, the one issue-reads-shapes writes) gives every
-// placeholder.
+// document an artifact line of the census targets, and each document production's v2 issue and
+// project lists name in a form of skeletons.json's that reads the text of each document it lists
+// (include=text), its text read (production's live text: its size and block structure, which
+// version it is, newest, an older one by its distance from the newest, or none, from the answer's
+// unsettled and version, and the state of each ask block's ask) and its newest version's own text;
+// each other Markdown version a line targets, its structure; each JSON file version a line
+// targets, the gzip size of its bytes; each coverage target's GET /api/v1/issues/{key}/coverage,
+// each requirement's text by its size, and each steps target's GET /api/v1/issues/{key}/steps.
+// The coverage and steps targets are the issues the workload's coverage and steps variants weigh
+// (-workload), or every issue of the census where no workload is given. No production text, slug,
+// name, session id or caller enters the file; the map from each production name to its
+// placeholder (-map, the one issue-reads-shapes writes) gives every placeholder.
 
 // captureRun is one capture: production's client, the pace, the placeholders and what it found.
 type captureRun struct {
@@ -84,6 +86,7 @@ func runIssueReadsCaptureWrites(args []string) error {
 	var census fileList
 	fs.Var(&census, "census", "a census file (census.sh's JSON lines); give it once for each")
 	mapFile := fs.String("map", "", "map.json: each production name and its placeholder (issue-reads-shapes' -map-out)")
+	skeletons := fs.String("skeletons", "", "skeletons.json (loadgen issue-reads-skeleton capture): the v2 issue and project lists it reads with include=text, each document of which is a text target")
 	out := fs.String("out", "", "writes.json")
 	workloadFile := fs.String("workload", "", "the workload file whose coverage and steps variants name the coverage and steps targets (default: every issue of the census)")
 	rate := fs.Float64("rate", 5, "production reads a second at most")
@@ -93,8 +96,8 @@ func runIssueReadsCaptureWrites(args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	if len(census) == 0 || *mapFile == "" || *out == "" {
-		return errors.New("-census, -map and -out are required")
+	if len(census) == 0 || *mapFile == "" || *skeletons == "" || *out == "" {
+		return errors.New("-census, -map, -skeletons and -out are required")
 	}
 	if *rate <= 0 || *rate > 5 {
 		return errors.New("-rate is at most 5 reads a second, the pace production's capture keeps")
@@ -122,6 +125,10 @@ func runIssueReadsCaptureWrites(args []string) error {
 	if err != nil {
 		return err
 	}
+	var skeletonsRead skeletonsFile
+	if err := readJSONFile(*skeletons, &skeletonsRead); err != nil {
+		return err
+	}
 	c := &captureRun{base: strings.TrimRight(base, "/"), token: strings.TrimSpace(string(token)),
 		client: &http.Client{Timeout: 120 * time.Second}, pace: time.NewTicker(time.Duration(float64(time.Second) / *rate)),
 		ph: ph, skipped: map[string]int{}}
@@ -130,6 +137,10 @@ func runIssueReadsCaptureWrites(args []string) error {
 	writes := writesFile{Documents: []writesDocument{}, Coverage: []writesCoverage{}, Steps: []writesSteps{}}
 	started := time.Now()
 	if err := c.captureArtifacts(ctx, read, &writes); err != nil {
+		return err
+	}
+	listed, err := c.captureListedDocuments(ctx, read, newCaptureNames(ph, read), listTextReads(skeletonsRead), &writes)
+	if err != nil {
 		return err
 	}
 	if err := c.captureCoverage(ctx, coverage, &writes); err != nil {
@@ -141,8 +152,8 @@ func runIssueReadsCaptureWrites(args []string) error {
 	if err := writeJSONOut(*out, writes, false); err != nil {
 		return err
 	}
-	fmt.Printf("issue-reads-capture-writes: %d production reads in %s: %d text targets, %d served Markdown versions, %d JSON files, %d coverage and %d steps targets\n",
-		c.reads, time.Since(started).Round(time.Second), len(writes.Documents), len(writes.Versions), len(writes.Files), len(writes.Coverage), len(writes.Steps))
+	fmt.Printf("issue-reads-capture-writes: %d production reads in %s: %d text targets (%d of them listed by a v2 list's include=text form alone), %d served Markdown versions, %d JSON files, %d coverage and %d steps targets\n",
+		c.reads, time.Since(started).Round(time.Second), len(writes.Documents), listed, len(writes.Versions), len(writes.Files), len(writes.Coverage), len(writes.Steps))
 	for _, why := range slices.Sorted(maps.Keys(c.skipped)) {
 		fmt.Printf("issue-reads-capture-writes: left out %d: %s\n", c.skipped[why], why)
 	}
@@ -234,13 +245,7 @@ func (c *captureRun) captureArtifacts(ctx context.Context, census *shapesCensus,
 			return fmt.Errorf("the map holds no placeholder of an artifact the census targets: run issue-reads-shapes with this census and -map-out first")
 		}
 		versions := "/api/v1/artifacts/" + url.PathEscape(id) + "/versions/"
-		// The newest version is the one the shapes take (issue-reads-shapes' knownArtifact): the
-		// census row's newest, raised to its version count and to the highest version a line
-		// reads, which a second census read later can hold past the first's row.
-		newest := max(known.row.Newest, known.row.Versions)
-		for number := range known.reads {
-			newest = max(newest, number)
-		}
+		newest := known.newest()
 		textTarget := known.row.Kind == "doc" && known.reads[newest].Representation == "markdown"
 		if textTarget {
 			document, err := c.captureDocument(ctx, id, name, ownerKind, owner, newest)
@@ -276,6 +281,115 @@ func (c *captureRun) captureArtifacts(ctx context.Context, census *shapesCensus,
 		}
 	}
 	return nil
+}
+
+// newest is the number of the artifact's newest version, the one the shapes take (the shapes
+// builder's knownArtifact): the census row's newest, raised to its version count and to the
+// highest version a line reads, which a second census read later can hold past the first's row.
+func (known *knownArtifact) newest() int {
+	newest := max(known.row.Newest, known.row.Versions)
+	for number := range known.reads {
+		newest = max(newest, number)
+	}
+	return newest
+}
+
+// textListVariants are the v2 lists of an issue's and of a project's artifacts, whose form with
+// include=text answers the text of each document it lists.
+var textListVariants = map[string]bool{"v2-issue-artifacts": true, "v2-project-artifacts": true}
+
+// listTextReads are skeletons.json's entries of the v2 lists (textListVariants) read in a form
+// that reads the text of each document it lists (readsListedText), one for each target and form:
+// the lists whose documents the stack's answers hold the text of only where they are text targets.
+func listTextReads(file skeletonsFile) []skeletonEntry {
+	seen := map[string]bool{}
+	var reads []skeletonEntry
+	for _, e := range file.Entries {
+		key := e.Variant + "\x00" + targetText(e.Target) + "\x00" + e.Query
+		if !textListVariants[e.Variant] || !readsListedText(e.Query) || seen[key] {
+			continue
+		}
+		seen[key] = true
+		reads = append(reads, e)
+	}
+	return reads
+}
+
+// readsListedText says a list's query reads the text of each item it lists: an include of text,
+// alone or among others (include=text,blocks).
+func readsListedText(query string) bool {
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return false
+	}
+	for _, include := range values["include"] {
+		if slices.Contains(strings.Split(include, ","), "text") {
+			return true
+		}
+	}
+	return false
+}
+
+// captureListedDocuments reads production's list of each of reads in its form (the form
+// production answered skeletons.json's entry in, its production_query, else its query), and
+// captures as a text target each document the list names that writes holds no text target of
+// yet, as captureArtifacts captures one (captureDocument: its newest version's structure and its
+// live text), its production id resolved to its placeholder through the map. A listed document
+// the census does not know, and one whose newest version the census read as bytes, is counted
+// and left out. It answers how many documents it captured.
+func (c *captureRun) captureListedDocuments(ctx context.Context, census *shapesCensus, names *captureNames, reads []skeletonEntry, writes *writesFile) (int, error) {
+	held := make(map[artifactRef]bool, len(writes.Documents))
+	for _, d := range writes.Documents {
+		held[artifactRef{d.OwnerKind, d.Owner, d.Artifact}] = true
+	}
+	captured := 0
+	for _, e := range reads {
+		target := e.Variant + " " + targetText(e.Target)
+		path, _, err := names.path(workloadVariant{Name: e.Variant, Route: e.Route, Path: e.Path, TargetKind: e.TargetKind}, e.Target)
+		if err != nil {
+			return captured, fmt.Errorf("%s: %w", target, err)
+		}
+		var list struct {
+			Items []struct {
+				ID   string `json:"id"`
+				Kind string `json:"kind"`
+			} `json:"items"`
+		}
+		if err := c.getJSON(ctx, path+"?"+cmp.Or(e.ProductionQuery, e.Query), target, &list); err != nil {
+			return captured, err
+		}
+		for _, item := range list.Items {
+			if item.Kind != "doc" {
+				continue
+			}
+			known := census.artifacts[item.ID]
+			if known == nil {
+				c.skipped["a document a v2 list's include=text form names that the census does not know"]++
+				continue
+			}
+			name, ownerKind, owner, ok := c.placeholderOf(known)
+			if !ok {
+				return captured, fmt.Errorf("the map holds no placeholder of a document %s lists: run issue-reads-shapes with this census and -map-out first", target)
+			}
+			ref := artifactRef{ownerKind, owner, name}
+			if held[ref] {
+				continue
+			}
+			held[ref] = true
+			newest := known.newest()
+			if r, read := known.reads[newest]; known.row.Kind != "doc" || read && r.Representation != "markdown" {
+				c.skipped["a document a v2 list's include=text form names whose newest version is no Markdown"]++
+				continue
+			}
+			document, err := c.captureDocument(ctx, item.ID, name, ownerKind, owner, newest)
+			if err != nil {
+				return captured, err
+			}
+			writes.Documents = append(writes.Documents, document)
+			captured++
+		}
+	}
+	return captured, nil
 }
 
 // captureDocument reads one text target: its newest version's text, of the number the census
@@ -372,7 +486,9 @@ func (c *captureRun) captureCoverage(ctx context.Context, keys []string, writes 
 }
 
 // captureSteps reads each steps target's tasks and step rows, every task id, session, agent,
-// model and role key replaced by a placeholder and every report by its size.
+// model and role key replaced by a placeholder, a type the answer skeleton does not keep too
+// (stepType), each answer's model by its placeholder with its calls, and every report and rating
+// reason by its size, a rating kept.
 func (c *captureRun) captureSteps(ctx context.Context, keys []string, writes *writesFile) error {
 	for _, key := range keys {
 		placeholder, ok := c.ph.Issues[key]
@@ -387,19 +503,25 @@ func (c *captureRun) captureSteps(ctx context.Context, keys []string, writes *wr
 					Name string `json:"name"`
 				} `json:"planned"`
 				Steps []struct {
-					Step       int        `json:"step"`
-					Kind       string     `json:"kind"`
-					Role       string     `json:"role"`
-					Type       string     `json:"type"`
-					Agent      string     `json:"agent"`
-					Session    string     `json:"session"`
-					Model      string     `json:"model"`
-					Generation int64      `json:"generation"`
-					StartedAt  *time.Time `json:"started_at"`
-					EndedAt    *time.Time `json:"ended_at"`
-					Result     string     `json:"result"`
-					ReturnedTo *int       `json:"returned_to"`
-					Report     *string    `json:"report"`
+					Step    int    `json:"step"`
+					Kind    string `json:"kind"`
+					Role    string `json:"role"`
+					Type    string `json:"type"`
+					Agent   string `json:"agent"`
+					Session string `json:"session"`
+					Model   string `json:"model"`
+					Answers *[]struct {
+						Model string `json:"model"`
+						Calls int64  `json:"calls"`
+					} `json:"answers"`
+					Generation   int64      `json:"generation"`
+					StartedAt    *time.Time `json:"started_at"`
+					EndedAt      *time.Time `json:"ended_at"`
+					Result       string     `json:"result"`
+					ReturnedTo   *int       `json:"returned_to"`
+					Report       *string    `json:"report"`
+					Rating       *int       `json:"rating"`
+					RatingReason *string    `json:"rating_reason"`
 				} `json:"steps"`
 			} `json:"tasks"`
 		}
@@ -423,12 +545,23 @@ func (c *captureRun) captureSteps(ctx context.Context, keys []string, writes *wr
 			for _, s := range t.Steps {
 				step := writesStep{Step: s.Step, Kind: s.Kind, Role: names.role(s.Role), Generation: s.Generation,
 					StartedAt: s.StartedAt, EndedAt: s.EndedAt, Result: s.Result, ReturnedTo: s.ReturnedTo,
-					Type: names.value("type", s.Type), Agent: names.value("agent", s.Agent), Model: names.value("model", s.Model)}
+					Type: names.stepType(s.Type), Agent: names.value("agent", s.Agent), Model: names.value("model", s.Model),
+					Rating: s.Rating}
 				if s.Session != "" {
 					step.Session = c.ph.session(s.Session)
 				}
+				if s.Answers != nil {
+					answers := make([]writesAnswer, len(*s.Answers))
+					for at, a := range *s.Answers {
+						answers[at] = writesAnswer{Model: names.value("model", a.Model), Calls: a.Calls}
+					}
+					step.Answers = &answers
+				}
 				if s.Report != nil {
 					step.Report = &writesBytes{Bytes: len(*s.Report)}
+				}
+				if s.RatingReason != nil {
+					step.RatingReason = &writesBytes{Bytes: len(*s.RatingReason)}
 				}
 				if task.Plan == nil || s.Generation > task.Plan.Generation {
 					task.Plan = &writesPlanID{Generation: s.Generation}
@@ -468,6 +601,16 @@ func (n stepNames) value(field, value string) string {
 	placeholder := field + "-" + strconv.Itoa(len(n.values)+1)
 	n.values[key] = placeholder
 	return placeholder
+}
+
+// stepType is a step's type as writes.json holds it: the type itself where an answer's skeleton
+// keeps it (skeletonEnum answers it unchanged, a word of the workflow, which skeletons.json holds
+// as it is), so the stack's steps read answers production's types; any other its placeholder.
+func (n stepNames) stepType(value string) string {
+	if value != "" && skeletonEnum(value) == value {
+		return value
+	}
+	return n.value("type", value)
 }
 
 // role is a step's role as the plan names it: the role, which is one of the workflow's words, and

@@ -4,14 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // TestThePlannedAuthorsDealTheGroupsOverTheVersionsNoReadNames holds plannedAuthors to the dealing
@@ -59,36 +66,97 @@ func TestThePlannedAuthorsDealTheGroupsOverTheVersionsNoReadNames(t *testing.T) 
 	}
 }
 
+// TestThePlannedSummariesDealTheFactsOverTheVersionsNoReadNames holds plannedSummary to the
+// dealing rule of dispatch://INFRA-7290/artifact/facts-contract-md §5 (Versions), as the seed's
+// rowFacts deals it: of an artifact of versions 2 to 6 whose facts give two summaries and one name,
+// a version a read names with its own facts takes its read's summary and name (3 a summary, 4 the
+// name alone), and the others, 2, 5 (whose read gives no facts of its own) and 6, at their places:
+// 2 and 5 a summary, Version <n>, 2 alone the name, and 6 neither, null. Its negative control: a
+// version outside the artifact's, and one no read names of an artifact with no facts, are planned
+// nothing, so the upload keeps its own; a read's own facts stand without the artifact's.
+func TestThePlannedSummariesDealTheFactsOverTheVersionsNoReadNames(t *testing.T) {
+	t.Parallel()
+	given, not := true, false
+	a := seedArtifact{Name: "doc-1", Kind: "doc", Versions: 5, Newest: 6, Reads: []seedRead{
+		{Number: 3, Representation: "markdown", Authors: new([]actor{}), Summary: &given, Named: &not},
+		{Number: 4, Representation: "markdown", Summary: &not, Named: &given},
+		{Number: 5, Representation: "markdown"},
+	}, Facts: &seedArtifactFacts{versionFacts: versionFacts{Summaries: 2, Named: 1}}}
+	summary := func(n int) *string { text := "Version " + strconv.Itoa(n); return &text }
+	for _, row := range []struct {
+		number  int
+		summary *string
+		named   bool
+		planned bool
+	}{
+		{1, nil, false, false},
+		{2, summary(2), true, true},
+		{3, summary(3), false, true},
+		{4, nil, true, true},
+		{5, summary(5), false, true},
+		{6, nil, false, true},
+		{7, nil, false, false},
+	} {
+		got, named, planned := plannedSummary(a, row.number)
+		if planned != row.planned || named != row.named || !reflect.DeepEqual(got, row.summary) {
+			t.Errorf("version %d is planned the summary %s, named %t (%t), want %s, %t (%t)", row.number, textOrNone(got), named, planned,
+				textOrNone(row.summary), row.named, row.planned)
+		}
+	}
+	bare := a
+	bare.Facts = nil
+	if got, named, planned := plannedSummary(bare, 2); planned {
+		t.Errorf("version 2 of an artifact with no facts is planned the summary %s, named %t", textOrNone(got), named)
+	}
+	_, _, outside := plannedSummary(a, 7)
+	_, _, bareTwo := plannedSummary(bare, 2)
+	t.Logf("negative control, version 7 outside the artifact's and version 2 of an artifact with no facts: planned %t and %t", outside, bareTwo)
+	if got, _, planned := plannedSummary(bare, 3); !planned || !reflect.DeepEqual(got, summary(3)) {
+		t.Errorf("version 3, whose read gives its own facts, of an artifact with no facts is planned %s (%t), want Version 3", textOrNone(got), planned)
+	}
+}
+
+// textOrNone is *p, or "none" for nil, for test messages.
+func textOrNone(p *string) string {
+	if p == nil {
+		return "none"
+	}
+	return strconv.Quote(*p)
+}
+
 // issueReadsWritesSchemaDDL is the part of Dispatch's schema the writes' restores read and write
-// (internal/dispatch/store/migrations: 0001_init's issues, artifacts and artifact_versions, the
-// asks columns of 0001, 0007_ask_resolution with its checks, and 20261125163550_asks_node), with
-// the columns they name and no other. A full Dispatch is not this package's to start
-// (loopCheckSchemaDDL).
+// (internal/dispatch/store/migrations: 0001_init's issues, artifacts and artifact_versions with its
+// summary and named, the asks columns of 0001, 0007_ask_resolution with its checks,
+// 20261125163550_asks_node, and 0018_ask_blocks' asks_block_id_unique, which 0127 keys by the id's
+// hash, one ask of a block of a document either way), with the columns they name and no other. A
+// full Dispatch is not this package's to start (loopCheckSchemaDDL).
 const issueReadsWritesSchemaDDL = `
 create table public.issues (key text primary key, closed_at timestamptz);
 create table public.artifacts (id uuid primary key, ref_key text not null unique);
 create table public.artifact_versions (
   artifact_id uuid not null references public.artifacts(id), number integer not null, markdown text,
-  authors jsonb not null default '[]', unique (artifact_id, number));
+  authors jsonb not null default '[]', summary text, named boolean not null default false, unique (artifact_id, number));
 create table public.asks (
   id uuid primary key default gen_random_uuid(), block_artifact_id uuid references public.artifacts(id),
   block_id text, options jsonb not null, state text not null default 'open', answer jsonb, resolution jsonb,
   node_kind text, node_address text,
   constraint asks_state_check check (state in ('open', 'answered', 'resolved')),
   constraint asks_resolution_state_check check ((state = 'resolved') = (resolution is not null)),
-  constraint asks_answer_state_check check ((state = 'answered') = (answer is not null)))`
+  constraint asks_answer_state_check check ((state = 'answered') = (answer is not null)));
+create unique index asks_block_id_unique on public.asks (block_artifact_id, block_id) where block_id is not null`
 
 // TestTheWritesRestoreWhatAnUploadCannotSet holds the writes to what they restore after their
 // uploads, in the stack's database (dispatch://INFRA-7290/artifact/facts-contract-md §6), against
 // a stub of the stack's upload route that stores each upload as the next version under the
-// writer's credential and, as the settlement does after the upload commits, makes an ask of each
-// of its ask blocks a second and a half later: the uploaded version takes the authors its shape
-// plans for its number, and each ask of doc-1's three ask blocks the state captured of the block
-// at its place, answered (its answer by a person of the run, selecting the first of its options,
-// with words, its node cleared), resolved (a resolution, its node cleared) or open (untouched).
-// Its negative control is doc-2, whose ask the stub never makes: the step fails naming doc-2 and
-// not doc-1, whose asks it set, and doc-2's version, which its shape plans no authors for, keeps
-// the upload's.
+// writer's credential, of no summary and no name, and, as the settlement does after the upload
+// commits, makes an ask of each of its ask blocks a second and a half later: the uploaded version
+// takes the authors, the summary (Version <n>) and the name its shape plans for its number
+// (§5 Versions), and each ask of doc-1's three ask blocks the state captured of the block at its
+// place, answered (its answer by a person of the run, selecting the first of its options, with
+// words, its node cleared), resolved (a resolution, its node cleared) or open (untouched). Its
+// negative control is doc-2, whose ask the stub never makes: the step fails naming doc-2 and not
+// doc-1, whose asks it set, and doc-2's version, which its shape plans no authors, summary or name
+// for, keeps the upload's.
 func TestTheWritesRestoreWhatAnUploadCannotSet(t *testing.T) {
 	pool := loopTestDB(t)
 	ctx := context.Background()
@@ -152,7 +220,8 @@ func TestTheWritesRestoreWhatAnUploadCannotSet(t *testing.T) {
 	shapes := []seedShape{{Key: "PRJA-1", Artifacts: []seedArtifact{
 		{Name: "doc-1", Filename: "doc-1.md", Kind: "doc", Primary: true, Versions: 3, Bytes: 1500, TextTarget: true,
 			Reads: []seedRead{{Number: 1, Representation: "markdown", Bytes: 100, Authors: new(session("session-1")), Summary: &given, Named: &given}},
-			Facts: &seedArtifactFacts{Authors: []seedAuthorsGroup{{N: 1, Authors: session("session-2")}, {N: 1, Authors: session("session-3", "session-4")}}}},
+			Facts: &seedArtifactFacts{Authors: []seedAuthorsGroup{{N: 1, Authors: session("session-2")}, {N: 1, Authors: session("session-3", "session-4")}},
+				versionFacts: versionFacts{Summaries: 2, Named: 2}}},
 		{Name: "doc-2", Filename: "doc-2.md", Kind: "doc", Versions: 2, Bytes: 700, TextTarget: true},
 	}}}
 	writes := writesFile{Documents: []writesDocument{
@@ -165,7 +234,7 @@ func TestTheWritesRestoreWhatAnUploadCannotSet(t *testing.T) {
 	}}
 	w := &issueReadsWriter{api: newAPI(srv.URL, "token", 1), pool: pool, shapes: shapes, writes: writes,
 		artifacts: shapeArtifacts(shapes), ids: map[artifactRef]string{}, counts: map[string]int{}, askWait: 3 * time.Second}
-	for _, step := range []func(context.Context) error{w.resolveIDs, w.writeNewest, w.writeAuthors} {
+	for _, step := range []func(context.Context) error{w.resolveIDs, w.writeNewest, w.writeAuthors, w.writeSummaries} {
 		if err := step(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -195,6 +264,24 @@ func TestTheWritesRestoreWhatAnUploadCannotSet(t *testing.T) {
 	if got := authorsOf(doc2, 2); !reflect.DeepEqual(got, session("loadgen-issue-reads-writes")) {
 		t.Errorf("doc-2's uploaded version 2, which its shape plans no authors for, holds %v, want the upload's", got)
 	}
+	summaryOf := func(artifact string, number int) (*string, bool) {
+		t.Helper()
+		var summary *string
+		var named bool
+		if err := pool.QueryRow(ctx, `select summary, named from public.artifact_versions where artifact_id = $1 and number = $2`, artifact, number).Scan(&summary, &named); err != nil {
+			t.Fatal(err)
+		}
+		return summary, named
+	}
+	plannedText, plannedNamed, _ := plannedSummary(shapes[0].Artifacts[0], 3)
+	if summary, named := summaryOf(doc1, 3); summary == nil || *summary != "Version 3" || !named || !reflect.DeepEqual(summary, plannedText) || named != plannedNamed {
+		t.Errorf("doc-1's uploaded version 3 holds the summary %s and named %t, want the shape's plan, Version 3 and named", textOrNone(summary), named)
+	}
+	summary, named := summaryOf(doc2, 2)
+	if summary != nil || named {
+		t.Errorf("doc-2's uploaded version 2, which its shape plans no summary for, holds the summary %s and named %t, want the upload's, none", textOrNone(summary), named)
+	}
+	t.Logf("negative control, doc-2's version 2, whose shape plans no summary: the upload's summary %s, named %t", textOrNone(summary), named)
 
 	type asked struct {
 		State  string
@@ -255,10 +342,12 @@ func TestTheWritesRestoreWhatAnUploadCannotSet(t *testing.T) {
 		t.Errorf("the third ask block's ask is %+v, want it open and its node kept", open)
 	}
 	for name, want := range map[string]int{
-		"uploaded ask blocks' asks set answered":                             1,
-		"uploaded ask blocks' asks set resolved":                             1,
-		"uploaded versions given the authors their shape plans":              1,
-		"uploaded versions whose shape plans no authors (the upload's kept)": 1,
+		"uploaded ask blocks' asks set answered":                                      1,
+		"uploaded ask blocks' asks set resolved":                                      1,
+		"uploaded versions given the authors their shape plans":                       1,
+		"uploaded versions whose shape plans no authors (the upload's kept)":          1,
+		"uploaded versions given the summary and the name their shape plans":          1,
+		"uploaded versions whose shape plans no summary and name (the upload's kept)": 1,
 	} {
 		if w.counts[name] != want {
 			t.Errorf("the writes count %d %s, want %d", w.counts[name], name, want)
@@ -433,4 +522,305 @@ func TestTheWritesUploadToAClosedIssueWithItOpen(t *testing.T) {
 			}
 		})
 	}
+}
+
+// liveStateDDL is the part of Dispatch's schema writeLive reads and writes beside
+// issueReadsWritesSchemaDDL's (0001_init's projects, docs' stored history: doc_updates,
+// doc_checkpoints, doc_snapshots and doc_compaction_owed), with the columns it names and no other.
+const liveStateDDL = `
+create table public.projects (key text primary key);
+create table public.doc_updates (artifact_id uuid not null, version bigint not null, update bytea not null, content_changed boolean not null default true);
+create table public.doc_checkpoints (artifact_id uuid not null);
+create table public.doc_snapshots (artifact_id uuid not null);
+create table public.doc_compaction_owed (artifact_id uuid not null)`
+
+// TestTheLiveTextKeepsTheSpecsRequirementsAndItsAsks holds writeLive to a live text that is no
+// version (live none), against a stub of the stack's upload route that stores the scratch
+// document's upload as its version and its stored history: a coverage target's spec's live text
+// names its requirement blocks r1, r2 (the ids its serving blocks name), each its text of the
+// captured text_bytes, 30 and 45 bytes; and the asks the upload of each document's newest made of
+// its ask blocks, in the states writeAskStates set, name the live text's ask blocks in document
+// order (the first, answered, the live text's first ask block; the second, resolved, its second),
+// so the text read answers each live ask block's ask; no ask is left on the newest's ask blocks,
+// and the live text's third ask block, past the asks, is no ask's. Its negative control is doc-2,
+// no spec, whose live text's requirement block takes the id every typed block takes (l1), not r1.
+func TestTheLiveTextKeepsTheSpecsRequirementsAndItsAsks(t *testing.T) {
+	pool := loopTestDB(t)
+	ctx := context.Background()
+	// The scratch documents' project is the seed's (ensureScratchProject makes none).
+	for _, ddl := range []string{issueReadsWritesSchemaDDL, liveStateDDL, `insert into public.projects values ('SRC')`} {
+		if _, err := pool.Exec(ctx, ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const spec, notes = "3c3c3c3c-0000-4000-8000-000000000001", "3c3c3c3c-0000-4000-8000-000000000002"
+	// The SQL seed's rows and the writes' uploads of the newest versions, with the asks of each
+	// newest's ask blocks as writeAskStates set them: doc-1's first answered, its second resolved,
+	// doc-2's one open.
+	for _, statement := range []string{
+		`insert into public.artifacts values ($1, 'PRJA-1/doc-1'), ($2, 'PRJA-1/doc-2')`,
+		`insert into public.artifact_versions (artifact_id, number, markdown) values ($1, 1, 'x'), ($1, 2, 'x'), ($2, 1, 'x')`,
+		`insert into public.asks (block_artifact_id, block_id, options, state, answer, resolution) values
+			($1, 't3', '[]', 'answered', '{"user": "person-1@example.com"}', null),
+			($1, 't5', '[]', 'resolved', null, '{"kind": "resolved"}'),
+			($2, 't2', '[]', 'open', null, null)`,
+	} {
+		if _, err := pool.Exec(ctx, statement, spec, notes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var mu sync.Mutex
+	uploads := map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Name    string `json:"name"`
+			Content string `json:"content"`
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/SRC/artifacts" || json.NewDecoder(r.Body).Decode(&body) != nil {
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		uploads[body.Name] = body.Content
+		mu.Unlock()
+		if _, err := pool.Exec(r.Context(), `with document as (insert into public.artifacts values (gen_random_uuid(), 'SRC/' || $1) returning id),
+			version as (insert into public.artifact_versions (artifact_id, number, markdown) select id, 1, $2 from document)
+			insert into public.doc_updates (artifact_id, version, update) select id, 1, convert_to($2, 'UTF8') from document`, body.Name, body.Content); err != nil {
+			t.Errorf("store the upload of %s: %v", body.Name, err)
+		}
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{}`)
+	}))
+	defer srv.Close()
+
+	shapes := []seedShape{{Key: "PRJA-1", Artifacts: []seedArtifact{
+		{Name: "doc-1", Filename: "doc-1.md", Kind: "doc", Primary: true, Versions: 2, Bytes: 1000, TextTarget: true},
+		{Name: "doc-2", Filename: "doc-2.md", Kind: "doc", Versions: 1, Bytes: 500, TextTarget: true},
+	}}}
+	newest := []writesBlock{{Type: "requirement", Bytes: 120}, {Type: "requirement", Bytes: 140}, {Type: "ask", Bytes: 150}, {Type: "paragraph", Bytes: 300}, {Type: "ask", Bytes: 150}}
+	writes := writesFile{
+		Coverage: []writesCoverage{{Issue: "PRJA-1", Requirements: []writesRequirement{{Checks: 1, TextBytes: 30}, {Checks: 1, TextBytes: 45}}}},
+		Documents: []writesDocument{
+			{Artifact: "doc-1", OwnerKind: "issue", Owner: "PRJA-1", Newest: writesText{Number: 2, Bytes: 860, Blocks: newest},
+				Live: writesLive{Matches: "none", Bytes: 1110, Blocks: append(slices.Clone(newest), writesBlock{Type: "ask", Bytes: 150})}},
+			{Artifact: "doc-2", OwnerKind: "issue", Owner: "PRJA-1", Newest: writesText{Number: 1, Bytes: 400, Blocks: []writesBlock{{Type: "ask", Bytes: 400}}},
+				Live: writesLive{Matches: "none", Bytes: 400, Blocks: []writesBlock{{Type: "requirement", Bytes: 150}, {Type: "ask", Bytes: 250}}}},
+		}}
+	w := &issueReadsWriter{api: newAPI(srv.URL, "token", 1), pool: pool, shapes: shapes, writes: writes,
+		artifacts: shapeArtifacts(shapes), ids: map[artifactRef]string{}, counts: map[string]int{},
+		asked: []askedDocument{
+			{ref: artifactRef{"issue", "PRJA-1", "doc-1"}, id: spec, blocks: []string{"t3", "t5"}},
+			{ref: artifactRef{"issue", "PRJA-1", "doc-2"}, id: notes, blocks: []string{"t2"}},
+		}}
+	if err := w.resolveIDs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.writeLive(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	requirements := func(markdown string) (ids []string, sizes []int) {
+		t.Helper()
+		doc, err := pmdoc.Parse(markdown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, block := range doc.Children {
+			if block.Type == "requirement" {
+				id, _ := block.Attrs[pmdoc.BlockIDAttr].(string)
+				ids = append(ids, id)
+			}
+		}
+		for _, text := range requirementTexts(t, markdown) {
+			sizes = append(sizes, len(text))
+		}
+		return ids, sizes
+	}
+	if ids, sizes := requirements(uploads["live-prja-1-doc-1"]); !slices.Equal(ids, []string{"r1", "r2"}) || !slices.Equal(sizes, []int{30, 45}) {
+		t.Errorf("the spec's live text names the requirements %q of %v bytes, want r1 and r2 of 30 and 45", ids, sizes)
+	}
+	ids, _ := requirements(uploads["live-prja-1-doc-2"])
+	if !slices.Equal(ids, []string{"l1"}) {
+		t.Errorf("doc-2's live text, no spec's, names the requirements %q, want l1", ids)
+	}
+	t.Logf("negative control, the live text of a document that is no spec: its requirement block is %q", ids)
+
+	asks := map[string]string{}
+	rows, err := pool.Query(ctx, `select a.ref_key || '#' || k.block_id, k.state from public.asks k join public.artifacts a on a.id = k.block_artifact_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var block, state string
+	if _, err := pgx.ForEachRow(rows, []any{&block, &state}, func() error { asks[block] = state; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"PRJA-1/doc-1#l3": "answered", "PRJA-1/doc-1#l5": "resolved", "PRJA-1/doc-2#l2": "open"}
+	if !maps.Equal(asks, want) {
+		t.Errorf("the asks are %v, want %v: each live ask block, in document order, the ask of the newest's at its place", asks, want)
+	}
+	for name, count := range map[string]int{
+		"live texts' ask blocks given the newest's asks":            3,
+		"live texts' ask blocks past the newest's asks (unindexed)": 1,
+		"live states stored directly (none)":                        2,
+	} {
+		if w.counts[name] != count {
+			t.Errorf("the writes count %d %s, want %d", w.counts[name], name, count)
+		}
+	}
+}
+
+// TestTheLiveAsksMoveUnderTheUniqueIndex holds liveAsks to asks_block_id_unique, one ask of a
+// block of a document: two asks that trade their blocks (the newest's b1 and b2 the live text's
+// b2 and b1) move in one transaction, each to the other's block, where one update would meet the
+// other's row. Its negative control is a live ask block another ask of the document already
+// names: the move fails, naming the live text's ask blocks, and leaves every ask where it was.
+func TestTheLiveAsksMoveUnderTheUniqueIndex(t *testing.T) {
+	pool := loopTestDB(t)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, issueReadsWritesSchemaDDL); err != nil {
+		t.Fatal(err)
+	}
+	const document = "4d4d4d4d-0000-4000-8000-000000000001"
+	for _, statement := range []string{
+		`insert into public.artifacts values ($1, 'PRJA-1/doc-1')`,
+		`insert into public.asks (block_artifact_id, block_id, options, state, answer) values
+			($1, 'b1', '[]', 'answered', '{}'), ($1, 'b2', '[]', 'open', null), ($1, 'b9', '[]', 'open', null)`,
+	} {
+		if _, err := pool.Exec(ctx, statement, document); err != nil {
+			t.Fatal(err)
+		}
+	}
+	states := func() map[string]string {
+		t.Helper()
+		rows, err := pool.Query(ctx, `select block_id, state from public.asks where block_artifact_id = $1`, document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := map[string]string{}
+		var block, state string
+		if _, err := pgx.ForEachRow(rows, []any{&block, &state}, func() error { held[block] = state; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	w := &issueReadsWriter{pool: pool, counts: map[string]int{}}
+	d := askedDocument{ref: artifactRef{"issue", "PRJA-1", "doc-1"}, id: document, blocks: []string{"b1", "b2"}}
+	if err := w.liveAsks(ctx, d, []string{"b2", "b1"}); err != nil {
+		t.Fatalf("the asks of b1 and b2 moved to b2 and b1 = %v, want them moved", err)
+	}
+	traded := map[string]string{"b1": "open", "b2": "answered", "b9": "open"}
+	if got := states(); !maps.Equal(got, traded) {
+		t.Errorf("after the trade the asks are %v, want %v", got, traded)
+	}
+	err := w.liveAsks(ctx, askedDocument{ref: d.ref, id: document, blocks: []string{"b1"}}, []string{"b9"})
+	if err == nil || !strings.Contains(err.Error(), "live text's ask blocks") {
+		t.Fatalf("the ask of b1 moved to b9, which another ask names = %v, want a failure", err)
+	}
+	t.Logf("negative control, a live ask block another ask names: %v", err)
+	if got := states(); !maps.Equal(got, traded) {
+		t.Errorf("after the failed move the asks are %v, want them where they were, %v", got, traded)
+	}
+}
+
+// TestTheStepsWritesSendTheAnswersAndTheRating holds writeSteps to what the capture records of a
+// step beside its row (captureSteps), against a stub of the daemon's routes that records each
+// write: a step's answers go in its step write as captured, each model's placeholder and calls
+// (answers [] for a run whose agent made no call, and none for a step production answered null);
+// a rated retro's rating goes through the rating route (api's putIssueStepRating) with a reason
+// of words of its rating_reason's size, at most the reason's limit (2,000), and an unrated step
+// sends no rating. Its negative control is a stack that refuses the rating: the step fails naming
+// the rating of the step.
+func TestTheStepsWritesSendTheAnswersAndTheRating(t *testing.T) {
+	t.Parallel()
+	type sent struct {
+		path string
+		body map[string]json.RawMessage
+	}
+	steps := writesSteps{Issue: "PRJA-1", Tasks: []writesTask{{Task: "task-1", Planned: []string{"implementation", "retro"}, Steps: []writesStep{
+		{Step: 1, Kind: "step", Role: "implementation", Type: "implementation", Generation: 1, Answers: &[]writesAnswer{{Model: "model-2", Calls: 3}, {Model: "model-3", Calls: 1}}},
+		{Step: 2, Kind: "retro", Role: "retro", Generation: 1, Answers: &[]writesAnswer{}, Rating: new(4), RatingReason: &writesBytes{Bytes: 37}},
+		{Step: 2, Kind: "retro", Role: "retro", Generation: 1, Rating: new(2), RatingReason: &writesBytes{Bytes: 2500}},
+		{Step: 1, Kind: "step", Role: "implementation", Generation: 1},
+	}}}}
+	for _, refuse := range []bool{false, true} {
+		var mu sync.Mutex
+		var writes []sent
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]json.RawMessage
+			if r.Method != http.MethodPut || json.NewDecoder(r.Body).Decode(&body) != nil {
+				http.NotFound(w, r)
+				return
+			}
+			mu.Lock()
+			writes = append(writes, sent{r.URL.Path, body})
+			mu.Unlock()
+			if refuse && strings.HasSuffix(r.URL.Path, "/rating") {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"code":"STEP_INPUT","error":"rating is the rating a retro gives its plan"}`)
+				return
+			}
+			fmt.Fprint(w, `{}`)
+		}))
+		w := &issueReadsWriter{api: newAPI(srv.URL, "token", 1), writes: writesFile{Steps: []writesSteps{steps}}, counts: map[string]int{}}
+		err := w.writeSteps(context.Background())
+		srv.Close()
+		if refuse {
+			if err == nil || !strings.Contains(err.Error(), "the rating of step 2 of task task-1 of PRJA-1: 400") {
+				t.Fatalf("the steps writes against a stack that refuses the rating = %v, want the rating's failure", err)
+			}
+			t.Logf("negative control, a stack that refuses the rating: %v", err)
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rows, ratings []sent
+		for _, s := range writes {
+			switch {
+			case strings.HasSuffix(s.path, "/rating"):
+				ratings = append(ratings, s)
+			case strings.Contains(s.path, "/steps/"):
+				rows = append(rows, s)
+			}
+		}
+		if len(rows) != 4 || len(ratings) != 2 {
+			t.Fatalf("the writes sent %d step writes and %d ratings, want 4 and 2: %v", len(rows), len(ratings), writes)
+		}
+		for index, want := range []string{`[{"calls":3,"model":"model-2"},{"calls":1,"model":"model-3"}]`, `[]`, "", ""} {
+			if got := string(rows[index].body["answers"]); compactJSON(t, got) != want {
+				t.Errorf("step write %d sends the answers %s, want %s", index+1, got, want)
+			}
+		}
+		for index, want := range []struct {
+			rating, reason int
+		}{{4, 37}, {2, 2000}} {
+			var rating int
+			var reason string
+			if json.Unmarshal(ratings[index].body["rating"], &rating) != nil || json.Unmarshal(ratings[index].body["rating_reason"], &reason) != nil ||
+				rating != want.rating || len(reason) != want.reason || strings.TrimSpace(reason) == "" || ratings[index].path != rows[index+1].path+"/rating" {
+				t.Errorf("rating %d is %s of a reason of %d bytes at %s, want %d of %d bytes at %s/rating", index+1, ratings[index].body["rating"], len(reason),
+					ratings[index].path, want.rating, want.reason, rows[index+1].path)
+			}
+		}
+		if w.counts["step ratings written"] != 2 {
+			t.Errorf("the writes count %d step ratings written, want 2", w.counts["step ratings written"])
+		}
+	}
+}
+
+// compactJSON is raw compacted with its object keys sorted, "" for none, for comparing bodies.
+func compactJSON(t *testing.T, raw string) string {
+	t.Helper()
+	if raw == "" {
+		return ""
+	}
+	var v any
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		t.Fatal(err)
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
 }
