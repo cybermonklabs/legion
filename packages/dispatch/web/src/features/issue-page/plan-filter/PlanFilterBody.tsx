@@ -2,15 +2,9 @@ import { useQueries } from "@tanstack/react-query";
 import { type ComponentProps, type ReactNode, useId, useMemo, useState } from "react";
 
 import { artifactBlocksQuery } from "../../../api/queries";
-
-import {
-  pageControlHeight,
-  pageControlHitArea,
-  pageHairBorder,
-  pagePaperBg,
-  textMutedOnCanvas,
-} from "../../../theme/classes";
-import { focusVisibleRing, pageInkFill, pageMutedText } from "../../../theme/shell-classes";
+import { Chip, ChipSegments } from "../../../components/Chip";
+import { textMutedOnCanvas } from "../../../theme/classes";
+import { pageMutedText } from "../../../theme/shell-classes";
 import { PublishedReferenceNames, type PublishedReferences } from "../../refs/reference-names";
 import {
   type HeadingGroups,
@@ -339,7 +333,8 @@ export function PlanFilterBody({
  * The view's header (design part 5.5): how many steps the view draws and how many steps the
  * plan's longest chain holds, each a step that needs the one before it, a cycle counted as one -
  * "33 steps · longest chain 13" - and the switch between the chart and the ordered steps, one
- * control of two parts: each part a control of the page's height with its hit area by touch
+ * control of two parts: the shared chip's segmented shape (`ChipSegments`, `Chip`'s
+ * `pageShape="segment"`), each part a control of the page's height with its hit area by touch
  * (design part 4), side by side in one frame. It scrolls away with the page.
  */
 function PlanHeader({
@@ -356,10 +351,6 @@ function PlanHeader({
   /** Whether the ordered steps are drawn, rather than the chart. */
   stepsShown: boolean;
 }): ReactNode {
-  const part = (pressed: boolean): string =>
-    `inline-flex items-center rounded-full px-3 text-sm leading-5 font-semibold ${pageControlHeight} ${pageControlHitArea} ${focusVisibleRing} ${
-      pressed ? pageInkFill : pageMutedText
-    }`;
   return (
     <div
       className={`mb-3 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 text-sm leading-5 ${pageMutedText}`}
@@ -372,34 +363,24 @@ function PlanHeader({
         <span {...pageChrome}>·</span> <span {...pageChrome}>{PLAN_WORDS.longest_chain}</span>{" "}
         <span {...authorText}>{chain.toLocaleString()}</span>
       </p>
-      {/* biome-ignore lint/a11y/useSemanticElements: two toggles of one control; a fieldset would draw a frame of its own over the control's. */}
-      <div
-        aria-label={PRESET_NAMES.plan}
-        className={`inline-flex shrink-0 rounded-full border ${pageHairBorder} ${pagePaperBg}`}
-        data-plan-switch=""
-        role="group"
-      >
-        <button
-          aria-pressed={!stepsShown}
-          className={part(!stepsShown)}
-          data-plan-view="chart"
+      <ChipSegments aria-label={PRESET_NAMES.plan} hooks={{ "data-plan-switch": "" }}>
+        <Chip
+          hooks={{ ...pageChrome, "data-plan-view": "chart" }}
           onClick={() => onShow(false)}
-          type="button"
-          {...pageChrome}
+          pageShape="segment"
+          selected={!stepsShown}
         >
           {PLAN_WORDS.chart}
-        </button>
-        <button
-          aria-pressed={stepsShown}
-          className={part(stepsShown)}
-          data-plan-view="steps"
+        </Chip>
+        <Chip
+          hooks={{ ...pageChrome, "data-plan-view": "steps" }}
           onClick={() => onShow(true)}
-          type="button"
-          {...pageChrome}
+          pageShape="segment"
+          selected={stepsShown}
         >
           {PLAN_WORDS.steps}
-        </button>
-      </div>
+        </Chip>
+      </ChipSegments>
     </div>
   );
 }
