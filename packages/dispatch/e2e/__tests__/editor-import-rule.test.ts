@@ -202,6 +202,22 @@ for (const [path, text] of [
   );
 }
 
+// `bun run lint` names each file it refuses. Biome prints 20 diagnostics unless it is told
+// otherwise, and in the real tree its warnings fill that budget before an error is printed: the
+// run counts the error ("Found 3 errors") and names no file for it. One forbidden import in each
+// of more files than that budget stands for any tree whose warnings fill it.
+test(
+  "bun run lint names every file that holds a forbidden import, past Biome's default diagnostic limit",
+  async () => {
+    const planted = Array.from({ length: 21 }, (_, index) => `features/refs/_probe_${index}.ts`);
+    const tree = lintTree(Object.fromEntries(planted.map((path) => [path, 'import "yjs";\n'])));
+    const { output, status } = await run(tree, [process.execPath, "run", "lint"]);
+    expect(status).not.toBe(0);
+    expect(planted.filter((path) => !output.includes(`web/src/${path}:1:`))).toEqual([]);
+  },
+  rowLimit("short")
+);
+
 /** Whether `name` is one of the editor stack's packages. */
 function isEditorLibrary(name: string): boolean {
   return /^(?:prosemirror-|yjs$|y-prosemirror$|y-protocols$|@milkdown\/|@hocuspocus\/)/.test(name);
