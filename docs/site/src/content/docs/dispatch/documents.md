@@ -22,6 +22,7 @@ If the reference picker shows a highlighted result, `Tab` and `Shift+Tab` insert
 Put the caret in a list item's paragraph, or select text that includes list items.
 You can select items across nested lists or separate lists, including with `Ctrl+A` (`Command+A` on a Mac).
 Each selected item moves one level where it can, and its children move with it.
+An empty item is included if the selection starts or ends inside it.
 Text outside the list items stays unchanged.
 `Tab` moves the items under the item above them unless the move would exceed the document's nesting limit.
 `Shift+Tab` moves nested items out one level, just after their parent item.

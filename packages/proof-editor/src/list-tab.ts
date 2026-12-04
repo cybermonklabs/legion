@@ -68,7 +68,16 @@ function touchesParagraph(item: Node, pos: number, from: number, to: number): bo
   for (let index = 0; index < item.childCount && pos < to; index++) {
     const block = item.child(index);
     const end = pos + block.nodeSize;
-    if (block.type.name === "paragraph" && from < end - 1 && pos + 1 < to) return true;
+    if (block.type.name === "paragraph") {
+      const contentStart = pos + 1;
+      const contentEnd = end - 1;
+      // An empty paragraph has one caret position and no content to overlap.
+      const selected =
+        contentStart === contentEnd
+          ? from <= contentStart && contentStart <= to
+          : from < contentEnd && contentStart < to;
+      if (selected) return true;
+    }
     pos = end;
   }
   return false;
