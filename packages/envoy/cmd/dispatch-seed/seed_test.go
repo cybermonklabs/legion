@@ -760,11 +760,17 @@ func assertSearchTableHoldsEveryItem(t *testing.T, database *store.Store) {
 // of an item no row holds, or a second of an issue, would be one the filler events started of
 // nothing that happened to the item.
 //
+// The fill's statements run under fillStatementBound in place of the production bound of 10 s
+// and 1 s more for each MB (store.Store.TextVersionsStatementBound): this check holds what the fill
+// reads and writes, not how long a batch's insert takes, which a loaded machine stretches past
+// 10 s with nothing wrong.
+//
 // Negative control: with the filler turns' types put back to `issue.created`, `issue.updated`,
 // `comment.created`, `message.created` and `artifact.version.created`, every filler event carrying
 // `{"seeded":true}`, the fill stops at event 1, whose payload has no title.
 func assertKeywordFillReadsTheLog(t *testing.T, database *store.Store) {
 	t.Helper()
+	database.TextVersionsStatementBound = fillStatementBound
 	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool)); err != nil {
 		t.Fatalf("the keyword fill refused the seeded log: %v", err)
 	}
@@ -798,6 +804,11 @@ func assertKeywordFillReadsTheLog(t *testing.T, database *store.Store) {
 	}
 	t.Logf("the keyword fill read all %d events and wrote %d versions", newest, versions)
 }
+
+// fillStatementBound is the statement_timeout of the keyword fill's statements in
+// assertKeywordFillReadsTheLog: a day, past any run, so the test binary's deadline is the fill's
+// one bound.
+const fillStatementBound = 24 * time.Hour
 
 // assertEventCountersMatch holds every event owner's last_seq to the highest seq it carries, and
 // every project's next_number above its highest issue number. events/broker.go's Append inserts

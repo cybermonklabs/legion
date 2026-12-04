@@ -118,7 +118,7 @@ func (f *filler) rereadBatch(ctx context.Context, tx pgx.Tx, started time.Time, 
 		result.first = read[0].ID
 	}
 	raise := unreadable == nil && whole && end
-	if _, err := tx.Exec(ctx, batchStatementQuery, statementTimeout(result.bytes)); err != nil {
+	if _, err := tx.Exec(ctx, batchStatementQuery, f.statementTimeout(result.bytes)); err != nil {
 		return batchResult{}, fmt.Errorf("keyword fill: bound the re-read's statements: %w", err)
 	}
 	if err := writeRedone(ctx, tx, got.redone); err != nil {

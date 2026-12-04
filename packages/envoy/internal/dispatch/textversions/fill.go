@@ -1,6 +1,7 @@
 package textversions
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -79,7 +80,9 @@ const (
 // An event whose payload the rules cannot read stops it, with the rows of the events before that
 // one written and an error that names it.
 func FillToHorizon(ctx context.Context, db *store.Store, horizon *events.Horizon) error {
-	return newFiller(db.Pool, horizon, clock.Real(), db.TextVersionsReachMargin).toHorizon(ctx)
+	fill := newFiller(db.Pool, horizon, clock.Real(), db.TextVersionsReachMargin)
+	fill.statementBound = db.TextVersionsStatementBound
+	return fill.toHorizon(ctx)
 }
 
 // txBeginner is what the fill needs of a pool: transactions. *store.Pool, the shared pool
@@ -114,6 +117,10 @@ type filler struct {
 	// reachMargin is the margin each batch computes the reach with
 	// (store.ComputeTextVersionsReach); zero is the store's 1 s.
 	reachMargin time.Duration
+	// statementBound, when above zero, is the statement_timeout of every statement of a batch in
+	// place of statementTimeout's: FillToHorizon sets the store's TextVersionsStatementBound,
+	// which only a test sets. Zero, as newFiller and Run leave it, is statementTimeout's.
+	statementBound time.Duration
 	// rules is the rules the fill decides by: this build's (currentRules), or in a test a lower
 	// version's, standing for a fill of an earlier build.
 	rules *ruleSet
@@ -420,7 +427,7 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 		return batchResult{}, fmt.Errorf("keyword fill: begin a batch: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, batchBoundsQuery, statementTimeout(0)); err != nil {
+	if _, err := tx.Exec(ctx, batchBoundsQuery, f.statementTimeout(0)); err != nil {
 		return batchResult{}, fmt.Errorf("keyword fill: bound the batch: %w", err)
 	}
 	cursor, cursorAt, stored, storedRules, err := f.lockCursor(ctx, tx)
@@ -471,7 +478,7 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	unreadable := err
 	read = read[:n]
 	if got.Bytes > 0 {
-		if _, err := tx.Exec(ctx, batchStatementQuery, statementTimeout(got.Bytes)); err != nil {
+		if _, err := tx.Exec(ctx, batchStatementQuery, f.statementTimeout(got.Bytes)); err != nil {
 			return batchResult{}, fmt.Errorf("keyword fill: bound the batch's statements: %w", err)
 		}
 	}
@@ -627,10 +634,11 @@ func (f *filler) holderArg() any {
 }
 
 // statementTimeout is the statement_timeout of a batch that counts bytes of text against its
-// bound (batchBytes): 10 s and 1 s more for each MB, as set_config takes it.
-func statementTimeout(bytes int64) string {
+// bound (batchBytes): 10 s and 1 s more for each MB, as set_config takes it, or the filler's
+// statementBound where a test set one.
+func (f *filler) statementTimeout(bytes int64) string {
 	const mb = 1 << 20
-	timeout := batchStatementBase + time.Duration((bytes+mb-1)/mb)*batchStatementPerMB
+	timeout := cmp.Or(f.statementBound, batchStatementBase+time.Duration((bytes+mb-1)/mb)*batchStatementPerMB)
 	return fmt.Sprintf("%dms", timeout.Milliseconds())
 }
 
