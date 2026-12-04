@@ -696,12 +696,21 @@ func (g *sessionsRuntime) Resume(ctx context.Context, prev *runtime.Locator, spe
 // writeBasePrompts writes the base commit's role prompt files over the snapshot below stateDir:
 // its roles/ over prompts/shared/ and its go/ over prompts/go/. A snapshot file the base commit
 // holds no copy of is left out, removed from the snapshot and named on a line of its own: a pane
-// that reads it then fails loudly, so no pane runs a prompt of neither commit. A base copy that
-// exists but cannot be read, or any other stat error, fails the arm.
+// that reads it then fails loudly, so no pane runs a prompt of neither commit. Where the base
+// commit holds the owners' part as the one file go/architect-common.md and no file of ownersParts,
+// which the head splits it into, the base's bytes are written to the first file of ownersParts and
+// each later one is written empty, so the owners' part composes to the base commit's text byte for
+// byte (runtime.ComposePrompt joins the parts with nothing between them). A base copy that exists
+// but cannot be read, or any other stat error, fails the arm.
 func (s *sessionsLive) writeBasePrompts(stateDir string) error {
+	base := filepath.Join(s.base, "packages", "daemon", "internal", "prompts")
+	owners, oneFile, err := baseOwnersPart(base)
+	if err != nil {
+		return err
+	}
 	written, differ, left := 0, 0, 0
 	for _, pair := range [][2]string{{"roles", "shared"}, {"go", "go"}} {
-		from := filepath.Join(s.base, "packages", "daemon", "internal", "prompts", pair[0])
+		from := filepath.Join(base, pair[0])
 		to := filepath.Join(stateDir, "prompts", pair[1])
 		if err := filepath.WalkDir(to, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil || entry.IsDir() {
@@ -713,6 +722,12 @@ func (s *sessionsLive) writeBasePrompts(stateDir string) error {
 			}
 			_, err = os.Stat(filepath.Join(from, rel))
 			if errors.Is(err, fs.ErrNotExist) {
+				if i := slices.Index(ownersParts, filepath.ToSlash(filepath.Join(pair[1], rel))); oneFile && i >= 0 {
+					if i > 0 {
+						return os.WriteFile(path, nil, 0o600)
+					}
+					return os.WriteFile(path, owners, 0o600)
+				}
 				if err := os.Remove(path); err != nil {
 					return err
 				}
@@ -753,7 +768,35 @@ func (s *sessionsLive) writeBasePrompts(stateDir string) error {
 			return err
 		}
 	}
+	if oneFile {
+		fmt.Printf("   the base arm: the base commit %s holds the owners' part as the one file go/architect-common.md: its bytes are written to prompts/%s and the %d later files of the owners' part empty, so the owners' part composes to the base commit's text\n",
+			s.baseCommit, ownersParts[0], len(ownersParts)-1)
+	}
 	fmt.Printf("   the base arm: %d prompt files of %s written over the snapshot below %s, %d of them unlike the head's, and %d of the head's left out\n",
 		written, s.baseCommit, stateDir, differ, left)
 	return nil
+}
+
+// baseOwnersPart is the bytes of base's go/architect-common.md, base being the base commit's
+// internal/prompts, and true, where base holds the owners' part as that one file and no file of
+// ownersParts; elsewhere it is nil and false. A read error other than a file's absence fails the
+// arm.
+func baseOwnersPart(base string) ([]byte, bool, error) {
+	for _, part := range ownersParts {
+		_, err := os.Stat(filepath.Join(base, filepath.FromSlash(part)))
+		if err == nil {
+			return nil, false, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return nil, false, fmt.Errorf("the base commit's copy of %s cannot be read: %w", part, err)
+		}
+	}
+	body, err := os.ReadFile(filepath.Join(base, "go", "architect-common.md"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("the base commit's copy of go/architect-common.md cannot be read: %w", err)
+	}
+	return body, true, nil
 }

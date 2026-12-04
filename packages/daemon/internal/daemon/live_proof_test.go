@@ -71,9 +71,10 @@ type composedRole struct {
 // composer's snapshot that prompts.Composer.Compose gives that role, in its order, as paths below
 // the state directory's prompts/: at boot prompts.New writes shared/ from the role prompts the
 // daemon embeds, and go/ from the daemon's own parts. It is this package's one copy of the
-// composer's lists. role_prompt_rule_live_test.go reads its three roles from it, and
-// conflict_merger_live_test.go its merger; the unit tests of internal/prompts hold the composer to
-// their own.
+// composer's lists. role_prompt_rule_live_test.go reads its three roles from it,
+// conflict_merger_live_test.go its merger, and supervision_test.go its root architect. The unit
+// tests of internal/prompts read the owners' part from the composer's own ownersParts, so this
+// package's ownersParts is the one copy of that list independent of the composer.
 var composedParts = map[composedRole][]string{
 	{claim.RoleArchitect, true}:  slices.Concat([]string{"shared/architect-root.md", "go/architect-root.md"}, ownersParts),
 	{claim.RoleArchitect, false}: slices.Concat([]string{"shared/architect.md", "go/architect.md"}, ownersParts),
@@ -83,8 +84,9 @@ var composedParts = map[composedRole][]string{
 
 // ownersParts is the owners' part every owner composes, the composer's ownersParts in its order, as
 // paths below the state directory's prompts/: the architect's composition in composedParts ends
-// with it, and so does TestRunLaunchesTheComposedGoRolePromptWhenSpawnHasNoPromptFile's. It is
-// this package's one copy of that list.
+// with it, and the base arm's writeBasePrompts, where the base commit holds the owners' part as the
+// one file go/architect-common.md, writes that file's text to the first of these files and each
+// later one empty. It is this package's one copy of that list.
 var ownersParts = []string{
 	"go/architect-common-plan.md",
 	"go/architect-common-stop-task.md",

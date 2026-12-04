@@ -2,6 +2,7 @@ package prompts
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -200,6 +201,25 @@ func TestASubOwnersPromptIsAnOwnersPart(t *testing.T) {
 				t.Errorf("ComposeSubOwner(%q) = %q, %v; want an error that names the role", role, parts.RolePromptPaths, err)
 			}
 		})
+	}
+}
+
+// Every file of the owners' part the daemon embeds (go/architect-common-*.md) is an entry of
+// ownersParts, and every entry of ownersParts is such a file. A topic file embedded but left out of
+// ownersParts would drop its text from every owner's prompt with every other test passing, since
+// each of them reads the owners' part from ownersParts.
+func TestOwnersPartsIsEveryEmbeddedFileOfTheOwnersPart(t *testing.T) {
+	embedded, err := fs.Glob(goParts, "go/architect-common-*.md")
+	if err != nil {
+		t.Fatalf("glob the embedded files of the owners' part: %v", err)
+	}
+	listed := make([]string, len(ownersParts))
+	for i, part := range ownersParts {
+		listed[i] = "go/" + part
+	}
+	slices.Sort(listed)
+	if !slices.Equal(embedded, listed) {
+		t.Errorf("the embedded files go/architect-common-*.md are %q, and ownersParts, sorted, names %q", embedded, listed)
 	}
 }
 
