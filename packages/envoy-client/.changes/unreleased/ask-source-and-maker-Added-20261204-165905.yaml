@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A read at a past time (`--as-of`) names three more parts in its `Left out at` line where
+  Dispatch leaves them out of an answer: "the merged pull requests" of an issue, since Dispatch
+  keeps only the present state of each pull request; "how the person an ask waits on was reached",
+  where the records at that time do not give the project's default assignee; and "the step run
+  that each agent session's write was made in", since the step records keep no history.
+time: 2026-12-04T16:59:05Z
+custom:
+    Issue: ask-source-and-maker

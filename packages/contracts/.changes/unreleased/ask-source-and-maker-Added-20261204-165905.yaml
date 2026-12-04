@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `dispatch-openapi.json` and `dispatch-openapi-v2.json`, and the types that `bun run gen:api`
+  renders from them, declare the new optional members of Dispatch's answers: `waiting_on_source`
+  (`asked_of`, `assignee`, `default_assignee` or `none`) on every ask shape that carries
+  `waiting_on_person`; `run` (`ActorRun`: `id`, `issue` and an optional `model`) on `Actor`;
+  `changed_by` on `Decision`; and, in `/api/v1` alone, `merge_commit` and `merger`
+  (`IssuePullRequestMerger`: `login`, `bot` and an optional `session`) on `IssuePullRequest`, and
+  `merged_pull_requests` on `IssueDetails`. No Zod schema gains a member, because Dispatch writes
+  none of them on an event payload: `AskSchema` and `ActorSchema` read what they read before, and
+  the strict `ActorSchema` refuses an actor that carries a `run`.
+time: 2026-12-04T16:59:05Z
+custom:
+    Issue: ask-source-and-maker

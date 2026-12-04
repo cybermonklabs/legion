@@ -120,18 +120,45 @@ const FIELD_DIFFERENCES = SPELLED_TWICE.map(({ name, declaredName, schema }) =>
   fieldDifferences(name, declaredName, schema)
 );
 
-/** The one pair whose two spellings do not agree, and whose differences the counted rules carry.
- *  A row cannot both assert that a pair agrees and excuse a difference it has, and a row that
- *  stepped aside whenever it found one would never red at all, so the pair is named here and
- *  every other pair keeps a row that reds under its own name. */
-const COUNTED_PAIR = "Ask";
+/**
+ * The pairs whose two spellings do not agree, and whose differences the counted rules carry. A
+ * row cannot both assert that a pair agrees and excuse a difference it has, and a row that
+ * stepped aside whenever it found one would never red at all, so each pair is named here and
+ * every other pair keeps a row that reds under its own name.
+ *
+ * The two are not carried alike. `Ask` has no row of its own in either half of this file: the
+ * counts carry what its spellings differ in, its fields here and the absence of one of them
+ * below (`COUNTED_FOR_ABSENCE`). `Actor` differs in one field name alone, so it keeps a row in
+ * both halves: the one here asserts the whole of what its spellings differ in
+ * (`ACTOR_FIELD_DIFFERENCES`), and the one below is the row every other pair has.
+ */
+const COUNTED_PAIRS = ["Actor", "Ask"];
+
+/** The counted pair whose spellings also disagree about which fields may be absent, so it has
+ *  no row in that half either: `REQUIRED_OF_AN_OPTIONAL` carries it. */
+const COUNTED_FOR_ABSENCE = "Ask";
 
 /**
- * How many fields of a paired shape one spelling knows and the other does not. All four are
- * `Ask`'s, and they are not drift: `AskSchema` is the reading of several ask answers at once, so
- * it declares `issue`, `document` and `last_reply`, which the document carries on the inbox and
- * open-ask rows rather than on the ask row, and it leaves out `waiting_on_person`, which the
- * server resolves at read time and writes on no payload.
+ * The whole of what `Actor`'s two spellings differ in: `run`, the step run an agent session's
+ * write was made in, which the document declares and `ActorSchema` does not. It is not drift. The
+ * server binds a run to an actor when it answers a read: no write stores one and no event payload
+ * carries one, so no payload on the bus holds one, and `ActorSchema`, the strict reading of those
+ * payloads, declares none.
+ *
+ * It is a list where the rule below is a count, because it must stay this one name: a second
+ * field the document declares on `Actor`, a field `ActorSchema` alone declares, and `run` joining
+ * the schema each change the set, and `Actor`'s row then reds with the set it measured.
+ */
+const ACTOR_FIELD_DIFFERENCES = ["Actor.run (document)"];
+
+/**
+ * How many fields of a paired shape one spelling knows and the other does not. Five are `Ask`'s
+ * and one is `Actor`'s, and they are not drift. `AskSchema` is the reading of several ask answers
+ * at once, so it declares `issue`, `document` and `last_reply`, which the document carries on the
+ * inbox and open-ask rows rather than on the ask row, and it leaves out `waiting_on_person` and
+ * `waiting_on_source`, the person an ask waits on and the step that gave that person, which the
+ * server resolves at read time and writes on no payload. `ActorSchema` leaves out `run`, which
+ * the server binds at read time and writes on no payload either (`ACTOR_FIELD_DIFFERENCES`).
  *
  * It is a count rather than a list for the reason the counts below are, and it carries the same
  * edge: a number is blind to a swap, so one field excused here and another drifting in passes it,
@@ -139,7 +166,7 @@ const COUNTED_PAIR = "Ask";
  * count prints the set it measured, each name with the side that knows it, so the red names the
  * shapes, the fields and the direction even though what it asserts is a number.
  */
-const ONE_SIDED_FIELDS = 4;
+const ONE_SIDED_FIELDS = 6;
 
 describe("a shape spelled twice knows the same fields in both spellings", () => {
   test(`${SPELLED_TWICE_COUNT} shapes carry both a schema here and a shape the document declares`, () => {
@@ -151,7 +178,7 @@ describe("a shape spelled twice knows the same fields in both spellings", () => 
   });
 
   for (const { name, declaredName, schema } of SPELLED_TWICE) {
-    if (name === COUNTED_PAIR) continue;
+    if (COUNTED_PAIRS.includes(name)) continue;
     test(name, () => {
       const written = fieldsOf(schema);
       expect(written, `${name}Schema's fields are readable`).toBeDefined();
@@ -162,6 +189,17 @@ describe("a shape spelled twice knows the same fields in both spellings", () => 
       ).toEqual(comparedFields(declaredFields(declaredName) ?? []));
     });
   }
+
+  // Read from the schema and the document's `Actor` themselves, not from the pairing: an
+  // `ActorSchema` that left the pairing would otherwise pass this row with nothing measured.
+  test("Actor", () => {
+    expect(
+      fieldDifferences("Actor", "Actor", contract.ActorSchema),
+      "ActorSchema and the contract's Actor differ in run alone, which the document declares: " +
+        "any other field on one side alone is either dropped by the bus or read from something " +
+        "the server never sends"
+    ).toEqual(ACTOR_FIELD_DIFFERENCES);
+  });
 
   test(`${ONE_SIDED_FIELDS} fields are known to one spelling alone`, () => {
     const oneSided = FIELD_DIFFERENCES.flat();
@@ -296,7 +334,7 @@ const REQUIRED_OF_AN_OPTIONAL = 1;
 
 describe("a shape spelled twice agrees about which fields may be absent", () => {
   for (const [index, { name, declaredName, schema }] of SPELLED_TWICE.entries()) {
-    if (name === COUNTED_PAIR) continue;
+    if (name === COUNTED_FOR_ABSENCE) continue;
     test(name, () => {
       const { refused } = DIFFERENCES[index] ?? optionalityDifferences(name, declaredName, schema);
       expect(
@@ -385,7 +423,7 @@ const HAND_COMPOSITION_DIFFERENCES = HAND_COMPOSITIONS.flatMap(({ name, declared
 /**
  * How many fields of `Ask` and `Message` the bus reads differently from the shape the document
  * declares. Those two are the only names of this split written out by hand - `Omit<XWithTrees,
- * …> & {…}` beside an exact `XSchema` - and nothing else here watches them, since `Ask` is the
+ * …> & {…}` beside an exact `XSchema` - and nothing else here watches them, since `Ask` is a
  * pair the counted rules carry and has no per-shape row.
  *
  * They are not a careless second spelling. Each is the route row with the bus's tolerance taken

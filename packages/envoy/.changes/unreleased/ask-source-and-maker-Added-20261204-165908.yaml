@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  The dashboard says how an ask's person was reached. An ask's card and its Inbox row say one of:
+  named on the ask, handed on by a person, handed back to the issue's assignee by a person,
+  reached as the issue's assignee, or reached as the project's default assignee. The Inbox's
+  Assignee filter gains the value "Reached by a fallback", which lists the asks that name no
+  person themselves.
+
+  The dashboard says who made a document version, a decision and a merge: a person by login, or an
+  agent session by name with its agent mark. A press on the maker shows the session's model, a
+  link to its step run and the evidence: the changes of the version, or the checks of the merged
+  pull request.
+time: 2026-12-04T16:59:08Z
+custom:
+    Issue: ask-source-and-maker

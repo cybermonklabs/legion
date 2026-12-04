@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  The issue read (`GET /api/v1/issues/{key}`) says who merged a pull request. A merged
+  `pull_request` carries `merge_commit`, the commit GitHub made at the merge, and `merger`,
+  `{login, bot}`: the GitHub account that merged it, with `bot` true for an App's account. Where a
+  bot merged and exactly one step run of the issue has the role `merger`, ended `passed`, names
+  its session and holds the merge's time, `merger.session` is that agent session with its `run`.
+  The read also carries `merged_pull_requests`, every merged pull request of the issue in the same
+  shape, the newest merge first. Each member is optional. A merge whose merger Dispatch does not
+  hold carries no `merger`, and a read at a past time (`as_of`) leaves `merged_pull_requests` out,
+  as it leaves `pull_request` out.
+
+  Migration `20261204153310` adds `merged_by`, `merged_by_unreadable_at` and `merged_by_tried_at`
+  to `pull_request_heads`, each nullable with no default, and the table
+  `github_request_allowances`. Its census answers 0. Dispatch stores the merger that a
+  `pull_request` event names. For each merged pull request whose row names none, the merges made
+  before this release among them, the last step of each delivery reconcile pass reads the pull
+  request from GitHub: in one process at a time, at most 20 GitHub requests a minute across every
+  process, until no such row is left. A pull request that GitHub answers with no merger, or that
+  the App can no longer read, is read once and keeps no merger.
+time: 2026-12-04T16:59:07Z
+custom:
+    Issue: ask-source-and-maker

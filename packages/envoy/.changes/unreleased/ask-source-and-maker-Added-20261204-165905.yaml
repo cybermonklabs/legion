@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Each ask that Dispatch answers with `waiting_on_person` carries `waiting_on_source` beside it,
+  the step that gave that person: `asked_of` where the ask itself names the person, `assignee`
+  where the person is the assignee of the ask's issue, `default_assignee` where it is the default
+  assignee of the ask's project, and `none` where no step gave a person. The ask reads of
+  `/api/v1` and `/api/v2`, the Inbox's rows, an issue read's `open_asks`, `GET /api/v1/asks/open`
+  and the answer of each ask write carry it, and no `ask.*` event does. The member is optional. A
+  read at a past time (`as_of`) leaves it out wherever it leaves `waiting_on_person` out, and
+  names it in `Dispatch-As-Of-Absent`.
+time: 2026-12-04T16:59:05Z
+custom:
+    Issue: ask-source-and-maker

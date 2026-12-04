@@ -199,9 +199,11 @@ export const askFields = {
    *  gave it back.
    *
    *  `waiting_on_person` - the person the server resolved the ask to, `asked_of`, else the
-   *  issue's assignee, else the project's default assignee - is deliberately absent: it is
-   *  read-time only, as `waiting_on` is, and this object is the base of the strict payload
-   *  schema, which Dispatch never writes it on. */
+   *  issue's assignee, else the project's default assignee - and `waiting_on_source` - which of
+   *  those three steps gave that person (`asked_of`, `assignee` or `default_assignee`), or `none`
+   *  where no step names one - are deliberately absent: each is read-time only, as `waiting_on`
+   *  is, and this object is the base of the strict payload schema, which Dispatch never writes
+   *  either on. */
   asked_of: z.string().nullable(),
   asked_of_by: z.string().nullable(),
   asked_of_at: z.string().nullable(),
@@ -410,10 +412,10 @@ const inboundAskEventPayloadFields = {
     .nullish(),
   // The three stored fields of a hand-on, as the row carries them: whom the ask waits on, who
   // handed it there and when. A frame retained from before the hand-on existed carries none of
-  // them, so each is read as optional as well as nullable. `waiting_on_person` is deliberately
-  // absent: it is read-time only (the ask row never stores it), as `waiting_on` is, and this
-  // object keeps only the keys it declares, so a payload that somehow carried it would reach no
-  // reader with it.
+  // them, so each is read as optional as well as nullable. `waiting_on_person` and
+  // `waiting_on_source`, the step that gave that person, are deliberately absent: each is
+  // read-time only (the ask row never stores it), as `waiting_on` is, and this object keeps only
+  // the keys it declares, so a payload that somehow carried either would reach no reader with it.
   asked_of: askFields.asked_of.optional(),
   asked_of_by: askFields.asked_of_by.optional(),
   asked_of_at: askFields.asked_of_at.optional(),

@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  An agent session's actor of a write on an issue carries `run`, the step run the write was made
+  in: `{id, issue, model}`, from the one step run of that issue whose record names the session and
+  whose start and end hold the write's time. `model` is left out where the record names none.
+  Dispatch binds the run when it answers a read: it stores none, reads none from a request body
+  and puts none on an event payload. An actor carries no `run` for a person's write, for a write
+  on no issue, while the run is open (its record names no session until it ends), and where no
+  run or more than one holds the write's time. Each answer of `/api/v1` and `/api/v2` that holds
+  such an actor carries it: a version's `authors`, the `author` of an ask, a comment and a
+  message, an event's `actor` and every other. Each decision of
+  `GET /api/v1/issues/{key}/decisions` and `GET /api/v2/issues/{key}/decisions` carries
+  `changed_by`, the authors of the version of its document that last changed it, each with its
+  `run`. Both members are optional.
+
+  An answer under an ETag that holds such an actor (an issue's comment list, the event feeds, the
+  references and the reference targets) gets a new ETag when the run ends. A socket that resumes
+  the events view of `GET /ws/live` is sent each missed event with its actor's `run`. A read at a
+  past time (`as_of`) binds no run, since the step records keep no history, and names each `run`
+  it left out in `Dispatch-As-Of-Absent`.
+time: 2026-12-04T16:59:06Z
+custom:
+    Issue: ask-source-and-maker
