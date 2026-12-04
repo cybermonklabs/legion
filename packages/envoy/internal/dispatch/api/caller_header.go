@@ -38,9 +38,11 @@ type heldCallerKey struct{}
 // nothing again: no second lookup of a personal token or a session, and no DPoP proof presented
 // twice.
 type heldCaller struct {
-	// mu guards every field: a socket's heartbeat resolves its caller again on a goroutine of its
-	// own (whileCallerResolves) beside the handler's, which reads the holder when it answers.
-	mu       sync.Mutex
+	// guard guards every field: a socket's heartbeat resolves its caller again on a goroutine of
+	// its own (whileCallerResolves) beside the handler's, which reads the holder when it answers.
+	// It is not named mu, the name the mention sender's lock-site guard reads as that sender's
+	// mutex (comment_mention_lock_sites_test.go).
+	guard    sync.Mutex
 	resolved bool
 	actor    model.Actor
 	human    bool
@@ -57,9 +59,9 @@ func holdCaller(ctx context.Context, actor model.Actor, human bool) {
 	if held == nil {
 		return
 	}
-	held.mu.Lock()
+	held.guard.Lock()
 	held.resolved, held.actor, held.human = true, actor, human
-	held.mu.Unlock()
+	held.guard.Unlock()
 }
 
 // HoldSignedInPerson records login, the person a request's sign-in resolved, as the caller its
@@ -85,9 +87,9 @@ func signedInPerson(login string) model.Actor {
 func holdLinePerson(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if held, _ := r.Context().Value(heldCallerKey{}).(*heldCaller); held != nil {
-			held.mu.Lock()
+			held.guard.Lock()
 			held.line = r.Context()
-			held.mu.Unlock()
+			held.guard.Unlock()
 		}
 		next(w, r)
 	}
@@ -98,9 +100,9 @@ func holdLinePerson(next http.HandlerFunc) http.HandlerFunc {
 // line names. r is the request as NameCaller was given it, whose Authorization scheme says whether
 // its caller is a broker-issued token (meOf).
 func (held *heldCaller) value(r *http.Request) (string, bool) {
-	held.mu.Lock()
+	held.guard.Lock()
 	actor, human, resolved, line := held.actor, held.human, held.resolved, held.line
-	held.mu.Unlock()
+	held.guard.Unlock()
 	if !resolved && line != nil {
 		if kind, login := accesslog.Caller(line); kind == accesslog.KindUser {
 			actor, human, resolved = signedInPerson(login), true, true
