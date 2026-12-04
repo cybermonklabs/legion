@@ -118,7 +118,11 @@ test("the repository guides hold no raw HTML block, which the checker skips", ()
 test("--write changes none of the repository guides, which the checker accepts", () => {
   // A guide the checker accepts is one `--write` leaves as it is. Each runs on a copy, so a failure
   // leaves the repository as it was.
-  const files = ["packages/envoy/AGENTS.md", "packages/envoy/cmd/dispatch/README.md", ...guideFiles()];
+  const files = [
+    "packages/envoy/AGENTS.md",
+    "packages/envoy/cmd/dispatch/README.md",
+    ...guideFiles(),
+  ];
   const directory = mkdtempSync(join(tmpdir(), "semantic-line-breaks-guides-"));
   try {
     const copies = files.map((file, n) => {
