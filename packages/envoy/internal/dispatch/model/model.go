@@ -141,9 +141,10 @@ type Credential struct {
 	// (ciphertoken.ScopeApprove) beside the project scope person: the token the secrets broker
 	// mints for a person's approve grant, binds to its own pod's key and spends through its proxy,
 	// never released. It acts as its person with ScopePerson and ScopeApprove, never ScopeP0
-	// (brokerApproveOnlyScopes), and Dispatch serves it on the approve list's routes and on
-	// caller-introspection routes, answering it 403 APPROVE_ONLY_TOKEN on every other route
-	// (refuseLimitedToken), before anything else the route does. False for every other credential.
+	// (brokerApproveOnlyScopes), and Dispatch serves it on the routes whose declaration states
+	// ApproveOnly (api's routeDecl.ApproveOnly), their /api/v2 successors and caller-introspection
+	// routes, answering it 403 APPROVE_ONLY_TOKEN on every other route (refuseLimitedToken),
+	// before anything else the route does. False for every other credential.
 	ApproveOnly bool
 	// SignInApprove marks a box sign-in's broker token that holds approve, not the broker's
 	// approve-only proxy token. It cannot create or approve credentials.

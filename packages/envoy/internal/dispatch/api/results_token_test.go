@@ -1,11 +1,12 @@
 // results_token_test.go holds Dispatch to its results list: a results token - one the secrets
 // broker minted from a result entry for one CI run, the scope results alone beside the project
 // scope results, a person, one project and the run - reaches the routes whose declarations state
-// ResultsScope and the caller-introspection routes. Every other row of the table and GET /ws/live
-// answer it 403 RESULTS_ONLY_TOKEN before the route's handler, before the sign-in
-// check and before its Idempotency-Key is read (refuseLimitedToken). The walks send the read-only
-// walks' probes (readOnlyWalkToken.probe) with this token and this list (limitedToken); the
-// read-only token is held to the read class instead (read_only_token_test.go).
+// ResultsScope and the caller-introspection routes. Every other row of the table, every other
+// /api/v2 row among them, and GET /ws/live answer it 403 RESULTS_ONLY_TOKEN before the route's
+// handler, before the sign-in check and before its Idempotency-Key is read (refuseLimitedToken).
+// The walks send the read-only walks' probes (readOnlyWalkToken.probe) with this token and
+// this list (limitedToken); the read-only token is held to the read class instead
+// (read_only_token_test.go).
 package api
 
 import (
@@ -52,9 +53,11 @@ type limitedAnswer struct {
 	code   string
 }
 
-// limitedToken is a broker token Dispatch admits on the routes whose declarations state its
-// mark and on caller-introspection routes. Every other row and GET /ws/live answer 403 before
-// the handler runs. The two walks use a results token, whose mark is apiRoute.ResultsScope.
+// limitedToken is a broker token Dispatch serves on a list of its own, the routes whose
+// declarations state its mark, and on caller-introspection routes. Every other row of both
+// versions and GET /ws/live answer 403 before the handler runs. The two walks take a results
+// token (apiRoute.ResultsScope, a route file's routeDecl.ResultsScope), which refuseLimitedToken
+// holds to its list and the caller-introspection routes.
 type limitedToken struct {
 	// kind names the token in a failure: "a results token".
 	kind string
@@ -81,7 +84,8 @@ func (c *brokerCaller) presentingProbe(t *testing.T, route apiRoute, token strin
 // resultsLimitedToken is the results token as the walks take it: one of project TEST, the
 // project a probe's {key} names, which the seed creates, so the listed row's project check
 // (withinProjectScope) finds the project the token names. The results write answers the mounted
-// walk's probe body, which names actor, 400 RESULT_INPUT. The OpenAPI document answers 200.
+// walk's probe body, which names actor, 400 RESULT_INPUT: the handler's own answer. The OpenAPI
+// document answers 200.
 func resultsLimitedToken() limitedToken {
 	return limitedToken{
 		kind:    "a results token",
@@ -104,8 +108,10 @@ func resultsLimitedToken() limitedToken {
 // walkEveryChainWith builds every row's own chain as register does (routeHandler), with the row's
 // handler replaced by a recorder, and sends each the token with a body and a valid
 // Idempotency-Key. Each caller-introspection route and each route on the token's list runs its
-// handler once and needs an answer in listAnswers. Other routes answer 403 and do not run
-// their handlers. The walk fails if its table of answers and the admitted rows differ.
+// handler once and is a row the walk names an answer for (listAnswers). Other routes answer 403
+// with the token's refusal and never run their handlers. The list or caller-introspection class
+// growing fails the walk until it names the row too, and a row the walk names that no longer
+// states either mark fails it as well.
 // GET /ws/live is walked the same way through its own chain (liveSocketHandler), with the socket
 // replaced. A row is counted once its assertions have run, and the count is held to the rows the
 // registered server mounts in both versions (its two route indexes, one entry a row), so a walk
@@ -185,9 +191,10 @@ func walkEveryChainWith(t *testing.T, token limitedToken) {
 }
 
 // walkTheMountedServerWith walks the server register mounted, test hooks in, with the token:
-// every row that is neither listed nor marked for caller introspection and GET /ws/live answer 403
-// with its refusal; GET /ws/doc/{room}, which reads no broker token at all, answers 401; and each
-// listed row answers its handler's own answer (listAnswers). A row is counted once its assertions
+// every row that is neither listed nor marked for caller introspection, every other /api/v2
+// row among them, and GET /ws/live answer 403 with its refusal; GET /ws/doc/{room}, which reads no
+// broker token at all, answers 401; and each listed row answers its handler's own answer
+// (listAnswers). A row is counted once its assertions
 // have run, and the count is held to the rows the registered server mounts in both versions, as
 // the chain walk's is.
 func walkTheMountedServerWith(t *testing.T, token limitedToken) {
@@ -239,7 +246,8 @@ func TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler(t
 }
 
 // TestTheMountedServerServesAResultsTokenOnTheResultsListAlone: the mounted server answers a
-// results token 403 RESULTS_ONLY_TOKEN except on the results write and the caller-introspection routes.
+// results token 403 RESULTS_ONLY_TOKEN on every row but the listed one and the caller-introspection
+// routes, whose handlers answer it.
 func TestTheMountedServerServesAResultsTokenOnTheResultsListAlone(t *testing.T) {
 	t.Parallel()
 	walkTheMountedServerWith(t, resultsLimitedToken())

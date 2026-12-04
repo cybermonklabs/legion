@@ -305,7 +305,8 @@ const (
 	partQuery requestPart = "query"
 )
 
-// authorityWhere is the member of a body or the key of a query an authority rule reads.
+// authorityWhere is the member of the decoded body or the key of the decoded query an authority
+// rule reads.
 type authorityWhere struct {
 	In   requestPart
 	Name string
@@ -540,13 +541,14 @@ type apiRoute struct {
 	// ResultsScope is true on the route files whose declaration states it (routeDecl.ResultsScope).
 	// No routeRow states it, so a results token may call only caller-introspection routes on
 	// /api/v2. The limited-token gate (refuseLimitedToken) refuses it on every route of both
-	// versions that states neither ResultsScope nor CallerIntrospection.
+	// versions that states neither ResultsScope nor CallerIntrospection, before the route does
+	// anything.
 	ResultsScope bool
 	// ApproveOnly is true on the /api/v1 routes the approve list names (approveList) and on
 	// the /api/v2 route each of them has as its Successor, and on no other. The limited-token gate
 	// (refuseLimitedToken) refuses an approve-only token on every other route of both versions
-	// but the caller-introspection routes. applyApprovePolicy stamps it, with the fields below,
-	// as the table is built.
+	// but the caller-introspection routes, before the route does anything. applyApprovePolicy
+	// stamps it, with the fields below, as the table is built.
 	ApproveOnly bool
 	// ApproveStates is, on an /api/v2 route that takes several operations by the body's `state`,
 	// the states an approve-only token may send it, and nil on every other route: the token gets

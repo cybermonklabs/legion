@@ -24,8 +24,8 @@ const agentTokenPrefixLength = 8
 // write. agent_read_tokens holds every read-only token: one that holds read (model.ScopeRead),
 // alone or beside person. Dispatch admits it on the read class and on caller-introspection
 // routes (refuseLimitedToken). A build before read-only tokens looks a bearer up in agent_tokens
-// alone, so it gives a read-only token 401 rather than letting it write
-// (migration 20261120023712_agent_read_tokens). Both tables carry the same columns, and
+// alone, so it finds no read-only token and answers it 401, rather than read its scopes and let
+// it write (migration 20261120023712_agent_read_tokens). Both tables carry the same columns, and
 // agentTokenColumns is what every statement here answers of a row, as scanAgentToken reads it.
 const agentTokenColumns = `id::text, name, prefix, scopes, created_at, last_used_at, revoked_at`
 

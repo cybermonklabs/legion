@@ -3166,16 +3166,17 @@ func oidcDiscoveryRetry(boot bootConfig) []oidc.LazyOption {
 // It serves a read-only token (ciphertoken.Options.ServesReadOnly): one that holds read, which
 // the broker mints from a read entry or narrows when a trade asks for read. Dispatch is the one
 // service that asks for it, because its route table classes the GET rows such a token may call
-// (the read class its declaration states, internal/dispatch/api). Other routes refuse it
-// 403 READ_ONLY_TOKEN unless marked for caller introspection. It serves a results token
-// (ciphertoken.Options.ServesResults) for the same reason: the scope results alone, which the
-// broker mints from a result entry for one CI run, reaches the routes whose declaration states
-// ResultsScope and the caller-introspection routes; elsewhere it gets 403 RESULTS_ONLY_TOKEN.
+// (the read class its declaration states, internal/dispatch/api). Other routes answer it
+// 403 READ_ONLY_TOKEN before anything of the route runs, unless marked for caller introspection.
+// It serves a results token (ciphertoken.Options.ServesResults) for the same reason: the scope
+// results alone, which the broker mints from a result entry for one CI run, reaches the routes
+// whose declaration states ResultsScope and the caller-introspection routes; elsewhere it gets
+// 403 RESULTS_ONLY_TOKEN.
 // It serves an approve-only token too
 // (ciphertoken.Options.ServesApproveOnly): the scope approve alone, which the broker mints for a
 // person's approve grant and spends through its proxy, never released. It reaches the routes
-// on the approve list and the caller-introspection routes; elsewhere it gets 403
-// APPROVE_ONLY_TOKEN before the route runs.
+// whose declaration states ApproveOnly, their /api/v2 successors and the caller-introspection
+// routes; every other route answers it 403 APPROVE_ONLY_TOKEN before anything of the route runs.
 //
 // A deployment with no broker gets nil: Dispatch then has no such credential kind, and a DPoP
 // presentation is refused as any non-bearer Authorization header has always been
@@ -3194,9 +3195,10 @@ func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL strin
 		// trusted here: the address the router resolved under DISPATCH_TRUSTED_PROXY_RANGES
 		// (auth.ForwardedAddress).
 		Address: auth.ForwardedAddress,
-		// Dispatch's gate (internal/dispatch/api) admits all three token classes on
-		// caller-introspection routes. Elsewhere it holds a read-only token to the read class,
-		// a results token to the results list, and an approve-only token to the approve list.
+		// The read class, the results list, the approve list and their gate are Dispatch's own
+		// (internal/dispatch/api). The gate admits all three token classes on caller-introspection
+		// routes. Elsewhere a read-only token reaches the reads of its class, a results token
+		// the routes its list names and an approve-only token the routes the approve list names.
 		ServesReadOnly:    true,
 		ServesResults:     true,
 		ServesApproveOnly: true,

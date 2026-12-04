@@ -254,8 +254,8 @@ type Caller struct {
 	// Verifier's clock (Verifier.Lapsed); Dispatch does not read it yet.
 	NotHeldUntil time.Time
 	// ApproveOnly is true exactly when the verifier accepted an approve-only token
-	// (shapeApproveOnly, Options.ServesApproveOnly). Dispatch admits the caller on its approve
-	// list and on caller-introspection routes.
+	// (shapeApproveOnly, Options.ServesApproveOnly). Dispatch holds the caller to the routes
+	// that settle what a person settles (the approve list) and the caller-introspection routes.
 	ApproveOnly bool
 	// Approve is true only for an ordinary person approve token: one scope word person and
 	// one scope word approve under project scope person, with a person and no service, cut or run.

@@ -569,7 +569,7 @@ type server struct {
 	// resultsRefusal and approveRefusal are the messages of every 403 RESULTS_ONLY_TOKEN and 403
 	// APPROVE_ONLY_TOKEN the limited-token gate answers (resultsOnlyRefusal,
 	// approveOnlyRefusalFor), one text for each list on every route that gives it, built by register
-	// from the mounted rows before any route's handler is.
+	// from the mounted rows, the approve stamps among them, before any route's handler is.
 	resultsRefusal string
 	approveRefusal string
 	// lifetime bounds every live socket and the loops that serve them: it is the process's own
@@ -948,10 +948,11 @@ type RouteMux interface {
 //
 // Every route outside the read class (routeDecl.Read) but the caller-introspection routes,
 // and GET /ws/live, answers a read-only token 403 READ_ONLY_TOKEN. A read-only token that carries a
-// cut is answered as of its cut on every row of kind answers; GET /api/v1/whoami and GET /api/v2/me
-// name its cut, and caller-introspection routes answer with no cut. Every other read and GET
-// /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. Every route that states neither ResultsScope
-// (routeDecl.ResultsScope) nor CallerIntrospection answers a results token 403 RESULTS_ONLY_TOKEN.
+// cut is answered as of its cut on every row of kind answers (asOfGate); GET /api/v1/whoami and
+// GET /api/v2/me name its cut, and caller-introspection routes answer with no cut. Every other
+// read and GET /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. Every route that states neither
+// ResultsScope (routeDecl.ResultsScope), which no /api/v2 row states, nor CallerIntrospection
+// answers a results token 403 RESULTS_ONLY_TOKEN.
 // These refusals come before anything else the route does (refuseLimitedToken).
 //
 // The server holds the delivery hub (LEGION-690), which starts its goroutines on the first
@@ -1229,12 +1230,14 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// no as_of kind is one nobody has decided an as_of for, a route that is not a GET stating
 		// one would open a write to a token minted only to read, and a caller-introspection mark on
 		// any route but the three callerIntrospectionRoutes names would let every limited token
-		// past the gate there, so the table is refused rather than mounted with a credential served
-		// or refused by nothing anyone decided (routeDecl.Read, routeRow.Read,
-		// routeRow.CallerIntrospection).
+		// past the gate there, so the table is refused rather than mounted with a read-only token,
+		// an as_of or any other limited credential served or refused by nothing anyone decided
+		// (routeDecl.Read, routeRow.Read, routeRow.CallerIntrospection).
 		panic("api.Register: the route table has invalid read classes or caller-introspection marks: " + strings.Join(refused, "; "))
 	}
 	// The route table carries both lists and the introspection routes the server will mount.
+	// The approve list was compiled into the rows as routes built them (applyApprovePolicy), which
+	// refused a table it does not map onto; the refusal's wording is read from those rows.
 	s.resultsRefusal = resultsOnlyRefusal(routes)
 	s.approveRefusal = approveOnlyRefusalFor(routes)
 	for _, version := range []apiVersion{apiV1, apiV2} {
@@ -1354,9 +1357,10 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// has nothing to tell it: such a token is held to no one project (broker_token.go). A
 		// job's token names a service and no person too, under the project scope named or public,
 		// and an account entry's token naming no person does under named; each passes this check
-		// to the two inside it, recorded under its service. The limited-token gate further out
-		// refuses a read-only token on writes (refuseLimitedToken), except on a caller-introspection
-		// route, whose handler applies the credential's own limits.
+		// to the two inside it, recorded under its service. A read-only token, which may name a
+		// service and no person as well, never reaches here except on a caller-introspection
+		// route: the limited-token gate further out has answered it on every other write
+		// (refuseLimitedToken).
 		handler = s.writeNeedsASignedInPerson(handler)
 		handler = s.refuseChangedLogin(handler)
 	}
@@ -2094,13 +2098,18 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 	}
 }
 
-// refuseLimitedToken admits every credential class on caller-introspection routes. Elsewhere
-// it holds read-only credentials to the read class, results tokens to routes that state
-// ResultsScope, and approve-only tokens to the approve list. register wraps both versions'
-// routes in this gate with the mounted route, including its CallerIntrospection mark, read class,
-// ResultsScope and ApproveOnly fields. GET /ws/live passes the zero route, which the gate names
-// GET /ws/live (liveSocketRoute) and which states none of those exceptions. It reads every
-// credential that can be limited:
+// refuseLimitedToken is the one place a limited credential is held to what it may call: a
+// read-only credential (model.Credential.ReadOnly) to the read class, a results-only one
+// (model.Credential.ResultsOnly) to the routes that state ResultsScope, and an approve-only one
+// (model.Credential.ApproveOnly) to the routes the approve list names. Caller-introspection
+// routes are the exception (routeRow.CallerIntrospection). register wraps every route
+// of the table in it, both versions' alike, with the mounted route, which carries all three: its
+// read class (routeRow.Read: a row's own, or a route file's routeDecl.Read, which v1Route copies), whether
+// a results token may call it (apiRoute.ResultsScope: a route file's routeDecl.ResultsScope,
+// which no /api/v2 row states) and whether an approve-only token may (apiRoute.ApproveOnly, which
+// applyApprovePolicy stamps); and GET /ws/live with the zero route, which the gate names GET
+// /ws/live (liveSocketRoute) and which classes nothing as a read and states neither. It reads
+// every credential that can be limited:
 //
 //   - A broker-issued token is already decided by decideBrokerToken, which runs outside it and
 //     carries its decision on the context (resolvedCallerKey); verifying it again would present
@@ -2117,30 +2126,31 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 //     Authorization header it does not carry, and the gate writes no people row.
 //
 // A route that states CallerIntrospection runs next for every caller once the personal token is
-// resolved, so its handler sees the caller as any route does. On every other route, a caller
-// whose credential is results-only, which only a broker-issued token's is, is answered 403
-// RESULTS_ONLY_TOKEN on every route that does not state ResultsScope (apiRoute.ResultsScope),
-// and one whose credential is approve-only, likewise a broker-issued token's alone, 403
-// APPROVE_ONLY_TOKEN on every route the approve list does not name (apiRoute.ApproveOnly), GET
-// /ws/live among them for both, and next does not run. Then a caller whose credential is
-// read-only (readOnlyCredential, which a results read reads the caller by too) and carries a cut
-// (model.Credential.Cut) is answered 403 AS_OF_TOKEN_NOT_SERVED, naming the cut and the row, on
-// GET /ws/live and on every read of kind asOfNoHistory: every read but GET /api/v1/whoami and GET
-// /api/v2/me (asOfCaller) and the rows of kind answers (asOfAnswers), and next does not run: such
-// a row holds no answer at a past time, and it must not answer the token with the present. The
-// socket is refused for its cut first, since a socket delivers the present as it changes. Every
-// other caller whose credential is read-only is answered 403 READ_ONLY_TOKEN on every row that is
-// not a read (readWritesNothing), every write among them, and on GET /ws/live, and next does not
-// run. Every other request runs next as it always did: whoami and GET /api/v2/me name the token's
-// cut, and a row of kind answers answers as of it (asOfGate). The broker's verifier marks a
-// credential one of the three ways or none, never two (ciphertoken.shapeOf), so a credential is
-// held to one of the three rules.
+// resolved, so its handler sees the caller as any route does and answers with no cut. On every
+// other route, a caller whose credential is results-only, which only a broker-issued token's is, is
+// answered 403 RESULTS_ONLY_TOKEN on every route that does not state ResultsScope
+// (apiRoute.ResultsScope), and one whose credential is approve-only, likewise a broker-issued
+// token's alone, 403 APPROVE_ONLY_TOKEN on every route the approve list does not name
+// (apiRoute.ApproveOnly), GET /ws/live among them for both, and next does not run. Then a caller
+// whose credential is read-only (readOnlyCredential, which a results read reads the caller by too)
+// and carries a cut (model.Credential.Cut) is answered 403 AS_OF_TOKEN_NOT_SERVED, naming the cut
+// and the row, on GET /ws/live and on every read of kind asOfNoHistory: every read but GET
+// /api/v1/whoami and GET /api/v2/me (asOfCaller) and the rows of kind answers (asOfAnswers), and
+// next does not run: such a row holds no answer at a past time, and it must not answer the token
+// with the present. The socket is refused for its cut first, since a socket delivers the present as
+// it changes. Every other caller whose credential is read-only is answered 403 READ_ONLY_TOKEN on
+// every row that is not a read (readWritesNothing), every write among them, and on GET /ws/live,
+// and next does not run. Every other request runs next as it always did: whoami and GET /api/v2/me
+// name the token's cut, and a row of kind answers answers as of it (asOfGate). The broker's
+// verifier marks a credential one of the three ways or none, never two (ciphertoken.shapeOf), so a
+// credential is held to one of the three rules.
 //
 // No refusal carries a WWW-Authenticate challenge, unlike a missing scope's
 // (refuseMissingScope): RFC 6750 Section 3.1 has the challenge name the scope a request needs,
 // and no scope makes such a route the token's to call. Their codes are the contract a client
-// reads, and both messages name the routes of the token's list and the mounted
-// caller-introspection routes (server.resultsRefusal and server.approveRefusal).
+// reads, and the results and approve refusals' messages are the routes each list names, in words
+// (server.resultsRefusal, built by resultsOnlyRefusal, and server.approveRefusal, which names
+// both versions' routes), followed by the mounted caller-introspection routes.
 func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	read := route.Read.Writes == readWritesNothing
 	// The socket passes the zero route (liveSocketHandler); every row states a pattern.
@@ -2210,9 +2220,11 @@ func resultsOnlyRequest(r *http.Request) bool {
 }
 
 // resultsOnlyRefusal is the message of every 403 RESULTS_ONLY_TOKEN refuseLimitedToken answers:
-// the routes that state ResultsScope, in the order routes() mounts them, followed by the mounted
-// caller-introspection routes (callerIntrospectionRefusalSuffix). Only a route file states
-// ResultsScope, so every route of the list is a /api/v1 route.
+// the routes that state ResultsScope, in words, in the order routes() mounts them (by pattern and
+// then method), followed by the mounted caller-introspection routes (callerIntrospectionRefusalSuffix).
+// It is built once from the rows the server mounts (register), so it names every such route a
+// running Dispatch mounts, and no other. Only a route file states ResultsScope, so every route
+// of the results list is a /api/v1 route.
 func resultsOnlyRefusal(routes []apiRoute) string {
 	var listed []string
 	for _, route := range routes {

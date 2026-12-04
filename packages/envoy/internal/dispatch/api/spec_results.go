@@ -6,10 +6,11 @@ package api
 // reaches the results write (routeDecl.ResultsScope) and caller-introspection routes. Dispatch
 // takes who wrote the result and what it is for from that token, from GitHub and from the spec
 // files at the run's commit; the body says only what the job observed. The recorder of a result
-// is the run, not the person the broker's result entry names, whom nobody authenticated for this
-// write and who ran no test. That person stays inside the server. The reads of GitHub it judges a
-// result by, and the one writer of its row, are package specresults', which every recorder of a
-// result shares. Each result is a new row of spec_check_results, which nothing updates or deletes.
+// is the run, and no person: the broker's result entry names a person, whom nobody authenticated
+// for this write and who ran no test, so that person stays inside the server. The reads of GitHub
+// the route judges a result by, and the one writer of its row, are package specresults', which
+// every recorder of a result shares. Each result is a new row of spec_check_results, which
+// nothing updates or deletes.
 
 import (
 	"context"

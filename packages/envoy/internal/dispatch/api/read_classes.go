@@ -297,8 +297,8 @@ func declaredRead(name string) readEntry {
 // /api/v2 answer's shape: a /api/v2 row that answered a cut would name members its answer does not
 // hold. A /api/v2 read of kind asOfNoHistory refuses a read-only token that carries a cut with
 // 403 AS_OF_TOKEN_NOT_SERVED unless marked for caller introspection, in which case it answers
-// with no cut (refuseLimitedToken, asOfGate). The decoder still refuses as_of with 400
-// QUERY_KEY_UNKNOWN on a route whose query it reads.
+// with no cut (refuseLimitedToken). The decoder still refuses as_of with 400 QUERY_KEY_UNKNOWN on
+// a route whose query it reads (asOfGate). Neither refusal answers with the present.
 func v2AsOf(entry readEntry) readEntry {
 	if entry.AsOf != asOfCaller {
 		entry.AsOf, entry.AtACut = asOfNoHistory, ""

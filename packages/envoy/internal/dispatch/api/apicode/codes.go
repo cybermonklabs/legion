@@ -383,7 +383,7 @@ var (
 	ResultInput                    = both("RESULT_INPUT", http.StatusBadRequest)
 	ResultNotFound                 = both("RESULT_NOT_FOUND", http.StatusNotFound)
 	ResultRetracted                = both("RESULT_RETRACTED", http.StatusConflict)
-	ResultsOnlyToken               = both("RESULTS_ONLY_TOKEN", http.StatusForbidden) // a results token's call outside the results list and caller-introspection routes (refuseLimitedToken)
+	ResultsOnlyToken               = both("RESULTS_ONLY_TOKEN", http.StatusForbidden) // a results token's call of a route that states neither ResultsScope nor CallerIntrospection (refuseLimitedToken)
 	RetractionForbidden            = both("RETRACTION_FORBIDDEN", http.StatusForbidden)
 	RetractionInput                = both("RETRACTION_INPUT", http.StatusBadRequest)
 	ReviewVersionMoved             = both("REVIEW_VERSION_MOVED", http.StatusConflict)
@@ -479,9 +479,9 @@ var (
 	// caller-introspection routes (refuseLimitedToken).
 	ReadOnlyToken = both(contracts.DispatchReadOnlyToken, http.StatusForbidden)
 	// ApproveOnlyToken is an approve-only token's call outside the approve list and
-	// caller-introspection routes (refuseLimitedToken), its send of a state that the list
-	// does not give it (gateApproveOnlyStates), or its answer of an ask that is no approval
-	// request (approveOnlyAnswerRefusal, gateApproveOnlyAskAnswer).
+	// caller-introspection routes (refuseLimitedToken), its send of a state of a route that takes
+	// several by state that the list does not give it (gateApproveOnlyStates), or its answer of
+	// an ask that is no approval request (approveOnlyAnswerRefusal, gateApproveOnlyAskAnswer).
 	ApproveOnlyToken   = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
 	AsOfTokenNotServed = both(contracts.DispatchAsOfTokenNotServed, http.StatusForbidden)
 	// AsOfNotServed is an as_of sent to a row that holds no history (asOfGate): a /api/v1 route

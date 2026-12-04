@@ -1107,9 +1107,10 @@ var callerCodes = []apicode.Code{
 //     INVALID_OFFSET where the query pages), the parameter check's (NUL_CHARACTER, INVALID_UTF8,
 //     refuseUnstorableParameters), and the server's own fault (INTERNAL);
 //   - a route without CallerIntrospection that is outside the read class: READ_ONLY_TOKEN;
-//     a read without that mark that holds no history (asOfNoHistory): AS_OF_TOKEN_NOT_SERVED;
-//     a route without the mark that does not state ResultsScope: RESULTS_ONLY_TOKEN;
-//     a route without the mark that the approve list does not name whole: APPROVE_ONLY_TOKEN;
+//     a read without that mark that holds no history (asOfNoHistory), which refuses a token
+//     that carries a cut: AS_OF_TOKEN_NOT_SERVED; a route without the mark that does not state
+//     ResultsScope: RESULTS_ONLY_TOKEN; a route without the mark that the approve list does not
+//     name whole: APPROVE_ONLY_TOKEN;
 //   - a route that is not public, and one whose scope gate or authority gate resolves the caller:
 //     every code that resolution answers (callerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
@@ -1148,6 +1149,8 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		if !route.ApproveOnly || len(route.ApproveStates) > 0 {
 			codes = append(codes, apicode.ApproveOnlyToken)
 		}
+		// The limited-token gate answers a results token on every route that states neither
+		// ResultsScope (which no /api/v2 row states) nor CallerIntrospection (refuseLimitedToken).
 		if !route.ResultsScope {
 			codes = append(codes, apicode.ResultsOnlyToken)
 		}

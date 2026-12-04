@@ -253,7 +253,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	// There, such a process can approve a machine login or a dispatch login sign-in.
 	// The broker binds the token to its own pod's key and spends it through the proxy without
 	// releasing it. Dispatch gives it person and approve (brokerApproveOnlyScopes), never p0.
-	// refuseLimitedToken admits it on the approve list and on caller-introspection routes.
+	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly),
+	// their /api/v2 successors and caller-introspection routes before any route runs.
 	// A confirmed box sign-in's token also holds person and approve, never p0.
 	//
 	// A token scoped to a project gets no person scope, because the

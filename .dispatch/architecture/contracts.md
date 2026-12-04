@@ -13,9 +13,9 @@ Today, only a machine's `person` token is such a token.
 On a route that needs the scope `person`, Dispatch refuses that token `403 OAUTH_SCOPE_REQUIRED` first.
 A job's token, under `named` or `public`, and an exchange account entry's token that names no person, under `named`, can write.
 `bun run gen:go` writes it into the Go package as `contracts.DispatchSignInRequired`, as it does `DISPATCH_LOGIN_CHANGED`, so the server writes its refusal with the same code that the TypeScript constant holds.
-`DISPATCH_READ_ONLY_TOKEN` (`READ_ONLY_TOKEN`) is the `403` for a request by a read-only token, any token that holds `read`, to a route outside Dispatch's read class and caller-introspection routes.
+`DISPATCH_READ_ONLY_TOKEN` (`READ_ONLY_TOKEN`) is another: the `403` for a request by a read-only token, any token that holds `read`, a broker's or a personal one, to a route outside Dispatch's read class and caller-introspection routes.
 `DISPATCH_AS_OF_TOKEN_NOT_SERVED` (`AS_OF_TOKEN_NOT_SERVED`) is the `403` for a read-only token that carries a cut, on `GET /ws/live` or a read that holds no past answer except for the identity reads and the caller-introspection routes.
-`GET /api/v1/whoami` and `GET /api/v2/me` name the cut, caller-introspection routes (currently `GET /api/v2/openapi`) answer with no cut, and the `/api/v1` routes that answer `as_of` answer as of the token's cut.
+`GET /api/v1/whoami` and `GET /api/v2/me` answer the present and name the cut, caller-introspection routes (currently `GET /api/v2/openapi`) answer with no cut, and the `/api/v1` routes that answer `as_of` answer as of the token's cut.
 No `/api/v2` route answers `as_of`.
 `bun run gen:go` writes the two read-only token refusal codes into Go as `contracts.DispatchReadOnlyToken` and `contracts.DispatchAsOfTokenNotServed`.
 `DISPATCH_TOKEN_SCOPES` (`src/dispatch-api-constants.ts`, with its type `DispatchTokenScope` in `src/dispatch-api-core.ts`) is the words that a personal token's scopes can hold, as the agent token list and the `scopes` of `GET /api/v1/whoami` show them: `person`, `approve`, `p0` and `read`.

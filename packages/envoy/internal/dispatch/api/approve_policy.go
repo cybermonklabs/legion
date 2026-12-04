@@ -62,9 +62,10 @@ type approveRoute struct {
 // of the /api/v2 route that answers for it (ApproveState, ApproveApprovalAsks). Every other route
 // of the table but a caller-introspection route (routeRow.CallerIntrospection), and GET /ws/live
 // beside them, answers the token 403 APPROVE_ONLY_TOKEN (refuseLimitedToken), so a route added
-// later stays closed to it unless its declaration admits it. The token may call, on /api/v2, the
-// route each entry has as its Successor and no other but the caller-introspection routes, whole or
-// for the state its entry names, so the two versions cannot drift.
+// later stays closed to it until its file states ApproveOnly or its row states
+// CallerIntrospection. The token may call, on /api/v2, the route each entry has as its Successor
+// and no other but the caller-introspection routes, whole or for the state its entry names, so
+// the two versions cannot drift.
 //
 // The list is the routes whose OAuthScopes name approve, the routes that settle what a person
 // settles, less two: the mint and the change of a personal token, since a token they made or
@@ -183,7 +184,7 @@ func applyApprovePolicy(table []apiRoute, list []approveRoute) []string {
 // names and the /api/v2 routes each has as its successor, the states of a route that takes
 // several by state beside it, and finally the mounted caller-introspection routes
 // (callerIntrospectionRefusalSuffix). It reads the approve list from the rows applyApprovePolicy
-// stamped.
+// stamped and derives nothing about that list.
 func approveOnlyRefusalFor(routes []apiRoute) string {
 	var v1, v2 []string
 	for _, route := range routes {

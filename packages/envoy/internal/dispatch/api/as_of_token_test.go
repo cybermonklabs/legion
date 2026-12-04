@@ -228,8 +228,8 @@ func cutTokenAnswerDifference(want, got asOfAnswer) string {
 //     header; an as_of is refused 400 QUERY_KEY_UNKNOWN before the handler runs;
 //   - every other read answers 403 AS_OF_TOKEN_NOT_SERVED naming the cut and the row, and never
 //     a 400, and its handler does not run;
-//   - every other row outside the read class answers 403 READ_ONLY_TOKEN, without running
-//     its handler.
+//   - every other row outside the read class, every other write among them, answers 403
+//     READ_ONLY_TOKEN, without running its handler.
 //
 // A row is counted once its assertions have run, and the count is held to the rows the
 // registered server mounts, so a walk that skipped a row fails.

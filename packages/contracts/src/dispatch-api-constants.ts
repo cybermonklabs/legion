@@ -712,8 +712,9 @@ export const DISPATCH_READ_ONLY_TOKEN = "READ_ONLY_TOKEN";
 /**
  * The code of the `403` for a request by an approve-only token - the token the secrets broker
  * mints for a person's approve grant and spends through Cipher's proxy, of the OAuth scope
- * `approve` alone - to a route outside both the approve list and the caller-introspection
- * routes, and for its answer of an ask that is not an approval request. The route ran nothing
+ * `approve` alone - to a route outside both the approve list (the routes whose declaration
+ * states `ApproveOnly` and their `/api/v2` successors) and the caller-introspection routes,
+ * and for its answer of an ask that is not an approval request. The route ran nothing
  * and nothing was recorded. No sign-in or other scope makes the request possible for that token.
  */
 export const DISPATCH_APPROVE_ONLY_TOKEN = "APPROVE_ONLY_TOKEN";

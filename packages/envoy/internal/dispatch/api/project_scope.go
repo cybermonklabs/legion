@@ -38,11 +38,14 @@ package api
 //     list names, which no check here reads, and writes wherever Dispatch's own rules let a token
 //     naming no project: writeNeedsASignedInPerson lets it write, and a write that belongs to the
 //     deployment is not refused here. The sixth is the read entry's token, which carries
-//     `project_scope` `none` and the scope `read` alone and names a service and no person. The
-//     limited-token gate refuses it and other read-only credentials on routes outside the read
-//     class with 403 READ_ONLY_TOKEN, except on caller-introspection routes (refuseLimitedToken).
-//     A caller-introspection POST lets a read-only token reach the write layers, where
-//     signInRequired returns false. A job's `named` token is no such credential: it
+//     `project_scope` `none` and the scope `read` alone and names a service and no person. It
+//     never reaches this check but on a caller-introspection POST, and nor does any other
+//     read-only credential (a token narrowed to reading, which may name the project it reads as,
+//     or an account it would have written as): the limited-token gate register puts outside it
+//     answers every such credential 403 READ_ONLY_TOKEN on every route outside the read class
+//     but a caller-introspection route, every other write among them (refuseLimitedToken,
+//     routeDecl.Read). A caller-introspection POST lets a read-only token reach the write
+//     layers, where signInRequired returns false. A job's `named` token is no such credential: it
 //     carries the one project its entry names, and the check below judges it as it judges a
 //     person's named token for that project. That is the rule and not a transitional measure:
 //     every caller that exists today writes exactly what it wrote before, which is what lets this
