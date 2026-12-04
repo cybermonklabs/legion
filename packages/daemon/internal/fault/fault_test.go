@@ -131,6 +131,7 @@ func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
 		fault.BrokerRegisterPodSession:       {fault.BrokerBoundary, fault.Controller},
 		fault.BrokerReleasePodSessions:       {fault.BrokerBoundary, fault.Controller},
 		fault.BrokerRateLimit:                {fault.BrokerBoundary, fault.Log},
+		fault.BrokerRouteUnavailable:         {fault.BrokerBoundary, fault.Log},
 		fault.BrokerTokenExpired:             {fault.BrokerBoundary, fault.Controller},
 		fault.BrokerRegistrar:                {fault.BrokerBoundary, fault.Controller},
 		fault.BrokerTradeOp:                  {fault.BrokerBoundary, fault.Controller},
