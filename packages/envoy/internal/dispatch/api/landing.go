@@ -798,7 +798,7 @@ func (s *server) landingShell(ctx context.Context, caller model.Actor, trees boo
 
 	// The pinned issues as GET /api/v1/issues?pinned=true binds them, unpaged.
 	pinnedRead := issueListRead{pinnedBy: caller.ID}
-	pinned, _, err := s.loadIssueListing(ctx, pinnedRead.statement(ctx), pinnedRead.arguments(), false)
+	pinned, _, err := s.loadIssueListing(ctx, s.issueListStatement(ctx, pinnedRead), pinnedRead.arguments(), false)
 	shell.PinnedIssues = landingPart(ctx, "shell.pinned_issues", pinned, err)
 
 	projects, err := s.loadProjects(ctx)
@@ -1052,7 +1052,7 @@ func (s *server) landingBoardPage(ctx context.Context, caller model.Actor, proje
 
 	// The project's open issues as GET /api/v1/issues?project=&open=true binds them, unpaged.
 	issuesRead := issueListRead{project: project, open: true}
-	issues, _, err := s.loadIssueListing(ctx, issuesRead.statement(ctx), issuesRead.arguments(), false)
+	issues, _, err := s.loadIssueListing(ctx, s.issueListStatement(ctx, issuesRead), issuesRead.arguments(), false)
 	page.Issues = landingPart(ctx, "board.issues", issues, err)
 
 	inbox, err := s.loadInbox(ctx, caller, project, "", "", trees)
