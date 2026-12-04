@@ -626,12 +626,10 @@ describe("ReferencedByCountControlStates", () => {
   test.each(SURFACES)("NoticeDuringInitialGet (%s)", async (surface) => {
     const first = Promise.withResolvers<IssueDetails>();
     const second = Promise.withResolvers<IssueDetails>();
-    let attempt = 0;
     const signals: (AbortSignal | undefined)[] = [];
     const getIssue = spyOn(api, "getIssue").mockImplementation((_key, options) => {
       signals.push(options?.signal);
-      attempt += 1;
-      return attempt === 1 ? first.promise : second.promise;
+      return signals.length === 1 ? first.promise : second.promise;
     });
 
     const mounted = mountSurface(surface);
@@ -639,23 +637,29 @@ describe("ReferencedByCountControlStates", () => {
       await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(1));
 
       // A subscribe-start frame that carries no count (an older server's) arrives while the
-      // initial GET is still in flight.
+      // initial GET is still in flight: that GET is not aborted, and no read starts beside it.
       mounted.deliverNotice();
-      await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(2));
-      expect(signals[0]?.aborted).toBe(true);
+      await act(settle);
+      expect(signals[0]?.aborted).toBe(false);
+      expect(getIssue).toHaveBeenCalledTimes(1);
 
-      // Newer request settles with count 6; older initial GET settles late with count 2.
+      // The initial GET settles with count 2; only then does the frame read once more.
+      await act(async () => {
+        first.resolve(issueWithCount(2));
+      });
+      await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (2)"));
+      const boxAfterFirst = boxSignature(surface, mounted);
+
+      // The later read answers 6, and the control ends on it.
       await act(async () => {
         second.resolve(issueWithCount(6));
       });
       await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (6)"));
-      const boxAfterSecond = boxSignature(surface, mounted);
-
-      await act(async () => {
-        first.resolve(issueWithCount(2));
-      });
+      await act(settle);
+      expect(getIssue).toHaveBeenCalledTimes(2);
       expectControlState(surface, mounted, 6);
-      expect(boxSignature(surface, mounted)).toEqual(boxAfterSecond);
+      expect(boxSignature(surface, mounted)).toEqual(boxAfterFirst);
     } finally {
       mounted.unmount();
       mounted.restore();
@@ -679,21 +683,27 @@ describe("ReferencedByCountControlStates", () => {
       await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (3)"));
       const beforeBox = boxSignature(surface, mounted);
 
-      // Notice 1 starts req 2; Notice 2 starts req 3. Both answer the EXACT SAME updated_at.
+      // Notice 1 starts req 2; notice 2 arrives while req 2 is in flight and starts no read yet.
       mounted.deliverNotice();
       await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(2));
       mounted.deliverNotice();
-      await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(3));
+      await act(settle);
+      expect(getIssue).toHaveBeenCalledTimes(2);
 
-      // Newer req 3 answers 8 first, then older req 2 resolves late with 4 at the same updated_at.
+      // Req 2 answers 4; only once it has settled does notice 2 start req 3.
+      await act(async () => {
+        firstRefetch.resolve(issueWithCount(4, SAME_UPDATED_AT));
+      });
+      await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(3));
+      await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (4)"));
+
+      // Req 3 answers 8 at the EXACT SAME updated_at as req 2: the later read's answer is drawn.
       await act(async () => {
         secondRefetch.resolve(issueWithCount(8, SAME_UPDATED_AT));
       });
       await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (8)"));
-
-      await act(async () => {
-        firstRefetch.resolve(issueWithCount(4, SAME_UPDATED_AT));
-      });
+      await act(settle);
+      expect(getIssue).toHaveBeenCalledTimes(3);
       expectControlState(surface, mounted, 8);
       expect(boxSignature(surface, mounted)).toEqual(beforeBox);
     } finally {
@@ -724,21 +734,67 @@ describe("ReferencedByCountControlStates", () => {
       mounted.deliverNotice();
       await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(2));
 
-      // Second notice arrives while req A is still in flight, cancelling req A and starting req B.
+      // A second notice arrives while req A is still in flight: req A is not aborted, and no read
+      // starts beside it.
       mounted.deliverNotice();
-      await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(3));
-      expect(signals[1]?.aborted).toBe(true);
+      await act(settle);
+      expect(signals[1]?.aborted).toBe(false);
+      expect(getIssue).toHaveBeenCalledTimes(2);
 
-      // Even if req A resolves before req B, then req B resolves, the final state is req B (9).
+      // Once req A settles (4), exactly one more read starts: req B, which answers 9.
       await act(async () => {
         reqA.resolve(issueWithCount(4));
       });
+      await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(3));
       await act(async () => {
         reqB.resolve(issueWithCount(9));
       });
       await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (9)"));
+      await act(settle);
+      expect(getIssue).toHaveBeenCalledTimes(3);
       expectControlState(surface, mounted, 9);
       expect(boxSignature(surface, mounted)).toEqual(beforeBox);
+    } finally {
+      mounted.unmount();
+      mounted.restore();
+      getIssue.mockRestore();
+    }
+  });
+
+  test.each(SURFACES)("ThreeFramesDuringOneRead (%s)", async (surface) => {
+    // Three frames with no count during one read in flight give that entry one read after it, not
+    // one each: four reads would still keep R6's bound of one read for each notice, but the page
+    // coalesces them.
+    const initial = Promise.withResolvers<IssueDetails>();
+    const again = Promise.withResolvers<IssueDetails>();
+    const signals: (AbortSignal | undefined)[] = [];
+    const getIssue = spyOn(api, "getIssue").mockImplementation((_key, options) => {
+      signals.push(options?.signal);
+      return signals.length === 1 ? initial.promise : again.promise;
+    });
+
+    const mounted = mountSurface(surface);
+    try {
+      await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(1));
+
+      for (let frame = 0; frame < 3; frame += 1) {
+        mounted.deliverNotice();
+        await act(settle);
+      }
+      expect(signals[0]?.aborted).toBe(false);
+      expect(getIssue).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        initial.resolve(issueWithCount(2));
+      });
+      await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(2));
+      await act(async () => {
+        again.resolve(issueWithCount(6));
+      });
+      await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (6)"));
+      await act(settle);
+      expect(getIssue).toHaveBeenCalledTimes(2);
+      expectControlState(surface, mounted, 6);
     } finally {
       mounted.unmount();
       mounted.restore();

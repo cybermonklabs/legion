@@ -53,15 +53,16 @@ export function useIssueRead(key: string | undefined, options?: IssueReadOptions
 
 /**
  * Subscribes the open issue page to its issue's `backlink_count` live view and reads the page's
- * active entries for that issue again at once on its frames, bypassing the event refresh
- * scheduler's once-a-second limit and cancelling any older fetch in flight. The subscription's
- * first frame carries the reader's stored count: an entry whose shown `referenced_by_count` is
- * that number is not read again, an entry that shows another is, and an entry whose read is in
- * flight is compared once that read settles. A frame whose count is `null` (none stored) or absent
- * (a notice, or a first frame from a build that sends no count) reads every active entry again.
- * While the page is hidden (`!focusManager.isFocused()`), the latest frame received is held and
- * applied when the page resumes. A refused view (denied/unknown issue, or an older build during a
- * roll) leaves the page on the event feed's refreshes.
+ * active entries for that issue again on its frames, bypassing the event refresh scheduler's
+ * once-a-second limit. The subscription's first frame carries the reader's stored count: an entry
+ * whose shown `referenced_by_count` is that number is not read again, and an entry that shows
+ * another is. A frame whose count is `null` (none stored) or absent (a notice, or a first frame
+ * from a build that sends no count) reads every active entry again. A frame never cancels a read
+ * in flight: an entry whose read is in flight is compared or read again once that read settles,
+ * and only the latest of the frames that arrived meanwhile acts then, so they give that entry one
+ * read after it. While the page is hidden (`!focusManager.isFocused()`), the latest frame received
+ * is held and applied when the page resumes. A refused view (denied/unknown issue, or an older
+ * build during a roll) leaves the page on the event feed's refreshes.
  */
 function useBacklinkCountNotice(issueKey: string | undefined): void {
   const queryClient = useQueryClient();
@@ -69,8 +70,8 @@ function useBacklinkCountNotice(issueKey: string | undefined): void {
   useEffect(() => {
     if (issueKey === undefined) return;
     let active = true;
-    // Counts the frames applied, so a comparison waiting for a read in flight is dropped once a
-    // later frame has been applied after it.
+    // Counts the frames applied, so a frame waiting for a read in flight is dropped once a later
+    // frame has been applied after it.
     let applied = 0;
     // Set while a frame waits for the hidden page to come back, beside the latest frame's count.
     let unfocus: (() => void) | undefined;
@@ -83,19 +84,7 @@ function useBacklinkCountNotice(issueKey: string | undefined): void {
       });
 
     const readAgain = (query: Query) => {
-      // TanStack Query's `fetch(..., { cancelRefetch: true })` skips cancellation while
-      // `dataUpdatedAt === 0` (an initial GET in flight), and `await query.cancel()` waits for
-      // the cancelled promise to settle. Calling `query.cancel` synchronously aborts the old
-      // signal and resets `fetchStatus` to `"idle"` immediately so `query.fetch` starts a fresh
-      // request at once without waiting on the stalled one.
-      if (query.state.fetchStatus !== "idle") {
-        void query.cancel({ revert: true, silent: true });
-      }
-      void query.fetch(undefined, { cancelRefetch: true }).catch(() => undefined);
-    };
-
-    const refetchNow = () => {
-      for (const query of pageQueries()) readAgain(query);
+      void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
     };
 
     const readUnlessShown = (query: Query, count: number) => {
@@ -106,21 +95,21 @@ function useBacklinkCountNotice(issueKey: string | undefined): void {
     const apply = (count: number | null | undefined) => {
       if (!active) return;
       applied += 1;
-      if (typeof count !== "number") {
-        refetchNow();
-        return;
-      }
       const frame = applied;
+      const answer =
+        typeof count === "number" ? (query: Query) => readUnlessShown(query, count) : readAgain;
       for (const query of pageQueries()) {
         const inFlight = query.state.fetchStatus === "idle" ? undefined : query.promise;
         if (inFlight === undefined) {
-          readUnlessShown(query, count);
+          answer(query);
           continue;
         }
-        // The read in flight writes its answer before this runs (TanStack Query's own handler of
-        // the promise was added first); a read a later frame cancelled leaves it to that frame.
+        // The read in flight writes its answer and leaves the entry idle before this runs
+        // (TanStack Query's own handler of the promise was added first), unless a newer read
+        // replaced it, which `readAgain` then joins. Of the frames applied meanwhile only the
+        // latest answers, for them all.
         const settled = () => {
-          if (active && applied === frame) readUnlessShown(query, count);
+          if (active && applied === frame) answer(query);
         };
         void inFlight.then(settled, settled);
       }

@@ -112,9 +112,9 @@ export const issueQuery = (key: string | undefined) =>
  *
  * Recounting backlinks does not move `issues.updated_at`, so two reads can answer different counts
  * at an equal `updated_at`. TanStack Query runs one fetch of a query at a time and drops the answer
- * of a fetch it cancelled, and the page cancels the fetch in flight before it reads again
- * (`useBacklinkCountNotice`), so the newer request's answer is the one kept; `olderIssue` still
- * rejects an answer whose `updated_at` predates a newer PATCH.
+ * of a fetch it cancelled, and the page starts a frame's read only once the read before it has
+ * settled (`useBacklinkCountNotice`), so the newer request's answer is the one kept; `olderIssue`
+ * still rejects an answer whose `updated_at` predates a newer PATCH.
  */
 export const issuePageQuery = (key: string | undefined, form: IssuePageCountForm) =>
   queryOptions({
