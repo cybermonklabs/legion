@@ -7,6 +7,7 @@ import {
   test,
 } from "@playwright/test";
 
+import { CONTROL } from "../web/src/components/control-names";
 import {
   CONTROL_LABELS,
   PRESET_NAMES,
@@ -29,8 +30,10 @@ import { asUser } from "./users";
  *   `[data-testid="issue-presets"]`. From 1280 px they are a `toolbar` named
  *   `CONTROL_LABELS.presets` of five toggle `button`s carrying `aria-pressed`, each named by its
  *   view's word and described by its signal, whose count is `[data-preset-count="<view>"]`.
- *   Below 1280 px they are one `button` with `aria-haspopup="menu"`, opening a `menu` of five
- *   `menuitemradio`s (`IssuePresets.tsx`).
+ *   Below 1280 px they are one `button`, the shared display menu's trigger
+ *   (`[data-control="display-menu"]`, `PRESET_CHOOSER`), opening its panel, a `dialog` named
+ *   `CONTROL_LABELS.presets` that holds one `radio` per view (`IssuePresets.tsx`,
+ *   `DisplayMenu.tsx`).
  * - **The icon rail** `nav[data-testid="icon-rail"]`, the shell's navigation on the new page
  *   from 768 px up (`IconRail.tsx`).
  * - **Details**, the shell's margin as a drawer over the right of the page,
@@ -140,20 +143,31 @@ export function presetCount(page: Page, preset: Preset): Locator {
   return presetRow(page).locator(`[data-preset-count="${preset}"]`);
 }
 
+/** The one control the row is below 1280 px, inside the row: the shared display menu's trigger
+ *  (`DisplayMenu`). */
+export const PRESET_CHOOSER = `button[data-control="${CONTROL.displayMenu}"]`;
+
 /** The one control the row is below 1280 px, named by the view that is on and its signal. */
 export function presetChooser(page: Page): Locator {
-  return presetRow(page).locator('button[aria-haspopup="menu"]');
+  return presetRow(page).locator(PRESET_CHOOSER);
 }
 
-/** The one menu the page has open: the page opens at most one at a time. */
+/** The one control's menu while it is open: the shared display menu's panel, a `dialog` named
+ *  `CONTROL_LABELS.presets`, which the page draws in the document's body. */
+export function presetMenu(page: Page): Locator {
+  return page.getByRole("dialog", { exact: true, name: CONTROL_LABELS.presets });
+}
+
+/** The one menu the page has open: the page opens at most one at a time. It is the one control's
+ *  (`presetMenu`) or the Add menu, a `menu` (`IssueAddMenu.tsx`). */
 export function openMenu(page: Page): Locator {
-  return page.getByRole("menu");
+  return page.getByRole("menu").or(presetMenu(page));
 }
 
-/** One item of the one control's menu: a `menuitemradio`, checked where it is the view on,
- *  named by its view's word and then its signal. */
+/** One choice of the one control's menu: a `radio`, checked where it is the view on, named by
+ *  its view's word and then its signal. */
 export function presetMenuItem(page: Page, preset: Preset): Locator {
-  return openMenu(page).getByRole("menuitemradio", {
+  return presetMenu(page).getByRole("radio", {
     name: new RegExp(`^${PRESET_NAMES[preset]}( |$)`),
   });
 }

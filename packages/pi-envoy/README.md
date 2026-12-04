@@ -25,8 +25,9 @@ hour: the next session to hold the role live in that hour is handed it once, and
 answers 202 with `kept_until`, the end of that hour. If no session takes it, the listener drops
 it and sends a dead letter, an Envoy card that names it, to the session the publish named as its
 source, unless it drops it more than an hour late. A `notifications.team.<name>` topic is stored
-like any other followed topic; every other `notifications.` topic the stream does not capture is
-refused by name, at publish and at subscribe, because no session would ever be delivered it.
+like any other followed topic. The listener refuses, by name, a publish to any other
+`notifications.` topic that the stream does not capture, because no session would ever be
+delivered it.
 
 This extension claims the role for the session the host has open, and every automatic claim but
 the launch role's (below) is soft: it names the session it continues, which is a fork's or
@@ -622,8 +623,9 @@ A command that writes to an owner names either an issue (`--issue`, a native `KE
 session may omit `--issue`: `LEGION_ISSUE` names its issue, and a bare issue number there is read
 against the GitHub repository of the working directory. `dispatch doc-read` and `dispatch read`
 also accept `--ref` with a `dispatch://` reference, including `dispatch://PROJECT/artifact/<slug>`.
-`dispatch search` needs only `--query`. `dispatch edit-ask` and `dispatch resolve-ask` instead
-identify an existing ask with `--ask`, and `dispatch resolve-comment` a comment with `--comment`;
+`dispatch search` needs only `--query`. `dispatch edit-ask`, `dispatch resolve-ask` and
+`dispatch answer` instead identify an existing ask with `--ask`, and `dispatch resolve-comment` a
+comment with `--comment`;
 `dispatch follow` and `dispatch unfollow` each take one of the two, `--ask` for an ask or
 `--comment` for the comment thread that comment is in. No result carries a subscription topic:
 opening an ask, or replying to one with `dispatch comment --reply-to-ask`, makes the session a
@@ -709,6 +711,8 @@ the reason and the fix. A call that opens a new ask for a person also gets the r
 
 - `dispatch ask`, `dispatch message`, `dispatch edit-ask`, `dispatch comment`, `dispatch doc-edit`
   and `dispatch request-approval`
+- `dispatch answer`, which records a person's answer to an ask in their name: its options and its
+  text are under review
 - the four corrections of a post the gate already reviewed: `dispatch edit-comment`,
   `dispatch delete-comment`, `dispatch edit-message` and `dispatch delete-message`. An edit's new
   body is the text under review, as the `comment` or `message` that posted it was; a delete

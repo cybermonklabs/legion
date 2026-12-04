@@ -51,9 +51,10 @@ test.describe("inbox search", () => {
     await expect(box).toHaveCount(1);
     await expect(box).toHaveValue("");
     await expect(box).toHaveAttribute("placeholder", "Issue, title, question or author");
-    // The cap is said rather than enforced by the field, so the change handler's cut is the
-    // one rule (proved by the address row below).
-    expect(await box.getAttribute("maxlength")).toBeNull();
+    // The cap is the shared box's own (`SearchBox`'s `maxLength`), so no reader types a query
+    // the server would refuse; the change handler cuts a paste the field takes whole as well
+    // (proved by the address row below).
+    await expect(box).toHaveAttribute("maxlength", String(SEARCH_QUERY_MAX));
     await expect(box).toHaveAttribute("title", `At most ${SEARCH_QUERY_MAX} characters`);
 
     // With the assignee popover open both fields are on the page, and they are not the same
@@ -75,6 +76,14 @@ test.describe("inbox search", () => {
     // in. The word is the seed's own, so the narrowing it makes is real too.
     await page.keyboard.type("drift");
     await expect(box).toHaveValue("drift");
+    // The box still tells its cap while it holds words, as main's Inbox box did whatever it held
+    // (its `title`, `At most ${SEARCH_QUERY_MAX} characters`): INFRA-3135 round 35, the goal red
+    // team's R6 (dispatch://INFRA-3135/comment/25d6a48c-77d5-4d11-af19-6f708a1ab2ed). The query
+    // may stand beside the cap, so the title has to hold the cap and need not be only the cap.
+    await expect(box).toHaveAttribute(
+      "title",
+      new RegExp(`At most ${SEARCH_QUERY_MAX} characters`)
+    );
     await expect(box).toBeFocused();
     await expect(rows(page)).toHaveCount(2);
   });
@@ -187,7 +196,7 @@ test.describe("inbox search", () => {
     // Above the bands: the credential request and the summary of what waits on the reader -
     // her four questions and the one request - which the typed text never moves.
     const credentials = page.getByRole("region", { name: "Credential requests" });
-    const blocked = page.getByRole("link", { name: /^Blocked on you: 5 items/ });
+    const blocked = page.getByRole("button", { name: /^Blocked on you: 5 items/ });
     await expect(credentials.getByRole("link")).toHaveCount(1);
     await expect(credentials.getByRole("link")).toContainText("LEDGER_API_KEY");
     await expect(blocked).toBeVisible();
@@ -301,7 +310,7 @@ test.describe("inbox search", () => {
     await selectRow(page, scene.clockAskId);
     await page.keyboard.press("x");
     // INFRA-450's bar serves both kinds of row, so its own name is **Selected rows**.
-    const bar = page.getByRole("group", { name: "Selected rows" });
+    const bar = page.getByRole("toolbar", { name: "Selected rows" });
     await expect(bar).toContainText("1 selected");
     await expect(inboxRow(page, scene.clockAskId).getByRole("checkbox")).toBeChecked();
 
@@ -459,11 +468,11 @@ test.describe("inbox search", () => {
     await expect(inboxRow(page, scene.retryAskId)).toBeVisible();
     await expect(inboxSearchBox(page)).toHaveValue("lease");
 
-    const clear = page.getByRole("link", { name: "Clear agent filter" });
-    await expect(clear).toHaveText("Asks from Morning auditor · clear");
+    const clear = page.getByRole("button", { name: "Clear agent filter" });
+    await expect(clear).toHaveText("Asks from Morning auditor×");
     await clear.click();
 
-    await expect(page.getByRole("link", { name: "Clear agent filter" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Clear agent filter" })).toHaveCount(0);
     await expect(inboxSearchBox(page)).toHaveValue("lease");
     await expect(rows(page)).toHaveCount(2);
     await expect(inboxRow(page, scene.retryAskId)).toBeVisible();

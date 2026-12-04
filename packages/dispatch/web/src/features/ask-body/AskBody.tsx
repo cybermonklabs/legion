@@ -37,13 +37,12 @@ import type { OwnedAsk } from "../inbox/ask-name";
 import { askTurnHolder } from "../inbox/ask-turn";
 import { askUrgency } from "../inbox/ask-urgency";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
-import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
+import { type AskAnswerForm, clarificationFailure } from "../inbox/useAskAnswerForm";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { stoppedNote } from "../writes/useKeyedWrite";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskBlockLink } from "./AskBlockLink";
@@ -214,7 +213,6 @@ export function AskBody({
     clarification,
     clarificationRefusal,
     completed,
-    disabledWhileOut,
     displayedAsk,
     edits,
     formRefusal,
@@ -286,22 +284,19 @@ export function AskBody({
   // Ask back instead takes the focus as it is drawn, once: its callback is stable across renders,
   // as the form's callback ref (`useAnswerFormFocus`) is, so a re-render cannot take the focus
   // back from Answer with it anyway while its answer is out, or from another card of the same ask
-  // whose box edits the shared draft. Inside `NoTooltips` the choice
-  // leaves the page, and the button with it, once the ask is read again after the clarification;
-  // a focus the button still holds then goes where the form's own hand-off puts it, not to the
-  // body.
-  const holdsFocus = !tooltips;
+  // whose box edits the shared draft. The choice leaves the page, and the button with it, once the
+  // form stops refusing after the clarification lands; a focus the button still holds then goes
+  // where the form's own hand-off puts it, not to the body.
   const focusAskBackInstead = useCallback(
     (button: HTMLButtonElement | null) => {
       if (button === null) return undefined;
       button.focus();
-      if (!holdsFocus) return undefined;
       return () => {
         const form = formRef.current;
         if (form !== null && document.activeElement === button) handOffFocus(form);
       };
     },
-    [formRef, holdsFocus]
+    [formRef]
   );
   const urgency = askUrgency(displayedAsk.urgency);
   // The urgency word a caller asked for stands beside the kind, where the card's notch would say
@@ -343,13 +338,13 @@ export function AskBody({
       // anyway is held as its siblings are: while its own send is out it says "Answering…"
       // (`busy`), and a write of another send of the form, or a picture the draft is still
       // taking, keeps its label standing and takes the press away. Ask back instead is the body's
-      // own button, which a picture still uploading disables, and outside `NoTooltips` a write of
-      // the form too, as on `main`; inside it a write of the form holds it with the focus kept.
+      // own button, which a picture still uploading disables; a write of the form holds it with
+      // the focus kept (`aria-disabled`), on every page.
       <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex gap-2">
         <button
           aria-disabled={(refusedWhileOut === true && !uploading) || undefined}
           className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${filledLook}`}
-          disabled={disabledWhileOut || uploading}
+          disabled={uploading}
           onClick={() => {
             if (!refusing) sendClarification();
           }}
@@ -400,7 +395,6 @@ export function AskBody({
                 ? secondaryButton
                 : `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${ON_PAGE.action}`
             }
-            disabled={disabledWhileOut}
             onClick={() => {
               if (!refusing) cancelChanging();
             }}
@@ -435,10 +429,9 @@ export function AskBody({
    *  under an answered ask mounts too): the draft and the field's paste, drop and keys are the
    *  area's, and the box and these submits are the body's, because Answer, Save answer and Ask
    *  back all post through `useAskAnswerForm` rather than as a comment of the box's own, and the
-   *  box is the ask's one row of the writing list. Inside `NoTooltips`, while the body refuses,
-   *  the box is `readOnly` in place of `disabled`, and takes no paste, drop or Ctrl+Enter; outside
-   *  it is `disabled` while the write is out, as on `main`. The Inbox's Enter puts the caret in
-   *  the box by its `data-ask-answer` (`askAnswer`), as its 1 to 9 find an option by
+   *  box is the ask's one row of the writing list. While the body refuses, the box is `readOnly`
+   *  in place of `disabled`, and takes no paste, drop or Ctrl+Enter. The Inbox's Enter puts the
+   *  caret in the box by its `data-ask-answer` (`askAnswer`), as its 1 to 9 find an option by
    *  `data-ask-option` (`Inbox.tsx`). The box grows with its text up to half the window
    *  (`growingField`), so a reason that Dispatch wrote after a form refusal shows whole and Answer
    *  stays on the screen. Below `xl` with a coarse pointer, under the touch floor, it is two of
@@ -453,7 +446,6 @@ export function AskBody({
           {...props}
           askAnswer={true}
           className={`font-normal ${growingField}`}
-          disabled={disabledWhileOut}
           fieldRef={answerFieldRef}
           issueKey={displayedAsk.issue_key ?? undefined}
           label={
@@ -656,8 +648,8 @@ export function AskBody({
       {/* The options, and under them the answer box, which always stands in place. */}
       <form
         className="mt-3 space-y-3"
-        // While the body refuses a submit sends nothing: inside `NoTooltips` a press of Answer,
-        // or Enter in an option, still reaches it then (`refusing`).
+        // While the body refuses a submit sends nothing: a press of Answer, or Enter in an
+        // option, still reaches it then (`refusing`).
         onSubmit={(event) => {
           if (refusing) event.preventDefault();
           else submit(event);
@@ -666,9 +658,9 @@ export function AskBody({
         {...marks?.authorText}
       >
         {(displayedAsk.options ?? []).length === 0 ? null : (
-          // Inside `NoTooltips`, while the body refuses, the options are refused by their group's
-          // `aria-disabled`, which ARIA passes to each option in it: an option row puts no
-          // attribute of its own on its input (`AskChoiceRow`).
+          // While the body refuses, the options are refused by their group's `aria-disabled`,
+          // which ARIA passes to each option in it: an option row puts no attribute of its own on
+          // its input (`AskChoiceRow`).
           <fieldset aria-disabled={refusedWhileOut} className="min-w-0 space-y-2">
             <legend className="sr-only" {...marks?.pageChrome}>
               {ASK_FORM_WORDS.options}
@@ -676,7 +668,6 @@ export function AskBody({
             {(displayedAsk.options ?? []).map((option) => (
               <AskChoiceRow
                 checked={selected.includes(option.label)}
-                disabled={disabledWhileOut}
                 hotkey
                 key={option.label}
                 multiple={displayedAsk.multiple}
@@ -695,7 +686,6 @@ export function AskBody({
             {isApproval ? null : (
               <AskChoiceRow
                 checked={otherSelected}
-                disabled={disabledWhileOut}
                 multiple={displayedAsk.multiple}
                 name={`ask-${displayedAsk.id}`}
                 onChange={() => {
@@ -717,21 +707,13 @@ export function AskBody({
             retrying={mutation.isPending}
           />
         )}
-        {clarification.isError ? (
+        {clarification.error === null ? null : (
           <QueryError
-            message={
-              // A question back the reader stopped may have been sent, and Retry makes that very
-              // press again (`retryLast`).
-              stoppedNote(
-                clarification,
-                ASK_FORM_WORDS.stopped.clarification,
-                ASK_FORM_WORDS.stopped.clarification_done
-              ) ?? ASK_FORM_WORDS.clarification_failed
-            }
+            message={clarificationFailure(clarification)}
             onRetry={() => submitGuard.retryLast(clarification)}
             retrying={clarification.isPending}
           />
-        ) : null}
+        )}
       </form>
       {/* The person's way out of a question they will not answer, under the form that answers
           it. An approval request draws none: it is answered with Approve or Request changes. */}
