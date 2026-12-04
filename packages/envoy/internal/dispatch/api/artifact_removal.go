@@ -97,6 +97,10 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 	if !ok {
 		return
 	}
+	// Whether the credential is a person's, for the check of who writes an issue's Verification
+	// document that judges a file stored at its slug (deleteFileAs), read before the transaction
+	// opens, as the upload reads it (specWriterOf).
+	writer := s.specWriterOf(r, actor)
 	ctx := r.Context()
 	tx, artifact, _, ok := s.beginDocumentMarkWrite(w, r)
 	if !ok {
@@ -108,7 +112,7 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	if artifact.Kind != "doc" {
-		s.deleteFileAs(w, r, tx, artifact, actor)
+		s.deleteFileAs(w, r, tx, writer, artifact, actor)
 		return
 	}
 	if refusal := documentNotDeletableRefusal(artifact); refusal != nil {
@@ -175,6 +179,15 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 // so a file already deleted is answered 204 with nothing written and no event appended, as a
 // second delete of a document is: the first delete's tombstones and event stand.
 //
+// The check of who writes an issue's spec or Verification document judges the delete first, as
+// the upload under the file's name judges that upload (refuseSpecWriterOfDocument), for writer,
+// the request's writer: a file stored at the slug of an issue's Verification document, before an
+// upload of a file under a role's name was refused, is that document to the check
+// (specWriterDocumentName), so on an issue Legion runs a session that is no person and no
+// architect of the issue or of an issue above it is refused 403 DOCUMENT_WRITER_NOT_ARCHITECT, the
+// answer the upload gives it, whether the file is live or deleted. The check reads nothing for any
+// other file.
+//
 // Each live version becomes a tombstone in one statement (queueFileTombstones): its bytes and its
 // hash are cleared, and it keeps its number, its size and its type, with the time and the actor
 // of the delete. The file's own row is left as it was: no write sets artifacts.deleted_at on a
@@ -192,8 +205,12 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 // ownerForArtifact names - the issue's history for an issue file, the file's own events for a
 // project file, whose row stays - and its payload is {artifact}, the file as it stood before the
 // delete, as a document's delete writes it; its actor and its time are who deleted it and when.
-func (s *server) deleteFileAs(w http.ResponseWriter, r *http.Request, tx pgx.Tx, artifact model.Artifact, actor model.Actor) {
+func (s *server) deleteFileAs(w http.ResponseWriter, r *http.Request, tx pgx.Tx, writer specWriter, artifact model.Artifact, actor model.Actor) {
 	ctx := r.Context()
+	if err := refuseSpecWriterOfDocument(ctx, tx, writer, artifact); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if artifact.DeletedAt != nil {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -210,7 +227,7 @@ func (s *server) deleteFileAs(w http.ResponseWriter, r *http.Request, tx pgx.Tx,
 		s.writeHandlerError(w, r, fmt.Errorf("read the hashes of the live versions of %s: %w", artifact.ID, err))
 		return
 	}
-	s.queueFileTombstones(w, r, tx, artifact, actor, 0, hashes)
+	s.queueFileTombstones(w, r, tx, artifact, actor, nil, hashes)
 }
 
 // removeArtifactVersion answers DELETE /api/v1/artifacts/{id}/versions/{number} and DELETE
@@ -223,7 +240,10 @@ func (s *server) deleteFileAs(w http.ResponseWriter, r *http.Request, tx pgx.Tx,
 // The refusals, in this order, read the row under that lock: a file of an agent's conversation 400
 // ARTIFACT_AGENT_OWNED (conversationFileRefusal); a document's version, live or deleted, 409
 // ARTIFACT_VERSION_DOCUMENT, decided by the artifact's kind, so a document whose earlier versions
-// hold a file's bytes is refused too; a {number} that is no whole number from 1 to 2147483647 400
+// hold a file's bytes is refused too; a version of a file stored at the slug of an issue's
+// Verification document, by a writer the upload under its name refuses, 403
+// DOCUMENT_WRITER_NOT_ARCHITECT (refuseSpecWriterOfDocument, as deleteFileAs judges the whole
+// file); a {number} that is no whole number from 1 to 2147483647 400
 // INVALID_VERSION (parseVersionNumber); a number the file has no version of 404
 // VERSION_NOT_FOUND. A version already deleted is answered 204 with nothing written and no event
 // appended, the latest version of a deleted file among them. The latest live version of the file
@@ -237,6 +257,7 @@ func (s *server) removeArtifactVersion(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	writer := s.specWriterOf(r, actor)
 	ctx := r.Context()
 	tx, artifact, _, ok := s.beginDocumentMarkWrite(w, r)
 	if !ok {
@@ -251,6 +272,10 @@ func (s *server) removeArtifactVersion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.ArtifactVersionDocument, fmt.Sprintf(
 			"artifact %s (%s) is a document, whose versions are its history: only a version of a file or an image is deleted alone",
 			artifact.Slug, artifact.Name))
+		return
+	}
+	if err := refuseSpecWriterOfDocument(ctx, tx, writer, artifact); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	number, valid := parseVersionNumber(r.PathValue("number"))
@@ -280,7 +305,7 @@ func (s *server) removeArtifactVersion(w http.ResponseWriter, r *http.Request) {
 	if sha != nil {
 		hashes = []string{*sha}
 	}
-	s.queueFileTombstones(w, r, tx, artifact, actor, number, hashes)
+	s.queueFileTombstones(w, r, tx, artifact, actor, &number, hashes)
 }
 
 // versionDeleteRead reads version $2 of the file $1 under the owner's lock: whether a delete took
@@ -294,23 +319,28 @@ const versionDeleteRead = `
 	       v.sha256
 	from artifact_versions v where v.artifact_id = $1 and v.number = $2`
 
-// fileTombstonesWrite makes a tombstone of each version of the file $1 a delete takes, by the
-// actor $2 (its JSON) at the statement's time: every live version where $3 is 0, else the live
-// version numbered $3. A tombstone's bytes and hash are cleared, and it keeps its number, its
-// size and its type. The two checks of migration 20261201174845_artifact_versions_deleted hold the
-// row to this shape: the mark set together, and no bytes and no hash beside it.
+// fileTombstonesWrite makes a tombstone of each live version of the file $1, by the actor $2 (its
+// JSON) at the statement's time: the delete of the whole file. A tombstone's bytes and hash are
+// cleared, and it keeps its number, its size and its type. The two checks of migration
+// 20261201174845_artifact_versions_deleted hold the row to this shape: the mark set together, and
+// no bytes and no hash beside it.
 const fileTombstonesWrite = `
 	update artifact_versions set content = null, sha256 = null, deleted_at = now(), deleted_by = $2
-	where artifact_id = $1 and ($3 = 0 or number = $3) and deleted_at is null`
+	where artifact_id = $1 and deleted_at is null`
 
-// queueFileTombstones is the write phase of the delete of a file (number 0: every live version
-// of it) or of one version (number), and its answer: in tx, which holds the owner's lock, joined
-// to a ledger, the tombstone of each version it deletes (fileTombstonesWrite), the owed removal of
-// each hash in hashes, the hashes those versions held (files.QueueOweRemovals), and the
-// artifact.removed event, appended to the file's owner, its payload {artifact} for the whole file
-// and {artifact, version} for one version; then the commit, the event's publication and 204.
+// versionTombstoneWrite is fileTombstonesWrite of the live version numbered $3 alone: the delete
+// of one version.
+const versionTombstoneWrite = fileTombstonesWrite + ` and number = $3`
+
+// queueFileTombstones is the write phase of the delete of a file (version nil: every live version
+// of it, fileTombstonesWrite) or of one version (the number version points at,
+// versionTombstoneWrite), and its answer: in tx, which holds the owner's lock, joined to a ledger,
+// the tombstone of each version it deletes, the owed removal of each hash in hashes, the hashes
+// those versions held (files.QueueOweRemovals), and the artifact.removed event, appended to the
+// file's owner, its payload {artifact} for the whole file and {artifact, version} for one version;
+// then the commit, the event's publication and 204.
 func (s *server) queueFileTombstones(
-	w http.ResponseWriter, r *http.Request, tx pgx.Tx, artifact model.Artifact, actor model.Actor, number int,
+	w http.ResponseWriter, r *http.Request, tx pgx.Tx, artifact model.Artifact, actor model.Actor, version *int,
 	hashes []string,
 ) {
 	ctx := r.Context()
@@ -321,7 +351,13 @@ func (s *server) queueFileTombstones(
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := queueExec(ledger, fileTombstonesWrite, artifact.ID, deletedBy, number); err != nil {
+	write, args := fileTombstonesWrite, []any{artifact.ID, deletedBy}
+	payload := map[string]any{"artifact": artifact}
+	if version != nil {
+		write, args = versionTombstoneWrite, append(args, *version)
+		payload["version"] = *version
+	}
+	if err := queueExec(ledger, write, args...); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("delete the versions of the file %s: %w", artifact.ID, err))
 		return
 	}
@@ -330,10 +366,6 @@ func (s *server) queueFileTombstones(
 	}); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("owe the removal of the objects of the file %s: %w", artifact.ID, err))
 		return
-	}
-	payload := map[string]any{"artifact": artifact}
-	if number > 0 {
-		payload["version"] = number
 	}
 	removed, err := s.queueEvent(ledger, ownerForArtifact(artifact).event("artifact.removed", actor, payload))
 	if err != nil {
@@ -543,6 +575,19 @@ func fileVersionDeletedError(artifact model.Artifact, version model.Version) err
 		return nil
 	}
 	return &artifactDeletedRefusal{artifact: artifact, version: &version}
+}
+
+// deletedVersionRefusal is fileVersionDeletedError of version number of artifact, given the mark a
+// read of the version's row found (deleted_at, and deleted_by as its row stores it): the refusal
+// of a version a delete took, and nil where the row is live. The reads of a version's row that run
+// after the read of the artifact's versions read its mark again so (serveArtifactVersion,
+// refuseVersionDeletedSince), since a delete can take the version in between.
+func deletedVersionRefusal(artifact model.Artifact, number int, deletedAt *time.Time, deletedBy []byte) error {
+	at, by, err := model.DeletedPostMark(deletedAt, deletedBy)
+	if err != nil {
+		return fmt.Errorf("decode the actor that deleted version %d of %s: %w", number, artifact.ID, err)
+	}
+	return fileVersionDeletedError(artifact, model.Version{Number: number, DeletedAt: at, DeletedBy: by})
 }
 
 // liveArtifact is a read of artifact that answered err, held to a live document: err where the

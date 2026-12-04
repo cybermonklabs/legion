@@ -30,8 +30,12 @@ import (
 // captured 404 for one it did not, naming the object asked for. It is stricter than GCS where the
 // store's guarantees rest on what it sends: an upload is refused unless it is a single multipart
 // request, carries ifGenerationMatch=0 (the store never overwrites) and holds the body's CRC32C
-// and MD5 in its metadata, each matching the body, so a store that stopped sending any of them
-// fails here rather than in production.
+// and MD5 in its metadata, each matching the body, and a delete is refused, 400 invalid, where it
+// names a generation or makes one its precondition (generation, ifGenerationMatch,
+// ifGenerationNotMatch): the store deletes the object by its key alone, which makes the live
+// version noncurrent and leaves it for a restore from the bucket's versioning to read, where a
+// delete that names a generation removes that version for good. So a store that stopped sending
+// any of them, or whose delete started naming a generation, fails here rather than in production.
 type GCS struct {
 	mu       sync.Mutex
 	url      string
@@ -139,6 +143,13 @@ func (f *GCS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if bucket != f.bucket {
 			writeGCSError(w, false, http.StatusNotFound, "notFound", "The specified bucket does not exist.")
 			return
+		}
+		for _, parameter := range []string{"generation", "ifGenerationMatch", "ifGenerationNotMatch"} {
+			if query.Has(parameter) {
+				writeGCSError(w, false, http.StatusBadRequest, "invalid", "a delete must name the object by its key alone, "+
+					"which leaves its noncurrent versions to a restore; got "+parameter+"="+query.Get(parameter))
+				return
+			}
 		}
 		if !f.allowed("storage.objects.delete") {
 			writeGCSError(w, false, http.StatusForbidden, "forbidden", "caller does not have storage.objects.delete access to the Google Cloud Storage object. Permission 'storage.objects.delete' denied on resource (or it may not exist).")

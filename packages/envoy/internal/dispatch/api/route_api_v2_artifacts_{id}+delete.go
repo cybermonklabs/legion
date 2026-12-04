@@ -27,7 +27,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"deleted document or file answers 204 and appends nothing. The issue's primary document and a document " +
 			"that plays a role are 409 ARTIFACT_NOT_DELETABLE, saying which; a file of an agent's conversation 400 " +
 			"ARTIFACT_AGENT_OWNED; a read-only token 403 READ_ONLY_TOKEN; a token that does not cover a private " +
-			"project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
+			"project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND. " +
+			specWriterDocumentText("the delete of a file stored under the slug of its Verification document, as an upload of a file under the name verification.md once stored one,"),
 		Handler:  s.removeArtifactV2,
 		Resource: "artifacts", Kind: kindItem, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
@@ -36,6 +37,7 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs: v2DocumentIDs(),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, documentMissingRefusal, documentOfConversationRefusal, notDeletableRefusal,
+			specWriterNotArchitectRefusal,
 		},
 	}
 })

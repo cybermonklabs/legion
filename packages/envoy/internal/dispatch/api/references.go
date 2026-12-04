@@ -1245,9 +1245,10 @@ func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey str
 
 // getArtifactReferences answers GET /api/v1/artifacts/{id}/references: the reference edges out of
 // the artifact (refs.Outgoing) and the items citing it (refs.ReferencedBy), and for an image the
-// check results whose screenshots name it (artifactScreenshots), which no edge records. An
-// artifact a delete took answers as it did live: the delete changes no record that links to it,
-// and the page and dispatch artifact-delete list these before a file's delete.
+// check results whose screenshots name it (artifactScreenshots), which no edge records, each for
+// the reader and the one project its credential names (callerProject). An artifact a delete took
+// answers as it did live: the delete changes no record that links to it, and the page and
+// dispatch artifact-delete list these before a file's delete.
 func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -1268,7 +1269,8 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	screenshots, err := artifactScreenshots(r.Context(), s.deps.Store.Pool, artifact)
+	caller, _ := s.callerProject(r)
+	screenshots, err := artifactScreenshots(r.Context(), s.deps.Store.Pool, who, caller, artifact)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1289,7 +1291,16 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 // screenshotImage reads it, the reading the record held the screenshot to, so a screenshot pinned
 // to a version names it too. Each entry carries the check's block reference, which the page and
 // dispatch artifact-delete link the result by. One statement.
-func artifactScreenshots(ctx context.Context, q queryer, artifact model.Artifact) (*[]model.ArtifactScreenshot, error) {
+//
+// An entry names the issue the result was recorded on, the issue of its check and the check's
+// block, and either issue can be another project's, a private one among them: a result's event
+// goes to its check's issue, and a check can be an ancestor's of another project
+// (resolveCheck). So each entry is held to what the reader may see, as the items citing the image
+// are: the node of the issue the result was recorded on and the node of its check's document,
+// each one who may see (refs.VisibleKind, bound in the statement); and for caller, the one
+// project the request's credential names, "" for one that names none, neither issue in a private
+// project caller does not name (seenBy). A reader learns nothing of a result it may not see.
+func artifactScreenshots(ctx context.Context, q queryer, who model.Actor, caller string, artifact model.Artifact) (*[]model.ArtifactScreenshot, error) {
 	if artifact.Kind != "image" {
 		return nil, nil
 	}
@@ -1299,34 +1310,44 @@ func artifactScreenshots(ctx context.Context, q queryer, artifact model.Artifact
 	}
 	rows, err := q.Query(ctx, `
 		select c.id::text, c.issue_key, c.check_issue_key, c.check_block_id, c.screenshots,
-		       d.issue_key, coalesce(d.project_key, ''), d.session_id, d.slug, d.kind, d.is_primary
+		       d.issue_key, coalesce(d.project_key, ''), d.session_id, d.slug, d.kind, d.is_primary,
+		       coalesce(recording.project_key, ''), coalesce(recording_project.visibility = 'private', false),
+		       coalesce(check_project.visibility = 'private', false)
 		from check_results c
 		join artifacts d on d.id = c.check_artifact_id
+		left join issues recording on recording.key = c.issue_key
+		left join projects recording_project on recording_project.key = recording.project_key
+		left join projects check_project on check_project.key = d.project_key
 		where (c.issue_key = $1 or c.check_artifact_id = any(array(select a.id from artifacts a where a.issue_key = $1)))
 		  and cardinality(c.screenshots) > 0
+		  and `+refs.VisibleKind("issue", "c.issue_key", "$2")+`
+		  and `+refs.VisibleKind("artifact", "d.ref_key", "$2")+`
 		order by c.created_at desc, c.id
-	`, *artifact.IssueKey)
+	`, *artifact.IssueKey, refs.VisibilityArg(who))
 	if err != nil {
 		return nil, fmt.Errorf("read the screenshots of %s: %w", artifact.ID, err)
 	}
 	defer rows.Close()
+	var named []screenshotRow
 	for rows.Next() {
-		var entry model.ArtifactScreenshot
+		var row screenshotRow
 		var shots []string
 		var check struct {
 			issueKey, session   *string
 			project, slug, kind string
 			primary             bool
 		}
-		if err := rows.Scan(&entry.ResultID, &entry.IssueKey, &entry.CheckIssueKey, &entry.CheckBlockID, &shots,
-			&check.issueKey, &check.project, &check.session, &check.slug, &check.kind, &check.primary); err != nil {
+		if err := rows.Scan(&row.entry.ResultID, &row.entry.IssueKey, &row.entry.CheckIssueKey, &row.entry.CheckBlockID, &shots,
+			&check.issueKey, &check.project, &check.session, &check.slug, &check.kind, &check.primary,
+			&row.recordedIn, &row.recordedPrivate, &row.checkPrivate); err != nil {
 			return nil, fmt.Errorf("read a screenshot of %s: %w", artifact.ID, err)
 		}
+		row.checkIn = check.project
 		for _, shot := range shots {
 			if key, slug, _, ok := screenshotImage(shot); ok && key == *artifact.IssueKey && slug == artifact.Slug {
 				document := refs.ArtifactRef(check.issueKey, check.project, check.session, check.slug, check.kind, check.primary)
-				entry.Ref, entry.Screenshot = refs.BlockRef(document, entry.CheckBlockID), shot
-				screenshots = append(screenshots, entry)
+				row.entry.Ref, row.entry.Screenshot = refs.BlockRef(document, row.entry.CheckBlockID), shot
+				named = append(named, row)
 				break
 			}
 		}
@@ -1334,7 +1355,23 @@ func artifactScreenshots(ctx context.Context, q queryer, artifact model.Artifact
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the screenshots of %s: %w", artifact.ID, err)
 	}
+	if caller != "" {
+		named = seenBy(caller, named, func(row screenshotRow) (string, bool) { return row.recordedIn, row.recordedPrivate })
+		named = seenBy(caller, named, func(row screenshotRow) (string, bool) { return row.checkIn, row.checkPrivate })
+	}
+	for _, row := range named {
+		screenshots = append(screenshots, row.entry)
+	}
 	return &screenshots, nil
+}
+
+// screenshotRow is one entry of artifactScreenshots with the project of the issue its result was
+// recorded on (recordedIn) and the project of its check's document (checkIn), each with whether
+// that project is private, which seenBy reads.
+type screenshotRow struct {
+	entry                         model.ArtifactScreenshot
+	recordedIn, checkIn           string
+	recordedPrivate, checkPrivate bool
 }
 
 // referencesETag is an issue references answer's validator: a hash of the answer's own bytes.
@@ -1372,8 +1409,9 @@ func (s *server) referencesETag(answer []byte, latestOnly, trees bool) string {
 // document its delete marked is read with its mark (DeletedAt, DeletedBy), as its graph node
 // carries it: the reference to it stands, and the mark says why its text is not shown. So is a
 // file or an image whose delete took its newest version, with that version's mark: the mark is
-// read as every read of an artifact row reads it (model.ArtifactMarkFrom, over the newest version
-// a file's row joins once, not once per version row), and each version carries its own
+// read as every read of an artifact row reads it, its present one at a cut too
+// (model.ArtifactMarkFrom, over the newest version's mark a file's row joins once,
+// model.NewestVersionMarkJoin, not once per version row), and each version carries its own
 // (versionColumns).
 func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys []string, latestOnly bool) (map[string]*model.Artifact, error) {
 	artifacts := make(map[string]*model.Artifact, len(refKeys))
@@ -1391,9 +1429,7 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 		       a.created_by, a.created_at, `+model.ArtifactMarkFrom("a", "newest", "deleted_at")+`, `+model.ArtifactMarkFrom("a", "newest", "deleted_by")+`,
 		       `+versionColumns+`
 		from artifacts a
-		left join lateral (
-			select n.deleted_at, n.deleted_by from artifact_versions n where n.artifact_id = a.id order by n.number desc limit 1
-		) newest on a.kind <> 'doc'
+		`+model.NewestVersionMarkJoin("a", "newest")+`
 		`+versions+`
 		where a.ref_key = any($1)
 		order by a.ref_key, v.number

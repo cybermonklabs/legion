@@ -67,8 +67,10 @@ func ShadowedTables() []string {
 //     image, and of one version of it, clears a version's bytes and its hash and marks it deleted
 //     (queueFileTombstones, api/artifact_removal.go). A deleted file and a deleted version answer
 //     410 at every cut, as a post deleted after the cut reads deleted at the cut, since their
-//     bytes are gone, so the version reads deleted at the cut too, and a file whose newest version
-//     a delete took reads deleted (model.ArtifactMarkOf), as the present read gives it.
+//     bytes are gone, so the version reads deleted at the cut too. A file's own mark is its newest
+//     version's as it stands now at every cut, which model.ArtifactMarkOf reads from
+//     public.artifact_versions and never from this shadow: this shadow holds only the versions
+//     made by the cut, whose newest can be one a later delete took while a later version is live.
 //
 // One writer changes a row with no record of when. The boot fill (docs.FillReviewContentHashes)
 // writes artifact_reviews.content_sha256, and its source backfill, into a review written before

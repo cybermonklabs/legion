@@ -8368,6 +8368,7 @@ Each item below names a path with its method and identity, then its purpose.
   The delete changes no record that links to the file.
   A second delete of a deleted document or file answers `204` and appends nothing.
   The issue's primary document and a document that plays a role are `409 ARTIFACT_NOT_DELETABLE`, which says which, and a file of an agent's conversation is `400 ARTIFACT_AGENT_OWNED`.
+  On an issue Legion runs, the delete of a file stored under the slug of its Verification document, as an upload of a file under the name `verification.md` once stored one, from a writer that is no person and no architect of the issue or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT`, the answer that upload gets, whether the file is live or deleted (Document errors below).
   Its `/api/v2` successor is `DELETE /api/v2/artifacts/{id}`, the same delete (`deleteArtifactAs`).
 
   - While the document is deleted, every route keyed by it answers `410 ARTIFACT_DELETED` (Document errors below), but for its events, comments, asks, reviews and references, which answer as for a live document.
@@ -8389,7 +8390,7 @@ Each item below names a path with its method and identity, then its purpose.
   The version becomes a tombstone as the whole delete's versions do, the removal of its hash is owed, and the other versions do not change.
   It answers `204` with no body, and appends `artifact.removed` with `{artifact, version}`, the file as it stood and the number of the version, to the issue's history, or to a project file's own events.
   Its delete cannot be undone, and a second delete of a deleted version answers `204` and appends nothing.
-  The refusals come in this order, after the owner's lock: a file of an agent's conversation is `400 ARTIFACT_AGENT_OWNED`; a document's version, live or deleted, is `409 ARTIFACT_VERSION_DOCUMENT`, decided by the artifact's kind; a `{number}` that is no whole number from 1 to 2147483647 is `400 INVALID_VERSION`; a number the file has no version of is `404 VERSION_NOT_FOUND`; the latest live version is `409 ARTIFACT_VERSION_LATEST`, which says to upload a new version first or to delete the whole file.
+  The refusals come in this order, after the owner's lock: a file of an agent's conversation is `400 ARTIFACT_AGENT_OWNED`; a document's version, live or deleted, is `409 ARTIFACT_VERSION_DOCUMENT`, decided by the artifact's kind; on an issue Legion runs, a version of a file stored under the slug of its Verification document, from a writer that is no person and no architect of the issue or of an issue above it, is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below); a `{number}` that is no whole number from 1 to 2147483647 is `400 INVALID_VERSION`; a number the file has no version of is `404 VERSION_NOT_FOUND`; the latest live version is `409 ARTIFACT_VERSION_LATEST`, which says to upload a new version first or to delete the whole file.
   `DELETE /api/v2/artifacts/{id}/versions/{number}` is the same row (`removeArtifactVersion`).
 
 - `/api/v1/artifacts/{id}/restores` (POST; cookie, trusted header, or bearer)
@@ -8868,6 +8869,7 @@ Each item below names a path with its method and identity, then its purpose.
   A link a block of the artifact holds is outgoing from the artifact, a block target listed with its document as `artifact` while a current version holds the block;
   every item and document citing the artifact or one of its current blocks is listed once, a document as itself.
   For an image of an issue the answer adds `screenshots`, each check result whose screenshots name it, newest first, with its check's block reference (`ref`), which no reference edge records; it is empty for an image of a project or of an agent's conversation, which no result can name, and absent for any other artifact.
+  A result is listed only where the caller may see the issue it was recorded on and its check's document, as an item citing the artifact is listed, and, for a credential that names one project, only where neither that issue nor the check's issue is in a private project the credential does not name.
   A file a delete took answers as it did live, since the delete changes no record that links to it, and the page and `dispatch artifact-delete` list its `referenced_by` and its `screenshots` before a file's delete.
 
 - `/api/v1/issues/{key}/artifacts/{slug}` (GET; cookie, trusted header, or bearer)
@@ -9228,7 +9230,7 @@ Each item below names a status and code, then its meaning.
   The chain climbs only to a parent of the issue's own project, so it ends at the first ancestor of another project, as at a root.
   Legion runs an issue when it or an issue of its own project above it carries the label `legion`, in any case.
   Each route that writes such a version refuses every other writer with this code, before it stores anything or appends an event, and the server logs one line for each refusal:
-  an upload, an edit or a named version of the document, a file uploaded to the issue under the name `verification.md` among them;
+  an upload, an edit or a named version of the document, a file uploaded to the issue under the name `verification.md` among them, and the delete of a file at its slug or of one of its versions;
   the reword, the retraction or the resolution of a block ask in it;
   a create under a parent, which writes the new issue's spec;
   and a close and a reopen, which write the asks in the spec, a move under a parent, which changes who can write it, and a `labels` or `parent` write that takes the issue out of Legion, after which any session can write it (`PATCH /api/v1/issues/{key}`, `POST /api/v1/issues/{key}/status-change`).

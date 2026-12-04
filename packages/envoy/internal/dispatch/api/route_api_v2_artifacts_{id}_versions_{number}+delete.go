@@ -22,7 +22,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"ARTIFACT_VERSION_DOCUMENT: a document's versions are its history; a file of an agent's conversation 400 " +
 			"ARTIFACT_AGENT_OWNED; a {number} that is no whole number from 1 to 2147483647 400 INVALID_VERSION; a " +
 			"number the file has no version of 404 VERSION_NOT_FOUND; a read-only token 403 READ_ONLY_TOKEN; a token " +
-			"that does not cover a private project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
+			"that does not cover a private project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND. " +
+			specWriterDocumentText("the delete of a version of a file stored under the slug of its Verification document, as an upload of a file under the name verification.md once stored one,"),
 		Handler:  s.removeArtifactVersion,
 		Resource: "versions", Kind: kindItem, Key: "{number}",
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
@@ -31,7 +32,7 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs: v2DocumentIDs(),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, documentMissingRefusal, documentOfConversationRefusal, versionOfDocumentRefusal,
-			versionNumberMalformedRefusal, versionMissingRefusal, versionLatestLiveRefusal,
+			specWriterNotArchitectRefusal, versionNumberMalformedRefusal, versionMissingRefusal, versionLatestLiveRefusal,
 		},
 	}
 })

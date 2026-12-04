@@ -18,9 +18,10 @@ import (
 )
 
 // v2SpecWriterRoutes are the /api/v2 routes whose write the check judges and may refuse: the
-// upload, the edit and the named version of a document, the reword and the resolution of a block
-// ask, the create of an issue under a parent, and the issue patch, which closes, reopens, moves
-// and takes an issue out of Legion, its status-change options among them. The accept and the
+// upload, the edit and the named version of a document, the delete of a file stored at the slug of
+// an issue's Verification document and of one version of it, the reword and the resolution of a
+// block ask, the create of an issue under a parent, and the issue patch, which closes, reopens,
+// moves and takes an issue out of Legion, its status-change options among them. The accept and the
 // reject of a suggestion, the rebuild and the decision's Keep need the person scope, which the
 // check passes at once, so their routes declare no such refusal, as their /api/v1 routes need it
 // too; so do the answer and the decline of an ask, arms of PUT /api/v2/asks/{id}/state, which
@@ -29,6 +30,8 @@ var v2SpecWriterRoutes = []string{
 	"POST /api/v2/issues/{key}/artifacts",
 	"POST /api/v2/artifacts/{id}/edits",
 	"POST /api/v2/artifacts/{id}/versions",
+	"DELETE /api/v2/artifacts/{id}",
+	"DELETE /api/v2/artifacts/{id}/versions/{number}",
 	"PATCH /api/v2/asks/{id}",
 	"PUT /api/v2/asks/{id}/state",
 	"POST /api/v2/issues",
@@ -63,21 +66,25 @@ func TestTheV2SpecWriterRoutesDeclareTheRefusal(t *testing.T) {
 	}
 }
 
-// v2SpecWriteRow is one /api/v2 route's refused write: the write, the route it is sent on, and
-// the run that sends it on a rig of its own as C's tester, on C's document.
+// v2SpecWriteRow is one /api/v2 route's refused write: the write, the route it is sent on, the
+// shape of the rig it runs on (the zero shape for every row but a delete's, whose document is a
+// file the run stores where no Verification document is), and the run that sends it on a rig of
+// its own as C's tester, on C's document.
 type v2SpecWriteRow struct {
 	route    string
 	document string
+	shape    specWriterRigShape
 	run      func(t *testing.T, at specWriteAt)
 }
 
 // TestV2SpecWriteRefusesAWorkerOnEveryRoute is TestSpecWriteRefusesAWorkerOnEveryRoute's
 // inventory on /api/v2: each route of v2SpecWriterRoutes takes the write its /api/v1 route's row
-// sends, from C's tester on C's spec or Verification document, and refuses it with 403
-// DOCUMENT_WRITER_NOT_ARCHITECT naming the issue, the document, the writer and the architects on
-// C's chain, the project holding the same issues, document versions and issue events after it as
-// before it (specWriterRig.requireRefused). The rows' names are the routes they hold, so a route
-// of v2SpecWriterRoutes with no row fails the test.
+// sends - for a delete, the delete TestFileDeleteOfARoleFileRunsTheWriterCheck sends, of C's file
+// stored at the slug of its Verification document - from C's tester on C's spec or Verification
+// document, and refuses it with 403 DOCUMENT_WRITER_NOT_ARCHITECT naming the issue, the document,
+// the writer and the architects on C's chain, the project holding the same issues, document
+// versions and issue events after it as before it (specWriterRig.requireRefused). The rows' names
+// are the routes they hold, so a route of v2SpecWriterRoutes with no row fails the test.
 func TestV2SpecWriteRefusesAWorkerOnEveryRoute(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
@@ -104,6 +111,20 @@ func TestV2SpecWriteRefusesAWorkerOnEveryRoute(t *testing.T) {
 				return at.rig.send(t, at.writer, http.MethodPost, "/api/v2/artifacts/"+at.artifact()+"/versions", map[string]any{"summary": "A worker's named version"})
 			}))
 		}},
+		{route: "DELETE /api/v2/artifacts/{id}", document: "verification.md", shape: specWriterRigShape{noVerification: true, noWorkerAsks: true},
+			run: func(t *testing.T, at specWriteAt) {
+				file := seedRoleFile(t, at.rig.database, at.issue.key, 1)
+				at.rig.requireRefused(t, attempt(at, specWriteKindDocument, "delete of "+at.issue.key+"'s "+at.document+" stored as a file", func(t *testing.T) *httptest.ResponseRecorder {
+					return at.rig.send(t, at.writer, http.MethodDelete, "/api/v2/artifacts/"+file, nil)
+				}))
+			}},
+		{route: "DELETE /api/v2/artifacts/{id}/versions/{number}", document: "verification.md", shape: specWriterRigShape{noVerification: true, noWorkerAsks: true},
+			run: func(t *testing.T, at specWriteAt) {
+				file := seedRoleFile(t, at.rig.database, at.issue.key, 2)
+				at.rig.requireRefused(t, attempt(at, specWriteKindDocument, "delete of version 1 of "+at.issue.key+"'s "+at.document+" stored as a file", func(t *testing.T) *httptest.ResponseRecorder {
+					return at.rig.send(t, at.writer, http.MethodDelete, "/api/v2/artifacts/"+file+"/versions/1", nil)
+				}))
+			}},
 		{route: "PATCH /api/v2/asks/{id}", document: "spec.md", run: func(t *testing.T, at specWriteAt) {
 			ask := at.rig.askIn(t, at.issue, at.document, "tester")
 			at.rig.requireRefused(t, attempt(at, specWriteKindDocument, "reword of its own block ask "+ask, func(t *testing.T) *httptest.ResponseRecorder {
@@ -143,7 +164,7 @@ func TestV2SpecWriteRefusesAWorkerOnEveryRoute(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.route, func(t *testing.T) {
-			rig := server.rig(t, specWriterRigShape{})
+			rig := server.rig(t, row.shape)
 			row.run(t, specWriteAt{rig: rig, writer: rig.cTester, issue: rig.c, document: row.document})
 		})
 	}

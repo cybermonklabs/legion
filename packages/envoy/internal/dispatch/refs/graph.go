@@ -908,9 +908,10 @@ func loadIssueNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _
 // reference to it and from it stays, and the mark is what tells a reader why its text is not
 // shown. Its name is still the words it is named by, which the delete keeps. A file or an image
 // whose delete took its newest version resolves too, carrying that version's mark, with every
-// reference to it and its name: the mark is read as every read of an artifact row reads it
-// (model.ArtifactMarkFrom over the newest version the node's last change is read from), a
-// document's from its own row and a file's from its newest version.
+// reference to it and its name: the mark is read as every read of an artifact row reads it, a
+// document's from its own row and a file's from its newest version as it stands now, at a cut too
+// (model.ArtifactMarkFrom over model.NewestVersionMarkJoin). The node's last change is the newest
+// version the read holds, at a cut the newest made by the cut, read through a join of its own.
 func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	predicate := `a.id::text = any($1)`
 	if byRefKey {
@@ -919,12 +920,13 @@ func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
 		       a.created_by, a.created_at, latest.authors, latest.created_at,
-		       `+model.ArtifactMarkFrom("a", "latest", "deleted_at")+`, `+model.ArtifactMarkFrom("a", "latest", "deleted_by")+`
+		       `+model.ArtifactMarkFrom("a", "newest", "deleted_at")+`, `+model.ArtifactMarkFrom("a", "newest", "deleted_by")+`
 		from artifacts a
 		left join lateral (
-			select v.authors, v.created_at, v.deleted_at, v.deleted_by from artifact_versions v
+			select v.authors, v.created_at from artifact_versions v
 			where v.artifact_id = a.id order by v.number desc limit 1
 		) latest on true
+		`+model.NewestVersionMarkJoin("a", "newest")+`
 		where `+predicate+` and `+VisibleKind("artifact", "a.ref_key", "$2"), ids, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load artifact nodes: %w", err)

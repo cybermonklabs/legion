@@ -669,6 +669,14 @@ type server struct {
 	// one makes the store refuse the second step's Put alone
 	// (TestFileDeleteUploadTheStoreRefuses).
 	afterUploadPut func(ctx context.Context, sha string)
+	// betweenVersionReads runs on the request of a read of one version of a file's or an
+	// image's bytes (serveArtifactVersion), once the read of the artifact's versions found that
+	// version live and before the statement that reads its bytes, with the artifact's id and the
+	// version's number; nil, which every server the deployment builds leaves it, runs nothing.
+	// Only a test sets it: it is how a case commits a delete of the version between the two
+	// reads, to read that the read answers the version deleted
+	// (TestFileDeleteVersionReadRacingTheDelete).
+	betweenVersionReads func(ctx context.Context, artifactID string, number int)
 	// crossProjectWait overrides how long the related-item check waits for its cross-project leg
 	// once its meaning stage has answered (awaitCrossProject); zero, which every server the
 	// deployment builds leaves it, means crossProjectGrace. Only a test sets it, so a grace that

@@ -4,11 +4,13 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
@@ -211,6 +213,12 @@ const (
 // short; a body that fails after that, or does not hash to the row's hash, aborts the response
 // mid-stream rather than ending it as if whole.
 //
+// A store that holds no object under the row's hash answers 500 FILE_MISSING with an error line,
+// bytes the store lost, but only where the version is still live: a delete that took the version
+// after its row was read, and the removal pass of its hash after that, leave the store no object
+// too, so the version's mark is read again first (refuseVersionDeletedSince), and a version a
+// delete took is refused 410 ARTIFACT_DELETED as any read of it is, with no error line.
+//
 // The answer is named filename (versionFilename, attachmentDisposition), so a saved file keeps
 // the artifact's name rather than the version number the address ends in. A version's bytes
 // never change, so at the version address a browser keeps them for a year without asking again:
@@ -220,7 +228,7 @@ const (
 // `-v<number>` once a newer version arrives, which the year-long cache would hide. `private`
 // either way, since the route is authenticated and no shared cache may hold them. A version that
 // stores Markdown is not served here (serveArtifactVersion).
-func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifactID, filename string, number int, download bool, content []byte, contentType, sha *string, size *int64) {
+func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, filename string, number int, download bool, content []byte, contentType, sha *string, size *int64) {
 	headers := func(length int64) {
 		w.Header().Set("Content-Type", cmp.Or(deref(contentType), "application/octet-stream"))
 		if sha != nil {
@@ -241,27 +249,31 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		return
 	}
 	if s.deps.Files == nil {
-		slog.Error("dispatch: a file version holds no bytes and no file store is configured", "artifact", artifactID, "version", number, "sha256", deref(sha))
+		slog.Error("dispatch: a file version holds no bytes and no file store is configured", "artifact", artifact.ID, "version", number, "sha256", deref(sha))
 		writeError(w, r, apicode.FileStoreUnconfigured, "this file's bytes are in a store this server is not configured to read")
 		return
 	}
 	if sha == nil {
-		slog.Error("dispatch: a file version holds no bytes and records no hash to read them by", "artifact", artifactID, "version", number)
+		slog.Error("dispatch: a file version holds no bytes and records no hash to read them by", "artifact", artifact.ID, "version", number)
 		writeError(w, r, apicode.FileMissing, "this file's bytes cannot be found")
 		return
 	}
 	object, err := s.deps.Files.Get(r.Context(), *sha)
 	if err != nil {
 		if errors.Is(err, files.ErrNotFound) {
+			if refusal := s.refuseVersionDeletedSince(r.Context(), artifact, number); refusal != nil {
+				s.writeHandlerError(w, r, refusal)
+				return
+			}
 			// The row names an object the bucket does not hold: not an outage a retry mends, a
 			// restore from the bucket's versioning.
-			slog.Error("dispatch: a file version's object is missing from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
+			slog.Error("dispatch: a file version's object is missing from the file store", "artifact", artifact.ID, "version", number, "sha256", *sha, "error", err)
 			writeError(w, r, apicode.FileMissing, "this file's bytes cannot be found")
 			return
 		}
 		// A request its client closed while the store opened the object, as putUploadedFile's.
 		if !accesslog.ClosedByClient(w, err) {
-			slog.Error("dispatch: read a file version from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
+			slog.Error("dispatch: read a file version from the file store", "artifact", artifact.ID, "version", number, "sha256", *sha, "error", err)
 		}
 		writeError(w, r, apicode.FileStoreUnavailable, "the file store did not return this file")
 		return
@@ -272,7 +284,7 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 	// the hash as the bytes go and holds the last of them back until it has, so a wrong body
 	// leaves the client short of Content-Length rather than whole.
 	if size != nil && object.Size != *size {
-		slog.Error("dispatch: a file version's object is not the size the row records", "artifact", artifactID, "version", number, "sha256", *sha, "row_size", *size, "object_size", object.Size)
+		slog.Error("dispatch: a file version's object is not the size the row records", "artifact", artifact.ID, "version", number, "sha256", *sha, "row_size", *size, "object_size", object.Size)
 		writeError(w, r, apicode.FileMissing, "this file's bytes cannot be found")
 		return
 	}
@@ -281,9 +293,24 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		if r.Context().Err() != nil {
 			return // The client went away; nothing to tell it.
 		}
-		slog.Error("dispatch: stream a file version from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
+		slog.Error("dispatch: stream a file version from the file store", "artifact", artifact.ID, "version", number, "sha256", *sha, "error", err)
 		panic(http.ErrAbortHandler)
 	}
+}
+
+// refuseVersionDeletedSince reads the mark of version number of artifact again, in a statement of
+// its own, and answers the refusal of a version a delete took (deletedVersionRefusal) where one
+// took it since an earlier read found it live, nil where it is still live, or the read's own
+// failure.
+func (s *server) refuseVersionDeletedSince(ctx context.Context, artifact model.Artifact, number int) error {
+	var deletedAt *time.Time
+	var deletedBy []byte
+	if err := s.deps.Store.Pool.QueryRow(ctx, `
+		select deleted_at, deleted_by from artifact_versions where artifact_id = $1 and number = $2
+	`, artifact.ID, number).Scan(&deletedAt, &deletedBy); err != nil {
+		return fmt.Errorf("read the mark of version %d of %s again: %w", number, artifact.ID, err)
+	}
+	return deletedVersionRefusal(artifact, number, deletedAt, deletedBy)
 }
 
 // versionFilename is the name a version saves under, before safeFilename makes it safe for the

@@ -37,9 +37,10 @@ import (
 
 // The bytes of a deleted file leave the file store (INFRA-4892, R4): the tests of an upload and a
 // removal pass in each order on one hash, of the passes, of the backfill beside a delete, of an
-// upload the store refuses over an owed removal, of an upload under a deleted file's name, and of
-// a deleted file read at a past time. The deletes' own
-// tests are file_delete_test.go's, and the routes' file_delete_routes_test.go's.
+// upload the store refuses over an owed removal, of an upload under a deleted file's name, of a
+// deleted file read at a past time, and of a read of a version's bytes that a delete and its
+// removal pass race. The deletes' own tests are file_delete_test.go's, and the routes'
+// file_delete_routes_test.go's.
 
 // What a removalStore records of one hash, in the order the store took the calls.
 const (
@@ -1336,20 +1337,23 @@ func TestFileDeleteUploadMakesItLive(t *testing.T) {
 	}
 }
 
-// TestFileDeleteAtACut: a deleted file and a deleted version read deleted at every cut, the cut
-// before the delete among them, since their bytes are gone (the plan's D8): the mark of a file at
-// a cut is that of its newest version made by the cut, as that version stands now. An issue's
-// file and a project's are read, by a person and by an agent's token, through every route of the
-// walk of deletedFileAnswers that answers as_of, at a cut before the deletes, at one after them
-// and at one after an upload, for three deletes: a version's, a whole file's, and a whole file's
-// that an upload then makes live. Each route is held to its class as TestFileDeleteRoutes holds it
-// at the present, against a file nothing deleted. The file deleted whole reads 410 at all three
-// cuts. The file made live again reads 410 at the two cuts before its upload, where its newest
-// version is a deleted one, and live at the cut after it, its deleted versions 410 there. The
-// file whose version 1 alone is deleted reads live at every cut and is listed, its version 1 410
-// and its version 2 served: the event of a version's delete marks no file deleted at a later cut.
-// The lists that answer as_of leave out a file that reads deleted at the cut and hold each that
-// reads live.
+// TestFileDeleteAtACut: a file's mark at a cut is its present one, its newest version's as that
+// version stands now, whichever versions the cut holds, and a version's mark is its own as it
+// stands now. So a deleted file and a deleted version read deleted at every cut, the cuts before
+// the delete among them, since their bytes are gone, and a file live now reads live at every cut.
+// An issue's file and a project's are read, by a person and by an agent's token, through every
+// route of the walk of deletedFileAnswers that answers as_of, at four cuts: between the upload of
+// each file's version 1 and that of its version 2, before three deletes, after them, and after an
+// upload. The three deletes are a version's, a whole file's, and a whole file's that an upload then
+// makes live. Each route is held to its class as TestFileDeleteRoutes holds it at the present,
+// against a file nothing deleted, read at the newest version the cut holds of it. The file deleted
+// whole reads 410 at every cut. The file whose version 1 alone is deleted reads live and is listed
+// at every cut, the cut between its two versions included, where the deleted version 1 is the only
+// version the cut holds, and its version 1 answers 410 at every cut. The file made live again
+// reads live and is listed at every cut, the cuts before its upload included, where its newest
+// version at the cut is one the delete took, and each version the delete took answers 410 at every
+// cut; the version the upload made is served at the cut after it. The lists that answer as_of
+// leave out a file that reads deleted at the cut and hold each that reads live.
 func TestFileDeleteAtACut(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -1380,13 +1384,23 @@ func TestFileDeleteAtACut(t *testing.T) {
 
 	// cutSubject is the four files of one owner: one nothing deletes, one whose version 1 is
 	// deleted, one deleted whole, and one deleted whole that an upload makes live again, with
-	// the mark each delete left and the bytes of that upload.
+	// the mark each delete left.
 	type cutSubject struct {
 		what, owner                 string
 		issueOwned                  bool
 		kept, partly, whole, again  model.Artifact
 		versionAt, wholeAt, againAt time.Time
-		againLast                   []byte
+	}
+	// upload uploads version number of the file name to owner, as alice, and answers the file.
+	upload := func(owner, name string, number int) model.Artifact {
+		t.Helper()
+		response := multipartRequest(t, handler, owner+"/artifacts", map[string]string{"name": name},
+			name, "text/plain", fmt.Appendf(nil, "Version %d of %s\n", number, name), "alice")
+		uploaded := decodeBody[uploadedArtifact](t, response)
+		if response.Code != http.StatusCreated || uploaded.Version.Number != number {
+			t.Fatalf("upload %s to %s: status=%d body=%s, want 201 and version %d", name, owner, response.Code, response.Body.String(), number)
+		}
+		return uploaded.Artifact
 	}
 	var subjects []*cutSubject
 	for _, owner := range []struct {
@@ -1396,15 +1410,10 @@ func TestFileDeleteAtACut(t *testing.T) {
 		{"an issue's file", "/api/v1/issues/" + issue, "issue", true},
 		{"a project's file", "/api/v1/projects/" + project, "project", false},
 	} {
-		upload := func(name string) model.Artifact {
-			return uploadVersions(t, handler, owner.path, name, "text/plain",
-				[]byte("The first version of "+name+"\n"), []byte("The second version of "+name+"\n"))
-		}
 		subjects = append(subjects, &cutSubject{
 			what: owner.what, owner: owner.path, issueOwned: owner.issueOwned,
-			kept: upload(owner.prefix + "-kept.txt"), partly: upload(owner.prefix + "-partly.txt"),
-			whole: upload(owner.prefix + "-whole.txt"), again: upload(owner.prefix + "-again.txt"),
-			againLast: []byte("The third version of " + owner.prefix + "-again.txt\n"),
+			kept: upload(owner.path, owner.prefix+"-kept.txt", 1), partly: upload(owner.path, owner.prefix+"-partly.txt", 1),
+			whole: upload(owner.path, owner.prefix+"-whole.txt", 1), again: upload(owner.path, owner.prefix+"-again.txt", 1),
 		})
 	}
 	// cut is a cut every write made so far is at or before, and every write made after it returns
@@ -1417,6 +1426,12 @@ func TestFileDeleteAtACut(t *testing.T) {
 		return at
 	}
 
+	between := cut()
+	for _, subject := range subjects {
+		for _, file := range []model.Artifact{subject.kept, subject.partly, subject.whole, subject.again} {
+			upload(subject.owner, file.Name, 2)
+		}
+	}
 	before := cut()
 	for _, subject := range subjects {
 		requireDeleteAnswered(t, "delete version 1 of "+subject.partly.Name,
@@ -1433,11 +1448,7 @@ func TestFileDeleteAtACut(t *testing.T) {
 	}
 	deleted := cut()
 	for _, subject := range subjects {
-		response := multipartRequest(t, handler, subject.owner+"/artifacts", map[string]string{"name": subject.again.Name},
-			subject.again.Name, "text/plain", subject.againLast, "alice")
-		if response.Code != http.StatusCreated || decodeBody[uploadedArtifact](t, response).Version.Number != 3 {
-			t.Fatalf("upload under the deleted %s: status=%d body=%s, want 201 and version 3", subject.again.Name, response.Code, response.Body.String())
-		}
+		upload(subject.owner, subject.again.Name, 3)
 	}
 	live := cut()
 
@@ -1445,11 +1456,12 @@ func TestFileDeleteAtACut(t *testing.T) {
 	for _, step := range []struct {
 		name string
 		at   asof.Cut
-		// againLive is whether the file an upload made live reads live at the cut: only at the
-		// cut after that upload.
-		againLive bool
+		// newest is the newest version the cut holds of the files nothing makes live again, and
+		// againNewest that of the file an upload makes live again.
+		newest, againNewest int
 	}{
-		{"before the deletes", before, false}, {"after the deletes", deleted, false}, {"after the upload", live, true},
+		{"between the first and the second versions", between, 1, 1}, {"before the deletes", before, 2, 2},
+		{"after the deletes", deleted, 2, 2}, {"after the upload", live, 2, 3},
 	} {
 		for _, subject := range subjects {
 			for _, caller := range fileCallers {
@@ -1461,7 +1473,7 @@ func TestFileDeleteAtACut(t *testing.T) {
 						return caller.send(t, handler, method, withAsOf(t, f.target(route, artifact, number), step.at), fileRouteBodies[route])
 					}
 					what := fmt.Sprintf("%s at a cut %s, for %s as %s:", route, step.name, subject.what, caller.name)
-					twin := read(subject.kept, 2)
+					twin := read(subject.kept, step.newest)
 					if answeredWithSuccess(twin) {
 						successes[route]++
 					}
@@ -1489,18 +1501,25 @@ func TestFileDeleteAtACut(t *testing.T) {
 						}
 					}
 
-					requireDeleted(what+" the file deleted whole", read(subject.whole, 2), subject.whole.Name, subject.wholeAt, 0)
-					if step.againLive {
-						requireLive(what+" the file an upload made live", read(subject.again, 3))
-						if versioned {
-							requireDeleted(what+" deleted version 2 of the file an upload made live", read(subject.again, 2), subject.again.Name, subject.againAt, 2)
-						}
-					} else {
-						requireDeleted(what+" the file deleted whole, before the upload that makes it live", read(subject.again, 2), subject.again.Name, subject.againAt, 0)
+					requireDeleted(what+" the file deleted whole", read(subject.whole, step.newest), subject.whole.Name, subject.wholeAt, 0)
+					if !versioned {
+						requireLive(what+" the file an upload made live", read(subject.again, step.againNewest))
+						requireLive(what+" the file whose version 1 alone is deleted", read(subject.partly, step.newest))
+						continue
 					}
-					requireLive(what+" the file whose version 1 alone is deleted", read(subject.partly, 2))
-					if versioned {
-						requireDeleted(what+" deleted version 1 of a live file", read(subject.partly, 1), subject.partly.Name, subject.versionAt, 1)
+					// Of the file an upload made live: the newest version the cut holds of those
+					// the delete took, and the version the upload made, which the cut after it
+					// alone holds.
+					requireDeleted(fmt.Sprintf("%s deleted version %d of the file an upload made live", what, step.newest),
+						read(subject.again, step.newest), subject.again.Name, subject.againAt, step.newest)
+					if step.againNewest > step.newest {
+						requireLive(what+" the version the upload made of the file it made live", read(subject.again, step.againNewest))
+					}
+					// Version 1 of the file whose version 1 alone is deleted, the only version the
+					// cut between its two versions holds, and its live version 2 at every later cut.
+					requireDeleted(what+" deleted version 1 of a live file", read(subject.partly, 1), subject.partly.Name, subject.versionAt, 1)
+					if step.newest > 1 {
+						requireLive(what+" the live version of the file whose version 1 alone is deleted", read(subject.partly, step.newest))
 					}
 				}
 			}
@@ -1520,7 +1539,7 @@ func TestFileDeleteAtACut(t *testing.T) {
 					artifact model.Artifact
 					live     bool
 				}{
-					{subject.kept, true}, {subject.partly, true}, {subject.whole, false}, {subject.again, step.againLive},
+					{subject.kept, true}, {subject.partly, true}, {subject.whole, false}, {subject.again, true},
 				} {
 					if _, held := listed[file.artifact.ID]; held != file.live {
 						t.Errorf("GET %s, at a cut %s, lists %s %t, want %t", target, step.name, file.artifact.Name, held, file.live)
@@ -1534,4 +1553,107 @@ func TestFileDeleteAtACut(t *testing.T) {
 			t.Errorf("%s answers a deleted file 410, and at no cut did it answer the file nothing deleted with success, so its rows held nothing", route)
 		}
 	}
+}
+
+// gettingStore is the file store of TestFileDeleteVersionReadRacingTheDelete: a filestest.Memory
+// whose Get first runs beforeGet, where the test sets one, with the hash it opens, so a test
+// commits a delete and its removal pass between the read of a version's bytes and the store's open
+// of its object.
+type gettingStore struct {
+	*filestest.Memory
+	beforeGet func(ctx context.Context, sha string)
+}
+
+// Get runs beforeGet, then opens the object as the memory store does.
+func (s *gettingStore) Get(ctx context.Context, sha string) (*files.Object, error) {
+	if s.beforeGet != nil {
+		s.beforeGet(ctx, sha)
+	}
+	return s.Memory.Get(ctx, sha)
+}
+
+// TestFileDeleteVersionReadRacingTheDelete: a read of a file version's bytes that a delete takes
+// while the read runs answers 410 ARTIFACT_DELETED in the version's words, with the mark the
+// version's row holds, at /api/v1 and /api/v2, and never 500 FILE_MISSING, the answer of bytes the
+// store lost, whose branch alone writes the error line that sends an operator to the bucket's
+// versioning (serveFileVersion). Three reads: one whose version a delete takes after the read of
+// the file's versions found it live and before the read of its bytes (the server's seam between
+// the two, server.betweenVersionReads), so the bytes read finds the version's tombstone; one whose
+// version a delete takes, and whose object the removal pass of its hash removes, after the bytes
+// read and before the store opens the object (the store's own Get), so the store answers
+// ErrNotFound and the read reads the version's mark again; and, with no race, a version of a file
+// at a role's slug that the file's delete took and that a Markdown upload then made that role's
+// document, an artifact of kind doc now whose version stores no Markdown.
+func TestFileDeleteVersionReadRacingTheDelete(t *testing.T) {
+	t.Parallel()
+	store := &gettingStore{Memory: filestest.NewMemory()}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{files: store})
+	issue := createInteractionIssue(t, handler, "RACE", "Reads a delete races", "The spec.\n").Key
+	owner := "/api/v1/issues/" + issue
+	pass := &files.RemovalPass{DB: database.Pool, Store: store, EarlierBuild: earlierFileRemoval}
+	// deleteFirst deletes version 1 of file as alice.
+	deleteFirst := func(t *testing.T, file model.Artifact) {
+		t.Helper()
+		requireDeleteAnswered(t, "delete version 1 of "+file.Name,
+			dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+file.ID+"/versions/1", nil, "alice"))
+	}
+	// requireFirstDeleted fails t unless got, a read of version 1 of the file id named name, is
+	// that version refused in its own words with the mark its row holds now.
+	requireFirstDeleted := func(t *testing.T, what string, got *httptest.ResponseRecorder, id, name string) {
+		t.Helper()
+		rows := fileVersionRows(t, database, id)
+		if len(rows) == 0 || rows[0].DeletedAt == nil {
+			t.Fatalf("%s: the versions of %s are %+v, want version 1 deleted", what, name, rows)
+		}
+		requireFileDeletedAnswer(t, what, got, name, *rows[0].DeletedAt, 1)
+	}
+
+	for _, api := range []string{"v1", "v2"} {
+		t.Run("a delete between the read of the versions and the read of the bytes, at /api/"+api, func(t *testing.T) {
+			file := uploadVersions(t, handler, owner, "listed-"+api+".txt", "text/plain",
+				[]byte("Listed live at /api/"+api+".\n"), []byte("The version after it.\n"))
+			served.betweenVersionReads = func(_ context.Context, artifactID string, number int) {
+				if artifactID == file.ID && number == 1 {
+					deleteFirst(t, file)
+				}
+			}
+			t.Cleanup(func() { served.betweenVersionReads = nil })
+			target := "/api/" + api + "/artifacts/" + file.ID + "/versions/1"
+			requireFirstDeleted(t, "GET "+target, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), file.ID, file.Name)
+		})
+		t.Run("a delete and its removal pass between the read of the bytes and the store's open, at /api/"+api, func(t *testing.T) {
+			first := []byte("Opened gone at /api/" + api + ".\n")
+			file := uploadVersions(t, handler, owner, "opened-"+api+".txt", "text/plain", first, []byte("The version after it.\n"))
+			sha := files.SHA256(first)
+			store.beforeGet = func(ctx context.Context, opened string) {
+				if opened != sha {
+					return
+				}
+				deleteFirst(t, file)
+				pass.Pass(ctx)
+				if _, held := storedObject(t, store.Memory, sha); held {
+					t.Fatalf("the removal pass after the delete of version 1 of %s left its object", file.Name)
+				}
+			}
+			t.Cleanup(func() { store.beforeGet = nil })
+			target := "/api/" + api + "/artifacts/" + file.ID + "/versions/1"
+			requireFirstDeleted(t, "GET "+target, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), file.ID, file.Name)
+		})
+	}
+
+	t.Run("a version the delete took of a file a Markdown upload made a role's document", func(t *testing.T) {
+		id := seedRoleDocumentAsFile(t, database, issue, "verification.md", "file", "text/plain", []byte("A Verification document stored as a file.\n"))
+		requireDeleteAnswered(t, "delete the file at verification-md", dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+id, nil, "alice"))
+		converted := dispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]string{"name": "verification.md", "content": twoChecks}, "alice")
+		if uploaded := decodeBody[uploadedArtifact](t, converted); converted.Code != http.StatusCreated || uploaded.Artifact.ID != id ||
+			uploaded.Artifact.Kind != "doc" || uploaded.Version.Number != 2 {
+			t.Fatalf("a Markdown upload under verification.md onto the deleted file: status=%d body=%s, want 201 and version 2 of %s, a document",
+				converted.Code, converted.Body.String(), id)
+		}
+		for _, target := range []string{
+			"/api/v1/artifacts/" + id + "/versions/1", "/api/v2/artifacts/" + id + "/versions/1", owner + "/artifacts/verification-md/versions/1",
+		} {
+			requireFirstDeleted(t, "GET "+target, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), id, "verification.md")
+		}
+	})
 }

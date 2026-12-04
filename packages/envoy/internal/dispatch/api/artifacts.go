@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -1663,12 +1664,23 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 // ARTIFACT_DELETED once the number is known to name one of the file's versions, as every other
 // number is answered as for a live file: in the file's words where the delete took the whole file
 // (fileDeletedError), and in the version's, with its number, where it took that version alone
-// (fileVersionDeletedError), the file's newest version staying live.
+// (fileVersionDeletedError), the file's newest version staying live. A version's own mark refuses
+// it whatever the artifact's kind is now: a deleted file at a role's slug that a Markdown upload
+// then made that role's document keeps the versions the delete took, which store no Markdown, and
+// a version that stores Markdown never carries a mark.
+//
+// Nothing locks the version between the read of the artifact's versions and the read of its bytes,
+// so a delete can take it in between, and the removal pass of its hash can remove its object
+// after that: the bytes read reads the version's mark beside its bytes, and refuses the version
+// as a deleted one where a delete took it since (fileVersionBytesRead), and the store's answer
+// that it holds no object is read the same way where the version's mark, read again, says a
+// delete took it (serveFileVersion). So a read a delete races answers 410, never the 500
+// FILE_MISSING of bytes the store lost, and writes no error line.
 func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, download, withBlocks bool) {
 	latest := 0
 	for _, version := range artifact.Versions {
 		latest = max(latest, version.Number)
-		if version.Number != number || artifact.Kind == "doc" {
+		if version.Number != number {
 			continue
 		}
 		refusal := fileDeletedError(artifact)
@@ -1744,17 +1756,36 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
+	// The test seam between the read of the versions and the read of the bytes (server
+	// betweenVersionReads).
+	if s.betweenVersionReads != nil {
+		s.betweenVersionReads(r.Context(), artifact.ID, number)
+	}
 	var content []byte
 	var contentType, sha *string
 	var size *int64
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `
-		select content, mime, sha256, size from artifact_versions where artifact_id = $1 and number = $2
-	`, artifact.ID, number).Scan(&content, &contentType, &sha, &size); err != nil {
+	var deletedAt *time.Time
+	var deletedBy []byte
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), fileVersionBytesRead, artifact.ID, number).Scan(
+		&content, &contentType, &sha, &size, &deletedAt, &deletedBy,
+	); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.serveFileVersion(w, r, artifact.ID, filename, number, download, content, contentType, sha, size)
+	if refusal := deletedVersionRefusal(artifact, number, deletedAt, deletedBy); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
+		return
+	}
+	s.serveFileVersion(w, r, artifact, filename, number, download, content, contentType, sha, size)
 }
+
+// fileVersionBytesRead reads what serves version $2 of the artifact $1 as a file: the bytes its
+// row holds, their type, the hash its object is stored under and its size, and the mark of a
+// delete that took it (deleted_at, deleted_by), in one statement, so a delete that committed after
+// the read of the artifact's versions is read here with the tombstone it left, which holds no
+// bytes and no hash.
+const fileVersionBytesRead = `
+	select content, mime, sha256, size, deleted_at, deleted_by from artifact_versions where artifact_id = $1 and number = $2`
 
 // versionsMarkdown is the stored markdown of each of numbers that the document has, by number, in
 // one read; a number the document has no version of has no entry. The change set reads named

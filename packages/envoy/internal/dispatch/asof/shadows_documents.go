@@ -17,10 +17,13 @@ import "slices"
 //     version's delete append artifact.removed too (api/artifact_removal.go), and no
 //     artifact.restored ever follows one, since an upload under the file's name makes it live
 //     again and the delete of one version leaves it live: read from those events, a file would
-//     read deleted at every cut after any delete of it. A file's mark is its newest version's
-//     (model.ArtifactMarkOf), which a read at a cut takes from artifact_versions' shadow, the rows
-//     as they stand now (createdByTheCut), so a file or a version deleted after the cut reads
-//     deleted at the cut, as a post deleted after the cut does (decision 14): its bytes are gone.
+//     read deleted at every cut after any delete of it. A file's mark is its newest version's as
+//     that version stands now, at every cut (model.ArtifactMarkOf, which reads
+//     public.artifact_versions, not its shadow), so a file deleted after the cut reads deleted at
+//     the cut, as a post deleted after the cut does (decision 14): its bytes are gone; and a file
+//     live now reads live at every cut, though the newest version the cut holds of it is one a
+//     later delete took. A version is read through artifact_versions' shadow (createdByTheCut), as
+//     its row stands now, so a version deleted after the cut reads deleted at the cut.
 //   - delete_count: a document's artifact.removed events at or before the cut. Each delete of a
 //     document adds one to the row's count in the transaction that appends its artifact.removed,
 //     a second delete of a deleted document appends none and adds none, and the restore changes

@@ -23,7 +23,11 @@ import (
 // S3-compatible server of internal/tests3 answers TestS3AgainstAnS3CompatibleServer's deletes in
 // CI). A PUT is refused unless its x-amz-checksum-sha256 header is the SHA-256 of its body: S3
 // refuses a body that does not match the checksum it was sent, and this fake also refuses one sent
-// with none, so a store that stopped sending the hash fails here rather than in production.
+// with none, so a store that stopped sending the hash fails here rather than in production. A
+// DELETE that names a version (versionId) is refused 400 InvalidArgument, as S3 refuses a version
+// id it cannot read: the store deletes the object by its key alone, which leaves the version it
+// replaces for a restore from the bucket's versioning to read, where a delete of a version removes
+// that version for good, so a store whose delete started naming one fails here too.
 type S3 struct {
 	server   *httptest.Server
 	mu       sync.Mutex
@@ -191,6 +195,11 @@ func (f *S3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"fake"`)
 		w.WriteHeader(http.StatusOK)
 	case http.MethodDelete:
+		if query := r.URL.Query(); query.Has("versionId") {
+			writeS3Error(w, http.StatusBadRequest, "InvalidArgument",
+				"A delete must name the object by its key alone, which leaves its versions to a restore; got versionId="+query.Get("versionId"))
+			return
+		}
 		delete(f.objects, key)
 		w.WriteHeader(http.StatusNoContent)
 	default:

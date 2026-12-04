@@ -536,6 +536,73 @@ func TestFileDeleteCallers(t *testing.T) {
 	})
 }
 
+// seedRoleFile stores, by SQL through the test store, issueKey's file at the slug of its
+// Verification document, as an upload of a file under verification.md stored it before such an
+// upload was refused (seedRoleDocumentAsFile), with versions versions, each holding its bytes and
+// their hash, and answers its id.
+func seedRoleFile(t *testing.T, database *store.Store, issueKey string, versions int) string {
+	t.Helper()
+	id := seedRoleDocumentAsFile(t, database, issueKey, "verification.md", "file", "text/plain",
+		[]byte("Version 1 of a Verification document stored as a file.\n"))
+	for number := 2; number <= versions; number++ {
+		content := fmt.Appendf(nil, "Version %d of a Verification document stored as a file.\n", number)
+		seedExec(t, database, fmt.Sprintf("verification.md's version %d", number), `
+			insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+			values ($1, $2, $3, 'text/plain', $4, $5, '[{"kind":"user","id":"alice"}]')`,
+			id, number, content, len(content), files.SHA256(content))
+	}
+	return id
+}
+
+// TestFileDeleteOfARoleFileRunsTheWriterCheck: a file an issue holds at the slug of its
+// Verification document, stored before an upload of a file under a role's name was refused, is
+// that issue's Verification document to the check of who writes it (refuseSpecWriterOfDocument),
+// to the delete as to the upload. On an issue Legion runs, C's tester, a session that is no person
+// and no architect of the issue or of an issue above it, is refused the upload of a file under
+// verification.md and each delete of the file - of the whole file and of one version, at /api/v1
+// and at /api/v2 - with the one answer, 403 DOCUMENT_WRITER_NOT_ARCHITECT naming the issue, the
+// document, the session and the architects of the issue's chain, and none of them changes a
+// version or appends an event. C's architect deletes one version of the file and then the whole
+// file, each tombstone recording that session.
+func TestFileDeleteOfARoleFileRunsTheWriterCheck(t *testing.T) {
+	t.Parallel()
+	rig := newSpecWriterServer(t, testServerOptions{}).rig(t, specWriterRigShape{noVerification: true, noWorkerAsks: true})
+	id := seedRoleFile(t, rig.database, rig.c.key, 2)
+	before := fileVersionRows(t, rig.database, id)
+	attempt := func(what string, send func(t *testing.T) *httptest.ResponseRecorder) specWriteAttempt {
+		return specWriteAttempt{
+			what:    fmt.Sprintf("%s's %s of %s's verification.md stored as a file", rig.cTester, what, rig.c.key),
+			send:    send,
+			refusal: rig.refusalOn(rig.c, "verification.md", rig.cTester),
+		}
+	}
+	attempts := []specWriteAttempt{attempt("upload of a file", func(t *testing.T) *httptest.ResponseRecorder {
+		return rig.uploadFile(t, rig.cTester, rig.c, "verification.md", "text/plain", "A worker's verification.\n")
+	})}
+	for _, path := range []string{
+		"/api/v1/artifacts/" + id, "/api/v2/artifacts/" + id, "/api/v1/artifacts/" + id + "/versions/1", "/api/v2/artifacts/" + id + "/versions/1",
+	} {
+		attempts = append(attempts, attempt("DELETE "+path, func(t *testing.T) *httptest.ResponseRecorder {
+			return rig.send(t, rig.cTester, http.MethodDelete, path, nil)
+		}))
+	}
+	rig.requireRefused(t, attempts...)
+	if after := fileVersionRows(t, rig.database, id); !equalVersionRows(after, before) {
+		t.Fatalf("the file's versions are %+v after the refused deletes, want them as they were: %+v", after, before)
+	}
+
+	requireDeleteAnswered(t, "C's architect's delete of version 1 of the file",
+		rig.send(t, rig.cArchitect, http.MethodDelete, "/api/v1/artifacts/"+id+"/versions/1", nil))
+	requireDeleteAnswered(t, "C's architect's delete of the whole file", rig.send(t, rig.cArchitect, http.MethodDelete, "/api/v2/artifacts/"+id, nil))
+	after := fileVersionRows(t, rig.database, id)
+	if len(after) != len(before) {
+		t.Fatalf("the file holds the versions %+v after C's architect's deletes, want the %d it held", after, len(before))
+	}
+	for number := range after {
+		requireTombstone(t, fmt.Sprintf("version %d of the file", number+1), before[number], after[number], "session", rig.cArchitect)
+	}
+}
+
 // TestFileDeleteOwesWithNoBucket: a deployment whose processes have no file store still owes the
 // removal of each hash a delete clears, and deletes no object: `backfill-files --restore` puts the
 // bytes back into the rows and leaves the objects in the bucket, so a bucket the deployment no

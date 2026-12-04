@@ -934,7 +934,8 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 				Kind: edge.Kind, ID: edge.ID, IssueKey: edge.IssueKey, Project: edge.Project, Excerpt: edge.Excerpt, RefKey: edge.RefKey,
 			}
 		}
-		if screenshots, err = artifactScreenshots(r.Context(), s.deps.Store.Pool, artifact); err != nil {
+		caller, _ := s.callerProject(r)
+		if screenshots, err = artifactScreenshots(r.Context(), s.deps.Store.Pool, s.requestReader(r), caller, artifact); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

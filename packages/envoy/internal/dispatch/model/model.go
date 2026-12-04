@@ -2665,24 +2665,44 @@ const VersionSize = `coalesce(v.size, octet_length(v.markdown))`
 // document, which the upload of the release before refuses under, so a file's own row never
 // carries a mark. The case reads the versions only for a row that is no document.
 //
+// A file's mark is its present one at every cut, so the versions are read as public.artifact_versions,
+// which a read at a cut does not give its shadow (asof.Bind): the shadow holds only the versions
+// made by the cut, whose newest can be one a later delete took - version 1 of a file whose
+// version 2 came after the cut, or the newest version of a file a later upload made live again -
+// and the file would read deleted at that cut. A deleted file reads deleted at every cut and a
+// live one live, as its bytes are gone or served now; a document's own row is read through the
+// artifacts shadow, as it stood at the cut.
+//
 // It is the one spelling of that read: the artifact column list selects both columns through it
 // (docs.ArtifactColumnsOf), and each statement that filters on the mark (ArtifactLiveOf) or reads
-// it outside that list reads it here too, or through ArtifactMarkFrom where the statement already
-// joins the newest version, so no reader of a file's mark reads its own row's.
+// it outside that list reads it here too, or through ArtifactMarkFrom where the statement joins
+// the newest version's mark once (NewestVersionMarkJoin), so no reader of a file's mark reads its
+// own row's.
 func ArtifactMarkOf(alias, column string) string {
 	return `case when ` + alias + `.kind = 'doc' then ` + alias + `.` + column +
-		` else (select newest.` + column + ` from artifact_versions newest where newest.artifact_id = ` + alias +
+		` else (select newest.` + column + ` from public.artifact_versions newest where newest.artifact_id = ` + alias +
 		`.id order by newest.number desc limit 1) end`
 }
 
-// ArtifactMarkFrom is ArtifactMarkOf over a statement that already joins the newest version of
-// the artifacts row it names alias, under the alias it names newest: a lateral join of
-// artifact_versions on alias.id, ordered by number descending and limited to one row, which the
-// statement may join for a row that is no document alone. It reads the same mark, a document's
-// from its own row and a file's or an image's from that newest version, through the join in place
-// of a subquery of its own for each column, so a statement that reads both columns, or reads them
-// on every version row, reads the newest version once per artifact (api's loadArtifactsByRefKey,
-// refs' loadArtifactNodes).
+// NewestVersionMarkJoin is the join of the newest version's mark of the artifacts row a statement
+// names alias, under the alias newest, which ArtifactMarkFrom reads: a lateral join of
+// public.artifact_versions on alias.id, ordered by number descending and limited to one row, for
+// a row that is no document alone. It reads the present versions at every cut, as ArtifactMarkOf
+// does and for its reason, so a statement that also reads a version as it stood at the cut (its
+// authors, its time) reads that version through a join of its own.
+func NewestVersionMarkJoin(alias, newest string) string {
+	return `left join lateral (
+			select mark.deleted_at, mark.deleted_by from public.artifact_versions mark
+			where mark.artifact_id = ` + alias + `.id order by mark.number desc limit 1
+		) ` + newest + ` on ` + alias + `.kind <> 'doc'`
+}
+
+// ArtifactMarkFrom is ArtifactMarkOf over a statement that joins the newest version's mark of the
+// artifacts row it names alias under the alias it names newest (NewestVersionMarkJoin). It reads
+// the same mark, a document's from its own row and a file's or an image's from that newest
+// version, through the join in place of a subquery of its own for each column, so a statement
+// that reads both columns, or reads them on every version row, reads the newest version once per
+// artifact (api's loadArtifactsByRefKey, refs' loadArtifactNodes).
 func ArtifactMarkFrom(alias, newest, column string) string {
 	return `case when ` + alias + `.kind = 'doc' then ` + alias + `.` + column + ` else ` + newest + `.` + column + ` end`
 }

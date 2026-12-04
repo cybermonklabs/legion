@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 	"google.golang.org/api/googleapi"
 	storage "google.golang.org/api/storage/v1"
 
@@ -44,9 +47,11 @@ func capturedGCSAnswer(t *testing.T, name string) (contentType string, body []by
 // The store's delete through files.NewGCS against the fake bucket, which answers a DELETE as
 // Cloud Storage answered the capture beside it: an object put then deleted is gone; a delete of
 // an object that is gone is a success, since GCS's 404 notFound for an object is that answer; a
-// principal without storage.objects.delete is refused, and the refusal names the key and keeps the
-// object; and a missing bucket, which GCS answers 404 notFound too, is a failure, never an object
-// already gone.
+// delete that names a generation or makes one its precondition is refused 400 and keeps the
+// object, so a store whose delete named one, removing the version a restore from the bucket's
+// versioning reads, fails this test; a principal without storage.objects.delete is refused, and
+// the refusal names the key and keeps the object; and a missing bucket, which GCS answers 404
+// notFound too, is a failure, never an object already gone.
 func TestFileDeleteGCS(t *testing.T) {
 	t.Parallel()
 	store, fake := gcsStore(t, testBucket)
@@ -89,6 +94,30 @@ func TestFileDeleteGCS(t *testing.T) {
 		t.Fatalf("the fake's 404 = %q %q, want the captured answer %q %q", missing.Header.Get("Content-Type"), missing.Body, contentType, captured)
 	}
 
+	// The fake refuses each raw delete that names a generation, and the object stays.
+	named := []byte("a file no generation deletes")
+	namedKey := files.Key(files.SHA256(named))
+	if err := store.Put(ctx, files.SHA256(named), "text/plain", named); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	for _, parameter := range []struct {
+		name string
+		call *storage.ObjectsDeleteCall
+	}{
+		{"generation", service.Objects.Delete(testBucket, namedKey).Generation(1)},
+		{"ifGenerationMatch", service.Objects.Delete(testBucket, namedKey).IfGenerationMatch(1)},
+		{"ifGenerationNotMatch", service.Objects.Delete(testBucket, namedKey).IfGenerationNotMatch(1)},
+	} {
+		err := parameter.call.Context(ctx).Do()
+		var refused *googleapi.Error
+		if !errors.As(err, &refused) || refused.Code != http.StatusBadRequest || !strings.Contains(refused.Message, parameter.name) {
+			t.Fatalf("a raw DELETE naming %s: %v, want 400 naming it", parameter.name, err)
+		}
+	}
+	if _, _, held := fake.Object(namedKey); !held {
+		t.Fatal("a delete that named a generation removed the object")
+	}
+
 	kept := []byte("a file the bucket keeps")
 	keptSHA := files.SHA256(kept)
 	if err := store.Put(ctx, keptSHA, "text/plain", kept); err != nil {
@@ -111,9 +140,11 @@ func TestFileDeleteGCS(t *testing.T) {
 
 // The store's delete through files.NewS3 against the fake bucket: S3 answers DeleteObject 204 with
 // no body for a key it holds and for one it does not, so an object put then deleted is gone and a
-// delete of an object that is gone is a success; a caller the bucket refuses (AccessDenied) gets
-// an error naming the key, and the object stays; and a missing bucket, 404 NoSuchBucket, is a
-// failure, never an object already gone.
+// delete of an object that is gone is a success; a delete that names a version is refused 400
+// InvalidArgument and keeps the object, so a store whose delete named one, removing the version a
+// restore from the bucket's versioning reads, fails this test; a caller the bucket refuses
+// (AccessDenied) gets an error naming the key, and the object stays; and a missing bucket, 404
+// NoSuchBucket, is a failure, never an object already gone.
 func TestFileDeleteS3(t *testing.T) {
 	// Not parallel: it sets environment variables for the whole process (filestest.ServeS3).
 	store, fake := s3Store(t, testBucket)
@@ -145,8 +176,20 @@ func TestFileDeleteS3(t *testing.T) {
 	if err := store.Put(ctx, keptSHA, "text/plain", kept); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
+	// The fake refuses a raw delete that names a version, and the object stays.
+	client := s3.NewFromConfig(fake.Config(), func(options *s3.Options) { options.UsePathStyle = true })
+	_, err := client.DeleteObject(ctx, &s3.DeleteObjectInput{
+		Bucket: aws.String(testBucket), Key: aws.String(files.Key(keptSHA)), VersionId: aws.String("3HL4kqtJlcpXroDTDmJ.rmSpXd3dIbrHY"),
+	})
+	var refused smithy.APIError
+	if !errors.As(err, &refused) || refused.ErrorCode() != "InvalidArgument" || !strings.Contains(refused.ErrorMessage(), "versionId") {
+		t.Fatalf("a raw DELETE naming a version: %v, want 400 InvalidArgument naming versionId", err)
+	}
+	if _, _, held := fake.Object(files.Key(keptSHA)); !held {
+		t.Fatal("a delete that named a version removed the object")
+	}
 	fake.Deny()
-	err := store.Delete(ctx, keptSHA)
+	err = store.Delete(ctx, keptSHA)
 	if err == nil || !strings.Contains(err.Error(), files.Key(keptSHA)) || !strings.Contains(err.Error(), "AccessDenied") {
 		t.Fatalf("Delete under AccessDenied: %v, want a refusal naming %s", err, files.Key(keptSHA))
 	}

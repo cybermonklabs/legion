@@ -54,12 +54,20 @@ type fileReferencesAnswer struct {
 
 // readFileReferences reads GET /api/<version>/artifacts/{id}/references as alice, the items citing
 // the artifact (referenced_by at /api/v1, the items of direction=in at /api/v2) and its
-// screenshots, failing the test where it does not answer 200.
+// screenshots (decodeFileReferences).
 func readFileReferences(t *testing.T, handler http.Handler, version, id string) fileReferencesAnswer {
 	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/artifacts/"+id+"/references", nil, "alice")
+	return decodeFileReferences(t, "read the references of "+id+" at /api/"+version,
+		dispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/artifacts/"+id+"/references", nil, "alice"))
+}
+
+// decodeFileReferences reads response, an answer of GET /api/<version>/artifacts/{id}/references,
+// as the items it lists citing the artifact and its screenshots, failing the test where it is not
+// 200.
+func decodeFileReferences(t *testing.T, what string, response *httptest.ResponseRecorder) fileReferencesAnswer {
+	t.Helper()
 	if response.Code != http.StatusOK {
-		t.Fatalf("read the references of %s at /api/%s: status=%d body=%s", id, version, response.Code, response.Body.String())
+		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
 	}
 	var answer struct {
 		ReferencedBy []model.ReferencedBy    `json:"referenced_by"`
@@ -67,7 +75,7 @@ func readFileReferences(t *testing.T, handler http.Handler, version, id string) 
 		Screenshots  *[]fileDeleteScreenshot `json:"screenshots"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
-		t.Fatalf("decode the references of %s at /api/%s: %v: %s", id, version, err, response.Body.String())
+		t.Fatalf("%s: decode %v: %s", what, err, response.Body.String())
 	}
 	var citing []string
 	for _, row := range append(answer.ReferencedBy, answer.Items...) {
@@ -129,12 +137,12 @@ func newestMark(t *testing.T, database *store.Store, artifactID string) time.Tim
 }
 
 // tombstoneUnderLock makes every live version of artifactID a tombstone by user alice inside tx,
-// with the delete's own statement (fileTombstonesWrite, number 0), and commits tx, which holds the
+// with the whole delete's own statement (fileTombstonesWrite), and commits tx, which holds the
 // owner lock a waiting write queued behind, so that write takes the lock after the delete
 // committed.
 func tombstoneUnderLock(t *testing.T, ctx context.Context, tx pgx.Tx, artifactID string) {
 	t.Helper()
-	if _, err := tx.Exec(ctx, fileTombstonesWrite, artifactID, []byte(`{"kind": "user", "id": "alice"}`), 0); err != nil {
+	if _, err := tx.Exec(ctx, fileTombstonesWrite, artifactID, []byte(`{"kind": "user", "id": "alice"}`)); err != nil {
 		t.Fatalf("delete the versions of %s under the held lock: %v", artifactID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -416,6 +424,76 @@ func TestFileDeleteLinkedItems(t *testing.T) {
 
 	requireDeleteAnswered(t, "delete the image", dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+image.ID, nil, "alice"))
 	requireLinkedItems(t, "after the delete")
+}
+
+// TestFileDeleteLinkedItemsOfAPrivateIssue: the screenshots member of an image's references answer
+// lists a check result to a caller only where the caller may see the issue the result was recorded
+// on and its check's document, as the items citing the image are listed (refs.VisibleKind), and
+// where a credential that names one project sees both issues (seenBy): it lists no result recorded
+// on, or proving a check of, an issue of a private project the credential does not name, so such
+// a caller learns neither that issue's key nor its check's block. The image, of an issue of a
+// public project, is named by three results: one recorded on the image's issue against a check of
+// its parent, an issue of a private project; one recorded on a child of the image's issue in that
+// private project against a check of the image's issue; and one recorded on the image's issue
+// against its own check. At /api/v1 and /api/v2, a token naming the image's project reads the third
+// alone; a token naming the private project, and a person, read all three.
+func TestFileDeleteLinkedItemsOfAPrivateIssue(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, privateTestProject, "A private parent whose check names an image", map[string]any{"spec": "# Spec"})
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+parent, "verification.md", twoChecks)
+	own := rig.issue(t, brokerTestProject, "An image a private issue's results name", map[string]any{"parent": parent})
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+own, "verification.md", strings.ReplaceAll(twoChecks, "{#k1", "{#k3"))
+	child := rig.issue(t, privateTestProject, "A private child that records on its parent's check", map[string]any{"parent": own})
+	image := uploadImage(t, rig.handler, own, "diagram.png", "pixels").Artifact
+	ref := "dispatch://" + own + "/artifact/" + image.Slug
+	// record records a pass of check on issue as alice, its one screenshot the image, and answers
+	// the result's id.
+	record := func(issue, check string) string {
+		t.Helper()
+		response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
+			"check": check, "verdict": "pass", "commit": headCommit, "screenshots": []string{ref},
+		}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("record a result of %s on %s naming %s: status=%d body=%s", check, issue, ref, response.Code, response.Body.String())
+		}
+		return decodeBody[recordedResult](t, response).Result.ID
+	}
+	onPrivateCheck := record(own, "k1")
+	fromPrivateIssue := record(child, "k3")
+	onOwnCheck := record(own, "k3")
+	rig.makePrivate(t)
+
+	every := []string{onOwnCheck, fromPrivateIssue, onPrivateCheck}
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/artifacts/" + image.ID + "/references"
+		for _, reader := range []struct {
+			name string
+			read func() *httptest.ResponseRecorder
+			want []string
+		}{
+			{"a token naming the image's project alone", func() *httptest.ResponseRecorder {
+				return rig.send(t, scopedToken, http.MethodGet, path, nil)
+			}, []string{onOwnCheck}},
+			{"a token naming the private project", func() *httptest.ResponseRecorder {
+				return rig.send(t, namingToken, http.MethodGet, path, nil)
+			}, every},
+			{"a person", func() *httptest.ResponseRecorder {
+				return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice")
+			}, every},
+		} {
+			read := decodeFileReferences(t, "GET "+path+" as "+reader.name, reader.read())
+			var listed []string
+			if read.screenshots != nil {
+				for _, shot := range *read.screenshots {
+					listed = append(listed, shot.ResultID)
+				}
+			}
+			if read.screenshots == nil || !slices.Equal(listed, reader.want) {
+				t.Errorf("GET %s as %s lists the screenshots of the results %v, want %v", path, reader.name, listed, reader.want)
+			}
+		}
+	}
 }
 
 // TestFileDeleteScreenshot: the record of a result refuses a screenshot of an image a delete took
