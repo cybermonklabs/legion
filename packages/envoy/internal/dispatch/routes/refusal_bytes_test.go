@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -68,6 +67,9 @@ func TestEachRouterRefusalKeepsItsBytes(t *testing.T) {
 
 	const path = "testdata/refusal-bytes.json"
 	if *updateRefusalGoldens {
+		if t.Failed() {
+			return
+		}
 		data, err := json.MarshalIndent(rows, "", "  ")
 		if err != nil {
 			t.Fatal(err)
@@ -299,16 +301,8 @@ func routerGitHubRefusalRows(t *testing.T, rows routerRefusalRows) {
 			githubtest.Unexpected(t, w, r)
 		}
 	}})
-	// The token-mint refusal includes the request URL. Keep that URL fixed and
-	// direct only its connection to the port chosen for this fake GitHub.
-	backend, err := url.Parse(github)
-	if err != nil {
-		t.Fatal(err)
-	}
-	httpClient := &http.Client{Transport: refusalGitHubTransport{backend}}
 	_, pem := githubapptest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.refusal", PEM: pem},
-		"http://github.example.test", githubapp.WithHTTPClient(httpClient))
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.refusal", PEM: pem}, github)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,12 +312,4 @@ func routerGitHubRefusalRows(t *testing.T, rows routerRefusalRows) {
 	rows.record(t, "github-upstream-too-large", "GITHUB_UPSTREAM", 502, request(handler, http.MethodGet, pull, person), false, false)
 	rows.record(t, "github-upstream-undecodable", "GITHUB_UPSTREAM", 502, request(handler, http.MethodGet, prefix+"b/commits/0123456789abcdef0123456789abcdef01234567/check-runs", person), false, false)
 	rows.record(t, "github-rate-limited", "GITHUB_RATE_LIMITED", 503, request(handler, http.MethodGet, prefix+"b/pulls/2", person), false, false)
-}
-
-type refusalGitHubTransport struct{ backend *url.URL }
-
-func (transport refusalGitHubTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	local := request.Clone(request.Context())
-	local.URL.Scheme, local.URL.Host = transport.backend.Scheme, transport.backend.Host
-	return http.DefaultTransport.RoundTrip(local)
 }

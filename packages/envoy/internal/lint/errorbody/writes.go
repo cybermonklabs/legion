@@ -21,11 +21,8 @@ var byteTransports = map[string]map[string]string{
 	},
 	"body_drain.go":             {"drainingWriter": "passes on an answer held while draining the request"},
 	"status_change_refusals.go": {"changedRefusalWriter": "passes on a refusal held by the status-change layer"},
-	"response_compression.go": {
-		"gzipResponseWriter": "passes on compressed bytes from the original writer",
-		"compressAnswers":    "passes on bytes from the original writer",
-	},
-	"as_of_answer.go": {"pastAnswer": "passes on an answer held while adding as-of headers"},
+	"response_compression.go":   {"compressAnswers": "passes on bytes from the original writer"},
+	"as_of_answer.go":           {"pastAnswer": "passes on an answer held while adding as-of headers"},
 }
 
 const githubProxyTransportReason = "passes on GitHub's own REST status and bytes, not a Dispatch refusal"
@@ -113,8 +110,7 @@ func checkWrites(pass *analysis.Pass, node ast.Node, function *ast.FuncDecl, bui
 	for _, call := range callsInBody {
 		switch {
 		case calls(pass, call, apirefusalPackage, "Relay"):
-			if !inFunction(apiPackage, "runTestHookEverywhere") &&
-				!(pkg == apiPackage && name == "runTestHookEverywhere" && receiverName(function, pass) == "server") {
+			if !(pkg == apiPackage && name == "runTestHookEverywhere" && receiverName(function, pass) == "server") {
 				report.Reportf(pass, call.Pos(), "apirefusal.Relay is only for api.runTestHookEverywhere")
 			}
 		case calls(pass, call, apicodePackage, "Relayed"):

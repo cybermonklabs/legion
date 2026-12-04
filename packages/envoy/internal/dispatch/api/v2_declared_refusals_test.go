@@ -6,11 +6,27 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
+
+// routePolicyViolations are the refusals this test binary's requests wrote that their route's
+// policy does not allow, in the order they were written; TestMain fails the binary when any is left.
+var routePolicyViolations struct {
+	mu       sync.Mutex
+	recorded []apirefusal.Violation
+}
+
+// recordRoutePolicyViolation is the Report of every policy in this test binary, which TestMain
+// sets as routePolicyReport.
+func recordRoutePolicyViolation(violation apirefusal.Violation) {
+	routePolicyViolations.mu.Lock()
+	defer routePolicyViolations.mu.Unlock()
+	routePolicyViolations.recorded = append(routePolicyViolations.recorded, violation)
+}
 
 // routePolicyViolationsOf is the violations recorded for route so far, left recorded.
 func routePolicyViolationsOf(route string) []apirefusal.Violation {

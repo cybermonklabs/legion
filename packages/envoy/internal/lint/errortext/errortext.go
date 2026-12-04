@@ -4,7 +4,6 @@ package errortext
 
 import (
 	"go/ast"
-	"go/constant"
 	"go/token"
 	"go/types"
 	"path/filepath"
@@ -12,7 +11,6 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/analysis/passes/buildssa"
 	"golang.org/x/tools/go/ssa"
 	"golang.org/x/tools/go/types/typeutil"
 
@@ -21,11 +19,14 @@ import (
 )
 
 // Analyzer finds error text in refusal bodies and their log calls.
+//
+// It builds its own SSA (buildSSA) rather than requiring buildssa: a required analyzer runs on
+// every package this one's facts are read from, the standard library and the module's
+// dependencies included, and most of those the analyzer skips.
 var Analyzer = &analysis.Analyzer{
 	Name:      "errortext",
 	Doc:       "reports raw error text written in a Dispatch refusal or its log",
-	Requires:  []*analysis.Analyzer{buildssa.Analyzer},
-	FactTypes: []analysis.Fact{new(errorTextFact)},
+	FactTypes: []analysis.Fact{new(errorTextFact), new(refusalWriterFact)},
 	Run:       run,
 }
 
@@ -35,10 +36,14 @@ const (
 	writerPackage  = dispatchPrefix + "apirefusal"
 )
 
+// A sink is a call that writes a refusal, or logs beside one. message and code count the call's
+// arguments, not including a method's receiver.
 type sink struct {
 	message int // first message argument; -1 where the call writes but carries no raw message
 	code    int // code argument; -1 where the writer takes no code argument
 	kind    sinkKind
+	fixed   string             // name of the code a wrapperSink writes where code is -1
+	writer  *refusalWriterFact // the wrapper a wrapperSink calls
 }
 
 type sinkKind uint8
@@ -47,75 +52,63 @@ const (
 	messageSink sinkKind = iota
 	formatSink
 	builderSink
-	legacyBodySink
+	wrapperSink // a function that passes its parameters on to a refusal writer (refusalWriterFact)
 	logSink
 )
 
-func refusalSink(pass *analysis.Pass, call *ast.CallExpr, callee *types.Func) (sink, bool) {
-	if callee == nil || callee.Pkg() == nil {
+// directSink is the sink of a call to callee where the shared writers and the Dispatch helpers
+// that answer for them are named. last is the index of the call's last argument.
+func directSink(callee *types.Func, last int) (sink, bool) {
+	if callee.Pkg() == nil {
 		return sink{}, false
 	}
-	last := len(call.Args) - 1
 	switch callee.Pkg().Path() {
 	case writerPackage:
 		switch callee.Name() {
 		case "Write", "WriteAt":
-			return sink{last, 3, messageSink}, true
+			return sink{message: last, code: 3, kind: messageSink}, true
 		case "Render":
-			return sink{last, 1, messageSink}, true
+			return sink{message: last, code: 1, kind: messageSink}, true
 		case "WriteBody":
-			return sink{last, 3, builderSink}, true
+			return sink{message: last, code: 3, kind: builderSink}, true
 		case "Relay":
-			return sink{-1, -1, messageSink}, true
+			return sink{message: -1, code: -1, kind: messageSink}, true
 		}
 	case apiPackage:
 		switch callee.Name() {
-		case "writeError", "writeErrorAt", "writeVersionedError":
-			return sink{last, 2, messageSink}, true
+		case "writeError", "writeErrorAt":
+			return sink{message: last, code: 2, kind: messageSink}, true
+		case "writeVersionedError":
+			return sink{message: last, code: 3, kind: messageSink}, true
 		case "errorf":
-			return sink{1, 0, formatSink}, true
+			return sink{message: 1, code: 0, kind: formatSink}, true
 		case "testHookFailure":
-			return sink{last, 1, messageSink}, true
+			return sink{message: last, code: 0, kind: messageSink}, true
 		case "writeHandlerError", "writeAuthenticationError":
-			return sink{-1, -1, messageSink}, true
-		case "WriteJSON":
-			// Before migration, a few rich refusals still use WriteJSON.
-			if len(call.Args) == 3 && legacyRefusal(pass, call.Args[1], call.Args[2]) {
-				return sink{2, -1, legacyBodySink}, true
-			}
+			return sink{message: -1, code: -1, kind: messageSink}, true
 		}
 	case dispatchPrefix + "identity":
 		if callee.Name() == "WriteError" {
-			// The original API maps an error to fixed text. A writer taking
-			// an explicit message instead is checked like the other writers.
-			if last > 0 && isString(pass.TypesInfo.TypeOf(call.Args[last])) {
-				return sink{last, last - 1, messageSink}, true
-			}
-			return sink{-1, -1, messageSink}, true
-		}
-	case dispatchPrefix + "routes":
-		switch callee.Name() {
-		case "writeCodeError":
-			return sink{2, 3, messageSink}, true
-		case "writeAPIRefusal":
-			return sink{last, 2, messageSink}, true
+			// It maps an error to fixed text.
+			return sink{message: -1, code: -1, kind: messageSink}, true
 		}
 	}
 	return sink{}, false
 }
 
-func legacyRefusal(pass *analysis.Pass, status, body ast.Expr) bool {
-	if errorbody.HasRefusalFields(pass.TypesInfo.TypeOf(body)) {
-		return true
+// refusalSink is the sink of a call to callee: one of the shared writers, or a function that
+// writes a refusal from its parameters.
+func (a *analysisState) refusalSink(call *ast.CallExpr, callee *types.Func) (sink, bool) {
+	if callee == nil || callee.Pkg() == nil {
+		return sink{}, false
 	}
-	if lit, ok := ast.Unparen(body).(*ast.CompositeLit); ok && errorbody.IsRefusalMap(pass, lit) {
-		return true
+	if s, ok := directSink(callee, len(call.Args)-1); ok {
+		return s, true
 	}
-	if v := pass.TypesInfo.Types[status].Value; v != nil && v.Kind() == constant.Int {
-		n, ok := constant.Int64Val(v)
-		return ok && n >= 400 && n < 600
+	if w := a.writer(callee); w != nil {
+		return w.sink(), true
 	}
-	return false
+	return sink{}, false
 }
 
 type site struct {
@@ -126,7 +119,8 @@ type site struct {
 	groups []ast.Node // the lexical blocks in this function, outermost first
 }
 
-func refusalSites(pass *analysis.Pass) map[token.Pos]site {
+func (a *analysisState) refusalSites() map[token.Pos]site {
+	pass := a.pass
 	sites := make(map[token.Pos]site)
 	writers := make(map[ast.Node]bool)
 	for _, file := range pass.Files {
@@ -143,12 +137,12 @@ func refusalSites(pass *analysis.Pass) map[token.Pos]site {
 			if callee == nil || callee.Pkg() == nil {
 				return true
 			}
-			kind, refusal := refusalSink(pass, call, callee)
+			kind, refusal := a.refusalSink(call, callee)
 			if !refusal {
 				if callee.Pkg().Path() != "log/slog" || !isLogCall(callee.Name()) {
 					return true
 				}
-				kind = sink{0, -1, logSink}
+				kind = sink{message: 0, code: -1, kind: logSink}
 			}
 			s := site{call: call, file: filename, sink: kind}
 			for _, parent := range stack {
@@ -190,25 +184,37 @@ func run(pass *analysis.Pass) (any, error) {
 	if !dispatch && (!report.InModule(path) || strings.HasPrefix(path, dispatchPrefix) || strings.HasSuffix(path, "test")) {
 		return nil, nil
 	}
-	built := pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA)
+	built, srcFuncs := buildSSA(pass)
 	var functions []*ssa.Function
-	for _, fn := range built.SrcFuncs {
+	for _, fn := range srcFuncs {
 		if file := pass.Fset.File(fn.Pos()); file != nil && !strings.HasSuffix(file.Name(), "_test.go") {
 			functions = append(functions, fn)
 		}
 	}
-	a := analysisState{pass: pass, returns: make(map[*ssa.Function][]flow), imports: make(map[*types.Func][]flow)}
+	a := analysisState{
+		pass:          pass,
+		returns:       make(map[*ssa.Function][]flow),
+		imports:       make(map[*types.Func][]flow),
+		writers:       make(map[*types.Func]*refusalWriterFact),
+		writerImports: make(map[*types.Func]*refusalWriterFact),
+	}
 	a.summaries(functions)
 	// Helpers elsewhere in the module can provide facts, but cannot report
 	// diagnostics. Only Dispatch writes the refusals checked here.
 	if !dispatch {
 		return nil, nil
 	}
-	sites := refusalSites(pass)
+	sites := a.refusalSites()
+	for a.deriveWriters(functions, sites) {
+		// A function that passes its parameters to a wrapper is a wrapper too, and the
+		// calls to a wrapper found so far are sites of their own.
+		sites = a.refusalSites()
+	}
+	a.exportWriters()
 	if len(sites) == 0 {
 		return nil, nil
 	}
-	if init := built.Pkg.Func("init"); init != nil {
+	if init := built.Func("init"); init != nil {
 		functions = append(functions, init)
 	}
 	a.closures = make(map[*ssa.Function]*ssa.MakeClosure)
@@ -232,7 +238,7 @@ func run(pass *analysis.Pass) (any, error) {
 				if !ok || s.sink.message < 0 {
 					continue
 				}
-				if a.sinkText(fn, call.Common(), s) && !allowed(pass, s) {
+				if a.sinkFlow(fn, call.Common(), s, true).Source && !allowed(pass, s) {
 					reportAtSink(pass, s)
 				}
 				delete(sites, call.Pos())
@@ -242,31 +248,71 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-func (a *analysisState) sinkText(fn *ssa.Function, call *ssa.CallCommon, s site) bool {
-	q := trace{analysis: a, fn: fn, seen: make(map[visit]bool), concrete: true}
+// buildSSA builds the SSA of the package the way buildssa.Analyzer does, and answers it with the
+// package's source functions, anonymous ones included, in source order.
+func buildSSA(pass *analysis.Pass) (*ssa.Package, []*ssa.Function) {
+	prog := ssa.NewProgram(pass.Fset, 0)
+	for _, p := range pass.Pkg.Imports() {
+		prog.CreatePackage(p, nil, nil, true)
+	}
+	built := prog.CreatePackage(pass.Pkg, pass.Files, pass.TypesInfo, false)
+	built.Build()
+	var functions []*ssa.Function
+	var add func(fn *ssa.Function)
+	add = func(fn *ssa.Function) {
+		functions = append(functions, fn)
+		for _, anon := range fn.AnonFuncs {
+			add(anon)
+		}
+	}
+	for _, file := range pass.Files {
+		for _, decl := range file.Decls {
+			decl, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			if obj, ok := pass.TypesInfo.Defs[decl.Name].(*types.Func); ok {
+				if fn := prog.FuncValue(obj); fn != nil {
+					add(fn)
+				}
+			}
+		}
+	}
+	return built, functions
+}
+
+// sinkFlow is the error text that call, the call at s, writes into its refusal or log: a source
+// in the function itself, and the parameters of fn from which the text comes. concrete reads the
+// closure bindings fn was made with, so it finds the text of a closure's captured variable.
+func (a *analysisState) sinkFlow(fn *ssa.Function, call *ssa.CallCommon, s site, concrete bool) flow {
+	q := trace{analysis: a, fn: fn, seen: make(map[visit]bool), concrete: concrete}
 	args := call.Args
 	if !call.IsInvoke() && call.Signature().Recv() != nil {
 		args = args[1:]
 	}
 	i := s.sink.message
 	if i >= len(args) {
-		return false
+		return flow{}
 	}
+	var found flow
 	switch s.sink.kind {
 	case logSink:
 		for _, arg := range args {
-			if q.arg(arg).Source {
-				return true
-			}
+			found = found.or(q.arg(arg))
 		}
-		return false
 	case formatSink:
-		return q.value(args[i]).Source || !typeOnlyFormat(args[i]) && i+1 < len(args) && q.arg(args[i+1]).Source
+		found = q.value(args[i])
+		if !typeOnlyFormat(args[i]) && i+1 < len(args) {
+			found = found.or(q.arg(args[i+1]))
+		}
 	case builderSink:
-		return q.builder(args[i]).Source
+		found = q.builder(args[i])
+	case wrapperSink:
+		found = q.apply(s.sink.writer.Message, args, nil)
 	default:
-		return q.value(args[i]).Source
+		found = q.value(args[i])
 	}
+	return found
 }
 
 func (q *trace) builder(value ssa.Value) (found flow) {
@@ -291,7 +337,7 @@ func reportAtSink(pass *analysis.Pass, s site) {
 	switch s.sink.kind {
 	case logSink:
 		report.Reportf(pass, s.call.Pos(), "error text in a refusal log: log structured fields instead")
-	case builderSink, legacyBodySink:
+	case builderSink:
 		report.Reportf(pass, s.call.Pos(), "error text in a refusal body: use a fixed message")
 	default:
 		report.Reportf(pass, s.call.Pos(), "error text in a refusal message: use a fixed message")

@@ -4,20 +4,21 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
-const codeAuthParamsInvalid = "AUTH_PARAMS_INVALID"
-
-func writeCodeError(http.ResponseWriter, int, string, string)            {}
-func writeAPIRefusal(http.ResponseWriter, *http.Request, string, string) {}
-
-func authCallback(w http.ResponseWriter, r *http.Request, err error) {
-	var upstream *auth.CallbackError
-	if errors.As(err, &upstream) {
-		writeCodeError(w, 400, err.Error(), codeAuthParamsInvalid) // want `error text in a refusal message`
+func authCallback(w http.ResponseWriter, req *http.Request, err error) {
+	apirefusal.Write(w, req, apirefusal.V1, apicode.AuthParamsInvalid, err.Error()) // want `error text in a refusal message`
+	var cbErr *auth.CallbackError
+	if errors.As(err, &cbErr) {
+		apirefusal.Write(w, req, apirefusal.V1, apicode.AuthParamsInvalid, err.Error()) // want `error text in a refusal message`
 		return
 	}
-	writeCodeError(w, 400, err.Error(), codeAuthParamsInvalid) // allowed: the issuer's error was ruled out
-	writeAPIRefusal(w, r, "CODE", err.Error())                 // want `error text in a refusal message`
+	apirefusal.Write(w, req, apirefusal.V1, apicode.AuthParamsInvalid, err.Error()) // allowed: the issuer's error was ruled out
+}
+
+func authDevSignIn(w http.ResponseWriter, req *http.Request, err error) {
+	apirefusal.Write(w, req, apirefusal.V1, apicode.AuthParamsInvalid, err.Error()) // want `error text in a refusal message`
 }

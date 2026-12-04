@@ -1352,12 +1352,13 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 // order and no stored value reaches the client. held is keyAnswered, so its status is set. A kept
 // 2xx answer is replayed byte for byte. A kept refusal (any other status) is replayed byte for
 // byte too, but where the code it carries is one whose message an earlier build wrote from
-// another system's words: on a route that relays the secrets broker (isBrokerRelayRoute), under
-// the broker's rule whatever its code (replayedBrokerRefusal), and on any other route, a
-// refusal whose code is one of upstreamRefusalMessages with that code's fixed message and every
-// other member as it was (replayedUpstreamRefusal). Either keeps the stored status and headers, but
-// the body's length, which the new body does not have. An answer the key did not keep, and one a
-// delete ended (ended, answerEndedByDelete), is answered
+// another system's words: on a route that relays the secrets broker (isBrokerRelayRoute), a
+// refusal the broker wrote, under the broker's rule (replayedBrokerRefusal), and on any other
+// route, or for a refusal of a broker route that Dispatch wrote itself (404 FEATURE_OFF for a
+// Dispatch with no broker), a refusal whose code is one of upstreamRefusalMessages with that
+// code's fixed message and every other member as it was (replayedUpstreamRefusal). Either keeps
+// the stored status and headers, but the body's length, which the new body does not have. An
+// answer the key did not keep, and one a delete ended (ended, answerEndedByDelete), is answered
 // ANSWER_NOT_KEPT under the first answer's status instead, saying which of the two it is and
 // what the request did as its key records it (committed, markRequestKeyCommitted): a request that
 // wrote ran, and its caller reads what it wrote to see the answer, where one that wrote nothing
@@ -1414,19 +1415,23 @@ func noteStoredRefusal(r *http.Request, status int, body []byte) {
 // can hold the words of a system Dispatch calls (R2 of dispatch://INFRA-7638): an earlier build
 // wrote the words of GitHub, of the Envoy listener or of the secrets broker into some of them, and
 // a key lives a day, so such a refusal is written again here as this build writes one. On a route
-// that relays the secrets broker the broker's rule decides it, whatever code the body carries
-// (replayedBrokerRefusal), since the body is the broker's answer relayed; on any other route only
-// a refusal whose code is one of upstreamRefusalMessages is written again
+// that relays the secrets broker the broker's rule decides a refusal the broker wrote, whatever
+// code the body carries (replayedBrokerRefusal), since the body is the broker's answer relayed; a
+// refusal of that route that Dispatch wrote itself, and every refusal of any other route, is
+// written again only where its code is one of upstreamRefusalMessages
 // (replayedUpstreamRefusal), and every other local refusal (PRECONDITION_FAILED,
-// EXTERNAL_LINK_TAKEN, REQUEST_TOO_LARGE, NUL_CHARACTER, NOT_FOUND, CHECK_NOT_THIS_JOBS and the
-// rest) keeps its bytes, as the architect's rule has it: its words are Dispatch's own.
+// EXTERNAL_LINK_TAKEN, REQUEST_TOO_LARGE, NUL_CHARACTER, NOT_FOUND, FEATURE_OFF,
+// CHECK_NOT_THIS_JOBS and the rest) keeps its bytes, as the architect's rule has it: its words are
+// Dispatch's own.
 func replayedBody(r *http.Request, status int, stored []byte) []byte {
 	if status/100 == 2 {
 		return stored
 	}
 	version := requestAPIVersion(r)
 	if isBrokerRelayRoute(routeName(r.Context())) {
-		return replayedBrokerRefusal(version, status, stored)
+		if body, fromBroker := replayedBrokerRefusal(version, status, stored); fromBroker {
+			return body
+		}
 	}
 	return replayedUpstreamRefusal(version, status, stored)
 }
@@ -1435,10 +1440,10 @@ func replayedBody(r *http.Request, status int, stored []byte) []byte {
 // a system Dispatch calls answered is replayed with: Dispatch's own words for what failed, naming
 // nothing of the request, since the stored body holds only the code and the first answer's message
 // (the live message of SOURCE_ACCESS names the repository and branch the request asked for, which
-// the replay does not read). The broker's two codes are here for a route that is no broker relay,
-// where the broker's token check refuses a request of any route.
+// the replay does not read). The broker's two codes are here for a refusal of any route that the
+// broker's token check wrote, and a route that relays the broker answers them under this rule when
+// the broker did not write them.
 var upstreamRefusalMessages = map[apicode.Code]string{
-	apicode.GitHubUpstream:                "GitHub could not be read for this request",
 	apicode.GitHubUnreadable:              "GitHub could not be read for this request",
 	apicode.SourceAccess:                  "Dispatch cannot read the repository and branch this request named",
 	apicode.DeliverySettingsAccess:        "Dispatch cannot read the deploy repository this request named",
@@ -1449,8 +1454,9 @@ var upstreamRefusalMessages = map[apicode.Code]string{
 	apicode.AgentSecretsUnavailable:       brokerUnreachableMessage,
 }
 
-// replayedUpstreamRefusal is stored, a refusal kept at status on a route that is no broker relay,
-// written again under its own code with that code's fixed message (upstreamRefusalMessages), and
+// replayedUpstreamRefusal is stored, a refusal kept at status on any route but a refusal the
+// secrets broker wrote on a route that relays it (replayedBrokerRefusal), written again under its
+// own code with that code's fixed message (upstreamRefusalMessages), and
 // stored itself for a body that is no JSON object, that names no code, or whose code is not one of
 // them. The refusal is written by the writer of a live answer into a held answer, so its bytes are
 // the bytes that code is answered with now.

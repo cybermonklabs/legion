@@ -1,10 +1,20 @@
 package apirefusal
 
-import "net/http"
+import (
+	"net/http"
 
-func Write(http.ResponseWriter, *http.Request, int, string, string)        {}
-func WriteAt(http.ResponseWriter, *http.Request, int, string, int, string) {}
-func WriteBody(w http.ResponseWriter, r *http.Request, version int, code string, status int, build func(string) any) {
-	_ = build(code)
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+)
+
+type Version int
+
+const V1 Version = 1
+
+func Write(http.ResponseWriter, *http.Request, Version, apicode.Code, string)        {}
+func WriteAt(http.ResponseWriter, *http.Request, Version, apicode.Code, int, string) {}
+func WriteBody(w http.ResponseWriter, r *http.Request, version Version, code apicode.Code, status int, build func(string) any) {
+	_ = build(string(code))
 }
-func Render(version int, code, message string) (int, []byte) { return 400, []byte(message) }
+func Render(version Version, code apicode.Code, message string) (int, []byte) {
+	return 400, []byte(message)
+}

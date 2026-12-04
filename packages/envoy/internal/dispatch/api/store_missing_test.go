@@ -175,6 +175,11 @@ func TestAStoreLessServerAnswersDatabaseUnavailableAsALayer(t *testing.T) {
 				t.Errorf("%s %s on a server with no store answered %d %s, want 503 %s",
 					row.method, row.target, response.Code, response.Body.String(), unavailable)
 			}
+			// Only a /api/v2 row has a route policy to record a violation (refusalPolicy is nil
+			// for a /api/v1 mount), so the check holds for those rows alone.
+			if !strings.HasPrefix(row.target, "/api/v2/") {
+				return
+			}
 			if got := routePolicyViolationsOf(row.route); len(got) != 0 {
 				t.Errorf("%s: the layer's answer of the missing store recorded %+v, want none", row.route, got)
 			}

@@ -2,10 +2,11 @@ package api
 
 // kept_replay_r2_test.go drives the replay of an answer an earlier build kept under an
 // idempotency key (replayStoredAnswer, decision D15 of dispatch://INFRA-7638): a kept 2xx is
-// replayed byte for byte, a kept refusal of a route that relays the secrets broker under decision
-// D1's rule on /api/v1 and /api/v2's fixed broker messages on /api/v2, a kept refusal of any other
-// route with the fixed message of its code where the code is one whose live message named what a
-// system Dispatch calls answered, and every other refusal byte for byte. A key lives a day, so a
+// replayed byte for byte, a kept refusal the secrets broker wrote on a route that relays it under
+// decision D1's rule on /api/v1 and /api/v2's fixed broker messages on /api/v2, a kept refusal of
+// any other route, or one the broker route wrote itself, with the fixed message of its code where
+// the code is one whose live message named what a system Dispatch calls answered, and every other
+// refusal byte for byte. A key lives a day, so a
 // body an earlier build stored with GitHub's, the listener's or the broker's words in it is
 // replayed by this build, and R2 holds the replay as it holds a live answer.
 
@@ -158,6 +159,11 @@ func TestAKeptRefusalIsReplayedWithoutUpstreamText(t *testing.T) {
 				stored: "<html>Bad Gateway: " + canary + "</html>",
 				code:   "AGENT_SECRETS_UNAVAILABLE", message: brokerUnreadableMessage,
 			},
+			{
+				name: "a refusal Dispatch wrote itself", key: "v1-feature-off", status: http.StatusNotFound,
+				stored: `{"code":"FEATURE_OFF","error":"agent-secrets is not configured on this Dispatch"}`,
+				code:   "FEATURE_OFF", message: "agent-secrets is not configured on this Dispatch",
+			},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
@@ -193,6 +199,11 @@ func TestAKeptRefusalIsReplayedWithoutUpstreamText(t *testing.T) {
 				name: "an undeclared code", key: "v2-undeclared", status: http.StatusBadGateway,
 				stored: `{"code":"AGENT_SECRETS_REFUSAL_UNDECLARED","error":"the secrets broker answered 409 GRANT_SHIFTING: ` + canary + `"}`,
 				code:   "AGENT_SECRETS_REFUSAL_UNDECLARED", message: "the secrets broker answered 409 GRANT_SHIFTING",
+			},
+			{
+				name: "a refusal Dispatch wrote itself", key: "v2-feature-off", status: http.StatusNotFound,
+				stored: `{"code":"FEATURE_OFF","error":"agent-secrets is not configured on this Dispatch"}`,
+				code:   "FEATURE_OFF", message: "agent-secrets is not configured on this Dispatch",
 			},
 		} {
 			t.Run(row.name, func(t *testing.T) {

@@ -2,8 +2,6 @@ package api
 
 import (
 	"slices"
-	"sync"
-	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -70,9 +68,10 @@ func (route apiRoute) layerRefusalCodes() []apicode.Code {
 // a mount the rules of /api/v2 bind (v2Bound) alone, since the layers of an INFRA-979 row are the
 // /api/v1 ones that tree's spec binds.
 //
-// A violation is reported in a test binary to recordRoutePolicyViolation, which TestMain fails the
-// binary on. In a server it is not reported: the writer answers it unchanged and logs one ERROR
-// line naming the route, the scope and the code (apirefusal.RoutePolicy).
+// A violation is reported to routePolicyReport, which this package's test binary sets so that
+// TestMain fails the binary on it. Where it is nil, in a server and in every other package's test
+// binary, the writer answers the violation unchanged and logs one ERROR line naming the route, the
+// scope and the code (apirefusal.RoutePolicy).
 func (route apiRoute) refusalPolicy() *apirefusal.RoutePolicy {
 	if route.Version != apiV2 || !route.columns {
 		return nil
@@ -81,12 +80,10 @@ func (route apiRoute) refusalPolicy() *apirefusal.RoutePolicy {
 		Route:        route.Method + " " + route.Pattern,
 		HandlerCodes: codeSet(route.handlerRefusalCodes()),
 		CheckLayer:   route.v2Bound(),
+		Report:       routePolicyReport,
 	}
 	if policy.CheckLayer {
 		policy.LayerCodes = codeSet(route.layerRefusalCodes())
-	}
-	if testing.Testing() {
-		policy.Report = recordRoutePolicyViolation
 	}
 	return policy
 }
@@ -100,16 +97,7 @@ func codeSet(codes []apicode.Code) map[apicode.Code]bool {
 	return set
 }
 
-// routePolicyViolations are the refusals a test binary's requests wrote that their route's policy
-// does not allow, in the order they were written; TestMain fails the binary when any is left.
-var routePolicyViolations struct {
-	mu       sync.Mutex
-	recorded []apirefusal.Violation
-}
-
-// recordRoutePolicyViolation is the Report of every policy in a test binary.
-func recordRoutePolicyViolation(violation apirefusal.Violation) {
-	routePolicyViolations.mu.Lock()
-	defer routePolicyViolations.mu.Unlock()
-	routePolicyViolations.recorded = append(routePolicyViolations.recorded, violation)
-}
+// routePolicyReport is the Report of every route's policy: nil, so a violation is logged, except in
+// this package's test binary, whose TestMain sets it before any test runs to the recorder the binary
+// fails on (recordRoutePolicyViolation).
+var routePolicyReport func(apirefusal.Violation)

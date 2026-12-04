@@ -8,20 +8,22 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/reason"
+	"github.com/sjawhar/envoy/internal/dispatch/refuse"
 	"github.com/sjawhar/envoy/internal/texttesthelper"
 )
 
 const code = "REFUSED"
 
-func writeError(http.ResponseWriter, *http.Request, string, string)        {}
-func writeErrorAt(http.ResponseWriter, *http.Request, string, int, string) {}
-func writeVersionedError(http.ResponseWriter, int, string, int, string)    {}
-func testHookFailure(int, string, string)                                  {}
-func errorf(string, string, ...any)                                        {}
+func writeError(http.ResponseWriter, *http.Request, apicode.Code, string)                    {}
+func writeErrorAt(http.ResponseWriter, *http.Request, apicode.Code, int, string)             {}
+func writeVersionedError(http.ResponseWriter, *http.Request, int, apicode.Code, int, string) {}
+func testHookFailure(apicode.Code, string)                                                   {}
+func errorf(apicode.Code, string, ...any)                                                    {}
 
 func writes(w http.ResponseWriter, r *http.Request, err error, b bool) {
 	writeError(w, r, code, err.Error()) // want `error text in a refusal message`
@@ -32,12 +34,12 @@ func writes(w http.ResponseWriter, r *http.Request, err error, b bool) {
 	if b {
 		msg = strings.Join([]string{"a", err.Error()}, ": ")
 	}
-	writeErrorAt(w, r, code, 400, msg)                                     // want `error text in a refusal message`
-	writeVersionedError(w, 1, code, 400, fmt.Errorf("x: %w", err).Error()) // want `error text in a refusal message`
-	apirefusal.Render(1, code, err.Error())                                // want `error text in a refusal message`
-	apirefusal.WriteAt(w, r, 1, code, 400, err.Error())                    // want `error text in a refusal message`
-	testHookFailure(400, code, err.Error())                                // want `error text in a refusal message`
-	errorf(code, "%s", reason.Reason(err))                                 // want `error text in a refusal message`
+	writeErrorAt(w, r, code, 400, msg)                                        // want `error text in a refusal message`
+	writeVersionedError(w, r, 1, code, 400, fmt.Errorf("x: %w", err).Error()) // want `error text in a refusal message`
+	apirefusal.Render(1, code, err.Error())                                   // want `error text in a refusal message`
+	apirefusal.WriteAt(w, r, 1, code, 400, err.Error())                       // want `error text in a refusal message`
+	testHookFailure(code, err.Error())                                        // want `error text in a refusal message`
+	errorf(code, "%s", reason.Reason(err))                                    // want `error text in a refusal message`
 }
 
 type badBody struct{ Code, Error string }
@@ -116,4 +118,68 @@ func capturedMessage(err error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, code, message) // want `error text in a refusal message`
 	}
+}
+
+// unavailable passes its message to the shared writer: a call to it is checked as a call to the
+// shared writer is, whatever package the caller is in.
+func unavailable(w http.ResponseWriter, r *http.Request, msg string) {
+	apirefusal.Write(w, r, apirefusal.V1, code, msg)
+}
+
+// rejected passes its detail to a wrapper, which makes it a wrapper too.
+func rejected(w http.ResponseWriter, r *http.Request, detail string) {
+	unavailable(w, r, "rejected: "+detail)
+}
+
+// fixedRefusal gives the writer a message of its own, so no call to it can carry a caller's text.
+func fixedRefusal(w http.ResponseWriter, r *http.Request, err error) {
+	unavailable(w, r, "fixed")
+	slog.Warn("failed", "type", fmt.Sprintf("%T", err)) // allowed: structured fields
+}
+
+type refuser struct{}
+
+func (refuser) refuse(w http.ResponseWriter, r *http.Request, prefix, msg string) {
+	writeError(w, r, code, prefix+msg)
+}
+
+// refuseCode takes the refusal's code from its parameters as well as its message.
+func refuseCode(w http.ResponseWriter, r *http.Request, c apicode.Code, msg string) {
+	writeError(w, r, c, msg)
+}
+
+func refuseFormat(w http.ResponseWriter, r *http.Request, format string, args ...any) {
+	unavailable(w, r, fmt.Sprintf(format, args...))
+}
+
+// refuseCandidates puts its message in a body, as writeAmbiguousTarget does.
+func refuseCandidates(w http.ResponseWriter, r *http.Request, message string, candidates []string) {
+	apirefusal.WriteBody(w, r, apirefusal.V1, code, 0, func(name string) any {
+		return badBody{Code: name, Error: message + fmt.Sprint(candidates)}
+	})
+}
+
+func wrappers(w http.ResponseWriter, r *http.Request, err error) {
+	unavailable(w, r, err.Error())                             // want `error text in a refusal message`
+	unavailable(w, r, "failed: "+err.Error())                  // want `error text in a refusal message`
+	unavailable(w, r, "fixed")                                 // allowed: a fixed message
+	rejected(w, r, err.Error())                                // want `error text in a refusal message`
+	rejected(w, r, "no access")                                // allowed: a fixed message
+	refuser{}.refuse(w, r, "prefix: ", err.Error())            // want `error text in a refusal message`
+	refuser{}.refuse(w, r, "prefix: ", "fixed")                // allowed: a fixed message
+	refuseCode(w, r, code, err.Error())                        // want `error text in a refusal message`
+	refuseFormat(w, r, "failed: %v", err)                      // want `error text in a refusal message`
+	refuseFormat(w, r, "failed: %d", 3)                        // allowed: no error passed to the formatter
+	refuseCandidates(w, r, err.Error(), nil)                   // want `error text in a refusal message`
+	refuseCandidates(w, r, "fixed", []string{"a"})             // allowed: a fixed message
+	refuse.Refuse(w, r, err.Error())                           // want `error text in a refusal message`
+	refuse.Reject(w, r, err.Error())                           // want `error text in a refusal message`
+	refuse.Refuse(w, r, "fixed")                               // allowed: a fixed message
+	refuse.Fixed(w, r)                                         // allowed: the message is its own
+	unavailable(w, r, fmt.Sprintf("status %d", http.StatusOK)) // allowed: numeric status
+}
+
+func wrapperLogs(w http.ResponseWriter, r *http.Request, err error) {
+	slog.Warn("failed", "error", err) // want `error text in a refusal log`
+	unavailable(w, r, "fixed")
 }

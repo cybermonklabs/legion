@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -68,7 +69,10 @@ func TestAnAPIRefusalsLineNamesTheWireCode(t *testing.T) {
 		if found := lineCode.FindAllStringSubmatch(line, -1); len(found) != 1 || found[0][1] != code {
 			t.Errorf("access-log line %q does not name code %q once", line, code)
 		}
-		if !strings.Contains(line, " roster_wait_ms=") || strings.Index(line, " code=") < strings.Index(line, " roster_wait_ms=") {
+		// Timings fails the test where the line does not carry its four timings in one run, so
+		// the field it ends on, roster_wait_ms, is there for the order check.
+		accesslogtest.Timings(t, line)
+		if strings.Index(line, " code=") < strings.Index(line, " roster_wait_ms=") {
 			t.Errorf("access-log line %q does not hold its code after the timings", line)
 		}
 	}

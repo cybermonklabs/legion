@@ -176,6 +176,20 @@ func TestAGitHubFailureAnswersAFixedMessage(t *testing.T) {
 			r2CheckRunRead(t, row.mint, row.upstreamStatus, row.status, row.code)
 		})
 	}
+	// These three captures are served as GitHub sent them, with no canary put into them: GitHub's
+	// own words are what no refusal and no log line may repeat.
+	for _, row := range []struct {
+		name, fixture string
+		words         []string
+	}{
+		{"check run answered with text", "zen-text-200.http", []string{"Anything added dilutes everything else"}},
+		{"check run answered with a search rate limit", "search-rate-limit-403.http", []string{"API rate limit exceeded", "higher rate limit", "docs.github.com"}},
+		{"check run answered with a GraphQL error", "graphql-not-found-200.http", []string{"Could not resolve to a Repository", "example-nobody-7638"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r2CheckRunAnswered(t, false, r2Fixture(t, "github-refusals", row.fixture), http.StatusServiceUnavailable, "CHECK_RUN_UNREADABLE", row.words...)
+		})
+	}
 	t.Run("architecture and delivery access", r2SourceAccess)
 }
 
@@ -238,6 +252,14 @@ func r2CheckRunRead(t *testing.T, mint bool, upstreamStatus, status int, code st
 		body["status"] = fmt.Sprint(upstreamStatus)
 	})
 	refused.status = upstreamStatus
+	r2CheckRunAnswered(t, mint, refused, status, code)
+}
+
+// r2CheckRunAnswered is a result written under a token for check run 61 whose read of the run, or
+// whose token mint where mint is set, GitHub answers with refused: the refusal is status and code,
+// names the check run and repeats none of GitHub's words, which neither does any log line.
+func r2CheckRunAnswered(t *testing.T, mint bool, refused r2HTTPAnswer, status int, code string, words ...string) {
+	t.Helper()
 	var asked atomic.Bool
 	fail := func(w http.ResponseWriter, r *http.Request) {
 		asked.Store(true)
@@ -260,6 +282,11 @@ func r2CheckRunRead(t *testing.T, mint bool, upstreamStatus, status int, code st
 	logged := r2Capture(t)
 	response := rig.post(t, specResultsProject, token, passOf(buildCheck))
 	r2Refusal(t, response, logged, status, code, "check run 61")
+	for _, word := range words {
+		if strings.Contains(response.Body.String(), word) || strings.Contains(logged.String(), word) {
+			t.Errorf("the refusal or its log line repeats GitHub's words %q: %s %s", word, response.Body, logged)
+		}
+	}
 	if !asked.Load() {
 		t.Error("Dispatch did not make the GitHub request that this row refuses")
 	}
@@ -513,7 +540,7 @@ func TestABrokerFailureAnswersAFixedMessage(t *testing.T) {
 	}))
 	t.Cleanup(broker.Close)
 	handler := newCredentialTestHandler(t, broker.URL)
-	var declaredMessage string
+	declaredMessage := brokerFixedMessages[brokerDecideOnBrokerPageRefusal.Code]
 	for _, row := range []struct {
 		name, method, target, brokerRoute string
 		answer                            r2HTTPAnswer
@@ -521,9 +548,9 @@ func TestABrokerFailureAnswersAFixedMessage(t *testing.T) {
 		code, message                     string
 		keeps                             []string
 	}{
-		{"v2 declared", http.MethodPut, decideV2, decideBroker, approval, http.StatusForbidden, "DECIDE_ON_BROKER_PAGE", "", []string{"answer_id", "approve_url"}},
+		{"v2 declared", http.MethodPut, decideV2, decideBroker, approval, http.StatusForbidden, "DECIDE_ON_BROKER_PAGE", declaredMessage, []string{"answer_id", "approve_url"}},
 		{"v2 undeclared", http.MethodPut, decideV2, decideBroker, unknown, http.StatusBadGateway, "AGENT_SECRETS_REFUSAL_UNDECLARED", undeclaredMessage, nil},
-		{"v1 approval", http.MethodPost, decideV1, decideBroker, approval, http.StatusForbidden, "DECIDE_ON_BROKER_PAGE", "", []string{"answer_id", "approve_url"}},
+		{"v1 approval", http.MethodPost, decideV1, decideBroker, approval, http.StatusForbidden, "DECIDE_ON_BROKER_PAGE", declaredMessage, []string{"answer_id", "approve_url"}},
 		{"v1 proof", http.MethodGet, listV1, listBroker, proof, http.StatusUnauthorized, "PROOF_INVALID", "", []string{"answer_id"}},
 		{"v1 broker 500", http.MethodGet, listV1, listBroker, internalFailure, http.StatusInternalServerError, "INTERNAL", "", nil},
 		{"v1 undeclared", http.MethodGet, listV1, listBroker, unknown, http.StatusConflict, "GRANT_SHIFTING", undeclaredMessage, nil},
@@ -564,13 +591,6 @@ func TestABrokerFailureAnswersAFixedMessage(t *testing.T) {
 			message := r2Refusal(t, response, logged, row.status, row.code)
 			if row.message != "" && message != row.message {
 				t.Errorf("broker refusal message = %q, want %q", message, row.message)
-			}
-			if row.code == "DECIDE_ON_BROKER_PAGE" {
-				if row.method == http.MethodPut {
-					declaredMessage = message
-				} else if message != declaredMessage {
-					t.Errorf("the declared broker refusal has different messages on v1 and v2: %q and %q", message, declaredMessage)
-				}
 			}
 			body := decodeBody[map[string]any](t, response)
 			if len(body) != 2+len(kept) {

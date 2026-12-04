@@ -5730,7 +5730,8 @@ Each item below names a status and code, then its meaning.
   A repeat under a key whose first request finished, with the same method, route, path values, query, media type and body:
   the stored status, every header the first answer set and its body, and nothing runs again.
   A stored refusal that an earlier build may have written with the words of another system is the exception: the repeat answers the same status and headers, the same code and the fixed message of that code.
-  Such a refusal has one of the codes `GITHUB_UPSTREAM`, `GITHUB_UNREADABLE`, `SOURCE_ACCESS`, `DELIVERY_SETTINGS_ACCESS`, `CHECK_RUN_NOT_SHOWN`, `ENVOY_UNAVAILABLE`, `ENVOY_UNSUBSCRIBE_FAILED`, `AGENT_SECRETS_REFUSAL_UNDECLARED` or `AGENT_SECRETS_UNAVAILABLE`, or comes from a route that relays the secrets broker, and a broker refusal keeps `answer_id` and `approve_url` where the stored body holds them.
+  Such a refusal has one of the codes `GITHUB_UNREADABLE`, `SOURCE_ACCESS`, `DELIVERY_SETTINGS_ACCESS`, `CHECK_RUN_NOT_SHOWN`, `ENVOY_UNAVAILABLE`, `ENVOY_UNSUBSCRIBE_FAILED`, `AGENT_SECRETS_REFUSAL_UNDECLARED` or `AGENT_SECRETS_UNAVAILABLE`, or comes from a route that relays the secrets broker, and a broker refusal keeps `answer_id` and `approve_url` where the stored body holds them.
+  A refusal Dispatch wrote itself on such a route, such as `404 FEATURE_OFF` for a Dispatch with no broker, is not the broker's and is replayed as it was stored.
   What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in `packages/contracts/src/dispatch-api-constants.ts`.
 
 - The first status with `ANSWER_NOT_KEPT`
