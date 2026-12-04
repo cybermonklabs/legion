@@ -1,16 +1,12 @@
 import { jest } from "bun:test";
-import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { collectedTestFile } from "../../../e2e/source-files";
-import type { hasZeroDelaySlot } from "./zero-delay-slot";
+import { resolve } from "node:path";
 
 const root = resolve(import.meta.dir, "../../../../..");
-const dispatch = join(root, "packages/dispatch");
 const modules = "/node_modules/";
 const productPath =
   /^packages\/(?:dispatch\/web\/src|proof-editor\/src|contracts\/src|envoy-client\/src)\//;
-const retrySleep = /\n\s*at sleep \([^)]*@tanstack\/query-core\/build\/modern\/utils\.js:/;
+const collectedTestFile = /[._](?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/i;
+const ROW_GUARD_MS = 60_000;
 
 type Decision = { kind: string; site?: string };
 
@@ -27,10 +23,8 @@ export function decide(stack: string | undefined): Decision {
     ) {
       continue;
     }
-    const modulePath = file.slice(file.lastIndexOf(modules) + modules.length);
     if (file.includes(modules)) {
-      if (modulePath.startsWith("@tanstack/"))
-        return { kind: "tanstack", site: `tanstack:${modulePath}:${line}` };
+      const modulePath = file.slice(file.lastIndexOf(modules) + modules.length);
       return { kind: `library ${modulePath.split("/", 2).join("/")}` };
     }
     const relative = file.slice(root.length + 1);
@@ -47,74 +41,28 @@ export function decide(stack: string | undefined): Decision {
   return { kind: "no frame" };
 }
 
-let inspectZeroDelaySlot: typeof hasZeroDelaySlot | undefined;
-
-function zeroDelaySlot(site: string): boolean {
-  const colon = site.lastIndexOf(":");
-  const relative = site.slice(0, colon);
-  const line = Number(site.slice(colon + 1)) - 1;
-  const path = join(relative.startsWith("web/src/") ? dispatch : root, relative);
-  if (inspectZeroDelaySlot === undefined) {
-    const helper = require("./zero-delay-slot") as { hasZeroDelaySlot: typeof hasZeroDelaySlot };
-    inspectZeroDelaySlot = helper.hasZeroDelaySlot;
-  }
-  return inspectZeroDelaySlot(path, line);
-}
-
-export function isCountedTimerArm(
-  stack: string | undefined,
-  delayMs: number
-): Decision & { counted: boolean } {
-  const decision = decide(stack);
-  const counted =
-    decision.kind === "tanstack"
-      ? delayMs > 0 || retrySleep.test(stack ?? "")
-      : decision.kind === "product" &&
-        decision.site !== undefined &&
-        (delayMs > 0 || (delayMs === 0 && zeroDelaySlot(decision.site)));
-  return { ...decision, counted };
-}
-
-const fired: string[] = [];
+const realClockArms: string[] = [];
 
 export function failOnRealClockProductTimers(where: string): void {
-  if (fired.length === 0) return;
-  const sites = fired.join("\n");
-  fired.length = 0;
-  throw new Error(`Product timers fired on the real clock: ${where}\n${sites}`);
+  if (realClockArms.length === 0) return;
+  const sites = realClockArms.join("\n");
+  realClockArms.length = 0;
+  throw new Error(
+    `Product timers armed on the real clock: ${where}\n${sites}\n` +
+      "Hold a fake clock, or set the period to 60 000 ms or more."
+  );
 }
 
 function install(): void {
-  const dumped = new Set<string>();
-  const dumpDir = process.env.DISPATCH_TIMER_STACK_DUMP;
-  if (dumpDir) mkdirSync(dumpDir, { recursive: true });
-
   function wrap<T extends typeof setTimeout | typeof setInterval>(real: T): T {
     return new Proxy(real, {
       apply(target, receiver, args: unknown[]) {
-        const handler = args[0];
-        if (typeof handler !== "function") return Reflect.apply(target, receiver, args);
-        const delay = Number(args[1] ?? 0);
-        const stack = new Error().stack;
-        const decision = isCountedTimerArm(stack, delay);
-        if (dumpDir && stack !== undefined) {
-          const key = decision.site ? `${decision.kind} ${decision.site}` : decision.kind;
-          if (!dumped.has(key)) {
-            dumped.add(key);
-            const hash = createHash("sha256").update(key).digest("hex").slice(0, 12);
-            const file = join(dumpDir, `${decision.kind.split(" ")[0]}-${hash}.txt`);
-            try {
-              writeFileSync(file, `${stack}\n`, { flag: "wx" });
-            } catch (error) {
-              if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-            }
+        if (typeof args[0] === "function" && !jest.isFakeTimers()) {
+          const delay = Number(args[1] ?? 0);
+          if (delay > 0 && delay < ROW_GUARD_MS) {
+            const decision = decide(new Error().stack);
+            if (decision.kind === "product") realClockArms.push(`${decision.site} (${delay} ms)`);
           }
-        }
-        if (decision.counted) {
-          args[0] = function (this: unknown, ...callbackArgs: unknown[]) {
-            if (!jest.isFakeTimers()) fired.push(`${decision.site} (${delay} ms)`);
-            return Reflect.apply(handler, this, callbackArgs);
-          };
         }
         return Reflect.apply(target, receiver, args);
       },

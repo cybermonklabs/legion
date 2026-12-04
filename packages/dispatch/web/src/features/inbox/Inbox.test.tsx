@@ -4732,6 +4732,8 @@ const SPEC_DOCUMENT: Artifact = {
 };
 
 test("the answer keys act on the selected decision block, not the first one in the document", async () => {
+  // A document read may rearm its deadline when its headers arrive after clock restore.
+  setPeriodForTests("requestDeadline", 60_000);
   // Both questions are decision blocks of one document, so the column draws that document and
   // hosts an answerable card for each of them. The selected one is the second card in the DOM.
   const narrow = widenToReadingPane();
@@ -4971,6 +4973,8 @@ test("a question's document lost and read again leaves the column where the read
 });
 
 test("opening another question arms a placement of its own", async () => {
+  // A document read may rearm its deadline when its headers arrive after clock restore.
+  setPeriodForTests("requestDeadline", 60_000);
   // Two decision blocks of one document, so the column keeps the document it has open and only
   // the row the reader opened changes. The reader's wheel in the column ends the first row's
   // placement first (`pane-placement.ts`), so the column the second row writes is written by

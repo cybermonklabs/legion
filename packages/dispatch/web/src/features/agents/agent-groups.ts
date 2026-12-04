@@ -9,7 +9,9 @@ const ACTIVE_WITHIN_MS = 2 * 60_000;
  *  Agents page has always folded `Inactive` on, which it takes from here, so one session does
  *  not sit in two groups' worth of rules. */
 export const QUIET_AFTER_MS = 10 * 60_000;
-const agentQuietAfter = definePeriod("agentQuietAfter", QUIET_AFTER_MS);
+const agentQuietAfter = definePeriod("agentQuietAfter", QUIET_AFTER_MS, {
+  inertOnRealClock: false,
+});
 
 /**
  * Which of the four groups a session's row belongs in.

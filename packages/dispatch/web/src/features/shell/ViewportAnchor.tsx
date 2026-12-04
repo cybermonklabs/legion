@@ -226,7 +226,7 @@ const probeStepPx = 8;
  *  first scroll event in the frame after it, and a smooth scroll, a drag's or a touch's fling one
  *  event a frame until it stops, so the window spans a few slow frames; a key that scrolls
  *  nothing, as Shift does, leaves no act behind once it has passed. */
-const readerScroll = definePeriod("readerScroll", 500);
+const readerScroll = definePeriod("readerScroll", 500, { inertOnRealClock: false });
 
 /** What the reader does on the page that can scroll the box the host names: a turn of the wheel,
  *  a key (one that scrolls, or Tab, which brings the control it focuses into the view), and a

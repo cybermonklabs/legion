@@ -24,7 +24,7 @@ import { useSyncExternalStore } from "react";
 
 import { applyDelta, applyRevs } from "../features/delivery/lib/applyDelta";
 import type { DeliveryFreshness } from "../features/delivery/lib/freshness";
-import { definePeriod } from "../lib/periods";
+import { definePeriod, isPeriodInert } from "../lib/periods";
 import { runningBuild } from "./build";
 import { ApiError } from "./client";
 import { requireBuildReload } from "./event-compatibility";
@@ -48,7 +48,9 @@ import type {
  *  (`StreamHeartbeat`), is replaced. Any frame counts, `heartbeat` included: a browser never shows
  *  the page the socket's own pings. */
 export const LIVE_SOCKET_SILENT_MS = 45_000;
-const liveSocketSilent = definePeriod("liveSocketSilent", LIVE_SOCKET_SILENT_MS);
+const liveSocketSilent = definePeriod("liveSocketSilent", LIVE_SOCKET_SILENT_MS, {
+  inertOnRealClock: false,
+});
 
 /** Reconnecting this long reads as stuck: the page says live updates are not reaching it. */
 export const LIVE_SOCKET_STUCK_MS = 120_000;
@@ -71,7 +73,9 @@ const reconnectMax = definePeriod("reconnectMax", 30_000);
  */
 export function reconnectDelayMs(attempt: number, random: () => number = Math.random): number {
   if (attempt === 0) {
-    return random() * reconnectSpread();
+    const spread = reconnectSpread();
+    // A small random draw could bring an inert delay back inside a real-clock test row.
+    return isPeriodInert(reconnectSpread) ? spread : random() * spread;
   }
   const ceiling = Math.min(reconnectBase() * 2 ** attempt, reconnectMax());
   return ceiling / 2 + random() * (ceiling / 2);
@@ -80,7 +84,9 @@ export function reconnectDelayMs(attempt: number, random: () => number = Math.ra
 /** How often the socket is checked for silence, from its creation until the page lets it go. */
 const silenceCheck = definePeriod("silenceCheck", 15_000);
 /** A lost sign-in is checked at most this often, however often the socket fails. */
-const signInCheckInterval = definePeriod("signInCheckInterval", 30_000);
+const signInCheckInterval = definePeriod("signInCheckInterval", 30_000, {
+  inertOnRealClock: false,
+});
 /** Dispatch closes every socket with this code when it shuts down: the page reconnects within the
  *  first attempt's spread (`reconnectDelayMs(0)`), whatever backoff earlier failures built. */
 const SERVICE_RESTART = 1012;

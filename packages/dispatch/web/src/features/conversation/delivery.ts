@@ -200,7 +200,8 @@ const unlessRestarted = "unless the session restarted since it was sent";
 
 const deliveryDuplicateWindow = definePeriod(
   "deliveryDuplicateWindow",
-  DELIVERY_DUPLICATE_WINDOW_MS
+  DELIVERY_DUPLICATE_WINDOW_MS,
+  { inertOnRealClock: false }
 );
 
 /**

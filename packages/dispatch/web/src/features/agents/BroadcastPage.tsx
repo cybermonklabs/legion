@@ -51,7 +51,7 @@ import { useMarkShownRepliesRead } from "./unread";
 
 /** How long the server leaves a delivery claim before another sender may take it
  *  (`model.DeliveryClaimFreeSQL`, one minute). Past it, a pending attempt is nobody's. */
-const claimLease = definePeriod("claimLease", 60_000);
+const claimLease = definePeriod("claimLease", 60_000, { inertOnRealClock: false });
 
 /** How many recipients have answered: a recipient whose thread carries a message the session
  *  itself wrote. The human's own follow-ups in that thread are not answers. */

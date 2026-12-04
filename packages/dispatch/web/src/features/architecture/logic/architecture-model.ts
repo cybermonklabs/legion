@@ -12,7 +12,9 @@ import { isIssueStatus, issueStatuses } from "../../project/board-model";
 
 /** The importer's ticker runs every five minutes; a source unchecked for two ticks is stale. */
 export const STALE_AFTER_MS = 10 * 60_000;
-const architectureStaleAfter = definePeriod("architectureStaleAfter", STALE_AFTER_MS);
+const architectureStaleAfter = definePeriod("architectureStaleAfter", STALE_AFTER_MS, {
+  inertOnRealClock: false,
+});
 
 /**
  * What a component's fill bar says (spec item 4), over `done`/`total` only — nothing from CI or

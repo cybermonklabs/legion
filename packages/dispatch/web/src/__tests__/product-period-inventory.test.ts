@@ -21,7 +21,7 @@ import {
   visitSource,
 } from "./clock-movers";
 import { suiteArguments } from "./suite-arguments";
-import { decide, isCountedTimerArm } from "./timer-crossings";
+import { decide } from "./timer-crossings";
 
 const dispatchDir = resolve(import.meta.dir, "../../..");
 const webSrc = join(dispatchDir, "web/src");
@@ -804,123 +804,31 @@ test("setup.ts gives a fake-clock wait the same budget and reads no time left", 
   }
 });
 
-const stacks: readonly [
-  name: string,
-  kind: string,
-  delay: number,
-  counted: boolean,
-  site?: string,
-][] = [
-  ["product-direct", "product", 1_000, true, "web/src/features/search/opened-hits.ts:61"],
-  ["product-react-effect", "product", 400, true, "web/src/features/issue/RelatedItems.tsx:30"],
-  [
-    "product-contracts",
-    "product",
-    1_000,
-    true,
-    "packages/contracts/src/dispatch-api-constants.ts:858",
-  ],
-  ["product-computed-zero", "product", 0, true, "web/src/features/doc/ProofDocument.tsx:1014"],
-  [
-    "product-literal-zero",
-    "product",
-    0,
-    false,
-    "web/src/features/shell/DeploymentResilience.tsx:343",
-  ],
-  [
-    "tanstack-gc",
-    "tanstack",
-    300_000,
-    true,
-    "tanstack:@tanstack/query-core/build/modern/removable.js:12",
-  ],
-  [
-    "tanstack-retry-sleep-zero",
-    "tanstack",
-    0,
-    true,
-    "tanstack:@tanstack/query-core/build/modern/utils.js:132",
-  ],
-  ["library-milkdown", "library @milkdown/ctx", 3_000, false],
-  ["library-lodash-under-editor", "library lodash-es/debounce.js", 250, false],
-  ["library-testing-library", "library @testing-library/dom", 1_000, false],
-  ["library-happy-dom-own-timer", "library happy-dom/lib", 1, false],
-  ["test-own-timer", "test", 100, false],
-  ["unknown-frame", "no frame", 1, false],
+const stacks: readonly [name: string, kind: string, site?: string][] = [
+  ["product-direct", "product", "web/src/features/search/opened-hits.ts:61"],
+  ["product-react-effect", "product", "web/src/features/issue/RelatedItems.tsx:30"],
+  ["product-contracts", "product", "packages/contracts/src/dispatch-api-constants.ts:858"],
+  ["product-computed-zero", "product", "web/src/features/doc/ProofDocument.tsx:1014"],
+  ["product-literal-zero", "product", "web/src/features/shell/DeploymentResilience.tsx:343"],
+  ["library-milkdown", "library @milkdown/ctx"],
+  ["library-lodash-under-editor", "library lodash-es/debounce.js"],
+  ["library-testing-library", "library @testing-library/dom"],
+  ["library-happy-dom-own-timer", "library happy-dom/lib"],
+  ["test-own-timer", "test"],
+  ["unknown-frame", "no frame"],
 ];
 
 const readStack = (name: string) =>
   readFileSync(join(import.meta.dir, "fixtures/timer-stacks", `${name}.txt`), "utf8");
 
-// The captured stacks keep their original frames. For AST classification use the current
-// line of the same call: inserting an import can move the timer without changing its delay.
-function currentZeroDelayArm(
-  name: string,
-  stack: string,
-  site: string
-): { stack: string; site: string } {
-  const file = site.slice(0, site.lastIndexOf(":"));
-  const source = sourceAt(join(dispatchDir, file));
-  const arms: ts.CallExpression[] = [];
-  visitSource(source, (node) => {
-    if (!ts.isCallExpression(node) || node.expression.getText() !== "window.setTimeout") return;
-    if (name === "product-computed-zero") {
-      if (
-        ts.findAncestor(
-          node,
-          (ancestor) =>
-            ts.isPropertyAssignment(ancestor) && propertyName(ancestor.name) === "onOutsideSchema"
-        )
-      )
-        arms.push(node);
-    } else if (node.arguments[0]?.getText().includes("markdownEngine.warmMarkdownRenderer(")) {
-      arms.push(node);
-    }
-  });
-  const arm = arms[0];
-  if (arms.length !== 1 || !arm)
-    throw new Error(`Expected one call for ${name} in ${file}; found ${arms.length}`);
-  const line = source.getLineAndCharacterOfPosition(arm.getStart(source)).line + 1;
-  const current = `${file}:${line}`;
-  return { stack: stack.replace(`${site}:`, `${current}:`), site: current };
-}
-
-for (const [name, kind, delay, counted, site] of stacks) {
+for (const [name, kind, site] of stacks) {
   test(`decide reads ${name} as ${kind}`, () => {
-    const stack = readStack(name);
-    const result = site === undefined ? { kind } : { kind, site };
-    expect(decide(stack)).toEqual(result);
-    if (kind === "product" && delay === 0 && site !== undefined) {
-      const current = currentZeroDelayArm(name, stack, site);
-      expect(isCountedTimerArm(current.stack, delay)).toEqual({
-        kind,
-        site: current.site,
-        counted,
-      });
-    } else {
-      expect(isCountedTimerArm(stack, delay)).toEqual({ ...result, counted });
-    }
+    expect(decide(readStack(name))).toEqual(site === undefined ? { kind } : { kind, site });
   });
 }
 
-test("decide treats product-literal-zero as a turn and product-computed-zero as counted", () => {
-  for (const name of ["product-literal-zero", "product-computed-zero"]) {
-    const stack = readStack(name);
-    const { site } = decide(stack);
-    if (site === undefined) throw new Error(`No product arm in ${name}`);
-    expect(isCountedTimerArm(currentZeroDelayArm(name, stack, site).stack, 0).counted).toBe(
-      name === "product-computed-zero"
-    );
-  }
-});
-
-test("decide reads unknown-frame as no product timer", () => {
-  expect(isCountedTimerArm(readStack("unknown-frame"), 1)).toEqual({
-    kind: "no frame",
-    counted: false,
-  });
-  expect(isCountedTimerArm(undefined, 1)).toEqual({ kind: "no stack", counted: false });
+test("decide reads a missing stack as no product timer", () => {
+  expect(decide(undefined)).toEqual({ kind: "no stack" });
 });
 
 type ChildRun = { code: number; output: string };
@@ -928,7 +836,7 @@ type ChildRun = { code: number; output: string };
 async function runPlanted(name: string, text: string): Promise<ChildRun> {
   const path = join(makeDirectory(), name);
   writeFileSync(path, text);
-  const { FORCE_COLOR: _forceColor, DISPATCH_TIMER_STACK_DUMP: _dump, ...env } = process.env;
+  const { FORCE_COLOR: _forceColor, ...env } = process.env;
   const child = Bun.spawn(
     [process.execPath, ...suiteArguments(10_000), `./${relative(dispatchDir, path)}`],
     {
@@ -947,9 +855,13 @@ async function runPlanted(name: string, text: string): Promise<ChildRun> {
   return { code, output: `${stdout}${stderr}` };
 }
 
-function requireArmFailure(child: ChildRun, site: RegExp): void {
-  expect(child.output).toMatch(/Product timers fired on the real clock:/);
-  expect(child.output).toMatch(site);
+function requireArmFailure(child: ChildRun, delay: number): void {
+  expect(child.output).toContain("Product timers armed on the real clock:");
+  expect(child.output).toContain("Hold a fake clock, or set the period to 60 000 ms or more.");
+  expect(child.output).toMatch(
+    new RegExp(String.raw`web/src/features/shell/sign-in-channel\.ts:\d+ \(${delay} ms\)`)
+  );
+  expect(child.output).toContain("(fail) planted product timer");
   expect(child.output).toMatch(/1 fail/);
   expect(child.code).toBe(1);
 }
@@ -957,76 +869,69 @@ function requireArmFailure(child: ChildRun, site: RegExp): void {
 function requireChildPass(child: ChildRun): void {
   if (child.code !== 0) throw new Error(child.output);
   expect(child.output).toMatch(/1 pass/);
-  expect(child.output).not.toContain("Product timers fired on the real clock:");
+  expect(child.output).not.toContain("Product timers armed on the real clock:");
 }
 
-for (const delay of [1, 0]) {
-  test(`planted retryDelay: ${delay} fails on the real clock and passes when the fake clock crosses it`, async () => {
-    const query = Bun.resolveSync("@tanstack/react-query", dispatchDir);
-    const row = (fake: boolean) => `
-      import { expect, jest, test } from "bun:test";
-      import { QueryClient } from ${JSON.stringify(query)};
-      test("planted retry", async () => {
-        ${fake ? "jest.useFakeTimers();" : ""}
-        const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity, retry: 1, retryDelay: ${delay} } } });
-        try {
-          let attempts = 0;
-          const result = client.fetchQuery({ queryKey: ["planted-retry"], queryFn: async () => {
-            if (++attempts === 1) throw new Error("retry me");
-            return "retried";
-          } });
-          ${fake ? "for (let round = 0; attempts < 2 && round < 20; round++) { await Promise.resolve(); jest.advanceTimersByTime(1); }" : ""}
-          expect(await result).toBe("retried");
-          expect(attempts).toBe(2);
-        } finally {
-          client.clear();
-          ${fake ? "jest.useRealTimers();" : ""}
-        }
-      });`;
-    requireArmFailure(
-      await runPlanted("retry.test.ts", row(false)),
-      new RegExp(`tanstack:@tanstack/query-core/build/modern/utils\\.js:\\d+ \\(${delay} ms\\)`)
-    );
-    requireChildPass(await runPlanted("retry.test.ts", row(true)));
-  });
-}
-
-function productTimerRow(fake: boolean): string {
+function productTimerRow(delay?: number, fake = false): string {
   const module = join(webSrc, "features/shell/sign-in-channel.ts");
   const periods = join(webSrc, "lib/periods.ts");
-  // The other tab never answers. Only the product's own timer can finish the ask.
   return `
     import { afterAll, expect, jest, test } from "bun:test";
     import { definePeriod, setPeriodForTests } from ${JSON.stringify(periods)};
     import { SignInChannel } from ${JSON.stringify(module)};
     const guardProbe = definePeriod("timer-guard-teardown-probe", 7);
     // The failed row must still restore the period override before the file ends.
-    afterAll(() => expect(guardProbe()).toBe(7));
+    afterAll(() => expect(guardProbe()).toBe(100_000_000));
     test("planted product timer", async () => {
       setPeriodForTests(guardProbe.periodName, 17);
       ${fake ? "jest.useFakeTimers();" : ""}
-      const channel = Object.assign(new EventTarget(), { postMessage() {} });
+      ${delay === undefined ? "" : `setPeriodForTests("otherTabsAnswer", ${delay});`}
+      const tab = "other-tab";
+      const fromTab = (data) => channel.dispatchEvent(new MessageEvent("message", { data }));
+      const channel = Object.assign(new EventTarget(), {
+        postMessage(message) {
+          // On the real clock the other tab answers synchronously, after the timer was armed.
+          // The timer is cleared before it can fire, no matter how fast or slow the machine is.
+          ${fake ? "" : "if (message.ask) fromTab({ tab, answer: message.ask, unsent: [] });"}
+        },
+      });
       try {
         const signIn = new SignInChannel(channel, undefined);
-        channel.dispatchEvent(new MessageEvent("message", { data: { tab: "silent", here: true } }));
-        const answer = signIn.unsentElsewhere("alice", 1);
-        ${fake ? "jest.advanceTimersByTime(1);" : ""}
-        expect(await answer).toEqual({ unanswered: true, unsent: [] });
+        fromTab({ tab, here: true });
+        const answer = signIn.unsentElsewhere("alice");
+        ${fake ? `jest.advanceTimersByTime(${delay});` : ""}
+        expect(await answer).toEqual({ unanswered: ${fake}, unsent: [] });
       } finally {
         ${fake ? "jest.useRealTimers();" : ""}
       }
     });`;
 }
 
-const productTimerSite = /web\/src\/features\/shell\/sign-in-channel\.ts:\d+ \(1 ms\)/;
+test.each([150, 5_000])(
+  "a planted %i ms product timer fails when armed and cleared on the real clock",
+  async (delay) => {
+    requireArmFailure(await runPlanted("product.test.ts", productTimerRow(delay)), delay);
+  }
+);
 
-test("a planted product timer fails on the real clock and passes when the fake clock crosses it", async () => {
-  requireArmFailure(await runPlanted("product.test.ts", productTimerRow(false)), productTimerSite);
-  requireChildPass(await runPlanted("product.test.ts", productTimerRow(true)));
+test("a planted 150 ms product timer passes when the fake clock crosses it", async () => {
+  requireChildPass(await runPlanted("product.test.ts", productTimerRow(150, true)));
+});
+
+test("a planted product timer with no override stays past the row's guard", async () => {
+  requireChildPass(await runPlanted("product.test.ts", productTimerRow()));
+});
+
+test("a planted 60 000 ms product timer passes on the real clock", async () => {
+  requireChildPass(await runPlanted("product.test.ts", productTimerRow(60_000)));
+});
+
+test("a planted zero-delay product timer passes on the real clock", async () => {
+  requireChildPass(await runPlanted("product.test.ts", productTimerRow(0)));
 });
 
 test("the same real-clock product timer passes in a fixture and fails in a collected test", async () => {
-  const row = productTimerRow(false);
+  const row = productTimerRow(150);
   requireChildPass(await runPlanted("product.fixture.tsx", row));
-  requireArmFailure(await runPlanted("product.test.tsx", row), productTimerSite);
+  requireArmFailure(await runPlanted("product.test.tsx", row), 150);
 });

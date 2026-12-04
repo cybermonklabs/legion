@@ -40,6 +40,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, ApiError, api, NetworkError } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import type { Agent, Message, MessageRead, UserAgentStates } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -142,6 +143,8 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  // The mocked writes report the attempt deadline without arming a request timer.
+  setPeriodForTests("keyedSendAttempt", KEYED_SEND_ATTEMPT_MS);
   sockets = installFakeLiveSockets();
 });
 

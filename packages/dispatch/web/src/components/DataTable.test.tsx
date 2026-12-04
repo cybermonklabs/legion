@@ -1172,6 +1172,18 @@ function scrollBoxTo(box: HTMLElement, top: number): void {
   });
 }
 
+test("a real-clock scroll gives the virtualizer an inert reset delay", () => {
+  linesTall();
+  draw(<Deploys pageSize={100} pager={null} rows={manyDeploys(60)} />);
+  const arm = spyOn(window, "setTimeout");
+  try {
+    scrollBoxTo(screen.getByTestId("deploys-scroll"), 64);
+    expect(arm).toHaveBeenCalledWith(expect.any(Function), 100_000_000);
+  } finally {
+    arm.mockRestore();
+  }
+});
+
 /** The place each drawn line of `table` says it holds among the table's rows. */
 const places = (table: HTMLElement) =>
   [...table.querySelectorAll("tbody tr[data-index]")].map((line) =>

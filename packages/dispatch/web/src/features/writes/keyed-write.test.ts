@@ -52,6 +52,7 @@ test("a key with no mint time is never spent", () => {
 // store says the key carried and of its own attempts, so the two cannot answer the same write
 // differently.
 test("a key is spent for what went out under it, never for a key that carried nothing", () => {
+  jest.useFakeTimers();
   const spent = keyMinted(MINTED_AT);
   const now = MINTED_AT + IDEMPOTENCY_KEY_TTL_MS;
   expect(keySpent("POST", spent, now)).toBe(true);
@@ -69,6 +70,7 @@ test("a key is spent for what went out under it, never for a key that carried no
 // repeat of the first. The write makes no attempt at all and ends as a stopped write does, so
 // every surface that branches on that class keeps offering Retry and Discard beside it.
 test("a write whose key is older than the key's lifetime sends no attempt", async () => {
+  jest.useFakeTimers();
   let attempts = 0;
   const refusal = await writeUnderKey(
     () => {
@@ -88,6 +90,7 @@ test("a write whose key is older than the key's lifetime sends no attempt", asyn
 // has never seen the key, so the attempt still to come is the first one and it goes out - it is
 // not held back to be refused, and then sent only on a second Retry under a new key.
 test("a write under a key that has carried nothing makes its attempt a day later", async () => {
+  jest.useFakeTimers();
   let attempts = 0;
   const answer = await writeUnderKey(
     () => {
@@ -287,6 +290,7 @@ test("a refusal in a try after an earlier try sent under the key is no verdict t
 // the key's lifetime still makes it. A key a `POST` went out under is the write the guard is
 // for, and the write is refused before any attempt.
 test("a spent key stops a write that sends it and lets one that does not through", async () => {
+  jest.useFakeTimers();
   const spent = keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS);
   let attempts = 0;
   const answer = await writeUnderKey(

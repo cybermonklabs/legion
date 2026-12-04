@@ -51,6 +51,13 @@ runs the Vite development server for interface work. `bun run test:web <file>` r
 test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads
 `test:web` names (`web/src/__tests__/register-dom.ts`).
 
+On the real clock, the preload holds registered timer periods past the 60-second
+row guard unless the row overrides them. It fails a row that arms a product timer on
+the real clock with a delay above 0 and below 60,000 ms, even if the timer never fires.
+Install a fake clock before arming a timer the row needs, or set the period to
+60,000 ms or more if the row does not need it to elapse. See [Testing](../../docs/testing.md)
+for the unit test rules.
+
 ## End-to-end tests
 
 `bun run e2e` builds `@legion/contracts` and the SPA and drives Playwright

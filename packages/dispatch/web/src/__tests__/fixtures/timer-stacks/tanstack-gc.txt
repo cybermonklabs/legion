@@ -1,9 +1,0 @@
-Error
-    at wrapped (<preload>:54:25)
-    at unknown
-    at setTimeout (<root>/node_modules/.bun/happy-dom@20.14.0/node_modules/happy-dom/lib/window/BrowserWindow.js:1975:26)
-    at scheduleGc (<root>/node_modules/.bun/@tanstack+query-core@5.102.8/node_modules/@tanstack/query-core/build/modern/removable.js:12:69)
-    at new Query (<root>/node_modules/.bun/@tanstack+query-core@5.102.8/node_modules/@tanstack/query-core/build/modern/query.js:28:8)
-    at build (<root>/node_modules/.bun/@tanstack+query-core@5.102.8/node_modules/@tanstack/query-core/build/modern/queryCache.js:18:16)
-    at fetchQuery (<root>/node_modules/.bun/@tanstack+query-core@5.102.8/node_modules/@tanstack/query-core/build/modern/queryClient.js:174:34)
-    at <anonymous> (<root>/packages/dispatch/web/src/__tests__/client.test.ts:1129:21)

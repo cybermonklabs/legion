@@ -248,6 +248,8 @@ beforeEach(() => {
   // A row that reads pills or persisted drafts installs its own clock and period.
   setPeriodForTests("keepDraft", 60_000);
   setPeriodForTests("draftPillsDebounce", 60_000);
+  // The mocked writes report the attempt deadline without arming a request timer.
+  setPeriodForTests("keyedSendAttempt", KEYED_SEND_ATTEMPT_MS);
   collaboratorsRead = spyOn(api, "getIssueCollaborators").mockResolvedValue(issueCollaborators());
   usersRead = spyOn(api, "listUsers").mockResolvedValue([]);
   architectureRead = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());

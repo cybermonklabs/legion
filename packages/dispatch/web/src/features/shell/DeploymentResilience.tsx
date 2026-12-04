@@ -31,8 +31,12 @@ import { writeStorage } from "../writes/write-storage";
 // written: a page of an older build in the same tab keeps spending it on its own.
 const CHUNK_RELOADS_STORAGE_KEY = "dispatch.chunk-reloads";
 const CHUNK_RELOAD_BUDGET = 3;
-const chunkReloadWindow = definePeriod("chunkReloadWindow", 5 * 60_000);
-const versionCheckInterval = definePeriod("versionCheckInterval", 60_000);
+const chunkReloadWindow = definePeriod("chunkReloadWindow", 5 * 60_000, {
+  inertOnRealClock: false,
+});
+const versionCheckInterval = definePeriod("versionCheckInterval", 60_000, {
+  inertOnRealClock: false,
+});
 // GET /api/v1/dashboard/builds answers `{serving, live}`: the entry chunk of the build the
 // answering process serves, and the entry chunks of the builds every live server process serves.
 const DASHBOARD_BUILDS_PATH = "/api/v1/dashboard/builds";

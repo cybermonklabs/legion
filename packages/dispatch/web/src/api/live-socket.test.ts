@@ -695,7 +695,18 @@ test("refreshQueries neither cancels nor invalidates a live query on its first l
   }
 });
 
+test("an inert reconnect spread does not let a small draw arm a short real-clock timer", () => {
+  const draw = jest.fn(() => 0.0001);
+  expect(reconnectDelayMs(0, draw)).toBe(100_000_000);
+  expect(draw).not.toHaveBeenCalled();
+
+  setPeriodForTests("reconnectSpread", RECONNECT_SPREAD_MS);
+  expect(reconnectDelayMs(0, draw)).toBe(0.2);
+  expect(draw).toHaveBeenCalledTimes(1);
+});
+
 test("the first reconnect is spread over [0, 2 s); later ones back off within [d/2, d), capped at 30 s", () => {
+  jest.useFakeTimers();
   expect(reconnectDelayMs(0, () => 0)).toBe(0);
   expect(reconnectDelayMs(0, () => 0.5)).toBe(1_000);
   expect(reconnectDelayMs(0, () => 0.999)).toBeCloseTo(1_998);
@@ -715,6 +726,7 @@ test("the first reconnect is spread over [0, 2 s); later ones back off within [d
 });
 
 test("the first reconnect's wait is its draw times the window, so a scaled draw scales the wait", () => {
+  jest.useFakeTimers();
   // What this holds up: the delivery probe sets its own first-attempt spread by scaling this
   // function's random source instead of restating the arithmetic. `reconnectWaitMs(0, spreadMs,
   // random)` in `packages/dispatch/e2e/delivery-live-probe.ts` calls `reconnectDelayMs(0, () =>
@@ -743,6 +755,7 @@ test("the first reconnect's wait is its draw times the window, so a scaled draw 
 });
 
 test("first reconnects drawn from a seeded source spread evenly over the 2 s window", () => {
+  jest.useFakeTimers();
   // mulberry32: a small seeded generator, so the draw is the same on every run.
   let state = 0x5eed;
   const seeded = () => {

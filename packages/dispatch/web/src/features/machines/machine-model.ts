@@ -17,7 +17,9 @@ import { definePeriod } from "../../lib/periods";
  * one the hops are behind on.
  */
 export const DRAWING_STALE_AFTER_MS = 3 * 60_000;
-const machineDrawingStaleAfter = definePeriod("machineDrawingStaleAfter", DRAWING_STALE_AFTER_MS);
+const machineDrawingStaleAfter = definePeriod("machineDrawingStaleAfter", DRAWING_STALE_AFTER_MS, {
+  inertOnRealClock: false,
+});
 
 /** One machine on `/machines`. */
 export interface MachineSummary {

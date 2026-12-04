@@ -126,6 +126,8 @@ let agents: ReturnType<typeof datedAgents>;
 beforeEach(() => {
   setPeriodForTests("keepDraft", 60_000);
   setPeriodForTests("draftPillsDebounce", 60_000);
+  // The mocked writes report the attempt deadline without arming a request timer.
+  setPeriodForTests("keyedSendAttempt", KEYED_SEND_ATTEMPT_MS);
   now = Date.now();
   agents = datedAgents();
 });

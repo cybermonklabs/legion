@@ -6,6 +6,10 @@
 // wrapper refuses to start near the row's guard; on a fake clock Testing Library advances
 // time itself and the wrapper does not read the real-clock deadline.
 //
+// A row that holds a fake clock reads production periods. On the real clock, registered timer
+// periods are held past the row's guard unless the row sets them. Periods used only to compare
+// elapsed time keep their production values on both clocks.
+//
 // Clock-moving web unit test files
 // This is the source inventory of test files that move a clock, directly or through a helper.
 // A row that waits for a product period or retry slot must move a clock, so the list includes
@@ -213,11 +217,14 @@
 // - web/src/features/threads/thread-message-write.test.ts
 // - web/src/features/threads/useMarkThreadRead.test.tsx
 // - web/src/features/writes/PendingWritesIndicator.test.tsx
+// - web/src/features/writes/kept-files.test.ts
 // - web/src/features/writes/keyed-write.test.ts
 // - web/src/features/writes/useKeyedWrite.test.tsx
 // - web/src/features/writes/useSendMarkOnce.test.ts
+// - web/src/features/writes/write-storage.test.ts
 // - web/src/features/writes/write-store.test.ts
 // - web/src/hooks/useSettled.test.ts
+// - web/src/lib/periods.test.ts
 // - web/src/lib/send-key.test.ts
 // End clock-moving web unit test files.
 
@@ -244,7 +251,7 @@ import { resetTimestampTick } from "../features/refs/Timestamp";
 import { resetOpenedHits } from "../features/search/opened-hits";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
-import { resetPeriodsForTests } from "../lib/periods";
+import { holdPeriodsInertForTests, resetPeriodsForTests } from "../lib/periods";
 import {
   failOnActMessages,
   installActMessageRecorder,
@@ -254,6 +261,8 @@ import { reportableJestDomMatchers } from "./jest-dom-matchers";
 import { forgetTestAnswers, requestsThatReachedNetwork } from "./network";
 import { resetRouteAnswers } from "./send-answers";
 import { failOnRealClockProductTimers } from "./timer-crossings";
+
+holdPeriodsInertForTests(() => !jest.isFakeTimers());
 
 // The DOM assertions (`toBeInTheDocument`, `toHaveAttribute`, `toHaveFocus`, …): one matcher that
 // says what it asks for and prints the element it read when it fails, in place of a hand-written

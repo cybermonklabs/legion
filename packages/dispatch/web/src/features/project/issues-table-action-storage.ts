@@ -47,7 +47,9 @@ export interface TableAction {
  *  and a new action may begin, because the writes it named have long since landed or been
  *  discarded in Pending changes. */
 export const ACTION_LIFETIME_MS = 24 * 60 * 60 * 1000;
-const actionLifetime = definePeriod("actionLifetime", ACTION_LIFETIME_MS);
+const actionLifetime = definePeriod("actionLifetime", ACTION_LIFETIME_MS, {
+  inertOnRealClock: false,
+});
 
 /** The action record a reload interrupted, kept beside the reader's layout under the project's
  *  one storage key, and read back only where every field is the kind it was written as. */

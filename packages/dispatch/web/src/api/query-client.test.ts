@@ -1388,6 +1388,7 @@ test("an unavailable event head doubles its retry delay only up to the injected 
 });
 
 test("a read refused with a Retry-After longer than a minute still retries within a minute", () => {
+  jest.useFakeTimers();
   // A proxy in front of Dispatch may answer a day, or more than setTimeout can hold, with a 503 that
   // carries no Dispatch code; a page read that waits that long shows its spinner with no error and
   // no Retry for days.
@@ -1402,6 +1403,7 @@ test("a read refused with a Retry-After longer than a minute still retries withi
 });
 
 test("the sign-in check's EVENT_HEAD_UNAVAILABLE is asked again without limit, every other 503 twice", () => {
+  jest.useFakeTimers();
   // EVENT_HEAD_UNAVAILABLE ends on its own once the event write holding it does; a failed read of
   // Dispatch's database (EVENT_HEAD_READ_FAILED) may not, so it ends at the page's error and Retry.
   const unproven = new ApiError(503, { code: "EVENT_HEAD_UNAVAILABLE", error: "ask again" });
