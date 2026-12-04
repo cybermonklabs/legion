@@ -188,7 +188,13 @@ var censusIdentityMembers = map[string]bool{
 	"ref": true, "slug": true, "filename": true, "id": true, "segment": true,
 }
 
-// jsonRefusals is every identity member of a decoded JSON value that holds no placeholder.
+// jsonTypeNames are the values an actor's signature gives a member (the facts contract, §1): a
+// JSON type name names nothing, so an identity member that holds one (a signature's id, owner or
+// act.session) names no identity.
+var jsonTypeNames = map[string]bool{"string": true, "number": true, "boolean": true, "null": true}
+
+// jsonRefusals is every identity member of a decoded JSON value that holds no placeholder and no
+// JSON type name.
 func jsonRefusals(v any, member string) []string {
 	var out []string
 	switch x := v.(type) {
@@ -201,7 +207,7 @@ func jsonRefusals(v any, member string) []string {
 			out = append(out, jsonRefusals(e, member)...)
 		}
 	case string:
-		if censusIdentityMembers[member] && !placeholderAnyValue.MatchString(x) {
+		if censusIdentityMembers[member] && !placeholderAnyValue.MatchString(x) && !jsonTypeNames[x] {
 			out = append(out, member+" holds a value outside the placeholders")
 		}
 	}

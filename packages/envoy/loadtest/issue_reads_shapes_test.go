@@ -228,6 +228,305 @@ func TestTheShapesHoldTheCensusCounts(t *testing.T) {
 	}
 }
 
+// TestTheShapesCarryTheCensusFacts converts census-sample.jsonl, whose lines carry the census's
+// facts (the facts contract, §2 and §3) on two issue lines, a project's page, two sessions' pages
+// and four artifact lines beside lines that carry none, and holds the shapes to them. Each issue
+// line's facts reach its shape, each actor of the census's signature (actorSignature of it) and the
+// claim's actor named by the shape's claim holder; a line without facts gives a shape without.
+// Each artifact takes its census row's facts, else those its issue line gives of it, each actor of
+// the census's signature, less the versions its reads name with their own facts: each authors
+// group's and mime group's versions and each count are the shape's and those reads' together, and
+// each read carries its own facts. A made artifact takes the facts the issue line gives of an
+// artifact no known one took, and a project page's member its role. The census with every fact
+// taken out builds the same shapes, the facts aside, and the same adjustments: the facts move
+// nothing else, and the sample's facts need no adjustment.
+func TestTheShapesCarryTheCensusFacts(t *testing.T) {
+	t.Parallel()
+	shapes, census, ph, adjustments := buildSample(t, censusSample)
+	byKey, byName := map[string]seedShape{}, map[string]seedArtifact{}
+	for _, shape := range shapes {
+		byKey[shape.Key] = shape
+		for _, a := range shape.Artifacts {
+			byName[a.Name] = a
+		}
+	}
+	entries, withFacts := map[string]*censusArtifactFacts{}, 0
+	for _, line := range census.issues {
+		shape := byKey[ph.Issues[line.Key]]
+		switch {
+		case line.Facts == nil && shape.Facts != nil:
+			t.Errorf("issue %s: a line without facts gives the shape facts %+v", line.Key, shape.Facts)
+		case line.Facts == nil:
+		case shape.Facts == nil:
+			t.Errorf("issue %s: the shape carries none of the line's facts", line.Key)
+		default:
+			withFacts++
+			for _, e := range line.Facts.Artifacts {
+				entries[e.ID] = e.Facts
+			}
+			want := *line.Facts
+			want.Artifacts = nil
+			if got := issueFactsSignatures(*shape.Facts); !reflect.DeepEqual(got, want) {
+				t.Errorf("issue %s: the shape's facts, each actor its signature, are\n%+v\nwant the line's, less its artifacts,\n%+v", line.Key, got, want)
+			}
+			if claim := shape.Facts.Claim; claim != nil && (shape.Claim == nil || claim.Actor["id"] != shape.Claim.Holder) {
+				t.Errorf("issue %s: the claim's actor %v is not the shape's claim holder %+v", line.Key, claim.Actor, shape.Claim)
+			}
+		}
+	}
+	netted := 0
+	for _, id := range census.order {
+		known := census.artifacts[id]
+		facts := known.row.Facts
+		if facts == nil {
+			facts = entries[id]
+		}
+		mismatches, reads := artifactFactsMismatches(known, facts, byName[ph.Artifacts[id].Name])
+		for _, m := range mismatches {
+			t.Errorf("artifact %s: %s", ph.Artifacts[id].Name, m)
+		}
+		netted += reads
+	}
+	if withFacts < 2 || netted == 0 {
+		t.Fatalf("%s holds %d issue lines with facts and %d version reads with their own; the test reads too few", censusSample, withFacts, netted)
+	}
+
+	// Without the artifact line of PRJA-1's document, the issue's counts make it, and it takes the
+	// facts the issue line gives of that document, which no known artifact took.
+	const documentID = "00000000-0000-4000-8000-000000000002"
+	made, madeCensus, madePh, madeAdjustments := buildSample(t, rewriteCensus(t, censusSample, func(line map[string]any) bool {
+		a, _ := line["artifact"].(map[string]any)
+		return line["part"] != "artifact" || a == nil || a["id"] != documentID
+	}))
+	var entry *censusArtifactFacts
+	for _, e := range madeCensus.issues[0].Facts.Artifacts {
+		if e.ID == documentID {
+			entry = e.Facts
+		}
+	}
+	for _, shape := range made {
+		if shape.Key != madePh.Issues["PRJA-1"] {
+			continue
+		}
+		if len(shape.Artifacts) != 1 || !shape.Artifacts[0].Primary || shape.Artifacts[0].Facts == nil || entry == nil ||
+			!reflect.DeepEqual(artifactFactsSignatures(*shape.Artifacts[0].Facts), *entry) {
+			t.Errorf("PRJA-1 with its document made holds %+v; want one made primary document of the facts its line gives of %s, %+v", shape.Artifacts, documentID, entry)
+		}
+	}
+	if !maps.Equal(madeAdjustments, adjustments) {
+		t.Errorf("the census without the document's line is adjusted %v; want %v, the made document taking the facts left", madeAdjustments, adjustments)
+	}
+
+	// A project page's member that is an issue's document gives the shape its role.
+	member := filepath.Join(t.TempDir(), "member.jsonl")
+	if err := os.WriteFile(member, []byte(`{"part":"project","project":"PRJD","found":true,"members":[{"id":"00000000-0000-4000-8000-000000000099",`+
+		`"kind":"doc","role":"plan","slug":"doc-99","filename":"doc-99.md","versions":1,"newest":1,"owner_kind":"issue","owner_key":"PRJD-1",`+
+		`"version_bytes_total":10,"facts":{"created_by":null,"authors":[{"n":1,"sig":[]}],"summaries":0,"markdown_mimes":0,"named":0,"mimes":[],`+
+		`"approval":{"reviews":0,"latest":null,"request":null}}}]}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if paged, _, _, _ := buildSample(t, member); len(paged) != 1 || len(paged[0].Artifacts) != 1 || paged[0].Artifacts[0].Role != "plan" || paged[0].Artifacts[0].Facts == nil {
+		t.Errorf("a project page's plan document gives the shapes %+v; want one artifact of role plan with its facts", paged)
+	}
+
+	bare, _, barePh, bareAdjustments := buildSample(t, rewriteCensus(t, censusSample, func(line map[string]any) bool {
+		delete(line, "facts")
+		if a, ok := line["artifact"].(map[string]any); ok {
+			delete(a, "facts")
+		}
+		for _, m := range asObjects(line["members"]) {
+			delete(m, "facts")
+			if line["part"] == "project" {
+				delete(m, "role")
+			}
+		}
+		for _, r := range asObjects(line["version_reads"]) {
+			for _, fact := range []string{"authors", "summary", "named", "stored_mime"} {
+				delete(r, fact)
+			}
+		}
+		return true
+	}))
+	for s := range shapes {
+		shapes[s].Facts = nil
+		for a := range shapes[s].Artifacts {
+			shapes[s].Artifacts[a].Facts = nil
+			for r := range shapes[s].Artifacts[a].Reads {
+				read := &shapes[s].Artifacts[a].Reads[r]
+				read.Authors, read.Summary, read.Named, read.StoredMime = nil, nil, nil, nil
+			}
+		}
+	}
+	if !reflect.DeepEqual(stripSources(bare), stripSources(shapes)) || !maps.Equal(barePh.Issues, ph.Issues) || !reflect.DeepEqual(barePh.Artifacts, ph.Artifacts) {
+		t.Errorf("the census without its facts gives other shapes or another map than the census with them, its facts aside")
+	}
+	if !maps.Equal(bareAdjustments, adjustments) {
+		t.Errorf("the census with its facts is adjusted %v, and without them %v: the facts need adjustments of their own", adjustments, bareAdjustments)
+	}
+}
+
+// buildSample is the shapes, the census, the map and the adjustments of the census files.
+func buildSample(t *testing.T, files ...string) ([]seedShape, *shapesCensus, *placeholders, map[string]int) {
+	t.Helper()
+	census, placeholderCensus, err := readShapesCensus(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ph := newPlaceholders(placeholderCensus)
+	shapes, adjustments := buildShapes(census, ph)
+	return shapes, census, ph, adjustments
+}
+
+// rewriteCensus writes the census's lines, each decoded, changed by change and kept where it
+// answers true, into a file of its own.
+func rewriteCensus(t *testing.T, path string, change func(map[string]any) bool) string {
+	t.Helper()
+	text, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []byte
+	for line := range strings.SplitSeq(strings.TrimSpace(string(text)), "\n") {
+		var decoded map[string]any
+		if err := json.Unmarshal([]byte(line), &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if !change(decoded) {
+			continue
+		}
+		encoded, err := json.Marshal(decoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(append(out, encoded...), '\n')
+	}
+	rewritten := filepath.Join(t.TempDir(), "census.jsonl")
+	if err := os.WriteFile(rewritten, out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return rewritten
+}
+
+// asObjects is the objects of a decoded JSON array.
+func asObjects(v any) []map[string]any {
+	list, _ := v.([]any)
+	var out []map[string]any
+	for _, e := range list {
+		if m, ok := e.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// artifactFactsMismatches is a line for each way the shape's artifact a does not carry facts, the
+// census's facts of the known artifact: its actors of their signatures, its groups and counts the
+// shape's and those of the reads with their own facts together, each such read its own facts, and
+// no other read any; with the count of those reads.
+func artifactFactsMismatches(known *knownArtifact, facts *censusArtifactFacts, a seedArtifact) ([]string, int) {
+	switch {
+	case facts == nil && a.Facts == nil:
+		return nil, 0
+	case facts == nil || a.Facts == nil:
+		return []string{fmt.Sprintf("the shape's facts %+v, and the census's %+v", a.Facts, facts)}, 0
+	}
+	var lines []string
+	shape := artifactFactsSignatures(*a.Facts)
+	if !reflect.DeepEqual(shape.CreatedBy, facts.CreatedBy) || !reflect.DeepEqual(shape.Approval, facts.Approval) {
+		lines = append(lines, fmt.Sprintf("its creator and approval, each actor its signature, are %v and %+v; want %v and %+v",
+			shape.CreatedBy, shape.Approval, facts.CreatedBy, facts.Approval))
+	}
+	key := func(v any) string {
+		b, _ := json.Marshal(v)
+		return string(b)
+	}
+	counts := func(f censusArtifactFacts) map[string]int {
+		n := map[string]int{"summaries": f.Summaries, "named": f.Named, "markdown mimes": f.MarkdownMimes}
+		for _, g := range f.Authors {
+			n["authors "+key(g.Sig)] += g.N
+		}
+		for _, g := range f.Mimes {
+			n["mime "+key(g.Mime)] += g.N
+		}
+		return n
+	}
+	got, want := counts(shape), counts(*facts)
+	netted := 0
+	for _, r := range a.Reads {
+		own, held := known.readFacts[r.Number]
+		if !held {
+			if r.Authors != nil || r.Summary != nil || r.Named != nil || r.StoredMime != nil {
+				lines = append(lines, fmt.Sprintf("version %d, which the census read without its own facts, carries some", r.Number))
+			}
+			continue
+		}
+		netted++
+		if r.Authors == nil || r.Summary == nil || r.Named == nil || !reflect.DeepEqual(authorsSignatureOf(*r.Authors), own.authors) ||
+			*r.Summary != own.summary || *r.Named != own.named || key(r.StoredMime) != key(own.storedMime) {
+			lines = append(lines, fmt.Sprintf("version %d does not carry its own facts %+v", r.Number, own))
+		}
+		got["authors "+key(own.authors)]++
+		got["summaries"] += boolCount(own.summary)
+		got["named"] += boolCount(own.named)
+		got["markdown mimes"] += boolCount(r.Representation == "markdown" && own.storedMime != nil)
+		if r.Representation == "bytes" {
+			got["mime "+key(own.storedMime)]++
+		}
+	}
+	if !maps.Equal(got, want) {
+		lines = append(lines, fmt.Sprintf("its versions by fact, the shape's and its reads' together, are %v; want the census's %v", got, want))
+	}
+	return lines, netted
+}
+
+// issueFactsSignatures is a shape's issue facts with each actor its signature: the facts of the
+// census line it was made of, less their artifacts.
+func issueFactsSignatures(f seedIssueFacts) censusIssueFacts {
+	c := censusIssueFacts{issueFacts: f.issueFacts, CreatedBy: actorSignature(f.CreatedBy),
+		Children: make([]censusChildGroup, 0, len(f.Children)), Asks: make([]censusAskGroup, 0, len(f.Asks))}
+	if f.Claim != nil {
+		c.Claim = &censusClaim{Actor: actorSignature(f.Claim.Actor), Holder: f.Claim.Holder}
+	}
+	for _, g := range f.Children {
+		c.Children = append(c.Children, censusChildGroup{childGroupFacts: g.childGroupFacts, Claim: actorSignature(g.Claim)})
+	}
+	for _, g := range f.Asks {
+		c.Asks = append(c.Asks, censusAskGroup{askGroupFacts: g.askGroupFacts, Author: actorSignature(g.Author), LastReply: actorSignature(g.LastReply)})
+	}
+	return c
+}
+
+// artifactFactsSignatures is a shape's artifact facts with each actor its signature.
+func artifactFactsSignatures(f seedArtifactFacts) censusArtifactFacts {
+	c := censusArtifactFacts{CreatedBy: actorSignature(f.CreatedBy), versionFacts: f.versionFacts,
+		Authors: make([]censusAuthorsGroup, 0, len(f.Authors))}
+	for _, g := range f.Authors {
+		c.Authors = append(c.Authors, censusAuthorsGroup{N: g.N, Sig: authorsSignatureOf(g.Authors)})
+	}
+	if a := f.Approval; a != nil {
+		c.Approval = &censusApproval{Reviews: a.Reviews}
+		if a.Latest != nil {
+			c.Approval.Latest = &censusReview{reviewFacts: a.Latest.reviewFacts, Actor: actorSignature(a.Latest.Actor)}
+		}
+		if a.Request != nil {
+			c.Approval.Request = &censusApprovalRequest{approvalRequestFacts: a.Request.approvalRequestFacts, Author: actorSignature(a.Request.Author)}
+		}
+	}
+	return c
+}
+
+// authorsSignatureOf is the signature of a version's authors: nil for nil (JSON null).
+func authorsSignatureOf(authors []actor) authorsSignature {
+	if authors == nil {
+		return nil
+	}
+	s := make(authorsSignature, len(authors))
+	for i, a := range authors {
+		s[i] = actorSignature(a)
+	}
+	return s
+}
+
 // splitCensus writes the census's lines into two files, the first holding its first two thirds and
 // the second its last two thirds, so every line of the middle third is in both.
 func splitCensus(t *testing.T, path string) []string {
@@ -321,6 +620,70 @@ func TestTheTextTargetsMarkTheDocumentsTheWritesUpload(t *testing.T) {
 		refused.change(&changed)
 		if _, err := markTextTargets(cloneShapes(t, shapes), changed); err == nil {
 			t.Errorf("writes.json naming %s is taken", refused.why)
+		}
+	}
+}
+
+// TestTheUploadedAskBlocksTakeTheBlockAsksOfTheirState holds markTextTargets, for an issue shape
+// with facts, to the asks the writes' upload of a document makes again (the facts contract, §4):
+// one ask of each ask block of the uploaded document, in the state writes.json captured of the ask
+// block at its place, leaves the shape's block ask groups and its count of that state, and the
+// other groups stay. An older writes.json, which captured no asks, counts each ask block open; an
+// ask block no block group of its state holds, and captured asks that are not one for each ask
+// block, are adjustments.
+func TestTheUploadedAskBlocksTakeTheBlockAsksOfTheirState(t *testing.T) {
+	t.Parallel()
+	group := func(n int, state string, block bool) seedAskGroup {
+		return seedAskGroup{askGroupFacts: askGroupFacts{N: n, State: state, Kind: "question", Block: block}}
+	}
+	shape := seedShape{Key: "PRJA-1", OpenAsks: 3, AnsweredAsks: 2, ResolvedAsks: 1,
+		Facts: &seedIssueFacts{Asks: []seedAskGroup{group(2, "open", true), group(1, "open", false), group(1, "answered", true),
+			group(1, "answered", false), group(1, "resolved", true)}},
+		Artifacts: []seedArtifact{{Name: "doc-1", Filename: "doc-1.md", Kind: "doc", Primary: true, Versions: 5, Bytes: 500}}}
+	asks := func(states ...string) []writesAsk {
+		out := []writesAsk{}
+		for _, state := range states {
+			out = append(out, writesAsk{State: state})
+		}
+		return out
+	}
+	for _, row := range []struct {
+		name                     string
+		asks                     []writesAsk
+		groups                   []string
+		open, answered, resolved int
+		adjusted                 int
+		adjustment               string
+	}{
+		{"each ask block's captured state", asks("open", "answered", "resolved"),
+			[]string{"1 open block", "1 open", "1 answered"}, 2, 1, 0, 0, ""},
+		{"an older writes.json, every ask block open", nil,
+			[]string{"1 open", "1 answered block", "1 answered", "1 resolved block"}, 1, 2, 1, 1, "beyond the issue's block asks"},
+		{"fewer captured asks than ask blocks", asks("answered"),
+			[]string{"1 open", "1 answered", "1 resolved block"}, 1, 1, 1, 1, "not one for each of its ask blocks"},
+	} {
+		shapes := cloneShapes(t, []seedShape{shape})
+		writes := writesFile{Documents: []writesDocument{{Artifact: "doc-1", OwnerKind: "issue", Owner: "PRJA-1", Asks: row.asks,
+			Newest: writesText{Number: 5, Bytes: 40, Blocks: []writesBlock{{Type: "ask", Bytes: 10}, {Type: "paragraph", Bytes: 10}, {Type: "ask", Bytes: 10}, {Type: "ask", Bytes: 10}}}}}}
+		adjustments, err := markTextTargets(shapes, writes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var groups []string
+		for _, g := range shapes[0].Facts.Asks {
+			groups = append(groups, strings.TrimSpace(fmt.Sprintf("%d %s %s", g.N, g.State, map[bool]string{true: "block"}[g.Block])))
+		}
+		got := shapes[0]
+		adjusted := 0
+		for kind, n := range adjustments {
+			if !strings.Contains(kind, row.adjustment) {
+				t.Errorf("%s: adjusted %q", row.name, kind)
+			}
+			adjusted += n
+		}
+		if !slices.Equal(groups, row.groups) || got.OpenAsks != row.open || got.AnsweredAsks != row.answered || got.ResolvedAsks != row.resolved || adjusted != row.adjusted {
+			t.Errorf("%s: the shape keeps the ask groups %q and %d open, %d answered, %d resolved asks, %d adjusted; want %q and %d, %d, %d, %d",
+				row.name, groups, got.OpenAsks, got.AnsweredAsks, got.ResolvedAsks, adjusted, row.groups, row.open, row.answered, row.resolved, row.adjusted)
 		}
 	}
 }

@@ -286,3 +286,222 @@ func (c *issueCensus) artifactOf(r ownerRef) (id string, byFilename, ok bool) {
 	}
 	return "", false, false
 }
+
+// The census's facts (the facts contract, §2 an issue line's facts, §3 an artifact's): what
+// production's reads answer of a row beyond the counts, each actor reduced to its signature
+// (issue_reads_actors.go). The shapes carry them (seedIssueFacts, seedArtifactFacts), each
+// signature materialised into an actor. A part that names no actor is one type, which a census
+// line and a shape share; a part that names one is two, a census type holding the signature and a
+// shape type holding the actor, since one JSON member is a signature in a census line and an actor
+// in a shape.
+
+// issueFacts is an issue line's facts that name no actor.
+type issueFacts struct {
+	Status             string            `json:"status"`
+	Priority           *int              `json:"priority"`
+	Repo               bool              `json:"repo"`
+	Assignee           bool              `json:"assignee"`
+	Closed             bool              `json:"closed"`
+	Labels             int               `json:"labels"`
+	Route              *routeFacts       `json:"route"`
+	BlockedBy          int               `json:"blocked_by"`
+	ExternalLinks      map[string]int    `json:"external_links"`
+	DesignGates        []designGateFacts `json:"design_gates"`
+	PullRequest        *string           `json:"pull_request"`
+	Tasks              *tasksFacts       `json:"tasks"`
+	Advances           advancesFacts     `json:"advances"`
+	Components         *componentsFacts  `json:"components"`
+	ProjectDefaultRepo bool              `json:"project_default_repo"`
+	Ancestors          []ancestorFacts   `json:"ancestors"`
+}
+
+// routeFacts is an issue's route: its form (role, session, other) and its roster holder's state
+// (live, unresponsive, absent).
+type routeFacts struct {
+	Form   string `json:"form"`
+	Holder string `json:"holder"`
+}
+
+type designGateFacts struct {
+	Step  string `json:"step"`
+	Holds *bool  `json:"holds"`
+}
+
+type tasksFacts struct {
+	Done  int `json:"done"`
+	Total int `json:"total"`
+}
+
+// advancesFacts is an issue's newest advances tuples to priorities, and those of them asserted to
+// a live priority.
+type advancesFacts struct {
+	Tuples int `json:"tuples"`
+	Live   int `json:"live"`
+}
+
+// componentsFacts is an issue's own issue_components row: its mode, whether it gives a reason, its
+// members and those of them a components row knows.
+type componentsFacts struct {
+	Mode    string `json:"mode"`
+	Reason  bool   `json:"reason"`
+	Members int    `json:"members"`
+	Known   int    `json:"known"`
+}
+
+// ancestorFacts is one issue of the parent walk up from an issue, nearest first.
+type ancestorFacts struct {
+	SameProject bool             `json:"same_project"`
+	Priority    bool             `json:"priority"`
+	Repo        bool             `json:"repo"`
+	Advances    advancesFacts    `json:"advances"`
+	Components  *componentsFacts `json:"components"`
+}
+
+// censusIssueFacts is an issue line's facts: the facts of each artifact the issue owns beside.
+type censusIssueFacts struct {
+	issueFacts
+	CreatedBy signature             `json:"created_by"`
+	Claim     *censusClaim          `json:"claim"`
+	Children  []censusChildGroup    `json:"children"`
+	Asks      []censusAskGroup      `json:"asks"`
+	Artifacts []censusIssueArtifact `json:"artifacts"`
+}
+
+// censusClaim is an issue's claim: its actor, and for a session's its roster state (live,
+// unresponsive, gone).
+type censusClaim struct {
+	Actor  signature `json:"actor"`
+	Holder *string   `json:"holder"`
+}
+
+// childGroupFacts is a group of an issue's direct children, n of them, by the tuple of their
+// status, their external links by kind and their own blocked_by links, and their claim beside.
+type childGroupFacts struct {
+	N      int            `json:"n"`
+	Status string         `json:"status"`
+	Links  map[string]int `json:"links"`
+	Needs  int            `json:"needs"`
+}
+
+type censusChildGroup struct {
+	childGroupFacts
+	Claim signature `json:"claim"`
+}
+
+// askGroupFacts is a group of an issue's own asks, n of them, by the tuple the census reads of
+// each, and its author and its newest reply's author beside.
+type askGroupFacts struct {
+	N                 int     `json:"n"`
+	State             string  `json:"state"`
+	Kind              string  `json:"kind"`
+	Block             bool    `json:"block"`
+	Options           int     `json:"options"`
+	Multiple          bool    `json:"multiple"`
+	Urgency           string  `json:"urgency"`
+	AskedOf           bool    `json:"asked_of"`
+	Anchored          bool    `json:"anchored"`
+	Edited            bool    `json:"edited"`
+	ApprovalDocuments int     `json:"approval_documents"`
+	ApprovalMoved     bool    `json:"approval_moved"`
+	Replies           int     `json:"replies"`
+	LastTurn          *string `json:"last_turn"`
+	AnswerSelected    *int    `json:"answer_selected"`
+	AnswerText        bool    `json:"answer_text"`
+	Resolution        bool    `json:"resolution"`
+}
+
+type censusAskGroup struct {
+	askGroupFacts
+	Author    signature `json:"author"`
+	LastReply signature `json:"last_reply"`
+}
+
+// censusIssueArtifact is one artifact an issue line's facts name: its production id, its kind,
+// whether it is the issue's primary document, its role and its facts.
+type censusIssueArtifact struct {
+	ID      string               `json:"id"`
+	Kind    string               `json:"kind"`
+	Primary bool                 `json:"primary"`
+	Role    *string              `json:"role"`
+	Facts   *censusArtifactFacts `json:"facts"`
+}
+
+// versionFacts is what an artifact's facts count of its versions: those with a summary, those
+// stored as Markdown whose mime is not null, those named, and those stored as bytes by their mime
+// (null kept).
+type versionFacts struct {
+	Summaries     int         `json:"summaries"`
+	MarkdownMimes int         `json:"markdown_mimes"`
+	Named         int         `json:"named"`
+	Mimes         []mimeGroup `json:"mimes"`
+}
+
+type mimeGroup struct {
+	N    int     `json:"n"`
+	Mime *string `json:"mime"`
+}
+
+// censusArtifactFacts is an artifact's facts: its creator, its versions by their authors'
+// signature, its version counts, and a document's approval (null for any other artifact).
+type censusArtifactFacts struct {
+	CreatedBy signature            `json:"created_by"`
+	Authors   []censusAuthorsGroup `json:"authors"`
+	versionFacts
+	Approval *censusApproval `json:"approval"`
+}
+
+// censusAuthorsGroup is n versions whose authors have one signature.
+type censusAuthorsGroup struct {
+	N   int              `json:"n"`
+	Sig authorsSignature `json:"sig"`
+}
+
+// censusApproval is a document's reviews, its latest review and the open approval request that
+// names it.
+type censusApproval struct {
+	Reviews int                    `json:"reviews"`
+	Latest  *censusReview          `json:"latest"`
+	Request *censusApprovalRequest `json:"request"`
+}
+
+// reviewFacts is a document's latest review but its actor: its state and kind, how many versions
+// it is behind the newest, and whether it gives a reason, an ask, an event seq and a sha256.
+type reviewFacts struct {
+	State  string `json:"state"`
+	Kind   string `json:"kind"`
+	Behind int    `json:"behind"`
+	Reason bool   `json:"reason"`
+	Ask    bool   `json:"ask"`
+	Seq    bool   `json:"seq"`
+	SHA256 bool   `json:"sha256"`
+}
+
+type censusReview struct {
+	reviewFacts
+	Actor signature `json:"actor"`
+}
+
+// approvalRequestFacts is the open approval request of a document but its author: the documents
+// it names, whether one moved past its requested version, its replies, the newest's turn, and
+// whether that reply handed it back.
+type approvalRequestFacts struct {
+	Documents  int     `json:"documents"`
+	Moved      bool    `json:"moved"`
+	Replies    int     `json:"replies"`
+	LastTurn   *string `json:"last_turn"`
+	HandedBack bool    `json:"handed_back"`
+}
+
+type censusApprovalRequest struct {
+	approvalRequestFacts
+	Author signature `json:"author"`
+}
+
+// censusReadFacts is one version's own facts as an artifact line read it: its authors' signature,
+// whether it has a summary, whether it is named, and its stored mime column.
+type censusReadFacts struct {
+	authors    authorsSignature
+	summary    bool
+	named      bool
+	storedMime *string
+}

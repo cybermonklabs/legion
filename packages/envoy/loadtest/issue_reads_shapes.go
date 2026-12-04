@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -63,6 +64,8 @@ type seedShape struct {
 	Comments         seedItemLinks  `json:"comments,omitzero"`
 	Messages         seedItemLinks  `json:"messages,omitzero"`
 	Asks             seedItemLinks  `json:"asks,omitzero"`
+	// Facts is the census's issue facts (the facts contract, §4), where its line gives them.
+	Facts *seedIssueFacts `json:"facts,omitempty"`
 }
 
 type seedItemLinks struct {
@@ -96,6 +99,9 @@ type seedArtifact struct {
 	Source     string     `json:"source,omitempty"`
 	Reads      []seedRead `json:"reads,omitempty"`
 	TextTarget bool       `json:"text_target,omitempty"`
+	// Facts is the census's facts of the artifact, less the versions a read names with its own
+	// (netReads), where the census gives them.
+	Facts *seedArtifactFacts `json:"facts,omitempty"`
 }
 
 type seedRead struct {
@@ -106,6 +112,71 @@ type seedRead struct {
 	Source         string `json:"source,omitempty"`
 	Served         bool   `json:"served,omitempty"`
 	GzipBytes      int64  `json:"gzip_bytes,omitempty"`
+	// Authors, Summary, Named and StoredMime are the version's own facts where the census read
+	// them: then authors (null where the stored authors is no array), summary and named are all
+	// given, and stored_mime where the mime column is not null. A read without them gives none.
+	Authors    *[]actor `json:"authors,omitempty"`
+	Summary    *bool    `json:"summary,omitempty"`
+	Named      *bool    `json:"named,omitempty"`
+	StoredMime *string  `json:"stored_mime,omitempty"`
+}
+
+// seedIssueFacts is a shape's facts (seed IssueFacts): the census line's facts, each signature an
+// actor (materialiseIssueFacts), the claim's actor named by the shape's claim holder, and no
+// artifacts, each of which carries its own. markTextTargets takes from Asks the asks the writes'
+// uploads make again.
+type seedIssueFacts struct {
+	issueFacts
+	CreatedBy actor            `json:"created_by"`
+	Claim     *seedFactsClaim  `json:"claim"`
+	Children  []seedChildGroup `json:"children"`
+	Asks      []seedAskGroup   `json:"asks"`
+}
+
+type seedFactsClaim struct {
+	Actor  actor   `json:"actor"`
+	Holder *string `json:"holder"`
+}
+
+type seedChildGroup struct {
+	childGroupFacts
+	Claim actor `json:"claim"`
+}
+
+type seedAskGroup struct {
+	askGroupFacts
+	Author    actor `json:"author"`
+	LastReply actor `json:"last_reply"`
+}
+
+// seedArtifactFacts is an artifact's facts (seed ArtifactFacts), each signature an actor
+// (materialiseArtifactFacts): an authors group holds one list of actors for its n versions.
+type seedArtifactFacts struct {
+	CreatedBy actor              `json:"created_by"`
+	Authors   []seedAuthorsGroup `json:"authors"`
+	versionFacts
+	Approval *seedApproval `json:"approval"`
+}
+
+type seedAuthorsGroup struct {
+	N       int     `json:"n"`
+	Authors []actor `json:"authors"`
+}
+
+type seedApproval struct {
+	Reviews int                  `json:"reviews"`
+	Latest  *seedReview          `json:"latest"`
+	Request *seedApprovalRequest `json:"request"`
+}
+
+type seedReview struct {
+	reviewFacts
+	Actor actor `json:"actor"`
+}
+
+type seedApprovalRequest struct {
+	approvalRequestFacts
+	Author actor `json:"author"`
 }
 
 // newest is the number of the artifact's newest version.
@@ -170,11 +241,19 @@ type shapesCensusLine struct {
 		Mime           string `json:"mime"`
 		Bytes          int64  `json:"bytes"`
 		Source         string `json:"source"`
+		// The version's own facts (the facts contract, §3), which a census without facts does
+		// not give: summary then never null for a version that exists.
+		Authors    authorsSignature `json:"authors"`
+		Summary    *bool            `json:"summary"`
+		Named      bool             `json:"named"`
+		StoredMime *string          `json:"stored_mime"`
 	} `json:"version_reads"`
 	Project string            `json:"project"`
 	Session string            `json:"session"`
 	After   json.RawMessage   `json:"after"`
 	Members []json.RawMessage `json:"members"`
+	// Facts is an issue line's facts (the facts contract, §2), nil in a census without them.
+	Facts *censusIssueFacts `json:"facts"`
 }
 
 type censusKindCounts struct {
@@ -197,6 +276,8 @@ type censusArtifactRow struct {
 	Versions  int        `json:"versions"`
 	Newest    int        `json:"newest"`
 	Bytes     int64      `json:"version_bytes_total"`
+	// Facts is the artifact's facts (the facts contract, §3), nil in a census without them.
+	Facts *censusArtifactFacts `json:"facts"`
 }
 
 // censusSessionMember is a member of a session's page: every version of it, one by one.
@@ -213,14 +294,17 @@ type censusSessionMember struct {
 		Bytes          int64  `json:"bytes"`
 		Source         string `json:"source"`
 	} `json:"versions"`
+	Facts *censusArtifactFacts `json:"facts"`
 }
 
 // knownArtifact is one artifact as every line of the census that names it gives it, merged:
-// where it came from first (where), its own facts, and each version read one by one.
+// where it came from first (where), its own facts, each version read one by one, and the own
+// facts of each version an artifact line read with them (readFacts).
 type knownArtifact struct {
-	row   censusArtifactRow
-	where string
-	reads map[int]seedRead
+	row       censusArtifactRow
+	where     string
+	reads     map[int]seedRead
+	readFacts map[int]censusReadFacts
 }
 
 // shapesCensus is the census read for the shapes: each issue line by key in the order the lines
@@ -316,7 +400,8 @@ func (c *shapesCensus) add(raw []byte, where string) error {
 			return nil
 		}
 		known := c.know(*line.Artifact, where)
-		// The artifact line's own facts stand over a page's, which names no primary and no role.
+		// The artifact line's own facts stand over a page's, which names no primary (and in a
+		// census without facts no role).
 		known.row.Primary, known.row.Role = line.Artifact.Primary, line.Artifact.Role
 		for _, r := range line.VersionReads {
 			if !r.Exists {
@@ -324,6 +409,9 @@ func (c *shapesCensus) add(raw []byte, where string) error {
 			}
 			known.reads[r.Number] = seedRead{Number: r.Number, Representation: r.Representation, Mime: r.Mime,
 				Bytes: r.Bytes, Source: r.Source, Served: true}
+			if r.Summary != nil {
+				known.readFacts[r.Number] = censusReadFacts{authors: r.Authors, summary: *r.Summary, named: r.Named, storedMime: r.StoredMime}
+			}
 		}
 		c.lines = append(c.lines, censusGroup{source: "census " + where + ", an artifact line", ids: []string{line.Artifact.ID}})
 	case "project":
@@ -345,7 +433,7 @@ func (c *shapesCensus) add(raw []byte, where string) error {
 				return fmt.Errorf("a session's member: %w", err)
 			}
 			row := censusArtifactRow{ID: member.ID, Kind: member.Kind, Slug: member.Slug, Filename: member.Filename,
-				OwnerKind: "session", Owner: line.Session, CreatedAt: member.CreatedAt, Versions: len(member.Versions)}
+				OwnerKind: "session", Owner: line.Session, CreatedAt: member.CreatedAt, Versions: len(member.Versions), Facts: member.Facts}
 			for _, v := range member.Versions {
 				row.Bytes += v.Bytes
 				row.Newest = max(row.Newest, v.Number)
@@ -364,12 +452,16 @@ func (c *shapesCensus) add(raw []byte, where string) error {
 	return nil
 }
 
-// know records an artifact the census names, the first line's facts standing, and answers it.
+// know records an artifact the census names, the first line's facts standing (the first line that
+// gives the artifact's facts, for those), and answers it.
 func (c *shapesCensus) know(row censusArtifactRow, where string) *knownArtifact {
 	if known, held := c.artifacts[row.ID]; held {
+		if known.row.Facts == nil {
+			known.row.Facts = row.Facts
+		}
 		return known
 	}
-	known := &knownArtifact{row: row, where: where, reads: map[int]seedRead{}}
+	known := &knownArtifact{row: row, where: where, reads: map[int]seedRead{}, readFacts: map[int]censusReadFacts{}}
 	c.artifacts[row.ID] = known
 	c.order = append(c.order, row.ID)
 	return known
@@ -405,7 +497,7 @@ func buildShapes(census *shapesCensus, ph *placeholders) ([]seedShape, map[strin
 				continue
 			}
 			known := census.artifacts[id]
-			a := b.knownArtifact(known)
+			a := b.knownArtifact(known, nil)
 			a.OwnerKind, a.Owner = known.row.OwnerKind, b.ph.ownerPlaceholder(ownerRef{ownerKind: known.row.OwnerKind, owner: known.row.Owner})
 			shape.Artifacts = append(shape.Artifacts, a)
 		}
@@ -419,8 +511,13 @@ func buildShapes(census *shapesCensus, ph *placeholders) ([]seedShape, map[strin
 // adjust counts one adjustment of kind.
 func (b *shapesBuild) adjust(kind string) { b.adjustments[kind]++ }
 
-// issueShape is one issue line's shape: its counts, and its artifacts, the known ones (known,
-// production ids) and those its counts leave (restArtifacts).
+// actorNumber is the next materialised actor's placeholder number (materialiseActor).
+func (b *shapesBuild) actorNumber() int { return b.ph.next("actor") }
+
+// issueShape is one issue line's shape: its counts and its facts, and its artifacts, the known
+// ones (known, production ids) and those its counts leave (restArtifacts). A known artifact takes
+// the facts of its own census row, else those the issue line's facts give of its id; a made one
+// takes those of the line's other artifacts.
 func (b *shapesBuild) issueShape(line shapesCensusLine, known []string) seedShape {
 	key := b.ph.issue(line.Key)
 	shape := seedShape{
@@ -456,6 +553,18 @@ func (b *shapesBuild) issueShape(line shapesCensusLine, known []string) seedShap
 	if line.Routed {
 		shape.Route = "route-" + strconv.Itoa(b.ph.next("route"))
 	}
+	if line.Facts != nil {
+		shape.Facts = materialiseIssueFacts(*line.Facts, b.actorNumber)
+		// The claim's actor is the shape's claim holder, whom the route roster names.
+		switch claim := shape.Facts.Claim; {
+		case (claim == nil) != (shape.Claim == nil):
+			b.adjust("a claim the issue's facts and its counts disagree on")
+		case claim != nil:
+			if _, named := claim.Actor["id"].(string); named {
+				claim.Actor["id"] = shape.Claim.Holder
+			}
+		}
+	}
 	s := line.Shape
 	shape.CitingDocuments, shape.BlockRelations, shape.CurrentRelations = s.CitingDocuments, s.BlockRelations, s.CurrentRelations
 	shape.TupleRows, shape.DocumentMentions = s.TupleRows, s.DocumentMentions
@@ -485,10 +594,29 @@ func (b *shapesBuild) issueShape(line shapesCensusLine, known []string) seedShap
 	sort.SliceStable(known, func(i, j int) bool {
 		return artifactOrder(b.census.artifacts[known[i]].row, b.census.artifacts[known[j]].row)
 	})
-	for _, id := range known {
-		shape.Artifacts = append(shape.Artifacts, b.knownArtifact(b.census.artifacts[id]))
+	var entries []censusIssueArtifact
+	if line.Facts != nil {
+		entries = line.Facts.Artifacts
 	}
-	shape.Artifacts = append(shape.Artifacts, b.restArtifacts(line, shape.Artifacts)...)
+	entryOf := make(map[string]int, len(entries))
+	for at, e := range entries {
+		entryOf[e.ID] = at
+	}
+	taken := make([]bool, len(entries))
+	for _, id := range known {
+		var facts *censusArtifactFacts
+		if at, held := entryOf[id]; held {
+			facts, taken[at] = entries[at].Facts, true
+		}
+		shape.Artifacts = append(shape.Artifacts, b.knownArtifact(b.census.artifacts[id], facts))
+	}
+	var left []censusIssueArtifact
+	for at, e := range entries {
+		if !taken[at] {
+			left = append(left, e)
+		}
+	}
+	shape.Artifacts = append(shape.Artifacts, b.restArtifacts(line, shape.Artifacts, left)...)
 	return shape
 }
 
@@ -503,8 +631,10 @@ func artifactOrder(x, y censusArtifactRow) bool {
 }
 
 // knownArtifact is one known artifact as the shape file holds it, under its placeholders, its
-// reads within its history, its bytes at least theirs; and it is taken, so no other shape holds it.
-func (b *shapesBuild) knownArtifact(known *knownArtifact) seedArtifact {
+// reads within its history, its bytes at least theirs, each read's own facts where the census
+// gives them, and the facts of its census row, else entry (the issue line's of its id), less its
+// reads (netReads); and it is taken, so no other shape holds it.
+func (b *shapesBuild) knownArtifact(known *knownArtifact, entry *censusArtifactFacts) seedArtifact {
 	b.placed[known.row.ID] = true
 	row := known.row
 	ph := b.ph.artifact(row.ID)
@@ -549,6 +679,10 @@ func (b *shapesBuild) knownArtifact(known *knownArtifact) seedArtifact {
 			b.adjust("a served version past the store's size")
 			r.Served = false
 		}
+		if own, held := known.readFacts[number]; held {
+			authors := materialiseAuthors(own.authors, b.actorNumber)
+			r.Authors, r.Summary, r.Named, r.StoredMime = &authors, &own.summary, &own.named, own.storedMime
+		}
 		read += r.Bytes
 		a.Reads = append(a.Reads, r)
 	}
@@ -571,7 +705,59 @@ func (b *shapesBuild) knownArtifact(known *knownArtifact) seedArtifact {
 			}
 		}
 	}
+	if facts := cmp.Or(row.Facts, entry); facts != nil {
+		a.Facts = materialiseArtifactFacts(b.netReads(*facts, a.Reads, known.readFacts), b.actorNumber)
+	}
 	return a
+}
+
+// netReads is an artifact's facts less the versions its reads name with their own facts (the
+// facts contract, §5, Versions), whose own facts the seed writes: each such read's authors out of
+// the group of its signature, its summary and its name out of the counts, and its mime out of the
+// Markdown versions' count or the group of its mime among the versions stored as bytes. So the
+// facts describe the versions no read names, which the seed deals them over. A read the facts
+// hold no room for is an adjustment.
+func (b *shapesBuild) netReads(facts censusArtifactFacts, reads []seedRead, own map[int]censusReadFacts) censusArtifactFacts {
+	facts.Authors, facts.Mimes = slices.Clone(facts.Authors), slices.Clone(facts.Mimes)
+	for _, r := range reads {
+		f, held := own[r.Number]
+		if !held {
+			continue
+		}
+		if at := slices.IndexFunc(facts.Authors, func(g censusAuthorsGroup) bool { return reflect.DeepEqual(g.Sig, f.authors) }); at < 0 {
+			b.adjust("a read's authors in no authors group of its artifact's facts")
+		} else if facts.Authors[at].N--; facts.Authors[at].N <= 0 {
+			facts.Authors = slices.Delete(facts.Authors, at, at+1)
+		}
+		for _, count := range []struct {
+			holds bool
+			n     *int
+			what  string
+		}{
+			{f.summary, &facts.Summaries, "summary"},
+			{f.named, &facts.Named, "name"},
+			{r.Representation == "markdown" && f.storedMime != nil, &facts.MarkdownMimes, "Markdown mime"},
+		} {
+			switch {
+			case !count.holds:
+			case *count.n > 0:
+				*count.n--
+			default:
+				b.adjust("a read's " + count.what + " beyond its artifact's facts")
+			}
+		}
+		if r.Representation != "bytes" {
+			continue
+		}
+		if at := slices.IndexFunc(facts.Mimes, func(g mimeGroup) bool {
+			return (g.Mime == nil) == (f.storedMime == nil) && (g.Mime == nil || *g.Mime == *f.storedMime)
+		}); at < 0 {
+			b.adjust("a read's mime in no mime group of its artifact's facts")
+		} else if facts.Mimes[at].N--; facts.Mimes[at].N <= 0 {
+			facts.Mimes = slices.Delete(facts.Mimes, at, at+1)
+		}
+	}
+	return facts
 }
 
 // restArtifacts is the artifacts an issue line's counts leave beside the known ones: of each
@@ -579,8 +765,12 @@ func (b *shapesBuild) knownArtifact(known *knownArtifact) seedArtifact {
 // theirs (the census's mean of each kind times its versions). A kind's versions are dealt one to
 // each artifact and the rest one at a time, but for documents, whose largest_versions less the
 // known documents' versions go to the first ones. The first of the documents, the deepest, is the
-// issue's primary document where no known one is.
-func (b *shapesBuild) restArtifacts(line shapesCensusLine, known []seedArtifact) []seedArtifact {
+// issue's primary document where no known one is. Each made artifact takes, in order, the facts
+// and the role of the artifacts of its kind the line's facts name that no known one took (left),
+// a made primary document the primary's first; one left over, or a made artifact none describes
+// where the line gives facts, is an adjustment.
+func (b *shapesBuild) restArtifacts(line shapesCensusLine, known []seedArtifact, left []censusIssueArtifact) []seedArtifact {
+	const leftOver = "an artifact the issue's facts name that no artifact of its shape takes"
 	var rest []seedArtifact
 	primary := slices.ContainsFunc(known, func(a seedArtifact) bool { return a.Primary })
 	for _, kind := range []struct {
@@ -595,6 +785,12 @@ func (b *shapesBuild) restArtifacts(line shapesCensusLine, known []seedArtifact)
 		{"image", line.Images.Count, line.Images.Versions, meanTimes(line.Images.Mean, line.Images.Versions)},
 	} {
 		count, versions, bytes := kind.count, kind.versions, kind.bytes
+		var described []censusIssueArtifact
+		for _, e := range left {
+			if e.Kind == kind.name {
+				described = append(described, e)
+			}
+		}
 		var largest []int
 		if kind.name == "doc" {
 			largest = slices.Clone(line.LargestVersions)
@@ -615,6 +811,9 @@ func (b *shapesBuild) restArtifacts(line shapesCensusLine, known []seedArtifact)
 		if count == 0 {
 			if versions != 0 || bytes > 0 {
 				b.adjust("versions or bytes the known artifacts leave to no artifact")
+			}
+			for range described {
+				b.adjust(leftOver)
 			}
 			continue
 		}
@@ -665,7 +864,26 @@ func (b *shapesBuild) restArtifacts(line shapesCensusLine, known []seedArtifact)
 			if kind.name == "doc" && index == 0 && !primary && n > 0 {
 				a.Primary, primary = true, true
 			}
+			if len(described) > 0 {
+				at := 0
+				if a.Primary {
+					at = max(slices.IndexFunc(described, func(e censusIssueArtifact) bool { return e.Primary }), 0)
+				}
+				e := described[at]
+				if e.Facts != nil {
+					a.Facts = materialiseArtifactFacts(*e.Facts, b.actorNumber)
+				}
+				if e.Role != nil {
+					a.Role = *e.Role
+				}
+				described = slices.Delete(described, at, at+1)
+			} else if line.Facts != nil {
+				b.adjust("a made artifact that no artifact of the issue's facts describes")
+			}
 			rest = append(rest, a)
+		}
+		for range described {
+			b.adjust(leftOver)
 		}
 	}
 	return rest
@@ -692,10 +910,12 @@ func meanTimes(mean *float64, versions int) int64 {
 // version of it but that newest; and sets on each served JSON file version the gzip size the
 // capture measured. A document writes.json names at a newest other than the shape's is refused.
 //
-// An issue document's newest version holding ask blocks makes an open ask of each when the
-// writes upload it (docs' createAskBlock), which the census counted among the issue's asks; so
-// the issue's shape seeds that many open asks fewer, as far as its open count goes, and
-// adjustments counts each ask block beyond it.
+// An issue document's newest version holding ask blocks makes an ask of each when the writes
+// upload it (docs' createAskBlock), which the writes then set to the state captured of the ask
+// block at its place, and which the census counted among the issue's asks. So where the shape has
+// facts it seeds those asks fewer (takeBlockAsks); where it has none, as many open asks fewer, as
+// far as its open count goes, every ask block counted open. adjustments counts each ask block
+// beyond what the shape holds.
 func markTextTargets(shapes []seedShape, writes writesFile) (map[string]int, error) {
 	adjustments := map[string]int{}
 	at := shapeArtifacts(shapes)
@@ -730,7 +950,11 @@ func markTextTargets(shapes []seedShape, writes writesFile) (map[string]int, err
 			continue
 		}
 		artifact.TextTarget = true
-		if shape := issues[d.Owner]; d.OwnerKind == "issue" && shape != nil {
+		switch shape := issues[d.Owner]; {
+		case d.OwnerKind != "issue" || shape == nil:
+		case shape.Facts != nil:
+			takeBlockAsks(shape, d, adjustments)
+		default:
 			for _, block := range d.Newest.Blocks {
 				if block.Type != "ask" {
 					continue
@@ -764,6 +988,42 @@ func markTextTargets(shapes []seedShape, writes writesFile) (map[string]int, err
 		}
 	}
 	return adjustments, nil
+}
+
+// takeBlockAsks takes from shape's block ask groups (asks an ask block of a document made, the
+// facts contract §4) one ask of each ask block of d, the uploaded document, in the state the
+// capture read of the ask block at its place (d.Asks; open where an older writes.json read none),
+// and that ask from the shape's count of its state: the writes' upload makes those asks again, and
+// the seed writes the rest. An ask block no block ask group of its state holds, and captured asks
+// that are not one for each ask block, are counted in adjustments.
+func takeBlockAsks(shape *seedShape, d writesDocument, adjustments map[string]int) {
+	counts := map[string]*int{"open": &shape.OpenAsks, "answered": &shape.AnsweredAsks, "resolved": &shape.ResolvedAsks}
+	blocks := 0
+	for _, block := range d.Newest.Blocks {
+		if block.Type != "ask" {
+			continue
+		}
+		state := "open"
+		if blocks < len(d.Asks) {
+			state = d.Asks[blocks].State
+		}
+		blocks++
+		groups := shape.Facts.Asks
+		at := slices.IndexFunc(groups, func(g seedAskGroup) bool { return g.Block && g.State == state })
+		if at < 0 {
+			adjustments["an uploaded ask block beyond the issue's block asks of its state (an ask more than the census)"]++
+			continue
+		}
+		if groups[at].N--; groups[at].N <= 0 {
+			shape.Facts.Asks = slices.Delete(groups, at, at+1)
+		}
+		if count := counts[state]; count != nil && *count > 0 {
+			*count--
+		}
+	}
+	if d.Asks != nil && len(d.Asks) != blocks {
+		adjustments["an uploaded document whose captured asks are not one for each of its ask blocks"]++
+	}
 }
 
 // runIssueReadsShapes is loadgen issue-reads-shapes.

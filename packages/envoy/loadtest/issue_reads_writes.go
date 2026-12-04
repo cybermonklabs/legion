@@ -35,14 +35,25 @@ type writesFile struct {
 	Steps     []writesSteps       `json:"steps"`
 }
 
-// writesDocument is one text target: its newest version's number, size and structure, and the
-// version its live text is (live).
+// writesDocument is one text target: its newest version's number, size and structure, the
+// version its live text is (live), and the asks production's text read answered of its ask
+// blocks, in document order (asks; null in a writes.json captured before it).
 type writesDocument struct {
-	Artifact  string     `json:"artifact"`
-	OwnerKind string     `json:"owner_kind"`
-	Owner     string     `json:"owner"`
-	Newest    writesText `json:"newest"`
-	Live      writesLive `json:"live"`
+	Artifact  string      `json:"artifact"`
+	OwnerKind string      `json:"owner_kind"`
+	Owner     string      `json:"owner"`
+	Newest    writesText  `json:"newest"`
+	Live      writesLive  `json:"live"`
+	Asks      []writesAsk `json:"asks"`
+}
+
+// writesAsk is the ask of one ask block as production's text read answers it: its state, how many
+// options its answer selected, and whether it has an answer and an answerer.
+type writesAsk struct {
+	State      string `json:"state"`
+	Selected   int    `json:"selected"`
+	Answer     bool   `json:"answer"`
+	AnsweredBy bool   `json:"answered_by"`
 }
 
 // uploadsNewest reports whether the writes upload d's newest version through the stack's API:
@@ -109,9 +120,12 @@ type writesCoverage struct {
 	Requirements []writesRequirement `json:"requirements"`
 }
 
+// writesRequirement is one requirement of a coverage answer: its check and plan_task blocks, and
+// the byte length of its text (text_bytes).
 type writesRequirement struct {
 	Checks    int `json:"checks"`
 	PlanTasks int `json:"plan_tasks"`
+	TextBytes int `json:"text_bytes"`
 }
 
 // writesSteps is production's GET /api/v1/issues/{key}/steps of one issue: its tasks, each with
