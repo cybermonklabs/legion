@@ -56,8 +56,9 @@ jobs:
     # runs now: the job's set-up with the NATS service started and the checkout (15 s), setup-bun
     # (2), install-jj (3), install-omp (6), setup-go and the go-daemon cache restore (26), the
     # workspace install and contracts' build (14), the lint and the typecheck (16), the step that
-    # installs bubblewrap for the visible-world rows (12), the test step (520: its two commands,
-    # below), the pack, the upload and the ci-ok report (4), the post steps with the containers
+    # installs bubblewrap for the visible-world rows (12 without the walk of /usr that it now makes
+    # too, below), the test step (520: its two commands, below), the pack, the upload and the ci-ok
+    # report (4), the post steps with the containers
     # stopped (5), and the seconds the job's own clock holds over the sum of its steps (5). That is
     # 628 s, 10 m 28 s, with the typecheck and the pack. It is no
     # ceiling: the longest pi-legion job of the record that package.json's test:score note names
@@ -74,11 +75,14 @@ jobs:
     # run, which waits out its 60 s bound: the row took 243 s to 328 s, and the file ended 306 s to
     # 398 s into steps of 308 s to 398 s, in the five runs of probe run 46049571159 (2026-11-27,
     # jobs 140677236784, 140677236930, 140677236584, 140677236787 and 140677236872); 500 of the 520
-    # above is over the slowest of them. Since the bubblewrap step above, test:main also runs the
-    # five view rows of visible-world.test.ts, whose first walk of the runner's /usr is cold
-    # (`packages/pi-legion/scripts/skill-scenarios/test-limit.ts#COLD_VIEW_WALK` bounds it). With
-    # those rows, a test step that ran both scripts took 699 s and 627 s in two runs, the file 151 s
-    # and the bubblewrap step 12 s of the second, so the 500 is no bound on test:main with them.
+    # above is over the slowest of them. The bubblewrap step warms the runner's /usr before Test
+    # pi-legion runs, so test:main's five view rows of visible-world.test.ts walk a warm /usr
+    # rather than race a cold walk against parallel workers; the cold walk's time moves into the
+    # bubblewrap step, and
+    # `packages/pi-legion/scripts/skill-scenarios/test-limit.ts#COLD_VIEW_WALK` stays for a cold
+    # host off CI. Before that warm walk moved out of the test step, a test step that ran both
+    # scripts took 699 s and 627 s in two runs, the file 151 s and the bubblewrap install 12 s of
+    # the second, so the 500 is no bound on test:main with them.
     # Before the control's three runs became one,
     # the step took a median 492 s and at most 567 s on the 37 green merge groups of that day.
     # The row's own limit is 1,200 s, so a row that reaches it still
@@ -145,14 +149,36 @@ jobs:
       # the job installs bwrap. Ubuntu 24.04 restricts unprivileged user namespaces with an
       # AppArmor sysctl, so the job turns it off on its throwaway runner, as daemon-go does
       # (`|| true`: a runner image without the key restricts nothing), and a bwrap view of the
-      # root after it is the verdict that the rows can make theirs. The first of those walks reads
-      # the runner's /usr cold, which
-      # `packages/pi-legion/scripts/skill-scenarios/test-limit.ts#COLD_VIEW_WALK` bounds.
+      # root after it is the verdict that the rows can make theirs. The step then walks the same
+      # bubblewrap view of the runner's /usr
+      # (`packages/pi-legion/scripts/skill-scenarios/visible-world.test.ts#viewArgs`) with the same
+      # find (`packages/pi-legion/scripts/skill-scenarios/visible-world.ts#WALK`) to warm the
+      # kernel's cache before Test pi-legion runs;
+      # `packages/pi-legion/scripts/skill-scenarios/test-limit.ts#COLD_VIEW_WALK` stays for a cold
+      # host off CI.
       - name: Install bubblewrap and allow unprivileged user namespaces (the visible-world rows)
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --ro-bind / / true
+          set -o pipefail
+          view=(--ro-bind /usr /usr)
+          for dir in /bin /sbin /lib /lib32 /lib64 /libx32; do
+            if [ -L "$dir" ]; then
+              view+=(--symlink "$(readlink "$dir")" "$dir")
+            elif [ -d "$dir" ]; then
+              view+=(--ro-bind "$dir" "$dir")
+            fi
+          done
+          view+=(--proc /proc --dev /dev --unshare-pid --die-with-parent)
+          start=$(date +%s.%N)
+          names=$(bwrap "${view[@]}" -- find / \( -path /proc -o -path /sys -o -path /dev \) -prune -o -printf '/%P\0' | tr -dc '\000' | wc -c)
+          elapsed=$(awk -v s="$start" -v e="$(date +%s.%N)" 'BEGIN { printf "%.1f", e - s }')
+          if ! [ "${names:-0}" -gt 0 ]; then
+            echo "::error::warm walk of /usr returned ${names:-0} names" >&2
+            exit 1
+          fi
+          echo "Warmed /usr view: $names names in ${elapsed}s"
       # The wrapper records one bun test command per run. Run the two scripts separately and
       # check that their order matches the package's test script.
       - name: Test pi-legion
