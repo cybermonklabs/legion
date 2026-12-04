@@ -1096,20 +1096,23 @@ func TestCreateRequestWithProofTypJWSIs400(t *testing.T) {
 
 // TestCreateRequestWithUnknownSecretNameIs400UnknownSecret pins, over real HTTP, that a request
 // naming a secret the policy does not serve is 400 UNKNOWN_SECRET at record time, not folded into
-// an ordinary deny decision.
+// an ordinary deny decision, and that the request route answers a dotted name that breaks the
+// rules of one, by a label that holds an underscore, the same.
 func TestCreateRequestWithUnknownSecretNameIs400UnknownSecret(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
-	compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", "NOT_A_REAL_SECRET")
-	status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
-		map[string]any{"request": compact, "session_id": nil})
-	if status != http.StatusBadRequest {
-		t.Fatalf("POST /v1/requests (unknown secret) = %d, want 400: %s", status, body)
-	}
-	werr := decode[wireError](t, body)
-	if werr.Code != "UNKNOWN_SECRET" {
-		t.Fatalf("code = %q, want UNKNOWN_SECRET", werr.Code)
+	for _, name := range []string{"NOT_A_REAL_SECRET", "github.leg_ion"} {
+		compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", name)
+		status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
+			map[string]any{"request": compact, "session_id": nil})
+		if status != http.StatusBadRequest {
+			t.Fatalf("POST /v1/requests (%s) = %d, want 400: %s", name, status, body)
+		}
+		werr := decode[wireError](t, body)
+		if werr.Code != "UNKNOWN_SECRET" {
+			t.Fatalf("POST /v1/requests (%s): code = %q, want UNKNOWN_SECRET", name, werr.Code)
+		}
 	}
 }
 
@@ -1126,7 +1129,8 @@ func TestCreateRequestForASourceOrARefusedProfileIs403(t *testing.T) {
 	), func(*api.Deps) {})
 	ts.Secrets.Put(policytest.TypeSecret("APP_KEY", testApprover, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 	ts.Secrets.Put(policytest.TypeSecret("OTHER_APP", testApprover, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
-	for _, name := range []string{"APP_KEY", "OTHER_APP"} {
+	ts.Secrets.Put(policytest.TypeSecret("github.alice", "alice@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
+	for _, name := range []string{"APP_KEY", "OTHER_APP", "github.alice"} {
 		if status, body := ts.sessionReread(t, name); status != http.StatusOK {
 			t.Fatalf("reread %s = %d %s", name, status, body)
 		}
@@ -1138,7 +1142,8 @@ func TestCreateRequestForASourceOrARefusedProfileIs403(t *testing.T) {
 	}{
 		{"APP_KEY", "SERVED_ONLY_AS_PROFILES", []string{"APP_KEY", "GITHUB_READ"}},
 		{"GHOST_READ", "PROFILE_REFUSED", []string{"GHOST_READ", policy.ReasonProfileSourceMissing, "NO_SUCH_APP"}},
-		{"OTHER_APP", "PROFILE_REFUSED", []string{"OTHER_APP", policy.ReasonGitHubAppNoProfile, "no profile"}},
+		{"OTHER_APP", "PROFILE_REFUSED", []string{"OTHER_APP", policy.ReasonGitHubAppByName, "no profile"}},
+		{"github.alice", "PROFILE_REFUSED", []string{"github.alice", policy.ReasonGitHubAppByName, "github.alice.read"}},
 	} {
 		compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", row.name)
 		status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",

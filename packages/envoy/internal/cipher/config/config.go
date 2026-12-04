@@ -232,12 +232,23 @@ type Config struct {
 	// token outside the airlock, which such a caller's own --target request never gets.
 	GitHubAppFieldRequesters string
 	// BROKER_GITHUB_APP_FIELD_SECRETS: the stored github-app secrets whose release the github_app
-	// field hands over outside the airlock, separated by commas or spaces, each an uppercase
-	// agent-secret name such as EXAMPLE_APP. Unset, the broker names none, so it answers the
-	// field for no secret: a deployment names the Apps the broker of its earlier release handed
-	// over raw. The field's answer removes the profile's proxy block, so this setting, and not
-	// the requester list, is what says which App may leave the airlock at all.
+	// field hands over outside the airlock, separated by commas or spaces, each an agent-secret
+	// name, uppercase or dotted, such as EXAMPLE_APP. Unset, the broker names none, so it answers
+	// the field for no secret: a deployment names the Apps the broker of its earlier release
+	// handed over raw. The field's answer removes the profile's proxy block, so this setting, and
+	// not the requester list, is what says which App may leave the airlock at all.
 	GitHubAppFieldSecrets string
+	// BROKER_UPPERCASE_NAMES: on (the default) or off; any other value refuses the start, a padded
+	// or capitalized one included. On, the broker serves the uppercase names, such as
+	// TYPESAFE_API_KEY, beside the dotted ones, such as typesafe.acme, as a deployment does while
+	// its names move. Off, each policy load refuses, name-malformed, each stored secret of an
+	// uppercase name and each profile of the profiles file of one, so the broker serves dotted
+	// names alone; each one left counts in broker_unservable_secrets, so turn it off once the
+	// store and the file hold no uppercase name. The settings that name a secret
+	// (BROKER_AZURE_LOGIN_SECRET, BROKER_SERVICE_ACCOUNT_SECRETS, BROKER_GITHUB_APP_FIELD_SECRETS)
+	// take a name of either form whatever this says: one that names a refused secret names a
+	// secret the broker serves to nobody.
+	UppercaseNamesOff bool
 	// BROKER_SIGNIN_WORKSPACE_DOMAINS: the other domains the Google Workspace owns beside
 	// BROKER_SIGNIN_DOMAIN, separated by commas, each a lowercase domain name; an
 	// internationalized one is written in Unicode or as its A-labels, and is held as its A-labels.
@@ -393,6 +404,10 @@ type Config struct {
 	// stack alone: a production start, one whose store (BROKER_SECRETS_STORE) is no development
 	// store, is refused naming it.
 	AirlockTestGitHubAPIBase string
+	// BROKER_AIRLOCK_TEST_GITHUB_API_HOST: the host the proxy may put the App's JSON Web Token
+	// into calls to, in place of api.github.com. It is a lower-case host name with no wildcard
+	// or port. For the broker's local stack alone: a production start refuses this setting.
+	AirlockTestGitHubAPIHost string
 	// BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL: the token endpoint a google-login secret is
 	// refreshed at, in place of https://oauth2.googleapis.com/token, so a release of one mints
 	// at a stand-in Google. For the broker's local stack alone: a production start, one whose
@@ -580,21 +595,21 @@ type Config struct {
 	AzureTokenFile string
 	// BROKER_AZURE_LOGIN_SECRET: the one agent-secret name allowed to release the broker's Azure
 	// projected token, for example AZURE_LOGIN. Empty (the default) disables azure-login
-	// releases. Must be an uppercase agent-secret name, not its store id or slug. It names the
-	// stored secret, never a profile: a profile of that secret releases the token under its own
-	// name too. That secret or profile must be human tier in the policy snapshot checked for each
-	// release, with a person's approval recorded for that name in its grant. Another secret with
-	// type=azure-login, a profile of one, the named secret retagged to agent tier, or an automatic
-	// grant releases no token.
+	// releases. Must be an agent-secret name, uppercase or dotted, not its store id or slug. It
+	// names the stored secret, never a profile: a profile of that secret releases the token under
+	// its own name too. That secret or profile must be human tier in the policy snapshot checked
+	// for each release, with a person's approval recorded for that name in its grant. Another
+	// secret with type=azure-login, a profile of one, the named secret retagged to agent tier, or
+	// an automatic grant releases no token.
 	AzureLoginSecret string
 	// BROKER_SERVICE_ACCOUNT_SECRETS: the one Google service account each google-service-account
 	// agent secret mints an access token for, and each anthropic-federation agent secret mints
 	// the identity token of for Anthropic's token exchange, whitespace-separated
 	// <SECRET NAME>=<account email> entries, such as
 	// GCP_ADMIN=gcp-admin@example-project.iam.gserviceaccount.com. The name is the stored secret's
-	// uppercase agent-secret name (DEV_PERSON, GCP_ADMIN), never a profile's: a profile of a bound
-	// secret mints under its source's binding, whatever its own name. It is not that secret's store
-	// id or its slug, and each secret is named at most once; the account is a
+	// agent-secret name, uppercase or dotted (DEV_PERSON, GCP_ADMIN), never a profile's: a profile
+	// of a bound secret mints under its source's binding, whatever its own name. It is not that
+	// secret's store id or its slug, and each secret is named at most once; the account is a
 	// user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in
 	// lowercase, held to secrets.ValidServiceAccountEmail, the minter's own rule, so no binding
 	// can ever name an address the minter would refuse. A Google-managed service agent is
@@ -1383,7 +1398,7 @@ func parseServiceAccountSecrets(setting, value string) (map[string]string, error
 			return nil, fmt.Errorf("%s must be <SECRET NAME>=<account email> entries, such as GCP_ADMIN=gcp-admin@example-project.iam.gserviceaccount.com, got %q", setting, text)
 		}
 		if _, err := policy.NameToSlug(name); err != nil {
-			return nil, fmt.Errorf("%s names the secret %q, which is %w, got %q: write the uppercase name a session asks for, such as GCP_ADMIN, not the secret's store id or its slug", setting, name, err, text)
+			return nil, fmt.Errorf("%s names the secret %q, which is %w, got %q: write the name a session asks for, such as GCP_ADMIN, not the secret's store id or its slug", setting, name, err, text)
 		}
 		if !secrets.ValidServiceAccountEmail(account) {
 			return nil, fmt.Errorf("%s must bind each secret to a user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, which is the only address the minter impersonates, got %q", setting, text)
@@ -2197,15 +2212,10 @@ func MintedEntryDigest(profileDigest string, upstream PrivateUpstream) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// parseAirlockTestAzureAuthority reads BROKER_AIRLOCK_TEST_AZURE_AUTHORITY, the host the proxy
-// holds every exchange to and compares the ASCII lower-cased host of a token request's
-// connection with, exactly. It refuses, naming the value and the reason, a host rulehost.Refusal
-// refuses, since a token request reaches the proxy only at a host an entry binds. On top of that
-// grammar it refuses two hosts a rules entry may hold: a "*." suffix, which is no one host, and a
-// capital letter, since the proxy compares the value as it is written with a lower-cased host. A
-// value of any of those would refuse every exchange.
-func parseAirlockTestAzureAuthority(value string) (string, error) {
-	const setting = "BROKER_AIRLOCK_TEST_AZURE_AUTHORITY"
+// parseAirlockTestHost reads a test-only host the proxy compares exactly against a request's
+// lower-case connection host. It refuses names an airlock rule cannot bind, wildcard names
+// that are not one host, and names with capital letters that would never compare equal.
+func parseAirlockTestHost(setting, value string) (string, error) {
 	host := strings.TrimSpace(value)
 	if host == "" {
 		return "", nil
@@ -2438,6 +2448,10 @@ func Load(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	uppercaseNamesOff, err := parseUppercaseNames(getenv(uppercaseNamesSetting))
+	if err != nil {
+		return Config{}, err
+	}
 	cfg := Config{
 		ListenAddr:                orDefault(getenv("BROKER_LISTEN_ADDR"), "127.0.0.1:13380"),
 		MetricsListenAddr:         orDefault(getenv("BROKER_METRICS_LISTEN_ADDR"), "127.0.0.1:13382"),
@@ -2477,6 +2491,7 @@ func Load(getenv func(string) string) (Config, error) {
 		GitHubAppFieldOff:         gitHubAppFieldOff,
 		GitHubAppFieldRequesters:  gitHubAppFieldRequesters,
 		GitHubAppFieldSecrets:     gitHubAppFieldSecrets,
+		UppercaseNamesOff:         uppercaseNamesOff,
 	}
 	// The local stack's test-only settings, the airlock's and the judge's: each is read
 	// whatever the rules file says, since the two minter bases are read with no airlock at all.
@@ -2499,7 +2514,10 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.AirlockTestNoKind, testSwitchErr = onOffSetting("BROKER_AIRLOCK_TEST_NO_KIND", getenv("BROKER_AIRLOCK_TEST_NO_KIND")); testSwitchErr != nil {
 		return Config{}, testSwitchErr
 	}
-	if cfg.AirlockTestAzureAuthority, testSwitchErr = parseAirlockTestAzureAuthority(getenv("BROKER_AIRLOCK_TEST_AZURE_AUTHORITY")); testSwitchErr != nil {
+	if cfg.AirlockTestAzureAuthority, testSwitchErr = parseAirlockTestHost("BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", getenv("BROKER_AIRLOCK_TEST_AZURE_AUTHORITY")); testSwitchErr != nil {
+		return Config{}, testSwitchErr
+	}
+	if cfg.AirlockTestGitHubAPIHost, testSwitchErr = parseAirlockTestHost("BROKER_AIRLOCK_TEST_GITHUB_API_HOST", getenv("BROKER_AIRLOCK_TEST_GITHUB_API_HOST")); testSwitchErr != nil {
 		return Config{}, testSwitchErr
 	}
 	if cfg.JudgeTestSkipChecks, testSwitchErr = onOffSetting("BROKER_JUDGE_TEST_SKIP_CHECKS", getenv("BROKER_JUDGE_TEST_SKIP_CHECKS")); testSwitchErr != nil {
@@ -3039,6 +3057,30 @@ func parseGitHubAppField(value string) (bool, error) {
 		return true, nil
 	}
 	return false, fmt.Errorf("%s must be off or unset, got %q", gitHubAppFieldSetting, value)
+}
+
+// uppercaseNamesSetting says whether the broker serves the uppercase names beside the dotted ones
+// (Config.UppercaseNamesOff), and uppercaseNamesOnValue and uppercaseNamesOffValue are the two
+// values it takes; unset, it is on.
+const (
+	uppercaseNamesSetting  = "BROKER_UPPERCASE_NAMES"
+	uppercaseNamesOnValue  = "on"
+	uppercaseNamesOffValue = "off"
+)
+
+// parseUppercaseNames reads BROKER_UPPERCASE_NAMES and answers whether the uppercase names are
+// off: unset or exactly on leaves them served, exactly off turns them off, and any other value
+// refuses the start naming the setting and the value. It trims no space, so a padded off is
+// refused rather than read: a misspelled off never leaves the uppercase names served, and a
+// misspelled on never refuses them.
+func parseUppercaseNames(value string) (bool, error) {
+	switch value {
+	case "", uppercaseNamesOnValue:
+		return false, nil
+	case uppercaseNamesOffValue:
+		return true, nil
+	}
+	return false, fmt.Errorf("%s must be %s, %s or unset, got %q", uppercaseNamesSetting, uppercaseNamesOnValue, uppercaseNamesOffValue, value)
 }
 
 // parseSignIn reads the broker's sign-in client, its session lasting sessionLifetime, the
