@@ -4888,12 +4888,15 @@ const pendingPhaseStart = `issue = $1 and kind = 'supervise'
 //
 // A row taken out of another claim than row's (by role and named claim), of row's generation,
 // whose claim holds a record stored suspended by the project release (claims.state `suspended`,
-// claims.suspended_by `project_release`, matched by claims.token when the taken row names a claim
-// and by claims.role otherwise), leaves that claim, in the same statement, the start of a claim
-// the project release stopped (ReleaseStoppedStart) with the taken row's tree, role, named claim
-// (omitted when absent) and generation, due at once. A row of row's own claim leaves none, since
-// row starts that claim itself, and neither does a row of an earlier generation, which the
-// outbox's generation fence would finish without acting.
+// claims.suspended_by `project_release`, matched by claims.token: the claim the taken row names,
+// else its role's own token, `legion-<project>-<issue, lower case>-<role>` as claim.NewToken
+// spells it from the claim's own project), leaves that claim, in the same statement, the start of
+// a claim the project release stopped (ReleaseStoppedStart) with the taken row's tree, role, named
+// claim (omitted when absent) and generation, due at once. A taken row that names no claim stands
+// for its role's own token alone (SuperviseRequest.ClaimOf), so it leaves no start to a keyed
+// agent stopped on that role, whose start would name no claim and reach the role's own token. A
+// row of row's own claim leaves none, since row starts that claim itself, and neither does a row
+// of an earlier generation, which the outbox's generation fence would finish without acting.
 //
 // A partial unique index on the pending start would be the other way to keep one row, and is not
 // available: Enqueue allows one `on conflict` target per statement and already spends it on
@@ -4926,8 +4929,8 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 					is distinct from (($2::jsonb)->>'role', coalesce(($2::jsonb)->>'claim', ''))
 				and owed.payload->'generation' = ($2::jsonb)->'generation'
 				and exists (select 1 from claims where claims.issue = $1
-					and case when owed.payload ? 'claim' then claims.token = owed.payload->>'claim'
-						else claims.role = owed.payload->>'role' end
+					and claims.token = case when owed.payload ? 'claim' then owed.payload->>'claim'
+						else 'legion-' || claims.project || '-' || lower(claims.issue) || '-' || (owed.payload->>'role') end
 					and claims.state = $6 and claims.suspended_by = $7))
 		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
 		select 'supervise', $1, $2, coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
@@ -5957,6 +5960,14 @@ type roleRunIdentity struct {
 // another role is never decoded, so one that does not decode fails only a read of its own role's
 // run, as RoleRun's did.
 //
+// Several keys can share one issue, role and generation: a role's own token and a keyed agent on
+// that role (an agent whose name is not its role, such as `implementer-2`). A row that names a
+// claim (SuperviseRequest.Claim) is given to the key of that token alone, since the outbox acts on
+// that claim and no other (SuperviseRequest.ClaimOf). A row that names none is given to every key
+// of its role's identity: it stands for the role's own token, and a caller that judges a keyed
+// agent's run by the rows that stand for its claim alone reads each row's ClaimOf itself (the
+// boot's cover checks, workflow's ofClaim).
+//
 // The rows are read first and the claims second, and that order is what makes the two answers
 // safe to judge together under a READ COMMITTED transaction, which every fact handler's is
 // (intake.ApplyFact opens it with the default options): there the two statements share no
@@ -5981,14 +5992,15 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 	tokens := make([]string, 0, len(keys))
 	issues := make([]string, 0, len(keys))
 	seenIssues := make(map[string]struct{}, len(keys))
-	candidates := make(map[roleRunIdentity]claim.Token, len(keys))
+	candidates := make(map[roleRunIdentity][]claim.Token, len(keys))
 	for _, key := range keys {
 		if _, exists := runs[key.Token]; exists {
 			continue
 		}
 		runs[key.Token] = RoleRun{}
 		tokens = append(tokens, string(key.Token))
-		candidates[roleRunIdentity{issue: key.Issue, role: string(key.Role), generation: strconv.FormatUint(key.Generation, 10)}] = key.Token
+		id := roleRunIdentity{issue: key.Issue, role: string(key.Role), generation: strconv.FormatUint(key.Generation, 10)}
+		candidates[id] = append(candidates[id], key.Token)
 		if _, seen := seenIssues[key.Issue]; !seen {
 			seenIssues[key.Issue] = struct{}{}
 			issues = append(issues, key.Issue)
@@ -6010,7 +6022,7 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 			rows.Close()
 			return nil, fmt.Errorf("read the queued role runs of %d issues: %w", len(issues), err)
 		}
-		token, wanted := candidates[roleRunIdentity{issue: row.Issue, role: role, generation: generation}]
+		targets, wanted := candidates[roleRunIdentity{issue: row.Issue, role: role, generation: generation}]
 		if !wanted {
 			continue
 		}
@@ -6024,10 +6036,15 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 			rows.Close()
 			return nil, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
 		}
-		run := runs[token]
-		run.Queued = append(run.Queued, QueuedSupervise{ID: row.ID, Request: request, Attempts: row.Attempts,
-			Running: running, Age: age})
-		runs[token] = run
+		queued := QueuedSupervise{ID: row.ID, Request: request, Attempts: row.Attempts, Running: running, Age: age}
+		for _, token := range targets {
+			if request.Claim != "" && request.Claim != token {
+				continue
+			}
+			run := runs[token]
+			run.Queued = append(run.Queued, queued)
+			runs[token] = run
+		}
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()

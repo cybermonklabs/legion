@@ -488,10 +488,7 @@ func releasedSandboxLine(line api.ReleasedSandbox, dryRun bool) string {
 	if len(line.Asked) > 0 {
 		asked := make([]string, len(line.Asked))
 		for i, ask := range line.Asked {
-			who := string(ask.Role)
-			if _, agent, ok := ask.Token.Cut(); ok && string(agent) != string(ask.Role) {
-				who = fmt.Sprintf("%s (%s)", ask.Role, agent)
-			}
+			who := ask.Token.DisplayName(ask.Role)
 			switch {
 			case dryRun:
 				asked[i] = who

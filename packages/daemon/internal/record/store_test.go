@@ -3367,6 +3367,49 @@ func TestRoleRunsSkipsAnotherRolesUndecodableRow(t *testing.T) {
 	})
 }
 
+// Two keys can share one issue, role and generation: the tester's own token and a keyed agent on
+// the tester's role (`…-tester-2`). Each gets its run's rows: a row that names no claim, which
+// stands for the role's own token, is given to both, and a row that names the keyed agent to that
+// agent alone, since the outbox acts on the claim a row names (SuperviseRequest.ClaimOf). Read by
+// one token per identity, the last key would take every row and the first none.
+func TestRoleRunsGivesEachKeyOfOneRoleTheRowsOfItsClaim(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	own := claim.Token("legion-legion-legion-208-tester")
+	keyed, err := claim.AgentToken("legion", "LEGION-208", "tester-2")
+	must(t, err)
+	byRole := SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Phase: phase.Testing}
+	named := SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Claim: keyed, Generation: 1, Phase: phase.Testing}
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, request := range []SuperviseRequest{byRole, named} {
+			row, err := NewOutboxRow("LEGION-208", request, time.Now())
+			must(t, err)
+			must(t, records.Enqueue(ctx, tx, row))
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		runs, err := records.RoleRuns(ctx, tx, []RoleRunKey{
+			{Token: own, Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1},
+			{Token: keyed, Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1},
+		})
+		must(t, err)
+		requests := func(token claim.Token) []SuperviseRequest {
+			var got []SuperviseRequest
+			for _, queued := range runs[token].Queued {
+				got = append(got, queued.Request)
+			}
+			return got
+		}
+		if got := requests(own); !reflect.DeepEqual(got, []SuperviseRequest{byRole}) {
+			t.Errorf("the tester's own run holds %+v, want the row by role alone", got)
+		}
+		if got := requests(keyed); !reflect.DeepEqual(got, []SuperviseRequest{byRole, named}) {
+			t.Errorf("the run of %s holds %+v, want the row by role and the row naming it", keyed, got)
+		}
+	})
+}
+
 // RoleClaims reads the claims of the tokens it is given and nothing else: RoleRuns' second
 // statement without its first. The undecodable supervise row of the same issue is the witness
 // that no row is read at all — RoleRuns fails that very role's run on it — and a token no claim

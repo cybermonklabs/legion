@@ -33,13 +33,24 @@ func seedReleaseStopped(t *testing.T, pool *pgxpool.Pool, issue string, role cla
 		}
 		tree = "LEGION-208"
 	}
+	seedReleaseStoppedToken(t, pool, issue, tree, token, role, given)
+	return token
+}
+
+// seedReleaseStoppedToken is seedReleaseStopped of the claim token on issue, in tree, stored on
+// role: a keyed agent's claim among them.
+func seedReleaseStoppedToken(t *testing.T, pool *pgxpool.Pool, issue, tree string, token claim.Token, role claim.Role, given int64) {
+	t.Helper()
+	project, err := claim.ProjectToken("LEGION")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by, given_entry)
 		values ($1, $2, $3, $4, $5, 1, $6, '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'project_release', $7)`,
 		string(token), project, tree, issue, string(role), "ses-"+string(token), given); err != nil {
 		t.Fatalf("seed the %s %s the project release stopped: %v", issue, role, err)
 	}
-	return token
 }
 
 // The daemon's next boot starts again each claim the project release stopped, whatever its role,
@@ -764,4 +775,60 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t 
 			t.Fatalf("the boot's start of a claim working no open step = %+v, want claim %s as a member start with no phase, no task, no entry, ruleResume and no slot", start, other)
 		}
 	})
+}
+
+// A start queued for a role's own token covers that claim alone, not a keyed agent the project
+// release stopped on the same role (`…-tester-2`), since the outbox acts on the claim a row stands
+// for (record.SuperviseRequest.ClaimOf) and a row that names no claim stands for the role's own
+// token. Here both claims of the tester stand stopped beside one queued member start of the
+// tester's own token: the boot writes the keyed agent its member start, naming it, and the
+// tester's own claim, which that queued start covers, none. Negative controls: the boot's cover
+// checks read without ofClaim leave the keyed agent no start, and RoleRuns giving one identity's
+// rows to its last key alone leaves the tester's own claim none of them, so it gets a second start.
+func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBesideAQueuedStartOfItsRolesOwnClaim(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	ctx := t.Context()
+	root := "LEGION-208"
+	seedIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true})
+	seedSlot(t, pool, record.Slot{Issue: root, Index: 0})
+	seedReleaseStopped(t, pool, root, claim.RoleTester, 0)
+	keyed, err := claim.AgentToken("legion", root, claim.Agent("tester-2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedReleaseStoppedToken(t, pool, root, root, keyed, claim.RoleTester, 0)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		row, err := record.NewOutboxRow(root, record.ReleaseStoppedStart(root, claim.RoleTester, "", 1), time.Now())
+		if err != nil {
+			return err
+		}
+		return record.NewStore().Enqueue(ctx, tx, row)
+	})
+
+	if _, err := intake.ApplyFact(ctx, pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
+		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		t.Fatalf("apply the boot: %v", err)
+	}
+	var own, ofKeyed []record.SuperviseRequest
+	for _, start := range roleStartsOf(t, pool, root, claim.RoleTester) {
+		switch start.Claim {
+		case "":
+			own = append(own, start)
+		case keyed:
+			ofKeyed = append(ofKeyed, start)
+		default:
+			t.Fatalf("the boot left a tester start naming %s, want only the tester's own and %s", start.Claim, keyed)
+		}
+	}
+	if len(own) != 1 {
+		t.Errorf("the tester's own claim has the starts %+v, want only the one queued before the boot, which covers it", own)
+	}
+	if len(ofKeyed) != 1 {
+		t.Fatalf("the keyed agent %s has the starts %+v, want one: the start of the tester's own token does not cover it", keyed, ofKeyed)
+	}
+	if start := ofKeyed[0]; start.Phase != "" || start.Task != "" || start.Entry != 0 || !start.RuleResume || start.NeedsSlot {
+		t.Fatalf("the boot's start of %s = %+v, want a member start with no phase, no task, no entry, ruleResume and no slot", keyed, start)
+	}
 }

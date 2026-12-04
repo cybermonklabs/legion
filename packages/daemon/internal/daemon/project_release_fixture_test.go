@@ -390,3 +390,31 @@ func runRelease(t *testing.T, records *releaseRecord, sup *supervisor, pods *rel
 	}
 	return result
 }
+
+// answerAtOnce has a release write its asks as an outbox does, and has each asked role's session
+// answer at once, as a role the ask reached answers it.
+func answerAtOnce(sup *supervisor) func(*projectReleaser) {
+	return func(r *projectReleaser) {
+		r.enqueue = func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
+			for _, payload := range payloads {
+				ask, ok := payload.(record.UpdateAsk)
+				if !ok {
+					return false, fmt.Errorf("the release wrote %T, want only its asks", payload)
+				}
+				token, err := ask.ClaimOf("legion", issue)
+				if err != nil {
+					return false, err
+				}
+				m, ok := sup.Machine(token)
+				if !ok {
+					return false, fmt.Errorf("the release asked %s, which no machine supervises", token)
+				}
+				held := m.View()
+				if err := r.Answer(ctx, token, held.Session, held.Generation, passedOverHead); err != nil {
+					return false, err
+				}
+			}
+			return true, nil
+		}
+	}
+}

@@ -156,8 +156,10 @@ func putSuspendedClaimToken(t *testing.T, tx pgx.Tx, key string, token claim.Tok
 	}
 }
 
-// EnqueueStart's release-stopped replacement compares both role and named claim, checks the named
-// claim's own stored token when set, and preserves `claim` only when the replaced row named one.
+// EnqueueStart's release-stopped replacement compares both role and named claim, checks the stored
+// token the replaced row stands for — its named claim when set, else its role's own token, so a
+// keyed claim stopped on that role is not a row naming no claim's — and preserves `claim` only when
+// the replaced row named one.
 func TestEnqueueStartLeavesTheReleaseStoppedKeyedClaimOfTheRowItTakesOutAStart(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -231,6 +233,16 @@ func TestEnqueueStartLeavesTheReleaseStoppedKeyedClaimOfTheRowItTakesOutAStart(t
 			owedRole:   claim.RoleTester,
 			laterRole:  claim.RoleImplementer,
 			wantStart:  true,
+		},
+		{
+			name:       "a row naming no claim is the role's own token, not a keyed claim stopped on that role",
+			key:        "LEGION-316",
+			storedTok:  agent("LEGION-316", "implementer-2"),
+			storedRole: claim.RoleImplementer,
+			owedRole:   claim.RoleImplementer,
+			laterRole:  claim.RoleImplementer,
+			laterClaim: agent("LEGION-316", "implementer-2"),
+			wantStart:  false,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
