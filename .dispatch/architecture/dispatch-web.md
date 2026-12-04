@@ -74,8 +74,9 @@ It reads the issue from a comment request's path. For an ask answer, it matches 
 path to `id` and `issue_key` from `GET /api/v1/issues/<KEY>/asks?state=all` for each selected
 issue. It counts answers it cannot join and assigns them to neither issue. A file-only read
 produces no issue-attributed answer figures.
-Historical and post-roll reports use timing report format 4. Pass a local Markdown file to
-`expert-path-timing.ts --check-record` to validate the table without any timing sources or token.
+Historical and post-roll reports use timing report format 4.
+Run `bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record FILE` to
+validate a local Markdown report without any timing sources or token.
 
 The separate `dispatch.send` mark carries the saved message ID and the route of the press.
 It measures press to request, even if the answer arrives on another route.

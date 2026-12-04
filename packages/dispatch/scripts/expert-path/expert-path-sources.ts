@@ -1,6 +1,6 @@
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { RUM_MARKS } from "../../web/src/lib/timing-contract";
-import { shellQuote } from "../local-instance-support";
+import { shellQuote } from "../shell-quote";
 import { matchDeliveryRequests } from "./expert-path-delivery";
 import {
   ACCEPT_WINDOW,

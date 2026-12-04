@@ -24,8 +24,8 @@ import {
   sites,
 } from "./expert-path-sources";
 
-const HELP = `Usage: bun packages/dispatch/e2e/acceptance/expert-path-timing.ts [options]
-       bun packages/dispatch/e2e/acceptance/expert-path-timing.ts --check-record FILE
+const HELP = `Usage: bun packages/dispatch/scripts/expert-path/expert-path-timing.ts [options]
+       bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record FILE
 
 Common: --login LOGIN --issue-a KEY --issue-b KEY [--causes FILE]
 Historical: --from UTC --to UTC [--logs-from UTC]

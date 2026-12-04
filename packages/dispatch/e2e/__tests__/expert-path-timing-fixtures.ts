@@ -1,7 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { AGENT_LIVE_PATH, ISSUE_PATH } from "../../web/src/app-route-paths";
 import {
   type JournalEvent,
   type ListenerRow,
@@ -14,8 +13,9 @@ import {
   ROUTES,
   stamp,
   type Turn,
-} from "../acceptance/expert-path-inputs";
-import type { ReportRow, Step } from "../acceptance/expert-path-schema";
+} from "../../scripts/expert-path/expert-path-inputs";
+import type { ReportRow, Step } from "../../scripts/expert-path/expert-path-schema";
+import { AGENT_LIVE_PATH, ISSUE_PATH } from "../../web/src/app-route-paths";
 
 export const window = {
   from: Date.parse("2026-01-02T00:00:00Z"),
@@ -34,7 +34,9 @@ export const scope = {
 export const live = AGENT_LIVE_PATH;
 export const issue = ISSUE_PATH;
 export const dirs = temporaryDirectories("expert-path-timing");
-const script = fileURLToPath(new URL("../acceptance/expert-path-timing.ts", import.meta.url));
+const script = fileURLToPath(
+  new URL("../../scripts/expert-path/expert-path-timing.ts", import.meta.url)
+);
 export const NO_EXTERNAL_IO = `globalThis.fetch = () => { throw new Error("Unexpected external fetch"); };
 Bun.spawn = () => { throw new Error("Unexpected external command"); };
 `;

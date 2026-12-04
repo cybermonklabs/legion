@@ -18,6 +18,7 @@
     "web/src/**/*.tsx",
     "web/vite.config.ts",
     "web/scripts/**/*.ts",
+    "scripts/expert-path/**/*.ts",
     "e2e/**/*.ts"
   ]
 }

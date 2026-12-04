@@ -1,8 +1,14 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { DAY, type Mark, projectMark, ROUTES, stamp } from "../acceptance/expert-path-inputs";
-import { checkRecord, renderReport } from "../acceptance/expert-path-record";
-import { makeReport } from "../acceptance/expert-path-report";
+import {
+  DAY,
+  type Mark,
+  projectMark,
+  ROUTES,
+  stamp,
+} from "../../scripts/expert-path/expert-path-inputs";
+import { checkRecord, renderReport } from "../../scripts/expert-path/expert-path-record";
+import { makeReport } from "../../scripts/expert-path/expert-path-report";
 import {
   allSteps,
   build,

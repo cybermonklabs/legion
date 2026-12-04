@@ -6,9 +6,9 @@ import {
   type RequestRow,
   ROUTES,
   stamp,
-} from "../acceptance/expert-path-inputs";
-import { renderReport } from "../acceptance/expert-path-record";
-import { makeReport } from "../acceptance/expert-path-report";
+} from "../../scripts/expert-path/expert-path-inputs";
+import { renderReport } from "../../scripts/expert-path/expert-path-record";
+import { makeReport } from "../../scripts/expert-path/expert-path-report";
 import {
   allSteps,
   build,

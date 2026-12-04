@@ -953,9 +953,9 @@ DISPATCH_URL=https://dispatch.internal.example MERGE_SHA=<merge commit> \
 `cd packages/dispatch && bun test e2e/__tests__/priorities-production.test.ts` runs it against
 stand-ins of `curl`, `gh`, `gcloud` and `date` that reach nothing past the host.
 
-### Expert-path timing report
+## Expert-path timing report
 
-`e2e/acceptance/expert-path-timing.ts` reads real use. It starts no browser, sends no message,
+`scripts/expert-path/expert-path-timing.ts` reads real use. It starts no browser, sends no message,
 and writes nothing to Dispatch. It prints Markdown only after the report passes validation.
 Use UTC times. The end of each window is exclusive.
 
@@ -968,7 +968,7 @@ These values also have corresponding CLI flags.
 Use `--logging-namespace` if the namespace is not `dispatch`.
 
 ```bash
-bun packages/dispatch/e2e/acceptance/expert-path-timing.ts \
+bun packages/dispatch/scripts/expert-path/expert-path-timing.ts \
   --login "$EXPERT_LOGIN" --issue-a "$ISSUE_A" --issue-b "$ISSUE_B" \
   --from "$JOURNAL_FROM" --logs-from "$REQUEST_LOG_FROM" --to "$WINDOW_END" \
   --dispatch-url "$DISPATCH_HTTPS_ORIGIN" --journal-pages 64 --tq >"$RECORD"
@@ -1026,7 +1026,7 @@ For a file-only read, use the same options for the login, issue keys and dates. 
 `--dispatch-url`, `--tq` or `--rum`:
 
 ```bash
-bun packages/dispatch/e2e/acceptance/expert-path-timing.ts \
+bun packages/dispatch/scripts/expert-path/expert-path-timing.ts \
   --login person@example.test --issue-a EXAMPLE-12 --issue-b EXAMPLE-34 \
   --from 2026-01-02T00:00:00Z --to 2026-01-03T00:00:00Z --log-file ./dispatch-requests.log
 ```
@@ -1060,7 +1060,7 @@ Run after at least one full UTC day:
 
 ```bash
 agent-secrets --ttl 900s --reason "Read Dispatch RUM timings for $TRACKING_ISSUE" \
-  DATADOG_DISPATCH_RUM_READ -- bun packages/dispatch/e2e/acceptance/expert-path-timing.ts \
+  DATADOG_DISPATCH_RUM_READ -- bun packages/dispatch/scripts/expert-path/expert-path-timing.ts \
   --login "$EXPERT_LOGIN" --issue-a "$ISSUE_A" --issue-b "$ISSUE_B" \
   --rum --browser-build "$BROWSER_ASSET" --server-build "$DEPLOYED_SHA" --merge "$MERGE_SHA" \
   --fleet-since "$RUM_ENABLED_POD_STARTED_AT" --release-proof "$RELEASE_PROOF" \
@@ -1129,7 +1129,7 @@ Copy `row` and `sample` from the refusal. Give the specific cause the evidence s
 HTTPS link that a reader can open. Include no credentials, raw message text or raw query
 arguments. A total database time or an unexplained remainder does not prove a CPU cause.
 
-#### Check browser timings before rollout
+### Check browser timings before rollout
 
 Set all four RUM settings with a supported site.
 Set `DISPATCH_TEST_RUM_INTAKE_ORIGIN` to a loopback HTTP capture origin.
@@ -1152,7 +1152,7 @@ Click **Answer** for an anchored margin ask and for an ask in the margin on the 
 Check for the same action and no named mark in both cases.
 The request log records `POST /api/v1/asks/{id}/answer` for both surfaces.
 
-#### Save and validate a report
+### Save and validate a report
 
 Dispatch requires the exact Markdown that its document store renders. `dispatch artifact --dry-run`
 checks the spelling. On a difference it shows a bounded excerpt, not the full replacement.
@@ -1179,9 +1179,9 @@ Run the fixtures and the same record validator that the reader uses:
 
 ```bash
 bun test packages/dispatch/e2e/__tests__/expert-path-timing.test.ts
-bun packages/dispatch/e2e/acceptance/expert-path-timing.ts --check-record "$RENDERED_RECORD"
+bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record "$RENDERED_RECORD"
 dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
-  bun packages/dispatch/e2e/acceptance/expert-path-timing.ts --check-record -
+  bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record -
 ```
 
 `--check-record` validates timing report format 4 for both historical and post-roll reports.

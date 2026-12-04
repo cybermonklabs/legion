@@ -1,10 +1,15 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { displayMilliseconds } from "../acceptance/expert-path-browser";
-import { deliveryMatches } from "../acceptance/expert-path-delivery";
-import { logsFromFile, projectMark, ROUTES, stamp } from "../acceptance/expert-path-inputs";
-import { checkRecord } from "../acceptance/expert-path-record";
-import { makeReport } from "../acceptance/expert-path-report";
+import { displayMilliseconds } from "../../scripts/expert-path/expert-path-browser";
+import { deliveryMatches } from "../../scripts/expert-path/expert-path-delivery";
+import {
+  logsFromFile,
+  projectMark,
+  ROUTES,
+  stamp,
+} from "../../scripts/expert-path/expert-path-inputs";
+import { checkRecord } from "../../scripts/expert-path/expert-path-record";
+import { makeReport } from "../../scripts/expert-path/expert-path-report";
 import {
   allSteps,
   build,
