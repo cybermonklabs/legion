@@ -486,6 +486,13 @@ export function isDocumentNewerContent(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409 && error.code === "DOC_NEWER_CONTENT";
 }
 
+// A later page of a tree read whose cursor names a read of documents that changed since its first
+// page (`409 TREE_CURSOR_STALE`): the request was well formed, only the store moved, so the read
+// starts again from its first page, on this code and on no other.
+export function isTreeCursorStale(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.status === 409 && error.code === "TREE_CURSOR_STALE";
+}
+
 // Whether `error` is a Dispatch process's answer that it has no route for the request (`404
 // NOT_FOUND`, NO_ROUTE_MESSAGE_PREFIX). While a release rolls out, two builds of Dispatch answer
 // the page, and the older one answers this way for a route only the newer one serves. No handler
@@ -560,8 +567,12 @@ export function isAgentListRefilling(error: unknown): boolean {
 // definitive or too costly to send again at once; any other failure (dropped connection, a read
 // past its deadline, 5xx, a document holding content this build cannot read yet) is worth a
 // couple of automatic attempts before surfacing a Retry affordance to the user.
+// A tree read refused `409 TREE_CURSOR_STALE` is definitive too: its own bound (`readTree`'s
+// `TREE_READ_RESTARTS`) already started it again from its first page, a retry would start that
+// bound over, and the reader's Retry is the next read.
 export function isRetryableQueryError(error: unknown): boolean {
   return (
+    !isTreeCursorStale(error) &&
     !isUnauthorized(error) &&
     !isSourceNotFound(error) &&
     !isCredentialFeatureOff(error) &&
@@ -1355,9 +1366,14 @@ export class DispatchApiClient {
 
   /** `GET /api/v1/issues/{key}/tree`: the issue's tree as the reader may see it, under the view
    *  `query` names. Every view answers `view_of`: the issue whose spec this issue is a view on, or
-   *  null where it is none. */
-  getIssueTree(key: string, query: Query<"/api/v1/issues/{key}/tree", "get"> = {}) {
-    return this.read("/api/v1/issues/{key}/tree", { key }, query);
+   *  null where it is none. A caller passes the `signal` of the read it is still interested in,
+   *  so a read it gave up is aborted in flight. */
+  getIssueTree(
+    key: string,
+    query: Query<"/api/v1/issues/{key}/tree", "get"> = {},
+    init: { signal?: AbortSignal } = {}
+  ) {
+    return this.read("/api/v1/issues/{key}/tree", { key }, query, init);
   }
 
   /** The issue whose spec the issue `key` is a view on, as its spec view's tree read answers

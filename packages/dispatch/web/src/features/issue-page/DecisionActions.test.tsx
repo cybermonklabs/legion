@@ -31,6 +31,7 @@ import {
 } from "../../theme/classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
+import { writesOf } from "../writes/write-store";
 import { ChangeDraftsProvider, DecisionActions } from "./DecisionActions";
 import { NoTooltips } from "./NoTooltips";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -185,7 +186,12 @@ function renderActions(
     </QueryClientProvider>
   );
   const view = render(
-    <DecisionActions document={document_} isClosed={false} nodeReference={REFERENCE} />,
+    <DecisionActions
+      document={document_}
+      isClosed={false}
+      nodeReference={REFERENCE}
+      textSum={decision.text_sha256}
+    />,
     { wrapper }
   );
   return {
@@ -238,7 +244,12 @@ test("a Keep marks the decision's entry in the decisions read kept and no longer
   const keep = spyOn(api, "keepDecision").mockResolvedValue(kept);
   const view = render(
     <QueryClientProvider client={client}>
-      <DecisionActions document={document_} isClosed={false} nodeReference={REFERENCE} />
+      <DecisionActions
+        document={document_}
+        isClosed={false}
+        nodeReference={REFERENCE}
+        textSum={decision.text_sha256}
+      />
     </QueryClientProvider>
   );
   try {
@@ -260,6 +271,35 @@ test("a Keep marks the decision's entry in the decisions read kept and no longer
   }
 });
 
+// A Keep agrees with the words the row draws, by the sum the node carries (`TreeNode.textSum`):
+// a node that carries none draws no Keep, rather than post the decisions read's sum, which may be
+// of words newer than the row's, and it still draws its Change.
+test("a node that carries no sum draws no Keep, and draws its Change", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["decisions", KEY], read);
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <DecisionActions
+        document={document_}
+        isClosed={false}
+        nodeReference={REFERENCE}
+        textSum={undefined}
+      />
+    </QueryClientProvider>
+  );
+  try {
+    await screen.findByRole("button", { name: CONTROL_LABELS.change_decision });
+    expect(
+      screen.queryByRole("button", { name: CONTROL_LABELS.keep_decision }),
+      "a node that carries no sum drew a Keep"
+    ).toBeNull();
+  } finally {
+    view.unmount();
+    decisions.mockRestore();
+  }
+});
+
 /** The decision's node body as a view draws it, under the view's `ChangeDraftsProvider`:
  *  `close` takes the body away, as the focus leaving the rows does, and `open` draws it again. */
 function renderBody(): { close: () => void; open: () => void; unmount: () => void } {
@@ -271,7 +311,12 @@ function renderBody(): { close: () => void; open: () => void; unmount: () => voi
     <QueryClientProvider client={client}>
       <ChangeDraftsProvider>
         {drawn ? (
-          <DecisionActions document={document_} isClosed={false} nodeReference={REFERENCE} />
+          <DecisionActions
+            document={document_}
+            isClosed={false}
+            nodeReference={REFERENCE}
+            textSum={decision.text_sha256}
+          />
         ) : null}
       </ChangeDraftsProvider>
     </QueryClientProvider>
@@ -764,7 +809,12 @@ test("the Change quotes its block's plain-text projection and anchors to the doc
     <QueryClientProvider client={client}>
       <ReferenceNamesProvider>
         <Publisher published={names} />
-        <DecisionActions document={document_} isClosed={false} nodeReference={REFERENCE} />
+        <DecisionActions
+          document={document_}
+          isClosed={false}
+          nodeReference={REFERENCE}
+          textSum={decision.text_sha256}
+        />
       </ReferenceNamesProvider>
     </QueryClientProvider>
   );
@@ -784,5 +834,57 @@ test("the Change quotes its block's plain-text projection and anchors to the doc
     decisions.mockRestore();
     documentText.mockRestore();
     createComment.mockRestore();
+  }
+});
+
+// A Change's write names its issue on the write store (as Keep does), so the tree read and its
+// views are held while the write is out and read once it settles, and invalidates no comments
+// list: the new page reads Changes from the tree read.
+test("a Change's write names its issue and invalidates no comments list", async () => {
+  const answer = readOf([decision]);
+  const out = Promise.withResolvers<unknown>();
+  const createComment = spyOn(api, "createComment").mockReturnValue(out.promise as never);
+  const listComments = spyOn(api, "listComments");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["decisions", KEY], answer);
+  const invalidate = spyOn(client, "invalidateQueries");
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(answer);
+  const documentText = spyDocumentText(`# Spec of CORE-1\n\n## Decisions\n\n${decision.text}`);
+  const user = userEvent.setup();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <ReferenceNamesProvider>
+        <DecisionActions
+          document={document_}
+          isClosed={false}
+          nodeReference={REFERENCE}
+          textSum={decision.text_sha256}
+        />
+      </ReferenceNamesProvider>
+    </QueryClientProvider>
+  );
+  try {
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
+    await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Say where.");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send_change }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(
+      writesOf(client).writesOutOf(KEY).length,
+      "the Change's write did not name its issue on the write store"
+    ).toBe(1);
+    out.resolve({ id: "c-sent" });
+    await waitFor(() => expect(writesOf(client).writesOutOf(KEY)).toEqual([]));
+    expect(
+      invalidate.mock.calls.filter(([filters]) => filters?.queryKey?.[0] === "comments"),
+      "the Change's settle invalidated the issue's comments list"
+    ).toEqual([]);
+    expect(listComments, "the Change's settle read the issue's comments").not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    invalidate.mockRestore();
+    decisions.mockRestore();
+    documentText.mockRestore();
+    createComment.mockRestore();
+    listComments.mockRestore();
   }
 });

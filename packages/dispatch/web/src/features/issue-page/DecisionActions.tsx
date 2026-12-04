@@ -96,8 +96,8 @@ const TONES = {
  * write disables or removes `control`. A focused control that is disabled drops the focus to the
  * document body (measured in Chromium: a `focusout` from Keep with no related target 45 ms
  * after its write went out), which loses a keyboard reader's place on the page, and the tree
- * then closes the body the focus held (`IssueTree.tsx`), taking Change with it. On the row the
- * focus has not left the tree, so the body stays open. The row is `NodeRow`'s `data-node-row`,
+ * then lets go of the row the focus held (`IssueTree.tsx`'s `useReleaseFocus`). On the row the
+ * focus has not left the tree, so the row stays focused. The row is `NodeRow`'s `data-node-row`,
  * and the move takes no scroll: the reader is already looking at it.
  */
 function keepFocusOnRow(control: HTMLElement): void {
@@ -108,9 +108,9 @@ function keepFocusOnRow(control: HTMLElement): void {
 /**
  * Each decision's Change the reader has open, by the decision's own address (`DecisionEntry.ref`),
  * with the words typed in it so far: `""` for a form opened with nothing typed yet, and no entry
- * for a Change that is closed, or whose words are out or landed. A row's body closes once the focus
- * leaves the rows, and Keep and Change go with it; held here, above the rows, the open form and
- * its words come back as the reader left them when the body opens again, rather than being
+ * for a Change that is closed, or whose words are out or landed. A read can draw a row again
+ * under a new key, and Keep and Change leave the page with the old row; held here, above the
+ * rows, the open form and its words come back as the reader left them, rather than being
  * dropped with no word said.
  * Outside a view that holds one, a Change holds its form only while it is drawn.
  */
@@ -134,18 +134,22 @@ export function ChangeDraftsProvider({ children }: { children: ReactNode }): Rea
  * Change at a time, on the decision in front of the reader.
  *
  * Both writes are the ones that tab made, unchanged: Keep is
- * `POST /artifacts/{id}/blocks/{block}/keep` carrying the sum of the text this node drew, so a
+ * `POST /artifacts/{id}/blocks/{block}/keep` carrying the sum of the words the row draws, so a
  * decision the agent changed since is refused rather than agreed with, and Change is a comment
  * anchored to the words of the decision's first block (`anchorQuote`). They are read from the
  * entries of the decisions read the tree is already built from (`["decisions", <key>]`), so the
- * node makes no read of its own. A decision whose entry names no block (`decisionBlockId`) takes
- * neither.
+ * node makes no read of its own, but for that sum, which is the drawn node's own
+ * (`TreeNode.textSum`): the decisions read and the tree read the row's words come from are read
+ * apart, so the entry can hold words newer than the row's. A decision whose entry names no block
+ * (`decisionBlockId`) takes neither, and a node that carries no sum takes no Keep, since no sum
+ * stands for the words it draws.
  */
 export function DecisionActions({
   document,
   isClosed,
   nodeReference,
   tabStops = false,
+  textSum,
 }: {
   /** The document this node's `decision` block stands in - the spec, or another document of the
    *  issue - which the Keep writes against and the Change is anchored in; `undefined` for a
@@ -157,6 +161,9 @@ export function DecisionActions({
   /** Whether Keep and Change keep their place in the tab order: false in a tree whose keys press
    *  them (`useTreeKeymap.ts`), true in a view that no tree's keys reach (R9). */
   tabStops?: boolean;
+  /** The sum of the words the row draws the decision in, the node's own (`TreeNode.textSum`),
+   *  which Keep posts; `undefined` where the node carries none, which draws no Keep. */
+  textSum: string | undefined;
 }): ReactNode {
   const issueKey = document?.issue_key ?? "";
   const decisions = useQuery({ ...issueDecisionsQuery(issueKey, issueKey !== ""), ...EVENT_FRESH });
@@ -171,9 +178,17 @@ export function DecisionActions({
       decision={decision}
       documentId={document.id}
       issueKey={issueKey}
+      sum={textSum}
       tabStops={tabStops}
     />
   );
+}
+
+/** What one press of Keep carries, so its Retry posts what the reader pressed it on
+ *  (`useKeyedWrite`): the document the decision stands in, and the sum of the words the row drew. */
+interface KeepPress {
+  readonly documentId: string;
+  readonly sum: string;
 }
 
 function DecisionControls({
@@ -181,6 +196,7 @@ function DecisionControls({
   decision,
   documentId,
   issueKey,
+  sum,
   tabStops,
 }: {
   /** The block of the document the decision is, which the Keep is written against. */
@@ -188,6 +204,9 @@ function DecisionControls({
   decision: DecisionEntry;
   documentId: string;
   issueKey: string;
+  /** The sum of the words the row draws, which Keep posts (`DecisionActions`' `textSum`);
+   *  `undefined` draws no Keep. */
+  sum: string | undefined;
   tabStops: boolean;
 }): ReactNode {
   const queryClient = useQueryClient();
@@ -217,13 +236,16 @@ function DecisionControls({
   const { reads, words: name } = useDecisionHeadingWords(decision, source);
   const keep = useKeyedWrite({
     inline: true,
+    issue: issueKey,
     // A write's label holds no markup: the reading list's `decision-heading-words`.
     label: () => `${CONTROL_LABELS.keep_decision} ${name}`,
     method: "POST",
-    // The sum of the text this node showed: a decision the agent changed since is refused
-    // (`409 DECISION_CHANGED`), so a Keep never stands over words the reader did not see.
-    write: (id: string, bounds) => api.keepDecision(id, blockId, decision.text_sha256, bounds),
-    onSuccess: (kept) => {
+    // The sum of the words this row drew when it was pressed, which the press carries: a decision
+    // the agent changed since is refused (`409 DECISION_CHANGED`), so a Keep never stands over
+    // words the reader did not see.
+    write: ({ documentId: id, sum: drawn }: KeepPress, bounds) =>
+      api.keepDecision(id, blockId, drawn, bounds),
+    onSuccess: (kept, { sum: drawn }) => {
       if (kept === null) {
         void queryClient.invalidateQueries({ exact: true, queryKey: ["decisions", issueKey] });
         return;
@@ -233,10 +255,10 @@ function DecisionControls({
           ? view
           : {
               ...view,
-              // The Keep is of the text this node showed, which the server took, so it applies
-              // to the entry of this node that still holds that text.
+              // The Keep is of the words this row drew, which the server took, so it applies to
+              // the entry of this node that holds the sum it posted.
               entries: (view.entries ?? []).map((row) =>
-                row.ref === decision.ref && row.text_sha256 === decision.text_sha256
+                row.ref === decision.ref && row.text_sha256 === drawn
                   ? { ...row, kept, kept_by: kept.kept_by, waiting_review: false }
                   : row
               ),
@@ -248,7 +270,7 @@ function DecisionControls({
     <>
       {reads}
       <p className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-2">
-        {decision.waiting_review ? (
+        {decision.waiting_review && sum !== undefined ? (
           // Out of the tab order, as every control inside a row is, unless `tabStops` holds,
           // and found by its mark: the tree is one tab stop and the row's own key presses this
           // (R9, WCAG 2.1.1, `useTreeKeymap.ts`'s `tree-keep`).
@@ -257,7 +279,7 @@ function DecisionControls({
             disabled={keep.isPending}
             onClick={(event) => {
               keepFocusOnRow(event.currentTarget);
-              keep.mutate(documentId);
+              keep.mutate({ documentId, sum });
             }}
             tabIndex={tabStops ? undefined : -1}
             type="button"
@@ -353,6 +375,11 @@ function ChangeComposer({
   const field = useRef<MentionFieldHandle | null>(null);
   const send = useKeyedWrite({
     inline: true,
+    // The issue the Change is written on, as Keep names it: the tree read and its views are held
+    // while the write is out and read once it settles, so the Change the read hangs under the
+    // decision is drawn as soon as the comment lands, and the decision says it was changed and
+    // leaves the review list (`decision-review.ts`).
+    issue: issueKey,
     // A write's label holds no markup: the reading list's `decision-heading-words`.
     label: () => `${CONTROL_LABELS.change_decision} ${name}`,
     method: "POST",
@@ -371,12 +398,8 @@ function ChangeComposer({
         },
         bounds
       ),
-    // The change is a comment of the issue's, and the comments read is what tells the page a
-    // decision was changed (`decision-review.ts`): read again, so the decision says so, leaves
-    // the review list and draws the change under it as soon as the comment lands.
     onSuccess: () => {
       setBody("");
-      void queryClient.invalidateQueries({ exact: true, queryKey: ["comments", issueKey] });
       onDone();
     },
     // A send Dispatch refused, or one the reader stopped, gives the words back to the draft: the
