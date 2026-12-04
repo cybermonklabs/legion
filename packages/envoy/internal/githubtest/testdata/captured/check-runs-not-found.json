@@ -1,0 +1,12 @@
+{
+  "status": 404,
+  "headers": {
+    "Content-Type": "application/json; charset=utf-8",
+    "X-Github-Api-Version-Selected": "2022-11-28"
+  },
+  "body": {
+    "documentation_url": "https://docs.github.com/rest/checks/runs#list-check-runs-for-a-git-reference",
+    "message": "Not Found",
+    "status": "404"
+  }
+}

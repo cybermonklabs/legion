@@ -5,6 +5,10 @@
 // close — is Server's; what the test proves stays in the test's own handler: its switch, its
 // default arm, and the state it keeps and reads. Unexpected is the default arm of a fake for
 // which any request it did not plan for is a failure.
+//
+// Fake is another thing: the fake GitHub of Dispatch's browser harness, which the harness's
+// launcher serves in its own process, seeded over HTTP by the harness's rows rather than by a Go
+// test's handler (fake.go).
 package githubtest
 
 import (
