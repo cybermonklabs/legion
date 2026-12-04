@@ -36,59 +36,59 @@ func (s *stalledScrape) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// stallScrape starts one scrape of registry and holds it at the decision counter's first series
-// line, once a first decision has made that series. It releases the scrape before the service's
-// own cleanup closes the service, which waits for every request.
-func stallScrape(t *testing.T, url string, registry *metrics.Registry) {
+// stallScrape waits for the first refusal to create the decision counter's series, then waits
+// for a scrape to reach its write of that series. Cleanup releases the write before the
+// service closes, so Close can wait for requests even if one is stuck recording a decision.
+func stallScrape(t *testing.T, server *testnats.Server, url string, registry *metrics.Registry) {
 	t.Helper()
-	requireRefusedAtOnce(t, url, "first")
-	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the first refusal recorded", func() bool {
-		return strings.Contains(scrape(t, registry), "broker_nats_callout_decisions_total{")
+	requireRefusedAtOnce(t, server, url, "first", noCredentialReason)
+	const decisionSeries = "broker_nats_callout_decisions_total"
+	testwait.Until(t, "the first refusal recorded in the decision counter", func() (string, bool) {
+		text := scrape(t, registry)
+		return text, strings.Contains(text, decisionSeries+"{")
 	})
-	stalled := &stalledScrape{writeGate: newWriteGate(), name: "broker_nats_callout_decisions_total", header: http.Header{}}
+	stalled := &stalledScrape{writeGate: newWriteGate(), name: decisionSeries, header: http.Header{}}
 	t.Cleanup(stalled.release)
 	go registry.Handler().ServeHTTP(stalled, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	stalled.awaitHeld(t, "the decision counter's series in the scrape")
 }
 
-// A scrape client that stops reading holds no decision slot. A request decided in a slot keeps it
-// until answer returns, and answer records the decision (Metrics.record) after it sends it; were
-// the registry to hold the decision counter's lock across its write to a scrape, as its handler
-// once did, a stopped scrape would hold every request recording behind it in its slot.
-// metrics.Registry.Handler renders the text under its locks and writes it holding none. With one
-// slot and a scrape stopped on the decision counter's line, a connection holding no credential is
-// refused in the slot, and a live session connecting after it must be admitted inside half a
-// second, with the replica then holding nothing.
+// A scrape client that stops reading must not hold a decision slot. The metrics handler once
+// held the decision counter's lock across its response write. That kept Metrics.record from
+// returning after a refusal, so answer could not release its slot even after sending the reply.
+// With one slot, the test waits for the scrape to block writing the counter's series. The hub
+// must then read another refusal, a live session must be admitted within half a second, and
+// the replica must return to holding nothing while the scrape is still blocked.
 func TestAStalledScrapeHoldsNoDecisionSlot(t *testing.T) {
-	// Not parallel: requireRefusedAtOnce, requireLiveAdmittedAtOnce and requireHoldsNothing each hold a step to 500 ms of wall-clock time.
+	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	url := testnats.StartWithCallout(t, keys)
+	server, url := startDebugCalloutServer(t, keys)
 	live := newSession(t, "ses_live", 15*time.Minute)
 	registry := metrics.New()
 	service := startTuned(t, url, keys, Deps{Introspect: introspector(live), Metrics: NewMetrics(registry)}, Decide, replicaSlots(1))
-	stallScrape(t, url, registry)
+	stallScrape(t, server, url, registry)
 
-	requireRefusedAtOnce(t, url, "second")
+	requireRefusedAtOnce(t, server, url, "second", noCredentialReason)
 	requireLiveAdmittedAtOnce(t, url, live, "a refusal recording behind the stopped scrape")
 	requireHoldsNothing(t, service)
 }
 
-// The same at the deployed number of slots: once concurrentDecisions requests were held recording
-// behind a stopped scrape, no caller, however live its credential, would be decided. More than
-// concurrentDecisions connections holding no credential are each refused at once in a slot while a
-// scrape is stopped on the decision counter's line, and then a live session is admitted inside half
-// a second, with the replica holding nothing.
+// At the deployed slot count, a scrape blocked writing the decision counter must not keep
+// requests from recording their decisions. The test waits for the scrape's write to stall,
+// then checks the hub reads each of concurrentDecisions+6 refusals. If each refusal kept its
+// slot, they would fill all the slots. A live admission within half a second and the wait for
+// empty counts and slots show the replica can still finish requests while the scrape is stuck.
 func TestAStalledScrapeHoldsNoneOfTheDeployedSlots(t *testing.T) {
-	// Not parallel: requireRefusedAtOnce, requireLiveAdmittedAtOnce and requireHoldsNothing each hold a step to 500 ms of wall-clock time, which parallel load breaks
+	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	url := testnats.StartWithCallout(t, keys)
+	server, url := startDebugCalloutServer(t, keys)
 	live := newSession(t, "ses_live", 15*time.Minute)
 	registry := metrics.New()
 	service := startService(t, url, keys, Deps{Introspect: introspector(live), Metrics: NewMetrics(registry)}, Decide)
-	stallScrape(t, url, registry)
+	stallScrape(t, server, url, registry)
 
 	for i := range concurrentDecisions + 6 {
-		requireRefusedAtOnce(t, url, fmt.Sprintf("#%d", i+1))
+		requireRefusedAtOnce(t, server, url, fmt.Sprintf("#%d", i+1), noCredentialReason)
 	}
 	requireLiveAdmittedAtOnce(t, url, live, "refusals recording behind the stopped scrape")
 	requireHoldsNothing(t, service)
