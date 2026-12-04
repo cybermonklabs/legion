@@ -1,4 +1,5 @@
 -- 20261124134448_outbox_role_copy_expiries.up.sql
+-- replaces: 20261124134448_outbox_role_copy_expiries.up.sql sha256:36341722f4f3397ac615f083570bdf3a5c3ca5121ee546f7b4001ef220138233
 --
 -- The copies the outbox kept on a role's kept lane whose hour ended with no session taking them
 -- (internal/dispatch/outbox/role_expiry.go): one row per (event, role, keep_attempt), written when
@@ -39,7 +40,28 @@
 --
 -- Three new tables and their indexes: nothing existing is read, locked or rewritten here, and the
 -- release before this one neither reads nor writes any of them, which is what a rolling update
--- requires of a migration (cmd/dispatch/README.md, "Database migrations").
+-- requires of a migration (`internal/dispatch/store/README.md`).
+--
+-- `readKeptExpiries` in `internal/dispatch/outbox/role_expiry_notices.go` consumes the notices;
+-- `keepExpiredCopiesAgain` in `internal/dispatch/outbox/role_expiry.go` handles the next keep.
+-- `postUndeliveredNotes` is in `internal/dispatch/outbox/role_undelivered_notes.go`.
+-- `outbox_role_undelivered_notes` also has a non-partial index on the issue, role and window. No
+-- statement names another table, so the plain `create table` and `create index` statements lock
+-- only the new tables, and the census answers `0`.
+--
+-- The previous release reads no notices. Those the listeners store meanwhile remain in the stream;
+-- the first process of the release that shipped this migration reads from its first notice, so a
+-- notice stored under the earlier release is acted on if the stream still holds it.
+--
+-- Before rolling back past `20261124134448_outbox_role_copy_expiries`, run this query and roll back
+-- only when it answers `0`, or let the outbox drain both tables first:
+--
+--     select
+--       (select count(*) from outbox_role_copy_expiries where settled_at is null)
+--       + (select count(*) from outbox_role_undelivered_notes where posted_at is null);
+--
+-- The release before this one has no expiry pass: an unsettled row is an event neither kept again
+-- nor recorded undelivered, and an unposted note is a message nobody posts.
 create table outbox_role_copy_expiries (
     event_id bigint not null,
     role text not null,

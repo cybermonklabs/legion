@@ -25,22 +25,16 @@ const MaintenanceSweepInterval = time.Minute
 // new name would not.
 const maintenanceLease = "suggestion-outcomes"
 
-// RunMaintenanceSweep deletes every Idempotency-Key past its window (sweepRequestKeys) and every
-// spent DPoP proof past its acceptance window (store.DPoPProofs.Sweep), ends every answer run
-// past its window that stored no terminal event and deletes every run past its TTL
-// (sweepGoingRequests), deletes the oldest search records past their 90 days with their opened
-// hits, at most 1,000 a pass (sweepSearchRecords), and then sends every delivery a process that
-// died left owed (resumeDeliveries, the server's resumeOwedDeliveries). resumeDeliveries is nil
-// where nothing delivers. It stops when ctx is done.
+// RunMaintenanceSweep removes request keys past contracts.IdempotencyKeyTTL (sweepRequestKeys)
+// and spent DPoP proofs past their acceptance window (store.DPoPProofs.Sweep). It finishes
+// expired answer runs with no terminal event and removes runs past their TTL (sweepGoingRequests).
+// It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
+// with their opened hits (sweepSearchRecords), and calls resumeDeliveries for deliveries a
+// dead process left owed (resumeOwedDeliveries). A nil callback skips that step.
 //
-// It is a timer and not a woken loop (duty.RunWoken), the shape every other sweep of this server
-// took, because no commit announces any of its work: a key and a proof record pass their windows
-// by the clock alone, an answer run passes its ends_at and a search record its 90 days by the
-// clock too, and a delivery is owed because the process that claimed it died, which commits
-// nothing for a notification to carry.
-// They share one loop rather than taking one each: a loop of its own would need a lease
-// connection of its own (store.LeasePoolSize, whose headroom is zero) for statements that cost
-// milliseconds.
+// No commit announces the passage of a deadline or the death of the process holding a delivery,
+// so the work needs a timer. The sweeps share one timer and lease connection because a separate
+// leased loop for each would need another connection and store.LeasePoolSize has no spare slots.
 //
 // Each pass runs under maintenanceLease for one interval, so one process sweeps per interval
 // however many serve the database and a second process's tick, which falls between the first's

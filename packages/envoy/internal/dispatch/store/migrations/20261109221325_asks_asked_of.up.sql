@@ -1,3 +1,5 @@
+-- replaces: 20261109221325_asks_asked_of.up.sql sha256:c26d748a984cdfb776d679d451969809e841f0371814d7f7803d8db93d433116
+--
 -- 20261109221325_asks_asked_of.up.sql — the person an ask waits on, and who handed it to them.
 --
 --   asked_of     the canonical login (model.CanonicalLogin: lower case, trimmed) of the person
@@ -22,7 +24,7 @@
 -- that write alone. One statement adds all three, so a write of asks waits for one lock and not
 -- for three. The release before this one neither reads nor writes them and names its columns in
 -- every insert of an ask (api/asks.go), so it keeps opening and editing asks against this schema
--- while it still serves (cmd/dispatch/README.md, "Database migrations").
+-- while it still serves (`internal/dispatch/store/README.md`).
 --
 -- asked_of_at is timestamptz, so the census's catalog-only exemption, which covers a nullable
 -- text column alone (internal/pgmigrate/exempt.go, catalogOnlyAlterTable), does not cover this

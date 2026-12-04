@@ -1,16 +1,56 @@
--- 0120_artifact_reviews_event_seq.up.sql
--- The sequence of the artifact.approved or artifact.changes_requested event each review appended on
--- its document's owner (its issue, else the document). The owner's row lock orders those events as
--- they commit, so the sequence places a review among its issue's other events where created_at, the
--- transaction's start, cannot: a review whose transaction began before another event's and committed
--- after it has the later sequence and the earlier time. The approval read returns it as `seq`, by
--- which a reader orders a review against the issue's other events. Null for a review recorded
--- before this column, and nullable, so the release before it keeps inserting reviews without it. The
--- column and its check are two statements: an inline check is validated at once, which reads every
--- row of the table under its ACCESS EXCLUSIVE lock, while `not valid` writes the catalog alone and
--- still refuses every row written or updated after it, which is the rule for a constraint a
--- migration adds to a table that already has rows (packages/envoy/cmd/dispatch/README.md). No
+-- replaces: 0120_artifact_reviews_event_seq.up.sql sha256:caa930d238acd26dc8545436f4ce2d5c77869382c8dd973e3a0c583413b717d8
+--
+-- 0120_artifact_reviews_event_seq.up.sql The sequence of the artifact.approved or
+-- artifact.changes_requested event each review appended on its document's owner (its issue, else
+-- the document). The owner's row lock orders those events as they commit, so the sequence places
+-- a review among its issue's other events where created_at, the transaction's start, cannot: a
+-- review whose transaction began before another event's and committed after it has the later
+-- sequence and the earlier time. The approval read returns it as `seq`, by which a reader orders
+-- a review against the issue's other events. Null for a review recorded before this column, and
+-- nullable, so the release before it keeps inserting reviews without it. The column and its check
+-- are two statements: an inline check is validated at once, which reads every row of the table
+-- under its ACCESS EXCLUSIVE lock, while `not valid` writes the catalog alone and still refuses
+-- every row written or updated after it, which is the rule for a constraint a migration adds to a
+-- table that already has rows (`internal/dispatch/store/README.md`). No
 -- release validates it: every row below it carries no sequence at all.
+--
+-- `docs.QueueReview` and `docs.Ledger.QueueReview` record `artifact_reviews.event_seq` in the
+-- transaction that appends the review event. Adding the nullable column with no default was a
+-- catalog change reported to take milliseconds once locked; the index build can hold the lock for
+-- longer. The separate constraint checks `event_seq > 0`.
+--
+-- `artifact_reviews_by_artifact_event_seq` is on `(artifact_id, event_seq desc nulls last,
+-- created_at desc, id desc)`, in `docs.ReviewOrder` per document, so `docs.LatestApprovedReview`
+-- and `docs.latestReviewBy` can get the first matching index entry. This unmarked migration runs in
+-- a single transaction (`internal/pgmigrate`, `pgmigrate.Exec`). The build adds no table lock; it
+-- holds the `ACCESS EXCLUSIVE` lock while it reads the rows, which the pre-deploy census holds to
+-- `pgmigrate.CensusTableLimit` (1 GiB). Its row-count query answers `0`: nothing is refused or
+-- rewritten. `artifact_reviews_by_artifact` (`0014`, `created_at desc, id desc`) remains for the
+-- earlier release.
+--
+-- During the roll, and during any image rollback, a review written by the earlier release without
+-- `event_seq` would have ranked below even older sequenced reviews: an approval would read as the
+-- changes requested before it, or a changes request would be overridden by the approval before
+-- it. The rolling rule in `internal/dispatch/store/README.md` permits a
+-- trigger. The `artifact_reviews_event_seq` constraint trigger runs at commit, after the event
+-- append; it gives an unsequenced review the sequence of the `artifact.*` event its own
+-- transaction appended for its type, document and version. The owner lock keeps those events
+-- newest on that owner until commit. `artifact_reviews_own_row` uses `pg_xact_status` and the
+-- event's `xmin` to recognize the transaction or its subtransactions, so an event written in a
+-- savepoint counts and one in another transaction with the same `now()` does not. Except for
+-- inserts with no matching event, an unsequenced review therefore predates `0120`; its `ACCESS
+-- EXCLUSIVE` lock waits for transactions that already inserted a review.
+--
+-- The trigger adds no second table lock. A trigger on `events` would need its `SHARE ROW EXCLUSIVE`
+-- while holding `artifact_reviews`, against a carried approval that appended an event and then
+-- waits to insert a review. The pre-deploy census checks touched existing tables against its size
+-- limit.
+--
+-- `0120` is additive — a nullable column, a `not valid` check, an index and a trigger — so a
+-- rollback past it was an image rollback alone, with no schema to restore or backup needed for this
+-- migration. The trigger supplies the preceding release's review sequence. The Compose
+-- auto-deployer is the exception: `deploy/scripts/autodeploy.sh` refuses to start the previous tag
+-- if the applied migration set has changed, and recovery there is forward.
 alter table artifact_reviews add column event_seq bigint;
 alter table artifact_reviews add constraint artifact_reviews_event_seq_positive check (event_seq > 0) not valid;
 

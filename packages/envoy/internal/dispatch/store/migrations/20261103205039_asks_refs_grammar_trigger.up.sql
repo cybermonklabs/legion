@@ -1,4 +1,5 @@
 -- 20261103205039_asks_refs_grammar_trigger.up.sql
+-- replaces: 20261103205039_asks_refs_grammar_trigger.up.sql sha256:8193f3bc1eb114d1dfa583c5703046d50f4cc07b272e1fdc33bd66a2f2a40871
 -- An ask any build writes is owed an index with the whole grammar (20261103205037's
 -- refs_grammar_owed) on every write of what the index reads, as the comments trigger before it is
 -- and for the same reason: no SQL predicate finds a bare issue key, a `#id` or a short id. What
@@ -22,6 +23,26 @@
 -- triggers for the reason the pair above is.
 -- All four ride in one migration: they are triggers of one table, so one transaction holds asks'
 -- lock once (0124's precedent, whose rule is one table's lock per migration).
+--
+-- Migrations `20261103205038_comments_refs_grammar_trigger`,
+-- `20261103205039_asks_refs_grammar_trigger`, `20261103205040_messages_refs_grammar_trigger` and
+-- `20261103205041_artifact_versions_refs_grammar_trigger` attach the functions from
+-- `20261103205037`. The `0122`–`0125` precedent gives each a separate transaction and one `SHARE
+-- ROW EXCLUSIVE` table lock: ordinary reads continue while writes on that table wait.
+--
+-- Like the grammar comment trigger, the ask trigger owes qualifying writes without matching text
+-- with `like '%#b-%'`, the filter `0123`–`0125` used. `0122` set the precedent of owing every
+-- Markdown version. If the fields it reads do not change, the text cites the same targets.
+--
+-- An ask is owed on insert or when an update changes `question`, `block_artifact_id`,
+-- `artifact_id`, `issue_key` or the `artifact_id` of its `anchor`. The scope pair watches gains or
+-- changes to `block_id` or `block_artifact_id`. It also owes the document the block left when
+-- `block_artifact_id` changes.
+--
+-- The release that shipped these migrations settled the source's own row in the write's transaction
+-- (`refs.replaceRefs`), so only earlier builds left that source row owed. A scope row is separate.
+--
+-- These migrations touch no stored row; each census answers `0`.
 create trigger asks_refs_grammar_owed_insert after insert on asks
   for each row execute function refs_grammar_owe('ask');
 create trigger asks_refs_grammar_owed_update

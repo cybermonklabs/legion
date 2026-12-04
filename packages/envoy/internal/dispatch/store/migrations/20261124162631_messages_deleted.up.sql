@@ -1,4 +1,6 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261124162631_messages_deleted.up.sql sha256:7fa1a62eded79dcbd2bd70ce751cc8fd39bb2429093f15ee4fa0e61538d7ba74
+--
 -- 20261124162631_messages_deleted.up.sql: the index of the deleted messages, through which a
 -- keyword search at a cut leaves out a deleted issue message without reading the message's row,
 -- built concurrently.
@@ -18,11 +20,11 @@
 --
 -- What it costs at boot. Dispatch applies its migrations before it serves, and the deployment
 -- runs one replica under a Kubernetes Deployment's `strategy: Recreate`
--- (packages/envoy/infra/README.md). So the build's time is downtime. The build reads the heap of
--- messages twice. On the measured copy the heap was 27 MB, and one read of it for this predicate
--- took 0.03 s. Inserting a new message adds no index entry. A delete adds one and already changes
--- the message's indexed search vector. This index does not prevent heap-only updates that leave
--- id and deleted_at unchanged.
+-- (packages/envoy/infra/README.md). So the build's time is downtime.
+-- The build reads the heap of messages twice. On the measured copy the heap was 27 MB, and one
+-- read of it for this predicate took 0.03 s. Inserting a new message adds no index entry. A
+-- delete adds one and already changes the message's indexed search vector. This index does not
+-- prevent heap-only updates that leave id and deleted_at unchanged.
 --
 -- Why it is built concurrently. A plain build takes SHARE on messages for one read of the table,
 -- which blocks every write of a message, a direct message's included. A migration whose first line

@@ -1,4 +1,5 @@
 -- 20261130131123_pull_request_reads_owed.up.sql
+-- replaces: 20261130131123_pull_request_reads_owed.up.sql sha256:080f34d75cf8a42541b5b57aa45bfa943107a02159d9ed961a055e2607246de9
 --
 -- The pull requests owed a read of GitHub: each one whose stored copy a read of GitHub has not yet
 -- answered for.
@@ -24,8 +25,8 @@
 -- A new table and the sequence of its revision, which name no other: the transaction locks only
 -- them, which no other session can reach before the commit, and nothing existing is read, locked
 -- or rewritten. The release before this migration neither reads nor writes them, so it rolls
--- beside this one (cmd/dispatch/README.md, "Database migrations"). The census answers 0. Rolling
--- back past it is an image rollback alone.
+-- beside this one (`internal/dispatch/store/README.md`). The census
+-- answers 0. Rolling back past it is an image rollback alone.
 create table pull_request_reads_owed (
     repo text not null,
     number integer not null,

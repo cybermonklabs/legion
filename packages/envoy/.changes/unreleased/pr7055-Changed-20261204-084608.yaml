@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  Each Dispatch migration's note is now in the header comment of its own `.up.sql`, the
+  migration runner's rules are the package documentation of `internal/pgmigrate`, and Dispatch's
+  own rules for a migration under a rolling release are in `internal/dispatch/store/README.md`.
+  Every migration whose header changed carries the `-- replaces:` line naming its previous text,
+  so a database that applied the previous text boots on this release, and the release before boots
+  on a database this release migrated forward. As for any migration edited in place, the release
+  before refuses a database that a build of this release created from empty: reset such a
+  development or preview database (`go doc ./internal/pgmigrate`, "Limits of identity checking
+  and the versions command").
+
+  The Dispatch server README keeps the server's guide index and test commands. The census and
+  credential guides are site pages. The code defines the access log's fields, the element
+  weights, and the API's refusal codes. Each background loop's start in `cmd/dispatch` states its class.
+time: 2026-12-04T08:46:08Z
+custom:
+    Issue: pr7055

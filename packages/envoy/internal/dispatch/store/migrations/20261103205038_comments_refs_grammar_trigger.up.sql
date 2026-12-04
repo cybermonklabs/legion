@@ -1,4 +1,5 @@
 -- 20261103205038_comments_refs_grammar_trigger.up.sql
+-- replaces: 20261103205038_comments_refs_grammar_trigger.up.sql sha256:a1a972ac150c7936ec33722e1569e086220c5a30a14bc34068fbe3b9e7dfb010
 -- A comment any build writes is owed an index with the whole grammar (20261103205037's
 -- refs_grammar_owed). It enqueues on every write of what the index reads, whatever that text
 -- says: no cheap SQL predicate finds a bare issue key, a `#id` or a short id, which is what 0123's
@@ -19,6 +20,19 @@
 -- only that part of it is compared. The insert is a trigger of its own because a WHEN clause of an
 -- insert trigger may not name OLD.
 -- Its own migration, so the transaction holds comments' lock alone (0123's precedent).
+--
+-- Migrations `20261103205038_comments_refs_grammar_trigger`,
+-- `20261103205039_asks_refs_grammar_trigger`, `20261103205040_messages_refs_grammar_trigger` and
+-- `20261103205041_artifact_versions_refs_grammar_trigger` attach the functions from
+-- `20261103205037`. The `0122`–`0125` precedent gives each a separate transaction and one `SHARE
+-- ROW EXCLUSIVE` table lock: ordinary reads continue while writes on that table wait.
+--
+-- A comment is owed on insert or when an update changes `body`, `reply_to`, `artifact_id`,
+-- `ask_id`, `issue_key` or the `artifact_id` of its `anchor`. If the text and its scope fields do
+-- not change, it cites the same targets. The `0124` and `0125` triggers used the same old lexical
+-- filter as `0123`.
+--
+-- These migrations touch no stored row; each census answers `0`.
 create trigger comments_refs_grammar_owed_insert after insert on comments
   for each row execute function refs_grammar_owe('comment');
 create trigger comments_refs_grammar_owed_update

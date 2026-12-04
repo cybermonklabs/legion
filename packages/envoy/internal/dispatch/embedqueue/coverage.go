@@ -614,8 +614,8 @@ func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 	return steps, nil
 }
 
-// runCoverage runs Cover once at start, and the identity steps and the step that records issue
-// sources (recordIssueSources) every identityRecheckInterval (jittered) after it, for as long as
+// runCoverage runs the coverage pass (Cover) once at start, then repeats the identity and
+// recordIssueSources steps after each duty.Jittered(identityRecheckInterval) wait, for as long as
 // the process runs. Writes reach the queue through their triggers in their own transactions, so
 // the rest of the pass - what no trigger saw - has nothing new to find until the next boot.
 //

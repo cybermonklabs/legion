@@ -1,4 +1,5 @@
 -- 20261117025906_refs_forms_delete_trigger.up.sql
+-- replaces: 20261117025906_refs_forms_delete_trigger.up.sql sha256:d39092aeb5aab1cab0cdb8c07d0ba96b3d8220f4c305657bea339bb08e0ac913
 -- Every delete from refs owes refs_forms_owed (20261117025900) each source whose edges it deleted.
 -- An older build deletes the edges of the forms that migration names whenever it re-indexes a text
 -- with the grammar it knows, and not every such re-index is a write of the source row the four
@@ -36,6 +37,9 @@
 -- reads the id before the cast, so such a row is passed over rather than refused.
 -- Its own migration, so the transaction holds refs' lock alone, for milliseconds (0153's
 -- precedent).
+--
+-- The statement trigger calls `refs_forms_owe_deleted`. This migration touches no stored row; its
+-- census answers `0`.
 create or replace function refs_forms_owe_deleted() returns trigger language plpgsql as $$
 begin
   insert into refs_forms_owed (kind, id)

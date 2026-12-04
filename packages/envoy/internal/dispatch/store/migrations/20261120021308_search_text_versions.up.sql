@@ -1,4 +1,5 @@
 -- 20261120021308_search_text_versions.up.sql
+-- replaces: 20261120021308_search_text_versions.up.sql sha256:ad5ac646b29f2e935d80f59ae7e5806b253a2ab54f537925a905e1f5651a4546
 --
 -- One row per version of the text keyword search reads of an issue, a comment, an issue message
 -- or an ask, so a search can be answered as that text stood at a past time. A version starts at
@@ -61,10 +62,34 @@
 -- but one the census exempts, and a change to its shape is a new table the fill writes again.
 --
 -- New tables nothing before this release names: the release before this one neither reads nor
--- writes them, so the two roll side by side (cmd/dispatch/README.md, "Database migrations"), and
--- the census answers 0 because the tables hold no row at this schema. Rolling back past it is an
--- image rollback alone. The identifier is the UTC moment this file was created, as every
--- migration past the numbered series is named.
+-- writes them, so the two roll side by side
+-- (`internal/dispatch/store/README.md`), and the census answers 0
+-- because the tables hold no row at this schema. Rolling back past it is an image rollback alone.
+-- The identifier is the UTC moment this file was created, as every migration past the numbered
+-- series is named.
+--
+-- `search_text_versions_item_start` keys `(kind, id, started_at)`. The migration locks only the
+-- new relations it creates. At those production counts the keyed copy took 2,134 MB; both
+-- measurements were about 2 GB.
+--
+-- The cursor row's `rules` holds the lowest version of the event rules that wrote the rows up to
+-- the cursor. Each fill batch keeps the lower of its own and the stored version, so a newer build
+-- that takes the hold after an older one does not hide the older one's events.
+-- Version 2 adds `message.edited`, `comment.deleted` and `message.deleted`, and reads a cut post
+-- body from `post_body_history`. A version 1 fill during the roll skips those events and may read
+-- a cut body from a post row changed by a later edit or delete; its batch lowers `rules` to 1.
+--
+-- Version 2's `rereadBatch` runs before advancing a cursor whose `rules` is below 2, in bounded
+-- batches after the pause and before the rest. Its reads use `events_post_text_changes`
+-- (`20261121160853_events_post_text_changes`) to scan text-change events through the end of the
+-- log under the batch's statement time bound. It decides newly supported events through the
+-- cursor against each post's version just before the event, writing a new version unless the
+-- table already has it. For a post with a later edit or delete, the re-read also updates a cut-body
+-- version read from a source other than the history when the newer rules decide it differently.
+-- The last batch alone raises `rules` to 2. A stopped re-read or a later batch that lowers `rules`
+-- makes the next version 2 re-read start from the first event without inserting versions twice.
+-- The release with version 2 introduced the three event types; reading them through the cursor
+-- misses none of the events earlier fill rules skipped.
 create table search_text_versions (
     kind text not null check (kind in ('issue', 'comment', 'message', 'ask')),
     id text not null,

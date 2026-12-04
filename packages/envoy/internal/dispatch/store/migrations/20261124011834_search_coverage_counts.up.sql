@@ -1,3 +1,5 @@
+-- replaces: 20261124011834_search_coverage_counts.up.sql sha256:1ad2985d28064e25036cc5eac65f44f81689fa35b668e43824d7b13484b7dc4a
+--
 -- 20261124011834_search_coverage_counts.up.sql — the counts GET /api/v1/search/coverage reads,
 -- kept by triggers on the tables they count.
 --
@@ -145,6 +147,14 @@
 -- tables, and the triggers are the database's, so its writes keep the counts as well. Rolled back
 -- past this release, the triggers stay and keep writing delta rows that no process folds, a few
 -- for each write statement, until a release with the counts loop runs again.
+--
+-- The delta table sets `autovacuum_vacuum_threshold = 10000`. Two partial indexes on
+-- `search_coverage_issues` serve the oldest-lacking-issue read.
+--
+-- The runner tries up to three times, pausing for two seconds and then four seconds, with no
+-- migration locks held during either pause. A failed attempt is safe to retry because its whole
+-- transaction rolled back. An uncancellable holder that outlasts every first-lock attempt still
+-- fails boot.
 set local lock_timeout = '500ms';
 
 create table public.search_coverage_counts (

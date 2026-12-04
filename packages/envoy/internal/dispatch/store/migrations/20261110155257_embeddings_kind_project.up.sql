@@ -1,16 +1,17 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261110155257_embeddings_kind_project.up.sql sha256:526e0a99cc439ef18ec291a9668a4053a3ff5e6fa4cb2d80ef87888ed29044e9
+--
 -- 20261110155257_embeddings_kind_project.up.sql — the index a project-scoped meaning arm reads,
 -- built concurrently.
 --
 -- It is 20261109120000's index, taken out of that migration. There it stood inside the
 -- migration's own transaction, under the ACCESS EXCLUSIVE lock that migration's ALTER takes and
--- holds to its commit, so every reader and writer of embeddings waited out a build over every
--- row of the table - 1,107,674 of them on the load-test deployment, where the deployment's own
--- build of this index is what 20261109120000's four measured plans were taken on. The
--- pre-deploy census refuses that too: a migration touching a table over
--- pgmigrate.CensusTableLimit (1 GiB) is refused unless it is exempt (pgmigrate/census.go,
--- censusTable)
--- and a census that refuses fails the deploy (cmd/dispatch/README.md, "Database migrations").
+-- holds to its commit, so every reader and writer of embeddings waited out a build over every row
+-- of the table - 1,107,674 of them on the load-test deployment, where the deployment's own build
+-- of this index is what 20261109120000's four measured plans were taken on. The pre-deploy census
+-- refuses that too: a migration touching a table over pgmigrate.CensusTableLimit (1 GiB) is
+-- refused unless it is exempt (pgmigrate/census.go, censusTable) and a census that refuses fails
+-- the deploy (`internal/dispatch/store/README.md`).
 --
 -- Apart, each half is exempt. ADD COLUMN of a nullable text with no default is a catalog-only
 -- ALTER (pgmigrate/exempt.go, catalogOnlyAlterTable), and a migration whose first line is
@@ -21,14 +22,14 @@
 -- which no ordinary read or write of the table waits on; what it costs instead is two passes
 -- over the table and a wait for every older snapshot between them.
 --
--- The version is this file's own creation time, as every version added since the numbered set
--- is (store/README.md), so it sorts above 20261109120100's cursor row and 20261110064913's
--- label trigger rather than between them. Nothing of the fill reads this index: the cursor is a
--- one-row table of its own, the label trigger reads the row being inserted, and the pass walks
--- embeddings_pkey by keyset (store/embedding_project_key_fill.go). Boot applies every version
--- schema_migrations lacks in version order, so a database that took the earlier shape of
--- 20261109120000, with the index built inside it, already holds a valid index of this name and
--- IF NOT EXISTS skips the build there.
+-- The version is this file's own creation time, as every version added since the numbered set is
+-- (`internal/dispatch/store/README.md`), so it sorts above 20261109120100's cursor row and
+-- 20261110064913's label trigger rather than between them. Nothing of the fill reads this index:
+-- the cursor is a one-row table of its own, the label trigger reads the row being inserted, and
+-- the pass walks embeddings_pkey by keyset (store/embedding_project_key_fill.go). Boot applies
+-- every version schema_migrations lacks in version order, so a database that took the earlier
+-- shape of 20261109120000, with the index built inside it, already holds a valid index of this
+-- name and IF NOT EXISTS skips the build there.
 --
 -- (kind, project_key) and in that order, because every arm names its kind as a literal and the
 -- project as $2, so one kind's rows of one project are a contiguous range of it. A btree, not

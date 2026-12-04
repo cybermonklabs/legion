@@ -1,3 +1,5 @@
+-- replaces: 0129_document_edit_notices.up.sql sha256:df5ab374696779217dcfe5d2317225e0482d798524406a07ed524769f5ff6656
+--
 -- A person's pending edit notice, one row per document. When a person's browser edit
 -- settles into a version, the settlement opens this row, or moves it on, in its own transaction
 -- (docs.recordEditNotice): from_version is the version before the first person's version of the
@@ -16,14 +18,19 @@
 --
 -- A new table: no existing row is read or rewritten, and the release before this one neither
 -- reads nor writes it. It is not lock-free, though: the foreign key takes ShareRowExclusiveLock
--- on artifacts for the length of the migration, which holds off writes to artifacts (an
--- outside reviewer of #2137 measured about 11 ms for the table alone). The migration is one
--- transaction, so that lock is still held while the alter below waits for ACCESS EXCLUSIVE on
+-- on artifacts for the length of the migration, which holds off writes to artifacts (an outside
+-- reviewer of #2137 measured about 11 ms for the table alone). The migration is one transaction,
+-- so that lock is still held while the alter below waits for ACCESS EXCLUSIVE on
 -- doc_settlements_pending, which every document append writes: a long transaction holding that
--- table can hold artifacts writes and every append behind it for up to pgmigrate.LockTimeout's
--- five seconds, after which the migration fails the boot. The foreign key's on
--- delete cascade keeps that release's artifact deletes working: a deleted document takes its
--- pending notice with it.
+-- table can hold artifacts writes and every append behind it for up to pgmigrate.LockTimeout,
+-- after which the migration fails the boot. The foreign key's on delete cascade keeps that
+-- release's artifact deletes working: a deleted document takes its pending notice with it.
+--
+-- A settlement of a closed issue's document opens no `document_edit_notices` row, and when it
+-- writes a version it deletes the document's row, so neither a reopen inside the quiet time nor the
+-- first notice after the reopen reports the edits it saved (`docs/settlement.go`). The migration
+-- also adds nullable `doc_settlements_pending.last_person`, the known latest person sender of the
+-- pending edits. Its census answers `0`.
 create table document_edit_notices (
   artifact_id uuid primary key references artifacts(id) on delete cascade,
   from_version integer not null,

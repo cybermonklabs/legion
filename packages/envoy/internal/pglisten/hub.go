@@ -9,26 +9,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Hub is a process's one shared LISTEN connection: a subsystem that learns of another process's
-// work through a NOTIFY channel registers that channel here, and one Listener carries every
-// channel registered. In envoy-dispatch the document rooms' room sync registers on it
-// (internal/dispatch/docs, RegisterRoomSync) and so does every change-driven background loop
-// cmd/dispatch starts - the embedding queue, the reference excerpts, the edit notices, the
-// suggestion outcomes and the delivery settings - each of which waits on a Wake. The delivery
-// hub, the event stream relay (internal/dispatch/api) and the events outbox
-// (internal/dispatch/outbox) still hold a Listener of their own each, since each starts and
-// stops that listener with its own run loop.
-// Every subsystem given a Listener of its own holds one more connection for the life of the
-// process, one fewer for everything else on the database; and the hub's connection is also what
-// other processes read to learn which processes are listening (the caller names it through Dial),
-// which only one connection per process can answer.
-//
-// Postgres does not replay a notification sent while nothing listened, so every Wake is signalled
-// and every OnConnected callback runs after each successful LISTEN, the first one included: a
-// subscriber catches up there what it missed while the hub had no connection (the redial backoff,
-// RedialBackoff). A subscriber therefore needs no timer of its own for an outage, and must not
-// gate its own start on the hub - a loop runs its boot pass whether or not the hub has connected
-// yet, and the signal after the first LISTEN costs it one more pass at most.
+// Hub multiplexes a process's registered channels on one Listener, so subsystems share one held
+// connection rather than taking one each, and the hub's connection serves as the process's
+// membership for other processes on the database. Callers register Wake to read their work on
+// their own goroutine or Handle to receive notification payloads. Postgres does not replay a
+// notification sent while nothing listened, so every Wake is signalled and every OnConnected
+// callback runs after each successful LISTEN, the first included.
+// A woken loop can run its first pass before LISTEN succeeds and keep using its due-time timers
+// while the connection is down.
 //
 // Every registration - Handle, Wake, OnConnected, OnDisconnected - happens before Run is called.
 // One made after Run has started panics: the channels a Listener names are fixed when it dials,

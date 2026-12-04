@@ -1,4 +1,5 @@
 -- 20261028195714_doc_compaction_owed.up.sql
+-- replaces: 20261028195714_doc_compaction_owed.up.sql sha256:276e01939b3d591692c8aaadd88bf98cda4d2d68c3f0a8009df421ded7382f52
 -- INFRA-593: the documents with rows a compaction could fold, one row each, so the hourly
 -- compaction sweep (docs.Service.compactionSweepPass) reads only them. Listing them from
 -- doc_updates itself reads at least one entry per document every hour, by its heap or its primary
@@ -22,6 +23,8 @@
 -- The release before this one neither reads nor writes the table. A document that only that release
 -- appends to during the roll, after the backfill, is not named here; the new release's compaction
 -- queue compacts it on its next append or load, and that append names it.
+--
+-- The migration refuses and rewrites no existing row; its census answers `0`.
 create table doc_compaction_owed (
   artifact_id uuid primary key
 );

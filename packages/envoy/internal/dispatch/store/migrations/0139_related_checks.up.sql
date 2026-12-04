@@ -1,4 +1,5 @@
 -- 0139_related_checks.up.sql
+-- replaces: 0139_related_checks.up.sql sha256:553125f4eb1774e4cccc4be19b60f40dca57bb6f6894b41959b3d3a79854e2d8
 -- The related-item check that runs on every issue create, ask and new decision block
 -- searches by meaning first and by the project's rarest words, and says what it did. These tables
 -- record each check, so how often it completed, how long it took and why it was not made can be
@@ -7,6 +8,25 @@
 -- One row per check of an issue, an ask or a decision block added by a document edit, written by
 -- the check itself (api's related check) under its own short context once it has answered, so a
 -- check that ran out of time is recorded too. The no-write related route checks without recording.
+--
+-- `related_checks` records the project's check source and actor, outcome (`found`, `none` or
+-- `not_made`), search type (`meaning_and_keywords` or `keywords_only`, null when not made), the
+-- reason it did not run or used keywords alone, the chosen lexemes, keyword, meaning and total
+-- milliseconds, and the number of results. `timeout` means the check ran out of its own allowance.
+-- `cancelled` means its enclosing request ended first: for example, the client left a write without
+-- an `Idempotency-Key`, or the keyed run reached its ten-minute bound.
+--
+-- `search_term_stats` counts a project's searchable items containing each lexeme, and
+-- `search_term_totals` records the number of searchable items and when they were counted. The
+-- release that added these tables rebuilt a project's statistics at boot and every ten minutes.
+-- `20261101182508_search_term_queue` through `20261101182522_search_term_queue_triggers` let later
+-- passes apply queued changes, rebuilding in full when no usable snapshot exists. The check reads
+-- the statistics; when no totals row exists it can start a refresh (`api.ensureSearchTermStats`).
+--
+-- Each row references its project with `on delete cascade`; a check also cascades from its issue,
+-- document or ask. The tables are new, so the migration refuses and rewrites no row and its census
+-- answers `0`. Its foreign keys take the referenced tables' locks for milliseconds, as `0070`'s
+-- did.
 create table related_checks (
   id uuid primary key default gen_random_uuid(),
   created_at timestamptz not null default now(),

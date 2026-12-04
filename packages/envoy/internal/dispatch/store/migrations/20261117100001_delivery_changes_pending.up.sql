@@ -1,4 +1,5 @@
 -- 20261117100001_delivery_changes_pending.up.sql
+-- replaces: 20261117100001_delivery_changes_pending.up.sql sha256:5d1762be7f6724a7c7c034817cb3b6f0310984613ab021f990e3a8680757641c
 --
 -- The delivery change log admits the five kinds of the eval and Legion tables, and gains the
 -- outbox those tables' triggers record their changes in (dispatch://INFRA-2915,
@@ -85,6 +86,11 @@
 -- migration locks
 -- delivery_changes alone, for milliseconds (0073's reason): the outbox and the two functions are
 -- new, and creating them locks no table that exists. It reads no row, and the census answers 0.
+--
+-- The three eval kinds have triggers added by later migrations. The two statements dropping and
+-- adding `delivery_changes_kind_check` run in one transaction, so other writers never see a missing
+-- check. The tables' trigger functions call `delivery_change_log_pending`, which returns the
+-- pending row's id as a `bigint`.
 alter table delivery_changes drop constraint delivery_changes_kind_check;
 alter table delivery_changes add constraint delivery_changes_kind_check check (
   kind in ('pull_request', 'run', 'run_job', 'session_group', 'settings', 'issue_facts',

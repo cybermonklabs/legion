@@ -537,8 +537,8 @@ func inboxDismissSeenByRow(
 // readInboxDismissSeenEntry reads one row's entry into the shape its kind takes. A member that
 // shape does not declare is ignored, as decodeJSON ignores one in the body around it: a page of
 // a newer build may carry a member of its own in what it drew, and a release rolls with that
-// page's requests reaching this build (packages/envoy/cmd/dispatch/README.md, "Two builds at
-// once"). What still refuses an entry of the other kind is the caller's own read of what the
+// page's requests reaching this build (docs/site/src/content/docs/dispatch/server/processes.md,
+// "Two builds at once"). What still refuses an entry of the other kind is the caller's own read of what the
 // shape took: a Reply row's entry is refused where it carries no version, and an Agent row's
 // where it carries no newest_reply or no unread_replies (readInboxDismissSeen), and an entry of
 // the other kind carries none of them, whatever else it holds. takes is what this kind carries,

@@ -1,17 +1,9 @@
-// Intake (LEGION-567): a Dispatch server consumer of the GitHub events Envoy already relays over
-// NATS (`notifications.github.>`), for live updates between the five-minute reconcile's passes.
-// Every write here goes through the same upsert functions reconcile uses (store.go), so a NATS
-// redelivery or a reconcile re-reading the same fact is a no-op, not a duplicate. A GitHub call
-// that fails here is logged and the message is still acked, because the reconcile that runs every
-// five minutes catches the delivery timeline up. A pull request's head row is not caught up that
-// way: the head pass reads only the rows a write left unread (UpsertPullRequestHead lists those
-// writes), so a missed `pull_request` event reaches the row at that pull request's next event
-// (ListStalePullRequestHeads states the limits). A head row write that did not land at all is
-// handed back to NATS for a bounded number of redeliveries instead (ErrHeadNotStored,
-// Intake.deliver, headWriteMaxDeliveries). The intake also
-// hands a push of a branch to the architecture importer (PushImports), so a component source's
-// branch is imported when it moves rather than at the importer's next five-minute pass; a hand-off
-// that fails is logged and the message acked too, and that five-minute pass is its catch-up.
+// Intake handles the GitHub events Envoy relays over NATS between reconcile passes.
+// Intake and reconcile use the same upserts, so re-reading a fact does not duplicate it.
+// Reconcile repairs missed timeline writes, but its head pass reads only existing rows left
+// unread or due reattribution (ListStalePullRequestHeads). If the intake could not store a
+// head at all, it asks for redelivery (ErrHeadNotStored). A later PR event or an eligible
+// results read-through (Attributor.ReadThroughCommitPulls) can also write the missing head.
 package delivery
 
 import (
@@ -52,9 +44,21 @@ var issueKeyCandidate = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
 // GitHub intake's handler (Intake.deliver) and the job intake's reads (JobIntake.Run).
 const intakeCaller = "webhook_intake"
 
-// Intake wires the NATS consumer to the database, the GitHub App client, the event broker the
-// issue.deployed events go through (RecordDeployedEvents) and the importer a push of a branch is
-// handed to (PushImports). StartIntakes builds it, and only with the App configured.
+// Intake handles the GitHub App's PR, workflow-run and branch-push envelopes. intakeKey checks
+// notifications.github.<owner>.<repo>.pr.<n>, .workflow.<file>.<action> and .push.branch.<branch>
+// before decoding. Repositories in the merge window also accept .pr.<n>.review, .pr.<n>.checks
+// and .merge_group. Other subjects, including jobs and tag pushes, are acknowledged without
+// decode. A renamed repository's duplicate envelope is dropped if its subject and payload
+// name different repositories.
+//
+// A PR runs under its subject's repository and number; a branch push runs under its subject's
+// repository; a workflow run uses its payload's repo and run_id. A key runs in delivery order
+// so an older GitHub read cannot overwrite a newer one. Other keys run concurrently within
+// intakeMaxAckPending. Branch pushes hand matching enabled sources to architecture.Importer.Pushed
+// without changing last_event_at or writing issue.deployed. A failed hand-off logs "process event"
+// at WARN and is acknowledged; architecture.Run repairs the missed import on its timer.
+//
+// StartIntakes wires the consumer, GitHub App, database, event broker and optional importer.
 type Intake struct {
 	pool   *store.Pool
 	github *githubapp.Client
@@ -316,11 +320,9 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 	return payload
 }
 
-// githubIntakeSubject is the durable's one filter subject: every GitHub event Envoy relays. The
-// subscription's callback reads each message's subject first (intakeKey) and acknowledges every
-// subject that is not a pull request's own, a workflow run's or a push of a branch's without
-// decoding it; the handler decides what to do with the rest (route), and fetches nothing for the
-// ones this slice does not want.
+// githubIntakeSubject is the durable's one filter subject: every GitHub event Envoy relays.
+// The subscription callback uses intakeKey to identify wanted messages and acknowledges messages
+// with unhandled subjects without decoding them. route decides what to do with the rest.
 //
 // One subject rather than the set this once carried -- the wildcard pull-request subject
 // notifications.github.*.*.pr.* beside one notifications.github.<owner>.<repo>.workflow.<file>.>
@@ -442,28 +444,18 @@ func consumerGenerationMetadata() map[string]string {
 // passed (intakeDelivery.handBack), as the stop's own hand-backs are, and the message is then
 // the next holder's take-over to hand over.
 //
-// The other message it does not acknowledge, for as many deliveries as the bound below allows,
-// is one whose pull request's head row could not be stored at all (ErrHeadNotStored,
-// handlePullRequestEnvelope): no reconcile pass catches that up, because the passes read only the
-// rows a write left unread (ListStalePullRequestHeads), so an acknowledged envelope loses that
-// pull request's head, or the move of it, until its next event, and with it every `before_merge`
-// result measured against it. It is
-// handed back with a delay (intakeDelivery.handBackOwn), and handed back now rather than at the
-// stop: this message wants redelivering to this same process, which still holds the durable's
-// hold and still routes that key to the one goroutine it is on. The delay is what keeps a
-// failure that repeats from spinning: the write is the same write each time, so asking again
-// within the second would buy nothing. The write is idempotent (both its statements are `on
-// conflict … do update`), so a redelivery of an envelope whose write had in fact landed writes
-// the same pair again.
+// A failed PR head write (ErrHeadNotStored) is handed back after headWriteRedeliverAfter,
+// up to headWriteMaxDeliveries, then logged at ERROR and acknowledged. The delayed hand-back
+// (intakeDelivery.handBackOwn) gives the same holder another try without spinning. The write
+// is idempotent, so a redelivery can safely repeat it even if the earlier write landed.
 //
-// That hand-back is this process's own answer to the durable, and it is made only while the
-// hold still covers it (intakeDelivery.mayAnswer): a hand-back a process makes after its hold
-// has lapsed reaches the durable a take-over recreated under the same name, where it would move
-// the new holder's pending entry for that message and have it delivered a second time. Withheld,
-// the message is not lost: it stays outstanding, and the take-over's recreate at the durable's
-// ack floor hands it to the new holder once. Outside any stop, the hand-back is published;
-// on a reconnecting link between attempts it is refused at once, and while an
-// attempt holds nats.go's lock it waits until the attempt ends (intakeDelivery.handBackOwn).
+// That hand-back is this process's own answer: handBackOwn admits it only while the hold
+// covers the delivery subject and before stopping. If a stop starts between the checks,
+// mayHandBack requires that NATS took the drain on a live link and confirms it remains connected.
+// A withheld message remains outstanding for take-over at the durable's ack floor.
+// Outside stop the publish is attempted; a reconnecting link between attempts refuses it
+// without buffering, logs at INFO and leaves it for intakeTuning.ackWait. A reconnect attempt
+// holding nats.go's lock can delay the publish until the attempt ends.
 //
 // It is handed back a bounded number of times and then acknowledged, with an Error naming the
 // envelope and the deliveries it spent (headWriteMaxDeliveries): a message handed back with a

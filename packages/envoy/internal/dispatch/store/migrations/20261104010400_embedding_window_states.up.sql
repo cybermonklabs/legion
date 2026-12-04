@@ -1,3 +1,5 @@
+-- replaces: 20261104010400_embedding_window_states.up.sql sha256:b901992dc89042fd504dc5b411f3657e2c57c31462099a8c937ea20927419c9a
+--
 -- 20261104010400_embedding_window_states.up.sql — the block state each owner's windows were
 -- written from.
 --
@@ -26,9 +28,10 @@
 --
 -- A new table no earlier release names: nothing existing is read or rewritten, it takes no lock
 -- on any existing table (its ACCESS EXCLUSIVE is on itself, for the moment it is created), the
--- release before this one never names it, so it rolls (cmd/dispatch/README.md, "Database
--- migrations"), and its census answers 0. Its identifier is the UTC moment it was written, as
--- `migrationid` requires of every migration past the numbered series.
+-- release before this one never names it, so it rolls
+-- (`internal/dispatch/store/README.md`), and its census answers 0. Its
+-- identifier is the UTC moment it was written, as `migrationid` requires of every migration past
+-- the numbered series.
 create table embedding_window_states (
   kind text not null check (kind in ('document_block', 'comment_block', 'message_block', 'ask_part')),
   owner_key text not null,

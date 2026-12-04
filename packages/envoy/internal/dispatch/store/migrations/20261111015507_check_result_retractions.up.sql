@@ -1,4 +1,5 @@
 -- 20261111015507_check_result_retractions.up.sql
+-- replaces: 20261111015507_check_result_retractions.up.sql sha256:e856569450a089db7374a520d8bb6fd293a488072f334c6e0681787c275c40ac
 --
 -- One row per retracted result: the record that says a stored result of a `check` block is
 -- wrong (dispatch result --retract). Nothing in check_results is updated or deleted, so both
@@ -22,8 +23,9 @@
 -- reader.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations"). The census answers 0, and rolling back past it is an image rollback alone.
+-- neither reads nor writes it, so it rolls beside this one
+-- (`internal/dispatch/store/README.md`). The census answers 0, and
+-- rolling back past it is an image rollback alone.
 create table check_result_retractions (
     result_id uuid primary key references check_results (id) on delete cascade,
     reason text not null check (reason <> ''),

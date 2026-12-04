@@ -190,10 +190,10 @@ const wholeBatch = storedTexts + ` where created_at < $1 and created_at >= $2`
 // which is what the last batch takes once every kind's head came back shorter than a batch.
 const restOfBatch = storedTexts + ` where created_at < $1`
 
-// Run fills the display trees of the stored texts that have none at this build's display parser
-// version, and keeps the table to the two newest versions, once an aligned hour across every
-// process that serves the database and across restarts (duty.Exclusive, fillLease). It runs until
-// ctx ends.
+// Run fills missing display trees at this build's parser version and prunes old trees.
+// The startup tick and each aligned fillPeriod run once across processes and restarts
+// (duty.Exclusive, fillLease). The lease covers the whole pass, until no stored text lacks a
+// tree at this version, or the pass stops.
 //
 // Its ticks are duty.RunLeased's, a ticker's of fillPeriod, the first at the moment it starts: a
 // deploy that ships a parser change begins storing the new version's trees as soon as a process

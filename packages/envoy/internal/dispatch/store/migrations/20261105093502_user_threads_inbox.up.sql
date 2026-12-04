@@ -1,4 +1,5 @@
 -- 20261105093502_user_threads_inbox.up.sql
+-- replaces: 20261105093502_user_threads_inbox.up.sql sha256:5a04baca82a3a370f91bcece3b0394c6426606ff7a020250bdeab7d5c7163530
 --
 -- INFRA-450: the Inbox list reads a person's undismissed threads, read or not
 -- (`GET /api/v1/me/replies?state=inbox`), newest reply first. user_threads_unread (0095) covers
@@ -21,5 +22,15 @@
 -- That is the size the window was judged against here; on a production table the window is one
 -- scan and sort of however many rows it holds, which is why this index is built before the Inbox
 -- reads it rather than beside the first read.
+--
+-- Migrations `20261105093500_user_threads_dismissed_at` through
+-- `20261105093507_user_agent_thread_dismissed_clear` are the Inbox's dismissal: a thread stays in a
+-- person's Inbox, read or not, until they dismiss it.
+--
+-- `user_threads_inbox` is on `(login, replied_at desc, thread_id desc) where replied_at is not null
+-- and dismissed_at is null`.
+--
+-- Every census in the run answers `0`, and each up-file names the lock it takes and the row count
+-- its window was judged against.
 create index user_threads_inbox on user_threads (login, replied_at desc, thread_id desc)
   where replied_at is not null and dismissed_at is null;

@@ -1,3 +1,5 @@
+-- replaces: 0117_architecture_sources_per_repo.up.sql sha256:c5994ab4b5b10342c3dff500716de149c9ece176aaacdbf5894a099f58b5a26d
+--
 -- 0117_architecture_sources_per_repo.up.sql — a project imports its components from more than one
 -- repository.
 --
@@ -18,14 +20,51 @@
 -- component written by direct SQL can lack one (the importer writes components under its source's
 -- row lock, and the delete route removes them with the source), and the census counts those.
 --
--- This is a stop-the-world migration (cmd/dispatch/README.md, "Database migrations"): the earlier
--- release's save upserts on (project_key), which no unique index covers once this commits, and its
--- importer replaces every component of a project from one row. It is deployed with no server of
--- the earlier release running, and a failed deploy recovers forward.
+-- This is a stop-the-world migration
+-- (`internal/dispatch/store/README.md`): the earlier release's save
+-- upserts on (project_key), which no unique index covers once this commits, and its importer
+-- replaces every component of a project from one row. It is deployed with no server of the
+-- earlier release running, and a failed deploy recovers forward.
 --
 -- Both tables are taken in ACCESS EXCLUSIVE first, the source before its components as the
 -- importer orders them, since each ALTER below takes that lock anyway and taking them one by one
 -- could upgrade a lock a reader already shares.
+--
+-- The primary key of `architecture_sources` moves from `(project_key)` to `(project_key, id)`, with
+-- a unique index on `(project_key, repo)`. The `components` foreign key on `(project_key,
+-- source_id)` cascades on delete. The source-before-component locks are held to commit. The census
+-- counts the components whose project has no source:
+--
+--     select count(*) from components c
+--     where not exists (select 1 from architecture_sources s where s.project_key = c.project_key);
+--
+-- If the census refuses on one of those rows, delete those rows on the release still serving,
+-- before deploying, then take the census again:
+--
+--     delete from components c
+--     where not exists (select 1 from architecture_sources s where s.project_key = c.project_key);
+--
+-- Deploy `0117` with no server of the earlier release running, and never start a release older than
+-- `0117` over it again. A deployment still on a release before it crosses it once with Dispatch
+-- stopped, before it runs more than one replica. The last migration requiring a stop was
+-- `20261111210103_projects_default_assignee_not_null`; subsequent migrations must support a roll.
+-- Stop the earlier release, or scale it to zero, before the new release boots and migrates.
+-- `envoy-infra:gcp:Dispatch` uses a Kubernetes Deployment with `strategy: Recreate` at its default
+-- one replica; scale a deployment running more than one replica to zero first because it rolls. The
+-- Compose auto-deployer (`deploy/scripts/autodeploy.sh`) replaces the old `dispatch` container
+-- rather than running both builds together.
+--
+-- Boot did not refuse the incompatible schema (`internal/pgmigrate`):
+--
+-- - The earlier release's source save answered `500` because its `on conflict (project_key)` target
+--   no longer had a matching unique index.
+-- - The earlier importer used whichever source row Postgres returned first. When the model changed,
+--   it deleted every component of the project and inserted the chosen source's components without
+--   `source_id`, which has no default. A model holding a component failed on the not-null column
+--   and rolled back; the failure record wrote the error onto every source row of the project. A
+--   model holding none (no file in the branch's `.dispatch/architecture/`) committed the delete,
+--   and all the project's components were gone.
+-- - The earlier delete removed every source and component of the project.
 lock table architecture_sources, components in access exclusive mode;
 
 alter table architecture_sources add column id bigint not null default 0;

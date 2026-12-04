@@ -3433,7 +3433,9 @@ But each plan that the new daemon writes before Dispatch rolls then reaches a Di
 
 After the roll, the intake reads a project's daemon whole only where the events cannot carry the state, for the reasons the `ReadReason` constants name (`packages/envoy/internal/dispatch/legion/whole_read.go`), and no recurring timer reads a daemon.
 A project's whole reads start at least a minute apart.
-The Dispatch README describes the rule, in [The Legion state intake](../packages/envoy/cmd/dispatch/README.md#the-legion-state-intake): when a read is owed, which message holds it and for how long, how many messages of the durable's window one project can hold meanwhile, what a `PUT` or a `DELETE` of the project's Legion setting does to the project's cursor, and the intake's log lines of the rule, each with the `project`, and beside each part the code that holds it.
+[`cursor.readFor` and `resetCursor`](../packages/envoy/internal/dispatch/legion/cursor.go) document when a read is owed, which message holds it and for how long, and how a `PUT` or `DELETE` of the project's Legion setting affects the cursor.
+[`consumerConfig` and `heldLine`](../packages/envoy/internal/dispatch/legion/intake.go) document the durable's window and what its hand-backs log, and [`stateMaxWaiting`](../packages/envoy/internal/dispatch/legion/crowded.go) documents how much of the window one project can hold.
+[`finishWhole`](../packages/envoy/internal/dispatch/legion/whole_read.go) logs each whole read it records with the `project`.
 
 The readings of production on 2026-11-18 were these.
 Production Dispatch (commit `4055c4a5`) had no Legion setting, so the take-over of step 2 reads no daemon there, and step 3 covered no project.
@@ -3460,13 +3462,14 @@ The kind check keeps every kind an earlier release writes, `phase_ended`, `confl
 Roll Dispatch back first, and then the daemon.
 A Dispatch of this release reads a daemon without the change once and records a failed read, since that daemon serves no `daemon.stateSeq`.
 That daemon sends no event, so Dispatch reads it again only at a take-over of the durable or at a write of a Legion setting (`cursor.readFor` in `legion/cursor.go`), and its board shows nothing between those reads.
-When each of those calls makes its read is the rule of [The Legion state intake](../packages/envoy/cmd/dispatch/README.md#the-legion-state-intake).
+See [`Intake.startingPoint`](../packages/envoy/internal/dispatch/legion/intake.go) for when a durable take-over or settings wake makes the read.
 Where a daemon was rolled back under a Dispatch of this release, `PUT` the project's Legion setting again with the same URL once the daemon runs this release again.
 The boot event of that roll forward follows the cursor and carries the same schema version the earlier daemon's state served, since the migration stayed applied, so nothing else has Dispatch read the state the earlier daemon wrote.
 
 **An edit of the daemon's database by SQL publishes no state event.**
 Only the daemon's own writes queue one.
-After an operator changes an issue's phase, tree or wait, a slot or a claim by SQL, `PUT` the project's Legion setting with its same URL: the `PUT` calls for a whole read of the daemon, which [The Legion state intake](../packages/envoy/cmd/dispatch/README.md#the-legion-state-intake) says when Dispatch makes.
+After an operator changes an issue's phase, tree or wait, a slot or a claim by SQL, `PUT` the project's Legion setting with its same URL.
+See [`resetCursor`](../packages/envoy/internal/dispatch/legion/cursor.go) and [`Intake.startingPoint`](../packages/envoy/internal/dispatch/legion/intake.go) for when that write makes a new whole read.
 A whole read of the project that was in flight as the `PUT` landed stands for the `PUT`'s read, and its snapshot can predate the edit.
 Where the project's first `legion intake: whole read` line after the `PUT` is of a read that began before the `PUT`, as its `started` earlier than the `updated_at` the `PUT` answers shows, `PUT` the setting once more.
 
@@ -13833,7 +13836,7 @@ Dispatch decides a broker token wherever `DISPATCH_AGENT_SECRETS_URL` names the 
 A `named` token whose entry names one project writes every project's objects that a token naming no project may write.
 The one exception is a private project that the token does not name.
 Such a write writes nothing, and the token gets the answer of a target that does not exist at the same check.
-Dispatch still refuses such a token a write to a target that resolves to no project or to nothing (`packages/envoy/internal/dispatch/api/project_scope.go`, `packages/envoy/cmd/dispatch/README.md`).
+Dispatch still refuses such a token a write to a target that resolves to no project or to nothing (`packages/envoy/internal/dispatch/api/project_scope.go`, `docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md`, "Project scope").
 A `person` token's list of projects limits no Dispatch write at this release, and neither do the private projects of a job's `public` token.
 Dispatch refuses every write of a token that names a service and no person `403 SIGN_IN_REQUIRED`, unless its project scope is `named` or `public`: a job's token writes under its session, for its service and under no person, and a machine's `person` token, which no person signed in for, writes nothing.
 It serves a read-only token, one that holds `read`, on the reads of its read class (each route file's `Read`, in its file under `packages/envoy/internal/dispatch/api`, which a test hook keeps at its `/api/v2/_test` path too, and each `routeRow`'s `Read`, in the row's own file there, for every route a `routeRow` mounts: each other `/api/v2` route, and the `GET` rows of the INFRA-979 tree at their `/api/v1` paths too), and answers it `403 READ_ONLY_TOKEN` on every other route of its route table and on `GET /ws/live`.
@@ -13867,7 +13870,7 @@ A deployment that sets it also gives the daemon these:
   An entry that fixes its session needs no pod-session registration.
 
 - **Dispatch** decides broker tokens (`DISPATCH_AGENT_SECRETS_URL`, [The Dispatch identity the broker can issue](#the-dispatch-identity-the-broker-can-issue)), and its `DISPATCH_PROOF_ORIGINS` names the in-cluster address that every daemon and pod calls it at, where that address is not the origin of `DISPATCH_SERVER_URL`.
-  A client signs each DPoP proof for the URL it calls, and Dispatch refuses a proof for an origin that neither setting names (`packages/envoy/cmd/dispatch/README.md`).
+  A client signs each DPoP proof for the URL it calls, and Dispatch refuses a proof for an origin that neither setting names (`docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md`, "Bearer credentials").
 
 - **No providers Secret key gives a pod a Dispatch token**: `provider_keys` names neither `DISPATCH_TOKEN` nor `DISPATCH_TOKEN_FILE`.
   A role in a pod that carries the exchange identity is told `DISPATCH_TOKEN_BROKER=1`, and its `legion worker-shim` then refuses to start, naming the key and its file, when its `--provider-env-dir` holds either key (`ReadProviderEnv`, `packages/daemon/internal/shim/config.go`).

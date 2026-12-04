@@ -1,4 +1,6 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261120140005_events_repo_project.up.sql sha256:eac21cf2ba8e8f1f2f91cb87ddfe0fa6273d4f23b1a8c0031bb7e40a004e4b34
+--
 -- 20261120140005_events_repo_project.up.sql: the index on events through which a read at a cut
 -- finds the repository mappings, built concurrently.
 --
@@ -16,9 +18,9 @@
 --
 -- What it costs at boot. Dispatch applies its migrations before it serves, and the deployment
 -- runs one replica under a Kubernetes Deployment's `strategy: Recreate`
--- (packages/envoy/infra/README.md). So the build's time is downtime. The build reads all of
--- events two times; on the copy, events and its indexes were 1,459 MB, and a plain build of this
--- index took 1.2 s on the pod.
+-- (packages/envoy/infra/README.md). So the build's time is downtime.
+-- The build reads all of events two times; on the copy, events and its indexes were 1,459 MB, and
+-- a plain build of this index took 1.2 s on the pod.
 --
 -- Why it is exempt from the census's size limit. events is larger than the 1 GiB that a
 -- migration may touch (pgmigrate.CensusTableLimit). A migration whose first line is

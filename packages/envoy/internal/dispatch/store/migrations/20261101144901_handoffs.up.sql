@@ -1,3 +1,5 @@
+-- replaces: 20261101144901_handoffs.up.sql sha256:0d4f79c1ca7a11c2597c6498fa3f4d982f23cdeea05e1e006028da50c2b7a82b
+--
 -- 20261101144901_handoffs.up.sql — phase handoffs recorded on their issue.
 --
 -- sjawhar/legion#2354: Legion's phase handoffs move from committed `.legion/<KEY>/<phase>.json`
@@ -24,10 +26,10 @@
 --
 -- The rows go with their issue (on delete cascade). A new table that no earlier release names:
 -- nothing existing is read or rewritten, and the release before this one never names it, so it
--- rolls (cmd/dispatch/README.md, "Database migrations") and its census answers 0. Its foreign key
--- holds issues in SHARE ROW EXCLUSIVE only while the table is created. Its identifier
--- is the UTC moment it was written, as `migrationid` requires of every migration past the
--- numbered series (cmd/dispatch/README.md, "Database migrations").
+-- rolls (`internal/dispatch/store/README.md`) and its census answers 0.
+-- Its foreign key holds issues in SHARE ROW EXCLUSIVE only while the table is created. Its
+-- identifier is the UTC moment it was written, as `migrationid` requires of every migration past
+-- the numbered series (`internal/dispatch/store/README.md`).
 create table handoffs (
   id uuid primary key default gen_random_uuid(),
   issue_key text not null references issues(key) on delete cascade,

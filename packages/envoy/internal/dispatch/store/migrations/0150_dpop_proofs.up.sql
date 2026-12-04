@@ -1,3 +1,5 @@
+-- replaces: 0150_dpop_proofs.up.sql sha256:5be63df1d0e6facdbb4587da2cbb2079b13ee319e20bce9ab70b6191cf67f6f9
+--
 -- INFRA-264: one row per RFC 9449 DPoP proof Dispatch has accepted, the replay record the
 -- library's own resource check writes through rfc9449.DPoPReplayStorage (store.DPoPProofs). A
 -- caller presenting an access token the secrets broker issued signs a fresh proof of the key that
@@ -20,9 +22,11 @@
 -- beside the idempotency-key sweep), so the table holds the proofs of the last few minutes rather
 -- than every proof ever presented.
 --
--- A new table: nothing existing is read, locked or rewritten here, and the release before this one
--- neither reads nor writes it, which is what a rolling update requires of a migration
--- (cmd/dispatch/README.md, "Database migrations").
+-- A new table: nothing existing is read, locked or rewritten here, and the release before this
+-- one neither reads nor writes it, which is what a rolling update requires of a migration
+-- (`internal/dispatch/store/README.md`).
+--
+-- Its census answers `0`.
 create table dpop_proofs (
   jti text not null,
   htu text not null,

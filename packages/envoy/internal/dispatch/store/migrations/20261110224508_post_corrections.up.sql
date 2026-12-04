@@ -1,4 +1,5 @@
 -- 20261110224508_post_corrections.up.sql
+-- replaces: 20261110224508_post_corrections.up.sql sha256:3bc7a28509f9403ecebd62ebe66fbe40fa74165fa1c607b3041a584be99c6fa1
 --
 -- The author of a comment or of an issue message replaces its body, or deletes it, and every
 -- body a replacement took the place of is kept. Six things the schema has no room for today:
@@ -77,7 +78,8 @@
 --
 -- The release before this one names none of the new columns and none of the new tables in any
 -- statement, and every statement it sends to comments, to messages and to artifact_versions goes
--- on working, so the deploy is a rolling one (cmd/dispatch/README.md, "Database migrations").
+-- on working, so the deploy is a rolling one
+-- (`internal/dispatch/store/README.md`).
 alter table comments add column deleted_at timestamptz, add column deleted_by jsonb;
 
 alter table messages add column edited_at timestamptz, add column deleted_at timestamptz, add column deleted_by jsonb;

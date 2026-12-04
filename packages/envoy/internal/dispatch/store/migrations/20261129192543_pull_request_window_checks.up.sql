@@ -1,4 +1,5 @@
 -- 20261129192543_pull_request_window_checks.up.sql
+-- replaces: 20261129192543_pull_request_window_checks.up.sql sha256:617ee031f188674d66b54a68c3a4b916d8fb2debce52bda2fa55f1b4e9b88c76
 --
 -- The merge window's checks of each pull request head: one row per head that a checks
 -- settlement or a read of the listener's CI record reached, kept by head so a settlement that
@@ -18,8 +19,8 @@
 -- A row whose head is not an open pull request's head is deleted 72 hours after its last write.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations"). The census answers 0.
+-- neither reads nor writes it, so it rolls beside this one
+-- (`internal/dispatch/store/README.md`). The census answers 0.
 create table pull_request_window_checks (
     repo text not null,
     number integer not null,

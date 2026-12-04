@@ -1,3 +1,5 @@
+-- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:1d2e48919696b2f869f6363ac5a1f5c43fd96fb8cceaa7ffb8237b5f02c08bc1
+--
 -- 0113_repo_projects_default_and_issue_repo.up.sql — a project's default repository and an issue's own.
 --
 -- A project maps many repositories (0005) and names at most one of them its default, which an issue
@@ -15,19 +17,49 @@
 --
 -- It takes both tables it changes in ACCESS EXCLUSIVE before it counts, and holds them to commit,
 -- so no earlier release's write commits between the count and the ALTERs: a create that commits
--- while this waits for the lock is in the count. ACCESS EXCLUSIVE, not EXCLUSIVE, because
--- the ALTER TABLEs below take it anyway, and taking it later would be an upgrade an old server's
+-- while this waits for the lock is in the count. ACCESS EXCLUSIVE, not EXCLUSIVE, because the
+-- ALTER TABLEs below take it anyway, and taking it later would be an upgrade an old server's
 -- read-then-write transaction on issues can deadlock with (the read granted beside EXCLUSIVE, the
--- write then queued behind it). repo_projects first, as the earlier release's mapping writes touch
--- it alone and its one read of it outside them holds no transaction. Reads of both tables queue for
--- as long as the count and the ALTERs take; the runner's lock_timeout (pgmigrate.LockTimeout, 5 s)
--- bounds the wait for the lock, and fails the boot past it.
+-- write then queued behind it). repo_projects first, as the earlier release's mapping writes
+-- touch it alone and its one read of it outside them holds no transaction. Reads of both tables
+-- queue for as long as the count and the ALTERs take; the runner's lock_timeout
+-- (pgmigrate.LockTimeout) bounds the wait for the lock, and fails the boot past it.
 --
 -- Only this release's API holds the cap; nothing here does. An earlier release serving once this
 -- commits, left running or started again by a rollback, could build a chain past it again, so the
 -- earlier release stops before this one boots and a failed deploy recovers forward
--- (cmd/dispatch/README.md, "Database migrations"). A chain built anyway, or by direct SQL, fails the
--- reads of its issues (500) until it is repaired as that README says.
+-- (`internal/dispatch/store/README.md`). A chain built anyway, or by
+-- direct SQL, fails the reads of its issues (500) until it is repaired as that README says.
+--
+-- `0113` adds `repo_projects.is_default` and `issues.repo`. The current project default lives in
+-- `projects.default_repo` (`20261119000230_projects_default_repo`). A write exceeding the
+-- parent-chain cap answers `409 PARENT_INPUT` on `/api/v1` and `409 PARENT_TOO_DEEP` on `/api/v2`.
+--
+-- `0113` was deployed with no server of the earlier release running. Do not start a release older
+-- than `0113` over it again. This was `0113`'s own instruction, not the rule for the migrations
+-- from `0114` onward: `0113` is applied in production, and releases whose migrations follow the
+-- rolling-release rule in `internal/dispatch/store/README.md` can roll.
+-- The `0113` deploy stopped or scaled the earlier release to zero before the new release booted
+-- and migrated, with a Kubernetes Deployment's `strategy: Recreate`.
+--
+-- Boot has no check that refuses a schema newer than the binary knows. The runner applies the
+-- migrations the build knows whose versions are not recorded (`internal/dispatch/store/store.go`,
+-- `migrate`, and `internal/pgmigrate`); it can read recorded versions it does not apply. A chain
+-- beyond the cap can fail reads of affected issues with `500`, including a project list containing
+-- them.
+--
+-- An acyclic chain can be repaired on the release still running: `PATCH /api/v1/issues/<ancestor>`
+-- with `{"parent": null}`. Pick an ancestor that still reads (its `GET` answers `200`). The patch
+-- reads the issue it changes first (`api/issue_patch.go`), so a parent loop none of whose members
+-- reads, which only direct SQL can write now, needs a database repair:
+--
+--     update issues set parent_key = null where key = '<a member>';
+--
+-- The Compose auto-deployer (`deploy/scripts/autodeploy.sh`) enforces both deployment rules.
+-- Compose replaces the old `dispatch` container rather than running two builds side by side. When a
+-- deploy fails, the script stops the failed container and confirms the stop before reading the
+-- schema. If the set of applied migrations has changed from the previous image's baseline, it
+-- refuses to start that image again and exits `1` for a forward recovery.
 lock table repo_projects, issues in access exclusive mode;
 
 do $$

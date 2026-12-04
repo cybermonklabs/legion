@@ -16,8 +16,8 @@ const searchItemsWorkerInterval = time.Second
 
 // RunSearchItemsWorker keeps search_items up to date with the writes of the five searched kinds:
 // every searchItemsWorkerInterval it drains the queue 20261201082432's triggers fill
-// (store.DrainSearchItemsQueue), and drains again at once while a batch comes back full, until ctx
-// ends. The boot starts it in every process (cmd/dispatch/main.go).
+// (store.DrainSearchItemsQueue), and drains again at once after a full store.SearchItemsQueueBatch,
+// until ctx ends. The boot starts it in every process (cmd/dispatch/main.go).
 //
 // It polls rather than waking on a notification because no trigger notifies: inside a person's
 // transaction the trigger writes at most one queue row and nothing else, so the poll is what finds
@@ -28,8 +28,8 @@ const searchItemsWorkerInterval = time.Second
 // processes' workers and the fill write the table one batch at a time, and each batch reads the
 // live tables only once it holds the lock.
 //
-// A batch that fails is logged and its queue rows stay for the next tick, since they go only with
-// the batch's commit; ctx ending is how the loop stops and is no failure.
+// A failed batch is logged at ERROR; its rows are deleted only on commit, so they wait for the
+// next tick. Cancellation is not a failure.
 func RunSearchItemsWorker(ctx context.Context, database *store.Store) {
 	tick := time.NewTicker(searchItemsWorkerInterval)
 	defer tick.Stop()
@@ -84,6 +84,10 @@ const searchItemsFillRetry = 5 * time.Minute
 // since nothing in this release reads the table; ctx ending is no failure. The one failure it
 // stops on for good is the fill's record not being there to read (store.ErrSearchItemsFillGone,
 // progressRowGone): waiting brings neither the row nor its table back.
+//
+// store.Store.FillSearchItems resumes from its saved position under the worker's transaction
+// lock. It starts every pass and every kind at one item so a worker need not wait behind an
+// unmeasured batch.
 func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
 	runSearchItemsFillOn(ctx, clock.Real(), database, leases)
 }

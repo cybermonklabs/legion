@@ -573,24 +573,21 @@ const referenceExcerptLease = "reference-excerpts"
 // RunReferenceExcerptReconciliation stores the excerpts of every document some of whose mentions
 // are owed one (refs.DriftedExcerptsAt): every mention indexed before migration 0092, each one
 // rebuild-refs inserts, and each a version write could not cut. It is a woken loop
-// (duty.RunWoken) under the reference-excerpts lease: one pass at start, then a pass when wake is
-// signalled - in the server, the pglisten.Hub wake on ExcerptsOwedChannel, which every mention
-// left owed announces through a trigger on refs, and which the hub also signals after each
-// successful LISTEN, so what was written while the listener had no connection is caught up then -
-// and when a pass asks for one: at once while a full batch leaves documents it can still record,
-// and when the earliest document it deferred falls due (refs.NextExcerptRetry). Passes start at
-// least two seconds apart. With nothing owed and nothing deferred it holds no timer and makes no
-// statement. A nil wake leaves the loop with its start and its own due times.
+// (duty.RunWoken) under referenceExcerptLease. The refs row trigger notifies ExcerptsOwedChannel
+// for each owed mention, regardless of which build or command wrote it. Each pass takes up to
+// referenceExcerptBatch documents; if a full batch makes progress, the next pass runs as soon
+// as referenceExcerptSchedule.minGap allows. Otherwise the earliest deferred retry, if any,
+// is its due time (refs.NextExcerptRetry). A nil wake leaves startup and due times alone.
 //
-// A document the pass cannot read or record is deferred, one minute after its first failure and
-// doubling to six hours (refs.DeferExcerptsAt), so it neither holds the loop at two seconds nor
-// fills every batch ahead of the documents that sort after it; a document holding an element
-// this build does not know (ErrDocNewerContent), which a newer build wrote while two builds serve
-// one database, is deferred the same way, its mentions left owed for a build that reads it. The
-// first pass each process runs also marks owed the excerpts a version written by a binary
-// predating migration 0092 left behind (refs.MarkStaleExcerpts); every build since records its
-// excerpts in each version write, so one marking per process is enough. A mention owed an excerpt
-// is answered with the document's name until this stores one.
+// A document the pass cannot read or record is deferred in reference_excerpt_backoff (migration
+// 0152). The backoff starts at referenceExcerptSchedule.retryBase and doubles up to
+// referenceExcerptRetryCeiling before jitter (refs.DeferExcerptsAt). A successful record clears
+// it; a newer version starts with a first attempt. Not-yet-due rows stay out of batches so
+// they do not cause continual fast passes or hide later documents. ErrDocNewerContent (the API's
+// DOC_NEWER_CONTENT) is deferred the same way, leaving the excerpts owed for a build that can
+// read the document. Each process also marks stale excerpts once, retrying a failed marking
+// (refs.MarkStaleExcerpts). Builds since migration 0092 record excerpts in each version write.
+// Until stored, an owed excerpt is served as the document's name.
 func (s *Service) RunReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	s.runReferenceExcerptReconciliation(ctx, leases, wake, referenceExcerptSchedule)
 }

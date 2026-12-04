@@ -1,4 +1,5 @@
 -- 20261117100000_issue_facts.up.sql
+-- replaces: 20261117100000_issue_facts.up.sql sha256:6e2b9f2be57fbd1bdc4d91c9329939ddeda5959224e5b5dee376ccfe37867af2
 --
 -- The per-issue Legion facts as stored rows, one row per project and issue
 -- (dispatch://INFRA-2915, dispatch://INFRA-2916): what the Legion board, the issue table and the
@@ -139,8 +140,11 @@
 --
 -- Two new tables and their indexes, all built over no row: nothing existing is read, locked or
 -- rewritten, and the release before this one neither reads nor writes either table, so the two
--- builds roll together (cmd/dispatch/README.md, "Database migrations"). The census answers 0, and
--- rolling back past it is an image rollback alone.
+-- builds roll together (`internal/dispatch/store/README.md`). The census
+-- answers 0, and rolling back past it is an image rollback alone.
+--
+-- `internal/dispatch/legionfacts` also records `stamped_builds_roll` in `issue_facts_cursor`. Its
+-- `at` is the last moment a pass found at least two stamped builds serving at once.
 create table issue_facts (
     project_key text not null,
     issue_key text not null,

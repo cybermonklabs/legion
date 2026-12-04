@@ -1,4 +1,5 @@
 -- 20261201131239_spec_check_run_reads.up.sql
+-- replaces: 20261201131239_spec_check_run_reads.up.sql sha256:cf455945ff8ff97f0ed93230ebbd5a13be5055f4690eeae9ce2db0cf621a0789
 --
 -- One row per attempt of a CI-results run that Dispatch read with its own GitHub App, to record
 -- the results of the checks of the spec files its job's report holds (spec_check_results) or to
@@ -29,10 +30,22 @@
 -- and no delete elsewhere removes a row.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations"). The census answers 0, and rolling back past it is an image rollback alone; by
--- hand, 20261201131239_spec_check_run_reads.down.sql drops an empty table and refuses one that
--- holds a read, whose results stay.
+-- neither reads nor writes it, so it rolls beside this one
+-- (`internal/dispatch/store/README.md`). The census answers 0, and
+-- rolling back past it is an image rollback alone; by hand,
+-- 20261201131239_spec_check_run_reads.down.sql drops an empty table and refuses one that holds a
+-- read, whose results stay.
+--
+-- `specresults.RefuseRead` writes only a refusal receipt, using the same conflict key. The result
+-- names the read as its recorder: `specresults.ReadSession`, the workflow principal, and the run
+-- and attempt (`model.SpecCheckRecorder.Read`). The preceding release did not know the `Read`
+-- member but a reader of session and principal still reads both.
+--
+-- On a nonempty table the down migration states why it refuses and changes nothing. The results
+-- stay in `spec_check_results`; without the receipts, a release carrying this migration could read
+-- each run again while GitHub still holds its report and write its results a second time. If the
+-- table is empty, the down migration drops it and deletes the version row in the same transaction,
+-- so the next boot of a release carrying this migration applies it again.
 create table spec_check_run_reads (
     repository text not null check (repository = lower(repository)),
     run_id bigint not null check (run_id > 0),

@@ -1,4 +1,5 @@
 -- 20261129203708_pull_request_heads_open_unread.up.sql
+-- replaces: 20261129203708_pull_request_heads_open_unread.up.sql sha256:d9941045acf4f82d176599ec71adbc8a99c33d92049bc1348f7dbdb5a86130e3
 --
 -- Leaves every open pull request's head row unread, once. From this release the delivery
 -- reconcile reads an open row only while it is unread (delivery.ListStalePullRequestHeads): a
@@ -13,8 +14,8 @@
 --
 -- The release before this one reads every open row whose read is older than 4.5 minutes, an
 -- unread one included, and stamps what it reads, so it serves beside this one unchanged
--- (cmd/dispatch/README.md, "Database migrations"). A row it stamps while both run is a row read
--- through GitHub, which is what this migration asks for.
+-- (`internal/dispatch/store/README.md`). A row it stamps while both run
+-- is a row read through GitHub, which is what this migration asks for.
 --
 -- One statement over the open rows, through pull_request_heads_open_stale, which is partial on
 -- `state = 'open'`: an open row is a pull request not yet merged or closed, in a table that holds
@@ -22,4 +23,6 @@
 -- pull_request_heads and a row lock on each open row until the runner's one transaction commits,
 -- so a head write of an open pull request waits for that commit. It changes no key, so no foreign
 -- key is checked. The census answers 0: the migration refuses no row.
+--
+-- The update clears `pull_request_heads.checked_at` on open rows; rows already null need no write.
 update pull_request_heads set checked_at = null where state = 'open' and checked_at is not null;

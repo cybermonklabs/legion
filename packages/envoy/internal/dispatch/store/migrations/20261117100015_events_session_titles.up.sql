@@ -1,4 +1,5 @@
 -- 20261117100015_events_session_titles.up.sql
+-- replaces: 20261117100015_events_session_titles.up.sql sha256:2e049917ee6abab0b105b224dfe7ececd3eba2b8e64b21d475e1f331abb95bff
 --
 -- Keeps 20261117100008's session_titles in step with events (dispatch://INFRA-2916, R13): every
 -- event a session writes stamping a title records that title as the session's own, unless the
@@ -44,8 +45,15 @@
 -- table-size limit (internal/pgmigrate/exempt.go): neither statement reads a row of events, the
 -- largest table a deployment holds. Its own migration, so the transaction holds that table's lock
 -- alone: create trigger takes SHARE ROW EXCLUSIVE on events, which waits for the transactions
--- that have inserted an event and holds back new inserts for as long as it waits, under the
--- runner's five-second bound.
+-- that have inserted an event and holds back new inserts for as long as it waits, under
+-- pgmigrate.LockTimeout.
+--
+-- `events_session_title` is both the function and the constraint trigger `after insert on events`,
+-- `deferrable initially deferred`. It writes a session's titled event under `on conflict
+-- (session_id) do update … where excluded.titled_at > session_titles.titled_at`. If separate
+-- transactions have the same start microsecond, the first to commit a title keeps it, where the
+-- previous read could choose the other. A later titled event replaces either. The census answers
+-- `0`: the trigger fires only on later inserts and rewrites no stored row.
 create function events_session_title() returns trigger language plpgsql as $$
 begin
   insert into session_titles (session_id, title, titled_at)

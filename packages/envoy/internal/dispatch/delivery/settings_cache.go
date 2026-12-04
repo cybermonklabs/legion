@@ -25,14 +25,11 @@ const SettingsChannel = "dispatch_delivery_settings"
 // often than that did.
 const settingsRetryInterval = 30 * time.Second
 
-// SettingsCache holds the delivery settings both intakes route by, read from delivery_settings at
-// start and again each time its wake is signalled, rather than on a timer or per message. In the
-// server the wake is the shared listener's (pglisten.Hub) on SettingsChannel, which the hub also
-// signals after every LISTEN it makes: a change made while the listener had no connection is read
-// once it has one again. A cache with no wake reads the row once.
-//
-// While the listener is down, a change waits for its reconnect; the release before this one, which
-// still polls every 30 s, may run beside it during a roll and read the change sooner.
+// SettingsCache holds one copy per process of the delivery_settings both GitHub intakes route
+// by. It reads at startup and on SettingsChannel, not per message or on a polling timer.
+// Valid settings changes take effect without either intake restarting. A failed read is
+// retried after settingsRetryInterval unless a wake comes first. A disconnected listener
+// catches up on reconnect; an older build that polls can still serve alongside it during a roll.
 type SettingsCache struct {
 	pool *store.Pool
 	wake <-chan struct{}

@@ -1076,7 +1076,7 @@ func TestCensusAdmitsSplitWindowMigrationsAndRefusesTheOldIndexShape(t *testing.
 // The old shape is the index back inside 20261109120000, which is where it was written first:
 // a plain build inside that migration's transaction, under the ACCESS EXCLUSIVE lock its ALTER
 // holds to the commit. It is not catalog-only, so the exemption goes and the census refuses the
-// migration on embeddings' size - which is a refused deploy (cmd/dispatch/README.md). That is
+// migration on embeddings' size - which is a refused deploy (docs/site/src/content/docs/dispatch/server/pre-deploy-census.md). That is
 // the whole reason the index is a migration of its own.
 func TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape(t *testing.T) {
 	t.Parallel()

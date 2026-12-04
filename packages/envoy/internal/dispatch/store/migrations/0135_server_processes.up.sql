@@ -1,4 +1,5 @@
 -- 0135_server_processes.up.sql
+-- replaces: 0135_server_processes.up.sql sha256:0b05c1e0961b4a5cf23801609159d60f87ae652f8c0f8390d054b48800a434d9
 -- INFRA-555: the registry of live envoy-dispatch server processes (internal/dispatch/processes),
 -- one row per process, written by the process itself once it has bound its port and before it
 -- serves its first request, kept alive by a heartbeat every few seconds and deleted once its HTTP
@@ -22,7 +23,9 @@
 --
 -- Two new tables: nothing existing is read, locked or rewritten here, and the release before this
 -- one neither reads nor writes them, which is what a rolling update requires of a migration
--- (cmd/dispatch/README.md, "Database migrations").
+-- (`internal/dispatch/store/README.md`).
+--
+-- Its census answers `0`.
 create table server_processes (
     instance uuid primary key,
     commit text not null default '',

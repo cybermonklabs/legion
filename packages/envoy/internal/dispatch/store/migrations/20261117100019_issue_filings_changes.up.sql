@@ -1,4 +1,5 @@
 -- 20261117100019_issue_filings_changes.up.sql
+-- replaces: 20261117100019_issue_filings_changes.up.sql sha256:c2aea6a0fc5dfc7cf892402c4e765a98276aed480057b4c2d160b462d29f3e09
 --
 -- issue_filings logs its changes (dispatch://INFRA-2916, R12), so the day-row refresher rewrites
 -- the day a filing counts on whenever the filing moves: when the Legion facts consumer writes it,
@@ -28,6 +29,15 @@
 -- holds logs nothing here.
 --
 -- The census answers 0: one function and one trigger, reading and rewriting no row.
+--
+-- `issue_filings_changed` normally logs one pending `issue_filings` change per changed row, or two
+-- on a project move, as described above. This table has no `updated_at` column.
+--
+-- The migrations that create `issue_facts` and `issue_filings` are additive, as are their triggers.
+-- `20261117100001_delivery_changes_pending` drops and adds the `delivery_changes` check `not
+-- valid`: no row is scanned, and `ACCESS EXCLUSIVE` covers only the catalog change. The previous
+-- release neither reads nor writes the new tables and writes only the kinds the old check admitted.
+-- All the census queries answer `0`.
 create function issue_filings_changed() returns trigger language plpgsql as $$
 begin
   if tg_op = 'INSERT' then

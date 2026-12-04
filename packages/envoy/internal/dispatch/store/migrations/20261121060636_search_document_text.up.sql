@@ -1,4 +1,5 @@
 -- 20261121060636_search_document_text.up.sql
+-- replaces: 20261121060636_search_document_text.up.sql sha256:c600e664daa8e8862d2aa73b79f96ee4632d61215a177872df8654d04ff572f5
 -- A document's search text removes its ask blocks before search_text, not after, so Postgres's
 -- text-search parser never gets a run search_text did not break.
 --
@@ -28,6 +29,10 @@
 -- it. Such a row keeps its vector until its document's next version, and while the release before
 -- this one still serves, its picker and duplicate check build their text in the old order. create
 -- or replace keeps each trigger bound to its function, so the migration takes no lock on any table.
+--
+-- The release before this one still called the functions it knew, whose results retained their
+-- types. For the affected text, its related-item picker and duplicate check could compare a vector
+-- built in the other order. Its census answers `0`.
 create function search_document_text(markdown text) returns text
 language sql immutable parallel safe strict as $$
   select search_text(regexp_replace(markdown, '(?s):::ask\{.*?:::', '', 'g'))

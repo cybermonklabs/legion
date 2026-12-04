@@ -23,7 +23,9 @@ var sweepActor = model.Actor{Kind: "system", ID: "dispatch-block-index"}
 // project census reads as orphaned at an issue's address: a node at any state but gone at an
 // address no artifacts row holds, whose address names an issue. It reads through the artifacts
 // table's unique index on ref_key and the issues table's key, so a read with nothing to find costs
-// an index scan of the document nodes alone (README's cost of the pass).
+// an index scan of the document nodes alone.
+// See docs/site/src/content/docs/dispatch/server/store-census.md ("Node and tuple store census")
+// for how the census reports orphaned nodes.
 //
 // A document is the one kind of the four whose row any build deletes: no build deletes an issue,
 // an ask or a message, and none of the four tables cascades a delete from another. Only an issue's

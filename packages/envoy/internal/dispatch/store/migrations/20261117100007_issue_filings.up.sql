@@ -1,4 +1,5 @@
 -- 20261117100007_issue_filings.up.sql
+-- replaces: 20261117100007_issue_filings.up.sql sha256:5e5ffebf5690ab424b38b6817b0689935d5e4ba43ff35ea78fbd7021bff93dac
 --
 -- The issues Legion sessions filed, one row per filed issue (dispatch://INFRA-2916, D5), which the
 -- splitting eval's day rows count by filing day and by class. The Legion facts consumer writes a
@@ -39,10 +40,11 @@
 -- sort after it.
 --
 -- One new table: nothing existing is read or rewritten, and the release before this one neither
--- reads nor writes it, so the two builds roll together (cmd/dispatch/README.md, "Database
--- migrations"). The foreign key to projects takes SHARE ROW EXCLUSIVE on projects for the length
--- of this transaction, which holds a project write and no project read. The census answers 0, and
--- rolling back past it is an image rollback alone.
+-- reads nor writes it, so the two builds roll together
+-- (`internal/dispatch/store/README.md`). The foreign key to projects
+-- takes SHARE ROW EXCLUSIVE on projects for the length of this transaction, which holds a project
+-- write and no project read. The census answers 0, and rolling back past it is an image rollback
+-- alone.
 create table issue_filings (
     issue_key text primary key,
     project_key text not null references projects (key) on delete cascade,

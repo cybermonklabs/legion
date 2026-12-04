@@ -266,12 +266,8 @@ const webhookRedeliveryLease = "webhook-redelivery"
 // a test can fix the draw.
 var jittered = duty.JitteredWithin
 
-// Run sweeps now and then about every interval until ctx ends, logging each sweep's counts: the
-// failed attempts listed, the deliveries they belong to, and how many deliveries had each outcome.
-// After each sweep it waits on the sweeper's clock for the interval less up to a tenth of it
-// (duty.JitteredWithin), drawn afresh every time, so no wait is longer than the interval and two
-// processes started together drift apart rather than reaching the lease in step every interval
-// for the life of both. The first sweep is not delayed: a process that starts sweeps at once.
+// Run requests failed webhook redeliveries at startup and then waits duty.JitteredWithin
+// after each sweep. Each sweep logs the counts of failed attempts, deliveries and outcomes.
 //
 // Each sweep runs under webhookRedeliveryLease for one period of duty.LeasePeriod(interval), 0.9
 // of the interval, so one sweep's listings are what the installation's rate limit pays for that

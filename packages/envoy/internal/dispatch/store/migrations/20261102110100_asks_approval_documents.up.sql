@@ -1,4 +1,5 @@
 -- 20261102110100_asks_approval_documents.up.sql
+-- replaces: 20261102110100_asks_approval_documents.up.sql sha256:ec942ea0a5b918284797c3e55eea037ab2ec95c68212cadefc3c12fa8239e99a
 --
 -- One approval request can now name more than one document: a spec and its issue's Verification
 -- document are approved together, in one Inbox card, and the answer writes a review on each.
@@ -33,6 +34,10 @@
 -- Every statement locks asks alone, in this transaction; building the index takes SHARE, so ask
 -- writes wait for it. It refuses no stored row (the census says why) and rewrites only the
 -- approval blobs it fills in.
+--
+-- The normalizing function and trigger are both named `asks_normalize_approval_documents`. The
+-- census answers `0`: the preceding approval constraint already requires the fields the backfill
+-- copies.
 update asks
 set approval = jsonb_set(approval, '{documents}', jsonb_build_array(jsonb_build_object(
     'artifact_id', approval -> 'artifact_id',

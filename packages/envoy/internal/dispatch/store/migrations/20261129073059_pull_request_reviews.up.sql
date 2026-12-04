@@ -1,4 +1,5 @@
 -- 20261129073059_pull_request_reviews.up.sql
+-- replaces: 20261129073059_pull_request_reviews.up.sql sha256:42027d81ba3ac4fd7c2f162dd60aac0d6746ec247a0e8dda648e9c907c2efecb
 --
 -- The merge window's reviews: each reviewer's latest opinion of a pull request, which says
 -- whether an approval stands on the pull request's head.
@@ -24,9 +25,9 @@
 -- changed no row, an update that matched none or an insert that found its row already there,
 -- wakes no one.
 --
--- A new table and function: nothing existing is read, locked or rewritten, and the release
--- before this one neither reads nor writes them, so it rolls beside this one
--- (cmd/dispatch/README.md, "Database migrations"). The census answers 0.
+-- A new table and function: nothing existing is read, locked or rewritten, and the release before
+-- this one neither reads nor writes them, so it rolls beside this one
+-- (`internal/dispatch/store/README.md`). The census answers 0.
 create table pull_request_reviews (
     repo text not null,
     number integer not null,

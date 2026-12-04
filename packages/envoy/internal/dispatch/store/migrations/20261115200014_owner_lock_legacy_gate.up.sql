@@ -1,4 +1,5 @@
 -- 20261115200014_owner_lock_legacy_gate.up.sql
+-- replaces: 20261115200014_owner_lock_legacy_gate.up.sql sha256:4b70be8aa90510585ebfb3a70d02ce94a4318f26faa0c296ff261d191817c2b5
 -- INFRA-636: an earlier build's boot is seen at its first step that can be seen, its dashboard
 -- publish or else its registration, and a transaction of this build that read the fleet as having no
 -- earlier build in it has ended before an earlier build is seen.
@@ -59,11 +60,12 @@
 -- public must not be able to put a name of its own ahead of these.
 --
 -- The release before this one names its columns in every insert and select it makes on both
--- tables, so the column is one it neither reads nor writes, and the triggers and the functions are
--- run only by its inserts and by this build (cmd/dispatch/README.md, "Database migrations", "Two
--- builds at once"). Rolled back to that release, the column, the mark and the triggers stay: its
--- publishes and registrations take the gate and stamp the mark, which nothing of that release
--- reads, and no transaction of that release holds the gate, so they never wait.
+-- tables, so the column is one it neither reads nor writes, and the triggers and the functions
+-- are run only by its inserts and by this build
+-- (`internal/dispatch/store/README.md`, "Two builds at once"). Rolled
+-- back to that release, the column, the mark and the triggers stay: its publishes and
+-- registrations take the gate and stamp the mark, which nothing of that release reads, and no
+-- transaction of that release holds the gate, so they never wait.
 --
 -- Locks: the ALTER takes dashboard_builds ACCESS EXCLUSIVE for the catalog write, which the mark's
 -- insert then reads under, and each CREATE TRIGGER its table SHARE ROW EXCLUSIVE, until the

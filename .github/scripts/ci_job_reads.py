@@ -2780,7 +2780,7 @@ EDITED_MIGRATIONS_SCRIPT = "\n".join([
     'go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations',
     '"$RUNNER_TEMP/edited-migrations" --base "$base"',
 ])
-DISPATCH_README_GUARD_STEP = "Check that a pull request that adds a route or a setting leaves the server README alone"
+DISPATCH_README_GUARD_STEP = "Check that a pull request that adds a route, a setting or a migration leaves the server README alone"
 DISPATCH_README_GUARD_SCRIPT = "\n".join([
     'go build -o "$RUNNER_TEMP/dispatch-readme-guard" ./cmd/dispatch-readme-guard',
     '"$RUNNER_TEMP/dispatch-readme-guard" --base "$BASE"',
@@ -2880,7 +2880,8 @@ GUIDE_LAYOUT_READS = reads(
     ("CONTRIBUTING.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
     ("scripts/e2e/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
     ("docs/kubernetes.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
-    ("docs/rollbacks/*.md", "`scripts/semantic-line-breaks.guides.test.ts#the rollback files keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#rollbackFiles` reads from `scripts/semantic-line-breaks.guides.test.ts#ROLLBACKS`"),
+    ("docs/rollbacks/*.md", "`scripts/semantic-line-breaks.guides.test.ts#the rollback files keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#markdownFiles` reads from `scripts/semantic-line-breaks.guides.test.ts#ROLLBACKS`"),
+    ("docs/site/src/content/docs/dispatch/server/*.md", "`scripts/semantic-line-breaks.guides.test.ts#the Dispatch server guide pages keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#markdownFiles` reads from `scripts/semantic-line-breaks.guides.test.ts#DISPATCH_GUIDES`"),
     ("packages/envoy/AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
     ("packages/envoy/cmd/dispatch/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
 )

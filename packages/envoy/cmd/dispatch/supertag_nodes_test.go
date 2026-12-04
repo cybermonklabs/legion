@@ -475,11 +475,9 @@ var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743}
 // pending over the store, in order, the newest of this tree's migrations last. A step ends at each
 // pending migration of appliedBeforeLaterMigrations (see its comment). Each of them holds a
 // statement that takes the census's size exemption from every pending migration after it
-// (cmd/dispatch/README.md, "Pre-deploy census": "So does every statement that creates, alters,
-// renames or drops a type, a domain, a cast, a schema, an extension or a role", and "Every other
-// statement … takes the exemption from every later migration"), and the admission for bounded
-// writes with it ("neither the migration nor an earlier pending one may hold a statement whose
-// effect the census cannot read"). So a census that read a type migration pending after one of
+// (docs/site/src/content/docs/dispatch/server/pre-deploy-census.md says which statements do, and
+// internal/pgmigrate/exempt.go reads them), and the admission for bounded writes with it. So a
+// census that read a type migration pending after one of
 // them would refuse that type migration at any size, and its release ships before the type
 // migrations after it, as 20261125125703_btree_gin says of itself ("ships in a release before the
 // index"). The next release's census meets the migrations after it once the runner has applied

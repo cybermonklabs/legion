@@ -77,7 +77,7 @@ Add `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` and `DISPATCH_TRUSTED_P
    Under `envoy-infra`'s `gcp:Dispatch`, two inputs set the drain of the app pod: `preStopSeconds`, a wait before the signal, 5 seconds by default, and `terminationGracePeriodSeconds`, the pod's grace period, 35 seconds by default (`infra/README.md`, "gcp:Dispatch").
 
 2. Read the access log.
-   Each `dispatch: request` line names the `Host` the request was sent to in its `host` field, so the lines show which callers still use the tailnet address (`cmd/dispatch/README.md`, "Access log").
+   Each `dispatch: request` line in the [access log](https://cybermonklabs.github.io/legion/dispatch/server/access-log/) names the `Host` the request was sent to in its `host` field, so the lines show which callers still use the tailnet address.
 
 3. Serve the load balancer's address alone.
    When no caller that matters uses the tailnet address, move it from `DISPATCH_SERVED_ORIGINS` to `DISPATCH_FORMER_ORIGINS`:
@@ -178,7 +178,7 @@ it rolls, is supported under the preconditions the server's own guidance names â
 in every process (`DISPATCH_SIGNING_KEY`, or one shared data directory), which the server checks
 itself (a process whose keys a live process does not share refuses to start), and every
 migration written to leave the release before it able to read and write the schema
-(`../cmd/dispatch/README.md`, "Running more than one process" and "Database migrations"). What
+([Running more than one process](../../../docs/site/src/content/docs/dispatch/server/processes.md) and the [Dispatch store README](../internal/dispatch/store/README.md)). What
 no deployment does is start an image older than its database's schema: migrations `0113` and
 `0117` are each deployed with no earlier release running, and none is started over either again.
 

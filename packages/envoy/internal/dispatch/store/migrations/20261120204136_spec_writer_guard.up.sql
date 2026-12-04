@@ -1,3 +1,5 @@
+-- replaces: 20261120204136_spec_writer_guard.up.sql sha256:995d0fc6f06a5bb6b201597f2877256446397f92c176702c44702e134b18c89b
+--
 -- 20261120204136_spec_writer_guard.up.sql — the project setting and the project mark that the
 -- check of an issue's spec and Verification writers reads.
 --
@@ -8,11 +10,11 @@
 --
 -- projects.proven_sessions is the project's setting. When it is on, an architect's write passes
 -- only on a credential that proves the architect's session (a broker token), and a role-holder
--- publication passes only on a credential that proves the session legion-daemon:<project>.
--- PUT /api/v1/projects/{key}/proven-sessions turns it on and DELETE on the same path, which needs
--- a person, turns it off. It is off by default, so every project keeps the behaviour it has until
+-- publication passes only on a credential that proves the session legion-daemon:<project>. PUT
+-- /api/v1/projects/{key}/proven-sessions turns it on and DELETE on the same path, which needs a
+-- person, turns it off. It is off by default, so every project keeps the behaviour it has until
 -- that PUT. The release before this one inserts a project naming its own columns alone, and that
--- row reads as off (cmd/dispatch/README.md, "Database migrations").
+-- row reads as off (`internal/dispatch/store/README.md`).
 --
 -- project_role_holder_marks holds one row for each project whose role holders Dispatch has taken
 -- a publication of (PUT /api/v1/issues/{key}/role-holders). The check applies only to the issues
@@ -35,6 +37,10 @@
 -- fill included, which reads one row of issue_role_holders for each role a daemon published. The
 -- identifier is the UTC moment this file was created, as every migration past the numbered series
 -- is named.
+--
+-- `projects.proven_sessions` is `boolean not null default false`. The guard refuses a document
+-- write with `403 DOCUMENT_WRITER_NOT_ARCHITECT`. `PATCH /api/v2/projects/{key}` can also write
+-- the setting. The previous release neither reads nor writes the setting or the mark.
 alter table projects add column proven_sessions boolean not null default false;
 
 create table project_role_holder_marks (

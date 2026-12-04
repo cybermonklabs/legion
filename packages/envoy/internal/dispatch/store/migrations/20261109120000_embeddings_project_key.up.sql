@@ -1,3 +1,5 @@
+-- replaces: 20261109120000_embeddings_project_key.up.sql sha256:e86839498810ebef895189cee858c4525755dae5264817254fa6987e8f764e5c
+--
 -- 20261109120000_embeddings_project_key.up.sql — the project a vector belongs to, on the row
 -- that holds the vector.
 --
@@ -56,11 +58,11 @@
 -- and the tests, and api/project_scope.go rests its whole pre-handler check on that. So the
 -- value written with the row stays true for as long as the row lives.
 --
--- What this costs to apply. The ALTER adds a nullable column with no default, which rewrites
--- no row: it writes one pg_attribute row and takes embeddings' ACCESS EXCLUSIVE lock for as
--- long as that takes, which is microseconds once the lock is granted.
--- pgmigrate.LockTimeout (5 s) bounds the wait for the lock itself, and the runner fails the
--- boot past it rather than holding every reader of embeddings behind a queued ALTER.
+-- What this costs to apply. The ALTER adds a nullable column with no default, which rewrites no
+-- row: it writes one pg_attribute row and takes embeddings' ACCESS EXCLUSIVE lock for as long as
+-- that takes, which is microseconds once the lock is granted. pgmigrate.LockTimeout bounds the
+-- wait for the lock itself, and the runner fails the boot past it rather than holding every
+-- reader of embeddings behind a queued ALTER.
 --
 -- The index the scoped arms read is not here. It was, inside this transaction and under that
 -- same ACCESS EXCLUSIVE lock, which made this migration a build over every row of the table
@@ -70,16 +72,17 @@
 --
 -- The pre-deploy census reports the table's size and refuses a migration touching a table over
 -- pgmigrate.CensusTableLimit (1 GiB), which embeddings is far over wherever it holds a million
--- 1,536-float vectors, unless the migration is exempt (pgmigrate/census.go, censusTable); a census
--- that refuses fails the deploy (cmd/dispatch/README.md, "Database migrations"). The column
--- and the index are each exempt apart, which is why they are apart. ADD COLUMN of a nullable
--- text with no default is a catalog-only ALTER (pgmigrate/exempt.go, catalogOnlyAlterTable),
--- and a create function in plpgsql is catalog-only too (catalogOnlyFunction): it writes pg_proc
--- and has the language's validator parse the body, reading no row of any table it names. So
--- every statement left in this file is one of those kinds, which is what the exemption asks of
--- a migration, and the limit does not apply to it however large embeddings is
--- (TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape reads it as
--- "alter table and create function").
+-- 1,536-float vectors, unless the migration is exempt (pgmigrate/census.go, censusTable); a
+-- census that refuses fails the deploy
+-- (`internal/dispatch/store/README.md`). The column and the index are
+-- each exempt apart, which is why they are apart. ADD COLUMN of a nullable text with no default
+-- is a catalog-only ALTER (pgmigrate/exempt.go, catalogOnlyAlterTable), and a create function in
+-- plpgsql is catalog-only too (catalogOnlyFunction): it writes pg_proc and has the language's
+-- validator parse the body, reading no row of any table it names. So every statement left in this
+-- file is one of those kinds, which is what the exemption asks of a migration, and the limit does
+-- not apply to it however large embeddings is
+-- (TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape reads it as "alter
+-- table and create function").
 --
 -- The backfill of the rows already stored is 20261109120100's, a migration of its own because
 -- it is the only part of this change whose cost grows with the deployment, and that cost is an

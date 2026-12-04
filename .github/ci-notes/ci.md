@@ -433,14 +433,14 @@ contracts gate takes the whole package. The Go the documents are
 emitted from is not named here: a change to it is judged by envoy-go-build's
 `openapi --check`, whose gate declares that Go and both documents.
 
-## guide_layout_files: The six guides and every docs/rollbacks/*.md file, the README among them,
+## guide_layout_files: The six guides, every docs/rollbacks/*.md file, and every Dispatch server guide page
 
-The six guides and every docs/rollbacks/*.md file, the README among them,
-that scripts/semantic-line-breaks.guides.test.ts reads, the checker it spawns and the test
-itself: the guide-layout step's filter, guide_layout, is them, and the tooling-checks job's
-filter names them too, since a job's `if:` tests one changes output and that step runs in no
-job the tooling_checks filter did not select. No other step of the job reads one of them, so
-the step's own gate is what keeps it off every other change.
+The six guides, every docs/rollbacks/*.md file, and every Dispatch server
+guide page that scripts/semantic-line-breaks.guides.test.ts reads, the checker it spawns and the
+test itself: the guide-layout step's filter, guide_layout, is them, and the tooling-checks job's
+filter names them too, since a job's `if:` tests one changes output and that step runs in no job
+the tooling_checks filter did not select. No other step of the job reads one of them, so the
+step's own gate is what keeps it off every other change.
 
 ## release_push_test: One filter per `*.test.sh` step of the test job: that
 
@@ -1131,7 +1131,7 @@ packages/envoy).
 The hand-held `packages/envoy/**` read leaves out Markdown and Go test files.
 The job still selects Markdown that other reads name, such as the store's search corpus in a `//ci:reads` line.
 It also selects files that its steps' scripts and rule 15 of `check-ci-filters.sh` name.
-No Go test in the shared race job reads `packages/envoy/cmd/dispatch/README.md`.
+No Go test in the shared race job reads the Dispatch server's guide index (`packages/envoy/cmd/dispatch/README.md`).
 `.github/scripts/ci_filter_coverage.py#directory_reads` also selects files beside the sources of
 every package the job compiles, including non-Go files such as `internal/dispatch/store/README.md` and
 `internal/dispatch/outbox/THROUGHPUT.md`. A change to only a Markdown file that none of these
@@ -3477,13 +3477,15 @@ It refuses a declaration outside that import list, so a package can add a limit 
 ### Why envoy-go-build guards the Dispatch server README
 
 The Dispatch server README links to the generated settings and API references instead of copying their lists.
-The guard refuses a README edit when the same change adds a setting, an API route, a test hook, or a path outside the route table.
+The guard refuses a README edit when the same change adds a setting, an API route, a test hook, a path outside the route table, or a migration.
 Otherwise, README edits are allowed.
+When the change that adds a guide page also adds one of those identities, link the page from the README in a separate change.
 
 The guard uses the same base commit as the migration check.
-If the README is unchanged, the guard exits without building either server.
-If the README changed, it builds the base and current servers and compares the identities their commands print, not their descriptions or source files.
-If the base server has no `mounted-paths` command, the guard reports that it compared only settings and API routes.
+If the README is unchanged, the guard exits without asking Git for added migrations or building either server.
+If the README changed, the guard lists added migrations from Git before it builds either server.
+It then builds the base and current servers and compares the identities their commands print, not their descriptions or source files.
+If the base server has no `mounted-paths` command, the guard reports that it skipped comparing mounted paths.
 
 ## envoy-go-checks: envoy's script tests, in the merge queue only
 
@@ -4011,8 +4013,8 @@ of it waiting, with the runner's four cores 91% idle.
 The two-build tests (packages/envoy/cmd/dispatch/twobuild_*_test.go): each row starts
 an envoy-dispatch of an earlier build and one of this tree against one Postgres and one NATS,
 which is what a rolling release runs, and drives each build's CLI, stored documents, document
-socket and bus traffic against the other (cmd/dispatch/README.md, "Two builds at once"). They
-build only under the `twobuild` tag and are a job of their own for the reason
+socket and bus traffic against the other (see [Two builds at once](../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once)).
+They build only under the `twobuild` tag and are a job of their own for the reason
 dispatch-multiprocess is: a row waits out durable hand-overs and settings polls, tens of seconds
 each, and the earlier builds are built here first. Most rows run the previous build, the newest
 legion-envoy-v* release in the history of origin/main, or the commit a dispatch names

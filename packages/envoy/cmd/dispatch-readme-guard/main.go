@@ -1,5 +1,5 @@
 // Command dispatch-readme-guard refuses an edit to the Dispatch server README
-// when the tree also adds a setting, a route, or a mounted path.
+// when the tree also adds a setting, a route, a mounted path, or a migration.
 package main
 
 import (
@@ -17,11 +17,13 @@ import (
 )
 
 const readme = "packages/envoy/cmd/dispatch/README.md"
+const migrationsDir = "packages/envoy/internal/dispatch/store/migrations/"
 
 const (
 	kindSetting     = "setting"
 	kindRoute       = "route"
 	kindMountedPath = "mounted path"
+	kindMigration   = "migration"
 )
 
 type commandRunner func(dir, name string, args ...string) (stdout []byte, stderr string, exit int)
@@ -74,9 +76,21 @@ func check(base string, stdout io.Writer, command commandRunner, build binaryBui
 	case 0:
 		return nil, nil
 	case 1:
-		// Only a README edit needs the two server builds.
+		// Only a README edit needs the migration list and the two server builds.
 	default:
 		return nil, commandError("git diff for "+readme, detail, code)
+	}
+
+	out, detail, code = command("", "git", "-C", root, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", commit, "--", migrationsDir)
+	if code != 0 {
+		return nil, commandError("git diff for "+migrationsDir, detail, code)
+	}
+	var added []string
+	for name := range strings.SplitSeq(string(out), "\x00") {
+		if name != "" {
+			id := identity{kind: kindMigration, path: filepath.Base(name)}
+			added = append(added, id.String())
+		}
 	}
 
 	tmp, err := os.MkdirTemp("", "dispatch-readme-guard-")
@@ -103,7 +117,6 @@ func check(base string, stdout io.Writer, command commandRunner, build binaryBui
 	if !compareMounted {
 		fmt.Fprintln(stdout, "dispatch-readme-guard: mounted paths were not compared because the base binary predates mounted-paths.")
 	}
-	var added []string
 	for id := range after {
 		if id.kind == kindMountedPath && !compareMounted {
 			continue

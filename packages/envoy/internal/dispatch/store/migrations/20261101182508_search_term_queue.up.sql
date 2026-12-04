@@ -1,4 +1,5 @@
 -- 20261101182508_search_term_queue.up.sql
+-- replaces: 20261101182508_search_term_queue.up.sql sha256:d28661f9d48152e8ce7c1b7f889b7e0c3ac59ad1fee01aa6a44da1badb4756f5
 -- The items whose search text has changed since each project's word counts were last written,
 -- which the related-terms refresh applies instead of counting every item of every project again
 -- (api/related_terms.go). In the 24 hours to 2026-10-30 that refresh used 1,882 s of database
@@ -13,6 +14,27 @@
 -- No foreign key, to any table. A `references` makes the pre-deploy census size the table it
 -- points at (internal/pgmigrate/touched.go), and a key to an item would also refuse the row a
 -- delete queues, which is the row that takes a deleted item's words back out of the counts.
+--
+-- The refresh counts a project in full if there are no totals, or if its totals lack a snapshot
+-- from this refresh code with a matching timestamp.
+--
+-- Each row names the changed kind and item: a comment, ask or message by id, an issue by key, and a
+-- document by its artifact. The trigger already has the issue or artifact whose project the item
+-- takes, so the refresh can find the project after the item has been deleted. The refresh subtracts
+-- the old vector and uses `pg_current_xact_id()` to distinguish a change visible to the pass's
+-- snapshot from one committed later.
+--
+-- When this migration was written, the pre-deploy census did not exempt a `create table`, so a
+-- `references` clause would have held the referenced table to the size limit. `pgmigrate.Census`
+-- (`envoy-dispatch census`) still sizes that table; the table-size exemption now admits some
+-- `create table` statements but requires every statement in the migration to qualify.
+--
+-- The one statement locks only the table it creates, which no other session can reach before the
+-- commit, so it takes milliseconds. Its census answers `0`: the table is new and the migration
+-- reads no other.
+--
+-- No operator follow-up: the queue starts empty, and the first pass of the release that shipped it
+-- counted every project in full, so nothing was owed for writes made earlier.
 create table search_term_queue (
   -- The order the changes were written in, which is the order a pass must read them in: of two
   -- rows for one item, the older one's old_search is the vector the stored counts hold. A writer

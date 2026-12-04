@@ -1,4 +1,5 @@
 -- 0056_search_text.up.sql
+-- replaces: 0056_search_text.up.sql sha256:30123d526269593ec34dedcbb29caeee96bfd46f32f3755848d96509bb689f20
 -- Search indexing in time linear in the text (LEGION-465), part 1 of 7: the normaliser.
 --
 -- Postgres's text-search parser tries to read a host name wherever letters or digits meet an
@@ -14,6 +15,12 @@
 -- so one transaction holds one table's ACCESS EXCLUSIVE lock, for the milliseconds its catalog
 -- change takes; 0062 re-indexes the rows whose vector it could change. The function is STRICT, as
 -- every function in the expressions it joins is.
+--
+-- The per-table lock covers only `DROP EXPRESSION` and trigger setup.
+-- `0062` re-indexes only rows with runs of sixteen or more underscore-joined segments, under `ROW
+-- EXCLUSIVE`. The censuses for `0056`–`0061` answer `0`: neither the function nor the trigger
+-- migrations refuse or rewrite a row. The census for `0062` counts only the candidate rows whose
+-- stored vector the new expression changes.
 create function search_text(body text) returns text
 language sql immutable parallel safe strict as $$
   select regexp_replace(body, '((?:[A-Za-z0-9.-]+_){16})', '\1 ', 'g')

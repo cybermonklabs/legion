@@ -1,4 +1,5 @@
 -- 0088_issues_title_lexemes.up.sql
+-- replaces: 0088_issues_title_lexemes.up.sql sha256:41fd6072e4e1df75306edf5b1a89fca30fdc419520aac542f6242d0de21f12d2
 -- The duplicate-title check reads each stored title's lexemes instead of parsing every title in the
 -- project on each creation (LEGION-505).
 --
@@ -25,6 +26,15 @@
 -- keeps the trigger bound to it and locks nothing more. The rows already stored hold the default, {},
 -- until 0089 fills them in a transaction of its own, so this lock is not held while that runs. The
 -- server applies both before it serves, and an older one never reads the column.
+--
+-- `0088` adds `issues.title_lexemes` with the constant default `{}`. The measured catalog change
+-- took 3 ms on 2,905 issues with production's titles. The current issues trigger uses
+-- `issue_search_vector`, which calls `search_vector` (`20261105145242_issues_search_spec`). The
+-- current duplicate-title query is `duplicateEqualLexemesQuery`.
+--
+-- Migrations `0088_issues_title_lexemes` and `0089_issues_title_lexemes_backfill` store the title
+-- lexemes that the duplicate-title check reads (`api/duplicates.go`). Neither migration refuses a
+-- row; both censuses answer `0`.
 alter table issues add column title_lexemes text[] not null default '{}';
 
 create function title_lexemes(title text) returns text[]

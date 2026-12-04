@@ -1,4 +1,5 @@
 -- 20261128205540_graph_supertags_plan_task_owner.up.sql
+-- replaces: 20261128205540_graph_supertags_plan_task_owner.up.sql sha256:632763163a4558f5cf7649f4ad2ccf1ac2697c07f4f3ac98d74159c325b3514a
 --
 -- The block schema moves to version 8. `pmdoc/schema/blocks.json` gave the `plan_task` type a
 -- fifth attribute, `owner`, a `string` declared after `parent` that a build reads from version 8
@@ -55,6 +56,8 @@
 -- every row it writes carries the `source_event` sentinel 0, and its rows carry a writer of their
 -- own, so a reader of the store can tell them from the seed's and from the earlier type
 -- migrations'.
+--
+-- Apply `20261127114415` first; this file advances the schema it leaves at version 7.
 
 -- The attribute node. Its id is `<supertag>/<store name>`, and its attributes are what the seed
 -- builds for an attribute of the file: the attribute's own JSON, `{"kind": "string", "since": 8,

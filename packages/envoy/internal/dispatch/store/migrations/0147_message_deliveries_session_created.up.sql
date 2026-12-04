@@ -1,4 +1,5 @@
 -- 0147_message_deliveries_session_created.up.sql
+-- replaces: 0147_message_deliveries_session_created.up.sql sha256:02f7e58f80076a409e4233216f0a26747723d35643c905867faee4366f212596
 -- GET /api/v1/agents/{session_id}/answers (sessionanswers.List) reads one session's sent message
 -- deliveries created since an hour before its window. message_deliveries_session (0051) keys
 -- session_id alone, so through it that read fetches the session's whole delivery history and
@@ -14,6 +15,17 @@
 -- session_id is not null, so no sent row is left out. A plain `create index`, as every migration's
 -- is (the runner applies each inside one transaction, where `concurrently` cannot run): the build
 -- holds `SHARE` on message_deliveries, which blocks writes and not reads, while it reads the table.
+--
+-- `0147_message_deliveries_session_created` created `message_deliveries_session_created` on
+-- `message_deliveries (session_id, created_at desc) include (message_id)` where `state` is `sent`.
+-- `20261114081436_drop_message_deliveries_session_created` drops it. The answers route now reads
+-- queued deliveries too and uses `message_deliveries_session_taken` (`20261114081435`).
+--
+-- On the local Postgres 17 seed used for `0145` and `0146`, one session had 60,003 sent deliveries,
+-- 1,019 since an hour before its window. In custom and generic plans alike the read went from
+-- fetching and discarding 58,984 rows (798 buffers, 20–22 ms) to an index-only scan of the 1,019
+-- (11 buffers, 0.3–0.4 ms). The index built in 0.34–0.52 s over three runs on 110,003 deliveries.
+-- Its census answers `0`.
 create index message_deliveries_session_created on message_deliveries (session_id, created_at desc)
   include (message_id)
   where state = 'sent';

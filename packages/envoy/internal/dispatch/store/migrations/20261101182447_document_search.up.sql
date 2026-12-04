@@ -1,4 +1,5 @@
 -- 20261101182447_document_search.up.sql
+-- replaces: 20261101182447_document_search.up.sql sha256:534f28766e534b767ca872828567973a4616a0496e30f407cc95a08e57378e17
 -- One row for each document, holding the search vector of its latest version, with a GIN index
 -- over that vector. Search's document arm tests every document's latest version through a lateral
 -- join over artifacts (api/search.go searchKeywordLegs), because artifact_versions.search has no
@@ -24,6 +25,23 @@
 -- code path deletes an artifact or an artifact_version - the only deletes of either in the tree
 -- are in tests. A failure nobody has seen earns no protection here, so the release that first
 -- deletes a document is the release that adds the delete path.
+--
+-- The table is `document_search (artifact_id, number, created_at, search)` and its GIN index is
+-- `document_search_vector`. Before the release the related-item check and the related-terms probe
+-- also tested each latest version from a lateral join, for example `v.search @@ q.tsq`. The current
+-- readers are `searchDocumentKeywordLeg` in `api/search.go`, `api/related_statements.go` and
+-- `api/related_terms.go`.
+--
+-- The pre-deploy census, `pgmigrate.Census` (`envoy-dispatch census`), did not exempt `create
+-- table` at the time. It now classifies a new table and its indexes as catalog-only; it still sizes
+-- a table named in `references` and applies the size limit if the migration as a whole does not
+-- qualify for an exemption.
+--
+-- Both statements lock only the new table, which other sessions cannot reach before commit; they
+-- lock neither `artifacts` nor `artifact_versions` and take milliseconds. The census answers `0`:
+-- the new table is empty and the migration reads no other table. No operator action is needed:
+-- `20261101182454_artifact_versions_document_search_trigger` keeps the table in step and the fill
+-- tracked by `20261101182501_document_search_backfill` covers stored documents, both in that boot.
 create table document_search (
   artifact_id uuid primary key,
   number integer not null,

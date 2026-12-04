@@ -1,4 +1,5 @@
 -- 0159_route_roster.up.sql
+-- replaces: 0159_route_roster.up.sql sha256:fc0bb9500c19f9c914c13c79edfe1d152c09d576cf1a228f0b5e2659a9f8066d
 -- The listener's last answer to GET /v1/sessions, which every issue read judges its
 -- route_status against and GET /api/v1/agents lists (api/issue_route_status.go). Each process
 -- used to keep its own copy, so two processes asked the listener moments apart and could read one
@@ -25,10 +26,11 @@
 --               whatever their hosts' clocks say.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations"), keeping its per-process copy while this release reads the shared row, so while
--- both serve only processes of this release agree on a route and on the agents list. The census
--- answers 0, and rolling back past it is an image rollback alone.
+-- neither reads nor writes it, so it rolls beside this one
+-- (`internal/dispatch/store/README.md`), keeping its per-process copy
+-- while this release reads the shared row, so while both serve only processes of this release
+-- agree on a route and on the agents list. The census answers 0, and rolling back past it is an
+-- image rollback alone.
 create table route_roster (
     id boolean primary key default true check (id),
     answered boolean not null,

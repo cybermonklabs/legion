@@ -1,4 +1,5 @@
 -- 20261105145243_artifact_versions_issues_search_trigger.up.sql
+-- replaces: 20261105145243_artifact_versions_issues_search_trigger.up.sql sha256:44baf1b23bde4c5fe03b56922cbcf298d485dc0c7213070cb844714be94ff1cb
 -- Keeps 20261105145242's issue keyword vector current: a new version of an issue's primary
 -- document re-indexes that issue, so a word a spec gains is found from the write that adds it.
 -- 0140's shape, which enqueues the issue's embedding from the same event, for the same reason the
@@ -31,6 +32,15 @@
 -- Writing search fires 20261101182522's issues_search_term_queue, which is what should happen: the
 -- issue's vector changed, and the related-terms refresh must count it again. It fires no other
 -- trigger of issues, since 0057's and 0073's each read an update of the key or the title.
+--
+-- Together with `20261105145242_issues_search_spec`, this migration puts the primary document in
+-- the issue's keyword vector (`internal/dispatch/api/search.go`), as `0140` did for the embedding.
+--
+-- The `artifact_versions_issues_search` trigger runs `after insert` on `artifact_versions` and uses
+-- `0140`'s join to the primary artifact. `20261124034909_artifact_versions_issues_search_latest`
+-- later restricted the update to an inserted version with no higher version with markdown visible.
+--
+-- Its census answers `0`: the trigger runs only on versions written after it.
 create function artifact_versions_issues_search() returns trigger language plpgsql as $$
 declare
   v_key text;

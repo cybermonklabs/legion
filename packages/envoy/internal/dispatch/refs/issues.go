@@ -288,7 +288,7 @@ const (
 // default (api's repoScan.resolve, IssueRepository below). Such a chain is a loop, or one a
 // direct database write made, or one an earlier release's API built: migration 0113 refuses to
 // apply while one exists, but an earlier release left serving after it, against the rollout
-// rule (cmd/dispatch/README.md), can build one again. A paged listing resolves only the issues
+// rule (internal/dispatch/store/README.md), can build one again. A paged listing resolves only the issues
 // of its page, so such a chain fails the page it is on and no other (api/issue_queries.go,
 // issueSummaryQuery).
 //

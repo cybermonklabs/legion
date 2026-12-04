@@ -22,7 +22,7 @@ import (
 // TestWindowReconcileLive runs the production Pass, with its waits, against GitHub through gh
 // and its user token, and writes each read's first answer, every call and the pass's log lines to
 // DISPATCH_WINDOW_LIVE_DIR: the answers delivery/testdata/window_*.json hold, and the measurement
-// cmd/dispatch/README.md's "Merge window" gives. Only the installation token is the local
+// docs/site/src/content/docs/dispatch/server/merge-window.md gives. Only the installation token is the local
 // fixture's; no App private key is read. Set DISPATCH_WINDOW_LIVE=1 to run it, and
 // DISPATCH_WINDOW_LIVE_REPOS to read other repositories than cybermonklabs/legion.
 func TestWindowReconcileLive(t *testing.T) {

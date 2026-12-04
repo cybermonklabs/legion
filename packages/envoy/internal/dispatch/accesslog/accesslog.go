@@ -7,8 +7,31 @@
 // user agent it came from, the status, the time it took and the bytes of body it wrote, and how
 // much of that time went to the database, to waits for a pooled connection and to reads of the
 // listener's session list (Timing). The Host is how an operator sees which of the server's
-// addresses each caller still uses before one is retired. A request refused before any route read
-// it writes the same line (Refused).
+// addresses each caller still uses before one is retired. [Refused] writes the same fields for a
+// request whose forwarded address the router rejects before routing.
+//
+// The line is an INFO write to the process logger, with no access-log setting. In the server the
+// write goes synchronously to stderr, so a blocked log pipe stalls the request. Match Message
+// whole: the previous-shared-token warning starts with the same words.
+//
+// The API routes in both versions, the document and live websockets, the sign-in routes and the
+// GitHub REST proxy write a line. So does a 404 for an unmatched server path, including a server
+// path called with a method no route serves. Dashboard pages and assets, load balancer checks
+// on /healthz, startup and liveness checks on /livez, and /metrics scrapes write none.
+//
+// Before a route runs, the 403 cookie-origin refusal (including a cookie write at a former
+// address), the 421 host refusal in local sign-in mode, and ServeMux's 307 for an unclean path or
+// a missing trailing slash write none. The 410 for a path under /api/v1 once DISPATCH_API_V1_END
+// takes effect writes one, under the route that would have served it or under "unmatched".
+// The 400 FORWARDED_FOR_INVALID refusal writes one under [RefusedRoute].
+//
+// The four timing fields are on every line, immediately after bytes and before the optional
+// fields, and read zero when nothing was counted. The priorities production check
+// (packages/dispatch/e2e/acceptance/priorities-production.sh) reads status, elapsed_ms and bytes
+// as adjacent fields; nothing goes between them.
+//
+// A websocket's heartbeat resolves its caller again on a context [Detached] from the line,
+// so the line names the caller the socket was admitted as.
 //
 // A request served at a past time records where its cut came from (NoteCut): cut=as_of for the
 // query's as_of, or cut=token for the cut of the caller's read-only token. A request served at
@@ -21,10 +44,10 @@
 // page's line carries the build the page names (web_build): its request header, or the one query
 // parameter its live socket names it in, since a browser sets no header on a websocket. The text in
 // it a caller wrote - the method, the path, the Host, the session id a bearer names, the address a
-// proxy forwarded, the user agent and the page's build - is each clipped to fieldBytes (Clip). A
-// search's record names the caller the line names (Caller), and keeps the same cut of the text it
-// shares with it where a database column can store that text; where it cannot, the record
-// replaces first and then cuts (searchorigin).
+// proxy forwarded, the user agent and the page's build - is each clipped to fieldBytes, without
+// keeping a partial rune (Clip). A search's record names the same caller (Caller) and keeps the
+// same cut of shared text a database column can store. For text the column cannot store, the
+// record replaces first and then cuts (searchorigin).
 package accesslog
 
 import (
@@ -486,6 +509,158 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 	return true
 }
 
+// Field names in the order write emits them.
+const (
+	// fieldMethod is the request's HTTP method.
+	fieldMethod = "method"
+
+	// fieldRoute is the route pattern (for example, /api/v1/issues/{key}), grouping requests
+	// regardless of the IDs in their paths. "unmatched" covers paths the router reserves for
+	// the server that no route serves. /auth/start and /auth/callback keep their patterns when
+	// they answer a former host with a 404. [RefusedRoute] covers FORWARDED_FOR_INVALID:
+	// the line has the usual fields, with an anonymous caller and the peer's address.
+	fieldRoute = "route"
+
+	// fieldPath is the request's escaped path (a%2Fb stays a%2Fb), without the query string.
+	fieldPath = "path"
+
+	// fieldCallerKind is how authentication resolved the caller. The Kind constants distinguish
+	// a signed-in user, a session a bearer named in its actor or a broker token proved, a
+	// personal agent token, a service-account token, a broker token, the shared agent token,
+	// and an anonymous request (public, unauthenticated, refused or unmatched).
+	fieldCallerKind = "caller_kind"
+
+	// fieldCaller is the caller's identity: a person's lowercase email, the session ID, the
+	// personal token's owner, the service account's subject or the identity the broker token
+	// names (KindBrokerToken). Shared-token and anonymous callers name nobody.
+	fieldCaller = "caller"
+
+	// fieldHost is the Host the client wrote, with its case and port, not a forwarded header.
+	// It shows which canonical, served or former address a caller still uses, including the
+	// address a Google sign-in callback came back to beside the person it signed in. Move an
+	// address to DISPATCH_FORMER_ORIGINS, then remove it, only once its callers no longer need it.
+	fieldHost = "host"
+
+	// fieldAddress is the caller's address as auth.ForwardedAddress reads it. The router
+	// resolves it once under DISPATCH_TRUSTED_PROXY_RANGES. From a trusted proxy it is the
+	// second-to-last entry in the one X-Forwarded-For line (before the forwarding rule's
+	// address), grouped by /64 for IPv6; entries to its left are not used. A refused header
+	// leaves the peer's address. From any other peer it is the rightmost entry, or the peer's
+	// address if there is none.
+	fieldAddress = "address"
+
+	// fieldPeer is the connection's own address without its port: unlike a forwarded address
+	// on a direct connection, it cannot be set by an HTTP header.
+	fieldPeer = "peer"
+
+	// fieldUserAgent is User-Agent. With the caller's address it distinguishes callers that
+	// share a credential.
+	fieldUserAgent = "user_agent"
+
+	// fieldStatus is the response status. A panic before a status was written logs 500 even
+	// though net/http closes the connection or resets the stream without sending a status.
+	// A failure caused by the client closing the request logs [StatusClientClosed] instead
+	// and is not logged as a server fault; a half-closed client can still read the error.
+	// This can be a page navigating away, a page or proxy timing out, or a client leaving during
+	// a commit whose outcome is unknown. Compare fieldElapsedMS with the dashboard's
+	// REQUEST_DEADLINE_MS to tell a slow request from a caller that moved on. A cancellation by
+	// Dispatch is not a client close: the API answers an unhandled cancellation as 500 and
+	// writeHandlerError logs "dispatch: API handler failed". A keyed write runs independently
+	// of the client and keeps the status it answered.
+	fieldStatus = "status"
+
+	// fieldElapsedMS is the request's duration in milliseconds, up to the connection ending
+	// for a websocket.
+	fieldElapsedMS = "elapsed_ms"
+
+	// fieldBytesWritten is the number of response body bytes written. A websocket upgrade
+	// logs switching protocols and no bytes; the socket writes its frames after hijacking.
+	fieldBytesWritten = "bytes"
+
+	// fieldDatabaseMS is the sum in milliseconds of statements sent on the request's context
+	// (store.requestTimer). A query includes reading and scanning until its rows close and a
+	// batch runs through closing its results. Concurrent statements can add up to more than
+	// the request's duration. The roster's listener fetch and store write, background work
+	// such as broadcast delivery, answer runs and display-tree storage (api.detachedFrom),
+	// and websocket heartbeat checks use other contexts and add nothing.
+	fieldDatabaseMS = "db_ms"
+
+	// fieldDatabaseCalls counts the statements timed for db_ms: each single statement
+	// including begin and commit, each query in a batch and each copy. A pgx prepare done
+	// for a statement is part of that statement's time, not another call.
+	fieldDatabaseCalls = "db_calls"
+
+	// fieldDatabaseWaitMS sums the milliseconds each pool acquire took, including opening
+	// a connection and time spent on failed acquires. It is not included in db_ms.
+	fieldDatabaseWaitMS = "db_wait_ms"
+
+	// fieldRosterWaitMS is the time in milliseconds spent reading the listener's session
+	// list (api.readRouteRoster) for route status and agents lists: the time to read the
+	// shared copy and any wait for a refresh when it is missing or expired (api.routeRosterTTL).
+	// The statement reading the shared copy also counts in db_ms and db_calls. A request
+	// that does not read a roster, such as an issue list that needs no route or claim state,
+	// records zero.
+	fieldRosterWaitMS = "roster_wait_ms"
+
+	// fieldCredential appears only when a session was noted with a credential: token:<owner>,
+	// service:<subject>, shared-token, or broker-token:<person>. For a service's broker token
+	// with no person it is broker-token:service:<service>, using the service identity assigned
+	// to the machine or job. The session ID is caller-written except when the broker token
+	// itself proves it.
+	fieldCredential = "credential"
+
+	// fieldSearchKey is set when a search notes its shape (GET /api/v1/search,
+	// /api/v1/search/results or /api/v2/search-results). It is the prefix of an HMAC-SHA256
+	// selected by api.searchRequestKeyHex. api.searchRequestKey hashes a JSON array: trimmed
+	// query, one project or a list of projects, number-project, status, author, since and
+	// until, normalized kinds, limit, offset, keywords-only, whether the caller reads display
+	// trees and the effective past-time cut. Times are RFC 3339 in UTC with nanoseconds
+	// where needed, or empty if absent. The caller is not in the array.
+	// This counts repeated searches, including equivalent spellings of the same cut, without
+	// their text. The process makes its own random searchLogKey at startup, never logs it or
+	// takes it from a setting, and hashes the same request differently from other processes.
+	fieldSearchKey = "search_key"
+
+	// fieldSearchShape names the result statement chosen, even if it times out or the client
+	// closes the request. "keyword" means keywords_only, and "keyword-degraded" means keyword
+	// search because no embedder answered. "meaning-every" searches all projects,
+	// "meaning-scoped" searches selected projects once the project fill is done, and
+	// "meaning-joined" uses joins for filters or before the fill. A broadened second search over
+	// the rarest words appends "+broadened". "none" means stop words only and no result statement;
+	// "busy" means SEARCH_BUSY because all slots (api.meaningSearchLimit) are held, before calling
+	// the embedder or running a result statement. A search at a cut uses the same keyword
+	// shapes or "meaning-as-of" for its meaning statement, and is never broadened.
+	fieldSearchShape = "search_shape"
+
+	// fieldSearchFallback names the bounded keyword read beside or after a meaning statement.
+	// "keyword" means the meaning statement timed out: the answer is 200 with hits marked
+	// degraded: "meaning_timeout", or 503 SEARCH_TIMEOUT if the keyword read fails or finds
+	// none. With DISPATCH_SEARCH_HEDGE_AFTER, "keyword-cancelled" means the hedge started
+	// the read but the meaning statement finished without timing out, so the read was
+	// discarded and cancelled if still running. A 200 is then the full meaning answer.
+	// No field means no such keyword read. The fallback does not replace the meaning shape.
+	fieldSearchFallback = "search_fallback"
+
+	// fieldCut records only the source of a past-time read, never its timestamp. A read-only
+	// token's cut ("token") wins over a query cut ("as_of"). Present-time reads (including
+	// GET /api/v1/whoami and GET /api/v2/me with a cut token) and requests refused before
+	// serving a cut omit the field.
+	fieldCut = "cut"
+
+	// fieldWebBuild is a dashboard page's entry chunk (contracts.DashboardEntryChunkPattern)
+	// or its Vite build ID. Dashboard reads, writes, uploads and build checks send it in
+	// contracts.DispatchWebBuildHeader. The live socket can send contracts.LiveSocketWebBuildParam
+	// instead because browsers cannot set the header on a websocket; the header wins and no
+	// other route reads that query parameter. This field grants no authority. Without a build
+	// name, as with agents, the CLI or older dashboard pages, it is omitted.
+	fieldWebBuild = "web_build"
+
+	// fieldAborted is true only when the handler panics, as an artifact download does if
+	// streaming from its store fails after it starts the response. The line is still written
+	// and the panic still reaches net/http.
+	fieldAborted = "aborted"
+)
+
 func (rec *recorder) write(route string, r *http.Request, address string, elapsed time.Duration, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
@@ -505,48 +680,45 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 			status = http.StatusInternalServerError
 		}
 	}
-	// The four timings come right after bytes and before every field a line may leave out, on
-	// every line: a production look reads status, elapsed_ms and bytes as one run of adjacent
-	// fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so nothing goes between
-	// them.
+	// Keep the fixed fields in the declaration order above, before every optional field.
 	attrs := []any{
-		"method", Clip(r.Method),
-		"route", route,
-		"path", Clip(r.URL.EscapedPath()),
-		"caller_kind", kind,
-		"caller", Clip(id),
-		"host", Clip(r.Host),
-		"address", Clip(address),
-		"peer", peerAddress(r),
-		"user_agent", Clip(r.UserAgent()),
-		"status", status,
-		"elapsed_ms", elapsed.Milliseconds(),
-		"bytes", rec.written,
-		"db_ms", time.Duration(rec.timing.database.Load()).Milliseconds(),
-		"db_calls", rec.timing.statements.Load(),
-		"db_wait_ms", time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
-		"roster_wait_ms", time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
+		fieldMethod, Clip(r.Method),
+		fieldRoute, route,
+		fieldPath, Clip(r.URL.EscapedPath()),
+		fieldCallerKind, kind,
+		fieldCaller, Clip(id),
+		fieldHost, Clip(r.Host),
+		fieldAddress, Clip(address),
+		fieldPeer, peerAddress(r),
+		fieldUserAgent, Clip(r.UserAgent()),
+		fieldStatus, status,
+		fieldElapsedMS, elapsed.Milliseconds(),
+		fieldBytesWritten, rec.written,
+		fieldDatabaseMS, time.Duration(rec.timing.database.Load()).Milliseconds(),
+		fieldDatabaseCalls, rec.timing.statements.Load(),
+		fieldDatabaseWaitMS, time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
+		fieldRosterWaitMS, time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
 	}
 	if credential != "" {
-		attrs = append(attrs, "credential", credential)
+		attrs = append(attrs, fieldCredential, credential)
 	}
 	if searchKey != "" {
-		attrs = append(attrs, "search_key", searchKey)
+		attrs = append(attrs, fieldSearchKey, searchKey)
 	}
 	if searchShape != "" {
-		attrs = append(attrs, "search_shape", searchShape)
+		attrs = append(attrs, fieldSearchShape, searchShape)
 	}
 	if searchFallback != "" {
-		attrs = append(attrs, "search_fallback", searchFallback)
+		attrs = append(attrs, fieldSearchFallback, searchFallback)
 	}
 	if word := cut.word(); word != "" {
-		attrs = append(attrs, "cut", word)
+		attrs = append(attrs, fieldCut, word)
 	}
 	if build := pageBuild(route, r); build != "" {
-		attrs = append(attrs, "web_build", Clip(build))
+		attrs = append(attrs, fieldWebBuild, Clip(build))
 	}
 	if aborted {
-		attrs = append(attrs, "aborted", true)
+		attrs = append(attrs, fieldAborted, true)
 	}
 	slog.Info(Message, attrs...)
 }

@@ -1,4 +1,5 @@
 -- 20261117190118_events_owed_keys.up.sql
+-- replaces: 20261117190118_events_owed_keys.up.sql sha256:0175cb3f6de85538b4cac0ca88deff2cd173310eb8d96a9a43a3911522548c76
 --
 -- What an event still owes, as the outbox last recorded it (outbox.recordBatch, owedKeys).
 --
@@ -40,21 +41,30 @@
 --
 -- An event written before this migration carries null in both, which holds every mention copy of
 -- a later comment of its owner until the outbox publishes it or records it again. No backfill
--- writes the columns: a census that rewrites a row refuses the deploy (cmd/dispatch/README.md,
--- "Pre-deploy census").
+-- writes the columns: a census that rewrites a row refuses the deploy
+-- (`docs/site/src/content/docs/dispatch/server/pre-deploy-census.md`).
 --
 -- Adding nullable columns with no default is a catalog change that rewrites no row; one ALTER
 -- adds both. It takes ACCESS EXCLUSIVE on events, which every write appends to and the outbox
 -- reads, and holds it only for the catalog write. It must first wait for every transaction that
--- holds the table: the runner bounds that wait at pgmigrate.LockTimeout (five seconds) and tries
--- again up to pgmigrate.LockTimeoutAttempts times, after which the migration fails the boot, and
--- every append queued behind the ALTER waits as long as it does.
+-- holds the table: the runner bounds that wait at pgmigrate.LockTimeout and tries again up to
+-- pgmigrate.LockTimeoutAttempts times, after which the migration fails the boot, and every append
+-- queued behind the ALTER waits as long as it does.
 --
 -- The release before this one neither reads nor writes the columns, so the two roll side by side
--- (cmd/dispatch/README.md, "Database migrations"). An event a process of that release records
--- keeps the values this release last wrote, or null, and a write that process's API makes moves
--- the owner's last_seq past them as any write does, so a copy this release sends waits until this
--- release records the event again: a copy waits longer while that release holds the publisher
--- hold, and passes no earlier event for it. Rolling back past this migration is an image rollback
--- alone; the columns left behind are read by nothing.
+-- (`internal/dispatch/store/README.md`). An event a process of that
+-- release records keeps the values this release last wrote, or null, and a write that process's
+-- API makes moves the owner's last_seq past them as any write does, so a copy this release sends
+-- waits until this release records the event again: a copy waits longer while that release holds
+-- the publisher hold, and passes no earlier event for it. Rolling back past this migration is an
+-- image rollback alone; the columns left behind are read by nothing.
+--
+-- `events.owed_keys` is `text[]` and `events.owed_seq` is `integer`. The literal destination names
+-- for the owner topic family and a failed session lookup are `topic-family` and `any-session`.
+-- `model.MentionCopyRuleSQL` reads the holder and role-route rules in one statement. The subquery
+-- for the owner's newest sequence ends with `offset 0`, which stops the planner from running it
+-- again for each earlier event.
+--
+-- Writes by either build can move the newest event past a stored sequence. A batch re-records
+-- both columns for an unpublished event it read that is not yet due if either value changed.
 alter table events add column owed_keys text[], add column owed_seq integer;

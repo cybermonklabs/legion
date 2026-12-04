@@ -1,3 +1,5 @@
+-- replaces: 20261118011345_embedding_issue_sources.up.sql sha256:a5e1cd09030079711ea32b44dc11aec72f6f8a2810e9d4bc67339b515869b5ff
+--
 -- 20261118011345_embedding_issue_sources.up.sql — for each issue, the inputs its embeddings row's
 -- text was built from, so the search coverage statement need not build that text again.
 --
@@ -26,8 +28,8 @@
 -- key, neither this migration nor any write here takes a lock on issues.
 --
 -- A new table that no earlier release names: nothing existing is read or rewritten, and the
--- release before this one neither reads nor writes it, so it rolls (cmd/dispatch/README.md,
--- "Database migrations") and the census answers 0.
+-- release before this one neither reads nor writes it, so it rolls
+-- (`internal/dispatch/store/README.md`) and the census answers 0.
 --
 -- A later migration that changes issue_embedding_text or issue_embedding_spec must empty this
 -- table in the same migration. A recorded source names the inputs, not the function that turned

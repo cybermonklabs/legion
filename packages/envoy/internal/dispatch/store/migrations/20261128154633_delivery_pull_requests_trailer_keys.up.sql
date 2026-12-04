@@ -1,4 +1,5 @@
 -- 20261128154633_delivery_pull_requests_trailer_keys.up.sql
+-- replaces: 20261128154633_delivery_pull_requests_trailer_keys.up.sql sha256:4a37b264a32363e867316e12041ddd539f9b7421dd23910f5df0ea6a2276c331
 --
 -- The keys a pull request's `Dispatch:` trailer lines name, which the attribution ranks above
 -- every key the same text only mentions (delivery/attribution.go, dispatchTrailer):
@@ -23,11 +24,12 @@
 -- hours (attributionBackfillCalls, delivery/reconcile.go).
 --
 -- delivery_pull_requests_attribution_unread (0085) follows the backfill's condition, so its read
--- stays an index scan. Replacing it leaves the release before this one working, which is what
--- the expand-then-contract rule asks of a drop (cmd/dispatch/README.md, "Database migrations"):
--- that release's condition is `attribution_title_keys is null and not partial and unfetchable_at
--- is null`, which implies the new predicate, so every row it wants is in the new index, with the
--- test on the title keys left to the recheck; and an index decides a plan, never an answer.
+-- stays an index scan. Replacing it leaves the release before this one working, which is what the
+-- expand-then-contract rule asks of a drop
+-- (`internal/dispatch/store/README.md`): that release's condition is
+-- `attribution_title_keys is null and not partial and unfetchable_at is null`, which implies the
+-- new predicate, so every row it wants is in the new index, with the test on the title keys left
+-- to the recheck; and an index decides a plan, never an answer.
 --
 -- The two nullable columns with no default are a change to the catalog alone and rewrite no row.
 -- attribution_inputs_stale, `boolean not null default false`, marks a row whose stored inputs an
@@ -47,6 +49,12 @@
 -- cannot be built before the ALTER. The build reads the delivery population's merged pull
 -- requests, thousands of rows, not millions. The census answers 0: this migration refuses and
 -- rewrites no row.
+--
+-- Both trailer columns are `text[]`. An `edited` envelope that arrives while the backfill reads
+-- prevents it from storing stale inputs; the next pass reads the edited text. If GitHub instead
+-- says the pull request is gone, storing the inputs back keeps the row complete for the timeline's
+-- metrics and takes it out of the backfill. The previous release names its insert columns and
+-- ignores these, so the two builds can run together and an image rollback leaves them in place.
 alter table delivery_pull_requests
   add column attribution_body_trailer_keys text[],
   add column attribution_commit_trailer_keys text[],

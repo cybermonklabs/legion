@@ -1,4 +1,5 @@
 -- 0058_artifact_versions_search_trigger.up.sql
+-- replaces: 0058_artifact_versions_search_trigger.up.sql sha256:03987b77eb7622ed7c0201275578c0d7e6ca8c3bacb2a5c1332e4c7fc79954bc
 -- LEGION-465 part 3 of 7: artifact_versions.search is filled by a trigger, not generated.
 --
 -- The generated column cannot take the new expression in place on Postgres 16 (SET EXPRESSION is
@@ -16,6 +17,14 @@
 -- being STRICT, and an empty markdown has the empty vector. The search reads documents alone
 -- (a.kind = 'doc'), so neither value is ever matched; the trigger keeps 0019's, and
 -- TestSearchTextMigrationKeepsEveryRowShapesVector holds every shape to the generated column's output.
+--
+-- Migrations `0056`–`0062` make search indexing linear, with a separate trigger migration for each
+-- table. `0062` re-indexes only rows with runs of sixteen or more underscore-joined segments, under
+-- `ROW EXCLUSIVE`.
+--
+-- The censuses for `0056`–`0061` answer `0`: neither the function nor the trigger migrations refuse
+-- or rewrite a row. The census for `0062` counts only the candidate rows whose stored vector the
+-- new expression changes.
 alter table artifact_versions alter column search drop expression;
 create function artifact_versions_search() returns trigger language plpgsql as $$
 begin

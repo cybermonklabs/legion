@@ -1,4 +1,5 @@
 -- 20261101180039_comment_fallback_copies.up.sql
+-- replaces: 20261101180039_comment_fallback_copies.up.sql sha256:7f237db6023c46f0645bfbec82e6977d1a6f406a678e9ad558ef178d69a5f4fa
 --
 -- The copies of a new comment the outbox held back for a mention no answer has come for within a
 -- claim lease (internal/dispatch/outbox/mentions.go): one row per (comment, destination topic)
@@ -23,9 +24,20 @@
 -- The partial index holds the unsettled rows alone, in the order the pass reads them: a pass with
 -- nothing to decide reads an empty index, and a settled row leaves it.
 --
--- One new table and its index: nothing existing is read, locked or rewritten here, and the release
--- before this one neither reads nor writes the table, which is what a rolling update requires of a
--- migration (cmd/dispatch/README.md, "Database migrations").
+-- One new table and its index: nothing existing is read, locked or rewritten here, and the
+-- release before this one neither reads nor writes the table, which is what a rolling update
+-- requires of a migration (`internal/dispatch/store/README.md`).
+--
+-- `comment_fallback_copies` can also hold a copy whose queued send a Retry overtook. The fallback
+-- pass settles it without publishing if the author deleted the comment (`publishFallbackCopies` and
+-- `fallbackCopyWithdrawn` in `internal/dispatch/outbox/mentions.go`). The table has no foreign key,
+-- and its census answers `0`.
+--
+-- The earlier release has no fallback pass, and its outbox skips events already published. A row
+-- left for that release to serve alone is never sent. Before rolling back past
+-- `20261101180039_comment_fallback_copies`, run `select count(*) from comment_fallback_copies where
+-- settled_at is null` and roll back only when it answers `0`, or let the fallback pass drain the
+-- rows first.
 create table comment_fallback_copies (
     comment_id uuid not null,
     destination text not null,

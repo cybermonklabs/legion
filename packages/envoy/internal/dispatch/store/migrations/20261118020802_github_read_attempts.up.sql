@@ -1,4 +1,5 @@
 -- 20261118020802_github_read_attempts.up.sql
+-- replaces: 20261118020802_github_read_attempts.up.sql sha256:cde59527010a8a7187710df1135f0dc541e07c0b1411a4823a498cd510ef5da4
 --
 -- INFRA-4324: one row per GitHub read Dispatch makes under a lease, holding that read's newest
 -- attempt, so GET /healthz can name each read with whether its newest attempt succeeded, when it
@@ -22,10 +23,17 @@
 --               holds the pair to.
 --
 -- A new table nothing before this release names: the release before this one neither reads nor
--- writes it, so the two roll side by side (cmd/dispatch/README.md, "Database migrations"), and
--- the census answers 0 because the table holds no row at this schema. Rolling back past it is an
--- image rollback alone. The identifier is the UTC moment this file was created, as every
--- migration past the numbered series is named.
+-- writes it, so the two roll side by side
+-- (`internal/dispatch/store/README.md`), and the census answers 0
+-- because the table holds no row at this schema. Rolling back past it is an image rollback alone.
+-- The identifier is the UTC moment this file was created, as every migration past the numbered
+-- series is named.
+--
+-- The probe answers these attempts in `github` (`healthzHandler` in `cmd/dispatch/main.go`); with
+-- no GitHub App configured, that member is null. A row trigger notifies
+-- `dispatch_github_read_attempts` with the read's name at each write, and each listening process
+-- reloads its `githubreads.Copy`. Creating the table and its trigger reads, locks and rewrites no
+-- existing table.
 create table github_read_attempts (
     read text primary key check (read in ('webhook_redelivery', 'architecture_import', 'delivery_reconcile', 'ci_reconcile')),
     at timestamptz not null,

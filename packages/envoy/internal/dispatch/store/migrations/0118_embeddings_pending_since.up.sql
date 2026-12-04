@@ -1,4 +1,5 @@
 -- 0118_embeddings_pending_since.up.sql
+-- replaces: 0118_embeddings_pending_since.up.sql sha256:bc312d069e9b6fff95348f0ec65fed4d0a3a6aad76b9c75cf8e9aa2b88c0ecd6
 -- INFRA-393: the server keeps meaning search's coverage itself (internal/dispatch/embedqueue's
 -- coverage pass), and its coverage report says how long the oldest item has waited for a current
 -- vector. Two columns serve that:
@@ -16,6 +17,18 @@
 -- Both are additive with a default, so the release before this one keeps reading and writing the
 -- table: it inserts only through embeddings_enqueue, replaced below, or with an insert that names
 -- neither column (the default fills pending_since), and it never reads either.
+--
+-- `embeddings.pending_since` is `not null default now()` and `embeddings.dead_model` is nullable.
+-- This migration replaces `embeddings_enqueue` so a text change restarts the wait and clears
+-- `dead_model`. A row already dead at this migration records `us.cohere.embed-v4:0`
+-- (`embed.BedrockModel`), the earlier identity assumed by the migration. A deployment keeping that
+-- identity does not re-admit the row; one switching to Azure re-admits it once. A row the earlier
+-- release confirmed dead during the roll held no identity, and got the new release's attempts once.
+--
+-- Migrations `0118_embeddings_pending_since` and `0119_drop_embeddings_backfill_progress` moved
+-- meaning search's coverage into the server (`internal/dispatch/embedqueue`). Both censuses answer
+-- `0`: `0118`'s updates write only the columns it adds, and `0119` drops nothing a running build
+-- still reads.
 alter table embeddings
   add column pending_since timestamptz not null default now(),
   add column dead_model text;

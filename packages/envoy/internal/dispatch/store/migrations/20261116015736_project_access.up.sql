@@ -1,37 +1,36 @@
+-- replaces: 20261116015736_project_access.up.sql sha256:9fc0b4afc227c7b201fa055981cc69b2f2353d64f71c067d0b7fc6100ab34564
+--
 -- 20261116015736_project_access.up.sql — who may see a project: its owner, its access list, the
 -- groups that list names, and whether the project is public or private.
 --
 -- A Dispatch project can be private, so its people and its agents see only that
 -- project. This migration stores what that rule reads (internal/dispatch/access, access.go):
 --
---   - projects.owner, the person who changes the project's access list and its visibility, a
---     non-empty lowercase login (its check). No foreign key holds it: a project is never left
---     without one by a write (projects_owner_kept, below), and a project the fill cannot give one
---     is named at boot by store.EnsureProjectOwners, which DISPATCH_PROJECT_OWNER_FALLBACK or
---     `envoy-dispatch project-owner` repairs (cmd/dispatch/README.md, "Giving a project to another
---     owner").
---   - projects.visibility, `public` (every full member sees the project, as today) or `private`.
---   - project_access, the people and groups a project's owner lists. principal is a person's
---     lowercase email or a group's name.
---   - access_groups, each with its one owner, the full member who made it or was given it, and
---     access_group_members, its people. Only a full member is ever admitted through a group.
---   - people.member_kind, `full` for everyone who has signed in so far, or `restricted` for a
---     person from outside the sign-in domain whom some project names directly.
---   - agent_tokens.projects, the projects a personal token may use; empty for a token that
---     names none, which is every token minted before this release.
---   - session_projects, which projects a session has acted in, and session_projects_filled, the
---     one row that says every older event's pairs are recorded. A later slice adds their writers:
---     the record of a session's first event on a project, and the backfill that writes the marker.
---     It has no unique key, on purpose: a unique key makes a write that records a pair wait for
---     another open transaction that records the same pair, inside two writers that may hold
---     crossed issue locks, which is a deadlock. A writer records a pair only where no committed
---     row holds it, so two open at once may both record it; every read asks whether a row exists.
---     It has no foreign key to projects either, on purpose: the key's check takes a share lock on
---     the project row inside the event step of every session's write, which the store's lock
---     order (api's TestEveryApiStoreWriterTakesTheStoreLockOrder) puts last, after the issue or
---     document the write owns. A project's delete sweeps its rows instead
---     (projects_session_projects_swept, below), and a reader of the table only ever matches a row
---     against a project it read from projects, so a row of a project gone matches nothing.
+-- - projects.owner, the person who changes the project's access list and its visibility, a
+-- non-empty lowercase login (its check). No foreign key holds it: a project is never left without
+-- one by a write (projects_owner_kept, below), and a project the fill cannot give one is named at
+-- boot by store.EnsureProjectOwners, which DISPATCH_PROJECT_OWNER_FALLBACK or `envoy-dispatch
+-- project-owner` repairs (`docs/site/src/content/docs/dispatch/server/project-ownership.md`). -
+-- projects.visibility, `public` (every full member sees the project, as today) or `private`. -
+-- project_access, the people and groups a project's owner lists. principal is a person's
+-- lowercase email or a group's name. - access_groups, each with its one owner, the full member
+-- who made it or was given it, and access_group_members, its people. Only a full member is ever
+-- admitted through a group. - people.member_kind, `full` for everyone who has signed in so far,
+-- or `restricted` for a person from outside the sign-in domain whom some project names directly.
+-- - agent_tokens.projects, the projects a personal token may use; empty for a token that names
+-- none, which is every token minted before this release. - session_projects, which projects a
+-- session has acted in, and session_projects_filled, the one row that says every older event's
+-- pairs are recorded. A later slice adds their writers: the record of a session's first event on
+-- a project, and the backfill that writes the marker. It has no unique key, on purpose: a unique
+-- key makes a write that records a pair wait for another open transaction that records the same
+-- pair, inside two writers that may hold crossed issue locks, which is a deadlock. A writer
+-- records a pair only where no committed row holds it, so two open at once may both record it;
+-- every read asks whether a row exists. It has no foreign key to projects either, on purpose: the
+-- key's check takes a share lock on the project row inside the event step of every session's
+-- write, which the store's lock order (api's TestEveryApiStoreWriterTakesTheStoreLockOrder) puts
+-- last, after the issue or document the write owns. A project's delete sweeps its rows instead
+-- (projects_session_projects_swept, below), and a reader of the table only ever matches a row
+-- against a project it read from projects, so a row of a project gone matches nothing.
 --
 -- **Every project's owner.** The fill gives each project its default assignee as owner where a
 -- `people` row holds that email (the join 20261111210103 reads its defaults through): a person

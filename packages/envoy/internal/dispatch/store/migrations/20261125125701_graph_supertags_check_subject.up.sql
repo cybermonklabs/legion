@@ -1,4 +1,5 @@
 -- 20261125125701_graph_supertags_check_subject.up.sql
+-- replaces: 20261125125701_graph_supertags_check_subject.up.sql sha256:62571a5dda3b5be584c7ffc092a1403686b5d8a0cd047c34f1aa2dff80547c2d
 --
 -- It sorts below 20261125125703_btree_gin on purpose: a pending `create extension` takes the
 -- census's size exemptions from every later pending migration, and this one needs them.
@@ -50,6 +51,9 @@
 -- transaction's start, so every row below carries one time. The migration records no event, so
 -- every row it writes carries the `source_event` sentinel 0, and its rows carry a writer of their
 -- own, so a reader of the store can tell them from the seed's and from 20261123080000's.
+--
+-- Apply `20261123080000` first; the type nodes it leaves at version 5 are the ones this
+-- migration moves to version 6.
 
 -- The attribute nodes. Each id is `<supertag>/<store name>`, and each node's attributes are what
 -- the seed builds for an attribute of the file: the attribute's own JSON, with its name, its store

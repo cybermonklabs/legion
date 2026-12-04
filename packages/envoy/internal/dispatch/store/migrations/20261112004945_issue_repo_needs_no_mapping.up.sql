@@ -1,4 +1,5 @@
 -- 20261112004945_issue_repo_needs_no_mapping.up.sql
+-- replaces: 20261112004945_issue_repo_needs_no_mapping.up.sql sha256:52989a93557bd0e493b7c96249b0d17d1e8af6bb9363d2cd494d582a81840ba6
 --
 -- INFRA-2543: an issue's own repository is any `owner/name`, one its project maps, one another
 -- project maps, or one no project maps. 0113 held the narrower rule in the schema with the
@@ -18,19 +19,19 @@
 -- nothing with it but the constraint named (and the unique constraint's own backing index), and
 -- it is the form the census's catalog-only exemption admits, which `cascade` is not.
 --
--- Rollback cost. A build from before this release reads and writes issues.repo exactly as it
--- did, and its own mapping check still refuses an unmapped repository on a create and on a
--- patch, so it serves on the schema this drop leaves; what it loses is the database's half of a
--- rule its code still holds. What a rollback cannot undo for free is the rows this release
--- stored: an issue naming a repository its project does not map is a row the foreign key would
--- have refused, so putting the constraints back fails while any such issue exists. A rollback
--- that must restore them clears those rows first, on the release still serving:
--- `update issues set repo = null where repo is not null and (repo, project_key) not in
--- (select repo, project from repo_projects)`, which costs those issues their own repository and
--- leaves them resolving through their parent chain and their project's default again. That is
--- the rollback cost of a contracting drop, as 0141_drop_broadcast_idempotency_keys and
--- 20261110004829_drop_default_branch_commits each have one (cmd/dispatch/README.md, "Database
--- migrations").
+-- Rollback cost. A build from before this release reads and writes issues.repo exactly as it did,
+-- and its own mapping check still refuses an unmapped repository on a create and on a patch, so
+-- it serves on the schema this drop leaves; what it loses is the database's half of a rule its
+-- code still holds. What a rollback cannot undo for free is the rows this release stored: an
+-- issue naming a repository its project does not map is a row the foreign key would have refused,
+-- so putting the constraints back fails while any such issue exists. A rollback that must restore
+-- them clears those rows first, on the release still serving: `update issues set repo = null
+-- where repo is not null and (repo, project_key) not in (select repo, project from
+-- repo_projects)`, which costs those issues their own repository and leaves them resolving
+-- through their parent chain and their project's default again. That is the rollback cost of a
+-- contracting drop, as 0141_drop_broadcast_idempotency_keys and
+-- 20261110004829_drop_default_branch_commits each have one
+-- (`internal/dispatch/store/README.md`).
 --
 -- No `if exists`: 0113 adds both constraints unconditionally, so every database recording that
 -- version holds them, and `if exists` would pass over a schema that is not the one we think it
@@ -38,11 +39,11 @@
 --
 -- Each statement is a metadata-only `alter table` form: it writes catalog rows, reads and
 -- rewrites no row of either table, and holds ACCESS EXCLUSIVE for that write alone, bounded by
--- the runner's lock_timeout (pgmigrate.LockTimeout, 5 s). Dropping the foreign key takes that
--- lock on repo_projects too, the table it references, since the key's triggers sit on both; the
--- second statement names that table anyway, so the locks this migration takes are the tables it
--- names. Both statements are catalog-only as pgmigrate reads them (catalogOnlyAlterTable), so
--- the deploy census weighs neither issues nor repo_projects against its 1 GiB bound, and the
--- migration drops no table, so no foreign key carries the census on to a third.
+-- the runner's lock_timeout (pgmigrate.LockTimeout). Dropping the foreign key takes that lock on
+-- repo_projects too, the table it references, since the key's triggers sit on both; the second
+-- statement names that table anyway, so the locks this migration takes are the tables it names.
+-- Both statements are catalog-only as pgmigrate reads them (catalogOnlyAlterTable), so the deploy
+-- census weighs neither issues nor repo_projects against its 1 GiB bound, and the migration drops
+-- no table, so no foreign key carries the census on to a third.
 alter table issues drop constraint issues_repo_mapped_to_project restrict;
 alter table repo_projects drop constraint repo_projects_repo_project_key restrict;

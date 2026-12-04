@@ -2655,7 +2655,8 @@ export class DispatchClient {
    * actor names the caller's session; the credential still decides the person. `version` is
    * the version the caller read, sent as the path's `{number}` rather than as a member of the
    * body: a Dispatch route ignores a member it does not declare (`decodeJSON`;
-   * packages/envoy/cmd/dispatch/README.md, "Two builds at once"), so a build without this route
+   * see the request bodies and routes rules under "Two builds at once" in
+   * `docs/site/src/content/docs/dispatch/server/processes.md`). A build without this route
    * answers that it has no route for it rather than recording the review at a version it picks
    * itself.
    *

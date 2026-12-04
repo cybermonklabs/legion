@@ -1,4 +1,5 @@
 -- 0145_events_person_words.up.sql
+-- replaces: 0145_events_person_words.up.sql sha256:247d726fbcb42172c7a941f329e58031f5d73e66f0dbe139b7451b8ecc6b9eb4
 -- GET /api/v1/agents/{session_id}/answers (sessionanswers.List) reads the events a person wrote of
 -- the four types that carry a person's words to a session - an answer, a comment, a message and a
 -- reply to a message - created since its window's start (72 hours by default, at most 7 days),
@@ -11,6 +12,26 @@
 -- a plain `create index`: the runner applies each migration inside one transaction, where
 -- `concurrently` cannot run, so the build holds `SHARE` on events, which blocks writes and not
 -- reads, for as long as it reads the table.
+--
+-- `0145_events_person_words` and `0146_comment_deliveries_session` add partial indexes for the
+-- answers route (`sessionanswers.List`), which agent hosts read on each model request. `0145`
+-- created `events_person_words` on `events (created_at desc, id desc)` for a person's
+-- `ask.answered`, `comment.created`, `message.created` and `message.answered` events.
+--
+-- The route began reading a fifth type with `events_person_words_with_declines` (`20261111002444`),
+-- and `20261111002445_drop_events_person_words` drops this index. Until `20261125131000`, the reads
+-- using either index scanned the window's qualifying human events newest first and filtered
+-- `published_destinations` by the session's topic. The hypothetical write cost of indexing all
+-- events does not apply to the partial GIN created by `20261125131000`: it takes entries only for a
+-- person's events of the five types.
+--
+-- Both plain builds ran inside `internal/pgmigrate` transactions and held `SHARE` on their own
+-- tables while building: writers waited, readers did not. On a local Postgres 17 instance (two
+-- CPUs, `maintenance_work_mem` 64 MB), `0145` built in 0.66–1.13 s over three runs with `events`
+-- seeded to 1,000,000 rows (421 MB with indexes, 126,541 rows in this index).
+--
+-- Both censuses answer `0`: neither build refuses or rewrites a row. The census report already
+-- counts and sizes their tables.
 create index events_person_words on events (created_at desc, id desc)
   where actor->>'kind' = 'user'
     and type in ('ask.answered', 'comment.created', 'message.created', 'message.answered');

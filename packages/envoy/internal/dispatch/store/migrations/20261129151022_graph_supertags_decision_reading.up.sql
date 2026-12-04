@@ -1,4 +1,5 @@
 -- 20261129151022_graph_supertags_decision_reading.up.sql
+-- replaces: 20261129151022_graph_supertags_decision_reading.up.sql sha256:430c6e3479ad9e8a9a649187d37b63f230780feb729343642d10bf4bc59cdf3a
 --
 -- The block schema moves from version 11 to version 12, for the decision and reading block
 -- types. `pmdoc/schema/blocks.json` adds two typed blocks and one attribute of `ask`, each read
@@ -87,6 +88,10 @@
 -- migration records no event, so every tuple it writes carries the `source_event` sentinel 0, and
 -- its rows carry a writer of their own, so a reader of the store can tell them from the seed's
 -- and from the earlier type migrations'.
+--
+-- `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` runs `pgmigrate.Census`
+-- for this file after applying the migrations through `20261129073743`.
+-- The creation gate this migration recorded as 13 is now 14, from `20261201075933`.
 
 -- The two supertag nodes become block types: what the seed builds for a type of the file, its
 -- content rule, who draws it, the schema's version and its place among the types (callout, ask,

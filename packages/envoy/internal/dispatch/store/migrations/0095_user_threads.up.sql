@@ -1,4 +1,5 @@
 -- 0095_user_threads.up.sql
+-- replaces: 0095_user_threads.up.sql sha256:48962aced5778c690fd414e428eb6cc3faeb1d3873e2d449fae64a716109c248
 -- LEGION-687: the Replies page. One row per person per thread they wrote in (an ask's thread, a
 -- comment thread by its root, or an issue message thread by its root), holding how far they have
 -- read it (read_through) and the newest write anyone else made there (replied_at, last_reply_id).
@@ -17,6 +18,18 @@
 -- rows from history and 0099 catches up the writes that committed while 0098 ran.
 -- Each trigger is its own migration so its transaction holds that table's lock alone, for
 -- milliseconds (0075's precedent); this one locks comments alone.
+--
+-- Migrations `0095_user_threads` through `0099_user_threads_catch_up` build `user_threads`, the
+-- table behind the Inbox's Reply rows. Migrations `20261105093500` through `20261105093503` added
+-- its dismissal mark and the two indexes the Inbox list and the Dismissed view read. Each trigger
+-- has its own migration. The trigger's `SHARE ROW EXCLUSIVE` lock makes writes to its table wait;
+-- reads do not.
+--
+-- `0095` creates the partial `user_threads_unread` and `(thread_id)` indexes; its functions are
+-- `user_threads_login`, `user_threads_record`, `user_threads_comment` and `user_threads_message`.
+--
+-- All five censuses answer `0`: `0095`–`0097` create functions and triggers and refuse or rewrite
+-- no row, and `0098` and `0099` write only the table `0095` creates.
 create table user_threads (
   login         text not null,
   thread_id     uuid not null,

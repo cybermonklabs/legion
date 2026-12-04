@@ -1,4 +1,5 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261126203311_delivery_run_jobs_failed.up.sql sha256:784b652a43e59fa41807a1e1d5ce3a7bd208d50ff5e3b3f09934d3c13d4c02ab
 -- 20261126203311_delivery_run_jobs_failed.up.sql
 --
 -- The index behind the Delivery timeline's read of its deploy runs' failed jobs
@@ -25,5 +26,14 @@
 -- seconds and tried again as the runner tries every lock wait (pgmigrate.ExecNonTransactional). A
 -- failed build leaves an INVALID index of this name on delivery_run_jobs, which the runner drops
 -- with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
+--
+-- `delivery_run_jobs_failed` keys `delivery_run_jobs` on `(repo, run_id)` with `where conclusion =
+-- 'failure'`. The named and failed reads are `delivery.ListRunJobsForRuns` and
+-- `delivery.listRunJobsFailedForRuns`; the named read uses `name = any($3)`. Before the covering
+-- index, it descended the primary key for each run and name. The historical unfiltered read took
+-- 660 ms a call at ten times the stated run rate.
+--
+-- The first-line `-- pgmigrate:non-transactional` marker directs `internal/pgmigrate`. Its census
+-- answers `0`: this non-unique index refuses and rewrites no row.
 create index concurrently if not exists delivery_run_jobs_failed on delivery_run_jobs (repo, run_id)
     where conclusion = 'failure';

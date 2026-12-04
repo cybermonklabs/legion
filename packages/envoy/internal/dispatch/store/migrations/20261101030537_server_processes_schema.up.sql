@@ -1,4 +1,5 @@
 -- 20261101030537_server_processes_schema.up.sql
+-- replaces: 20261101030537_server_processes_schema.up.sql sha256:92fe9d1b7c7f1b04f01eecbbfacbee5eee8e291f184c4a69c5c7b0b037beb3e3
 -- INFRA-558: what each registered server process (migration 0135, internal/dispatch/processes)
 -- reads and writes, so the processes that serve one database can decide together what a client
 -- may do while two builds serve it.
@@ -19,7 +20,9 @@
 -- no row, so the ALTER takes ACCESS EXCLUSIVE on server_processes only for the catalog write. The
 -- release before this one names its columns in every insert and select it makes on the table, so
 -- it neither reads nor writes these, which is what a rolling update requires of a migration
--- (cmd/dispatch/README.md, "Database migrations").
+-- (`internal/dispatch/store/README.md`).
+--
+-- Nothing else is read, locked or rewritten, and the census answers `0`.
 alter table server_processes
   add column schema_version integer not null default 0,
   add column schema_creatable integer not null default 0,

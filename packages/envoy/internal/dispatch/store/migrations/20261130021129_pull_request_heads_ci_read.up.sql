@@ -1,4 +1,5 @@
 -- 20261130021129_pull_request_heads_ci_read.up.sql
+-- replaces: 20261130021129_pull_request_heads_ci_read.up.sql sha256:1dd0a3e47bcbdb3a58a7caddd4dd8fbaaf473dfeb4204d1b03cceb3f442e46d2
 --
 -- Gives each pull request's head row the head commit Dispatch's CI reconcile last took up, so the
 -- reconcile reads CI only for the heads an event left unread rather than listing every open pull
@@ -22,9 +23,17 @@
 -- read found no check run. It holds no closed or merged pull request's row.
 --
 -- An added nullable column and an index: the release before this one neither reads nor writes the
--- column and serves beside this one unchanged (cmd/dispatch/README.md, "Database migrations"). The
--- column takes no default, so the alter writes no row; the index is built in the runner's one
--- transaction over the open rows alone. The census answers 0: the migration refuses no row.
+-- column and serves beside this one unchanged
+-- (`internal/dispatch/store/README.md`). The column takes no default, so
+-- the alter writes no row; the index is built in the runner's one transaction over the open rows
+-- alone. The census answers 0: the migration refuses no row.
+--
+-- The partial index keys `(event_at, repo, number)` and its predicate is
+-- `state = 'open' and ci_read_sha is distinct from head_sha`. `cireconcile.unreadHeadsQuery`
+-- also filters empty SHAs, event grace and pending retries; beside an older listener a pass can
+-- revisit stamped heads through `openHeadsQuery`. Stamping a head a webhook already recorded
+-- requires no GitHub call. Index creation takes `SHARE`, but the transaction still holds the
+-- ALTER's `ACCESS EXCLUSIVE` until commit.
 alter table pull_request_heads add column ci_read_sha text;
 
 create index pull_request_heads_ci_unread on pull_request_heads (event_at, repo, number)

@@ -161,6 +161,8 @@ const drainBatch = 250
 //     when its last one leaves, and drains nothing while no page subscribes;
 //   - the next Legion facts pass's, every pending row, after its commit (legionfacts' writePass);
 //   - with no process alive, the next process's boot drain, before it serves (cmd/dispatch's main).
+//
+// The boot takes no duty lease for this drain.
 func DrainPending(ctx context.Context, pool *store.Pool) (int64, error) {
 	var total int64
 	for {

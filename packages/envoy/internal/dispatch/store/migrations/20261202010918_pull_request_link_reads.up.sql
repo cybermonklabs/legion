@@ -1,4 +1,5 @@
 -- 20261202010918_pull_request_link_reads.up.sql
+-- replaces: 20261202010918_pull_request_link_reads.up.sql sha256:6653173e572e53d00eec463b7673fb7d67faf6ecfce399c5475dea90eae247a1
 --
 -- The reads of pull requests that changes of issue links owe the merge window.
 --
@@ -26,9 +27,14 @@
 -- transaction.
 --
 -- A new table and sequence: nothing existing is read, locked or rewritten, and the release before
--- this one neither reads nor writes them, so it rolls beside this one (cmd/dispatch/README.md,
--- "Database migrations"); a link a process of that release writes owes the window nothing, and
--- the delivery reconcile reads that pull request's head row. The census answers 0.
+-- this one neither reads nor writes them, so it rolls beside this one
+-- (`internal/dispatch/store/README.md`); a link a process of that
+-- release writes owes the window nothing, and the delivery reconcile reads that pull request's
+-- head row. The census answers 0.
+--
+-- The repository rename pass moves the pending read to the new name and folds it into any entry
+-- already present, assigning a new generation for a collision and retaining the earlier due time.
+-- The index on `(repo, due_at)` serves the window's selection of due reads.
 create sequence pull_request_link_read_generations;
 
 create table pull_request_link_reads (

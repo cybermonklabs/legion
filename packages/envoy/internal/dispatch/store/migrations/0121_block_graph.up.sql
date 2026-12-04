@@ -1,4 +1,5 @@
 -- 0121_block_graph.up.sql
+-- replaces: 0121_block_graph.up.sql sha256:85021c47ac4eae83c73e8556df48534f5beae77ed0058197367f6a6f1070c55f
 --
 -- Every identified block of a document's latest indexed version is a graph node (kind `block`,
 -- id `<ref_key>#<block id>`), part_of its document; a mention written inside a block is an edge
@@ -13,6 +14,20 @@
 -- every read of either column is an equality. node_id needs no unique constraint: it is ref_key,
 -- '#' and block_id, ref_key is unique and holds no '#', and the primary key makes block_id unique
 -- within the document.
+--
+-- The new tables are `document_blocks`, `block_refs`, `document_block_versions`,
+-- `document_block_texts` and `document_indexed_versions`, each with a foreign key to `artifacts`,
+-- and `block_grammar_owed`. `docs.Service.RunBlockIndexReconciliation` reads the owed rows through
+-- the partial `document_block_versions_owed` index and the `block_grammar_owed_enqueued` index. The
+-- trigger function is `block_grammar_owe`, first attached in `0123`. The re-stated view is
+-- `graph_edges`.
+--
+-- The five foreign keys take `SHARE ROW EXCLUSIVE` on `artifacts` for the migration's short
+-- transaction, so an artifact write waits behind it while a read does not. Re-stating the view
+-- holds `graph_edges` `ACCESS EXCLUSIVE`, so a reference read of the view waits too. Its one insert
+-- marks every document owed a block index in the new `document_block_versions` table. The server's
+-- reconciliation indexes them with no command run. It refuses and rewrites no existing row; its
+-- census answers `0`.
 create table document_blocks (
   artifact_id uuid not null references artifacts (id) on delete cascade,
   block_id text not null,

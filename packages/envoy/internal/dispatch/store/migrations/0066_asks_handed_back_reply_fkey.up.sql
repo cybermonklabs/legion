@@ -1,4 +1,5 @@
 -- 0066_asks_handed_back_reply_fkey.up.sql
+-- replaces: 0066_asks_handed_back_reply_fkey.up.sql sha256:f2b34807389adc9846f8c2d76ab2b2b532db66742063efed81721403e1871b11
 -- asks.handed_back_reply_id (0064) names a comment: the reply a hand-back answered.
 --
 -- Adding a foreign key takes SHARE ROW EXCLUSIVE on both tables, asks and comments, which waits
@@ -9,14 +10,26 @@
 -- column, so the key is validated as it is added.
 --
 -- A transaction that writes comments and then writes asks (accepting a suggestion, or a document
--- edit under a comment's anchor, whose version moves the approval request) can still close a cycle
--- with this migration while it waits for comments. Under the runner's five-second bound either
--- side can then lose: Postgres checks a session for a deadlock once, deadlock_timeout (1 s by
--- default) after it starts to wait, so a write that closes the cycle within that second fails this
+-- edit under a comment's anchor, whose version moves the approval request) can still close a
+-- cycle with this migration while it waits for comments. Under pgmigrate.LockTimeout either side
+-- can then lose: Postgres checks a session for a deadlock once, deadlock_timeout (1 s by default)
+-- after it starts to wait, so a write that closes the cycle within that second fails this
 -- migration, and one that closes it later fails itself, answered 500. Half a second, shorter than
--- deadlock_timeout, makes this migration give up first instead, before either check runs: it fails
--- the boot with 55P03, applying nothing, the comment write finishes, and the next boot applies it.
--- The same bound fails the boot when any comment write holds comments for longer than that.
+-- deadlock_timeout, makes this migration give up first instead, before either check runs: it
+-- fails the boot with 55P03, applying nothing, the comment write finishes, and the next boot
+-- applies it. The same bound fails the boot when any comment write holds comments for longer than
+-- that.
+--
+-- Migrations `0064`–`0066` let an approval request follow its document's versions. This migration
+-- sets its own `lock_timeout` of 500 ms. An autovacuum of either table fails the boot if it holds
+-- the table through every attempt at the runner's first lock and Postgres does not cancel it: an
+-- anti-wraparound one, or a routine one where `deadlock_timeout` is not shorter than the first
+-- lock's effective bound (`pgmigrate.FirstLockTimeout`, capped by `pgmigrate.LockTimeout`). In the
+-- routine case the first lock gives up before Postgres cancels the autovacuum. The pre-deploy
+-- census, `pgmigrate.Census` (`envoy-dispatch census`), refuses both.
+--
+-- Every census answers `0`: `0053`'s check guarantees every approval ask a `version` to backfill
+-- from, and the other two migrations change no row.
 set local lock_timeout = '500ms';
 
 alter table asks

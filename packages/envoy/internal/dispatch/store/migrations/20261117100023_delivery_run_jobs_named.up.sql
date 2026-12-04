@@ -1,4 +1,5 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261117100023_delivery_run_jobs_named.up.sql sha256:c128495607cb5e4fd425db5117bf29267b24395aa752982b442605b2c511493e
 -- 20261117100023_delivery_run_jobs_named.up.sql
 --
 -- The index behind the read of the deploy runs' named jobs (dispatch://INFRA-2916, R14). A deploy
@@ -27,5 +28,12 @@
 -- seconds and tried again as the runner tries every lock wait (pgmigrate.ExecNonTransactional). A
 -- failed build leaves an INVALID index of this name on delivery_run_jobs, which the runner drops
 -- with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
+--
+-- `delivery_run_jobs_named` keys `delivery_run_jobs` on `(repo, name, run_id)` with `include
+-- (started_at, completed_at, conclusion, apply_step, apply_step_conclusion)`. The named read is
+-- `delivery.ListRunJobsForRuns`.
+--
+-- The first-line `-- pgmigrate:non-transactional` marker directs `internal/pgmigrate`. Its census
+-- answers `0`: this non-unique index refuses and rewrites no row.
 create index concurrently if not exists delivery_run_jobs_named on delivery_run_jobs (repo, name, run_id)
     include (started_at, completed_at, conclusion, apply_step, apply_step_conclusion);

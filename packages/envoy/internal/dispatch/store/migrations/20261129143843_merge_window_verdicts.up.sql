@@ -1,4 +1,5 @@
 -- 20261129143843_merge_window_verdicts.up.sql
+-- replaces: 20261129143843_merge_window_verdicts.up.sql sha256:d8213ceb2b170b3a9a9d292b59830d2e691451c8f87048d55e915fb0c68030ae
 --
 -- The merge window's posted verdicts: the merge-window check run Dispatch last posted to each
 -- head, which the window's evaluator compares a new verdict with.
@@ -15,8 +16,8 @@
 -- No trigger: the evaluator writes it, and a notify would wake the evaluator for its own write.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations"). The census answers 0.
+-- neither reads nor writes it, so it rolls beside this one
+-- (`internal/dispatch/store/README.md`). The census answers 0.
 create table merge_window_verdicts (
     repo text not null,
     head_sha text not null,

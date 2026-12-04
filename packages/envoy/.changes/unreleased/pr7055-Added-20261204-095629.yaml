@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The Dispatch server README guard (`cmd/dispatch-readme-guard`, CI's step "Check that a pull
+  request that adds a route, a setting or a migration leaves the server README alone") now also
+  refuses a README edit in a change that adds a migration under
+  `internal/dispatch/store/migrations`, naming each added file.
+time: 2026-12-04T09:56:29Z
+custom:
+    Issue: pr7055

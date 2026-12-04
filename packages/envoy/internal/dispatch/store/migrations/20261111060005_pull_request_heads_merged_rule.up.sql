@@ -1,4 +1,5 @@
 -- 20261111060005_pull_request_heads_merged_rule.up.sql
+-- replaces: 20261111060005_pull_request_heads_merged_rule.up.sql sha256:19f0e0b996f4133757653e7bb64f4d1574da9401c43971293fa8c5000a8e5a0d
 --
 -- The indexes behind the reconcile's merged arm, which R8 of INFRA-1522 widened. The arm now
 -- takes a merged row an older attribution rule judged, whether or not that rule credited it, and
@@ -30,12 +31,12 @@
 -- rule is a sequential scan whatever is indexed, since it takes every merged row there is.
 --
 -- Replacing an index leaves the release before this one working, which is what the expand-then-
--- contract rule asks of a drop (cmd/dispatch/README.md, "Database migrations"). That release's
--- arm is `state = 'merged' and issue_key is null and (checked_at is null or attribution_rule <
--- 1)`: its unread rows are in pull_request_heads_merged_unread as this migration narrows it, and
--- the rows an older rule judged are in pull_request_heads_merged_rule, which holds every merged
--- row. And an index decides a plan, never an answer: that release would answer the same rows from
--- a sequential scan if the planner chose one.
+-- contract rule asks of a drop (`internal/dispatch/store/README.md`).
+-- That release's arm is `state = 'merged' and issue_key is null and (checked_at is null or
+-- attribution_rule < 1)`: its unread rows are in pull_request_heads_merged_unread as this
+-- migration narrows it, and the rows an older rule judged are in pull_request_heads_merged_rule,
+-- which holds every merged row. And an index decides a plan, never an answer: that release would
+-- answer the same rows from a sequential scan if the planner chose one.
 --
 -- `drop index` takes ACCESS EXCLUSIVE on pull_request_heads for the instant it unlinks the index,
 -- and `create index` SHARE while it builds, both inside the runner's one transaction: the table

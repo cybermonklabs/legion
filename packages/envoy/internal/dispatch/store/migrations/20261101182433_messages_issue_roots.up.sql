@@ -1,4 +1,5 @@
 -- 20261101182433_messages_issue_roots.up.sql
+-- replaces: 20261101182433_messages_issue_roots.up.sql sha256:c3c0ac3af9301ad1a8cc6c8058aa17df69baf164bc03be6aec939bb8322f7b01
 -- GET /api/v1/issues/{key}/messages reads an issue's root messages, `where issue_key = $1 and
 -- in_reply_to is null order by created_at, id` (api/messages.go listIssueRootMessagesQuery), and
 -- no index of messages leads with issue_key: messages_in_reply_to (0033) leads with the parent
@@ -12,4 +13,7 @@
 -- transaction, where `concurrently` cannot run): the build holds `SHARE` on messages while it
 -- reads the table, so a message write waits for it and no read does. The census of 2026-10-30
 -- gives messages 5,810 rows and 20 MiB, far under the limit that refuses a deploy.
+--
+-- `messages_issue_roots` keys `messages (issue_key, created_at, id)`. Before it, the scans took
+-- 15.8 s of database time in the 24 hours to 2026-10-30 22:00Z. The migration's census answers `0`.
 create index messages_issue_roots on messages (issue_key, created_at, id);

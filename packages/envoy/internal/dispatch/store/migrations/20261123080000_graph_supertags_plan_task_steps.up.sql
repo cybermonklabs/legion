@@ -1,4 +1,5 @@
 -- 20261123080000_graph_supertags_plan_task_steps.up.sql
+-- replaces: 20261123080000_graph_supertags_plan_task_steps.up.sql sha256:0d8ff9fd4cc541ce7f525c3a6f6e94dc4a566341d9f2e2b242f48333730c1a93
 --
 -- The block schema moves to version 5. `pmdoc/schema/blocks.json` gave the `plan_task` type a
 -- third attribute, `steps`, a string declared after `needs` that a build reads and creates from
@@ -53,6 +54,10 @@
 -- time. The migration records no event, so every row it writes carries the `source_event`
 -- sentinel 0, and its rows carry a writer of their own, so a reader of the store can tell them
 -- from the seed's.
+--
+-- Apply `20261115130000` first. The updates admitted by the `boundedWrites` rule in
+-- `pgmigrate.Census` set each type node's whole `attributes` to the values the earlier type
+-- migrations left, with the version moved to 5.
 
 -- The attribute node. Its id is `<supertag>/<store name>`, and its attributes are what the seed
 -- builds for an attribute of the file: the attribute's own JSON, `{"kind": "string", "since": 5,

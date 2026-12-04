@@ -125,9 +125,10 @@ export function ageOf(iso: string): string {
 
 /** `created_at` and `created_by` as this build's pages read them while a release rolls out: a
  *  Dispatch process of the release before the one that added the two members answers with
- *  neither, and the table still has to draw the row ("Two builds at once",
- *  `packages/envoy/cmd/dispatch/README.md`). A parameter of this type takes an `IssueSummary`
- *  as it is, so no reader of the two members needs a cast. */
+ *  neither, and the table still has to draw the row (the response members rule in
+ *  `docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once").
+ *  A parameter of this type takes an `IssueSummary` as it is, so no reader of the two members
+ *  needs a cast. */
 export interface CreatedMembers {
   readonly created_at?: string;
   readonly created_by?: Actor | null;

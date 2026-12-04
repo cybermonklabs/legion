@@ -1,3 +1,5 @@
+-- replaces: 20261125143901_issues_last_event_at.up.sql sha256:c6f8aeafa5840bc894fef689869fa91d5b351498cd29abd239ef6fc82fe62282
+--
 -- 20261125143901_issues_last_event_at.up.sql — the time and the seq of each issue's newest event,
 -- on the issue's row.
 --
@@ -17,11 +19,14 @@
 -- the read takes for unknown and probes. A rollback finds the two columns unread.
 --
 -- Both columns are nullable with no default and no check, so the ALTER writes only the catalog:
--- it reads no row and rewrites none, and holds issues' ACCESS EXCLUSIVE lock for the catalog write
--- alone; the runner's lock_timeout (pgmigrate.LockTimeout, 5 s) bounds the wait for the lock. The
--- fill is a migration of its own so this lock does not stay held while it runs. The identifier is
--- the UTC moment this was written, as `migrationid` requires of every migration past the numbered
--- series.
+-- it reads no row and rewrites none, and holds issues' ACCESS EXCLUSIVE lock for the catalog
+-- write alone; the runner's lock_timeout (pgmigrate.LockTimeout) bounds the wait for the lock.
+-- The fill is a migration of its own so this lock does not stay held while it runs. The
+-- identifier is the UTC moment this was written, as `migrationid` requires of every migration
+-- past the numbered series.
+--
+-- `last_event_at` is `timestamptz` and `last_event_at_seq` is `bigint`. The priorities read that
+-- uses them serves `GET /api/v1/priorities`. The migration's census answers `0`.
 alter table issues
   add column last_event_at timestamptz,
   add column last_event_at_seq bigint;

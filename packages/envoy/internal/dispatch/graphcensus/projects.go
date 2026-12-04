@@ -351,7 +351,7 @@ func ProjectCensus(ctx context.Context, q graphstore.Queryer) ([]ProjectKindRepo
 }
 
 // writeProjectCensus prints two lines per kind, in the form the operator's runbook reads
-// (cmd/dispatch/README.md, "The node and tuple store census"): its rows and classes, and its rows
+// (docs/site/src/content/docs/dispatch/server/store-census.md): its rows and classes, and its rows
 // whose address is past the store's bound, on a line of its own so a reader of the first finds it
 // unchanged.
 func writeProjectCensus(w io.Writer, kinds []ProjectKindReport) {

@@ -163,7 +163,7 @@ const markExpiryWindow = 2 * time.Second
 // the first are still committing. The earlier build's own writers, the rows first, run only while
 // the mark is young, as an earlier build that has stopped writes nothing more: an earlier build
 // that still writes past the mark is in the fleet only by its registration, and "What the fleet
-// does not see" (cmd/dispatch/README.md) names the three cases where it is not. No update is
+// does not see" (docs/site/src/content/docs/dispatch/server/processes.md) names the three cases where it is not. No update is
 // lost, nothing deadlocks and nothing else fails, and this build's writers commit in both modes.
 // The mark's window is shortened to markExpiryWindow so that it expires inside the run.
 func TestTheMarkExpiresWhileWritersOfBothModesAreInFlight(t *testing.T) {

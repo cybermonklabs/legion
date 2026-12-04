@@ -1,4 +1,5 @@
 -- 20261105093503_user_threads_dismissed.up.sql
+-- replaces: 20261105093503_user_threads_dismissed.up.sql sha256:93256a0f9d46dde2547ec6da667b6f3b2d039381a29e60363dcdd53d20c232b2
 --
 -- INFRA-450: the Dismissed view reads a person's dismissed threads
 -- (`GET /api/v1/me/replies?state=dismissed`), newest dismissal first, 200 at a time from a cursor.
@@ -23,5 +24,15 @@
 -- Every one of those rows carried a null mark, so the index was built empty; on a production table
 -- the window is one scan of however many rows it holds, of which only the dismissed ones are
 -- sorted into the index.
+--
+-- Migrations `20261105093500_user_threads_dismissed_at` through
+-- `20261105093507_user_agent_thread_dismissed_clear` are the Inbox's dismissal: a thread stays in a
+-- person's Inbox, read or not, until they dismiss it.
+--
+-- `user_threads_dismissed` is on `(login, dismissed_at desc, thread_id desc) where dismissed_at is
+-- not null`. The sort includes every marked row, read or unread.
+--
+-- Every census in the run answers `0`, and each up-file names the lock it takes and the row count
+-- its window was judged against.
 create index user_threads_dismissed on user_threads (login, dismissed_at desc, thread_id desc)
   where dismissed_at is not null;

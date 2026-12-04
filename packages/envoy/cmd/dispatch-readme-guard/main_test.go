@@ -21,11 +21,14 @@ import (
 //	"$head" mounted-paths > cmd/dispatch-readme-guard/testdata/mounted-paths.json
 
 type guardFixture struct {
-	t          *testing.T
-	base, head map[string][]byte
-	diffCode   int
-	builds     int
-	baseTooOld bool
+	t              *testing.T
+	base, head     map[string][]byte
+	diffCode       int
+	migrationDiff  string
+	migrationCode  int
+	migrationCalls int
+	builds         int
+	baseTooOld     bool
 }
 
 func newGuardFixture(t *testing.T) *guardFixture {
@@ -55,6 +58,9 @@ func (f *guardFixture) runCommand(dir, name string, args ...string) ([]byte, str
 			return []byte("base-sha\n"), "", 0
 		case slices.Equal(args, []string{"-C", "/repo", "diff", "--quiet", "base-sha", "--", readme}):
 			return nil, "", f.diffCode
+		case slices.Equal(args, []string{"-C", "/repo", "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", "base-sha", "--", migrationsDir}):
+			f.migrationCalls++
+			return []byte(f.migrationDiff), "", f.migrationCode
 		}
 	} else {
 		binary := filepath.Base(name)
@@ -168,6 +174,22 @@ func TestNewTestHookWithREADMEEdit(t *testing.T) {
 	f.check(1, readme, "v1 POST /api/v1/live/_test/new-hook")
 }
 
+func TestNewMigrationsWithREADMEEdit(t *testing.T) {
+	f := newGuardFixture(t)
+	f.migrationDiff = migrationsDir + "0002_second.up.sql\x00" + migrationsDir + "0001_first.up.sql\x00"
+	f.addRoute("v2", "get", "/api/v2/new-route", map[string]any{})
+	f.addSetting("DISPATCH_NEW_SETTING")
+	f.addMountedPath("process", "GET", "/new-mounted-path")
+	f.check(1, readme, "  migration 0001_first.up.sql\n"+
+		"  migration 0002_second.up.sql\n"+
+		"  mounted path process GET /new-mounted-path\n"+
+		"  route v2 GET /api/v2/new-route\n"+
+		"  setting DISPATCH_NEW_SETTING\n")
+	if f.migrationCalls != 1 {
+		t.Errorf("listed migrations %d times, want 1", f.migrationCalls)
+	}
+}
+
 func TestRemovedRouteDoesNotHideNewRoute(t *testing.T) {
 	f := newGuardFixture(t)
 	f.editHead("openapi-v1", func(doc map[string]any) {
@@ -196,6 +218,16 @@ func TestNewMountedPathWithoutREADMEEdit(t *testing.T) {
 	f.diffCode = 0
 	f.addMountedPath("process", "GET", "/new-mounted-path")
 	f.checkWithoutBuild(0, "ok")
+}
+
+func TestNewMigrationWithoutREADMEEdit(t *testing.T) {
+	f := newGuardFixture(t)
+	f.diffCode = 0
+	f.migrationDiff = migrationsDir + "0001_new.up.sql\x00"
+	f.checkWithoutBuild(0, "ok")
+	if f.migrationCalls != 0 {
+		t.Errorf("listed migrations %d times, want 0", f.migrationCalls)
+	}
 }
 
 func TestREADMEEditAlone(t *testing.T) {
@@ -283,6 +315,22 @@ func TestFindsREADMEEditFromEnvoyDirectory(t *testing.T) {
 	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1, readme, "v1 GET /api/v1/new-route")
 }
 
+func TestFindsNewMigrationFromEnvoyDirectory(t *testing.T) {
+	f := newGuardFixture(t)
+	base := scratchRepository(t)
+	root := gitForTest(t, "", "rev-parse", "--show-toplevel")
+	const name = "999999_readme_guard_test.up.sql"
+	path := filepath.Join(root, "packages/envoy/internal/dispatch/store/migrations", name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("SELECT 1;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitForTest(t, root, "add", "--", path)
+	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1, readme, "migration "+name)
+}
+
 func TestBasePredatesMountedPaths(t *testing.T) {
 	f := newGuardFixture(t)
 	f.baseTooOld = true
@@ -305,6 +353,12 @@ func TestGitDiffError(t *testing.T) {
 	f := newGuardFixture(t)
 	f.diffCode = 128
 	f.checkWithoutBuild(2, "git diff")
+}
+
+func TestMigrationGitDiffError(t *testing.T) {
+	f := newGuardFixture(t)
+	f.migrationCode = 128
+	f.checkWithoutBuild(2, "git diff for "+migrationsDir+": exit 128")
 }
 
 func TestEmptyTableFailsClosed(t *testing.T) {

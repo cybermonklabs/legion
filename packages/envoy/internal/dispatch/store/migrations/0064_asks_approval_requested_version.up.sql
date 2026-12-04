@@ -1,4 +1,5 @@
 -- 0064_asks_approval_requested_version.up.sql
+-- replaces: 0064_asks_approval_requested_version.up.sql sha256:7db64afc252c3e21ecc32c2a9ab827ea0fa541bc636d68564ab0a95999899528
 -- An approval request follows a document's current version while requested_version records the
 -- version the agent last handed to a human. Every pre-0064 approval ask was shown at its stored
 -- version, so the backfill preserves that fact before the stricter shape takes effect.
@@ -15,6 +16,12 @@
 -- This migration locks asks alone. The column's foreign key to comments is 0066's: a key added
 -- here would hold asks ACCESS EXCLUSIVE while it waited for comments, and a comment write that
 -- then read asks would deadlock with it.
+--
+-- The rebuilt `asks_approval_kind_check` requires `requested_version`. The compatibility insert
+-- trigger sets that field from `version` in an older binary's approval insert that omits it.
+--
+-- Every census answers `0`: `0053`'s check guarantees every approval ask a `version` to backfill
+-- from, and the other two migrations change no row.
 alter table asks drop constraint asks_approval_kind_check;
 
 update asks

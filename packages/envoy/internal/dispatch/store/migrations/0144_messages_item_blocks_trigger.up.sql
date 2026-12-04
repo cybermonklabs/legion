@@ -1,5 +1,6 @@
 -- 0144_messages_item_blocks_trigger.up.sql
 -- replaces: 0144_messages_item_blocks_trigger.up.sql sha256:4beca25108f0eef0ec429e9ea833f8d4ece48187f4002ffb4e4acdef6702263c
+-- replaces: 0144_messages_item_blocks_trigger.up.sql sha256:71f40210b81bfbf583bdbc42d8c864cee70196899f80c452d5b305e56f26d353
 --
 -- A message any build inserts, a direct message included, is owed a block index (0142's
 -- message_block_state.owed_at), as 0143 owes a comment. No route edited a message when this was
@@ -11,6 +12,11 @@
 -- the trigger holds messages SHARE ROW EXCLUSIVE until the commit, so no message is written
 -- between the two. Its own migration, so the transaction holds messages' lock alone (0125's
 -- precedent).
+--
+-- This migration attaches `item_blocks_owe` to `messages`, `after insert`. The seed reads
+-- `messages` once. Readers do not wait behind `SHARE ROW EXCLUSIVE`; writers do. The census answers
+-- `0`: the seed inserts owed work into a table `0142` creates in the same release instead of
+-- rewriting rows.
 create trigger messages_item_blocks_owed after insert on messages
   for each row execute function item_blocks_owe('message');
 

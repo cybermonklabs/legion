@@ -1,4 +1,5 @@
 -- 20261102122300_pull_request_heads.up.sql
+-- replaces: 20261102122300_pull_request_heads.up.sql sha256:a16ce979a9a216ac81cab7772eb77b0adb32a05be557efec3d6ac2d150680318
 --
 -- The current head of every pull request Dispatch has seen an event for, so a recorded check
 -- result can say whether it ran at the commit the work stands at. This is not
@@ -22,8 +23,84 @@
 --                      attributed to nobody once.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations"). The census answers 0, and rolling back past it is an image rollback alone.
+-- neither reads nor writes it, so it rolls beside this one
+-- (`internal/dispatch/store/README.md`). The census answers 0, and
+-- rolling back past it is an image rollback alone.
+--
+-- `repo` uses the name `refs.Renames.Canonical` resolves over the rename pairs read at boot
+-- (`20261105075455_repo_projects_renamed_to`), so one repository stored under two names keeps one
+-- row and one attribution. Read-throughs can also create head rows without a `pull_request` event.
+--
+-- The first of five sources that names an issue Dispatch holds supplies the candidates
+-- (`attributionCandidates` in `delivery/attribution.go`). Of those candidates, attribution picks
+-- the first whose issue resolves to the pull request's repository (`firstHeldCandidate`,
+-- `attributionHeld`). A key naming no stored issue does not stop the walk. Within the title and
+-- body, and within commits, `Dispatch:` trailer keys rank ahead of keys the text only mentions
+-- (`dispatchTrailer`). A trailer naming an issue stops the walk before a mention: a body's
+-- trailer naming another repository's issue does not attribute the pull request to an issue of
+-- its own repository that its prose mentions. A commit trailer must be below the subject line
+-- (`commitTrailerKeys`): `dispatch: keep the rows` as the subject declares no issue, and keys in
+-- a subject are mentions.
+--
+-- A pull request with no trailer and a title naming another repository's issue before its own
+-- can still take its own since both are in one source. If the first naming source names no issue
+-- of the pull request's repository, the pull request is attributed to nobody (`none`), not to an
+-- issue a later source mentions. The App fetches commit messages only if earlier sources name no
+-- issue. A body citation of a GitHub issue is not a candidate if its linking issue resolves to
+-- another repository or to none (`attributionCitedHeld`): a bare `#N` names whoever links that
+-- number. The walk goes on to the branch and trailers instead of clearing the attribution:
+-- `delivery.TestACitationWhoseLinkingIssueFailsTheHoldDoesNotStopTheWalk` covers that edit.
+-- A head branch in another repository also attributes to nobody (`headInOwnRepository`).
+-- `attributionCandidatesQuery` uses `refs.IssueRepoTerms`, the same repository-resolution rule as
+-- the issue page, and reads the highest-ranked candidates up to `attributionCandidateBound`.
+--
+-- The same rule picks the head's `issue_key` (`headAttribution`) and the stored delivery row's
+-- issue (`AttributePullRequests`, which rejudges from the database alone). GitHub supplies the
+-- delivery row's inputs at the merge and again through the backfill after an `edited` envelope
+-- marks them stale. `delivery.ForgetAttributionInputs` does this under the canonical name before
+-- the head write; failure hands the envelope back as a failed head write would. That lets a merged
+-- pull request's title or body edit change both attributions rather than the head row alone.
+-- Raising `delivery.AttributionRuleVersion` rejudges stored open and merged rows, as rule 10 did
+-- when it stopped at the first naming source. No write un-merges a merged row.
+--
+-- `delivery.ListStalePullRequestHeads` offers an open or merged row once after a write leaves it
+-- unread, whatever its issue, and once per newer rule version. It does not re-read a stamped row
+-- on a timer. `delivery.UpsertPullRequestHead` lists the writes that leave it unread. After unread
+-- rows, the older-rule arm offers open before merged heads, up to `delivery.RejudgedHeadsPerPass`
+-- (50) in all. `20261128191029_pull_request_heads_merged_unread_any_issue` rebuilt the merged
+-- unread index; `20261105070440_pull_request_heads_attribution_rule` added the rule column. Without
+-- rejudging, a merged row could keep its old rule's issue indefinitely, leaving a result at no
+-- basis or at the head of an issue the pull request no longer names.
+--
+-- GitHub's `pull_request` events carry changes to an open pull request: `synchronize` for a push,
+-- `closed` for a close, merge or head-branch rename, `reopened` for a reopen, and `edited` for
+-- a new base. Intake writes the row from each event. `internal/dispatch/redeliver` resends failed
+-- deliveries while GitHub retains them (72 hours), and intake's durable consumer can read events
+-- the stream retained while no process consumed them. As `ListStalePullRequestHeads` explains,
+-- a lost close or merge not carried in a branch push can leave the row open and the issue's
+-- checks held until the next event: a close that leaves its head branch, a rebase merge, a batch
+-- merge whose base push does not name the pull request, or a lost push too.
+--
+-- `Reconcile.runOnce` runs the head pass before it reads delivery settings or checks App
+-- permissions on the deploy repository. A recorded result is compared with heads even without
+-- delivery settings. When settings formerly gated the head pass, a result could indefinitely
+-- stay current against a head a later push had replaced. A failure is logged and included in
+-- `delivery_settings.last_error` beside the other step failures when the pass reaches them.
+--
+-- Besides the reconcile and `pull_request` envelopes, a recorded result or an issue results read
+-- (`GET /api/v1/issues/{key}/results`) can read through for a commit that heads no stored pull
+-- request. For a writer's results read, `delivery.Attributor.ReadThroughCommitPulls` stores the
+-- heads, and the shared claim allows another read of the repository and commit no sooner than
+-- `delivery.CommitPullReadStaleAfter`. A read-only results read uses `ReadCommitPulls` and keeps
+-- its answer only for that request, taking no shared claim.
+--
+-- `pull_request_heads_issue_head` serves the results comparison. `pull_request_heads_open_stale`
+-- serves the reconcile's open rows. `pull_request_heads_merged_unread` is now partial on
+-- `state = 'merged' and checked_at is null`, and `pull_request_heads_merged_rule` keys merged rows
+-- by `attribution_rule` (`20261111060005_pull_request_heads_merged_rule`).
+-- `pull_request_heads_repo_head` (`20261105112616_pull_request_heads_repo_head`) supports the
+-- results lookup before asking GitHub: does any open or merged pull request in this repository have
+-- this commit as its head?
 create table pull_request_heads (
     repo text not null,
     number integer not null,

@@ -1,4 +1,5 @@
 -- 20261110030133_ci_reconcile_passes.up.sql
+-- replaces: 20261110030133_ci_reconcile_passes.up.sql sha256:5460762c4b70b5d429d7866929886b8d2a9e525e36a3d4a183b25dff64e4b4e0
 --
 -- INFRA-1179: one row per CI reconcile pass, so the counts a pass reports outlive the container
 -- log that carries its one INFO line. The log rotates fast -- the production pod's reached back
@@ -49,10 +50,11 @@
 --                   the row.
 --
 -- A new table nothing before this release names: the release before this one neither reads nor
--- writes it, so the two roll side by side (cmd/dispatch/README.md, "Database migrations"), and
--- the census answers 0 because the table holds no row at this schema. Rolling back past it is an
--- image rollback alone. The identifier is the UTC moment this file was created, as every
--- migration past the numbered series is named.
+-- writes it, so the two roll side by side
+-- (`internal/dispatch/store/README.md`), and the census answers 0
+-- because the table holds no row at this schema. Rolling back past it is an image rollback alone.
+-- The identifier is the UTC moment this file was created, as every migration past the numbered
+-- series is named.
 create table ci_reconcile_passes (
     id bigint generated always as identity primary key,
     instance uuid not null,

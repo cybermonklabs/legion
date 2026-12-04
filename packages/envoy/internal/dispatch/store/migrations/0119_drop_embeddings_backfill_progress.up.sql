@@ -1,7 +1,18 @@
 -- 0119_drop_embeddings_backfill_progress.up.sql
+-- replaces: 0119_drop_embeddings_backfill_progress.up.sql sha256:fb8a4a938dfcf25e1a73d9b8c6c148b242b688ec911e690b923cb2b43d1314a4
 -- INFRA-393: the backfill-embeddings subcommand is gone; the server's coverage pass
 -- (internal/dispatch/embedqueue) embeds everything it holds, items written before the embedding
 -- triggers included, with no checkpoint to resume from. embeddings_backfill_progress was that
 -- subcommand's checkpoint and nothing else's: no server of any release reads or writes it, only
 -- the old person-run subcommand did, so dropping it in the same release breaks no running build.
+--
+-- Dropping a table in the same release as the code that stopped using it is what
+-- `internal/dispatch/store/README.md` forbids for a table a serving
+-- build reads; this table was only for the person-run subcommand, so the drop broke no build
+-- serving through the roll.
+--
+-- Migrations `0118_embeddings_pending_since` and `0119_drop_embeddings_backfill_progress` moved
+-- meaning search's coverage into the server (`internal/dispatch/embedqueue`). Both censuses answer
+-- `0`: `0118`'s updates write only the columns it adds, and `0119` drops nothing a running build
+-- still reads.
 drop table embeddings_backfill_progress;

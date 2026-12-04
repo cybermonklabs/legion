@@ -92,9 +92,9 @@ const (
 // every version write records its count in its own transaction (RecordTaskProgress,
 // RecordTaskProgressMarkdown), in this build and in the build a deploy replaces, so nothing makes
 // new drift while the process runs but a row another writer held while the pass ran (skip
-// locked). That drift is what the pass's own retries could not lock, and the boot pass leaves it
-// to up to taskProgressBootRetries more passes, one second after it and doubling, which return as
-// soon as one finds none; drift left after the last is logged and left to the next start. Each
+// locked). If drift remains, it makes up to taskProgressBootRetries more passes, starting
+// after taskProgressBootRetryFirst and doubling up to taskProgressBootRetryCeiling. It returns
+// early when no drift remains and logs at WARN if it leaves drift for the next start. Each
 // issue's latest version markdown is read for its task items alone (pmdoc.CountTasksMarkdown),
 // so a spec the Proof schema refuses elsewhere - a table row wider than its header - is still
 // counted; an issue whose spec the reader cannot read at all is logged and counted as holding

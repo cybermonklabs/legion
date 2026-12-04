@@ -150,6 +150,8 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
      "edited-migrations-base.sh fetches the base through it"),
     (f"{ENVOY}/cmd/dispatch/README.md",
      f"{at('envoy-go-build', DISPATCH_README_GUARD_STEP)} compares this path with the base before building either server"),
+    (f"{ENVOY}/internal/dispatch/store/migrations/**",
+     f"{at('envoy-go-build', DISPATCH_README_GUARD_STEP)} lists the files the change adds under it before building either server"),
     # The step judges the action's default path, .dispatch/spec, which holds no file on main;
     # the read names .dispatch whole because a read that matches no file is refused, and the
     # envoy_go_build filter names .dispatch whole too.

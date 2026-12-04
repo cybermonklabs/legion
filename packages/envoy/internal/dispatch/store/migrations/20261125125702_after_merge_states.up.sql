@@ -1,4 +1,5 @@
 -- 20261125125702_after_merge_states.up.sql
+-- replaces: 20261125125702_after_merge_states.up.sql sha256:a8befc85b8bc53b6679e2d6f7829ca99018c6492df49baeaeaf04facbd61bd1c
 --
 -- What the results read needs to say whether a result's commit holds the merge of the work, which
 -- of two merges is the newer, and which deploy a check that reads a live system counts results of.
@@ -48,13 +49,13 @@
 -- author write either yet, so no backfill is owed.
 --
 -- Adding a column with a constant default, or a nullable one, writes the catalog alone and
--- rewrites no row; each ALTER holds ACCESS EXCLUSIVE on its table for that write. Each create index
--- on an existing table holds SHARE on it while it reads it, inside the runner's one transaction:
--- pull_request_heads holds a row per pull request Dispatch has seen an event for, and check_results
--- a row per recorded result. commit_holds and deploys are new. The release before this one neither reads nor
--- writes any of it, and names its columns in each insert (upsertHeadRow, insertCheckResult), so the
--- defaults serve every row it writes while it still serves (cmd/dispatch/README.md, "Database
--- migrations"). The census answers 0.
+-- rewrites no row; each ALTER holds ACCESS EXCLUSIVE on its table for that write. Each create
+-- index on an existing table holds SHARE on it while it reads it, inside the runner's one
+-- transaction: pull_request_heads holds a row per pull request Dispatch has seen an event for,
+-- and check_results a row per recorded result. commit_holds and deploys are new. The release
+-- before this one neither reads nor writes any of it, and names its columns in each insert
+-- (upsertHeadRow, insertCheckResult), so the defaults serve every row it writes while it still
+-- serves (`internal/dispatch/store/README.md`). The census answers 0.
 --
 -- The way back is an image rollback alone. By hand, with no process of this release serving, the
 -- block below, which is 20261125125702_after_merge_states.down.sql, also takes the schema back: it
@@ -70,6 +71,37 @@
 -- alter table pull_request_heads drop column merged_at, drop column merge_commit_sha;
 -- alter table delivery_runs drop column run_attempt;
 -- delete from schema_migrations where version = 20261125125702;
+--
+-- `pull_request_heads.merge_commit_sha` has default `''`, and `merged_at` is nullable. An open row
+-- stores neither: GitHub's open-pull-request `merge_commit_sha` is a test merge. Stored merges sort
+-- by `merged_at` newest first, nulls last, then by descending pull request number
+-- (`delivery.Attributor.MergeOfIssue`, `delivery.Attributor.MergeIn`, `delivery.LandingOf`). If a
+-- needed merge time is still unknown after the results reader attempts a refresh, the merged set
+-- stays unordered.
+--
+-- The release that shipped this migration raised `delivery.AttributionRuleVersion` to 6. Rule 8
+-- broke ties between candidates by issue key in byte order. Rule 10 stopped at the first source
+-- naming an issue, so a merged row that a later source had credited was judged again.
+-- `delivery.AttributionRuleVersion` is now 12. It excludes a cited GitHub issue whose linking issue
+-- resolves to another repository or none. A row that rule 10 credited to nobody for such a citation
+-- is judged again, from the branch and trailers. The rule clause offers at most
+-- `delivery.RejudgedHeadsPerPass` rows per pass.
+--
+-- The key of `pull_request_heads_merged_head_ref` is `(lower(repo), head_ref)`. `commit_holds` keys
+-- the answer by lowercased `repo` and `(commit_sha, merge_sha)`. Each deploy row names the
+-- lowercased `repo`, `commit_sha`, `deployed_at` and its writer in `recorded_by`. `program` is 1 to
+-- 64 characters of `[a-z0-9-]`. `deploys_run` makes delivery rows unique on `(source, run_id)`, and
+-- `deploys_newest` serves the current-row lookup.
+--
+-- Reconciliation overlaps its last progress by up to one hour (`reconcileOverlap`), within the
+-- backfill window. The existing progress keys did not restart for `run_attempt`, so an older row
+-- outside those reads can remain unknown indefinitely. A GitHub answer that omits the attempt
+-- leaves it unknown; Dispatch does not substitute attempt 1.
+--
+-- The release that shipped this migration refused introducing `subject` or `program` in a document
+-- that did not already have the attribute. The repository-rename pass writes `commit_holds.repo`
+-- and `deploys.repo` (`store.RewriteRenamedRepositories`). The transaction holds its locks until
+-- commit. An image rollback leaves the expanded schema intact.
 alter table pull_request_heads add column merge_commit_sha text not null default '';
 alter table pull_request_heads add column merged_at timestamptz;
 alter table delivery_runs add column run_attempt integer;

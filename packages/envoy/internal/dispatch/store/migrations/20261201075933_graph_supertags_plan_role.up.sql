@@ -1,4 +1,5 @@
 -- 20261201075933_graph_supertags_plan_role.up.sql
+-- replaces: 20261201075933_graph_supertags_plan_role.up.sql sha256:de1fcf5c1e8dd0b683c085cf48a98a88396baadceba41fb4b4d94f35ff9dcc3a
 --
 -- The block schema moves from version 12 to 13. `pmdoc/schema/blocks.json` gives the schema an
 -- eighth typed block type, `plan_role`, declared last, after `reading`, whose content is `block+`
@@ -66,6 +67,14 @@
 -- attributes and `ask`'s `shaped` from version 12 and creates none of them at 12, whether their
 -- nodes hold `creatable_since` 13 or 14. A later return to this release finds the migration
 -- recorded and runs nothing.
+--
+-- The `plan_role/type` and `plan_role/model` nodes have no separate element-version fields;
+-- the 13/14 gates belong to the `plan_role` type. Each update sets the whole `attributes` of a
+-- type node to what `20261129151022` left, with the version raised and `creatable_since` raised
+-- for `decision` and `reading` as described above.
+--
+-- `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` runs `pgmigrate.Census`
+-- for this file after applying the migrations through `20261129073743`.
 
 -- The type node. Its attributes are what the seed builds for a type of the file, with what
 -- 20261115130000 adds for a type that says from which version a build reads and creates it:

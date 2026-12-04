@@ -1,4 +1,5 @@
 -- 20261103205041_artifact_versions_refs_grammar_trigger.up.sql
+-- replaces: 20261103205041_artifact_versions_refs_grammar_trigger.up.sql sha256:ff49af666d5ac32a959cdbf0c970751340066cc4f3391794cc1c150bc6b4bd28
 -- Every document version any build writes owes its document an index with the whole grammar and
 -- owes that document's scope one (20261103205037's refs_grammar_owed and
 -- refs_grammar_owe_version): the version's own text is read again with the bare keys, `#id`s and
@@ -9,5 +10,19 @@
 -- document's row (refs.replaceRefs); the scope row it leaves is the work the sources around it
 -- are owed, and the drain writes only the ones whose text holds a `#id`.
 -- Its own migration, so the transaction holds artifact_versions' lock alone (0122's precedent).
+--
+-- Migrations `20261103205038_comments_refs_grammar_trigger`,
+-- `20261103205039_asks_refs_grammar_trigger`, `20261103205040_messages_refs_grammar_trigger` and
+-- `20261103205041_artifact_versions_refs_grammar_trigger` attach the functions from
+-- `20261103205037`. The `0122`–`0125` precedent gives each a separate transaction and one `SHARE
+-- ROW EXCLUSIVE` table lock: ordinary reads continue while writes on that table wait.
+--
+-- The group enqueues qualifying writes regardless of what their text says: no cheap SQL predicate
+-- finds a bare issue key, a `#id` or a short id. `0123`–`0125` could test `like '%#b-%'`; `0122`
+-- set the precedent of owing every Markdown version. Where a trigger tests a text's scope, it
+-- checks the fields `refs.ScopeOf` uses to resolve `#id` against a document; unchanged text and
+-- scope cite the same targets.
+--
+-- These migrations touch no stored row; each census answers `0`.
 create trigger artifact_versions_refs_grammar_owed after insert on artifact_versions
   for each row when (new.markdown is not null) execute function refs_grammar_owe_version();

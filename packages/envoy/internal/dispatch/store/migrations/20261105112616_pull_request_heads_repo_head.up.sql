@@ -1,4 +1,5 @@
 -- 20261105112616_pull_request_heads_repo_head.up.sql
+-- replaces: 20261105112616_pull_request_heads_repo_head.up.sql sha256:d44bbc895de22e5fff4656dd44749a50a3d5bd549fb1589aec8252ece31b1ada
 --
 -- The index behind the question the results read asks before it reads GitHub about a commit: is
 -- any open or merged stored pull request's head this commit of this repository
@@ -30,9 +31,13 @@
 --
 -- A pure addition: nothing existing is read, refused or rewritten, and the release before this
 -- one neither reads nor writes it — an index decides a plan, never an answer — so it rolls beside
--- this one (cmd/dispatch/README.md, "Database migrations"), and rolling back past it is an image
--- rollback alone. `create index` takes SHARE on pull_request_heads while it builds, holding that
--- table's writes — pull request events being recorded — for one read of a table that holds a row
--- per pull request Dispatch has seen an event for: thousands of rows, not millions. The census
--- answers 0.
+-- this one (`internal/dispatch/store/README.md`), and rolling back past
+-- it is an image rollback alone. `create index` takes SHARE on pull_request_heads while it
+-- builds, holding that table's writes — pull request events being recorded — for one read of a
+-- table that holds a row per pull request Dispatch has seen an event for: thousands of rows, not
+-- millions. The census answers 0.
+--
+-- The index is `pull_request_heads_repo_head`. Pull request events update the row. A
+-- closed-unmerged row is no basis for a result. Counting it would prevent a later pull request at
+-- the same head from becoming a result's basis through read-through.
 create index pull_request_heads_repo_head on pull_request_heads (lower(repo), head_sha);

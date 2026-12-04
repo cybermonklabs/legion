@@ -1,4 +1,5 @@
 -- 0087_search_vector_bound.up.sql
+-- replaces: 0087_search_vector_bound.up.sql sha256:de9b2ffcfb59b7824519e8177cc5a7d821c1c35a4104df7d371aa4400e990868
 -- No write fails because its search vector would pass Postgres's limit on one tsvector (LEGION-505).
 --
 -- Postgres refuses a tsvector whose lexemes and positions take more than 1,048,575 bytes
@@ -34,6 +35,10 @@
 -- The four triggers below keep search_text (0056) and the ask-block strip, and only their last step
 -- changes; create or replace keeps each trigger bound to its function, so this takes no lock on any
 -- table. The issues trigger takes search_vector in 0088, beside the title lexemes it starts to write.
+--
+-- The four trigger functions replaced here are for document versions, comments, asks and messages.
+-- `20261121060636_search_document_text` later moved the document's ask-block strip ahead of
+-- `search_text`. The census answers `0`.
 create function search_vector(head text, body text) returns tsvector
 language plpgsql immutable strict as $$
 declare

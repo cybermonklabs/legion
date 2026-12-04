@@ -1,4 +1,5 @@
 -- 20261127114415_graph_supertags_plan_task_parent.up.sql
+-- replaces: 20261127114415_graph_supertags_plan_task_parent.up.sql sha256:4e32b759bbe38e842c42b27c39682a58688d9c9d5362069bd3a388a018fad21c
 --
 -- The block schema moves to version 7. `pmdoc/schema/blocks.json` gave the `plan_task` type a
 -- fourth attribute, `parent`, a `block[]` declared after `steps` that a build reads from version 7
@@ -56,6 +57,10 @@
 -- every row it writes carries the `source_event` sentinel 0, and its rows carry a writer of their
 -- own, so a reader of the store can tell them from the seed's and from the earlier type
 -- migrations'.
+--
+-- Apply `20261125125701` first.
+-- `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` runs `pgmigrate.Census`
+-- for this file after applying the migrations through `btree_gin`.
 
 -- The attribute node. Its id is `<supertag>/<store name>`, and its attributes are what the seed
 -- builds for an attribute of the file: the attribute's own JSON, `{"kind": "block[]", "since":

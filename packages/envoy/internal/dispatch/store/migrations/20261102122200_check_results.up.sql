@@ -1,4 +1,5 @@
 -- 20261102122200_check_results.up.sql
+-- replaces: 20261102122200_check_results.up.sql sha256:2d1e587785cc27fd7ca355cc5477f245479fc2a2354d0ec32e6674ec3e87b4f7
 --
 -- One row per result recorded against a `check` block of an issue's Verification document
 -- (dispatch result). A result proves one check ran, so the row names the check, the words it
@@ -33,8 +34,20 @@
 -- Nothing updates a row: a result is a record of one run, and another run is another row.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations"). The census answers 0, and rolling back past it is an image rollback alone.
+-- neither reads nor writes it, so it rolls beside this one
+-- (`internal/dispatch/store/README.md`). The census answers 0, and
+-- rolling back past it is an image rollback alone.
+--
+-- Since `20261128161114_check_results_no_role`, `POST /api/v1/issues/{key}/results` stores the role
+-- the session held on the recording issue, or `""` for none. Older rows retain the role the request
+-- named.
+--
+-- The read also compares the changed version: the check's words moved only where both it and the
+-- digest differ. The table's own check refuses a `pass` that counts a failed, skipped or excluded
+-- case.
+--
+-- `check_results_check` serves the Verification tab's read of one check's results newest first;
+-- `check_results_issue` serves an issue's own reads.
 create table check_results (
     id uuid primary key default gen_random_uuid(),
     issue_key text not null references issues (key) on delete cascade,

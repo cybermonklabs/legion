@@ -1,4 +1,5 @@
 -- 20261105093507_user_agent_thread_dismissed_clear.up.sql
+-- replaces: 20261105093507_user_agent_thread_dismissed_clear.up.sql sha256:0413cf9a457695d85b66ca3f5c2ba11f1f5a9ad71a921d3c5c6b83a871c61448
 --
 -- INFRA-450: the Agent half's own "a write by somebody else brings the thread back", as a trigger,
 -- which is what user_threads_record does for a Reply thread (20261105093501). Until this migration
@@ -58,6 +59,13 @@
 -- after the api suite's Inbox seeds, the largest any one test's database held while
 -- `go test ./internal/dispatch/api/ -run 'InboxRead|Replies|InboxRows'` ran. The window does not
 -- grow with either count: attaching a trigger reads no row of either table.
+--
+-- Migrations `20261105093500_user_threads_dismissed_at` through
+-- `20261105093507_user_agent_thread_dismissed_clear` are the Inbox's dismissal: a thread stays in a
+-- person's Inbox, read or not, until they dismiss it.
+--
+-- Every census in the run answers `0`, and each up-file names the lock it takes and the row count
+-- its window was judged against.
 create function user_agent_thread_dismissed_clear() returns trigger language plpgsql as $$
 declare
   v_root uuid := new.id;

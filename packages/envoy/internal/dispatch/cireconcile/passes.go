@@ -74,7 +74,7 @@ const insertPass = `
 // columns a release before this one also filled -- the GraphQL queries and points, the REST reads
 // answered 304, the heads read over REST and the cursor -- belong to the open pull request listing
 // that release walked, and are left null: the release before this one still writes them while the
-// two serve side by side (cmd/dispatch/README.md, "Two builds at once"), and no answer reads them.
+// two serve side by side (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"), and no answer reads them.
 const updatePass = `
 	update ci_reconcile_passes set
 		ended_at = now(),

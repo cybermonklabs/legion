@@ -178,30 +178,19 @@ func subscribeDurable(client *bus.Client, wanted natsgo.ConsumerConfig, deliverS
 	return client.Subscribe(wanted.FilterSubject, deliver, options...)
 }
 
-// intakeStopBudget is the one deadline of an intake's stop, counted from the moment Run's ctx ends
-// (stopContext): the messages in their handlers have until then to finish and be acknowledged
-// before the stop gives them up (StopDelivering), the drain's wait ends by then, and a take-over
-// under way as ctx ended ends by then too (takeOverFinishWithin, 10 s), so one that binds after
-// ctx ended is stopped under the same deadline rather than one of its own. In cmd/dispatch that
-// ctx is the signal context, so the stop begins at SIGTERM and runs beside the HTTP drain and the
-// document shutdown, which take up to stopGrace (30 s) less a 5 s reserve: httpDrainBeforeDocuments
-// then documentShutdownTimeout (cmd/dispatch/shutdown.go); StartIntakes' stop, which the shutdown
-// waits for, adds no deadline of its own. The shutdown waits for the intakes after the document
-// service and before it deregisters this process and closes the database pool, so that a handler's
-// writes never meet a closed pool. 15 s leaves 10 s before the document budget's latest end for
-// what follows the deadline -- the handlers given up returning, which they do as soon as their
-// context is cancelled, the negative acknowledgements and the unsubscribe, each waiting for NATS at
-// most bus.ConnLockWait, the drain's end, which the given-up handlers' cancelled context cuts short,
-// and the clients closing. The flush that confirms the hand-backs (up to intakeFlushWait, 1 s)
-// and the hold's release (up to intakeHoldRenew, 5 s) run before the close. Only a pending
-// hand-back's finalizer, with its release, follows the close: Client.Close waits for nats.go's
-// connection lock, which a write can hold until its write deadline (IntakeWriteDeadline, 5 s); a
-// kubelet kill then ends the client and renewal. It is also well past what a handler GitHub answers
-// needs, a pull request and its commit pages with a page GitHub answered 502 asked again (after 1 s, then 2 s: githubPageRetryWait), so
-// an ordinary handler finishes and is acknowledged rather than redone. A call GitHub does not
-// answer holds one attempt for up to githubapp.RequestTimeout (20 s), and is then asked again,
-// which no budget inside stopGrace could wait out. It is the default of the intake's own
-// stopBudget (intakeTuning), which a test shortens on the intakes it builds.
+// intakeStopBudget starts when Run's context ends (stopContext). It is shared by the stop's
+// handler and drain waits and a take-over already in progress, which also has
+// takeOverFinishWithin and the hold's own limit. No new attempt starts after cancellation.
+// Dispatch starts the stop at the signal, beside the HTTP drain and document shutdown, then
+// waits before deregistering and closing the pool. Fifteen seconds lets a handler with GitHub
+// answering finish rather than leave its work to be redone, and leaves time inside Dispatch's
+// 30-second stopGrace for the rest of shutdown. A stalled handler's full intakeMessageTimeout
+// is longer than stopGrace and cannot be waited out. A confirming flush has intakeFlushWait
+// and a release has intakeHoldRenew; a finalizer may release after the client closes.
+// Client.Close can outlast the usual shutdown reserve when writes or a reconnect hold
+// nats.go's lock (IntakeWriteDeadline). If the process is killed, the connection and renewal
+// end and the standby can take over when intakeHoldTTL expires after the last renewal.
+// Tests can shorten the stop deadline through intakeTuning.stopBudget.
 const intakeStopBudget = 15 * time.Second
 
 // stopContext returns the stop deadline of an intake whose Run runs until ctx ends: a context that
@@ -241,6 +230,11 @@ func stopContext(ctx context.Context, budget time.Duration) (stopping context.Co
 // hand-back has reached the server, renewing until then (publishHandBack, heldDurable.stop). Once
 // its drain has ended, or it has unsubscribed, no hand-back of this subscription begins any more
 // (seal), so the hold's release waits for every hand-back there will be.
+// While the drain ends, the stop checks the connection between short sleeps. A stopped
+// connection, a check unanswered within bus.ConnLockWait, or the stop deadline cuts the wait
+// short and logs the unsubscribe at ERROR. A buffered message not handled by the callback
+// then waits for take-over. A callback in progress either reserves its hand-back before seal
+// or leaves the message with the durable (admitHandBack).
 //
 // run calls it as its ctx ends, under its stop deadline (stopContext), and when the hold is lost
 // or the durable no longer delivers here, under a budget of its own (stopDeliveringWithin). It is
@@ -264,6 +258,9 @@ func (d *heldDurable) StopDelivering(ctx context.Context) {
 // (bus.Client.DrainSubscription): a handle of the client's own once it has replaced its connection,
 // not sub, which went with the replaced connection while the client's handle went on delivering
 // here. The client holds nothing of this stopped callback's from the drain on.
+// On a live link the drain first stops new server deliveries, then nats.go calls back for
+// messages already buffered. On a disconnected link DrainSubscription unsubscribes instead;
+// the client drops the buffer without callbacks, and take-over at the ack floor replays it.
 //
 // The messages waiting behind their keys are taken first, before the give-up is armed and before
 // the drain, and held with the rest, so that none of them starts its handler meanwhile. The give-up

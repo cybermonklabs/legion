@@ -1,3 +1,5 @@
+-- replaces: 20261126005333_agent_token_scopes_p0.up.sql sha256:b86ae89f3079ec6d4e892fb6fa65fd6c8f03fe41febecc527e36f4eb7d1763f0
+--
 -- 20261126005333_agent_token_scopes_p0.up.sql — a personal agent token may hold `p0`.
 --
 -- INFRA-5637: a write that makes an issue's own priority 0 (P0) needs the scope `p0`. A person's
@@ -12,10 +14,11 @@
 -- agent_tokens_scopes_check, which api's TestNoMintHoldsLegionStatus reads. Widening it is safe
 -- beside the release before this migration, which reads the column without asking what words it
 -- may hold. That release writes `p0` in one case, while the release rolls: a mint that names no
--- scopes gives the new token its caller's whole set (its callerScopes), so a mint, by a token that
--- holds `p0`, that reaches a server of that release gives the new token `p0` too, and the wider
--- check takes it. No credential gets a scope its maker does not hold, and the window ends when the
--- last server of that release stops (internal/dispatch/store/README.md).
+-- scopes gives the new token its caller's whole set (its callerScopes), so a mint, by a token
+-- that holds `p0`, that reaches a server of that release gives the new token `p0` too, and the
+-- wider check takes it. No credential gets a scope its maker does not hold, and the window ends
+-- when the last server of that release stops
+-- (`internal/dispatch/store/README.md`).
 --
 -- The column's default stays `array['person','approve']`, and this release's mint that names no
 -- scopes gives every scope its maker holds but `p0`. No row is backfilled and no row is rewritten,
@@ -25,15 +28,15 @@
 --
 -- The add records the check in the catalog and scans no stored row (`not valid`), which is the
 -- rule for a constraint a migration adds to a table that already has rows
--- (packages/envoy/cmd/dispatch/README.md): both subcommands are catalog-only (`drop constraint`
--- without `cascade`, `add constraint … check … not valid`), so the statement takes ACCESS
--- EXCLUSIVE on agent_tokens for the catalog write alone, under the runner's lock_timeout, and its
--- hold does not grow with the table. The check still refuses every row written or updated after
--- it. That no stored row would violate it is what the census beside this file shows, and no
--- release validates it: the check it replaces is narrower, so every row the table holds already
--- satisfies the new one. Its identifier is the UTC moment it was written, as `migrationid`
--- requires of every migration past the numbered series, which closed at 0161
--- (cmd/dispatch/README.md, "Database migrations").
+-- (`internal/dispatch/store/README.md`): both subcommands are
+-- catalog-only (`drop constraint` without `cascade`, `add constraint … check … not valid`), so
+-- the statement takes ACCESS EXCLUSIVE on agent_tokens for the catalog write alone, under the
+-- runner's lock_timeout, and its hold does not grow with the table. The check still refuses every
+-- row written or updated after it. That no stored row would violate it is what the census beside
+-- this file shows, and no release validates it: the check it replaces is narrower, so every row
+-- the table holds already satisfies the new one. Its identifier is the UTC moment it was written,
+-- as `migrationid` requires of every migration past the numbered series, which closed at 0161
+-- (`internal/dispatch/store/README.md`).
 alter table agent_tokens
     drop constraint agent_tokens_scopes_check,
     add constraint agent_tokens_scopes_check

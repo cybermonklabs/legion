@@ -1,4 +1,5 @@
 -- 20261129073743_pull_request_window_facts.up.sql
+-- replaces: 20261129073743_pull_request_window_facts.up.sql sha256:305963814a090589cdbea72cef30eab89bc7c0a9c70644200d1b099db84a7692
 --
 -- The merge window's facts of each pull request, beside its head row in pull_request_heads.
 --   repo, number     the pull request; repo as DISPATCH_MERGE_WINDOW_REPOS names it.
@@ -29,8 +30,8 @@
 -- The failed checks of a head are no column here: pull_request_window_checks keeps them by head.
 --
 -- A new table and sequence: nothing existing is read, locked or rewritten, and the release before
--- this one neither reads nor writes them, so it rolls beside this one (cmd/dispatch/README.md,
--- "Database migrations"). The census answers 0.
+-- this one neither reads nor writes them, so it rolls beside this one
+-- (`internal/dispatch/store/README.md`). The census answers 0.
 create sequence merge_window_queue_requests;
 
 create table pull_request_window_facts (

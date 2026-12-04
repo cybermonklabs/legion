@@ -1,4 +1,5 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261117100010_issues_unowned_p0.up.sql sha256:7a0f22d3271a42b82bd1edd91e9e3339601513a2dcafe210a9bfe3aa5170323a
 -- 20261117100010_issues_unowned_p0.up.sql
 --
 -- The index behind the reads of the open P0 issues (dispatch://INFRA-2916, R13): the P0 issues
@@ -22,10 +23,17 @@
 -- It is built `concurrently`, outside the runner's transaction, because issues is the table every
 -- issue write, claim, route and status change writes. A plain build holds SHARE on it for one
 -- read of the table, which blocks every one of those writes until it ends. A concurrent build
--- takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, at the cost of two passes
--- over the table and a wait for the transactions already open, each wait bounded at five seconds
--- and tried again as the runner tries every lock wait (pgmigrate.ExecNonTransactional). A failed
--- build leaves an INVALID index of this name on issues, which the runner drops with DROP INDEX
--- CONCURRENTLY and builds again on its next attempt or boot.
+-- takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, at the cost of two
+-- passes over the table and a wait for the transactions already open, each wait bounded by
+-- pgmigrate.LockTimeout and tried again as the runner tries every lock wait
+-- (pgmigrate.ExecNonTransactional). A failed build leaves an INVALID index of this name on
+-- issues, which the runner drops with DROP INDEX CONCURRENTLY and builds again on its next
+-- attempt or boot.
+--
+-- `issues_open_p0` keys `issues (project_key) where priority = 0 and status <> 'done'`, which held
+-- 161 of 13,279 production issues. It now supplies the open seeds for `openP0Descent`
+-- in `internal/dispatch/delivery/unowned.go`; `20261127112234_issues_done_p0` supplies the done
+-- seeds. The runner uses the file's `-- pgmigrate:non-transactional` marker. Its census answers
+-- `0`: an ordinary index refuses and rewrites no row.
 create index concurrently if not exists issues_open_p0 on issues (project_key)
     where priority = 0 and status <> 'done';
