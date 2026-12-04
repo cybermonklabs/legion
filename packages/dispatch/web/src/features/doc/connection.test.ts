@@ -955,3 +955,65 @@ test("a document's first connect opens at once, and each reconnect after a serve
     jest.useRealTimers();
   }
 });
+
+test("unknown outcome: a connected document whose every edit is acknowledged within half a second names no unconfirmed edit through 35 s of typing", async () => {
+  const artifact = artifactId();
+  const server = new Y.Doc();
+  try {
+    await withProvider(artifact, async (harness) => {
+      const { connection, pending, statuses, synced } = harness;
+      const socket = await harness.socket(0);
+      serveInYgoOrder(socket, server, "read-write", artifact);
+      await waitFor(() => expect(synced()).toBe(true));
+      expect(statuses.at(-1)).toBe("connected");
+
+      await onFakeClock(async () => {
+        // The host draws the indicator again at each pending state it is told of, as the
+        // document page does.
+        const seen: string[] = [];
+        const indicator = () =>
+          createElement(ConnectionDot, { connection: "connected", pending: pending.at(-1) });
+        const dot = render(indicator());
+        const drawn = (at: number) => {
+          dot.rerender(indicator());
+          const text = dot.getByRole("status").textContent ?? "";
+          if (text !== "connected") seen.push(`${at} ms: ${text}`);
+        };
+        try {
+          // A keystroke every 200 ms, each acknowledged by the room 400 ms after it was typed:
+          // no edit goes unacknowledged for more than half a second, though one always is.
+          let answered = 0;
+          for (let step = 0; step < 175; step += 1) {
+            const at = step * 201;
+            typeInto(connection.doc, "x");
+            const updates = syncPayloads(socket, artifact, 2);
+            expect(updates).toHaveLength(step + 1);
+            await onRealTurns(
+              () => pending.at(-1)?.count === updates.length - answered,
+              "the keystroke is kept"
+            );
+            drawn(at);
+            if (answered < updates.length - 2) {
+              Y.applyUpdate(server, updates[answered] as Uint8Array);
+              socket.receive(syncStatusFrame(true, artifact));
+              answered += 1;
+              await onRealTurns(
+                () => pending.at(-1)?.count === updates.length - answered,
+                "the acknowledged keystroke clears"
+              );
+              drawn(at);
+            }
+            await jump(200);
+          }
+          answerUpdates(socket, server, artifact);
+          await onRealTurns(() => pending.at(-1)?.count === 0, "every edit is acknowledged");
+          expect(seen).toEqual([]);
+        } finally {
+          dot.unmount();
+        }
+      });
+    });
+  } finally {
+    server.destroy();
+  }
+});
