@@ -29,6 +29,10 @@ type Store struct {
 	// no deployment sets it. A test sets a shorter one, on its store and on the fill it compares
 	// that store's reach with, so its waits on the database's clock pass the margin sooner.
 	TextVersionsReachMargin time.Duration
+	// IssueSessionsFillRows is how many rows of events one batch of FillIssueSessions reads. Zero,
+	// as Open leaves it and as production runs, is IssueSessionsFillBatch (5,000). A test sets a
+	// smaller value so a small fixture spans several batches.
+	IssueSessionsFillRows int
 	// afterNonTransactionalStatement runs on the connection a marked migration was applied on,
 	// once its statement has returned and before its version is recorded, and its error fails
 	// that migration. Only a test sets it: the runner closes that connection before Migrate

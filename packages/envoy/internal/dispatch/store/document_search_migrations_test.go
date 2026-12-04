@@ -24,6 +24,16 @@ const (
 // stored before it (store.FillSessionTitles).
 const sessionTitlesTrigger = 20261117100015
 
+// The three migrations of the issue_sessions derived table: 20261204124950 creates the table,
+// 20261204124951 adds the functions and triggers on events that keep it in step, and
+// 20261204124952 creates the one row that stands for the boot's fill of events stored before the
+// triggers (store.FillIssueSessions).
+const (
+	issueSessionsTable   = 20261204124950
+	issueSessionsTrigger = 20261204124951
+	issueSessionsFill    = 20261204124952
+)
+
 // 20261101182454 and 20261117100015 are each a function and a trigger and nothing else, which is
 // what lets them ship: the pre-deploy census refuses any migration that locks a table above its
 // size limit, and each trigger's table is among the largest a deployment holds (artifact_versions
@@ -42,6 +52,7 @@ func TestCensusExemptsATriggerMigrationFromTheTableLimit(t *testing.T) {
 	}{
 		{"the document-search trigger", documentSearchTable, documentSearchTrigger, "artifact_versions"},
 		{"the session titles trigger", sessionTitlesTrigger - 1, sessionTitlesTrigger, "events"},
+		{"the issue sessions triggers", issueSessionsTable, issueSessionsTrigger, "events"},
 	} {
 		t.Run(migration.name, func(t *testing.T) {
 			store := openMigratedTestStore(t, migration.before)
@@ -83,6 +94,9 @@ func TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock(t *testing.T) {
 		{"20261101182501, the fill's progress row", "20261101182501_document_search_backfill.up.sql", []string{"document_search_backfill"}},
 		{"20261117100015, the function and the trigger", "20261117100015_events_session_titles.up.sql", []string{"events"}},
 		{"20261117100016, the fill's progress row", "20261117100016_session_titles_backfill.up.sql", []string{"session_titles_backfill"}},
+		{"20261204124950, the issue_sessions table", "20261204124950_issue_sessions.up.sql", nil},
+		{"20261204124951, the issue_sessions functions and triggers", "20261204124951_events_issue_sessions.up.sql", []string{"events"}},
+		{"20261204124952, the issue_sessions fill's progress row", "20261204124952_issue_sessions_fill.up.sql", []string{"issue_sessions_fill"}},
 	} {
 		t.Run(migration.name, func(t *testing.T) {
 			sql, err := migrationFiles.ReadFile("migrations/" + migration.files)
