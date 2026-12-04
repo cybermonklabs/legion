@@ -293,7 +293,7 @@ packages/envoy:
       - internal/cipher/api/unreadablekeysettest
     # Dispatch's commands and the lighter half of its packages.
     3:
-      - internal/dispatch/legion                # 617 s (run 46059758378, its read-rule seeds beside each other)
+      - internal/dispatch/legion                # 28 s (run 46168591394, its tests beside each other on the module's clock)
       - cmd/dispatch                            # 316 s
       - internal/dispatch/specform              # 84 s (a dev box's run, not CI's)
       - cmd/dispatch-seed                       # 83 s
