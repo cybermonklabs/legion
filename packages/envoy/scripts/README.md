@@ -1814,11 +1814,31 @@ Builds one Dispatch build from a commit of this repository into a directory, for
 test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild`), which runs it beside this tree
 on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
-the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
-worktree or branch, and builds each part as that commit's own image build does:
-`bun install --frozen-lockfile`, the contracts' `gen:go` and `build`, `bun run build:web`, the
-commit's own `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build ./cmd/dispatch`
+the other build's server. It makes no worktree or branch, and builds each part as that commit's own
+image build does: the contracts' `gen:go` and `build`, `bun run build:web`, the commit's own
+`packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -buildvcs=false ./cmd/dispatch`
 with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`.
+
+The script chooses between two modes after its refusals and prints one note on stderr naming the
+mode taken (and, in archive mode at `HEAD`, each condition that failed):
+
+- **Checkout mode** builds in the repository checkout itself, with no `git archive` and no second
+  `bun install`. The script takes it only when all three hold: the resolved commit equals `HEAD`,
+  `git status --porcelain` prints nothing (no staged, unstaged, or untracked non-ignored file), and
+  `node_modules` is a directory at the repository root. Building in the checkout avoids a second
+  install and lets a later `go test -tags twobuild ./cmd/dispatch` in the checkout reuse the
+  compiled server packages from Go's build cache: Go keys each compile made without `-trimpath` on
+  its package's directory, so a compile in the archive copy is not one `go test` in the checkout
+  can reuse, and `-trimpath` would not help, since it adds itself to each compile's key and
+  `go test` compiles without it.
+  `-buildvcs=false` keeps the binary free of VCS stamps and git reads, matching the archive and
+  image builds. The build must leave the checkout as `HEAD` has it: after the build,
+  `git status --porcelain` must still print nothing, or the script fails, names each path with how
+  to restore it (`git checkout HEAD -- <path>`), restores nothing itself, and writes no `COMMIT`.
+- **Archive mode** runs in every other case (a commit other than `HEAD`, a dirty working tree, or
+  absent `node_modules`). It extracts `git archive <commit>` into `<dir>/src`, runs
+  `bun install --frozen-lockfile` there, runs the same build steps, copies the parts out, and
+  removes `<dir>/src` before writing `COMMIT`.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
@@ -1840,9 +1860,9 @@ hold a complete build of the same commit, which the script leaves as it is. It t
 the commit, and `COMMIT`, the full sha, written last. Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to
 run the two-build test.
 
-`--resolve` in place of `--out <dir>` builds nothing: it makes the same refusals and prints the full
-sha the script would build, which CI's `dispatch-two-builds` job (`.github/workflows/ci.yaml`) keys
-its cache of the build by before it builds.
+`--resolve` in place of `--out <dir>` builds nothing: it makes the same refusals, prints the same
+mode note to stderr, and prints only the full sha on stdout, which CI's `dispatch-two-builds` job
+(`.github/workflows/ci.yaml`) keys its cache of the build by before it builds.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve

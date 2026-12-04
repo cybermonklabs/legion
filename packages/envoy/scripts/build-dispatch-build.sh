@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Builds one Dispatch build from a commit of this repository into a directory: the server, its web
 # app, its `dispatch` command, and the test data the two-build test (cmd/dispatch/twobuild_*_test.go,
-# `go test -tags twobuild`) reads from it. It builds from `git archive` of the commit, so it makes
-# no worktree, branch or checkout. The server and its web app take the steps the commit's image
-# build takes (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile`, the contracts'
-# Go codegen, `bun run build:web`, and `go build` of ./cmd/dispatch with `-X main.buildCommit`.
-# The image does not build the `dispatch` command: the script builds the contracts bundle, then
-# runs the commit's own build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto`, so a
-# commit that needs another Go toolchain gets it.
+# `go test -tags twobuild`) reads from it. It makes no worktree or branch. The server and its web
+# app take the steps the commit's image build takes (packages/envoy/docker/Dockerfile): the
+# contracts' Go codegen, `bun run build:web`, and `go build -buildvcs=false` of ./cmd/dispatch with
+# `-X main.buildCommit` (plus `bun install --frozen-lockfile` in archive mode). The image does not
+# build the `dispatch` command: the script builds the contracts bundle, then runs the commit's own
+# build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto`, so a commit that needs another Go
+# toolchain gets it.
 #
 #   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir>
 #   packages/envoy/scripts/build-dispatch-build.sh --previous-release --out <dir>
@@ -16,13 +16,33 @@
 #
 # --previous-release builds the newest legion-envoy-v* tag that is an ancestor of
 # `git merge-base HEAD origin/main`: the release production ran before this branch. --commit HEAD
-# builds the current branch the same way. Put <dir> under $TMPDIR. <dir> must be absent or empty,
-# or hold a complete build of the same commit, which the script then leaves as it is. --resolve
-# builds nothing: it makes the same refusals and prints the full sha it would build, so a caller
-# can key a cache of <dir> by it before the build (CI's dispatch-two-builds job).
+# builds the current branch. Put <dir> under $TMPDIR. <dir> must be absent or empty, or hold a
+# complete build of the same commit, which the script then leaves as it is. --resolve builds
+# nothing: it makes the same refusals, prints the mode note to standard error, and prints only the
+# full sha on standard output, so a caller can key a cache of <dir> by it before the build (CI's
+# dispatch-two-builds job).
 #
-# It builds in <dir>/src, the commit's archive, and removes that directory once it has copied the
-# parts out of it, so a cache of <dir> holds the build alone. <dir> then holds:
+# Two modes decide where the build runs, chosen after the refusals and reported in one note:
+# - Checkout mode runs in the repository checkout itself, with no `git archive` and no second
+#   `bun install`. The script takes it only when all three hold: the resolved commit equals `HEAD`,
+#   `git status --porcelain` prints nothing (no staged, unstaged, or untracked non-ignored file),
+#   and `node_modules` is a directory at the repository root. Building in the checkout avoids a
+#   second install and lets a later `go test -tags twobuild ./cmd/dispatch` in the checkout reuse
+#   the compiled server packages from Go's build cache: Go keys each compile made without
+#   -trimpath on its package's directory, so a compile in the archive copy is not one `go test` in
+#   the checkout can reuse, and -trimpath would not help, since it adds itself to each compile's
+#   key and `go test` compiles without it.
+#   `-buildvcs=false` keeps the binary free of VCS stamps and git reads, matching the archive and
+#   image builds. The script never mutates git state; after the build, `git status --porcelain`
+#   must still print nothing, or the script fails, names each changed path with how to restore it,
+#   restores nothing itself, and writes no COMMIT.
+# - Archive mode runs in every other case (a commit other than HEAD, a dirty working tree, or no
+#   `node_modules`; at HEAD the note names each condition that failed). It extracts `git archive`
+#   into <dir>/src, runs `bun install --frozen-lockfile` there, runs the same build steps, copies
+#   the parts out, and removes <dir>/src before writing COMMIT, so a cache of <dir> holds the build
+#   alone.
+#
+# <dir> then holds:
 #   envoy-dispatch                    the server, built with -X main.buildCommit=<sha>
 #   web/                              the web app (packages/dispatch/web/dist), DISPATCH_WEB_DIST
 #   dispatch.js                       the `dispatch` command bundle, run as `bun dispatch.js`
@@ -52,6 +72,62 @@ fail() {
 
 note() {
   printf 'build-dispatch-build: %s\n' "$*" >&2
+}
+
+join_by() {
+  local sep=$1
+  shift
+  local result=$1
+  shift
+  local item
+  for item in "$@"; do
+    result+="${sep}${item}"
+  done
+  printf '%s' "$result"
+}
+
+format_porcelain_paths() {
+  local limit=$1
+  shift
+  local -a paths=()
+  local line
+  for line in "$@"; do
+    paths+=("${line:3}")
+  done
+  local total=${#paths[@]}
+  if ((limit > 0 && total > limit)); then
+    local shown
+    shown=$(join_by ', ' "${paths[@]:0:limit}")
+    printf '%s (and %d more)' "$shown" $((total - limit))
+  else
+    join_by ', ' "${paths[@]}"
+  fi
+}
+
+build_parts() {
+  local src=$1
+
+  (cd -- "$src/packages/contracts" && bun run gen:go && bun run build) ||
+    fail "the contracts build (gen:go, build) of $sha failed."
+  (cd -- "$src/packages/dispatch" && bun run build:web) || fail "the web build (bun run build:web) of $sha failed."
+  [[ -f "$src/packages/dispatch/web/dist/index.html" ]] || fail "the web build of $sha wrote no web/dist/index.html."
+  cp -R -- "$src/packages/dispatch/web/dist" "$out/web"
+  local cli_script=$src/packages/envoy-client/scripts/build-dispatch-cli.sh
+  [[ -f "$cli_script" ]] ||
+    fail "$sha has no packages/envoy-client/scripts/build-dispatch-cli.sh. This script builds the dispatch command only with that script."
+  bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
+
+  # -buildvcs=false keeps the checkout build free of git stamps and git reads, matching the
+  # archive copy (which carries no .git) and the image build.
+  (cd -- "$src/packages/envoy" &&
+    GOTOOLCHAIN=auto go build -buildvcs=false -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
+    fail "go build ./cmd/dispatch of $sha failed."
+
+  local dispatch_dir=$src/packages/envoy/internal/dispatch
+  mkdir -p -- "$out/pmdoc/testdata" "$out/pmdoc/schema" "$out/text"
+  cp -R -- "$dispatch_dir/pmdoc/testdata/corpus" "$out/pmdoc/testdata/corpus"
+  cp -- "$dispatch_dir/pmdoc/schema/blocks.json" "$out/pmdoc/schema/blocks.json"
+  cp -R -- "$dispatch_dir/text/testdata" "$out/text/testdata"
 }
 
 commit=
@@ -115,6 +191,29 @@ floor_sha=$(git -C "$root" rev-parse --verify --quiet "$release_floor^{commit}")
 git -C "$root" merge-base --is-ancestor "$floor_sha" "$sha" ||
   fail "$commit ($sha) is older than the release $release_floor. The two-build tests need that release or later as the earlier build: it shares one database with this tree's build and writes the default assignee every project now requires (migration 20261111210103), serves on the socket the browser harness holds for it, and signs cookies with that run's shared dev sign-in key."
 
+head_sha=$(git -C "$root" rev-parse HEAD)
+mode=archive
+if [[ "$sha" != "$head_sha" ]]; then
+  note "mode: archive ($commit ($sha) is not HEAD $head_sha)"
+else
+  reasons=()
+  status_out=$(git -C "$root" status --porcelain)
+  if [[ -n "$status_out" ]]; then
+    mapfile -t status_lines <<<"$status_out"
+    reasons+=("working tree is not clean ($(format_porcelain_paths 5 "${status_lines[@]}"))")
+  fi
+  if [[ ! -d "$root/node_modules" ]]; then
+    reasons+=("$root/node_modules is absent")
+  fi
+  if ((${#reasons[@]} == 0)); then
+    mode=checkout
+    note "mode: checkout ($sha matches HEAD, working tree is clean, node_modules is present)"
+  else
+    reason_text=$(join_by '; ' "${reasons[@]}")
+    note "mode: archive ($sha matches HEAD, but $reason_text)"
+  fi
+fi
+
 if [[ -n "$resolve" ]]; then
   printf '%s\n' "$sha"
   exit 0
@@ -130,39 +229,32 @@ fi
 [[ -z "$(ls -A -- "$out")" ]] ||
   fail "$out is not empty and holds no complete build of $sha. Remove it, or give an empty directory."
 
-note "building $commit ($sha) in $out/src"
-mkdir -- "$out/src"
-git -C "$root" archive "$sha" | tar -x -C "$out/src" || fail "the archive of $sha did not extract into $out/src."
-readonly src=$out/src
+if [[ "$mode" == checkout ]]; then
+  note "building $commit ($sha) in checkout $root"
+  build_parts "$root"
+  post_status=$(git -C "$root" status --porcelain)
+  if [[ -n "$post_status" ]]; then
+    mapfile -t post_lines <<<"$post_status"
+    post_paths=$(format_porcelain_paths 0 "${post_lines[@]}")
+    fail "building $sha in checkout $root left changes in the working tree: $post_paths. This script restores nothing itself. Restore each changed path with: git checkout HEAD -- <path>."
+  fi
+else
+  note "building $commit ($sha) in $out/src"
+  mkdir -- "$out/src"
+  git -C "$root" archive "$sha" | tar -x -C "$out/src" || fail "the archive of $sha did not extract into $out/src."
+  readonly src=$out/src
 
-# The JavaScript parts: the install, the Go contracts the server compiles (regenerated, never the
-# copy in the tree) and the contracts bundle, then the web app and the command. The install, the
-# codegen and the web app are in the order the commit's image build makes them.
-(cd -- "$src" && bun install --frozen-lockfile) || fail "bun install --frozen-lockfile failed in the archive of $sha."
-(cd -- "$src/packages/contracts" && bun run gen:go && bun run build) ||
-  fail "the contracts build (gen:go, build) of $sha failed."
-(cd -- "$src/packages/dispatch" && bun run build:web) || fail "the web build (bun run build:web) of $sha failed."
-[[ -f "$src/packages/dispatch/web/dist/index.html" ]] || fail "the web build of $sha wrote no web/dist/index.html."
-cp -R -- "$src/packages/dispatch/web/dist" "$out/web"
-cli_script=$src/packages/envoy-client/scripts/build-dispatch-cli.sh
-[[ -f "$cli_script" ]] ||
-  fail "$sha has no packages/envoy-client/scripts/build-dispatch-cli.sh. This script builds the dispatch command only with that script."
-bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
+  # The JavaScript parts: the install, the Go contracts the server compiles (regenerated, never the
+  # copy in the tree) and the contracts bundle, then the web app and the command. The install, the
+  # codegen and the web app are in the order the commit's image build makes them.
+  (cd -- "$src" && bun install --frozen-lockfile) || fail "bun install --frozen-lockfile failed in the archive of $sha."
+  build_parts "$src"
 
-(cd -- "$src/packages/envoy" &&
-  GOTOOLCHAIN=auto go build -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
-  fail "go build ./cmd/dispatch of $sha failed."
-
-readonly dispatch_dir=$src/packages/envoy/internal/dispatch
-mkdir -p -- "$out/pmdoc/testdata" "$out/pmdoc/schema" "$out/text"
-cp -R -- "$dispatch_dir/pmdoc/testdata/corpus" "$out/pmdoc/testdata/corpus"
-cp -- "$dispatch_dir/pmdoc/schema/blocks.json" "$out/pmdoc/schema/blocks.json"
-cp -R -- "$dispatch_dir/text/testdata" "$out/text/testdata"
-
-# The archive was only where the parts were built, and bun's install fills most of it. Every part
-# above is a copy out of it, so it goes before COMMIT marks the directory complete, and a cache of
-# <dir> carries the parts alone.
-rm -rf -- "$src" || fail "could not remove $src, the archive the parts of $sha were built in."
+  # The archive was only where the parts were built, and bun's install fills most of it. Every part
+  # above is a copy out of it, so it goes before COMMIT marks the directory complete, and a cache of
+  # <dir> carries the parts alone.
+  rm -rf -- "$src" || fail "could not remove $src, the archive the parts of $sha were built in."
+fi
 
 printf '%s\n' "$sha" >"$out/COMMIT"
 note "built $commit ($sha) in $out"
