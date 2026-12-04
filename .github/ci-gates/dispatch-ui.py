@@ -39,23 +39,30 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     (f"{ENVOY}/internal/dispatch/api/testdata/visual-shot-reads.json", f"read at module load by packages/dispatch/e2e/visual-guard.ts, the new URL of SHOT_READS_FILE, which e2e/__tests__/visual-guard.test.ts, a test {DISPATCH_UI_HARNESS} runs, imports: the routes a visual row's page may read"),
     (f"{ENVOY}/scripts/fixtures/shell-quote.json", "`packages/dispatch/e2e/__tests__/local-instance-support.test.ts#quoteCases` reads it at a new URL"),
     ("packages/contracts/schemas/dispatch-openapi-v2.json",
-     "`packages/dispatch/e2e/__tests__/stub-recordings.test.ts#documentPath` reads it at a new URL: the generated /api/v2 "
-     f"document every committed recording's body is held to, which {DISPATCH_UI_HARNESS} runs; "
+     "`packages/dispatch/web/src/__tests__/contract.ts#apiV2Document` reads it at a new URL: the generated /api/v2 "
+     "document every answer of the unit suite's fake server is held to as it is sent, which "
+     f"{at('dispatch-ui', 'Test dispatch dashboard')} runs, and every committed recording's body is held to, which "
+     f"{DISPATCH_UI_HARNESS} runs; "
      "`packages/dispatch/web/src/__tests__/whole-list-census-support.ts#readRoutes` reads it at a new URL too: the GET "
      "routes of the document that `packages/dispatch/web/src/__tests__/client.test.ts#WHOLE_LIST_CENSUS` "
      f"({at('dispatch-ui', 'Test dispatch dashboard')}) and "
      "`packages/dispatch/e2e/__tests__/driver-whole-lists.test.ts#DRIVER_WHOLE_LIST_CENSUS` "
      f"({DISPATCH_UI_HARNESS}) hold every whole-list read to"),
+    ("packages/contracts/schemas/dispatch-openapi.json",
+     "`packages/dispatch/web/src/__tests__/contract.ts#apiV1Document` reads it at a new URL: the /api/v1 document "
+     "the unit suite's fake server holds each answer of a /api/v1 route to as it is sent, which "
+     f"{at('dispatch-ui', 'Test dispatch dashboard')} runs"),
     (f"{ENVOY}/internal/dispatch/api/testdata/status-change/*.json", "`packages/dispatch/web/src/features/issue/parent-status/status-change-fixtures.ts#recorded` reads each of them under `packages/dispatch/web/src/features/issue/parent-status/status-change-fixtures.ts#FIXTURES`: the answers of POST /api/v1/issues/{key}/status-change that packages/envoy/internal/dispatch/api's TestStatusChangeAnswersMatchTheirFixtures writes, which the parent-status question's unit tests and the board's answer with"),
     (f"{ENVOY}/going/testdata/**", "`packages/proof-editor/tests/going-answer-no-link.test.ts#fixturePath`"),
     ("scripts/third-party-notices.ts", "`packages/dispatch/web/vite.config.ts#thirdPartyNotices` (build:web writes dist/THIRD_PARTY_NOTICES.txt)"),
     ("scripts/e2e/lib/process-tree.sh", "`packages/dispatch/e2e/acceptance/replace-blocks.sh#$repo_root/scripts/e2e/lib/process-tree.sh` sources it, and "
                                         f"e2e/__tests__/replace-blocks-guard.test.ts, which {DISPATCH_UI_HARNESS} runs, runs that script"),
     (f"{ENVOY}/internal/dispatch/githubapi/testdata/proxy-contract.json",
-     "`packages/dispatch/e2e/__tests__/stub-recordings.test.ts#proxyContract` reads it at a new URL: the GitHub "
+     "`packages/dispatch/web/src/__tests__/contract.ts#proxyContract` reads it at a new URL: the GitHub "
      "proxy's contract (its prefix, forwarded paths, workflow-runs query, error codes and trimmed fields, which "
      "githubapi/contract_test.go holds to proxy.go) that every committed GitHub entry is held to, which "
-     f"{DISPATCH_UI_HARNESS} runs"),
+     f"{DISPATCH_UI_HARNESS} runs, and every GitHub answer of the unit suite's fake server, which "
+     f"{at('dispatch-ui', 'Test dispatch dashboard')} runs"),
     (".github/workflows/dispatch-unit-repeat.yaml",
      "`packages/dispatch/e2e/__tests__/unit-repeat-budgets.test.ts#each budget of the repeat workflow is exactly its rule over the measurement beside it` reads it at a new URL and holds the workflow's "
      "budgets to the measurements beside them, and `packages/dispatch/e2e/__tests__/unit-repeat.test.ts#a step the run cancels names its running row, as GitHub's runner signals it` runs the test step's own "
