@@ -1621,7 +1621,7 @@ export const dispatchToolSpecs = [
       `reference — it must be answerable from its own text and anchor alone, never "see above". ` +
       `A quote anchor is pinned to its block. ${ASK_BOUND_RULE} The lines images appends count ` +
       `toward that bound, and an ask has at most 8 options. ${RELATED_CHECK_RESULT} ` +
-      `An ask among the related items says whether it is answered, by whom and with which options. ` +
+      `An ask among the related items shows its state and a link to the original ask. ` +
       `${WRITE_REFUSAL_RETRY} ${OWNER_REFERENCE}`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -2805,7 +2805,7 @@ export const dispatchToolSpecs = [
       "and appends artifact.removed to the issue's history, or to a project document's own events. " +
       "The delete withdraws each open block ask of the document and each open approval request of it; an answered ask stays answered. " +
       "Every later read or write of the document, dispatch doc-read among them, is refused 410 ARTIFACT_DELETED, naming who deleted it and when, " +
-      "while its events, comments, asks, reviews and links still read as for a live document; " +
+      "while its events, comments, asks, reviews, check results and links still read as for a live document; " +
       "dispatch artifact-restore brings a document back, and no upload can take its name or its slug until then. " +
       "For a file or an image, a delete cannot be undone: Dispatch deletes the bytes from the database and from the bucket, keeps the file's name and each deleted version's number, size, type, actor and time, " +
       "changes no comment, ask, message, document or check result that links to it, prints each item that links to the file, and appends artifact.removed (with the version number for one version). " +
@@ -2837,10 +2837,11 @@ export const dispatchToolSpecs = [
     example: { issue: "DSP-1", artifact: "design.md" },
     description:
       "Restore a deleted document of an issue or of a project, on an open or a closed issue, and print it. " +
-      "It reads again with every version, comment, ask, review and link it kept: the asks its delete withdrew open again on an open issue, " +
+      "It reads again with every version, comment, ask, review, check result and link it kept: the asks its delete withdrew open again on an open issue, " +
       "and on a closed issue stay withdrawn until the issue reopens. It appends artifact.restored to the issue's history, or to a project document's own events. " +
       "A restore of a live document changes nothing and prints the document. " +
-      "Name the deleted document by its artifact id, slug, or filename, as before its delete: while it is deleted, every read and write of it is refused 410 ARTIFACT_DELETED, naming who deleted it and when. " +
+      "Name the deleted document by its artifact id, slug, or filename, as before its delete. While it is deleted, reads of events, comments, asks, reviews, check results and links answer as for a live document. " +
+      "Other reads and writes are refused 410 ARTIFACT_DELETED, naming who deleted it and when. " +
       "dispatch artifact-delete deletes one, and refuses the issue's primary document and a document that plays a role 409 ARTIFACT_NOT_DELETABLE; " +
       "a file or an image is refused 400 ARTIFACT_KIND_MISMATCH. " +
       OWNER_REFERENCE,
@@ -3016,7 +3017,7 @@ export const dispatchToolSpecs = [
       "first), each ask with whether it is answered. Use it to check a draft before filing it. " +
       "It calls the POST form of the related route, which is the form that also lists the " +
       "answered asks of other projects: at most two answered questions of another project, " +
-      "each naming the project it is in, its answer and who gave it, ranked by meaning alone " +
+      "each with its state, a link to the ask and its project, ranked by meaning alone " +
       "and claiming nothing about whether they answer your question. The GET form of that " +
       "route, which the dashboard's new-issue dialog calls, lists none of them. " +
       "It searches by meaning and by the text's rarest words, and says how it searched; when " +

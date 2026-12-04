@@ -476,12 +476,17 @@ function blockRead(text: string | undefined, pin?: NonNullable<GraphReferences["
 
 // A link to a block is titled by the block's text, from its graph read, which an event that can
 // change the block fetches again. An edit that deletes the block makes the read answer 404: the
-// link drops the title it showed and reads as a freshly loaded page's link (no title, so its
-// short form). A delete of the block's document makes it answer 410 `ARTIFACT_DELETED`, pinned or
-// not, and the link reads the same. A gone block of a comment or message has the link read the
-// post, whose mark says whether its author deleted it; these posts stand. A pinned reference to
-// the removed block answers 200 with the pin's `removed` state and keeps the pinned text; any
-// other failure keeps the title it last read.
+// link drops its title and falls back to its short form. A document delete makes a block read
+// answer 410 ARTIFACT_DELETED, pinned or not: the link drops its title and reads the delete mark.
+// A gone block of a comment or message reads the post to check its deletion. A pinned reference
+// to a removed block keeps the pinned text; any other failure keeps the title it last read.
+const blockDocumentDeletion = {
+  code: "ARTIFACT_DELETED",
+  deleted_at: "2026-09-09T02:00:00Z",
+  deleted_by: { id: "alice", kind: "user" },
+  error: "document deleted",
+} as const;
+
 test.each([
   [
     "a comment block deleted by its author",
@@ -504,7 +509,7 @@ test.each([
   [
     "a spec block whose document a delete marked",
     { block: { id: "b2" }, key: "CORE-1", kind: "spec" } as const,
-    new ApiError(410, { code: "ARTIFACT_DELETED", error: "document deleted" }),
+    new ApiError(410, blockDocumentDeletion),
     undefined,
   ],
   [
@@ -567,16 +572,22 @@ test.each([
       await act(() => queryClient.refetchQueries({ queryKey: ["references", "to"] }));
       expect(getReferences).toHaveBeenCalledTimes(2);
       await waitFor(() => expect(hook.result.current.title).toBe(kept));
+      if (answer instanceof ApiError && answer.code === "ARTIFACT_DELETED") {
+        expect(hook.result.current.deleted).toEqual({
+          at: blockDocumentDeletion.deleted_at,
+          by: blockDocumentDeletion.deleted_by,
+        });
+        expect(hook.result.current.missing).toBe(false);
+      }
     } finally {
       hook.unmount();
     }
   }
 );
 
-// A page loaded after a delete of a block's document reads the block as gone from its first
-// read, which answers 410 `ARTIFACT_DELETED` for any block of that document, pinned or not: no
-// title, and missing, as a block an edit deleted reads. The post of a comment's block is read
-// only on a 404, so its link reads no post.
+// A fresh read of a document block answers 410 ARTIFACT_DELETED instead of giving its text.
+// The link reads that mark for current and pinned document blocks. A comment block's 410
+// still leaves it missing and does not fetch the comment, as only its 404 would.
 test.each([
   [
     "a block of a project document",
@@ -596,20 +607,25 @@ test.each([
       slug: "runbook-md",
     } as const,
   ],
-] as const)("a link to %s whose read answers 410 reads as a gone block", async (_case, route) => {
+] as const)("a link to %s whose read answers 410 gives no block text", async (_case, route) => {
   const reads = spyReads();
-  reads.getReferences.mockRejectedValue(
-    new ApiError(410, { code: "ARTIFACT_DELETED", error: "document deleted" })
-  );
+  reads.getReferences.mockRejectedValue(new ApiError(410, blockDocumentDeletion));
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const hook = renderHook(() => useReferenceTarget(route, { text: false }), {
     wrapper: ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client: queryClient }, children),
   });
   try {
-    await waitFor(() => expect(hook.result.current.missing).toBe(true));
+    const documentBlock = !("item" in route);
+    await waitFor(() =>
+      expect(hook.result.current.deleted).toEqual(
+        documentBlock
+          ? { at: blockDocumentDeletion.deleted_at, by: blockDocumentDeletion.deleted_by }
+          : null
+      )
+    );
+    await waitFor(() => expect(hook.result.current.missing).toBe(!documentBlock));
     expect(hook.result.current.title).toBeUndefined();
-    expect(hook.result.current.deleted).toBeNull();
     expect(reads.getComment).not.toHaveBeenCalled();
     expect(reads.getMessage).not.toHaveBeenCalled();
   } finally {

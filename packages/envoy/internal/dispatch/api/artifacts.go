@@ -2222,7 +2222,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	// code and containers, which a caller's own reading of that markdown would only approximate.
 	blocks := &editBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
-		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor, wantsDisplayTrees(r)),
+		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor),
 	}
 	if artifact.IssueKey == nil || advice == nil {
 		WriteJSON(w, http.StatusOK, withRawAdvice(responsePayload, documentWriteAdvice{
@@ -2434,8 +2434,8 @@ func parseArtifactID(id string) (string, error) {
 // (loadDocumentReferences), so a read by filename is refused as one by slug is, and not answered
 // 404. The mark is read with the row, so a read at a cut decides on the mark as it stood at the
 // cut (the artifacts shadow). A route that reads what hangs on the document - its events,
-// comments, asks, reviews and references - reads its row through loadArtifact, which answers a
-// deleted document as it answers a live one.
+// comments, asks, reviews, check results and references - reads its row through loadArtifact,
+// which answers a deleted document as it answers a live one.
 func (s *server) loadArtifactForRequest(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
 	return liveArtifact(s.loadArtifactOfPath(ctx, q, r))
 }

@@ -14,9 +14,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"A session names itself in actor where its credential proves none; a person's own credential - a browser " +
 			"cookie, or a personal token - is that person and names nothing. While a document is deleted, every read and " +
 			"write of it answers 410 ARTIFACT_DELETED, naming who deleted it and when, but its events, comments, asks, " +
-			"reviews and references; the restore clears the document's deleted mark, so it reads again with every " +
-			"version, comment, ask, review and link it kept; the asks its delete withdrew open again on an open issue, " +
-			"and on a closed issue stay withdrawn until the issue reopens. It " +
+			"reviews, check results and references; the restore clears the document's deleted mark, so it reads again " +
+			"with every version, comment, ask, review, check result and link it kept; the asks its delete withdrew open " +
+			"again on an open issue, and on a closed issue stay withdrawn until the issue reopens. It " +
 			"answers 200 with the document and appends artifact.restored to the issue's history, or to a project " +
 			"document's own events. A restore of a live document answers 200 with the document, changes nothing and " +
 			"appends nothing. A file, an image and a file of an agent's conversation are 400 ARTIFACT_KIND_MISMATCH; a " +

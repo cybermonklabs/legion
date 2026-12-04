@@ -1563,8 +1563,8 @@ row_removed_event() {
   one_event artifact.removed "project:$project" "$project_doc" "notes.md's own events hold one artifact.removed naming $session"
 }
 
-# reference-targets: a link to the deleted document reads it as deleted, not gone: its name, who
-# deleted it and when; a link to a block of it reads gone.
+# reference-targets: links to the deleted document and to its block both read as deleted, not
+# gone, with the same actor and time. The document keeps its name; the block gives none of its text.
 row_reference_targets() {
   tree
   document "issue:$key" design.md design_ask
@@ -1577,16 +1577,20 @@ row_reference_targets() {
   pass "$row" "both targets read before the delete"
   checks
   delete_doc v1 agent "$doc_id" design.md
-  get "/api/v1/reference-targets?ref=$(q "$doc_ref")&ref=$(q "$block_ref")"
-  want_status 200 "$row" "GET /api/v1/reference-targets answers"
-  expect "$row" "GET /api/v1/reference-targets reads the link as the deleted design.md and its block gone" \
-    "$(jq -cn --arg k "$by_kind" --arg i "$by_id" '[[false, "design.md", "string", $k, $i], [true]]')" \
-    '[(.targets[0] | [.gone, .name, (.deleted_at | type), .deleted_by.kind, .deleted_by.id]), (.targets[1] | [.gone])]'
-  get "/api/v2/reference-targets?ref=$(q "$doc_ref")&ref=$(q "$block_ref")"
-  want_status 200 "$row" "GET /api/v2/reference-targets answers"
-  expect "$row" "GET /api/v2/reference-targets reads the link as the deleted design.md and its block gone" \
-    "$(jq -cn --arg k "$by_kind" --arg i "$by_id" '[[false, "design.md", "string", $k, $i], [true]]')" \
-    '[(.items[0] | [.gone, .name, (.deleted_at | type), .deleted_by.kind, .deleted_by.id]), (.items[1] | [.gone])]'
+  local version member want
+  want="$(jq -cn --arg k "$by_kind" --arg i "$by_id" \
+    '[[false, "design.md", "string", $k, $i], [false, true, true, "", false]]')"
+  for version in v1 v2; do
+    member=targets
+    [[ "$version" == v1 ]] || member=items
+    get "/api/$version/reference-targets?ref=$(q "$doc_ref")&ref=$(q "$block_ref")"
+    want_status 200 "$row" "GET /api/$version/reference-targets answers"
+    expect "$row" "GET /api/$version/reference-targets marks the document and block alike, without block text" "$want" \
+      ".$member"' | .[0] as $doc | .[1] as $block |
+      [[$doc.gone, $doc.name, ($doc.deleted_at | type), $doc.deleted_by.kind, $doc.deleted_by.id],
+       [$block.gone, ($block.deleted_at == $doc.deleted_at), ($block.deleted_by == $doc.deleted_by),
+        $block.name, ($block | has("text_tree"))]]'
+  done
 }
 
 # upload_refused PATH NAME WHAT: an upload under NAME to PATH is refused 410 ARTIFACT_DELETED,

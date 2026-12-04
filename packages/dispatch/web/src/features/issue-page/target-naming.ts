@@ -175,6 +175,10 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
   ): ReferenceNameReading | undefined => {
     const route = parseNodeReference(reference);
     const block = route !== undefined && "block" in route ? route.block : undefined;
+    // The deleted line names a deleted document and its blocks. None of their text is read.
+    if (deleted !== null && (target?.kind === "artifact" || target?.kind === "block")) {
+      return { words: deletedLineText(deleted, ACTOR) };
+    }
     if (block !== undefined || target?.kind === "block") {
       if (target === undefined) return undefined;
       const kind = kinds.get(nodeIdOfReference(reference) ?? "");
@@ -184,13 +188,6 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
         return word === undefined ? undefined : { words: word };
       }
       return word === undefined ? { tree: whole } : { fallback: word, tree: whole };
-    }
-    // A block of it returned above, so this is the document itself. One its delete marked - this
-    // issue's, another's or a project's - is named by the deleted line's words, as a deleted post
-    // is, and never by its name or the page's word for a document: the read answers its mark
-    // (`ReferenceTarget.deleted_at`), and nothing of its text is read while it is deleted.
-    if (deleted !== null && target?.kind === "artifact") {
-      return { words: deletedLineText(deleted, ACTOR) };
     }
     // Else one of this issue's by the issue read, and another issue's by what the batched read
     // answered for it.

@@ -910,26 +910,23 @@ func TestTheSearchArmsLeaveOutADeletedDocument(t *testing.T) {
 }
 
 // deletedReferenceTargets is the members GET /api/<version>/reference-targets answers for references.
-func deletedReferenceTargets(t *testing.T, handler http.Handler, version string, references ...string) []model.ReferenceTarget {
+func deletedReferenceTargets(t *testing.T, handler http.Handler, version string, trees bool, references ...string) []model.ReferenceTarget {
 	t.Helper()
 	query := url.Values{"ref": references}
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/reference-targets?"+query.Encode(), nil, "alice")
+	response := listRead(t, handler, "/api/"+version+"/reference-targets?"+query.Encode(), listReadOptions{trees: trees})
 	if response.Code != http.StatusOK {
-		t.Fatalf("GET /api/%s/reference-targets: status=%d body=%s", version, response.Code, response.Body.String())
+		t.Fatalf("GET /api/%s/reference-targets (trees %t): status=%d body=%s", version, trees, response.Code, response.Body.String())
 	}
-	var answer struct {
+	answer := decodeBody[struct {
 		Targets []model.ReferenceTarget `json:"targets"`
 		Items   []model.ReferenceTarget `json:"items"`
-	}
-	_ = json.Unmarshal(response.Body.Bytes(), &answer)
+	}](t, response)
 	return append(answer.Targets, answer.Items...)
 }
 
-// TestTheReferenceReadsMarkADeletedDocument: a link from another document to a deleted document
-// stays, and every reference read marks the document: GET /api/v1/references names its node with
-// who deleted it and when and keeps the link, GET /api/v1 and /api/v2 reference-targets answer it
-// not gone, named, with the mark, and a block of it gone. The restore takes the mark off and
-// brings the block back.
+// TestTheReferenceReadsMarkADeletedDocument: a link to the document or to a block of it stays
+// and reads as deleted, without giving the block's text even when requested. A dedicated block
+// read is still refused. The restore clears the marks and brings back the live name and text.
 func TestTheReferenceReadsMarkADeletedDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -939,6 +936,8 @@ func TestTheReferenceReadsMarkADeletedDocument(t *testing.T) {
 	awaitSettled(t, database, design.ID)
 	ref := "dispatch://" + issue.Key + "/artifact/" + design.Slug
 	blockRef := refs.BlockRef(ref, "design_ask")
+	pinnedBlockRef := blockRef + "@v1"
+	missingBlockRef := refs.BlockRef(ref, "never_held")
 	link := uploadDocument(t, handler, owner, "links.md", "The design lives at "+ref+".\n").Artifact
 	awaitLinked(t, handler, ref, link.ID)
 
@@ -957,17 +956,51 @@ func TestTheReferenceReadsMarkADeletedDocument(t *testing.T) {
 			t.Errorf("%s GET /api/v1/references no longer holds the link from links.md: %s", when, response.Body.String())
 		}
 		for _, version := range []string{"v1", "v2"} {
-			targets := deletedReferenceTargets(t, handler, version, ref, blockRef)
-			if len(targets) != 2 {
-				t.Fatalf("%s /api/%s/reference-targets answers %d members, want 2: %+v", when, version, len(targets), targets)
+			for _, trees := range []bool{false, true} {
+				what := fmt.Sprintf("%s /api/%s/reference-targets (trees %t)", when, version, trees)
+				targets := deletedReferenceTargets(t, handler, version, trees, ref, blockRef, pinnedBlockRef, missingBlockRef)
+				if len(targets) != 4 {
+					t.Fatalf("%s answers %d members, want 4: %+v", what, len(targets), targets)
+				}
+				document := targets[0]
+				if document.Gone || document.Name != "design.md" {
+					t.Errorf("%s names design.md %+v, want it not gone and named", what, document)
+				}
+				if deleted {
+					if document.DeletedAt == nil || document.DeletedBy == nil || document.DeletedBy.Kind != "user" || document.DeletedBy.ID != "alice" {
+						t.Errorf("%s names design.md %+v, want a delete mark naming alice and when", what, document)
+					}
+				} else if document.DeletedAt != nil || document.DeletedBy != nil {
+					t.Errorf("%s marks the live document deleted: %+v", what, document)
+				}
+				for _, block := range targets[1:3] {
+					if block.Gone || block.Kind != "block" {
+						t.Errorf("%s answers %s with gone=%t and kind=%q, want a block that is not gone", what, block.Ref, block.Gone, block.Kind)
+					}
+					if deleted {
+						if block.DeletedAt == nil || document.DeletedAt == nil || !block.DeletedAt.Equal(*document.DeletedAt) ||
+							block.DeletedBy == nil || document.DeletedBy == nil ||
+							block.DeletedBy.Kind != document.DeletedBy.Kind || block.DeletedBy.ID != document.DeletedBy.ID {
+							t.Errorf("%s answers %s without the document's delete mark", what, block.Ref)
+						}
+						if block.Name != "" || len(block.TextTree) != 0 {
+							t.Errorf("%s gives deleted block text for %s: name=%q tree=%s", what, block.Ref, block.Name, block.TextTree)
+						}
+					} else if block.DeletedAt != nil || block.DeletedBy != nil || block.Name == "" ||
+						trees != strings.Contains(string(block.TextTree), "Which store keeps the records") {
+						t.Errorf("%s answers the live block %s with marks or wrong text: name=%q tree=%s", what, block.Ref, block.Name, block.TextTree)
+					}
+				}
+				missing := targets[3]
+				if !missing.Gone || missing.Name != "" || missing.DeletedAt != nil || missing.DeletedBy != nil || len(missing.TextTree) != 0 {
+					t.Errorf("%s answers a block the document never held as %+v, want gone without a name, mark or tree", what, missing)
+				}
 			}
-			document, block := targets[0], targets[1]
-			documentMarked := document.DeletedAt != nil && document.DeletedBy != nil && document.DeletedBy.Kind == "user" && document.DeletedBy.ID == "alice"
-			if document.Gone || document.Name != "design.md" || documentMarked != deleted {
-				t.Errorf("%s /api/%s/reference-targets names design.md %+v, want it not gone, named, marked deleted %t", when, version, document, deleted)
-			}
-			if block.Gone != deleted {
-				t.Errorf("%s /api/%s/reference-targets answers its block %+v, want gone %t", when, version, block, deleted)
+			if deleted {
+				for _, reference := range []string{blockRef, pinnedBlockRef} {
+					target := "/api/" + version + "/references?to=" + url.QueryEscape(reference)
+					requireDeletedAnswer(t, target, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"))
+				}
 			}
 		}
 	}

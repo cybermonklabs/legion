@@ -1374,8 +1374,7 @@ type DuplicateCandidate struct {
 
 // WriteSuggestion is one item the related-item check judges like what was just filed: a search
 // hit of the asking project in Suggestions.Related, and of another project in
-// Suggestions.OtherProjects. Ask is where an ask item stands (its latest answer, who gave
-// it, when and the options chosen; or its resolution; or open).
+// Suggestions.OtherProjects. An ask suggestion shows its state. Its answer stays on the ask.
 type WriteSuggestion struct {
 	Kind     string          `json:"kind"`
 	Owner    SearchOwner     `json:"owner"`
@@ -1383,7 +1382,11 @@ type WriteSuggestion struct {
 	ID       string          `json:"id"`
 	Snippet  string          `json:"snippet"`
 	Href     string          `json:"href"`
-	Ask      *SearchAsk      `json:"ask,omitempty"`
+	Ask      *RelatedAsk     `json:"ask,omitempty"`
+}
+
+type RelatedAsk struct {
+	State string `json:"state" enum:"open,answered,resolved"`
 }
 
 // Suggestions is the related-item check's result on a newly created issue or ask: the
@@ -4961,12 +4964,13 @@ type ReferenceTarget struct {
 	// post keeps its place, and its name is "", the body the delete cleared; a member naming a
 	// block of it is gone, with no name and no tree, since the delete removed every block, and
 	// the mark says why. They mark a member naming a document its delete marked too, which is not
-	// gone and keeps its name; a member naming a block of such a document is gone, with no mark.
-	// They mark a member naming a file or an image whose delete took its newest version, with that
-	// version's mark, and one pinning a version of a live file or image that a delete took
-	// (`@v<N>`, or a dashboard page's ?v= or ?version=), with that version's mark; either is gone
-	// and keeps the file's name. Both are absent on a post that stands, on a live document, on a
-	// live file and a live version a member pins, and on every other kind.
+	// gone and keeps its name; a member naming a block of such a document is not gone either and
+	// carries the same mark, with no name or tree. They mark a member naming a file or an image
+	// whose delete took its newest version, with that version's mark, and one pinning a version of
+	// a live file or image that a delete took (`@v<N>`, or a dashboard page's ?v= or ?version=),
+	// with that version's mark; either is gone and keeps the file's name. Both are absent on a post
+	// that stands, on a live document, on a live file and a live version a member pins, and on
+	// every other kind.
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 	DeletedBy *Actor     `json:"deleted_by,omitempty"`
 	// Author is the actor that made the target, on a member naming a comment, a message or an

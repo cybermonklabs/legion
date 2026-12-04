@@ -581,6 +581,15 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			return err
 		})
 	})
+	family("DeletedDocumentBlockNames", func(recorder *recordingQueryer, record recordCall) {
+		record("DeletedDocumentBlockNames", "DeletedDocumentBlockNames of current and pinned blocks", func() error {
+			_, err := DeletedDocumentBlockNames(ctx, recorder, who, []DocumentBlockAddress{
+				{Document: "CORE-1/spec", Block: "no-such-block"},
+				{Document: "CORE-1/spec", Block: "no-such-block", Pin: 1},
+			})
+			return err
+		})
+	})
 	return families
 }
 

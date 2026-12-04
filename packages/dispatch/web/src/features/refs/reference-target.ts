@@ -46,7 +46,7 @@ import {
   registeredTitle,
   useRegistryPolling,
 } from "./agent-registry";
-import { itemOfBlock } from "./block-reference";
+import { isDocumentBlock, itemOfBlock } from "./block-reference";
 import { knownSessionQuery } from "./known-sessions";
 import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
 import type { IssueRoute } from "./page-routes";
@@ -196,11 +196,12 @@ export interface ReferenceTarget {
   /** What the target says, as its author wrote it (Markdown): a message's body, a document's
    *  text. `undefined` while loading or for a target with nothing to say. */
   readonly description: string | undefined;
-  /** The deletion of the comment or the issue message a reference names, or whose block it
-   *  names, or the mark of the delete of the document, file or image it names, or of the one
-   *  version of a file or image it pins (`artifactDeletion`), once read; null for every other
-   *  target and for one nobody deleted. A deleted post's body is cleared, and no read answers a
-   *  deleted document's text, so a card that drew `description` alone would say nothing at all. */
+  /** The deletion of the document, comment or issue message a reference names, whether it names
+   *  the whole record or a block of it, or the mark of the delete of the file or image it names,
+   *  or of the one version of a file or image it pins (`artifactDeletion`), once read; null for
+   *  every other target and for one nobody deleted. A deleted post's body is cleared, and no read
+   *  answers a deleted document's text, so a card that drew `description` alone would say
+   *  nothing at all. */
   readonly deleted: PostDeletion | null;
   /** When the author of that comment or issue message last replaced its body, once read; null
    *  for every other target and for a post nobody edited. */
@@ -543,8 +544,8 @@ export interface ReferenceData {
    *  for any other reference. */
   readonly roleKnown: boolean;
   /** Whether Dispatch answered that the target does not exist: the read of the record behind the
-   *  reference answered 404 (a project with no architecture among them), a block's read answered
-   *  410 because a delete marked its document, or the read that lists it came back without it -
+   *  reference answered 404 (a project with no architecture among them), or the read that lists
+   *  it came back without it -
    *  an issue's artifacts with neither the slug nor, for a document, the name an artifact
    *  reference writes (`artifactAtAddress`), missing while the names read is out,
    *  after it fails and when it answers the address gone, and not missing only once it answers the
@@ -556,10 +557,8 @@ export interface ReferenceData {
    *  dropped read. The document editor reads the same answer (`document-references.tsx`, through
    *  `useReferenceTarget`), so a comment and the editor cannot disagree. */
   readonly missing: boolean;
-  /** The deletion of the comment or message a block reference's block belongs to: its graph
-   *  node's mark, or - where the read answers that the block is gone, which leaves no node -
-   *  the post's own read's, once read. Null for a block of a post that stands, of an ask or of a
-   *  document, and for every other target. */
+  /** The deletion of a block's document, comment or message: from its graph node, the
+   *  document's 410 refusal, or the post's own read after a 404. Null when no delete is known. */
   readonly blockDeletion: PostDeletion | null;
   /** The mark of the delete the names read answers for the artifact a document, file or image
    *  reference names (`ReferenceTarget.deleted_at`, `deleted_by`): the delete of the whole
@@ -779,15 +778,20 @@ export function useReferenceData(
   const block = useReferenceQuery(
     blockReference === undefined ? undefined : blockQuery(blockReference)
   );
-  // The answers that the block is gone: 404 `NOT_FOUND`, the code of every missing block, whatever
-  // took it, and 410 `ARTIFACT_DELETED`, the answer for every block of a document a delete
-  // marked, pinned or not.
+  // A 404 or a document-delete refusal replaces any cached block text. If the address was
+  // short, its graph read can refuse the deleted document before giving back the whole id.
   const blockNotFound =
     block?.error instanceof ApiError &&
     block.error.status === 404 &&
     block.error.code === "NOT_FOUND";
-  const blockOfDeletedDocument = isArtifactDeleted(block?.error);
-  const blockGone = blockNotFound || blockOfDeletedDocument;
+  const documentBlock = isDocumentBlock(given);
+  const prefixError = whole.resolution.error;
+  const blockError = documentBlock && isArtifactDeleted(prefixError) ? prefixError : block?.error;
+  const blockOfDeletedDocument = isArtifactDeleted(blockError);
+  const documentBlockDeletion =
+    documentBlock && blockOfDeletedDocument && blockError instanceof ApiError
+      ? postDeletion({ deleted_at: blockError.deletedAt, deleted_by: blockError.deletedBy })
+      : null;
   // A delete clears every block its post held, so a block of a deleted comment or message is gone
   // and its read carries no mark. The post's own read carries it (`deleted_at`, `deleted_by`), and
   // that mark, not the refusal, says whether the post is deleted: a post that stands, or one that
@@ -910,11 +914,11 @@ export function useReferenceData(
   // TanStack keeps a query's last data through a failed refetch, so a link or card open when an
   // edit deletes its block, or a delete marks its document, would go on showing text its document
   // or item no longer holds. The read answers 404 `NOT_FOUND` for the one block and 410
-  // `ARTIFACT_DELETED` for every block of the deleted document (`blockGone`), and the link and card
+  // `ARTIFACT_DELETED` for every block of the deleted document, and the link and card
   // then read as a freshly loaded page reads the same link. A pinned reference to a removed block
   // answers 200 with the pin's `removed` state and keeps its pinned text; any other failure (a
   // dropped connection, a 5xx) leaves the last data shown.
-  const blockData = blockGone ? undefined : block?.data;
+  const blockData = blockNotFound || blockOfDeletedDocument ? undefined : block?.data;
   const componentRoute = route?.kind === "component" ? route : undefined;
   const architecture = useReferenceQuery(
     componentRoute === undefined ? undefined : architectureQuery(componentRoute.project)
@@ -988,14 +992,12 @@ export function useReferenceData(
         ? comment?.data?.comment
         : messageQueryResult?.data?.message;
   const blockDeletion =
-    goneBlockPost === undefined ? postDeletion(blockData?.node) : postDeletion(post);
-  // A block a delete took with its comment or message is no missing target: the post stands,
-  // marked deleted, so the link stays and its card says the post was deleted (deleted-post R3).
-  // A gone block of a post is missing only once the post's own read has answered with no delete
-  // - until then it is not yet known missing - and any other gone block, a block of a deleted
-  // document among them, is missing at once.
+    documentBlockDeletion ??
+    (goneBlockPost === undefined ? postDeletion(blockData?.node) : postDeletion(post));
+  // A block of a deleted document is not missing. A gone block of a post is missing only
+  // when the post's own read says the post stands; a missing document block still answers 404.
   const blockMissing =
-    blockOfDeletedDocument ||
+    (blockOfDeletedDocument && documentBlockDeletion === null) ||
     (answeredNotFound(block?.error) &&
       (goneBlockPost === undefined || (post !== undefined && blockDeletion === null)));
   return {
@@ -1348,8 +1350,8 @@ export interface ReferenceLabel {
  *   the deleted line's words (`deletedLineText`), never as the headline of its emptied body, and
  *   one its author edited as its citation then ` · edited`, as the post's byline writes it
  *   (`EditedMark`);
- * - a whole document a delete marked reads as the deleted line's words (`deletedLineText`), as a
- *   deleted post does, since no read answers its text while it is deleted;
+ * - a deleted document or a block of it reads as the deleted line's words (`deletedLineText`):
+ *   no read answers its text while it is deleted;
  * - a block of a deleted post keeps the words its author wrote - a bare address its own address -
  *   and never reads as the deleted line, which is the post's own link's text: the block is gone
  *   with the post's text, and the hover card says the post is deleted;
@@ -1388,7 +1390,7 @@ export function useReferenceLabel(
     };
   }
   if (target.deleted !== null) {
-    return kind === "comment" || kind === "message" || kind === "document"
+    return kind === "comment" || kind === "message" || kind === "document" || isDocumentBlock(route)
       ? { deleted: true, text: deletedLineText(target.deleted, agentText) }
       : { deleted: false, text: undefined };
   }

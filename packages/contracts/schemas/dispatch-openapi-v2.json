@@ -1822,7 +1822,7 @@
         }
       },
       "delete": {
-        "description": "Delete a document, a file or an image of an issue or of a project {actor?}, on an open or a closed issue, a document written in or not. A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token - is that person and names nothing. It answers 204 and no body, and appends artifact.removed {artifact} to the issue's history, or to a project artifact's own events. Dispatch keeps every row of a document - its versions, comments, asks, reviews, check results and links - and marks it deleted with who deleted it and when. The delete withdraws each open block ask of the document and each open approval request of it; an answered ask stays answered. Every read and write of a deleted document then answers 410 ARTIFACT_DELETED, naming who deleted it and when, but its events, comments, asks, reviews and references, which answer as for a live document; POST /api/v2/artifacts/{id}/restores brings it back, and a restore of a live document answers it and changes nothing. A file or an image is deleted with every version, which cannot be undone: each version keeps its row, its number, its size and its type, with who deleted it and when, and holds no bytes and no hash, and the object of each hash is removed from the file store once no live version holds it; every record that links to the file stays as it is, and an upload under its name makes its next version, live. DELETE /api/v2/artifacts/{id}/versions/{number} deletes one earlier version of a file. A second delete of a deleted document or file answers 204 and appends nothing. The issue's primary document and a document that plays a role are 409 ARTIFACT_NOT_DELETABLE, saying which; a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED; a read-only token 403 READ_ONLY_TOKEN; a token that does not cover a private project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND. On an issue Legion runs, the delete of a file stored under the slug of its Verification document, as an upload of a file under the name verification.md once stored one, by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
+        "description": "Delete a document, a file or an image of an issue or of a project {actor?}, on an open or a closed issue, a document written in or not. A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token - is that person and names nothing. It answers 204 and no body, and appends artifact.removed {artifact} to the issue's history, or to a project artifact's own events. Dispatch keeps every row of a document - its versions, comments, asks, reviews, check results and links - and marks it deleted with who deleted it and when. The delete withdraws each open block ask of the document and each open approval request of it; an answered ask stays answered. Every read and write of a deleted document then answers 410 ARTIFACT_DELETED, naming who deleted it and when, but its events, comments, asks, reviews, check results and references, which answer as for a live document; POST /api/v2/artifacts/{id}/restores brings it back, and a restore of a live document answers it and changes nothing. A file or an image is deleted with every version, which cannot be undone: each version keeps its row, its number, its size and its type, with who deleted it and when, and holds no bytes and no hash, and the object of each hash is removed from the file store once no live version holds it; every record that links to the file stays as it is, and an upload under its name makes its next version, live. DELETE /api/v2/artifacts/{id}/versions/{number} deletes one earlier version of a file. A second delete of a deleted document or file answers 204 and appends nothing. The issue's primary document and a document that plays a role are 409 ARTIFACT_NOT_DELETABLE, saying which; a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED; a read-only token 403 READ_ONLY_TOKEN; a token that does not cover a private project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND. On an issue Legion runs, the delete of a file stored under the slug of its Verification document, as an upload of a file under the name verification.md once stored one, by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
         "operationId": "deleteApiV2ArtifactsById",
         "parameters": [
           {
@@ -3680,7 +3680,7 @@
     },
     "/api/v2/artifacts/{id}/restores": {
       "post": {
-        "description": "Restore a deleted document of an issue or of a project {actor?}, on an open or a closed issue. A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token - is that person and names nothing. While a document is deleted, every read and write of it answers 410 ARTIFACT_DELETED, naming who deleted it and when, but its events, comments, asks, reviews and references; the restore clears the document's deleted mark, so it reads again with every version, comment, ask, review and link it kept; the asks its delete withdrew open again on an open issue, and on a closed issue stay withdrawn until the issue reopens. It answers 200 with the document and appends artifact.restored to the issue's history, or to a project document's own events. A restore of a live document answers 200 with the document, changes nothing and appends nothing. A file, an image and a file of an agent's conversation are 400 ARTIFACT_KIND_MISMATCH; a read-only token 403 READ_ONLY_TOKEN; a token that does not cover a private project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
+        "description": "Restore a deleted document of an issue or of a project {actor?}, on an open or a closed issue. A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token - is that person and names nothing. While a document is deleted, every read and write of it answers 410 ARTIFACT_DELETED, naming who deleted it and when, but its events, comments, asks, reviews, check results and references; the restore clears the document's deleted mark, so it reads again with every version, comment, ask, review, check result and link it kept; the asks its delete withdrew open again on an open issue, and on a closed issue stay withdrawn until the issue reopens. It answers 200 with the document and appends artifact.restored to the issue's history, or to a project document's own events. A restore of a live document answers 200 with the document, changes nothing and appends nothing. A file, an image and a file of an agent's conversation are 400 ARTIFACT_KIND_MISMATCH; a read-only token 403 READ_ONLY_TOKEN; a token that does not cover a private project 403 PROJECT_SCOPE; 404 ARTIFACT_NOT_FOUND.",
         "operationId": "postApiV2ArtifactsByIdRestores",
         "parameters": [
           {
@@ -20996,7 +20996,7 @@
     },
     "/api/v2/projects/{key}/related-searches": {
       "post": {
-        "description": "Run the related-item check an issue create runs over a title and a text as long as an issue's spec (checked as the title, a newline and the text; either alone is enough), writing nothing - no issue, ask, suggestion or related_checks record - and waiting at most 5 seconds. A title over 1000 characters is 400 CAP_EXCEEDED, and the text is held to the body's 1 MiB bound. exclude_issue leaves that issue of the project and everything it holds out of the results and out of the word statistics; exclude_issues leaves each of up to 50 issues of the project out of the results alone (400 EXCLUDE_ISSUE_INPUT for a key the project does not hold, or a longer list); keywords_only true skips meaning search. Answers the create's advice.suggestions shape: outcome found, none or not_made (a blank text is not_made, the reason in missing), search, search_note, search_query and related, with up to 3 open issues before any item of another kind and everything a done issue owns last. include=other_projects adds other_projects beside related where the check searched by meaning (never with keywords_only true, nor where it fell back to keywords): at most 2 answered question asks of other projects, each with its ask state, its answer and the project it stands in, ranked by meaning alone and offered with no claim that they answer the question. 404 PROJECT_NOT_FOUND for a project that does not exist. It answers for the forms of /api/v1/projects/{key}/related, so the Link of that route's GET names this POST: the GET's query fields go in this route's JSON body.",
+        "description": "Run the related-item check an issue create runs over a title and a text as long as an issue's spec (checked as the title, a newline and the text; either alone is enough), writing nothing - no issue, ask, suggestion or related_checks record - and waiting at most 5 seconds. A title over 1000 characters is 400 CAP_EXCEEDED, and the text is held to the body's 1 MiB bound. exclude_issue leaves that issue of the project and everything it holds out of the results and out of the word statistics; exclude_issues leaves each of up to 50 issues of the project out of the results alone (400 EXCLUDE_ISSUE_INPUT for a key the project does not hold, or a longer list); keywords_only true skips meaning search. Answers the create's advice.suggestions shape: outcome found, none or not_made (a blank text is not_made, the reason in missing), search, search_note, search_query and related, with up to 3 open issues before any item of another kind and everything a done issue owns last. include=other_projects adds other_projects beside related where the check searched by meaning (never with keywords_only true, nor where it fell back to keywords): at most 2 answered question asks of other projects, each with its state, a link to the ask and its project, ranked by meaning alone and offered with no claim that they answer the question. 404 PROJECT_NOT_FOUND for a project that does not exist. It answers for the forms of /api/v1/projects/{key}/related, so the Link of that route's GET names this POST: the GET's query fields go in this route's JSON body.",
         "operationId": "postApiV2ProjectsByKeyRelatedSearches",
         "parameters": [
           {
@@ -41432,6 +41432,23 @@
         ],
         "type": "object"
       },
+      "RelatedAsk": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "enum": [
+              "open",
+              "answered",
+              "resolved"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
       "RelatedCheckInput": {
         "properties": {
           "exclude_issue": {
@@ -44695,7 +44712,7 @@
             "$ref": "#/components/schemas/SearchArtifactRef"
           },
           "ask": {
-            "$ref": "#/components/schemas/SearchAsk"
+            "$ref": "#/components/schemas/RelatedAsk"
           },
           "href": {
             "type": "string"

@@ -46,6 +46,15 @@ const HOLD_MS = 10_000;
  *  room's held append, which the gate refuses. */
 const CLOSE_MS = 15_000;
 
+/** The longest delay between two tries of the page's document provider: `@hocuspocus/provider`'s
+ *  default `maxDelay`, which the page does not change (`features/doc/connection.ts` sets only
+ *  `initialDelay`). A page whose sockets A refused while its outlived room was open tries again
+ *  at most this long after the room closes. */
+const PROVIDER_MAX_RETRY_MS = 30_000;
+
+/** How long a page takes to show its document once a socket of it is admitted. */
+const EDITOR_LOAD_MS = 15_000;
+
 /** The document alice has open on A, and the addresses a row reads it at. */
 interface OpenDocument {
   readonly alice: BrowserContext;
@@ -210,31 +219,62 @@ function firstDocumentSocketAnswer(page: Page, id: string): () => number | null 
   return () => answeredAt;
 }
 
-/** One read of the document on a process: its text, its blocks - each block's id, type, span of
- *  the markdown and token, which is its content's - and when both had answered. */
+/** What a read of the document on a process answers: its text, or its blocks - each block's id,
+ *  type, span of the markdown and token, which is its content's. */
+type DocumentPart = "text" | "blocks";
+
+/** One read of a part of the document on a process: what it answered, and when. */
 interface DocumentRead {
   readonly at: number;
-  readonly markdown: string;
-  readonly blocks: string;
+  readonly answer: string;
 }
 
-async function readDocumentOn(open: OpenDocument, target: DispatchProcess): Promise<DocumentRead> {
-  const { markdown } = await getArtifactText(open.id, { process: target });
-  const blocks = await getArtifactBlocks(open.id, { process: target });
-  return {
-    at: Date.now(),
-    blocks: JSON.stringify(
-      blocks.map(({ from, id, to, token, type }) => ({ from, id, to, token, type }))
-    ),
-    markdown,
-  };
+async function readDocumentOn(
+  open: OpenDocument,
+  target: DispatchProcess,
+  part: DocumentPart
+): Promise<DocumentRead> {
+  const answer =
+    part === "text"
+      ? (await getArtifactText(open.id, { process: target })).markdown
+      : JSON.stringify(
+          (await getArtifactBlocks(open.id, { process: target })).map(
+            ({ from, id, to, token, type }) => ({ from, id, to, token, type })
+          )
+        );
+  return { answer, at: Date.now() };
+}
+
+/** Reads `part` of the document on A for as long as A's outlived room is open, since a read could
+ *  take from that room at any moment of that time, and nothing marks such a moment, and answers
+ *  the reads once A has closed the room. A read on A reaches the room through the one door to a
+ *  room, which closes it as stale, and a read after that meets it closed or not at all, so each
+ *  row reads one part: no read of the other part has closed the room before that part's first. */
+async function readsOnAUntilStaleRoomCloses(
+  open: OpenDocument,
+  stale: StaleRoom,
+  part: DocumentPart
+): Promise<DocumentRead[]> {
+  const reads: DocumentRead[] = [];
+  let closes = stale.closesBefore;
+  while (closes === stale.closesBefore && Date.now() < stale.heldUntil + CLOSE_MS) {
+    reads.push(await readDocumentOn(open, "a", part));
+    closes = await roomClosesOnA(open);
+    // A quarter second between two reads while the room is open: a sampling interval.
+    if (closes === stale.closesBefore) await sleep(250);
+  }
+  expect(closes, "A closed its outlived room").toBeGreaterThan(stale.closesBefore);
+  return reads;
 }
 
 // SLOW(>=2s): three pages mount the live editor around a stop of Dispatch A, and the row waits for
-// A's hold of its appends to end and its outlived room to close.
+// A's hold of its appends to end, its outlived room to close and the page's provider to try again.
 test("a page that loads the document on A while A holds a room that outlived its delete and restore is never shown what was typed into that room", async ({
   browser,
 }) => {
+  // The hold, the room's close and the provider's longest retry delay, each waited for in turn,
+  // come to more than the suite's minute.
+  test.setTimeout(120_000);
   const open = await openOnA(browser, `# Launch notes\n\n${TEXT}\n`);
   // Signed in before A stops, so the page asks A for the document as soon as A runs again.
   const bob = await pinnedUser(browser, "bob", "a");
@@ -248,14 +288,18 @@ test("a page that loads the document on A while A holds a room that outlived its
   expect(answeredAt(), "A answered the page's socket while its room held").toBeLessThan(
     stale.heldUntil
   );
+  // A refuses each socket of the page (4412) while its outlived room is open, and the provider
+  // tries again with its own backoff, so the page shows the document only once A has closed that
+  // room and the provider's next try has come. The editor was watched from the page's first
+  // script, so nothing it showed meanwhile escapes the check below.
+  await staleRoomClosed(open, stale);
   const editor = documentEditor(page);
-  await expect(editor).toContainText(TEXT);
+  await expect(editor).toContainText(TEXT, { timeout: PROVIDER_MAX_RETRY_MS + EDITOR_LOAD_MS });
   const bobTyped = " Bob typed after the restore.";
   await editor.getByText(TEXT).click();
   await page.keyboard.press("End");
   await page.keyboard.type(bobTyped, { delay: 20 });
 
-  await staleRoomClosed(open, stale);
   // B holds no room of the document, so what it reads is what the store holds.
   await expect.poll(() => storedText(page, open.textUrl, "b")).toContain(bobTyped.trim());
   expect
@@ -307,34 +351,41 @@ test("a live write on A while A holds a room that outlived its delete and restor
 });
 
 // SLOW(>=2s): the live editor mounts twice around a stop of Dispatch A, and the row reads the
-// document on A until A's hold of its appends has ended and its outlived room has closed.
-test("reads of the text and the blocks on A while A holds a room that outlived its delete and restore show none of what was typed into that room", async ({
+// document's text on A until A's hold of its appends has ended and its outlived room has closed.
+test("reads of the text on A while A holds a room that outlived its delete and restore show none of what was typed into that room", async ({
   browser,
 }) => {
   const open = await openOnA(browser, `# Launch notes\n\n${TEXT}\n`);
   // B holds no room of the document, so what it reads is what the store holds.
-  const stored = await readDocumentOn(open, "b");
+  const stored = await readDocumentOn(open, "b", "text");
   const stale = await staleRoomOnA(browser, open);
 
-  // The row reads the document on A for as long as A's outlived room is open, since a read could
-  // take from that room at any moment of that time, and nothing marks such a moment.
-  const reads: DocumentRead[] = [];
-  let closes = stale.closesBefore;
-  while (closes === stale.closesBefore && Date.now() < stale.heldUntil + CLOSE_MS) {
-    reads.push(await readDocumentOn(open, "a"));
-    closes = await roomClosesOnA(open);
-    // A quarter second between two rounds of reads while the room is open: a sampling interval.
-    if (closes === stale.closesBefore) await sleep(250);
-  }
-  expect(closes, "A closed its outlived room").toBeGreaterThan(stale.closesBefore);
-  expect(reads[0]?.at, "A answered the first reads while its room held").toBeLessThan(
+  const reads = await readsOnAUntilStaleRoomCloses(open, stale, "text");
+  expect(reads[0]?.at, "A answered the first read while its room held").toBeLessThan(
     stale.heldUntil
   );
   expect
-    .soft([...new Set(reads.map((each) => each.markdown))], "the texts A answered")
-    .toEqual([stored.markdown]);
+    .soft([...new Set(reads.map((each) => each.answer))], "the texts A answered")
+    .toEqual([stored.answer]);
+  await open.alice.close();
+});
+
+// SLOW(>=2s): the live editor mounts twice around a stop of Dispatch A, and the row reads the
+// document's blocks on A until A's hold of its appends has ended and its outlived room has closed.
+test("reads of the blocks on A while A holds a room that outlived its delete and restore show none of what was typed into that room", async ({
+  browser,
+}) => {
+  const open = await openOnA(browser, `# Launch notes\n\n${TEXT}\n`);
+  // B holds no room of the document, so what it reads is what the store holds.
+  const stored = await readDocumentOn(open, "b", "blocks");
+  const stale = await staleRoomOnA(browser, open);
+
+  const reads = await readsOnAUntilStaleRoomCloses(open, stale, "blocks");
+  expect(reads[0]?.at, "A answered the first read while its room held").toBeLessThan(
+    stale.heldUntil
+  );
   expect
-    .soft([...new Set(reads.map((each) => each.blocks))], "the blocks A answered")
-    .toEqual([stored.blocks]);
+    .soft([...new Set(reads.map((each) => each.answer))], "the blocks A answered")
+    .toEqual([stored.answer]);
   await open.alice.close();
 });

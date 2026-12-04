@@ -63,7 +63,12 @@ import { AskBlockCard } from "./AskBlockCard";
 import type { AnchoredBlockHost } from "./ask-block";
 import { ChangeView } from "./ChangeView";
 import type { ConnectionState, DocumentConnection } from "./connection";
-import { colorForLogin, dropPendingEdits, recordDeleteCount } from "./connection";
+import {
+  colorForLogin,
+  dropPendingEdits,
+  lastReadDeleteCount,
+  recordDeleteCount,
+} from "./connection";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
@@ -778,9 +783,6 @@ export function ProofDocument({
     let disposeEditorBindings: (() => void) | undefined;
     // Sockets the server refused in a row, since this editor last synced or a repair re-admitted it.
     let refusals = 0;
-    // The count of the document's deletes this page last read with the document's text, undefined
-    // until it has read one: what a read that finds the document deleted drops the saved edits by.
-    let lastDeleteCount: number | undefined;
     // Admission reads in a row that found content this build cannot read yet.
     let newerReads = 0;
     let refusalTimer: number | undefined;
@@ -967,8 +969,9 @@ export function ProofDocument({
           (text) => {
             // A server of the build before the count answers none, and the socket sends none.
             deleteCount = typeof text.delete_count === "number" ? text.delete_count : undefined;
-            lastDeleteCount = deleteCount ?? lastDeleteCount;
-            // The tab's record of it, which the document's deleted page drops the saved edits by.
+            // The tab's record of it, which a read that finds the document deleted drops the saved
+            // edits by: this editor's admission read, in this mount or a later one, and the
+            // document's deleted page.
             if (deleteCount !== undefined) {
               recordDeleteCount(artifact.id, deleteCount);
             }
@@ -978,13 +981,15 @@ export function ProofDocument({
             // The server's answer that the document is gone, or deleted: either way no room
             // takes what this browser kept of it, and a restore would bring the document back
             // for the first editor after it to send those rows (`dropPendingEdits`). A deleted
-            // document drops the rows written at the count this page last read or lower, or every
-            // row where it has read none: a row at a higher count was written by a tab that read
-            // the document after a restore this page has not heard of, and that tab keeps it.
+            // document drops the rows written at the count of its deletes this tab last read, in
+            // this mount of the editor or an earlier one (`lastReadDeleteCount`), or lower, or
+            // every row where the tab has read none: a row at a higher count was written by a tab
+            // that read the document after a restore this tab has not heard of, and that tab
+            // keeps it.
             if (isArtifactNotFound(error)) {
               await dropPendingEdits(artifact.id);
             } else if (isArtifactDeleted(error)) {
-              await dropPendingEdits(artifact.id, lastDeleteCount);
+              await dropPendingEdits(artifact.id, lastReadDeleteCount(artifact.id));
             }
             return admissionBlock(error);
           }

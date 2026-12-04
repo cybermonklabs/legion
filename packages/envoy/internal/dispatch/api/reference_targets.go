@@ -90,13 +90,15 @@ const deletedArtifactTargetText = "A member naming a document its delete marked 
 // A member naming a document its delete marked is not gone, as a deleted post's member is not:
 // the document keeps its place, and unlike a post's body its name stays, so the member is named
 // by it, beside the delete's deleted_at and deleted_by (refs.TargetName, loadArtifactNodes). A
-// member naming a block of it is gone, since no block of a deleted document resolves
-// (loadBlockNodes), until the restore brings both back as they were. A member naming a file or an
-// image a delete took is gone, since no byte of it is served and no restore brings it back, and is
-// named by its name, which the delete keeps, beside the delete's deleted_at and deleted_by, its
-// newest version's (refs.TargetName); so is a member that pins a version of a live file or image
-// that a delete took, with that version's mark (pinnedVersionMarks), so a link or a picture pinned
-// to it draws Deleted. A member that pins a live version of a live file is live.
+// member naming a recorded block of it is not gone either: it carries the same deleted_at and
+// deleted_by, with no name and no text_tree (refs.DeletedDocumentBlockNames), until the restore
+// brings both back as they were; a block the document never held or the reader may not see stays
+// gone. A member naming a file or an image a delete took is gone, since no byte of it is served
+// and no restore brings it back, and is named by its name, which the delete keeps, beside the
+// delete's deleted_at and deleted_by, its newest version's (refs.TargetName); so is a member that
+// pins a version of a live file or image that a delete took, with that version's mark
+// (pinnedVersionMarks), so a link or a picture pinned to it draws Deleted. A member that pins a
+// live version of a live file is live.
 //
 // A reference whose item id or block id is written short is read as GET /api/v1/references reads
 // its ?to= (wholeReferences): as the one item that carries the prefix among the items of the
@@ -198,16 +200,30 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 	if err != nil {
 		return nil, err
 	}
+	var unresolved []refs.DocumentBlockAddress
+	var unresolvedAnswers []int
 	for index, target := range named {
 		if name, found := names[target]; found {
 			answer := &answers[index]
 			answer.Name, answer.Status, answer.Gone = name.Name, name.Status, name.Gone
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
 			answer.Author, answer.AskPart, answer.DocumentName = name.Author, name.AskPart, name.DocumentName
+		} else if target.Kind == "block" {
+			document, block, _ := strings.Cut(target.ID, "#")
+			unresolved = append(unresolved, refs.DocumentBlockAddress{Document: document, Block: block, Pin: parsed[index].Pin})
+			unresolvedAnswers = append(unresolvedAnswers, index)
 		}
 	}
 	if err := s.pinnedVersionMarks(ctx, versions, named, names, answers); err != nil {
 		return nil, err
+	}
+	deleted, err := refs.DeletedDocumentBlockNames(ctx, s.deps.Store.Pool, who, unresolved)
+	if err != nil {
+		return nil, err
+	}
+	for index, mark := range deleted {
+		answer := &answers[unresolvedAnswers[index]]
+		answer.Gone, answer.DeletedAt, answer.DeletedBy = false, mark.DeletedAt, mark.DeletedBy
 	}
 	if err := s.blockTrees(ctx, answers, named, trees); err != nil {
 		return nil, err
@@ -398,10 +414,9 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // of the ambiguous and the unplaced blocks they hold, once the call is done
 // (footnoteDocuments.warnUnread).
 //
-// A block is read only for a member that is not gone, and a member is not gone only where
-// refs.TargetNames named its target for the request's reader. refs.BlockTexts binds no
-// visibility predicate of its own, so that test is what keeps the text of a block the reader may
-// not see out of the answer: such a block is gone, and no text of it is read.
+// A block is read only for a live member that refs.TargetNames named for the reader.
+// refs.BlockTexts binds no visibility predicate of its own, so a gone member or one
+// carrying a deleted document's mark must not reach it.
 //
 // answers must have stopped growing: what is registered is a pointer into each member.
 func (s *server) blockTrees(ctx context.Context, answers []model.ReferenceTarget, named []refs.Target, trees *displayTreeReader) error {
@@ -411,7 +426,7 @@ func (s *server) blockTrees(ctx context.Context, answers []model.ReferenceTarget
 	var blocks []refs.Target
 	seen := map[refs.Target]struct{}{}
 	for index, target := range named {
-		if answers[index].Kind != "block" || answers[index].Gone {
+		if answers[index].Kind != "block" || answers[index].Gone || answers[index].DeletedAt != nil {
 			continue
 		}
 		if _, duplicate := seen[target]; !duplicate {
@@ -476,7 +491,7 @@ func (s *server) blockTrees(ctx context.Context, answers []model.ReferenceTarget
 		contents[target] = blockTextContent(whole, target.Kind == "block", prefixes[target])
 	}
 	for index, target := range named {
-		if answers[index].Kind == "block" && !answers[index].Gone {
+		if answers[index].Kind == "block" && !answers[index].Gone && answers[index].DeletedAt == nil {
 			registerBlockTree(trees, blockTextMode(target), &answers[index].TextTree, contents[target], called[target])
 		}
 	}

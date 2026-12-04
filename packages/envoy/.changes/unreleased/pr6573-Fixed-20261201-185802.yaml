@@ -38,6 +38,9 @@ body: |-
   at a lower count, leaves nothing a load would send after the restore, and the edits of a tab
   opened after the restore stay. A read that finds the document deleted drops the saved edits of
   the count the page last read or lower, and every one where it has read none.
+  Links to a block of a deleted document stay links and show who deleted the document instead of
+  looking missing. Both versions of `/reference-targets` return the document's delete mark for
+  the block without its text, and a dedicated block-text read still answers `410`, even for a pin.
 time: 2026-12-01T18:58:02.000000000Z
 custom:
     Issue: pr6573

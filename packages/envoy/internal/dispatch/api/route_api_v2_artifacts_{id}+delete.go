@@ -17,7 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"results and links - and marks it deleted with who deleted it and when. The delete withdraws each open block " +
 			"ask of the document and each open approval request of it; an answered ask stays answered. Every read and " +
 			"write of a deleted document then answers 410 ARTIFACT_DELETED, naming who deleted it and when, but its " +
-			"events, comments, asks, reviews and references, which answer as for a live document; POST " +
+			"events, comments, asks, reviews, check results and references, which answer as for a live document; POST " +
 			"/api/v2/artifacts/{id}/restores brings it back, and a restore of a live document answers it and changes " +
 			"nothing. A file or an image is deleted with every version, which cannot be undone: each version keeps its " +
 			"row, its number, its size and its type, with who deleted it and when, and holds no bytes and no hash, and " +

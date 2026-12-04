@@ -2321,9 +2321,9 @@ function namesReadsNaming(event: RefreshedEvent): RefreshTarget {
  * (`eventAddresses`).
  * A document's creation (`artifact.created`) gives words to an address a page cited before the
  * document existed, its rename (`artifact.renamed`) moves the name the read answers for an
- * address to the document, its delete (`artifact.removed`) marks the address to it deleted and
- * makes every address to its blocks name nothing, and its restore (`artifact.restored`) takes the
- * mark off again and gives its blocks back their words, so each refreshes them too.
+ * address to the document, its delete (`artifact.removed`) marks the address to it and every
+ * address to its blocks deleted, and its restore (`artifact.restored`) takes the mark off again
+ * and gives its blocks back their words, so each refreshes them too.
  *
  * Of the names reads the app holds, each event refreshes those whose key holds an address it can
  * change: one of the issue or the project document it is on (`eventAddresses`), and, for a

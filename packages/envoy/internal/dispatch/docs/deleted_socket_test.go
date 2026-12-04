@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -298,9 +299,13 @@ func dialWhileLoading(t *testing.T, service *Service, serverURL, artifactID, cou
 	testcleanup.Add(t, stopDial)
 	answered := make(chan dialledPeer, 1)
 	go func() {
-		peer, err := docstest.DialContext(dialCtx, countedSocketURL(serverURL, artifactID, count),
+		peer, err := docspeer.DialContext(dialCtx, countedSocketURL(serverURL, artifactID, count),
 			http.Header{"X-Dispatch-User": []string{"bob"}}, artifactID, crdt.New())
-		answered <- dialledPeer{peer: peer, err: err}
+		var wrapped *docstest.Peer
+		if peer != nil {
+			wrapped = &docstest.Peer{Peer: peer}
+		}
+		answered <- dialledPeer{peer: wrapped, err: err}
 	}()
 	testwait.Receive(t, "the socket's admission to decide while the room is loading", admitted)
 	return answered

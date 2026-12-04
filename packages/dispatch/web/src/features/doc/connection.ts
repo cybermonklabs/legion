@@ -159,8 +159,9 @@ export async function dropPendingEdits(artifactId: string, through?: number): Pr
 /**
  * The count of each document's deletes that this tab's editor last read with the document's text
  * (`ArtifactText.delete_count`), by artifact id, which the editor records as its admission read
- * answers (`ProofDocument`). It is what the document's deleted page drops the kept edits through
- * (`DeletedDocument`): no read that page learns the delete from answers a count.
+ * answers (`ProofDocument`). It is what a read that finds the document deleted drops the kept
+ * edits through: the editor's own admission read, in any later mount, and the document's deleted
+ * page (`DeletedDocument`), which no read it learns the delete from tells a count.
  */
 const readDeleteCounts = new Map<string, number>();
 

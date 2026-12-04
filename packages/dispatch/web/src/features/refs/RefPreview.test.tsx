@@ -1793,6 +1793,42 @@ test("a reference to a block of a deleted post keeps its link and its card says 
   }
 });
 
+test("a link and its hover card mark the block of a deleted document as deleted", async () => {
+  const reference = "dispatch://CORE-1/artifact/notes-md#b-p1";
+  const payload = {
+    code: "ARTIFACT_DELETED",
+    deleted_at: "2026-09-09T02:00:00Z",
+    deleted_by: { id: "alice", kind: "user" as const },
+    error: "artifact notes-md was deleted",
+  };
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    ...summaryWithSpec(),
+    documents: [],
+  });
+  const getReferences = spyOn(api, "getReferences").mockRejectedValue(new ApiError(410, payload));
+  const view = render(
+    <Harness>
+      <MarkdownBody markdown={`See ${reference} first, then [the second step](${reference}).`} />
+    </Harness>
+  );
+  try {
+    const link = await screen.findByRole("link", { name: "Deleted by alice" });
+    expect(link.querySelector("[data-post-deleted]")).not.toBeNull();
+    const worded = screen.getByRole("link", { name: "Deleted by alice · the second step" });
+    expect(worded.querySelector("[data-post-deleted]")).not.toBeNull();
+    expect(view.container.querySelector("[data-dispatch-missing]")).toBeNull();
+    act(() => {
+      link.focus();
+    });
+    await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent("Deleted by alice"));
+    expect(link).toHaveAttribute("aria-describedby", screen.getByRole("tooltip").id);
+  } finally {
+    view.unmount();
+    getReferences.mockRestore();
+    getIssueSummary.mockRestore();
+  }
+});
+
 // A block id a standing post never held is a target that does not exist: the words its writer
 // wrote stand, with no link (R8). Drawn as a deleted post's block is, it would keep a link to
 // nothing.

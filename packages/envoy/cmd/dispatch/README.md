@@ -1440,7 +1440,7 @@ go run ./cmd/dispatch-seed --database-url <url> [--scale <f>] [--no-migrate]
 
 `--database-url` is required.
 `--scale` defaults to 1 and multiplies every row count, keeping the proportions and the text sizes;
-`--scale 0.01` is about 200 issues and is what the CI test runs.
+`--scale 0.01` is about 200 issues.
 The command migrates the database itself with `store.Migrate`, as the other subcommands do, and never by booting a server, whose background loops would write to the data set it is building;
 `--no-migrate` skips that step for a database somebody else migrated from another commit, which is what a before-and-after measurement across two commits needs.
 Seed replies inherit their parent's owner and ask thread.
@@ -8155,7 +8155,7 @@ Each item below names a path with its method and identity, then its purpose.
   `line` is the pull-request body line the result implies:
 
   - The line is `- Check <id> (<when>): <verdict> at <commit>, recorded by <role>.` and the reading, and `recorded with no role of the issue.` where the stored role is `""`, which is true for a session that holds no role, for a session whose credential does not prove it on a project that records proven sessions, and for a person: the line names neither the session nor the issue's key, which is a word the reading leaves out.
-    It goes into a pull request, which can be public, so the reading keeps only plain words: a word every rune of which is a visible letter, a digit or one of `. , ; : ! ? ' " - ( ) /`.
+    It goes into a pull request, which can be public, so the reading keeps only plain words: a word every rune of which is a visible letter, a digit or one of `. , ; : ! ? ' " - + ( ) /`.
     Every other rune drops its word whole: many of them, such as emphasis and strikethrough (`*`, `_`, `~`), code, HTML, links, escapes, character references, math, mentions and every Unicode dash, quotation mark or invisible character, can split, join, hide or forge a key or a host once the pull request renders it, and the rule allows these few runes rather than list which; `Vec<u8>`, `$PATH`, `ENVOY_TOKEN`, `a->b` and `it’s` leave the line too, while the record keeps the whole reading.
     Of the plain words it also leaves out every one that holds `://`, a host below `.internal.` or ending in `.internal`, a Tailscale MagicDNS host, this Dispatch's own host, or an issue key of a project this Dispatch holds, judged as written and under NFKC; a public host written as `www.` and a domain, which GitHub renders as a link, stays.
     The public text check refuses a host below `.internal.` everywhere, and one ending in `.internal` only in a pull request's own text, where it still lets `metadata.google.internal` and `host.docker.internal` pass: over the whole repository such names are well known, while the line is pasted into public text with no reader in between and drops them too.
@@ -8371,8 +8371,10 @@ Each item below names a path with its method and identity, then its purpose.
   On an issue Legion runs, the delete of a file stored under the slug of its Verification document, as an upload of a file under the name `verification.md` once stored one, from a writer that is no person and no architect of the issue or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT`, the answer that upload gets, whether the file is live or deleted (Document errors below).
   Its `/api/v2` successor is `DELETE /api/v2/artifacts/{id}`, the same delete (`deleteArtifactAs`).
 
-  - While the document is deleted, every route keyed by it answers `410 ARTIFACT_DELETED` (Document errors below), but for its events, comments, asks, reviews and references, which answer as for a live document.
+  - While the document is deleted, every route keyed by it answers `410 ARTIFACT_DELETED` (Document errors below), but for its events, comments, asks, reviews, check results and references, which answer as for a live document.
     The lists, the issue read and both arms of search leave it out, and a reference read carries `deleted_at` and `deleted_by` on its node.
+    Both versions of `/reference-targets` also mark links to its blocks with the same `deleted_at` and `deleted_by`, without the block's text or `text_tree`.
+    A read of a block's text still answers `410 ARTIFACT_DELETED`, even when the link pins a version.
     A read at a past time gives the document as it stood at the cut.
 
   - The delete withdraws each open block ask of the document and each open approval request of it.
@@ -8397,7 +8399,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   Restore a deleted document, on an open or a closed issue.
   The restore takes the credentials and the optional body `{actor?}` that the delete takes.
-  It clears the deleted mark, so the document reads again with every version, comment, ask, review and link it kept, and it answers `200` with the document and appends `artifact.restored` to the issue's history, or to a project document's own events.
+  It clears the deleted mark, so the document reads again with every version, comment, ask, review, check result and link it kept, and it answers `200` with the document and appends `artifact.restored` to the issue's history, or to a project document's own events.
   On an open issue, and for a project document, the asks its delete withdrew open again.
   On a closed issue they become `withdrawn`, so the issue's reopen opens them, and the restore appends for each an `ask.resolved` marked `quiet`, which notifies no one, as the delete's does.
   The settlement that the document owed at its delete runs, so an edit typed before the delete that no settlement saved is in the document again.
@@ -9303,7 +9305,7 @@ Each item below names a status and code, then its meaning.
 - `410 ARTIFACT_DELETED`
 
   The document is deleted (`DELETE /api/v1/artifacts/{id}`, Routes above).
-  Every route keyed by the document answers it, but for its events, comments, asks, reviews and references, and so does an upload under its name or its slug.
+  Every route keyed by the document answers it, but for its events, comments, asks, reviews, check results and references, and so does an upload under its name or its slug.
   The body carries `deleted_at` and `deleted_by` beside `code` and `error`, and the message names the document, who deleted it and when, and says that `dispatch artifact-restore` brings it back.
   The answer carries `Cache-Control: no-store`: a browser may keep a `410` that carries no cache header, and would then read a restored document as deleted.
   A refusal of a deleted file or image, or of a deleted version of one (`DELETE /api/v1/artifacts/{id}` and `DELETE /api/v1/artifacts/{id}/versions/{number}`, Routes above), carries the same body, with `version` beside it where the refusal is of one version.
