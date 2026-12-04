@@ -129,6 +129,9 @@ func assertMergingTaskAsSeeded(t *testing.T, pool *pgxpool.Pool, ask record.Merg
 // conflicts with main and whose record holds an ask of the merge forward of that head (ownTaskIssue).
 // Each row acts for b, and asks, holds, names or drops b's ask on b's #45 alone, leaving a's #42 as
 // it was:
+//   - b's step enters testing at its head while the ask of implementing stands (mergeForwardOnEntry):
+//     by main's rule since #6233 (classify.ConflictDefersForRound, withdrawUnowed) that ask is
+//     withdrawn on b's #45, the record keeping it marked withdrawn, and no worker is held;
 //   - the ready of test-c, b's held worker, holds it again for b's head (holdSentWorker);
 //   - the ready of implementer-2's launch 2, which owes the ask made in testing while b stands at
 //     its tester's step, asks it again for b's head at that launch (askAgain);
@@ -138,10 +141,39 @@ func assertMergingTaskAsSeeded(t *testing.T, pool *pgxpool.Pool, ask record.Merg
 //     (mergeForwardOnEntry).
 //
 // The fault it catches is a reader of the pull request of the task that merges (its control: each
-// of the readers reads a's #42, so each row asks, holds, names or drops a's ask of a's head, and
-// a's record changes where a row writes it).
+// of the readers reads a's #42, so each row asks, holds, names, withdraws or drops a's ask of a's
+// head, and a's record changes where a row writes it).
 func TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
+
+	t.Run("b's step enters testing", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		ask := ownTaskAsk(phase.Implementing)
+		engine := ownTaskIssue(t, pool, phase.Implementing, ask)
+
+		taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
+
+		withdrawn := ask
+		withdrawn.Head, withdrawn.Withdrawn = ownTaskHeadB, true
+		want, err := json.Marshal(withdrawn)
+		if err != nil {
+			t.Fatalf("encode b's withdrawn ask: %v", err)
+		}
+		mf := ownTaskPullRequest(t, pool, "b").MergeForward
+		if mf == nil {
+			t.Fatalf("b's #45 after b's move into testing holds no ask, want %s", want)
+		}
+		if got, err := json.Marshal(*mf); err != nil || string(got) != string(want) {
+			t.Fatalf("b's #45 after b's move into testing holds the ask %s (%v), want %s: the ask of implementing withdrawn", got, err, want)
+		}
+		for _, message := range mergeForwardMessages(t, pool) {
+			if message.Step == record.MergeForwardHold {
+				t.Fatalf("after b's move into testing the merge forward holds %+v, want no worker held", message)
+			}
+		}
+		assertMergingTaskAsSeeded(t, pool, ask)
+	})
 
 	t.Run("the hold of b's sent worker", func(t *testing.T) {
 		t.Parallel()
