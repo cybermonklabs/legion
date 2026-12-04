@@ -158,29 +158,50 @@ func holdFirstAgentDelivery(t *testing.T) (*httptest.Server, *broadcastListener,
 func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns(t *testing.T) {
 	t.Parallel()
 	listener, _, sending, releaseSend := holdFirstAgentDelivery(t)
-	handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
-	const path = "/api/v1/agents/s1/messages"
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	const v1Path = "/api/v1/agents/s1/messages"
+	const v2Path = "/api/v2/agents/s1/messages"
 	input := map[string]any{"body": "Same words", "delivery": "aside"}
 	posted := make(chan *httptest.ResponseRecorder, 1)
-	go func() { posted <- postAgentMessageKeyed(t, handler, "s1", input, "alice", "press-1") }()
+	go func() { posted <- postAgentMessageKeyed(t, handler, "s1", input, "ALiCe", "press-1") }()
 	testwait.Receive(t, "the first delivery to reach the listener", sending)
 
-	read := func(login string) []agentConversationRead {
+	// The key is committed before delivery answers. Give the stored author a different spelling
+	// from the canonical login so the reads have to compare identities rather than raw IDs.
+	var id string
+	if err := database.Pool.QueryRow(context.Background(), `
+		update messages set author = jsonb_set(author, '{id}', '"Alice"')
+		where target = 'session:s1' and send_request_key = 'press-1'
+		returning id::text
+	`).Scan(&id); err != nil {
+		t.Fatalf("restated the committed send's author: %v", err)
+	}
+
+	read := func(path, login string) *httptest.ResponseRecorder {
 		t.Helper()
 		res := dispatchRequest(t, handler, http.MethodGet, path, nil, login)
 		if res.Code != http.StatusOK {
-			t.Fatalf("%s's conversation: status=%d body=%s", login, res.Code, res.Body.String())
+			t.Fatalf("%s's conversation at %s: status=%d body=%s", login, path, res.Code, res.Body.String())
 		}
-		return decodeBody[[]agentConversationRead](t, res)
+		return res
 	}
-	alice := read("alice")
-	if len(alice) != 1 || alice[0].Message.SendRequestKey == nil || *alice[0].Message.SendRequestKey != "press-1" {
-		t.Fatalf("the author's read before POST answers: %#v, want one correlated message", alice)
+	alice := decodeBody[[]agentConversationRead](t, read(v1Path, "alice"))
+	if len(alice) != 1 || alice[0].Message.ID != id ||
+		alice[0].Message.SendRequestKey == nil || *alice[0].Message.SendRequestKey != "press-1" {
+		t.Fatalf("the author's v1 read before POST answers: %#v, want one correlated message", alice)
 	}
-	id := alice[0].Message.ID
-	bob := read("bob")
+	bob := decodeBody[[]agentConversationRead](t, read(v1Path, "bob"))
 	if len(bob) != 1 || bob[0].Message.ID != id || bob[0].Message.SendRequestKey != nil {
-		t.Fatalf("another person's read: %#v, want message %s without a key", bob, id)
+		t.Fatalf("another person's v1 read: %#v, want message %s without a key", bob, id)
+	}
+	aliceV2 := decodeBody[page[agentMessageV2]](t, read(v2Path, "alice"))
+	if len(aliceV2.Items) != 1 || aliceV2.Items[0].ID != id ||
+		aliceV2.Items[0].SendRequestKey == nil || *aliceV2.Items[0].SendRequestKey != "press-1" {
+		t.Fatalf("the author's v2 read before POST answers: %#v, want one correlated message", aliceV2)
+	}
+	bobV2 := decodeBody[page[agentMessageV2]](t, read(v2Path, "bob"))
+	if len(bobV2.Items) != 1 || bobV2.Items[0].ID != id || bobV2.Items[0].SendRequestKey != nil {
+		t.Fatalf("another person's v2 read: %#v, want message %s without a key", bobV2, id)
 	}
 
 	releaseSend()
@@ -198,7 +219,7 @@ func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns
 		t.Fatalf("the second send reused the first message's id %s", id)
 	}
 	want := map[string]string{id: "press-1", id2: "press-2"}
-	alice = read("alice")
+	alice = decodeBody[[]agentConversationRead](t, read(v1Path, "alice"))
 	if len(alice) != len(want) {
 		t.Fatalf("the author's read after both sends: %#v, want two messages", alice)
 	}

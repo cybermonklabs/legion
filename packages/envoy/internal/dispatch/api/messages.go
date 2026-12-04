@@ -49,10 +49,6 @@ type createMessageInput struct {
 type messageRead struct {
 	Message shapedMessage   `json:"message"`
 	Replies []shapedMessage `json:"replies"`
-	// Unread is this conversation's own unread verdict for the caller, from the shared
-	// unreadDirectRepliesCTE: the one definition the count reads too, so a client never
-	// re-derives it from timestamps. Only the agent-conversation list sets it.
-	Unread bool `json:"unread,omitempty"`
 }
 
 // agentConversationMessage is a stored message with its optional correlation for its author.
@@ -64,7 +60,10 @@ type agentConversationMessage struct {
 type agentConversationRead struct {
 	Message agentConversationMessage   `json:"message"`
 	Replies []agentConversationMessage `json:"replies"`
-	Unread  bool                       `json:"unread,omitempty"`
+	// Unread is this conversation's own unread verdict for the caller, from the shared
+	// unreadDirectRepliesCTE: the one definition the count reads too, so a client never
+	// re-derives it from timestamps.
+	Unread bool `json:"unread,omitempty"`
 }
 
 func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
@@ -165,7 +164,8 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	}
 	// Only the browser's own Send has a transcript row to correlate. Take the key from
 	// the claim, not the body or a header the keyed-write layer did not accept.
-	if claim, ok := r.Context().Value(requestKeyClaimKey{}).(requestKeyClaim); ok && actor.Act == nil && claim.login == actor.ID {
+	if claim, ok := r.Context().Value(requestKeyClaimKey{}).(requestKeyClaim); ok &&
+		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.login}) {
 		messageInput.sendRequestKey = &claim.key
 	}
 	message, _, err := s.createStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor)
@@ -1246,7 +1246,7 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 	// window can never disagree. Bounding it would reopen LEGION-301's defect at a higher
 	// threshold - a reply counted, never shown, and then marked read by a watermark that only
 	// moves forward.
-	result, err := readAgentConversations(s, r.Context(), actor, agentConversationRootsCTE+`,
+	result, err := s.readAgentConversations(r.Context(), actor, agentConversationRootsCTE+`,
 		ranked as (
 			select *, row_number() over (order by moved desc, id desc) as rank from roots
 		)
@@ -1254,11 +1254,7 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 		from ranked
 		where rank <= 50 or unread
 		order by moved desc, id desc
-	`, unreadDirectRepliesArgs(actor.ID, &sessionID), wantsDisplayTrees(r),
-		func(row *agentConversationRead, unread bool) (*agentConversationMessage, *[]agentConversationMessage) {
-			row.Unread = unread
-			return &row.Message, &row.Replies
-		})
+	`, unreadDirectRepliesArgs(actor.ID, &sessionID), wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1266,11 +1262,9 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, result)
 }
 
-// readAgentConversations reads roots and their unread verdicts in query order. Both versions
-// hydrate the same threads and shape each message directly into the route's response slice.
-func readAgentConversations[T any](s *server, ctx context.Context, who model.Actor, query string, args []any, trees bool,
-	fields func(*T, bool) (*agentConversationMessage, *[]agentConversationMessage),
-) ([]T, error) {
+// readAgentConversations reads roots and their unread verdicts in query order, then hydrates and
+// shapes their threads in one batch for both route versions.
+func (s *server) readAgentConversations(ctx context.Context, who model.Actor, query string, args []any, trees bool) ([]agentConversationRead, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -1296,26 +1290,32 @@ func readAgentConversations[T any](s *server, ctx context.Context, who model.Act
 		return nil, err
 	}
 	reader := s.readDisplayTrees(ctx, trees)
-	result := make([]T, len(roots))
+	result := make([]agentConversationRead, len(roots))
 	for index, root := range roots {
-		message, threadReplies := fields(&result[index], unread[index])
+		row := &result[index]
+		row.Unread = unread[index]
 		root.Deliveries = deliveries[root.ID]
-		message.shapeFor(root, who, reader)
+		row.Message.shapeFor(root, who, reader)
 		chain := replies[root.ID]
 		// The agent conversation routes answer [] even when there are no replies.
-		*threadReplies = make([]agentConversationMessage, len(chain))
+		row.Replies = make([]agentConversationMessage, len(chain))
 		for i, reply := range chain {
-			(*threadReplies)[i].shapeFor(reply, who, reader)
+			row.Replies[i].shapeFor(reply, who, reader)
 		}
 	}
 	reader.resolve()
 	return result, nil
 }
 
+// ownsSendRequestKey allows only a person acting as themselves to use their own correlation.
+func ownsSendRequestKey(who, author model.Actor) bool {
+	return who.Kind == "user" && who.Act == nil && who.SameAs(author)
+}
+
 // Only the author's browser reads the correlation. It never reaches events or delivery.
 func (result *agentConversationMessage) shapeFor(message model.Message, who model.Actor, reader *displayTreeReader) {
 	result.shapedMessage.Message = message
-	if who.Act == nil && message.Author.Kind == "user" && message.Author.ID == who.ID {
+	if message.SendRequestKey != nil && ownsSendRequestKey(who, message.Author) {
 		result.SendRequestKey = message.SendRequestKey
 	}
 	result.shapedMessage.shape(reader)

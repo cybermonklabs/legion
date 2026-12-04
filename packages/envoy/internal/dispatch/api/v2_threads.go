@@ -959,20 +959,25 @@ func (s *server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, fmt.Errorf("count the session's conversations: %w", err))
 		return
 	}
-	items, err := readAgentConversations(s, r.Context(), actor, agentConversationRootsCTE+`
+	reads, err := s.readAgentConversations(r.Context(), actor, agentConversationRootsCTE+`
 		select `+messageColumns+`, unread
 		from roots
 		where not $4::boolean or unread
 		order by moved desc, id desc
 		limit $5 offset $6
-	`, append(args, query.Limit, query.Offset), wantsDisplayTrees(r),
-		func(row *agentMessageV2, unread bool) (*agentConversationMessage, *[]agentConversationMessage) {
-			row.Unread = unread
-			return &row.agentConversationMessage, &row.Replies
-		})
+	`, append(args, query.Limit, query.Offset), wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	items := make([]agentMessageV2, len(reads))
+	for index := range reads {
+		read := &reads[index]
+		items[index] = agentMessageV2{
+			agentConversationMessage: read.Message,
+			Replies:                  read.Replies,
+			Unread:                   read.Unread,
+		}
 	}
 	WriteJSON(w, http.StatusOK, newPage(items, total, query.pageQuery))
 }

@@ -28464,9 +28464,6 @@
               "array",
               "null"
             ]
-          },
-          "unread": {
-            "type": "boolean"
           }
         },
         "required": [
@@ -28686,9 +28683,6 @@
               "array",
               "null"
             ]
-          },
-          "unread": {
-            "type": "boolean"
           }
         },
         "required": [
