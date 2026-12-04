@@ -84,21 +84,7 @@ Each batch of either is one transaction that first takes `pg_advisory_xact_lock(
 A worker batch waits behind the fill batch that holds that lock, so the fill sizes its batches by how long they hold it: at most `store.SearchItemsFillBatch` items, and fewer while its batches run past `store.SearchItemsFillBatchTarget`.
 A database with no searchable item when `20261201082431` applies reads the fill done from the migration.
 
-A document version's form is three migrations that change only the catalog, rewrite no row and answer `select 0` in the census.
-`20261203203220_artifact_versions_text_form` adds six nullable columns with no default to `artifact_versions`: `text_form`, `delta_base`, `delta`, `text_sha256` and `text_length`, which a delta row holds, and `schema_version`, the schema version that reads the version (`pmdoc.DocumentSince`, `dispatch-pmdoc`), null on a file version and on every row written before it.
-Its check `artifact_versions_text_form`, added `not valid`, holds each row a write makes to one of two shapes, wrapped in `is true` so that a row whose shape is unknown is refused: a row with no delta (`text_form`, `delta` and `delta_base` null), or a delta row (`text_form` 2) that holds no `markdown` and no `content`, whose delta applies to version `number + 1`, with a 32-byte SHA-256 and a length of 0 or more.
-The same check holds `schema_version` to null or at least 1.
-`20261203203221_artifact_version_text_functions` creates and replaces functions alone, which the census exempts from the table-size limit.
-`artifact_version_text` builds a delta row's text from the rows after it, read from `public.artifact_versions` by `(artifact_id, number)`, and raises `XX001` (`data_corrupted`), naming the artifact, the version and the cause, for a chain of more than 15 deltas, a missing successor, a successor that is a file row, and a result that is not its row's length and SHA-256 or not valid UTF-8.
-`artifact_version_search` gives a version's stored vector as it is, and `artifact_version_text_sha256` answers a delta row's recorded digest, a whole row's digest of its `markdown` and nothing for a file row.
-The trigger function `artifact_versions_search` keeps the old vector on an update that turns a row into a delta, and `artifact_versions_issues_search` counts a delta row as a document version.
-`20261203203222_server_processes_version_forms` adds `server_processes.version_forms`, `not null default 0`, which each process of this build sets to the highest form it reads (`dispatch-server`).
-The release before names its columns on every insert and select of both tables, so it serves on the migrated schema, and every row it writes meets the check.
-`dispatch-versions` is the one Go package whose SQL names a version's text columns, and `TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned` holds every function of schema `public` whose body reads them to the accessor's functions or to a pinned body, and every trigger on `artifact_versions` to its pinned definition.
-The store's own passes over version text take the database's form (`versions.Form`): the boot's `FillDocumentSearch` and the worker's `DrainSearchItemsQueue` take the head's, and `dispatch-seed`, which fills a database of the previous release's schema with `--no-migrate`, passes the form it read from the catalog.
-
 `internal/dispatch/asof` is the reader of Dispatch at a past time, the cut, and it imports no part of the store or of the API: the store imports it.
-It imports the version accessor (`dispatch-versions`) for the text of the primary document's version that the issues shadow's search vector reads (`issuesShadow`).
 It holds a shadow for each table that `asof.ShadowedTables` names: a SQL definition that answers every column of the table by name and type, from `events`, the append-only tables, `post_body_history`, `schema_migrations` and the present rows of the shadowed tables, each kept only where it existed at the cut, with the cut as a `timestamptz` literal and each base table named with the schema `public`.
 A shadow gives most columns as they stood at the cut, but not all of them: for example, `tasks_done`, `tasks_total` and `tasks_version` of `issues`, and `deleted_at` and `deleted_by` of `comments` and `messages`, are the row's present values, and `last_event_at` of `issues` is null.
 Under a context that carries a cut (`asof.WithCut`), `store.Pool` binds each statement it sends to the cut (`asof.Bind`): a statement of `Query`, `QueryRow`, `Exec` or `SendBatch`, and each statement of a transaction that `Begin` or `BeginTx` opens and of its savepoints.
@@ -119,7 +105,6 @@ The lease pool that `LeaseCallers.For` hands out checks no cut too.
 The relation inventory test (`api/as_of_relations_test.go`) admits the tables of both lists with no shadow.
 Some reads at a cut also read other tables as they are now, outside these lists.
 The shadows read `schema_migrations`, and some statements name `public.events`, `public.asks`, `public.comments` or `public.messages` to read their present rows (`asof.AsksWordingUnknownStatement`, `store.TextVersions`).
-A version's text at a cut (`versions.TextOf` over the shadow of `artifact_versions`) reads the later rows of `public.artifact_versions` as they are now, only for the bytes of a delta row the shadow gives, and never as the visible version, its token, its date or a search hit (`artifact_version_text`).
 `asof.AbsentFields` holds, by route, the members that an answer at a cut can leave out, each with its reason.
 Ten indexes on `events` serve the shadows' reads.
 A separate migration builds each index with `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, the `-- pgmigrate:non-transactional` marker and a `select 0` census.

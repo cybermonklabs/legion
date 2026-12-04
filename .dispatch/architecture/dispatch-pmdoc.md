@@ -12,11 +12,6 @@ Among its attributes, the `plan_task` block declares `parent` (read from version
 
 A build at version 7 does not declare `owner`. It reads a document that holds `owner` as an element it does not know (`ErrUnknownElement`), and the document routes answer `409 DOC_NEWER_CONTENT` (`TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne`). The store's migrations `20261128205540_graph_supertags_plan_task_owner` and `20261129030553_graph_supertags_plan_task_merges` add the two attributes in that order, `20261129151022_graph_supertags_decision_reading` gives the stored schema the `decision` and `reading` blocks and version 12, and `20261201075933_graph_supertags_plan_role` gives it the `plan_role` block and version 13 (`dispatch-store`).
 
-Each document version this build stores records the schema version that reads it, `DocumentSince` of the tree its text renders: the highest `since` among the declared elements the tree holds (`artifact_versions.schema_version`, `dispatch-versions`).
-`AdmitDeclared` admits a stored version by that declaration before any parse of its text.
-A version stored before the record declares none, which reads as 0 and leaves the version to its parse, and a declaration at most `SchemaVersion` is admitted.
-A declaration above `SchemaVersion` is a version a newer build wrote while two builds serve one database, and its error is a schema refusal of an element this build does not know (`ErrSchema` and `ErrUnknownElement`) that names both versions, so every reader answers it as it answers such an element.
-
 The display trees a read shows beside stored text (`DisplayJSON`) are kept in one cache per process (`displayCache`, a `bytelru`), bounded at `DisplayCacheBytes`, 64 MiB. Each tree is charged what it holds: its array, its key and its entry (`displayCacheEntrySize`).
 
 `ReadInView` reads the document's fragment as a remote apply has left it, for a check that runs inside that apply (`crdt.Doc.SetApplyCheck`) under the document's write lock: it reads each text through the apply's own view (`crdt.ApplyView.TextDelta`), which takes no lock, where `ReadForRendering`'s `ToDelta` takes that lock and would deadlock. Like `ReadForRendering`, it copies none of the document's values, so its caller renders the tree and drops it before the check returns (`TestReadInViewReadsWhatTheRemoteApplyLeavesInsideTheApplyCheck`).
