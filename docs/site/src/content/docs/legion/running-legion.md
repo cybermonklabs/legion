@@ -333,10 +333,13 @@ installations with, so it is not read, and the daemon says so once as the readin
 `scripts/github-apps/create.ts` registers all three from the manifests beside it:
 `scripts/github-apps/implement.json` and `review.json` hold the permissions above and carry no
 webhook, and `scripts/github-apps/envoy.json` is the App whose webhook carries GitHub's events to
-Envoy. That App only reads, and Dispatch reads GitHub with it. The script serves a page on this
-machine's loopback address with one Create button per App. You click each and confirm on GitHub,
-and the script writes GitHub's whole answer for each App (its id, private key, client secret and
-webhook secret) to `<out>/implement.json`, `review.json` and `envoy.json`, readable only by you:
+Envoy. Its manifest grants read access to checks.
+To run the merge window, the deployment needs separate approval for Checks write, Merge queues
+read and the `merge_group` event on the App that serves the window.
+The script serves a page on this machine's loopback address with one Create button per App.
+You click each and confirm on GitHub, and the script writes GitHub's whole answer for each App
+(its id, private key, client secret and webhook secret) to `<out>/implement.json`, `review.json`
+and `envoy.json`, readable only by you:
 
 ```sh
 bun scripts/github-apps/create.ts --out <new dir> --name-prefix <prefix>- \
@@ -393,12 +396,15 @@ for the accounts the profile its command names lists, each an account of the sec
 `ENVOY_GITHUB_WEBHOOK_SECRET`, its client id is Dispatch's `DISPATCH_APP_CLIENT_ID`, and its
 private key, as the PEM GitHub gives or its base64, is `DISPATCH_APP_PEM_B64`. The implement App
 writes `legion-verdict`: its id, from `<out>/implement.json`, is the listener's
-`ENVOY_VERDICT_APP_ID` and Dispatch's `DISPATCH_VERDICT_APP_ID`; set both to it. The listener and
-Dispatch's CI reconcile pass take a `tester` or `architect` check run only from that App and no
-`legion-verdict` run from any App, and leave that App's own check suites out of the CI record; a
-pass that did not would write the App's completed suite back, which publishes a settled head a
-second time. While either is unset, its program reads the former name, `ENVOY_REVIEWER_APP_ID` or
-`DISPATCH_REVIEWER_APP_ID`, in its place. Store the private keys where `github_apps.<role>` and
+`ENVOY_VERDICT_APP_ID` and Dispatch's `DISPATCH_VERDICT_APP_ID`; set both to it so the listener and
+Dispatch's CI reconcile pass accept `tester` and `architect` check runs from the same App.
+Both exclude `legion-verdict` runs from every App and leave the verdict App's own check suites
+out of the CI record. While either setting is unset, its program reads the former name,
+`ENVOY_REVIEWER_APP_ID` or `DISPATCH_REVIEWER_APP_ID`, in its place. Whatever those settings hold,
+both programs record only the check suites whose App can hold a head: GitHub Actions' (App 15368)
+or a suite that names no App, by the suite's own `app.id`. Any other App's suite, the Envoy App's
+own among them, is left out. Other check runs are recorded from every App. Store the private keys where
+`github_apps.<role>` and
 Dispatch read them, delete the files, then install every App from
 `https://github.com/apps/<slug>/installations/new` on the same repositories.
 
