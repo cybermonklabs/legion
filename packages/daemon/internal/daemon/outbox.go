@@ -3345,14 +3345,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if err != nil {
 		return err
 	}
-	// The row's claim is the one it acts on, read once here (record.SuperviseRequest.ClaimOf), so a
-	// claim of another project is refused before any path acts on it — before reservedTreeClose
-	// reserves the tree's cleanup. The five helpers and the start path below take it; pauseStop reads
-	// its own, keyed by the issue its payload names. The claim is the one the row names, a row that
-	// stands for one stored claim of the issue (workflow's everyClaim) or for the claim of a step's
-	// worker that is not its role's own, and otherwise its role's own token: a writer names the claim
-	// wherever it is not that token (record.SuperviseClaimNamed), so a row naming none, a release
-	// before's among them, stands for the role's own claim.
+	// The row's claim, read once here (record.SuperviseRequest.ClaimOf), so a claim of another
+	// project is refused before reservedTreeClose reserves the tree's cleanup. pauseStop, dispatched
+	// above, reads its own claim on the claim's issue (ClaimIssue).
 	token, err := payload.ClaimOf(r.project, row.Issue)
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)

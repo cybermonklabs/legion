@@ -110,7 +110,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		if issue != root {
 			session = "ses-" + issue + "-" + string(role)
 		}
-		token := launchedClaimAs(t, sup, root, issue, role, session, mustClaimToken(t, issue, role))
+		token := launchedClaimAs(t, sup, root, issue, role, session, mustClaimToken(t, issue, role)).Claim().Token
 		claims[token] = struct{}{}
 		return token
 	}

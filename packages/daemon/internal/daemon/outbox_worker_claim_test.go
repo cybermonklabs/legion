@@ -158,7 +158,7 @@ func TestASuspendOfALeftTreeStopsTheClaimItReaches(t *testing.T) {
 			}
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			launchedClaimAs(t, sup, oldTree, issue.Key, claim.RoleImplementer, "ses-a", keyed)
-			own := launchedClaimAs(t, sup, oldTree, issue.Key, claim.RoleTester, "ses-tester", mustClaimToken(t, issue.Key, claim.RoleTester))
+			own := launchedClaimAs(t, sup, oldTree, issue.Key, claim.RoleTester, "ses-tester", mustClaimToken(t, issue.Key, claim.RoleTester)).Claim().Token
 			runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
 				trees: outboxTreeStore(t, pool, oldTree, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 				now: time.Now}
@@ -207,8 +207,8 @@ func TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne(t *tes
 	}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	launchedClaimAs(t, sup, issue.Tree, issue.Key, claim.RoleImplementer, "ses-a", excepted)
-	own := launchedClaimAs(t, sup, issue.Tree, issue.Key, claim.RoleTester, "ses-tester", mustClaimToken(t, issue.Key, claim.RoleTester))
-	other := launchedClaimAs(t, sup, issue.Tree, issue.Key, claim.RoleReviewer, "ses-b", mustClaimToken(t, issue.Key, claim.RoleReviewer))
+	own := launchedClaimAs(t, sup, issue.Tree, issue.Key, claim.RoleTester, "ses-tester", mustClaimToken(t, issue.Key, claim.RoleTester)).Claim().Token
+	other := launchedClaimAs(t, sup, issue.Tree, issue.Key, claim.RoleReviewer, "ses-b", mustClaimToken(t, issue.Key, claim.RoleReviewer)).Claim().Token
 	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
 		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now}
 

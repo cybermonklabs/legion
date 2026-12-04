@@ -64,8 +64,7 @@ func applyArchitectUpgrade(t *testing.T, pool *pgxpool.Pool) {
 
 // phaseStepKeyVersion is the migration that keys a phases row by its step
 // (internal/store/migrations/20261203085337_phase_step_key.up.sql), whose version stands above
-// the architect upgrade's (architectUpgradeVersion), so a rollback past that one runs its way back
-// first.
+// every migration these tests run, so a rollback past any of them runs its way back first.
 const phaseStepKeyVersion = 20261203085337
 
 // phaseStepKeyWayBack is the way back the header of phaseStepKeyVersion carries

@@ -1147,9 +1147,11 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 // phasesOf is issue's phases rows as tx reads them, keyed by role: each role's claim and the task
 // of the plan step its row runs (phases.claim and phases.step_task), what record.WorkerClaim reads
 // of a row, and nil where the issue has none. The idle view carries them (pods.IdleView.Phases).
-// The phases table keys a row by issue and role, so the map holds every row.
+// The phases table keys a row by issue, role and step, so a role can hold several rows; the read
+// takes each role's row now, the first in record's phaseRowNowOrder, as record.WorkerClaim reads it.
 func phasesOf(ctx context.Context, tx pgx.Tx, issue string) (map[claim.Role]pods.IdlePhase, error) {
-	rows, err := tx.Query(ctx, `select role, claim, step_task from phases where issue = $1`, issue)
+	rows, err := tx.Query(ctx, `select distinct on (role) role, claim, step_task from phases where issue = $1
+		order by role, entry desc, step_task collate "C" desc, step_place desc`, issue)
 	if err != nil {
 		return nil, err
 	}

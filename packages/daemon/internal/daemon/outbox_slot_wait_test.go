@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -79,20 +81,22 @@ func TestAStartOfAnAgentWhosePodLacksItsSlotWaits(t *testing.T) {
 
 // A supervise row that names a claim of the row's own issue but of another project than the
 // daemon's is refused by the executor before it looks up a machine or admits a claim: the record's
-// decode cannot know the daemon's project, so it passes such a claim (its token spells a project of
-// its own), and the executor checks it against its own (record.SuperviseRequest.ClaimOf). It makes
-// no claim and asks the runtime nothing, whether a start or a non-start op. The second case names a
-// tree the issue does not have, which would send the row to stopInLeftTree, but supervise's one
-// read of the claim refuses it before any path acts. The fault: the executor admits a claim under
-// its own project with another project's token.
-func TestAStartNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
+// decode cannot know the daemon's project, so it passes such a claim, and supervise's one read of
+// the claim (record.SuperviseRequest.ClaimOf) checks it against the daemon's own and refuses it
+// before any path acts. The fault is one per case: a start would make a claim under the daemon's
+// project with the foreign token; a left-tree suspend would read a machine in stopInLeftTree; and a
+// tree_close of the issue's own lingering tree would let reservedTreeClose reserve the tree's
+// cleanup (the read is hoisted above that reservation).
+func TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		row  record.SuperviseRequest
+		name   string
+		row    record.SuperviseRequest
+		linger bool
 	}{
 		{name: "a start", row: record.SuperviseRequest{Op: "start", Role: claim.RoleImplementer, Task: "Build it."}},
-		{name: "a left-tree suspend", row: record.SuperviseRequest{Op: "suspend", Role: claim.RoleImplementer, Reason: "left tree"}},
+		{name: "a left-tree suspend", row: record.SuperviseRequest{Op: "suspend", Role: claim.RoleImplementer, Tree: "LEGION-777", Reason: "left tree"}},
+		{name: "a tree_close of its own lingering tree", row: record.SuperviseRequest{Op: "tree_close", Role: claim.RoleImplementer, Linger: 1}, linger: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -101,21 +105,33 @@ func TestAStartNamingAClaimOfAnotherProjectIsRefused(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := tc.row
-			req.Claim, req.Generation, req.Tree = foreign, issue.Generation, issue.Tree
-			if req.Op == "suspend" {
-				req.Tree = "LEGION-777"
+			if tc.linger {
+				lingered := issue
+				until := time.Now().Add(-time.Minute)
+				lingered.Phase, lingered.Status, lingered.LingerUntil = phase.Done, "done", &until
+				putOutboxIssue(t, runner.pool, runner.records, lingered)
 			}
+			req := tc.row
+			req.Claim, req.Generation, req.Tree = foreign, issue.Generation, cmp.Or(tc.row.Tree, issue.Tree)
 			row := mustOutboxRow(t, issue.Key, req, time.Now())
 			row.ID = 96
 			if err := runner.execute(context.Background(), row); err == nil || !strings.Contains(err.Error(), "not of the daemon's project") {
-				t.Errorf("the %s naming %s = %v, want it refused as a claim of another project", tc.name, foreign, err)
+				t.Errorf("%s naming %s = %v, want it refused as a claim of another project", tc.name, foreign, err)
 			}
 			if _, found := sup.Machine(foreign); found {
-				t.Errorf("the %s made the claim %s, want none", tc.name, foreign)
+				t.Errorf("%s made the claim %s, want none", tc.name, foreign)
 			}
 			if spawns, suspends := rt.CallsOf("Spawn"), rt.CallsOf("Suspend"); len(spawns) > 0 || len(suspends) > 0 {
 				t.Errorf("the runtime was asked %d spawns and %d suspends, want none", len(spawns), len(suspends))
+			}
+			if tc.linger {
+				var started bool
+				if err := runner.pool.QueryRow(context.Background(), `select cleanup_started from tree_lifecycles where project = 'legion' and tree = $1`, issue.Key).Scan(&started); err != nil {
+					t.Fatalf("read the tree lifecycle of %s: %v", issue.Key, err)
+				}
+				if started {
+					t.Errorf("the refused tree_close reserved the tree's cleanup, want none: the read is hoisted above reservedTreeClose")
+				}
 			}
 		})
 	}

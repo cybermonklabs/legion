@@ -785,11 +785,7 @@ func TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	launchedClaimAs(t, sup, root.Key, root.Key, claim.RoleImplementer, "ses-implementer-2", second)
-	machine, found := sup.Machine(second)
-	if !found {
-		t.Fatalf("no machine for %s", second)
-	}
+	machine := launchedClaimAs(t, sup, root.Key, root.Key, claim.RoleImplementer, "ses-implementer-2", second)
 
 	// The tree lingers and a tree_close names implementer-2: it closes that claim, the tree's only
 	// one, so the cleanup confirms and the tree opens epoch 2.
@@ -827,11 +823,7 @@ func TestALeftTreeSuspendNamingAnAgentSuspendsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	launchedClaimAs(t, sup, rootKey, childKey, claim.RoleImplementer, "ses-implementer-2", second)
-	machine, found := sup.Machine(second)
-	if !found {
-		t.Fatalf("no machine for %s", second)
-	}
+	machine := launchedClaimAs(t, sup, rootKey, childKey, claim.RoleImplementer, "ses-implementer-2", second)
 	row := mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "suspend", Tree: rootKey, Role: claim.RoleImplementer, Claim: second,
 		Generation: 1, Reason: childKey + " left tree " + rootKey}, now)
 	if err := runner.execute(ctx, row); err != nil {
