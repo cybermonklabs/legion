@@ -1726,6 +1726,44 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 	})
 
+	t.Run("an_owed_link_read_of_a_pull_request_is_read_by_its_repository_or_its_pull_request", func(t *testing.T) {
+		// pull_request_link_reads (class R-repo) holds a read of a pull request the merge window is
+		// owed, keyed by its repository's name in lower case and its number; it names no issue.
+		// HUSH's default repository is acme/widgets, whose pull request 88 is HUSH-1's, and OPEN's
+		// is acme/gadgets, whose pull request 89 has no head row, so its read goes by the repository.
+		// bob, an unlisted open viewer while HUSH is private, sees neither acme/widgets nor HUSH-1,
+		// so he reads the owed read of 89 alone; alice, who sees every project, reads both; lena, a
+		// limited member HUSH lists, reads the one of 88 alone. OPEN's default repository is cleared
+		// after the row, so the rows after it find OPEN with none.
+		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
+		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsOpen+"/default-repository", map[string]any{"repo": "acme/gadgets"}, http.StatusOK)
+		t.Cleanup(func() {
+			w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsOpen+"/default-repository", map[string]any{"repo": nil}, http.StatusOK)
+		})
+		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
+			values ('acme/widgets', 88, 'head-88', 'feature/88', 'main', 'open', $1)`, hush.issue)
+		seed(t, `insert into pull_request_link_reads (repo, number, generation, due_at) values
+			('acme/widgets', 88, nextval('pull_request_link_read_generations'), now()),
+			('acme/gadgets', 89, nextval('pull_request_link_read_generations'), now())`)
+		const owed = `select count(*) from pull_request_link_reads where repo = $1 and number = $2`
+		readBy := func(viewer model.Viewer) []int {
+			return []int{countAs(t, viewer, owed, "acme/widgets", 88), countAs(t, viewer, owed, "acme/gadgets", 89)}
+		}
+		for _, reader := range []struct {
+			who    string
+			viewer model.Viewer
+			want   []int
+		}{
+			{"bob, an unlisted open viewer while HUSH is private,", bobSees, []int{0, 1}},
+			{"alice, who sees every project,", aliceSees, []int{1, 1}},
+			{"lena, a limited member HUSH lists,", personViewer(t, w.database, rlsGrouped), []int{1, 0}},
+		} {
+			if read := readBy(reader.viewer); !slices.Equal(read, reader.want) {
+				t.Errorf("%s reads the owed link reads of [HUSH's acme/widgets#88, OPEN's acme/gadgets#89] %v times, want %v", reader.who, read, reader.want)
+			}
+		}
+	})
+
 	t.Run("a_reference_to_a_component_or_a_block_is_judged_by_its_project_or_its_item", func(t *testing.T) {
 		// lena, a limited member HUSH lists, cites a component of HUSH in a remark on HUSH-1: the
 		// write answers 201 and she reads the reference back.
