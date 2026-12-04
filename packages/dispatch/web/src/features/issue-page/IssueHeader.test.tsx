@@ -25,6 +25,7 @@ import {
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { pickNamed } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import {
   artifactRecordHandler,
@@ -656,7 +657,7 @@ test("the header keeps state actions available while approval awaits", async () 
     // reader hears the value with the field (`IssuePropertiesRow`, the design's 11.1).
     expect(within(stateActions).getByRole("combobox", { name: /^Status\b/ })).not.toBeNull();
     expect(
-      within(stateActions).getByRole("combobox", { name: "Priority of CORE-1" })
+      within(stateActions).getByRole("button", { name: pickNamed("Priority of CORE-1") })
     ).not.toBeNull();
     // The approval stands in the sidebar's Review group now (the design's 11.2), drawn into
     // the page's own box a commit after the header, and its controls once what stands above
@@ -3378,7 +3379,7 @@ test("the header links the issue's pull request by its number and its state", as
       const sidebar = document.querySelector<HTMLElement>("[data-issue-sidebar]");
       if (sidebar === null) throw new Error("the page drew no sidebar");
       expect(
-        within(sidebar).getByRole("combobox", { name: "Assignee of CORE-1" })
+        within(sidebar).getByRole("button", { name: pickNamed("Assignee of CORE-1") })
       ).toBeInTheDocument();
       expect(sidebar.querySelector('[data-sidebar-row="Children"]')).not.toBeNull();
     } finally {

@@ -1,12 +1,15 @@
+import type { SyntheticEvent } from "react";
+
 import { hasFocusVisibleRing } from "../../theme/classes";
 
 const badgeSelectFrame =
   "ds-control relative inline-flex h-7 shrink-0 items-center rounded-sm max-md:h-9";
 
-/** The "tinted badge with an invisible native select over it" control (priority, assignee): the
- *  wrapper is the design language's one control height (Part 3, 15.1), 28 px from 768 px up and
- *  36 px below it, with `ds-control`'s 44 px press square under a finger, and it draws the
- *  keyboard focus ring. */
+/** The "tinted badge with a control over it" wrappers (the priority, the issue header's
+ *  assignee, an ask card's hand-on, an Inbox Snooze): the wrapper is the design language's one
+ *  control height (Part 3, 15.1), 28 px from 768 px up and 36 px below it, with `ds-control`'s
+ *  44 px press square under a finger, and it draws the keyboard focus ring. Under it is the
+ *  shared list's single pick whose trigger shows the badge (`badgeSelectTrigger`). */
 export const badgeSelectWrapper = `${badgeSelectFrame} has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
 /** The same wrapper in the new issue page's header properties line, where the controls are the
  *  line's own height, as the pictures draw them: 24 px, the least a touch target may be (WCAG
@@ -19,23 +22,62 @@ export const badgeSelectHeaderWrapper = `ds-control relative inline-flex h-7 min
 /** The visible badge; the caller appends its tone's `bg` and `text`. */
 export const badgeSelectBadge =
   "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold";
+/** `badgeSelectBadge` for a value that can be longer than its row - today's Repository list in
+ *  its row of the issue header's Details: a block of one line, as wide as its text up to its
+ *  row's width, that ends what does not fit in an ellipsis. A flex box's own text takes no
+ *  ellipsis (`TruncatedText`), so this badge is a block, and the caller passes its whole text as
+ *  its `title`. */
+export const badgeSelectTruncatedBadge =
+  "inline-block max-w-full truncate rounded-sm px-2 py-0.5 align-middle text-xs font-semibold";
 /** Inside `NoTooltips` (the new issue page) every value a shared control draws wraps: it keeps
  *  `max-w-full` and breaks anywhere, and nothing around it keeps its width, so a long login with
  *  no space stays inside Details' row rather than running past it. These are
  *  `badgeSelectWrapper` in that shape, with `min-w-0 max-w-full` in place of `shrink-0`, and
- *  `badgeSelectBadge` with `max-w-full [overflow-wrap:anywhere]`. The select over the badge
- *  stays usable however many lines the badge takes: the wrapper is `relative` and as tall as the
- *  badge it holds, and `badgeSelectOverlay` is `absolute inset-0 size-full` over the wrapper, so
- *  it covers every line of a badge that wraps. */
+ *  `badgeSelectBadge` with `max-w-full [overflow-wrap:anywhere]`. The list's trigger over the
+ *  badge stays usable however many lines the badge takes: it stretches to the wrapper's height
+ *  and narrows with it (`badgeSelectPageTrigger`), so it covers every line of a badge that
+ *  wraps. The wrapper and the trigger also hold today's Repository list in its row of the issue
+ *  header's Details (`RepoControl.tsx`, `RepositoryList`), which narrows to the row the same way;
+ *  there the badge ends a long name in an ellipsis (`badgeSelectTruncatedBadge`), with the whole
+ *  name as its title, rather than wrap, since a `title` can give back what it cut. */
 const badgeSelectPageFrame =
   "ds-control relative inline-flex min-h-7 min-w-0 max-w-full items-center rounded-sm max-md:min-h-9";
 export const badgeSelectPageWrapper = `${badgeSelectPageFrame} has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
 export const badgeSelectPageBadge = `${badgeSelectBadge} max-w-full [overflow-wrap:anywhere]`;
-/** The native select laid over the badge, invisible but the thing that receives the pick. It is
- *  the design language's overlay control (`components/design-controls.tsx`'s `dsOverlaySelect`,
- *  `styles.css`'s `select.ds-control.ds-overlay`): the badge's own box under a mouse, and under
- *  a finger a 44 by 44 px press square centred on that box. Without the marks the select took
- *  the page's 44 px floor anchored at the box's top, which stood 8 px proud of a 36 px badge
- *  and let a press above its centre miss it (Part 5, 22.3's control audit). */
-export const badgeSelectOverlay =
-  "ds-control ds-overlay absolute inset-0 size-full cursor-pointer appearance-none opacity-0 disabled:cursor-not-allowed";
+/** The trigger of a list laid over the badge, filling its wrapper's tap target and leaving the
+ *  focus ring to the wrapper; each wrapper's overhang is added below. */
+const badgeSelectTriggerFrame =
+  "flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed";
+/** The trigger of a list laid over the badge in `badgeSelectWrapper` (the priority, the issue
+ *  header's assignee, the ask card's hand-on, an Inbox Snooze): it shows the badge. Below
+ *  1280 px every button is at least 44 px tall (`styles.css`), while the wrapper is the design
+ *  language's one control height, 28 px from `md` and 36 px below it: there the trigger
+ *  overhangs it by 8 px, and by 4 px, above and below rather than make its line taller, so the
+ *  line is the height the design gives it and the trigger is still the 44 px target the native
+ *  select laid over the badge was. */
+export const badgeSelectTrigger = `${badgeSelectTriggerFrame} max-md:-my-1 md:max-xl:-my-2`;
+/** The same trigger in `badgeSelectPageWrapper` and in `badgeSelectHeaderWrapper`, each of
+ *  which is `badgeSelectWrapper`'s height: it narrows with its wrapper, so the badge inside it
+ *  wraps within the line. */
+export const badgeSelectPageTrigger = `${badgeSelectTrigger} min-w-0 max-w-full`;
+
+/** The handlers a badge-select wrapper spreads. A press on the trigger, or in the list it opens
+ *  (portalled, but a React child of the wrapper), is kept out of the row, card or header under
+ *  it. Where the list reads its options only once the reader reaches for it (the assignee, the
+ *  repository, an ask card's hand-on), the pointer over the wrapper, a touch on it or the focus
+ *  in it calls `want`, which starts that read; the priority's options are fixed, and it passes
+ *  none. Nothing here makes the wrapper interactive, so it needs no role of its own; and every
+ *  open panel reads a press in the capture phase (`AnchoredPanel`), so stopping it here hides it
+ *  from none of them. */
+export function badgeReachHandlers(want?: () => void) {
+  return {
+    onFocus: want,
+    onMouseDown: (event: SyntheticEvent) => event.stopPropagation(),
+    onPointerDown: (event: SyntheticEvent) => event.stopPropagation(),
+    onPointerEnter: want,
+    onTouchStart: (event: SyntheticEvent) => {
+      event.stopPropagation();
+      want?.();
+    },
+  };
+}

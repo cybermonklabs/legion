@@ -26,9 +26,11 @@ import {
   ChevronDownIcon,
   CloseIssueIcon,
   dsGhostControl,
-  dsGhostSelectBox,
-  dsOverlaySelect,
+  dsGhostTrigger,
 } from "../../components/design-controls";
+import { focusOnMount } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
+import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -86,6 +88,19 @@ import { type IssueUpdateInput, useIssueDrafts } from "./useIssueDrafts";
 import type { IssuePriorityWrite } from "./useIssuePriority";
 
 const titleRefusals = new Set(["CAP_EXCEEDED", "ISSUE_CLOSED"]);
+
+/** The Status list's trigger carries this attribute, valued with the status it shows (`Todo`
+ *  shows `todo`): the issue page's `s` and Escape find the trigger by it, since the shared list
+ *  hands out no element of its own, and a reader outside the page (the docs' screenshots) reads
+ *  the status off it as it read a select's value. */
+const STATUS_TRIGGER_ATTRIBUTE = "data-issue-status";
+/** The Status list's trigger (`STATUS_TRIGGER_ATTRIBUTE`). */
+export const STATUS_TRIGGER_SELECTOR = `[${STATUS_TRIGGER_ATTRIBUTE}]`;
+
+/** The Status list's marks: its trigger's attribute, valued with the status it shows. */
+function statusMarks(shown: string): ListMarks {
+  return { trigger: { [STATUS_TRIGGER_ATTRIBUTE]: shown } };
+}
 
 /** Whether `input` is the Status pill's pick alone: that control shows its write in the shell's
  *  indicator and rolls back on a refusal, where every other header field holds its draft and
@@ -217,7 +232,7 @@ export function IssueHeader({
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
     },
   });
-  // Every status write of the header - the select, Close, Reopen and the palette's rows - goes
+  // Every status write of the header - the Status pick, Close, Reopen and the palette's rows - goes
   // through the rule's question (`useIssueStatusMove`): a dry run first for an issue with a
   // parent or an open child, then the write below, or the question where Dispatch's rule would
   // refuse it.
@@ -266,8 +281,8 @@ export function IssueHeader({
   const requestStatus = (status: string) => {
     statusMove.move(status, () => drafts.requestStatusSubmit(status));
   };
-  // A status write is out, or the rule's question is checking or asking about one: no second
-  // status write can start.
+  // A write of the header's fields is out - its status, title, route or parent - or the rule's
+  // question is checking or asking about a status: no second status write can start.
   const statusBusy = updateIssue.isPending || statusMove.pending !== undefined;
   // Palette-only: closing and reopening an issue are too consequential for a single key, so they
   // are reachable from `$mod+k` alone, through the same handlers and the same guards as the
@@ -280,8 +295,9 @@ export function IssueHeader({
       keys: [],
       label: "Close issue",
       run: () => requestStatus("done"),
-      // `disabled={statusBusy}` on the button, and `isClosed` decides whether it is rendered at
-      // all; a row offered while a status write is in flight would submit a second one.
+      // The button is held (`heldPress`) while a write of the header's fields or the rule's
+      // question is out (`statusBusy`), and `isClosed` decides whether it is rendered at all; a
+      // row offered while a status write is in flight would submit a second one.
       when: () => !isClosed && !statusBusy,
     },
     {
@@ -302,7 +318,7 @@ export function IssueHeader({
       when: () => !(isClosed || updateIssue.isPending),
     })),
   ]);
-  // The status the select and the closed line show while it is out: the one the rule's question
+  // The status the Status pick and the closed line show while it is out: the one the rule's question
   // is checking or asking about, else the one the write is saving.
   const checkingStatus = statusMove.pending;
   const statusSaving =
@@ -318,6 +334,14 @@ export function IssueHeader({
   const pendingStatus =
     checkingStatus ?? (statusSaving ? updateIssue.variables?.status : undefined);
   const selectableStatuses = isClosed ? issueStatuses : openIssueStatuses;
+  // The status the Status shows: `pendingStatus`, else the issue's.
+  const shownStatus = pendingStatus ?? issue.status;
+  const [statusOpen, setStatusOpen] = useState(false);
+  // A closed issue's Status takes no pick, and while a write of the header's fields is out, or the
+  // rule's question is checking or asking about a status (`statusBusy`), it takes no second one.
+  // Either way it is held (`aria-disabled`), never disabled: it keeps the focus the reader's pick
+  // handed back to it, and a press of it opens nothing.
+  const statusHeld = isClosed || statusBusy;
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
   // The detail carries waiting_on on every open ask; a response without it cannot say whose
   // turn it is, so the indicator stays off rather than shown wrong.
@@ -403,6 +427,7 @@ export function IssueHeader({
       : null;
   const _issueReference = buildDispatchReference({ key: issue.key, kind: "issue" });
   const _referencesPanelId = useId();
+  const titleId = useId();
   const pullRequestNode = <HeaderPullRequest issue={issue} />;
   const quietRouteMarkers =
     routeSaving || routeAwaitsRead ? null : (
@@ -484,8 +509,10 @@ export function IssueHeader({
           <button
             aria-label="Reopen issue"
             className={dsGhostControl}
-            disabled={statusBusy}
-            onClick={() => requestStatus("backlog")}
+            // Held, not disabled, while a write of the header's fields or the rule's question is
+            // out (`statusBusy`): the pressed Reopen keeps the keyboard focus, and a second press
+            // sends nothing.
+            {...heldPress(statusBusy, () => requestStatus("backlog"))}
             title="Reopen into Backlog"
             type="button"
           >
@@ -512,8 +539,10 @@ export function IssueHeader({
             <button
               aria-label="Close issue"
               className={`ds-control flex h-7 shrink-0 items-center justify-center rounded-md px-2 text-sm font-medium max-md:h-9 max-md:w-9 ${textSecondaryHoverToPrimary} ${secondaryButtonDisabledText}`}
-              disabled={statusBusy}
-              onClick={() => requestStatus("done")}
+              // Held, not disabled, while a write of the header's fields or the rule's question
+              // is out (`statusBusy`): the pressed Close keeps the keyboard focus, and a second
+              // press sends nothing.
+              {...heldPress(statusBusy, () => requestStatus("done"))}
               type="button"
             >
               <CloseIssueIcon className="md:hidden" />
@@ -573,34 +602,52 @@ export function IssueHeader({
                 }
                 saveTitleOnEnter(event);
               }}
-              ref={(node) => node?.focus()}
+              ref={focusOnMount}
               value={drafts.title}
             />
           ) : (
-            <h1
-              className={`-mx-1 min-w-0 flex-1 break-words rounded-md border px-1 text-xl leading-7 font-semibold ${borderTransparent} ${textPrimaryOnSurface} ${
-                isClosed ? "" : `cursor-text ${borderStrongHover}`
-              }`}
-              onClick={() => {
-                if (!isClosed) {
-                  setEditingTitle(true);
-                }
-              }}
-              onFocus={() => {
-                if (!isClosed) {
-                  setEditingTitle(true);
-                }
-              }}
-              onKeyDown={(event) => {
-                if (!isClosed && (event.key === "Enter" || event.key === " ")) {
-                  event.preventDefault();
-                  setEditingTitle(true);
-                }
-              }}
-              tabIndex={isClosed ? -1 : 0}
-            >
-              {drafts.title}
-            </h1>
+            <div className="relative -mx-1 min-w-0 flex-1">
+              {/* The heading holds the title and is no control: a press on it opens the editor
+                  (the design's 11.1 row 2), and it takes no Tab stop and answers no key of its
+                  own. Edit title below is the control the keyboard and a voice reader reach,
+                  since a heading that took a Tab stop and opened the editor itself would be a
+                  control with no role (WCAG 2.2, 4.1.2). A closed issue's title is a heading
+                  alone. The new page's title row draws the same pair the same way
+                  (`IssueTitleRow`).
+                  biome-ignore lint/a11y/useKeyWithClickEvents: Edit title below takes the Tab
+                  stop and the keys for this press; a key handler here would make the heading a
+                  second control. */}
+              <h1
+                className={`break-words rounded-md border px-1 text-xl leading-7 font-semibold ${borderTransparent} ${textPrimaryOnSurface} ${
+                  isClosed ? "" : `cursor-text ${borderStrongHover}`
+                }`}
+                id={titleId}
+                onClick={isClosed ? undefined : () => setEditingTitle(true)}
+              >
+                {drafts.title}
+              </h1>
+              {isClosed ? null : (
+                // Edit title, the control the keys and a voice reader name, at the design
+                // language's one control height (Part 3, 15.1) at the start of the heading's
+                // own box: a press on the title itself lands on the heading, which opens the
+                // same editor, so the control takes no room of its own and hides none of the
+                // title. It holds no words: its name is its label and the heading's words are
+                // its description, so a screen reader reads "Edit title, button" and then the
+                // title (WCAG 2.5.3, Label in Name). It opens the editor when the reader
+                // activates it - a click, Enter or Space - and never as it takes the focus: an
+                // editor that opens on focus changes the page on focus (WCAG 2.2, 3.2.1 On
+                // Focus). `!` wins over the shared control's own `position: relative`, which
+                // every design control takes under a coarse pointer so that its 44 px press
+                // square can hang off it (`styles.css`).
+                <button
+                  aria-describedby={titleId}
+                  aria-label="Edit title"
+                  className={`ds-control absolute! top-0 left-0 h-7 w-7 cursor-text rounded-md border opacity-0 outline-none focus-visible:opacity-100 focus-visible:ring-2 max-md:h-9 max-md:w-9 ${borderTransparent} ${focusVisibleRing}`}
+                  onClick={() => setEditingTitle(true)}
+                  type="button"
+                />
+              )}
+            </div>
           )}
         </div>
         <div
@@ -608,33 +655,43 @@ export function IssueHeader({
           data-testid="issue-state"
         >
           {/* The status as one compact icon with no word beside it (dispatch://INFRA-6758 R2;
-              the architect's ruling of 2026-11-30: the header too): the status is the select's
-              value, which a screen reader reads with its name, and its menu lists each status
-              by its word. On a closed issue it is a value to read; Reopen is its one act. */}
+              the architect's ruling of 2026-11-30: the header too): the status is the list's
+              value, which a screen reader reads with the list's name, and the list's panel names
+              each status by its word. On a closed issue it is a value to read, held and with no
+              chevron over it; Reopen is its one act. */}
           <span
             // A ghost control, with no outline of its own among the header's other ghosts (the
-            // design's Part 5, 21.2 rule 3; the triage's item 28).
-            className={dsGhostSelectBox}
-            data-header-status={pendingStatus ?? issue.status}
-            title={statusLabel((pendingStatus ?? issue.status) as IssueStatus)}
+            // design's Part 5, 21.2 rule 3; the triage's item 28). The pick is the shared list
+            // (`MultiSelect`, #3729), whose trigger carries the status it shows
+            // (`STATUS_TRIGGER_ATTRIBUTE`), which the page's `s` and Escape find it by.
+            className="inline-flex shrink-0"
+            data-header-status={shownStatus}
+            title={statusLabel(shownStatus as IssueStatus)}
           >
-            <span className="inline-flex">
-              <StatusIcon status={pendingStatus ?? issue.status} />
-            </span>
-            {isClosed ? null : <ChevronDownIcon />}
-            <select
-              aria-label="Status"
-              className={dsOverlaySelect}
-              disabled={isClosed || statusBusy}
-              onChange={(event) => requestStatus(event.target.value)}
-              value={pendingStatus ?? issue.status}
+            <MultiSelect
+              ariaDisabled={statusHeld}
+              chevron={false}
+              emptyMessage="No status matches that."
+              label="Status"
+              marks={statusMarks(shownStatus)}
+              mode="single"
+              onOpenChange={(next) => setStatusOpen(next && !statusHeld)}
+              onPick={(picked) => {
+                if (!statusHeld && picked !== shownStatus) requestStatus(picked);
+              }}
+              open={statusOpen}
+              optionLabel={(status) => statusLabel(status as IssueStatus)}
+              options={selectableStatuses}
+              searchLabel="Search statuses"
+              triggerClassName={dsGhostTrigger}
+              value={shownStatus}
             >
-              {selectableStatuses.map((status) => (
-                <option key={status} value={status}>
-                  {statusLabel(status)}
-                </option>
-              ))}
-            </select>
+              <span className="inline-flex">
+                <StatusIcon status={shownStatus} />
+              </span>
+              <span className="sr-only">{statusLabel(shownStatus as IssueStatus)}</span>
+              {isClosed ? null : <ChevronDownIcon />}
+            </MultiSelect>
           </span>
           <PriorityEditor
             disabled={isClosed || updateIssue.isPending}

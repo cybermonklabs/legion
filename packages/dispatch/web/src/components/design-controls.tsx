@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { dsGhostHoverOnHead, hasFocusVisibleRing } from "../theme/classes";
+import { dsGhostHoverOnHead } from "../theme/classes";
 import { focusVisibleRing } from "../theme/shell-classes";
 
 /**
@@ -25,20 +25,17 @@ export const dsGhostControlStart = `${dsGhostControl} -ml-2`;
 export const dsControlBox =
   "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9";
 
-/** The box of a control whose press lands on a native select laid over it (`dsOverlaySelect`):
- *  the same look as `dsGhostControl`, with the focus ring drawn for the select inside it. */
-export const dsGhostSelectBox = `relative inline-flex h-7 min-w-0 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium has-focus-visible:ring-2 max-md:h-9 ${hasFocusVisibleRing} ${dsGhostHoverOnHead}`;
+/** The trigger of the shared list (`components/MultiSelect.tsx`) where a ghost control stands:
+ *  the same look as `dsGhostControl`, narrowing with the row it is in. The trigger is the button
+ *  itself, so it draws the focus ring, and `ds-control` keeps the design's height at every width
+ *  and gives a finger a 44 px press square (styles.css). */
+export const dsGhostTrigger = `${dsGhostControl} min-w-0`;
 
-/** The same box for a control whose words are a stored value a reader wrote - the login of the
- *  person a question is asked of - rather than the page's own: it shrinks with the row it is in
- *  and grows past the one line where the value is longer than the room, so the value wraps
+/** The same trigger for a control whose words are a stored value a reader wrote - the login of
+ *  the person a question is asked of - rather than the page's own: it shrinks with the row it is
+ *  in and grows past the one line where the value is longer than the room, so the value wraps
  *  inside its card rather than runs past it (the design's Part 5, 21.2 rule 4). */
-export const dsGhostSelectBoxValue = `relative inline-flex min-h-7 min-w-0 items-center gap-1 rounded-md px-2 text-sm font-medium has-focus-visible:ring-2 max-md:min-h-9 ${hasFocusVisibleRing} ${dsGhostHoverOnHead}`;
-
-/** The invisible native select over a `dsGhostSelectBox`: the box's own size under a mouse, and
- *  44 by 44 px or more, centred on it, under a finger (styles.css, `.ds-overlay`). */
-export const dsOverlaySelect =
-  "ds-control ds-overlay absolute inset-0 size-full cursor-pointer appearance-none opacity-0 disabled:cursor-not-allowed";
+export const dsGhostTriggerValue = `ds-control inline-flex min-h-7 min-w-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:min-h-9 ${focusVisibleRing} ${dsGhostHoverOnHead}`;
 
 /** A 16 px stroke icon, the design language's one icon size, hidden from assistive technology:
  *  the control that holds it names it. */

@@ -11,10 +11,11 @@ import { newestAttempt } from "../../agents/exchange-delivery";
 import { deliveryMode } from "../../conversation/delivery";
 import { placeInView } from "../../doc/readers-place";
 import { AskCard } from "../../inbox/AskCard";
+import { AskSnoozeWritesProvider } from "../../inbox/useAskSnooze";
 import { isViewer } from "../../refs/actor";
 import { postDeletion } from "../../refs/post-marks";
 import { EVENT_FRESH } from "../../refs/reference-target";
-import { takesTypedText } from "../../shell/keymap";
+import { takesText } from "../../shell/keymap";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
@@ -91,11 +92,6 @@ function messageThread(
  *  open to edit. One stands open at a time (R9). */
 type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
 
-/** What the card's Snooze registers its write against while that write is out: only a list that
- *  folds the snoozed row away holds it (`inbox/Inbox.tsx`), and Threads folds nothing away, so
- *  nothing is held. One function for the app's life, so the head it is handed to does not change
- *  between renders (`issue-page/AskRowCard.tsx` hands its rows the same). */
-const nothingHeld = (): void => undefined;
 
 /**
  * Escape with the caret in a box takes the caret out of it, and the record and the box's words
@@ -105,12 +101,12 @@ const nothingHeld = (): void => undefined;
  * A `MentionComposer` box takes Escape on its own form and marks it handled, so the page's keys
  * never hear it: the record takes the caret out here, and marks the press handled so the page's
  * Escape does not close the record on it as well. A field holds the caret where it takes typed
- * text as the page's keys read it (`takesTypedText`), so Escape on a checkbox or a button is
+ * text as the page's keys read it (`takesText`), so Escape on a checkbox or a button is
  * the page's.
  */
 function escapeTakesTheCaret(event: KeyboardEvent<HTMLElement>): void {
   if (event.key !== "Escape" || inputMethodKey(event)) return;
-  if (!(event.target instanceof HTMLElement) || !takesTypedText(event.target)) return;
+  if (!(event.target instanceof HTMLElement) || !takesText(event.target)) return;
   event.preventDefault();
   event.target.blur();
 }
@@ -306,28 +302,33 @@ export function OpenedRecord({
         ref={article}
       >
         {cardAsk === undefined ? null : (
-          <AskCard
-            ask={cardAsk}
-            // The head the Inbox's reading pane draws, without the issue line, since the page
-            // is that issue (the design's 9.1): the kind, the urgency, the issue's priority,
-            // Snooze and the "⋯" menu. The asks read carries no priority, so the page's issue
-            // hands the head its own (`AskCardHead.priority`).
-            head={{
-              issueLine: false,
-              onSnoozeLive: nothingHeld,
-              // The record is the one question on this address, so its "⋯" is named "More"
-              // and not after the question (`AskCardHead.oneQuestion`).
-              oneQuestion: true,
-              priority: {
-                priority: issue.priority,
-                priority_from: issue.priority_from,
-                resolved_priority: issue.resolved_priority,
-              },
-            }}
-            initialThread={{ ask: cardAsk, ...cardAsk.thread }}
-            initialThreadUpdatedAt={askRead.dataUpdatedAt}
-            variant="full"
-          />
+          // Snooze is the Inbox's write, which the head draws for a host that provides it
+          // (`AskSnoozeWritesProvider`, as `issue-page/AskRowCard.tsx` does): Threads lists one
+          // card per ask and folds no row away, so nothing holds a snoozed row here.
+          <AskSnoozeWritesProvider>
+            <AskCard
+              ask={cardAsk}
+              // The head the Inbox's reading pane draws, without the issue line, since the page
+              // is that issue (the design's 9.1): the kind, the urgency, the issue's priority,
+              // Snooze and the "⋯" menu. The asks read carries no priority, so the page's issue
+              // hands the head its own (`AskCardHead.priority`).
+              head={{
+                issueLine: false,
+                // The record is the one question on this address, so its "⋯" is named "More"
+                // and not after the question (`AskCardHead.oneQuestion`).
+                oneQuestion: true,
+                priority: {
+                  priority: issue.priority,
+                  priority_from: issue.priority_from,
+                  resolved_priority: issue.resolved_priority,
+                },
+                snoozes: true,
+              }}
+              initialThread={{ ask: cardAsk, ...cardAsk.thread }}
+              initialThreadUpdatedAt={askRead.dataUpdatedAt}
+              variant="full"
+            />
+          </AskSnoozeWritesProvider>
         )}
         <ReadMarkFoot markRef={markRef} />
       </article>

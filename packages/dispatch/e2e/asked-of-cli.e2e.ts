@@ -138,10 +138,15 @@ test("open-asks names the person each ask waits on, before and after a hand-on",
     // The card names the person it waits on once, as the control (the design's Part 2, 9.2 row
     // 9): somebody else by their login, and the reader as "you".
     await expect(card).toContainText("Waiting on alice");
-    const control = card.locator(`select[data-ask-hand-on="${issueAsk}"]`);
-    await control.focus();
-    await expect(control.locator('option[value="bob"]')).toHaveCount(1);
-    await control.selectOption("bob");
+    await card
+      .locator(`[data-ask-hand-on="${issueAsk}"]`)
+      .getByRole("button", { name: "Hand this question to" })
+      .click();
+    const bobOption = page
+      .getByRole("listbox", { name: "Hand this question to options" })
+      .getByRole("option", { exact: true, name: "bob" });
+    await expect(bobOption).toHaveCount(1);
+    await bobOption.click();
     await expect(card).toContainText("Waiting on you");
     await expect
       .poll(async () => (await getAsk(issueAsk, { login: "bob" })).ask.asked_of)

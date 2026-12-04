@@ -16,6 +16,7 @@ import {
   reviewArtifact,
   setGatedSteps,
 } from "./api";
+import { listTrigger, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { gotoIssue, issueSidebar, openDetails, phase } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
@@ -25,7 +26,7 @@ import {
   approvalChip,
   approvalEntry,
   asAgent,
-  badgeValue,
+  assigneeTrigger,
   closeOpenChildren,
   DESKTOP,
   editTitleButton,
@@ -44,6 +45,7 @@ import {
   issueHeader,
   lineOrder,
   MEASURED_TITLE,
+  priorityTrigger,
   propertiesLine,
   seedHeader,
   shortControls,
@@ -60,6 +62,7 @@ import {
   waitingCount,
 } from "./issue-page-p";
 import { onBody } from "./keyboard-issue";
+import { modKey } from "./keyboard-palette";
 import { boxesApart } from "./layout";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
 import { expect, type Locator, type Page, type Request, test } from "./test";
@@ -240,11 +243,13 @@ test("the header holds its list and its limits at every width @phone", async ({ 
     // An approval request that waits on the reader.
     await requestApproval(seeded.specArtifactId, { summary: "Read it back." });
     // The header's list, each part of the header by what it is: nothing else may be drawn there.
-    // Its one link is the parent's, named exactly. The words it draws outside a control are in it:
-    // the project, the crumbs' separators, the key and the priority drawn under its select. The
-    // status's shape is an svg with no words. The assignee, the children's progress, the labels
-    // and the approval are no part of this list any more: they stand in the sidebar (the design's
-    // 11.2, and 11.7, which rewrites R13's properties line).
+    // Its one link is the parent's, named exactly. The status and the priority are each the
+    // shared list's single pick, a button named for its list and then the value it draws; the
+    // status's shape is an svg with no words, and its own word is drawn for a screen reader
+    // alone inside its trigger. The other words it draws outside a control are in this list
+    // too: the project, the crumbs' separators and the key. The assignee, the children's
+    // progress, the labels and the approval are no part of this list any more: they stand in
+    // the sidebar (the design's 11.2, and 11.7, which rewrites R13's properties line).
     const named = [
       // The parent link's name is "KEY Title", whole: the crumb carries no tooltip and says the
       // parent's title in its name (Verification v60, row 33).
@@ -256,9 +261,9 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       exactly(`button ${CONTROL_LABELS.edit_title}`),
       // The status's name carries its own word, where its tooltip said it (row 33), and its
       // shape is the page's one status icon, which names itself by its testid.
-      /^select Status\b/,
+      /^button Status\b/,
       /^status-icon-rings-/,
-      new RegExp(`^select Priority of ${seeded.key}$`),
+      new RegExp(`^button Priority of ${seeded.key} P1$`),
       /^issue-header$/,
       // The tree's own row, which carries the navigation control, the crumbs and the header's
       // acts on one line below 768 px (step 9's review, fix 7; `IssueIdentityRow.tsx`).
@@ -270,7 +275,9 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       exactly(`text ${HEADER_PROJECT}`),
       exactly("text ›"),
       exactly(`text ${seeded.key}`),
-      exactly("text P1"),
+      // The status's word, which its trigger draws for a screen reader alone (`sr-only`) so
+      // that the trigger's name carries it.
+      exactly("text In progress"),
       exactly(`button ${CONTROL_LABELS.pin_issue}`),
       exactly(`button ${CONTROL_LABELS.close_issue}`),
     ];
@@ -304,8 +311,8 @@ test("the header holds its list and its limits at every width @phone", async ({ 
           "the actions menu",
           header.getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions }),
         ],
-        ["the status", header.getByRole("combobox", { name: "Status" })],
-        ["the priority", badgeValue(page, `Priority of ${seeded.key}`), "P1"],
+        ["the status", listTrigger(header, PROPERTY_LABELS.status)],
+        ["the priority", priorityTrigger(page, seeded.key), "P1"],
         ["the count of what waits", waitingCount(page), /^Waiting on you · \d+$/],
       ];
       if (width < 768) {
@@ -419,9 +426,9 @@ test("the header holds its list and its limits at every width @phone", async ({ 
         ),
         `the header's parts leave out the words it draws as text at ${width} px`
       ).toEqual([]);
-      // The status's part carries its own word now (`select Status In progress`, row 33), so
+      // The status's part carries its own word now (`button Status In progress`, row 33), so
       // the order is read by what each part starts with.
-      const order = ["select Status", `select Priority of ${seeded.key}`, "issue-whose-turn"];
+      const order = ["button Status", `button Priority of ${seeded.key}`, "issue-whose-turn"];
       expect(
         parts.filter((part) => order.some((named) => part.startsWith(named))),
         `the state line is out of the list's order at ${width} px`
@@ -1302,7 +1309,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     await expectOpeningLanded(page);
     await focusThePage(page);
     const header = issueHeader(page);
-    const priority = header.getByRole("combobox", { name: `Priority of ${key}` });
+    const priority = priorityTrigger(page, key);
     const status = header.getByRole("combobox", { name: "Status" });
     const patched: string[] = [];
     page.on("request", (request) => {
@@ -1348,7 +1355,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
         new URL(response.url()).pathname === `/api/v1/issues/${key}` &&
         response.status() === 400
     );
-    await priority.selectOption("3");
+    await pickFromList(priority, "P3");
     await pickerRefused;
     await expect(failure).toHaveCount(1);
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
@@ -1367,7 +1374,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     );
     await page.keyboard.press("2");
     expect((await write).postDataJSON()).toEqual({ priority: 2 });
-    await expect(badgeValue(page, `Priority of ${key}`)).toHaveText("P2");
+    await expect(priority).toHaveText("P2");
     await expect.poll(() => getIssue(key)).toMatchObject({ priority: 2 });
     await focusThePage(page);
     const pinned = page.waitForResponse(
@@ -1383,7 +1390,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     expect((await pinned).ok()).toBe(true);
     await gotoIssue(page, `/issues/${key}/conversation`);
     await expectHeaderDrawn(page);
-    await expect(badgeValue(page, `Priority of ${key}`)).toHaveText("P2");
+    await expect(priority).toHaveText("P2");
     await expect(header.locator('[data-issue-action="pin"]')).toHaveAttribute(
       "aria-pressed",
       "true"
@@ -1454,7 +1461,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     ).toBe("The header's issue");
 
     // The palette offers Close issue and Set priority P2, and not Reopen issue.
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const actions = page.getByRole("dialog", { name: "Search" }).getByRole("group", {
       name: "Actions",
     });
@@ -1482,7 +1489,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     await expect.poll(() => holding, { message: "the status's write was not sent" }).toBe(1);
     await expect(priority, "the priority refuses input while the status is saved").toBeEnabled();
     await focusThePage(page);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await expect(
       actions.getByRole("option", { name: "Set priority P2" }),
       "the palette hides Set priority while the priority takes input"
@@ -1502,14 +1509,14 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     // gives the issue back to the backlog. The rows are taken when the palette opens, so it
     // opens once the page has taken in the close and has no write in flight.
     await focusThePage(page);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await actions.getByRole("option", { name: "Close issue" }).click();
     await expect(palette, "Close issue did not close the palette").toHaveCount(0);
     await expect.poll(() => getIssue(key).then((read) => read.status)).toBe("done");
     await expect(priority, "the closed issue's priority takes input").toBeDisabled();
     await expect(header.getByRole("status"), "the close is still being saved").toHaveCount(0);
     await focusThePage(page);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const reopen = actions.getByRole("option", { name: "Reopen issue" });
     await expect(reopen, "the closed issue's palette offers no Reopen issue").toBeVisible();
     await expect(actions.getByRole("option", { name: "Close issue" })).toHaveCount(0);
@@ -2488,7 +2495,7 @@ test("the palette closed after a write removed the parent link leaves the focus 
     });
     await parent.focus();
     await expect(parent, "the header's parent link took no focus").toBeFocused();
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     const palette = page.getByRole("dialog", { name: "Search" });
     await expect(palette, "Control+k did not open the palette").toBeVisible();
     await expect
@@ -2825,7 +2832,7 @@ test("the key card and the palette offer the approval chip's two keys while the 
     const palette = page.getByRole("dialog", { name: "Search" });
     const actions = palette.getByRole("group", { name: "Actions" });
     await focusThePage(page);
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await expect(palette, "Control+k did not open the palette").toBeVisible();
     for (const [label] of lines) {
       await expect(
@@ -2837,7 +2844,7 @@ test("the key card and the palette offer the approval chip's two keys while the 
     await expect(palette, "Escape did not close the palette").toHaveCount(0);
     await chip.focus();
     await expect(chip).toBeFocused();
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     for (const [label] of lines) {
       await expect(
         actions.getByRole("option", { name: label }),
@@ -2905,9 +2912,9 @@ test("the palette's Close issue, run from a header control, leaves the focus in 
     await closeOpenChildren(seeded);
     const header = issueHeader(page);
     for (const [name, control] of [
-      ["the status", header.getByRole("combobox", { name: "Status" })],
-      ["the priority", header.getByRole("combobox", { name: `Priority of ${key}` })],
-      ["the assignee", issueSidebar(page).getByRole("combobox", { name: `Assignee of ${key}` })],
+      ["the status", listTrigger(header, PROPERTY_LABELS.status)],
+      ["the priority", priorityTrigger(page, key)],
+      ["the assignee", sidebarBadgeValue(page, `Assignee of ${key}`)],
     ] as const) {
       await patchIssue(key, { status: "in_progress" });
       await gotoIssue(page, `/issues/${key}/conversation`);
@@ -2915,7 +2922,7 @@ test("the palette's Close issue, run from a header control, leaves the focus in 
       await expectHeaderDrawn(page);
       await control.focus();
       await expect(control).toBeFocused();
-      await page.keyboard.press("Control+k");
+      await page.keyboard.press(`${await modKey(page)}+k`);
       const palette = page.getByRole("dialog", { name: "Search" });
       await expect(palette, "Control+k did not open the palette").toBeVisible();
       await palette

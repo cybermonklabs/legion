@@ -1,10 +1,7 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import type { IssueDetails } from "../../api/types";
-import {
-  ChevronDownIcon,
-  dsGhostSelectBox,
-  dsOverlaySelect,
-} from "../../components/design-controls";
+import { ChevronDownIcon, dsGhostTrigger } from "../../components/design-controls";
+import { MultiSelect } from "../../components/MultiSelect";
 import { pageWaitingBg, pageWaitingChip } from "../../theme/classes";
 import {
   focusVisibleRing,
@@ -68,6 +65,7 @@ export function IssuePropertiesRow({
   // pick saves would leave a keyboard pick's focus on the page's body. A closed issue draws no
   // select at all (below), so the choices are the open statuses.
   const status = writes.pendingStatus ?? issue.status;
+  const [statusOpen, setStatusOpen] = useState(false);
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
   // What waits on the reader: Dashboard's items, from the one rule and the reads Dashboard reads
   // (`features/dashboard/useWaitingItems.ts`), so the count is the number of Dashboard's items on
@@ -109,33 +107,40 @@ export function IssuePropertiesRow({
           which is what the tooltip said.
 
           A closed issue's status is a value and no control: its mark alone, with no chevron to
-          say a menu opens and no select under it, and its word for a screen reader (the
+          say a menu opens and no list under it, and its word for a screen reader (the
           design's 11.1 row 3 and 22.9's fault 9; a disabled select with a chevron was a
           regression against `main`). */}
           {/* A ghost control, with no outline of its own among the header's other ghosts (the
-              design's Part 5, 21.2 rule 3; the triage's item 28). */}
-          <span className={dsGhostSelectBox} data-header-status={status}>
-            <StatusIcon status={status} />
+              design's Part 5, 21.2 rule 3; the triage's item 28). The open issue's status is
+              the shared list's single pick (`MultiSelect`), whose trigger draws the mark and
+              the chevron and whose own panel lists each status by its word. */}
+          <span data-header-status={status}>
             {isClosed ? (
-              <span className="sr-only">
-                {`${PROPERTY_LABELS.status} ${statusLabel(status as IssueStatus)}`}
+              <span className={dsGhostTrigger}>
+                <StatusIcon status={status} />
+                <span className="sr-only">
+                  {`${PROPERTY_LABELS.status} ${statusLabel(status as IssueStatus)}`}
+                </span>
               </span>
             ) : (
-              <>
+              <MultiSelect
+                chevron={false}
+                emptyMessage="No status matches that."
+                label={PROPERTY_LABELS.status}
+                mode="single"
+                onOpenChange={setStatusOpen}
+                onPick={(choice) => writes.pickStatus(choice)}
+                open={statusOpen}
+                optionLabel={(choice) => statusLabel(choice as IssueStatus)}
+                options={openIssueStatuses}
+                searchLabel="Search statuses"
+                triggerClassName={dsGhostTrigger}
+                value={status}
+              >
+                <StatusIcon status={status} />
+                <span className="sr-only">{statusLabel(status as IssueStatus)}</span>
                 <ChevronDownIcon />
-                <select
-                  aria-label={`${PROPERTY_LABELS.status} ${statusLabel(status as IssueStatus)}`}
-                  className={dsOverlaySelect}
-                  onChange={(event) => writes.pickStatus(event.target.value)}
-                  value={status}
-                >
-                  {openIssueStatuses.map((choice) => (
-                    <option key={choice} value={choice}>
-                      {statusLabel(choice)}
-                    </option>
-                  ))}
-                </select>
-              </>
+              </MultiSelect>
             )}
           </span>
           {/* The priority stays enabled while another write is in flight and queues a pick behind

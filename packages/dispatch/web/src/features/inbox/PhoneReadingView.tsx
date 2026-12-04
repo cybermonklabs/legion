@@ -210,7 +210,6 @@ export function PhoneReadingView({
     setStripHiddenFor(undefined);
   }, [id]);
   const closeMenu = useCallback(() => setMenuFor(undefined), []);
-  const slots = useMemo(() => ({ closeMenu, mark, menu }), [closeMenu, mark, menu]);
   const panelRef = useRef<HTMLElement | null>(null);
   const menuRef = useCallback((node: HTMLDivElement | null) => {
     panelRef.current = node;
@@ -221,7 +220,15 @@ export function PhoneReadingView({
     (open: boolean) => (open ? openMenu() : closeMenu()),
     [closeMenu, openMenu]
   );
-  usePanelDismiss({ onOpenChange: onMenuOpenChange, open: menuOpen, panelRef, triggerRef });
+  // A panel a control of More opens - a Snooze's list - is part of More while it stands open
+  // (`EnclosingPanel`, which the head draws its controls in), so a pick in it leaves More open
+  // with the control's refusal and its Retry in sight.
+  const holdPanels = usePanelDismiss({
+    onOpenChange: onMenuOpenChange,
+    open: menuOpen,
+    panelRef,
+    triggerRef,
+  });
   // Whether the More panel holds anything to open. The item's head portals its controls into it
   // (`reading-view-slots.tsx`'s `PaneHead`), and a head with no controls - a question or a
   // thread whose card's own frame head carries them all (the design's Part 2, 9.4; step 9's
@@ -241,6 +248,10 @@ export function PhoneReadingView({
     watch.observe(menu, { childList: true, subtree: true });
     return () => watch.disconnect();
   }, [menu]);
+  const slots = useMemo(
+    () => ({ closeMenu, holdPanels, mark, menu }),
+    [closeMenu, holdPanels, mark, menu]
+  );
   // What a key asked of More, run in the commit that shows it, once its controls can take focus.
   const afterShown = useRef<(() => void) | null>(null);
   useImperativeHandle(

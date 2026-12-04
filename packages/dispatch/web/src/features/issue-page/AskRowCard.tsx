@@ -6,7 +6,9 @@ import type { IssueAskThreadRow } from "../../api/types";
 import { approvalDocuments } from "../doc/form-refusals";
 import { ApprovalState } from "../inbox/ApprovalRequestReview";
 import { AskCard, type AskCardHead } from "../inbox/AskCard";
+import { AskAssignWritesProvider } from "../inbox/AssignToMe";
 import { artifactQueryOptions } from "../inbox/PaneDocument";
+import { AskSnoozeWritesProvider } from "../inbox/useAskSnooze";
 import { buildIssuePath } from "../refs/page-routes";
 import { type AnswerTarget, useOutlineWriter } from "./outline-writer";
 import { issueAskThreadsQuery } from "./useIssueTree";
@@ -40,11 +42,6 @@ export function useRowAsk(
   return useIssueRowAsk(useOutlineWriter()?.issueKey, askId);
 }
 
-/** What Snooze registers its write against while that write is out: only a list that folds the
- *  snoozed row away needs to hold it (`inbox/Inbox.tsx`), and the issue page draws no such
- *  list, so nothing is held. One function for the app's life, so the head it is handed to does
- *  not change between renders. */
-const nothingHeld = (): void => undefined;
 
 /** The first document an approval request covers, read under the document page's own key, as
  *  the Inbox's column reads it (`artifactQueryOptions`), so the card's approval state draws its
@@ -105,7 +102,12 @@ export function AskRowCard({
   if (read === undefined) return null;
   const { ask, updatedAt } = read;
   return (
-    <div className="my-1 min-w-0" data-row-ask-card={ask.id}>
+    // The card draws its own Assign to me and Snooze writes, by ask, as an Inbox holds them for
+    // its rows (`AskAssignWritesProvider`): this page lists one card per ask and folds no row
+    // away, so each card is the whole list its controls need.
+    <AskAssignWritesProvider>
+      <AskSnoozeWritesProvider>
+      <div className="my-1 min-w-0" data-row-ask-card={ask.id}>
       <AskCard
         // The request's state, as the Inbox's column draws it under the question (the design's
         // 9.6 row 2): the document's chip and each document the request covers.
@@ -120,11 +122,10 @@ export function AskRowCard({
         // where a list of cards sends a reader who wants more than the row holds; the Inbox's
         // own hosts send them to the issue or document page they are not on.
         head={{
+          // Assign to me and Snooze, as the Inbox's hosts offer them.
+          assigns: true,
           issueLine: false,
-          // Assign to me, as the Inbox's hosts offer it: the page holds no write of it live,
-          // since it folds no row away.
-          onAssignWrite: nothingHeld,
-          onSnoozeLive: nothingHeld,
+          snoozes: true,
           unassigned,
           ...(viewer === undefined ? {} : { viewer }),
           // An ask of a project document has no issue page, so it offers no Open page.
@@ -139,6 +140,8 @@ export function AskRowCard({
         mode={held?.replacing === undefined ? "answer" : "change"}
         variant="compact"
       />
-    </div>
+      </div>
+      </AskSnoozeWritesProvider>
+    </AskAssignWritesProvider>
   );
 }

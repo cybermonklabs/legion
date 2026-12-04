@@ -1,10 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
+import {
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  type Ref,
+  useEffect,
+  useRef,
+} from "react";
 
 import { issueQuery } from "../../api/queries";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderTransparent,
@@ -38,6 +46,9 @@ interface HeaderFormProps {
   onCancel: () => void;
   /** Closes the editor after a save that was sent or queued. */
   onSaved: () => void;
+  /** The form, for the hand-off of the editor's opener once a save closes it
+   *  (`useSavedEditorHandOff`). */
+  ref?: Ref<HTMLFormElement>;
   /** Whether the header's issue write is out, which holds Save. */
   saving: boolean;
 }
@@ -80,6 +91,30 @@ function closesOnEscape(onCancel: () => void) {
 }
 
 /**
+ * The focus of an editor of Details that its own save closes. Save route or Save parent, or Enter
+ * in the editor's field, takes the form away with the focus inside it, and the close draws the
+ * control that opened the editor again in its place: that control takes the focus
+ * (`useFocusHandOff`), so a keyboard reader goes on from the row they saved rather than from the
+ * page's body. Only a save hands it on: the editor notes it (`saved`) as its save closes it.
+ * Answers the ref of the form, the ref of the control that opens the editor, and the editor's
+ * `onSaved`.
+ */
+function useSavedEditorHandOff(onEditingChange: (editing: boolean) => void): {
+  formRef: Ref<HTMLFormElement>;
+  onSaved: () => void;
+  opener: Ref<HTMLButtonElement>;
+} {
+  const opener = useRef<HTMLButtonElement>(null);
+  const saved = useRef(false);
+  const formRef = useFocusHandOff(() => opener.current, saved);
+  const onSaved = () => {
+    saved.current = true;
+    onEditingChange(false);
+  };
+  return { formRef, onSaved, opener };
+}
+
+/**
  * The editor of the issue's message route. Its groups, in this order, wrapping whole: the route's
  * field, then Save route and Cancel, then the line that says why a route is refused, drawn only
  * while the draft is no route.
@@ -89,6 +124,7 @@ export function IssueRouteForm({
   isClosed,
   onCancel,
   onSaved,
+  ref,
   saving,
 }: HeaderFormProps): ReactNode {
   const page = usePageWords();
@@ -104,6 +140,7 @@ export function IssueRouteForm({
       className="flex flex-wrap items-center gap-2"
       onKeyDown={closesOnEscape(onCancel)}
       onSubmit={save}
+      ref={ref}
     >
       <input
         // Inside `NoTooltips` the box is named by the row it stands in, as the new issue page
@@ -152,6 +189,7 @@ export function IssueParentForm({
   onCancel,
   onSaved,
   project,
+  ref,
   saving,
 }: HeaderFormProps & { project: string }): ReactNode {
   const input = useFocusOnOpen();
@@ -166,6 +204,7 @@ export function IssueParentForm({
       className="flex flex-wrap items-center gap-2"
       onKeyDown={closesOnEscape(onCancel)}
       onSubmit={save}
+      ref={ref}
     >
       <label className="sr-only" htmlFor="issue-parent">
         Parent
@@ -196,7 +235,7 @@ export function IssueParentForm({
 }
 
 /** Whether an editor of Details is open, held by the header, which closes it with Details. */
-interface DetailsEditorProps extends Omit<HeaderFormProps, "onSaved"> {
+interface DetailsEditorProps extends Omit<HeaderFormProps, "onSaved" | "ref"> {
   editing: boolean;
   onEditingChange: (editing: boolean) => void;
 }
@@ -232,6 +271,7 @@ export function IssueRouteDetails({
   // issue, the route the issue holds.
   const route = isClosed ? (saved ?? "") : drafts.route;
   const tooltips = useTooltips();
+  const handOff = useSavedEditorHandOff(onEditingChange);
   // A `session:` route is an agent: its button names it as `AgentName` does, with the agent's own
   // live link beside it. A role route is its address.
   const routeSession = sessionOfAddress(route);
@@ -253,6 +293,7 @@ export function IssueRouteDetails({
       className={quietValue}
       disabled={isClosed}
       onClick={() => onEditingChange(true)}
+      ref={handOff.opener}
       title={tooltips && route !== "" ? route : undefined}
       type="button"
     >
@@ -262,7 +303,7 @@ export function IssueRouteDetails({
   return (
     <>
       {editing ? (
-        <IssueRouteForm {...form} onSaved={() => onEditingChange(false)} />
+        <IssueRouteForm {...form} onSaved={handOff.onSaved} ref={handOff.formRef} />
       ) : routeSession === undefined ? (
         routeButton(route === "" ? "No route" : route)
       ) : (
@@ -301,8 +342,16 @@ export function IssueParentDetails({
   ...form
 }: DetailsEditorProps & { parent: string | null; project: string }): ReactNode {
   const read = useQuery({ ...issueQuery(parent ?? ""), enabled: parent !== null });
+  const handOff = useSavedEditorHandOff(onEditingChange);
   if (editing) {
-    return <IssueParentForm {...form} onSaved={() => onEditingChange(false)} project={project} />;
+    return (
+      <IssueParentForm
+        {...form}
+        onSaved={handOff.onSaved}
+        project={project}
+        ref={handOff.formRef}
+      />
+    );
   }
   return (
     <span className="flex min-w-0 flex-col items-start gap-1">
@@ -315,6 +364,7 @@ export function IssueParentDetails({
         className={`${quietValue} shrink-0`}
         disabled={form.isClosed}
         onClick={() => onEditingChange(true)}
+        ref={handOff.opener}
         type="button"
       >
         {parent === null ? "None" : "Edit"}

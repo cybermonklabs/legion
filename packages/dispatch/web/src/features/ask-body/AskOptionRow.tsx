@@ -115,7 +115,6 @@ function OptionText({
 export function AskChoiceRow({
   checked,
   className = "",
-  disabled = false,
   form,
   hotkey = false,
   multiple,
@@ -128,7 +127,6 @@ export function AskChoiceRow({
 }: {
   checked: boolean;
   className?: string;
-  disabled?: boolean;
   /** The id of the form this option answers, where the host draws its options outside that
    *  form's own element (the ask card's, `AskBody.tsx`), so Enter in an option still submits
    *  it. Inside the form the input finds it by itself and the host passes none. */
@@ -158,7 +156,6 @@ export function AskChoiceRow({
         checked={checked}
         className="mt-0.5 size-4 shrink-0"
         data-ask-option={hotkey ? "" : undefined}
-        disabled={disabled}
         form={form}
         name={name}
         onChange={onChange}

@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 
-import { pageMarkBg, pageRowHoverBg } from "../../../theme/classes";
-import { focusVisibleRing, pageInkText, pageMutedText } from "../../../theme/shell-classes";
+import { Chip } from "../../../components/Chip";
 import { pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
 
@@ -33,21 +32,9 @@ export function ThreadChoices({
   return (
     <div className="flex min-w-0 flex-wrap gap-2" data-thread-choices="">
       {CHOICE_ORDER.map((one) => (
-        <button
-          aria-pressed={one === choice}
-          // Ghost controls, the one that is on marked by the page's own selected ground: an
-          // outlined chip beside a filled black one made a row of buttons in three looks (the
-          // design's Part 5, 21.2 rules 3 and 7; the triage's item 28).
-          className={`rounded-full px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${
-            one === choice ? `${pageMarkBg} ${pageInkText}` : `${pageMutedText} ${pageRowHoverBg}`
-          }`}
-          key={one}
-          onClick={() => onChoose(one)}
-          type="button"
-          {...pageChrome}
-        >
-          {THREADS_WORDS.choices[one]}
-        </button>
+        <Chip key={one} onClick={() => onChoose(one)} pageShape="ghost" selected={one === choice}>
+          <span {...pageChrome}>{THREADS_WORDS.choices[one]}</span>
+        </Chip>
       ))}
     </div>
   );

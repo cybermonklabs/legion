@@ -1,5 +1,7 @@
 import type { IssuePriority } from "../../api/types";
 import { outsideAskCard } from "../inbox/ask-card";
+import { ASSIGNEE_TRIGGER_SELECTOR } from "../issue/AssigneeControl";
+import { PRIORITY_TRIGGER_SELECTOR } from "../issue/PriorityControl";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { useKeymap } from "../shell/keymap";
 import { ACTION_WORDS, CHIP_ACTIONS, chipBox } from "./approval-chip-box";
@@ -17,13 +19,11 @@ const HEADER = "[data-issue-header]";
 /** The sidebar's box, which holds the issue's approval and its assignee now (the design's
  *  11.2). */
 const SIDEBAR = "[data-issue-sidebar]";
-const ASSIGNEE_SELECT = 'select[aria-label^="Assignee of "]';
 const PIN_TOGGLE = 'button[data-issue-action="pin"]';
-const PRIORITY_SELECT = 'select[aria-label^="Priority of "]';
-/** The status's select, found by the box it stands in rather than by its name: the name carries
- *  the status's own word now, which the tooltip said before (`IssuePropertiesRow.tsx`, row 33 of
- *  Verification v60), so a name on its own no longer names the control. */
-const STATUS_SELECT = "[data-header-status] select";
+/** The status list's trigger, found by the box it stands in rather than by its name: the name
+ *  carries the status's own word now, which the tooltip said before (`IssuePropertiesRow.tsx`,
+ *  row 33 of Verification v60), so a name on its own no longer names the control. */
+const STATUS_TRIGGER = "[data-header-status] button";
 
 /** The group around `node` that a control of the header opens and shuts (`aria-expanded`) and
  *  names by `aria-controls`: the actions menu's, hidden while the menu is shut
@@ -132,9 +132,9 @@ function digitsAreThePriority(): boolean {
  * laid over a badge, and each takes the key only while it would take a press
  * (`usable-control.ts`), as every other key of this hook does.
  *
- * A select's list is the browser's own: while it is open the browser takes Escape itself,
- * closing the list and leaving the focus on the control, and the page is never told. The key
- * reaches the page with the list closed, and then backing out of the control is what it is for
+ * A shared list's panel takes Escape itself: it closes the list and gives the focus back to its
+ * trigger, and the page is never told. The key reaches the page with the list closed, and then
+ * backing out of the control is what it is for
  * (the design's 11.5). Without the sidebar's assignee here, Escape left the reader standing in
  * that one picker with no way out but the pointer or Tab (N's tester's round 6,
  * dispatch://INFRA-3940/comment/d7e30761-f173-4e69-b883-813962002485).
@@ -143,9 +143,9 @@ function focusedPicker(): HTMLElement | null {
   const active = document.activeElement;
   if (!(active instanceof HTMLElement)) return null;
   const picker =
-    ((active.matches(STATUS_SELECT) || active.matches(PRIORITY_SELECT)) &&
+    ((active.matches(STATUS_TRIGGER) || active.matches(PRIORITY_TRIGGER_SELECTOR)) &&
       active.closest(HEADER) !== null) ||
-    (active.matches(ASSIGNEE_SELECT) && active.closest(SIDEBAR) !== null);
+    (active.matches(ASSIGNEE_TRIGGER_SELECTOR) && active.closest(SIDEBAR) !== null);
   return picker && usableControl(active) ? active : null;
 }
 
@@ -178,16 +178,16 @@ export function useHeaderKeys(priorityWrite: IssuePriorityWrite): void {
       id: "status",
       keys: "s",
       label: "Focus the status",
-      run: () => headerControl(STATUS_SELECT)?.focus(),
-      when: () => headerControl(STATUS_SELECT) !== null,
+      run: () => headerControl(STATUS_TRIGGER)?.focus(),
+      when: () => headerControl(STATUS_TRIGGER) !== null,
     },
     {
       effect: "moves the reader",
       id: "priority",
       keys: "p",
       label: "Focus the priority",
-      run: () => headerControl(PRIORITY_SELECT)?.focus(),
-      when: () => headerControl(PRIORITY_SELECT) !== null,
+      run: () => headerControl(PRIORITY_TRIGGER_SELECTOR)?.focus(),
+      when: () => headerControl(PRIORITY_TRIGGER_SELECTOR) !== null,
     },
     {
       // The digits write the issue's priority and move nobody's focus or place.
@@ -196,7 +196,7 @@ export function useHeaderKeys(priorityWrite: IssuePriorityWrite): void {
       keys: ["0", "1", "2", "3"],
       label: "Set priority P0–P3",
       run: (event) => priorityWrite.submit(Number(event.key) as IssuePriority),
-      when: () => headerControl(PRIORITY_SELECT) !== null && digitsAreThePriority(),
+      when: () => headerControl(PRIORITY_TRIGGER_SELECTOR) !== null && digitsAreThePriority(),
     },
     {
       // Edit title's click opens the editor, and a focus does not, so the key clicks it: a
@@ -248,10 +248,13 @@ export function useHeaderKeys(priorityWrite: IssuePriorityWrite): void {
       when: () => focusedApprovalAction("request-changes") !== null,
     },
     {
-      // `s` and `p` put focus in a native select, where every single-key binding is suspended
-      // and the next keystroke is the select's own type-ahead - `t` would pick Todo or Testing
-      // rather than start a view's chord. Escape is the way back out, as it is on the Inbox
-      // rows, the board's cards and the architecture rows.
+      // `s` puts the focus in a native select and `p` on the priority list's trigger. There every
+      // single-key binding is suspended, and the next keystroke is the control's own: the
+      // select's type-ahead, or the list's search, which a character typed on its closed trigger
+      // opens. So `t` picks Todo or Testing, or opens the priority list, rather than start a
+      // view's chord. Escape is the way back out, as it is on the Inbox rows, the board's cards
+      // and the architecture rows. The priority's trigger keeps the focus while it is held
+      // (`aria-disabled`), so Escape leaves it then too.
       // Leaving the control blurs it, which takes the focus back to the page.
       effect: "moves the reader",
       id: "back",

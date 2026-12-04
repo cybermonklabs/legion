@@ -17,7 +17,10 @@ import {
   PROGRESS_NOUNS,
   ROLE_STATE_WORDS,
 } from "../web/src/features/issue-page/page-words";
-import { priorityTriggerName } from "../web/src/features/priorities/IssuePriorityLine";
+import {
+  priorityTriggerName,
+  savingPriorityTriggerName,
+} from "../web/src/features/priorities/IssuePriorityLine";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { setLiveSessions } from "./agents";
 import {
@@ -28,6 +31,7 @@ import {
   putProjectDefaultRepository,
 } from "./api";
 import { nextFrames } from "./frames";
+import { listTrigger } from "./filters";
 import {
   closeDetails,
   filterRow,
@@ -483,10 +487,9 @@ test("every property with a value is visible in Details at every width @phone", 
         ).toHaveCount(0);
       }
       await expect(
-        detailsRow(page, PROPERTY_LABELS.assignee).getByRole("combobox", {
-          exact: true,
-          name: assigneeControlName(one),
-        }),
+        // The assignee is the shared list's single pick (`MultiSelect`), whose trigger is named
+        // for the list and then the person it shows.
+        listTrigger(detailsRow(page, PROPERTY_LABELS.assignee), assigneeControlName(one)),
         `the ${PROPERTY_LABELS.assignee} row holds no control of its own at ${width} px`
       ).toHaveCount(1);
       // The rows a control elsewhere on the page opens the sidebar at (`sidebar-reach.ts`),
@@ -1301,6 +1304,13 @@ function priorityPicker(page: Page): Locator {
   return page.getByRole("listbox", { name: "Priorities options" });
 }
 
+/** The line's picker trigger in `scope` while a write of the line and the reads after it hold it:
+ *  it then says "Saving priorities…" in place of its words, and is named by them, in either place
+ *  the line stands (`savingPriorityTriggerName`). */
+function heldPriorityTrigger(scope: Locator, key: string): Locator {
+  return scope.getByRole("button", { name: savingPriorityTriggerName(key, CONTROL_NAME_WORDS) });
+}
+
 /**
  * Ticks the priority `title` in the priorities' picker whose trigger is `trigger`, or unticks it,
  * by the keyboard, and leaves it so where `ticks` says: Enter on the trigger opens the picker with
@@ -1535,7 +1545,7 @@ test.describe("the shared controls of Details keep the focus while their write l
       await issue.landed;
       await readHeld(page, issue);
       await expect(
-        trigger,
+        heldPriorityTrigger(advances, one),
         "the picker's trigger lost the focus as its write landed"
       ).toBeFocused();
       await page.keyboard.press("Enter");
@@ -1547,7 +1557,7 @@ test.describe("the shared controls of Details keep the focus while their write l
       );
       await expectPressRefused(
         page,
-        trigger,
+        heldPriorityTrigger(advances, one),
         "after a second Enter between the added priority landing and the new read"
       );
       await issue.releaseReads();
@@ -1666,11 +1676,14 @@ test("Details' Add a priority on an issue that advances none keeps the focus in 
     await togglePriority(page, addPriority, PRIORITY_TITLE, true);
     await issue.landed;
     await readHeld(page, issue);
-    await expect(addPriority, "the add control lost the focus as its write landed").toBeFocused();
+    await expect(
+      heldPriorityTrigger(priorityLine(page), three),
+      "the add control lost the focus as its write landed"
+    ).toBeFocused();
     await page.keyboard.press("Enter");
     await expectPressRefused(
       page,
-      addPriority,
+      heldPriorityTrigger(priorityLine(page), three),
       "after a second Enter between the added priority landing and the new read"
     );
     await issue.releaseReads();
@@ -1707,11 +1720,14 @@ test("the priority picker's removal of an issue's last priority keeps the focus 
     await togglePriority(page, trigger, PRIORITY_TITLE, false);
     await issue.landed;
     await readHeld(page, issue);
-    await expect(trigger, "the picker's trigger lost the focus as its write landed").toBeFocused();
+    await expect(
+      heldPriorityTrigger(priorityLine(page), one),
+      "the picker's trigger lost the focus as its write landed"
+    ).toBeFocused();
     await page.keyboard.press("Enter");
     await expectPressRefused(
       page,
-      trigger,
+      heldPriorityTrigger(priorityLine(page), one),
       "after a second Enter between the removal landing and the new read"
     );
     await issue.releaseReads();

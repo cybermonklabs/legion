@@ -76,9 +76,11 @@ export const SidebarRefusals = createContext<
 >(null);
 
 /** Says, from a control drawn in a row of the sidebar, the words of a write of it that Dispatch
- *  refused, or of a value it refused, while they stand, and null once none does: the header says
- *  them under its state line while the sidebar is folded out of sight. A stopped write is no
- *  refusal. Drawn anywhere else, the control says them in its own line alone. */
+ *  refused, or of a value the control itself refused while that value stands in its row, and null
+ *  once none does: the header says them under its state line while the sidebar is folded out of
+ *  sight. A stopped write is no refusal, and neither is a value a list refused in its own open
+ *  panel, which folding the sidebar away closes. Drawn anywhere else, the control says them in
+ *  its own line alone. */
 export function useSidebarRefusal(refusal: string | null): void {
   const report = useContext(RowRefusal);
   useEffect(() => {

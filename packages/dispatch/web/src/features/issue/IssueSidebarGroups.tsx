@@ -7,6 +7,8 @@ import { issueCollaboratorsQuery, projectsQuery } from "../../api/queries";
 import type { Artifact, ExternalLink, IssueDetails } from "../../api/types";
 import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
 import { dsGhostControlStart } from "../../components/design-controls";
+import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { dsGhostHoverOnHead, pageFailedText, pageSegmentBg } from "../../theme/classes";
 import {
@@ -713,12 +715,26 @@ export function IssueSidebarGroups({
   );
   const tasks = issue.progress?.tasks ?? null;
   const documents = issue.artifacts ?? [];
+  const sidebarBox = useRef<HTMLDivElement>(null);
+  const noteSidebarFocus = useFocusPlace(
+    () => sidebarBox.current,
+    () => null
+  );
+  // The sidebar's own hand-off (#3729's `useFocusPlace`, which the header's Attention group held
+  // before the design moved the claim and the labels in here): a press of the reader's that
+  // takes its own control away - Release, once its release has landed and the claim has gone
+  // with it - leaves the focus on the control now at that control's place, else on the nearest
+  // one before it that the reader can see, rather than on the page's body.
   return (
     // As many columns of groups as the sidebar's place holds: one in a column, two or more where
     // it opens under the header, so it costs the body little height there.
+    // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the sidebar took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside it (`armOnPress`), so the box needs no role of its own.
     <div
       className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(min(18rem,100%),1fr))] gap-x-8 gap-y-4"
       data-issue-sidebar=""
+      {...ARM_ON_PRESS}
+      onFocus={noteSidebarFocus}
+      ref={sidebarBox}
     >
       <SidebarGroup title="People">
         <SidebarRow label="Assignee">
@@ -751,8 +767,11 @@ export function IssueSidebarGroups({
               <button
                 aria-label={`Release the claim on ${issue.key} so another agent can take the issue`}
                 className={dsGhostControlStart}
-                disabled={claim.releasing}
-                onClick={claim.release}
+                // Held, not disabled, while its release is out: the pressed Release keeps the
+                // keyboard focus, and a second press sends nothing. Once the release lands, the
+                // claim goes and Release with it, and the sidebar's hand-off
+                // (`noteSidebarFocus`) sends the focus on.
+                {...heldPress(claim.releasing, claim.release)}
                 title={
                   tooltips ? "Release this claim so another agent can take the issue" : undefined
                 }

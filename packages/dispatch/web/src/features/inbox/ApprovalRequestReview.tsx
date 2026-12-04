@@ -175,10 +175,18 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
 export function ApprovalState({
   artifact,
   ask,
+  onReviewFailed,
+  onReviewSent,
 }: {
   /** The request's first document, once the column has read it. */
   artifact: Artifact | undefined;
   ask: ApprovalStateAsk;
+  /** The chip's request for changes was refused, so the row the press named as leaving stays
+   *  (`ReadingPaneHead`'s `HeadReviews`). */
+  onReviewFailed?: () => void;
+  /** The chip's request for changes was sent, which takes the ask's row out of the reader's
+   *  list: the Inbox hears it from the press (`HeadReviews`). */
+  onReviewSent?: () => void;
 }): ReactNode {
   const approval = ask.kind === "approval" ? ask.approval : undefined;
   const documents = useRequestDocuments(approval, artifact !== undefined);
@@ -239,6 +247,8 @@ export function ApprovalState({
         <div className="contents" {...page?.authorText}>
           <ApprovalChip
             artifact={artifact}
+            onReviewFailed={onReviewFailed}
+            onReviewSent={onReviewSent}
             scope={false}
             showActions={showActions}
             variant="header"

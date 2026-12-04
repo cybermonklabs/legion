@@ -36,6 +36,7 @@ import { getAsk, getIssue, patchIssue } from "./api";
 import { recordClipboard } from "./clipboard";
 import { documentEditor } from "./editor";
 import { nextFrames, settledScrollTop } from "./frames";
+import { listTrigger } from "./filters";
 import {
   AGENT_TITLES,
   ANCHOR_QUOTE,
@@ -5103,8 +5104,8 @@ test(`${KEYS_ROW}: e, s, p, 0 to 3, Shift+P, a, Shift+R, Escape at 1440`, async 
   await page.keyboard.press("Escape");
   await soft(titleBox, "Escape leaves the title as it was").toHaveCount(0);
   for (const [key, control] of [
-    ["s", header.getByRole("combobox", { name: "Status" })],
-    ["p", header.getByRole("combobox", { name: `Priority of ${seed.issueKey}` })],
+    ["s", listTrigger(header, "Status")],
+    ["p", listTrigger(header, `Priority of ${seed.issueKey}`)],
   ] as const) {
     await focusThePage(page);
     await page.keyboard.press(key);

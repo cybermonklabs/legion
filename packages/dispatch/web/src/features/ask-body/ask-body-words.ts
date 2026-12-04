@@ -194,6 +194,7 @@ export const ASK_HAND_ON_WORDS = Object.freeze({
   hand_to: "Hand this question to",
   handed_on_by: "handed on by",
   handing_on: "Handing on…",
+  /** The row that heads the people, which no pick takes. */
   nobody: "Nobody",
   /** The card's turn when the ask is asked of nobody, before "Asked of nobody" (design 9.2
    *  row 9). */

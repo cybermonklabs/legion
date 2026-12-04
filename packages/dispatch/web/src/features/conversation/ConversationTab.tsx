@@ -15,6 +15,7 @@ import type {
   MessageWithTrees,
   UserState,
 } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
@@ -42,6 +43,7 @@ import {
 import { deliveryAttempts } from "../agents/attempts";
 import { placeInView } from "../doc/readers-place";
 import { AskCard } from "../inbox/AskCard";
+import { AskSnoozeWritesProvider } from "../inbox/useAskSnooze";
 import { writePin } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
 import { ThreadCard } from "../margin/ThreadCard";
@@ -614,6 +616,10 @@ function commentReplyTarget(
   };
 }
 
+/** A comment's mention deliveries, each with its Retry while `isSafeRetry` holds for it. While a
+ *  retry's write is out (`retrying`), every Retry of the list is held (`heldPress`), as the
+ *  targeted-message card's retry row is held (`DeliveryRetry`), not disabled. The pressed one
+ *  keeps the focus and its Tab stop, and a press of any of them sends nothing. */
 function CommentDeliveryList({
   agents,
   deleted,
@@ -683,8 +689,7 @@ function CommentDeliveryList({
             {!canRetry || !safeRetry ? null : (
               <button
                 className={`min-h-8 font-medium ${linkText}`}
-                disabled={retrying}
-                onClick={() => onRetry(delivery)}
+                {...heldPress(retrying, () => onRetry(delivery))}
                 type="button"
               >
                 Retry
@@ -1650,26 +1655,29 @@ export function ConversationTab({
                       compact density, whose options answer in one click and whose note field
                       stays behind its own disclosure. The row's own thread seeds the card, so a
                       page of asks makes no per-ask thread request. */}
-                  <AskCard
-                    ask={item.ask}
-                    currentReplyId={currentReplyId}
-                    // The card's head draws the kind, the urgency, the issue's priority,
-                    // Snooze and the "⋯" (the design's Part 2, 9.2 rows 1 and 2). The issue
-                    // stands in the page's own header, so the head leaves its line out, and
-                    // nothing of this tab is held live while a snooze is out, so its
-                    // registration has nothing to keep (the triage's item 15).
-                    head={{
-                      issueLine: false,
-                      onSnoozeLive: () => undefined,
-                      priority: issue.data,
-                      viewer: viewer.data?.login,
-                    }}
-                    initialThread={{ ask: item.ask, ...item.ask.thread }}
-                    initialThreadUpdatedAt={asks.dataUpdatedAt}
-                    markRead
-                    thread="collapsed"
-                    variant="compact"
-                  />
+                  <AskSnoozeWritesProvider>
+                    <AskCard
+                      ask={item.ask}
+                      currentReplyId={currentReplyId}
+                      // The card's head draws the kind, the urgency, the issue's priority,
+                      // Snooze and the "⋯" (the design's Part 2, 9.2 rows 1 and 2). The issue
+                      // stands in the page's own header, so the head leaves its line out, and
+                      // the tab holds the ask's own snooze write, as an Inbox holds its rows'
+                      // (`AskSnoozeWritesProvider`); it folds no row away, so nothing else is
+                      // held (the triage's item 15).
+                      head={{
+                        issueLine: false,
+                        priority: issue.data,
+                        snoozes: true,
+                        viewer: viewer.data?.login,
+                      }}
+                      initialThread={{ ask: item.ask, ...item.ask.thread }}
+                      initialThreadUpdatedAt={asks.dataUpdatedAt}
+                      markRead
+                      thread="collapsed"
+                      variant="compact"
+                    />
+                  </AskSnoozeWritesProvider>
                 </div>
               </div>
               <TurnPin onPin={() => pinConversation(item.id)} pinned={pinned} />

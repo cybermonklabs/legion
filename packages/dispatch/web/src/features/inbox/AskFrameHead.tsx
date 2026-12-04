@@ -18,7 +18,7 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
-import { AssignToMe } from "./AssignToMe";
+import { AssignToMe, useAskAssign } from "./AssignToMe";
 import { isDecisionAsk } from "./ask-decision";
 import type { OwnedAsk } from "./ask-name";
 import { askUrgency, URGENCY_LABELS } from "./ask-urgency";
@@ -27,6 +27,27 @@ import { SnoozeControl } from "./SnoozeControl";
 import { isUnassigned } from "./sections";
 import { isIndefinite, isSnoozed } from "./snooze";
 import { useControlName } from "./useControlName";
+
+/** Assign to me in a card's head, drawn while nobody holds the ask's issue and while this ask's
+ *  own Assign to me write is out or refused: the Inbox holds that write by ask
+ *  (`AskAssignWritesProvider`), and its optimistic assignee takes the issue out of
+ *  `isUnassigned` at the press, so the control would otherwise go with the reader's hand on it. */
+function HeadAssign({
+  askId,
+  issueKey,
+  unassigned,
+  viewer,
+}: {
+  askId: string;
+  issueKey: string;
+  unassigned: boolean;
+  viewer: string;
+}): ReactNode {
+  const assign = useAskAssign(askId);
+  return unassigned || assign.pending || assign.failed ? (
+    <AssignToMe askId={askId} issueKey={issueKey} look="design" viewer={viewer} />
+  ) : null;
+}
 
 /** What a host of the ask card gives its frame's head (dispatch://INFRA-6758, the design's
  *  Part 2, 9.1 and 9.2 rows 1 and 2). */
@@ -42,16 +63,15 @@ export interface AskCardHead {
   trail?: ReactNode;
   /** The reader, for Assign to me; the Inbox's hosts pass it. */
   viewer?: string;
-  /** Whether the host holds this row's Assign to me write as live, in flight or refused, so
-   *  the control stays while the issue reads as held (the drawer's `assignLive`). */
-  assignLive?: boolean;
-  onAssignWrite?: (askId: string, live: boolean) => void;
+  /** Assign to me is the Inbox's: a host that draws its cards inside an Inbox's writes
+   *  (`AskAssignWritesProvider`) passes this, and the head draws the control. */
+  assigns?: boolean;
   /** Whether nobody holds the ask's issue, for a host whose row carries no issue of its own:
    *  the issue page's asks read answers the ask alone, while the Inbox's rows carry the issue
    *  (`isUnassigned`). */
   unassigned?: boolean;
   /** Snooze is the Inbox's: a host that passes this draws it. */
-  onSnoozeLive?: (askId: string, live: boolean) => void;
+  snoozes?: boolean;
   /** Where "Open page" in the menu goes, which `o` follows (`data-inbox-owner`). */
   openPage?: string;
   /** Whether the host draws this question alone, at the question's own address: its "⋯" is
@@ -422,7 +442,6 @@ export function AskFrameHead({
           title: author.origin?.session_title?.trim() || undefined,
           tmux: author.origin?.tmux ?? undefined,
         };
-  const [assignLive, setAssignLive] = useState(false);
   // Snooze is named after the question it defers, as every control of a row is and as the
   // reading column's own head names it (`useControlName`): two asks on one issue are two
   // questions, and a control named after the issue alone says the same thing twice.
@@ -438,21 +457,11 @@ export function AskFrameHead({
   // a head's full width, and at the end of the issue's own line in a head narrower than 28 rem,
   // where the controls' line has no room for it (c-fixes row 15).
   const assign =
-    issueKey !== null &&
-    head.viewer !== undefined &&
-    head.onAssignWrite !== undefined &&
-    (isUnassigned({ ask: row as InboxRow, kind: "ask" }) ||
-      head.unassigned === true ||
-      assignLive ||
-      head.assignLive) ? (
-      <AssignToMe
+    issueKey !== null && head.viewer !== undefined && head.assigns === true ? (
+      <HeadAssign
         askId={ask.id}
         issueKey={issueKey}
-        look="design"
-        onLive={(askId, live) => {
-          head.onAssignWrite?.(askId, live);
-          setAssignLive(live);
-        }}
+        unassigned={isUnassigned({ ask: row as InboxRow, kind: "ask" }) || head.unassigned === true}
         viewer={head.viewer}
       />
     ) : null;
@@ -460,14 +469,8 @@ export function AskFrameHead({
   // head draws neither it nor the urgency once the ask is answered or closed (CR-5).
   const state = askStateWord(ask);
   const snooze =
-    head.onSnoozeLive === undefined || state !== undefined ? null : (
-      <SnoozeControl
-        askId={ask.id}
-        label={label}
-        look="design"
-        onLive={head.onSnoozeLive}
-        snoozedUntil={snoozedUntil}
-      />
+    head.snoozes !== true || state !== undefined ? null : (
+      <SnoozeControl askId={ask.id} label={label} look="design" snoozedUntil={snoozedUntil} />
     );
   // The issue as one unit, or a project document's ask's document. It stands on one line: a
   // title too long for the room it has ends after a whole word, its whole text the link's
@@ -541,7 +544,7 @@ export function AskFrameHead({
       )}
       {/* The controls stand 8 px apart from 768 px up and 12 px apart below it, so the centres
           of two 32 px controls stand 44 px apart and each finger's target is its own. */}
-      {/* Each control inside keeps its own width (`dsGhostControl`, `dsGhostSelectBox`), so the
+      {/* Each control inside keeps its own width (`dsGhostControl`, `dsGhostTrigger`), so the
           group holds none: the "⋯" menu's values - a session's id, its title, its tmux target -
           wrap inside the menu rather than being held on one line by a group above them. */}
       <span className="ml-auto flex items-center gap-2 max-md:gap-3">

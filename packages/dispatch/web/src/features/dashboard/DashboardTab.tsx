@@ -49,7 +49,7 @@ function threadReads(
 }
 
 /**
- * Dashboard (dispatch://INFRA-5702/spec#b-r-today-tab, #b-r-new-page): one screen of where the
+ * Dashboard: one screen of where the
  * issue stands for the reader, drawn from the top as R3, R4, R6 and R7 say - the phase track,
  * what waits on the reader, the four tiles and the agents at work - inside `NoTooltips`, so its
  * words and colours are the issue page's; on today's page it carries no `data-issue-page`, and on
@@ -72,7 +72,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
   // item is drawn that leaves, and no count stands, as a read lands.
   const { items, loaded } = useWaitingItems(issueKey);
   const [drawn, setDrawn] = useState(WAITING_STEP);
-  // The header's count walks this list, one press after the other (dispatch://INFRA-3940 R5): it
+  // The header's count walks this list, one press after the other: it
   // is told how many items are drawn, to draw the next five when a press goes past the fifth, and
   // hands back the element that holds the list, whose items take the focus.
   const walkRoot = useWaitingWalk({
@@ -147,7 +147,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
             its own, 16 px and a border inside the page, nested that column a second time and,
             with the list item's frame under it, stood the words 67 px inside a 390 px window. */}
         <div className={`space-y-6 ${pagePaperBg} ${pageInkText}`} ref={walkRoot}>
-          <PhaseTrack handoffs={handoffs ?? undefined} legion={legion} />
+          <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />
           <WaitingList
             decisionsDocument={decisionsDocumentId(issue.data?.artifacts, decisions.data)}
             drawn={drawn}

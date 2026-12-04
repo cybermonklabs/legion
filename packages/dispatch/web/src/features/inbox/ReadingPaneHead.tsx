@@ -1,8 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useContext } from "react";
+import { createContext, type ReactNode, useContext } from "react";
 
 import { issueQuery } from "../../api/queries";
-
 import type { Artifact, AskBlockArtifact, InboxRow, MyReplyRow } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { dsCardHead } from "../../theme/classes";
@@ -105,6 +104,20 @@ export function openPagePath(
   return atBlock(buildReferencePath(route), blockId);
 }
 
+/** What the Inbox around the reading column hears of a review its head's approval chip sends, by
+ *  the approval request it is of: the reader's press (`ApprovalChip`'s `onReviewSent`), and its
+ *  refusal or the reader's stop (`onReviewFailed`). Its landing reaches the Inbox as an answer's
+ *  does, through the head's `onAnswered`. The head goes when the reader moves the selection and
+ *  the review's write goes on, so the Inbox holds what it hears (`Inbox.tsx`'s `reviewedHere`). */
+export interface HeadReviews {
+  readonly failed: (askId: string) => void;
+  readonly sent: (askId: string) => void;
+}
+
+/** The `HeadReviews` of the Inbox that draws the reading column; undefined where no Inbox draws
+ *  the head, and nothing there listens. */
+export const HeadReviewsContext = createContext<HeadReviews | undefined>(undefined);
+
 export interface ReadingPaneHeadProps {
   /** The document the column shows, once it is read; undefined for a question in no document
    *  and while the read is out. It is what the phone's strip mark is drawn from
@@ -133,7 +146,8 @@ export interface ReadingPaneHeadProps {
  * of an approval request waits on the reader, which one (`RequestAwaits`), never the first
  * document's chip alone, which read "Approved v1" for a request whose Verification document
  * waits, and never the whole chip, which the strip's one line cut (INFRA-5200). The chip itself
- * stands under the question, in the card (`ReadingPane.tsx`'s `ApprovalState`), where it wraps.
+ * stands under the question, in the card (`ApprovalRequestReview.tsx`'s `ApprovalState`), where
+ * it wraps.
  */
 export function ReadingPaneHead({ artifact, ask }: ReadingPaneHeadProps): ReactNode {
   const approval = ask.kind === "approval" ? ask.approval : undefined;
