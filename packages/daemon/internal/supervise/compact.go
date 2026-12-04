@@ -66,10 +66,9 @@ var ErrCompactNotEnded = errors.New("the compaction ended and the claim could no
 // controller's every one but the operator's own (Claim.HeldAgainst). The task waits for that.
 var ErrCompactProcessGone = errors.New("the claim lost its process while its session was being compacted, so it was not given back and the task it owes was not sent")
 
-// ErrCompactSuspended means the compaction's end found a held suspension and offered no task.
-// The suspension may run at that end, wait for a turn that started during the compaction, or
-// wait for a take's report while the claim returns to ready or idle (runHeldAtEnd). The compaction
-// ended in all three cases; this is neither ErrCompactProcessGone nor ErrCompactNotEnded.
+// ErrCompactSuspended means the compaction ended without offering a task because a
+// stop or suspension was held. It may have run or may still be waiting for a turn
+// to end or a numbered take's report to be settled.
 //
 // What becomes of that task is the hold's own, and settle is what decides it. A suspension by
 // a source whose resume restarts this same agent in the same phase — one that holds, and a
@@ -135,11 +134,10 @@ type compacting struct {
 // tells them apart: ErrCompactNotEnded is the end the store would not write,
 // ErrCompactProcessGone the end the machine judged no longer the claim's own — the process it
 // ran over found gone under it, or the claim moved past the generation it was taken at
-// (ownsCompaction) — and ErrCompactSuspended the end that found a held suspension and offered
-// no task. The machine makes that judgment while it holds the lock, and its answer is all that is
-// read here: nothing of the claim is read from this side of the lock, where a relaunch the end
-// itself raises would be taken for the process the compaction lost (afterTurn's
-// refreshPlugin). Each leaves the owed task unsent, and each says so in the daemon's own
+// (ownsCompaction) — and ErrCompactSuspended the end that found a held suspension or stop
+// and offered no task. The machine makes that judgment under the lock. Reading the
+// claim after that would confuse a relaunch started by the end with a process lost
+// during compaction. Each outcome leaves the owed task unsent, in the daemon's own
 // words: what Oh My Pi answered such a compaction goes to the log rather than to the caller,
 // which no model's words reach through (api's reasonBound).
 func (m *Machine) Compact(ctx context.Context, customInstructions string) error {
@@ -186,8 +184,7 @@ func (m *Machine) Compact(ctx context.Context, customInstructions string) error 
 			"generation", run.generation, "error", err)
 	}
 	if errors.Is(endErr, ErrCompactSuspended) {
-		// The end ran but offered nothing. The suspension may have run, or it may still wait
-		// for a turn or report (compactEnded).
+		// The end ran but offered nothing. A suspension or stop ran or is still held.
 		return ErrCompactSuspended
 	}
 	if errors.Is(endErr, ErrCompactProcessGone) {
@@ -452,17 +449,17 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 // took the task back from is no such prompt: the task under its new id is still owed, and the
 // send below sends it, as it would have with no compaction.
 //
-// A held suspension keeps the end from offering a task (ErrCompactSuspended), unless a held stop
-// runs first. The suspension runs here if nothing remains to wait for. A running turn keeps the
-// claim working; a take whose report is still due leaves the claim ready or idle with the
-// suspension held. A suspension that runs here stops no turn. Its let-go records the state
-// the compaction would give back (compacting.back, suspendHeldAtEnd), so the next process is not
-// told a turn was cut off.
+// A held suspension or stop keeps the end from offering a task (ErrCompactSuspended).
+// A running turn keeps the claim working. If the take still owes its report or finish,
+// the claim can return to ready or idle with the stop or suspension still held. A stop
+// takes precedence over a suspension. A suspension that runs here stops no turn:
+// its let-go records the state the compaction would give back (suspendHeldAtEnd).
 func compactEnded(m *Machine, ctx context.Context, ev Event) error {
 	ended := ev.(CompactEnded)
 	// The fence let this end through, so the claim holds the compaction it names (ownsCompaction).
 	run := *m.compacting
 	m.compacting = nil
+	hadHeldStop := m.heldStop
 	if pendingNumber(m.claim.Pending) != 0 || (m.claim.Pending == nil && m.keepsTakeBookkeeping()) {
 		// This compaction started ready or idle. No turn from before the restore can still run.
 		m.askFirst = false
@@ -483,26 +480,27 @@ func compactEnded(m *Machine, ctx context.Context, ev Event) error {
 		if err := m.persist(ctx); err != nil {
 			return err
 		}
-		if m.held != nil {
+		if m.held != nil || hadHeldStop {
 			return ErrCompactSuspended
 		}
 		return nil
 	}
-	if m.keepsTakeBookkeeping() {
-		m.admittedByAnswer = false
+	if hadHeldStop {
+		if err := m.endNothingHeld(ctx, run.back, m.armEndFrameBoundUnlessArmed); err != nil {
+			return err
+		}
+		m.logSuspensionWaits()
+		return ErrCompactSuspended
 	}
-	if pendingNumber(m.claim.Pending) != 0 {
-		if m.held != nil && !m.heldStop {
+	if m.held != nil {
+		if pendingNumber(m.claim.Pending) != 0 {
 			if err := m.runHeldAtEnd(ctx, run.back, m.armEndFrameBoundUnlessArmed); err != nil {
 				return err
 			}
 			return ErrCompactSuspended
 		}
-		return m.endNothingHeld(ctx, run.back, m.armEndFrameBoundUnlessArmed)
-	}
-	if m.held != nil && !m.heldStop {
-		// A suspension that arrived while the compaction ran was held for it, as one that
-		// arrives in a turn is (holdSuspension); it runs now, exactly as the turn's end runs it.
+		// A suspension held for the compaction can run now, as one held for a turn
+		// runs at its end.
 		if err := m.suspendHeldAtEnd(ctx, run.back); err != nil {
 			if m.held == nil {
 				return err
@@ -511,6 +509,9 @@ func compactEnded(m *Machine, ctx context.Context, ev Event) error {
 			return errors.Join(err, m.persist(ctx))
 		}
 		return ErrCompactSuspended
+	}
+	if pendingNumber(m.claim.Pending) != 0 {
+		return m.endNothingHeld(ctx, run.back, m.armEndFrameBoundUnlessArmed)
 	}
 	// The wait for the prompt's turn is not armed over a process the runtime last reported gone,
 	// which starts no turn (Machine.processGone, watchAgain): a compaction taken over such a

@@ -2878,12 +2878,12 @@ func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 		}
 		m.logTakeTurn(turnEndedLine, m.turnsTask)
 		m.turnsTask = 0
+		m.restoredHandoff = false
 	} else {
 		m.endTurn()
 	}
 	if takeRow || ranTake || m.keepsTakeBookkeeping() {
-		// The turn may have lost its numbered row to a phase retirement.
-		m.restoredHandoff = false
+		// A turn admitted by an answer can outlive the numbered row it was admitted over.
 		m.admittedByAnswer = false
 		m.counted().ended++
 	}
@@ -2942,10 +2942,11 @@ func (m *Machine) turnEndedTake(ctx context.Context) error {
 	}
 	if m.compacting != nil {
 		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
+		// Keep the end across a restart that forgets the live compaction.
 		m.compacting.inTurn, m.compacting.back = false, StateIdle
-		return nil
+		return m.persist(ctx)
 	}
-	if m.held != nil {
+	if m.held != nil && !m.heldStop {
 		return m.runHeldAtEnd(ctx, StateIdle, m.armEndFrameBound)
 	}
 	return m.endNothingHeld(ctx, StateIdle, m.armEndFrameBound)

@@ -208,9 +208,9 @@ func TestARelaunchSentenceIsGivenBackWhenTheSecondWaitTakesTheTakeBack(t *testin
 // claim holds a task behind the untold record of launch 1, which cut off a turn and a subagent
 // with it (heldAtRelaunch), and the take its worker makes at the ready tells that record by its
 // delivery; the process reports a job of its own. Then, before any turn of the take starts, the
-// process dies (died, which records the end before it takes the task back) or a stale address
-// replaces it (repoint, through replaceProcess and replaceNow, which takes the task back first and
-// writes launch 1's record untold with the delivery). Each way launch 1's record goes back to
+// process dies and the relaunch's letGo takes the task back, or a stale address replaces it
+// (repoint, through replaceProcess and replaceNow, which takes the task back first and writes
+// launch 1's record untold with the delivery). Each way launch 1's record goes back to
 // untold, the let-go's own record joins it (recordEnd, joined) — never of the task's turn, since
 // no turn of the take ran (EndedWork.TaskTurn) — and the task is taken again naming launch 1's
 // subagent beside the job. The control is the take's turn run and the task finished by the report

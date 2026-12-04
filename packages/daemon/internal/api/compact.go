@@ -19,28 +19,22 @@ import (
 // for a handoff Oh My Pi answered with no document, and the daemon's for a wait that ran out or a
 // transport that failed, cut to reasonBound.
 //
-// A compaction that did not run is this answer and not a failure status, because the operation
-// still did the whole of what it promises: it asked Oh My Pi, and it gave the claim back and
-// sent it the task it owes again, or nothing when it owes none (supervise's compactEnded). So
-// this answer always carries the claim back, whatever it says of the compaction, and the CLI
-// prints both halves of it in one line (cmd/legion's printCompaction). What it promises of the
-// owed task is that nothing of the daemon's is left holding it: either the send ran, or the
-// claim came back into something whose own end sends it, and none of those ends leaves the
-// worker stopped. There are two shapes of that. A turn Oh My Pi started under the compaction
-// leaves the claim working for it and the end sends nothing at all: that turn's end gives the
-// claim back and sends the task (supervise's compactEnded, turnEnded). Where the end does
-// reach the send, the send itself can hold the task back — the paced turn of a launch parked
-// over the process, an open update round the worker has answered — and each of those ends of
-// the daemon's own accord with the task sent (supervise's sendPending).
+// A compaction that did not run can still return this answer rather than a failure
+// status: the daemon asked Oh My Pi and gave control of the claim back to the worker.
+// The CLI prints the compaction outcome and its reason in one line
+// (cmd/legion's printCompaction). With no stop or suspension held, the end can send
+// or offer the owed task. A turn Oh My Pi started during compaction keeps the claim
+// working until that turn ends. A paced launch, an answered update round that is
+// still open, or a numbered take waiting for its report can also leave the task waiting.
 //
-// Every other outcome is a failure status and gives the claim back nothing here: a refusal made
+// Other outcomes are a failure status: a refusal made
 // before anything was asked — a claim in no state to be compacted, a Claude Code claim, a role
 // the request may not name — a take that did not happen at all
 // (supervise.ErrCompactNotTaken), an end the store would not write
 // (supervise.ErrCompactNotEnded), a claim that lost its process under the compaction, which
 // was given back nothing and sent nothing (supervise.ErrCompactProcessGone), and an end that
-// found a suspension held over the claim, which took the claim in place of its agent
-// (supervise.ErrCompactSuspended).
+// found a suspension or stop held over the claim (supervise.ErrCompactSuspended). The suspension
+// or stop may have run or may still be waiting for a turn or a numbered take's report.
 type CompactResponse struct {
 	Compacted bool   `json:"compacted"`
 	Reason    string `json:"reason,omitempty"`
@@ -310,10 +304,9 @@ func (s *server) compact(w http.ResponseWriter, r *http.Request, m *supervise.Ma
 			"%s lost its process while its session was being compacted: it was not given back, and the task it owes was not sent. %s", token, askAgainLater))
 		return CompactResponse{}, false
 	case errors.Is(err, supervise.ErrCompactSuspended):
-		// The compaction ended without sending the owed task because a suspension was held.
-		// The suspension may have run, may wait for a turn with the claim still working, or
-		// may wait for a take's report with the claim back in ready or idle. The claim's own
-		// state says which happened (supervise.ErrCompactSuspended).
+		// The compaction ended without sending the owed task because a suspension or stop
+		// was held. It may have run, or it may still wait for a turn or a take's report
+		// (supervise.ErrCompactSuspended).
 		s.log.Warn("api: a suspension held over the claim ended its compaction", "claim", token)
 		s.writeFailure(w, r, http.StatusConflict, compactionFailed, fmt.Sprintf(
 			"%s's session was compacted, and a suspension held over the claim ended that compaction rather than the claim coming back: it was not given back, and the task it owes was not sent. %s", token, askAgainLater))

@@ -262,6 +262,12 @@ func (m *Machine) takeAwaitsTurn() bool {
 	return p != nil && p.taken() && !m.takesTurnRan()
 }
 
+// deathKeptAwaitingTake reports whether died charged the death but left the take
+// waiting for its turn. letGo gives it back in the write that replaces the process.
+func (m *Machine) deathKeptAwaitingTake() bool {
+	return m.claim.chargedDeath() && m.takeAwaitsTurn()
+}
+
 // reportToCome is whether the report that settles the take is still to come in phase w: its turn
 // over (waitReport), or the take awaiting its turn, whose own turn's report is (waitTake).
 func (w waitPhase) reportToCome() bool { return w == waitReport || w == waitTake }

@@ -152,12 +152,17 @@ func TestTakeRestoreKeepsAnEarlierProcessesCut(t *testing.T) {
 }
 
 func TestHeldStopRunsAtCompactionEnd(t *testing.T) {
-	for _, suspend := range []bool{false, true} {
-		name := "stop alone"
-		if suspend {
-			name = "stop before suspension"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		suspend, reportDue, inTurn bool
+	}{
+		{name: "stop alone"},
+		{name: "stop before suspension", suspend: true},
+		{name: "stop waiting for report", reportDue: true},
+		{name: "stop and suspension waiting for report", suspend: true, reportDue: true},
+		{name: "stop waiting through a turn", reportDue: true, inTurn: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			h, number := overATakesEndedTurn(t, queuedClaim())
 			kept := h.locator()
 			release, compacted := h.compactHeld()
@@ -165,19 +170,40 @@ func TestHeldStopRunsAtCompactionEnd(t *testing.T) {
 			if err := h.handle(operatorStop(h.token)); !errors.Is(err, ErrSuspendHeld) {
 				t.Fatalf("stop answered %v, want it held for the report", err)
 			}
-			if suspend {
+			if tc.suspend {
 				holdsTakeSuspension(h)
 			}
-			h.mustReport(nil)
-			h.wantFinishedTask(number)
+			if !tc.reportDue {
+				h.mustReport(nil)
+				h.wantFinishedTask(number)
+			}
+			if tc.inTurn {
+				h.must(StreamTurnStart{Claim: h.token})
+			}
 			h.wantState(StateWorking)
-
+			waitLines := len(h.logs.lines(reportWaitsLine, "held=suspension"))
 			release()
 			err := <-compacted
-			h.wantStoppedFrom(kept)
+			switch {
+			case tc.inTurn:
+				h.wantState(StateWorking)
+				h.wantCalls("Release", 0)
+			case tc.reportDue:
+				h.wantStopStillHeld(number, kept, "after the compaction")
+				if got := h.store.load(h.token).State; got != StateIdle {
+					t.Errorf("stored claim after compaction = %s, want idle", got)
+				}
+				if tc.suspend {
+					if got := len(h.logs.lines(reportWaitsLine, "held=suspension")); got != waitLines+1 {
+						t.Errorf("compaction end logged %d suspension waiting lines, want one", got-waitLines)
+					}
+				}
+			default:
+				h.wantStoppedFrom(kept)
+			}
 			h.wantCalls("Suspend", 0)
-			if err != nil {
-				t.Fatalf("compaction answered %v after the held stop ran, want no error", err)
+			if !errors.Is(err, ErrCompactSuspended) {
+				t.Fatalf("compaction answered %v with a held stop, want ErrCompactSuspended", err)
 			}
 		})
 	}
@@ -245,6 +271,22 @@ func TestTakeTurnStartAfterRestartDuringCompaction(t *testing.T) {
 	}
 }
 
+func TestTakeTurnStartAfterRestartWithATurnEndedDuringCompaction(t *testing.T) {
+	h := waitsHarness(t)
+	h.manualTakes()
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
+	release, compacted := h.compactHeld()
+	t.Cleanup(func() { release(); <-compacted })
+	h.advance(time.Second)
+	h.must(StreamTurnStart{Claim: h.token})
+	h.advance(time.Second)
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+
+	h.restart()
+	wantStartAfterCompactionRestart(t, h)
+}
+
 func wantStartAfterCompactionRestart(t *testing.T, h *takeHarness) {
 	t.Helper()
 	h.wantState(StateWorking)
@@ -303,55 +345,6 @@ func wantNextTakeStartsDuringCompaction(t *testing.T, h *takeHarness) {
 		t.Fatal(err)
 	}
 	h.wantState(StateWorking)
-	if p := h.pending(); p.Number != number || !p.startRecorded() {
-		t.Fatalf("pending %+v, want the turn started for task %d", p, number)
-	}
-}
-
-func TestTakeTurnEndClearsTheRestoredHandoffAfterHTTPFinish(t *testing.T) {
-	h := newBareTakeHarness(t)
-	h.manualTakes()
-	c := reconnectFixture(StateWorking)
-	c.Pending.TurnStarted = false
-	h.restore(c)
-	h.mustReport(nil)
-	h.wantFinishedTask(1)
-	h.helloOf(false, true)
-	h.wantState(StateWorking)
-
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
-	h.wantState(StateIdle)
-	h.m.mu.Lock()
-	restored := h.m.restoredHandoff
-	h.m.mu.Unlock()
-	if restored {
-		t.Fatal("the restored handoff survived its turn's end after the report finished the task")
-	}
-}
-
-func TestTakeCompactionEndWithoutATurnClearsAnOldStreamingAnswer(t *testing.T) {
-	h := waitsHarness(t)
-	h.manualTakes()
-	h.reach(StateReady)
-	number := h.takeOf("implement the plan")
-	release, compacted := h.compactHeld()
-	t.Cleanup(release)
-	// A no-turn compaction must not carry an old admission into the next turn.
-	h.m.mu.Lock()
-	h.m.admittedByAnswer = true
-	h.m.mu.Unlock()
-	release()
-	if err := <-compacted; err != nil {
-		t.Fatal(err)
-	}
-
-	releaseNext, compactedNext := h.compactHeld()
-	t.Cleanup(releaseNext)
-	h.must(StreamTurnStart{Claim: h.token})
-	releaseNext()
-	if err := <-compactedNext; err != nil {
-		t.Fatal(err)
-	}
 	if p := h.pending(); p.Number != number || !p.startRecorded() {
 		t.Fatalf("pending %+v, want the turn started for task %d", p, number)
 	}

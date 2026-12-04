@@ -605,12 +605,9 @@ func (m *Machine) suspendHeldAtEnd(ctx context.Context, back ClaimState) error {
 	return m.suspendHeld(ctx)
 }
 
-// runHeldAtEnd runs a suspension unless a held stop takes precedence or the take still owes
-// its report. A refused suspension gives the claim back and leaves an owed finish bounded.
+// runHeldAtEnd runs a held suspension once the take no longer awaits its report.
+// A refused suspension gives the claim back and leaves an owed finish bounded.
 func (m *Machine) runHeldAtEnd(ctx context.Context, back ClaimState, armFinish func(string)) error {
-	if m.heldStop {
-		return m.endNothingHeld(ctx, back, armFinish)
-	}
 	if m.takePhase().reportToCome() {
 		m.claim.State = back
 		m.logSuspensionWaits()

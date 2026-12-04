@@ -6150,7 +6150,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		m.setTurnUnseen(m.turnMayHaveRunUnseen())
 	}
 	m.recordEnd(ctx, cause, "", false, false, false)
-	if m.claim.chargedDeath() && m.takeAwaitsTurn() {
+	if m.deathKeptAwaitingTake() {
 		// Give back a take left with this process in the same write that lets it go.
 		m.clearTake(m.claim.Pending, "the process is let go after its death")
 		m.carryTakeBack(true)
@@ -6452,8 +6452,8 @@ func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, del
 		if p := m.claim.Pending; judged && p != nil {
 			// A numbered task can already be cut and untaken before the death, or a report
 			// bound may take it back after the death's own write failed. Only the death's
-			// take-back writes TookBack. The push path uses the original inference when
-			// there is no earlier record.
+			// take-back writes TookBack. Without an earlier record, the push path reads
+			// TaskTurn, Interrupted, and the cleared ConfirmedAt instead.
 			taken := p.ID == ended.TookBack
 			if p.Number == 0 && ended.Earlier == nil {
 				taken = ended.TaskTurn && p.Interrupted && p.ConfirmedAt.IsZero()
@@ -6489,7 +6489,8 @@ func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, del
 		}
 		if cleared {
 			p := m.claim.Pending
-			if delivery || p == nil || p.Number == 0 || p.taken() || !p.Interrupted || p.ID != m.cutTurnOf {
+			keepsCut := !delivery && p != nil && p.Number != 0 && !p.taken() && p.Interrupted && p.ID == m.cutTurnOf
+			if !keepsCut {
 				m.cutTurnOf = ""
 			}
 		}

@@ -740,6 +740,10 @@ func (m *Machine) accept(ctx context.Context, request RequestTake) error {
 	taken.credit(taken.News)
 	c := m.stored()
 	c.Handshake = c.Handshake.confirmed(taken)
+	if c.EndedWork.TookBack == taken.ID {
+		// A later running verdict must not undo an interruption of this new take.
+		c.EndedWork.TookBack = ""
+	}
 	toldAbandoned := told.abandoned && c.Abandoned.Tells()
 	if toldAbandoned {
 		c.Abandoned.Told, c.Abandoned.ToldBy = true, taken.ID

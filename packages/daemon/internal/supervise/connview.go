@@ -398,14 +398,10 @@ func (m *Machine) seeView() {
 // turnMayHaveRunUnseen is whether the pending take, awaiting its turn (takeAwaitsTurn), may have
 // had that turn run with no frame of it reaching the machine: the view is not whole (connSeen) —
 // no hello since a daemon start or a close, or since the hello neither the agent's answer nor a
-// turn frame — or the take is marked so (Machine.turnUnseen). Every let-go reads it, so its
-// take-back takes the take back as a turn cut off and its next text carries that note, as the
-// reconnect deadline takes it back: the record of a let-go reads it into the mark and the record
-// alike (recordEnd: letGo, died, displaced), for a take-back made after the let-go has made the
-// view whole for the next process (takeBackUnstarted for a retirement, a suspension and a held
-// suspension's deadline; interrupted for a death and a displacement), and the take-back of a
-// relaunch of a live process, made before its let-go records anything, reads it directly
-// (interrupted, replaceNow).
+// turn frame — or the take is marked so (Machine.turnUnseen). A take-back reads this
+// uncertainty as a cut turn and puts that note in the next take's text. letGo latches
+// it before resetting the view, so a take-back after letGo can still read it.
+// A take-back before letGo reads the old view directly.
 func (m *Machine) turnMayHaveRunUnseen() bool {
 	return (m.turnUnseen || m.connSeen != viewWhole) && m.takeAwaitsTurn()
 }

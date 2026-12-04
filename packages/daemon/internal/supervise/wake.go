@@ -595,7 +595,7 @@ func (m *Machine) launchWake(ctx context.Context, waiting *wake, paced bool) err
 			if err := waiting.takeBack(ctx); err != nil {
 				return err
 			}
-		} else if !m.claim.chargedDeath() || !m.takeAwaitsTurn() {
+		} else if !m.deathKeptAwaitingTake() {
 			if err := m.interrupted(ctx, "the process this launch replaces is let go now that its turn has come", ordinaryEnd); err != nil {
 				return err
 			}

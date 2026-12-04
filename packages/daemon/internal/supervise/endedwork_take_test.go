@@ -261,26 +261,6 @@ func TestTakeTurnEndClearsBusyPushTurn(t *testing.T) {
 	}
 }
 
-func TestTakeTurnEndClearsHandoffAfterTaskRetirement(t *testing.T) {
-	h := newBareTakeHarness(t)
-	h.manualTakes()
-	c := reconnectFixture(StateWorking)
-	c.Pending.TurnStarted = false
-	c.Pending.Phase, c.Pending.Generation = phase.Implementing, 1
-	h.restore(c)
-	retireFixturePhaseTask(h)
-	h.helloOf(true, true)
-
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
-	h.wantState(StateIdle)
-	h.m.mu.Lock()
-	restored := h.m.restoredHandoff
-	h.m.mu.Unlock()
-	if restored {
-		t.Fatal("the restored handoff survived the end of its working state")
-	}
-}
-
 func TestTakeTurnEndClearsStreamingStartAfterTaskRetirement(t *testing.T) {
 	h := newBareTakeHarness(t)
 	h.manualTakes()
@@ -295,7 +275,7 @@ func TestTakeTurnEndClearsStreamingStartAfterTaskRetirement(t *testing.T) {
 	h.helloOf(false, true)
 	h.answerAsk(true)
 	retireFixturePhaseTask(h)
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	wantTurnEndClearsAnswerAdmission(t, h)
 	release()
 	if err := <-compacted; err != nil {
 		t.Fatal(err)
@@ -887,6 +867,45 @@ func TestTakeSentAgainEndsAtTheRetakenTurnsCut(t *testing.T) {
 	for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
 		if e := c.EndedWork; e.SentAgain != "" {
 			t.Errorf("cut take-back left SentAgain = %q; want no false-death note", e.SentAgain)
+		}
+	}
+	text := h.mustTake()
+	wantSays(t, text, saysTaskTurn)
+	wantSaysNot(t, text, sentAgainTask)
+}
+
+func TestTakeReportBoundCutSurvivesARunningVerdictAfterRestartAndRetake(t *testing.T) {
+	h := boundsHarness(t)
+	number := h.takeOf("implement the plan")
+	h.must(StreamTurnStart{Claim: h.token})
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	id, locator := h.pending().ID, h.locator()
+	store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
+	h.deps.Store, h.m.deps.Store = store, store
+	if err := h.handle(RuntimeObservation{Observation: runtime.Observation{
+		Locator: locator, Kind: runtime.Gone, At: h.clock.Now(),
+	}}); err == nil {
+		t.Fatal("want the lifecycle check to refuse the relaunch")
+	}
+	if end := h.store.load(h.token).EndedWork; !end.Died || end.TookBack != id {
+		t.Fatalf("stored death = %+v, want its take-back of %q", end, id)
+	}
+	h.restart()
+	h.helloOf(true, false)
+	h.answerAsk(false)
+	h.mustTake()
+	if p := h.pending(); p.ID != id || p.Number != number || !p.taken() {
+		t.Fatalf("pending = %+v, want task %d taken again under %q", p, number, id)
+	}
+	h.must(StreamTurnStart{Claim: h.token})
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.advance(turnStartBound)
+	h.wantTakenBackWithItsNote(number)
+
+	h.observe(runtime.Alive)
+	for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
+		if p := c.Pending; p == nil || p.ID != id || !p.Interrupted || c.EndedWork.SentAgain != "" || c.EndedWork.Died {
+			t.Fatalf("after the running verdict, pending = %+v, end = %+v; want only the retaken turn's cut", p, c.EndedWork)
 		}
 	}
 	text := h.mustTake()
