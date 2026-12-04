@@ -16,6 +16,8 @@ import { leftOutAt, orLeftOut } from "./as-of";
  *  that stands at none of the compared commits, and the whole of every other one. */
 const BRIEF_READING_CHARACTERS = 200;
 
+const NO_PULL_REQUEST_ON_BRANCHES = "no pull request matches the check's branches";
+
 /** The reasons a check compared its results with nothing or a result's commit cannot be placed,
  *  in words a reader acts on. The check's set types this map and answers both. Each takes the
  *  repository the answer is about where the server names one (`repo`): a result whose commit is
@@ -28,7 +30,7 @@ const COMPARISON_REASONS: Readonly<
   Record<NonNullable<CheckBlock["compared_nothing"]>, (repo: string | undefined) => string>
 > = {
   no_pull_request_or_branch: () => "the issue has no pull request and no branch to compare with",
-  no_pull_request_on_branches: () => "no pull request of the issue is on a branch the check names",
+  no_pull_request_on_branches: () => NO_PULL_REQUEST_ON_BRANCHES,
   not_yet_due: () =>
     "the check names no branch and a part of the issue is open, so it is not yet due",
   repository_unreadable: (repo = "the repository") => `Dispatch cannot read ${repo}`,
@@ -181,7 +183,7 @@ function passStandsText(
   if (check?.when === "before_merge" && pass.answer === "no") {
     if (pass.reason === "not_yet_due") return "A pass stands: no, as the check is not yet due";
     if (pass.reason === "no_pull_request_on_branches")
-      return "A pass stands: no, as no pull request of the issue is on its branches";
+      return `A pass stands: no, as ${NO_PULL_REQUEST_ON_BRANCHES}`;
   }
   const branch =
     check !== undefined &&

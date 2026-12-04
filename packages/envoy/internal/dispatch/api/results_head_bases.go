@@ -52,8 +52,9 @@ func (c *comparisonReader) headBases(ctx context.Context, check model.CheckBlock
 	}
 	scoped := len(check.Branches) != 0
 	if scoped {
+		scope := c.canonicalBranchScope(check.BranchScope)
 		heads = slices.DeleteFunc(slices.Clone(heads), func(head delivery.AttributedHead) bool {
-			return !check.BranchScope.Matches(head.Repo, head.HeadRef)
+			return !scope.Matches(head.Repo, head.HeadRef)
 		})
 		if len(heads) == 0 {
 			return noBases(model.ReasonNoPullRequestOnBranches)
@@ -88,8 +89,39 @@ func (c *comparisonReader) learnPartBranches(checks []model.CheckBlock) {
 			branches = make(model.CheckBranchSet, len(check.BranchScope))
 			c.partBranches[check.IssueKey] = branches
 		}
-		maps.Copy(branches, check.BranchScope)
+		for branch := range check.BranchScope {
+			branches[c.canonicalCheckBranch(branch)] = struct{}{}
+		}
 	}
+}
+
+// canonicalCheckBranch names a qualified entry's repository as heads are stored, under the
+// current name of a renamed repository, lowercased as CheckBranchSet.Matches compares it.
+func (c *comparisonReader) canonicalCheckBranch(branch model.CheckBranch) model.CheckBranch {
+	if branch.Repo != "" {
+		branch.Repo = strings.ToLower(c.server.deps.Renames.Canonical(branch.Repo))
+	}
+	return branch
+}
+
+// canonicalBranchScope copies the parsed scope only if a repository was renamed.
+func (c *comparisonReader) canonicalBranchScope(scope model.CheckBranchSet) model.CheckBranchSet {
+	var renamed model.CheckBranchSet
+	for branch := range scope {
+		canonical := c.canonicalCheckBranch(branch)
+		if canonical == branch {
+			continue
+		}
+		if renamed == nil {
+			renamed = maps.Clone(scope)
+		}
+		delete(renamed, branch)
+		renamed[canonical] = struct{}{}
+	}
+	if renamed != nil {
+		return renamed
+	}
+	return scope
 }
 
 // comparisonKeyFor keeps part checks out of the whole-issue memo entry, including

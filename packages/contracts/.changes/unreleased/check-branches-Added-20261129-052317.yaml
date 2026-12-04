@@ -6,7 +6,8 @@ body: |-
   The Dispatch results contract adds `branches` to checks and adds `not_yet_due` and
   `no_pull_request_on_branches` to the comparison and standing reasons.
   Each `branches` entry is a branch name that matches in every repository of the issue, or
-  `<owner>/<repo>:<branch>` to match in just that repository.
+  `<owner>/<repo>:<branch>` to match in just that repository, under its new name if Dispatch records a rename.
+  A qualified entry cannot name a repository ending in `.git`, regardless of letter case.
   The standing answer still uses `yes`, `no`, or `unknown`. The tool descriptions explain branch scope
   and the `INVALID_CHECK_BRANCHES` document refusal. The v2 checks route's `compared_nothing`
   also lists `not_merged`, which the v1 results already gave, beside the two new reasons.

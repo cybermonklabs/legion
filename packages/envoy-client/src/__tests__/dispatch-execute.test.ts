@@ -9880,7 +9880,7 @@ describe("executeDispatchTool", () => {
         {
           ...base,
           block_id: "part",
-          branches: ["legion/ACME-1-p1", "legion/ACME-1-p2"],
+          branches: ["acme/widgets:legion/ACME-1-p1", "legion/ACME-1-p2"],
           compared_with: [],
           compared_nothing: "no_pull_request_on_branches",
           pass_stands: { answer: "no", reason: "no_pull_request_on_branches" },
@@ -9890,7 +9890,7 @@ describe("executeDispatchTool", () => {
     });
     expect(read.text.split("\n").filter((line) => line.startsWith("- "))).toEqual([
       "- whole (before_merge). Compared with nothing: the check names no branch and a part of the issue is open, so it is not yet due. A pass stands: no, as the check is not yet due.",
-      "- part (before_merge, branches legion/ACME-1-p1 legion/ACME-1-p2). Compared with nothing: no pull request of the issue is on a branch the check names. A pass stands: no, as no pull request of the issue is on its branches.",
+      "- part (before_merge, branches acme/widgets:legion/ACME-1-p1 legion/ACME-1-p2). Compared with nothing: no pull request matches the check's branches. A pass stands: no, as no pull request matches the check's branches.",
     ]);
   });
 
