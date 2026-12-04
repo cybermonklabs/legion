@@ -153,7 +153,7 @@ export default defineConfig({
     // beautiful-mermaid and ELK live only in the Mermaid worker's bundle
     // (features/refs/mermaid-render.worker.ts, 1,565,608 bytes), fetched once a body or a
     // document holds a mermaid block; Vite emits it as an asset and holds it to no chunk limit.
-    // The editor's lazy chunk (`lib-*.js`, 238,145 bytes) carries none of the renderer.
+    // The editor's lazy chunk (`lib-*.js`, 237,946 bytes) carries none of the renderer.
     chunkSizeWarningLimit: 1200,
     emptyOutDir: true,
   },

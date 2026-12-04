@@ -63,7 +63,7 @@ export interface BlockMark {
  * `blockArraysIn` is what makes it refuse a spec array that came out of an attribute object
  * (`suspiciousAttributes`), the guard a node's own `toDOM` is held to everywhere else.
  * prosemirror-model 1.25.11 declares only the first three in `dist/index.d.ts`, so the fourth is
- * passed through this one named type rather than at each call (sjawhar/legion#2519).
+ * passed through this one named type rather than at each call.
  */
 export type RenderSpecWithAttrs = (
   doc: Document,
@@ -168,11 +168,6 @@ function positionAt(
   return undefined;
 }
 
-interface WidgetPlacement {
-  position: number;
-  inline: boolean;
-}
-
 /** Where a widget is drawn: the position its offset names inside the block's text, or the start
  *  of the whole block where the block holds no text at all - a paragraph a change replaced by a
  *  rule or an image keeps none, and the words it lost are drawn before it rather than dropped.
@@ -183,17 +178,20 @@ function widgetPlacement(
   blocks: readonly TopLevelBlock[],
   widget: BlockWidget,
   runsOf: (blockIndex: number) => readonly TextRun[]
-): WidgetPlacement | undefined {
+): ResolvedWidget | undefined {
   const block = blocks[widget.blockIndex];
   if (widget.offset !== undefined) {
     if (block === undefined) return undefined;
     const runs = runsOf(widget.blockIndex);
-    if (runs.length === 0) return { inline: false, position: block.start };
+    if (runs.length === 0) return { widget, position: block.start, inline: false, atEnd: false };
     const position = positionAt(runs, widget.offset, "from");
-    return position === undefined ? undefined : { inline: true, position };
+    return position === undefined ? undefined : { widget, position, inline: true, runs };
   }
-  if (widget.blockIndex === blocks.length) return { inline: false, position: doc.content.size };
-  return block === undefined ? undefined : { inline: false, position: block.start };
+  if (widget.blockIndex === blocks.length) {
+    return { widget, position: doc.content.size, inline: false, atEnd: true };
+  }
+  if (block === undefined) return undefined;
+  return { widget, position: block.start, inline: false, atEnd: false };
 }
 
 interface ResolvedBlockClass {
@@ -204,20 +202,25 @@ interface ResolvedBlockClass {
 }
 
 interface ResolvedTextRange {
-  readonly blockIndex: number;
   readonly from: number;
   readonly to: number;
   readonly className: string;
   readonly runs: readonly TextRun[];
 }
 
-interface ResolvedWidget {
-  readonly widget: BlockWidget;
-  readonly position: number;
-  readonly inline: boolean;
-  readonly atEnd: boolean;
-  readonly runs?: readonly TextRun[];
-}
+type ResolvedWidget =
+  | {
+      readonly widget: BlockWidget;
+      readonly position: number;
+      readonly inline: false;
+      readonly atEnd: boolean;
+    }
+  | {
+      readonly widget: BlockWidget;
+      readonly position: number;
+      readonly inline: true;
+      readonly runs: readonly TextRun[];
+    };
 
 interface ResolvedChangeDecorations {
   readonly blockClasses: readonly ResolvedBlockClass[];
@@ -272,35 +275,13 @@ export function resolveChangeDecorations(
     const from = positionAt(runs, entry.range.from, "from");
     const to = positionAt(runs, entry.range.to, "to");
     if (from === undefined || to === undefined || from >= to) continue;
-    ranges.push({
-      blockIndex: entry.blockIndex,
-      from,
-      to,
-      className: entry.className,
-      runs,
-    });
+    ranges.push({ from, to, className: entry.className, runs });
   }
 
   const widgets: ResolvedWidget[] = [];
   for (const widget of decorations.widgets) {
-    const placement = widgetPlacement(doc, blocks, widget, runsOf);
-    if (placement === undefined) continue;
-    if (!placement.inline) {
-      widgets.push({
-        widget,
-        position: placement.position,
-        inline: false,
-        atEnd: widget.blockIndex === blocks.length,
-      });
-      continue;
-    }
-    widgets.push({
-      widget,
-      position: placement.position,
-      inline: true,
-      atEnd: false,
-      runs: runsOf(widget.blockIndex),
-    });
+    const resolved = widgetPlacement(doc, blocks, widget, runsOf);
+    if (resolved !== undefined) widgets.push(resolved);
   }
 
   return { blockClasses, ranges, widgets };
@@ -414,7 +395,10 @@ interface InlineWidgetEntry {
   widget: BlockWidget;
 }
 
-function displayWidgetElement(doc: Document, widget: BlockWidget, inline: boolean): HTMLElement {
+/** @internal Shared with `./editor-change-decorations.ts`. */
+export function widgetElement(doc: Document, widget: BlockWidget, inline: boolean): HTMLElement {
+  // A widget drawn inside a block's text stands among that text, where only an inline element
+  // belongs; one drawn before a whole block stands among the blocks.
   const element = doc.createElement(inline ? "span" : "div");
   element.className = widget.className;
   element.textContent = widget.text;
@@ -477,7 +461,7 @@ function applyTextNodeDecorations(
     const hereWidgets = widgetsAt.get(point);
     if (hereWidgets !== undefined) {
       for (const widget of hereWidgets) {
-        replacement.appendChild(displayWidgetElement(doc, widget, true));
+        replacement.appendChild(widgetElement(doc, widget, true));
       }
     }
     if (i + 1 >= points.length) break;
@@ -515,13 +499,6 @@ function applyChangeDecorations(
   decorations: ChangeDecorations
 ): void {
   const resolved = resolveChangeDecorations(pmDoc, decorations);
-  if (
-    resolved.blockClasses.length === 0 &&
-    resolved.ranges.length === 0 &&
-    resolved.widgets.length === 0
-  ) {
-    return;
-  }
 
   const segmentsByPos = new Map<number, InlineSegment[]>();
   const widgetsByPos = new Map<number, InlineWidgetEntry[]>();
@@ -558,7 +535,6 @@ function applyChangeDecorations(
       }
       continue;
     }
-    if (entry.runs === undefined) continue;
     const located = findRunForPosition(entry.runs, entry.position);
     if (located === undefined) continue;
     const list = widgetsByPos.get(located.run.position) ?? [];
@@ -582,11 +558,11 @@ function applyChangeDecorations(
     const host = topLevelHosts[blockIndex];
     if (host === undefined || host.parentNode === null) continue;
     for (const widget of widgets) {
-      host.parentNode.insertBefore(displayWidgetElement(domDoc, widget, false), host);
+      host.parentNode.insertBefore(widgetElement(domDoc, widget, false), host);
     }
   }
   for (const widget of blockWidgetsAtEnd) {
-    fragment.appendChild(displayWidgetElement(domDoc, widget, false));
+    fragment.appendChild(widgetElement(domDoc, widget, false));
   }
 }
 

@@ -3,9 +3,9 @@ import { type EditorState, Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import {
-  type BlockWidget,
   type ChangeDecorations,
   resolveChangeDecorations,
+  widgetElement,
 } from "./display-decorations";
 
 interface ChangeDecorationsState extends ChangeDecorations {
@@ -21,28 +21,9 @@ const noChangeDecorations: ChangeDecorationsState = {
   decorations: DecorationSet.empty,
 };
 
-function widgetElement(view: EditorView, widget: BlockWidget, inline: boolean): HTMLElement {
-  // A widget drawn inside a block's text stands among that text, where only an inline element
-  // belongs; one drawn before a whole block stands among the blocks.
-  const element = view.dom.ownerDocument.createElement(inline ? "span" : "div");
-  element.className = widget.className;
-  element.textContent = widget.text;
-  // The widget is drawn beside the document, not in it: a caret must not walk into it and a
-  // redraw must not read it back as content.
-  element.setAttribute("contenteditable", "false");
-  return element;
-}
-
-/** The set the entries draw over `doc`, resolved through `resolveChangeDecorations`. */
+/** The set the entries draw over `doc`. */
 function changeDecorations(doc: ProseMirrorNode, value: ChangeDecorations): DecorationSet {
   const resolved = resolveChangeDecorations(doc, value);
-  if (
-    resolved.blockClasses.length === 0 &&
-    resolved.ranges.length === 0 &&
-    resolved.widgets.length === 0
-  ) {
-    return DecorationSet.empty;
-  }
   const decorations: Decoration[] = [];
   for (const entry of resolved.blockClasses) {
     decorations.push(Decoration.node(entry.from, entry.to, { class: entry.className }));
@@ -52,10 +33,17 @@ function changeDecorations(doc: ProseMirrorNode, value: ChangeDecorations): Deco
   }
   for (const { widget, position, inline } of resolved.widgets) {
     decorations.push(
-      Decoration.widget(position, (view) => widgetElement(view, widget, inline), {
-        ignoreSelection: true,
-        side: -1,
-      })
+      Decoration.widget(
+        position,
+        (view) => {
+          const element = widgetElement(view.dom.ownerDocument, widget, inline);
+          // The widget is drawn beside the document, not in it: a caret must not walk into it and
+          // a redraw must not read it back as content.
+          element.setAttribute("contenteditable", "false");
+          return element;
+        },
+        { ignoreSelection: true, side: -1 }
+      )
     );
   }
   return DecorationSet.create(doc, decorations);
