@@ -1,0 +1,104 @@
+{
+  "key": "CORE-1",
+  "project": "CORE",
+  "number": 1,
+  "title": "Stored texts",
+  "status": "triage",
+  "priority": null,
+  "resolved_priority": null,
+  "priority_from": null,
+  "rank": "U",
+  "labels": [],
+  "parent": null,
+  "blocked_by": [],
+  "advances": [],
+  "advances_revision": 0,
+  "assignee": "alice",
+  "claim": null,
+  "components": {
+    "mode": "none",
+    "ids": [],
+    "unknown": [],
+    "reason": "**Hiring**, not code.",
+    "inherited_from": null
+  },
+  "external_links": [],
+  "route": null,
+  "repo": null,
+  "resolved_repo": null,
+  "due_date": null,
+  "created_by": { "kind": "user", "id": "alice", "proven": true },
+  "created_at": "2026-12-04T10:34:27.242452Z",
+  "updated_at": "2026-12-04T10:34:27.523048Z",
+  "closed_at": null,
+  "primary_artifact_id": "c04b4d1b-3559-4a68-94b0-4c4671071c46",
+  "verification_artifact_id": "",
+  "plan_artifact_id": "",
+  "decisions_artifact_id": "",
+  "last_seq": 10,
+  "artifacts": [
+    {
+      "id": "c04b4d1b-3559-4a68-94b0-4c4671071c46",
+      "issue_key": "CORE-1",
+      "project": "CORE",
+      "session_id": null,
+      "ref_key": "CORE-1/spec",
+      "slug": "spec",
+      "name": "spec.md",
+      "kind": "doc",
+      "primary": true,
+      "created_by": { "kind": "user", "id": "alice", "proven": true },
+      "created_at": "2026-12-04T10:34:27.248608Z",
+      "latest_version": 1,
+      "latest_version_at": "2026-12-04T10:34:27.242452Z",
+      "latest_version_size": 40,
+      "version_count": 1,
+      "approval": {
+        "state": "changes_requested",
+        "latest_version": 1,
+        "version": 1,
+        "by": { "kind": "user", "id": "alice", "proven": true },
+        "at": "2026-12-04T10:34:27.331652Z",
+        "seq": 2,
+        "reason": "Name the **rollback** path before this gate opens.",
+        "content_sha256": "05a4ec15591bb84b8b696d636f3aea7014792af22214e75fa4f601984cb94d1a",
+        "content_sha256_source": "insert",
+        "kind": "person",
+        "reason_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                { "type": "text", "text": "Name the " },
+                {
+                  "type": "text",
+                  "text": "rollback",
+                  "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+                },
+                { "type": "text", "text": " path before this gate opens." }
+              ]
+            }
+          ]
+        }
+      },
+      "unsettled": null
+    }
+  ],
+  "components_reason_tree": {
+    "type": "doc",
+    "content": [
+      {
+        "type": "paragraph",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hiring",
+            "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+          },
+          { "type": "text", "text": ", not code." }
+        ]
+      }
+    ]
+  }
+}
