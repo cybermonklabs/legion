@@ -69,9 +69,7 @@ person (`skill://legion-worker/references/findings.md`), which you send to the a
 
 ## Gates and children
 
-An open Dispatch child of another project holds the parent's first and later phases.
-That child is a root in its own project.
-Do not release or end it. Its own architect or a person moves it.
+An open child in another project, a root there, holds the parent's phases; its architect or a person moves it.
 
 Extend the issue's own primary document in place as the specification (never a second "spec"
 artifact), written as `skill://dispatch-writing-specs` says ("The outline" and "Rules for the
