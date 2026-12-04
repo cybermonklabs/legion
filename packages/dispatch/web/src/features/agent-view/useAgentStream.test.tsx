@@ -474,6 +474,69 @@ test("a turn received before the missing first replay stays on the older side of
   }
 });
 
+// R1 makes no exception for a view that does not know yet whether its first turn is the session's
+// first: while the session holds an older turn, the top says so and has a control that reaches it
+// (dispatch://LINUX-2507/comment/0fc4a260-afb3-4075-9d09-1ea73dfde2e3). Here the first replay
+// never arrived, t3 came live, and the reconnect replay starts at t5: t1 and t2 are older than t3.
+test("a view whose first replay never arrived shows the top line while older turns exist", async () => {
+  const pages = new Map<string, { earlier?: string; frames: AgentStreamFrame[] }>([
+    ["before t5", { earlier: "before t3", frames: [turn("t3", 3, 1), turn("t4", 4, 1)] }],
+    ["before t3", { frames: [turn("t1", 1, 1), turn("t2", 2, 1)] }],
+  ]);
+  const read = spyOn(api, "getAgentStreamHistory").mockImplementation(async (_session, before) => {
+    const page = pages.get(before);
+    if (page === undefined) throw new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER" });
+    return {
+      ...(page.earlier === undefined ? {} : { earlier: page.earlier }),
+      frames: page.frames,
+      kind: "history",
+      session_id: PLANNER,
+      v: 1,
+    };
+  });
+  try {
+    const { result } = renderStream(PLANNER);
+    const first = sockets.latest();
+    act(() => first.open());
+    responder(first, PLANNER, true);
+    liveFrame(first, PLANNER, turn("t3", 3, 3));
+    expect(result.current.replays).toBe(0);
+
+    act(() => first.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+    const second = sockets.latest();
+    act(() => second.open());
+    responder(second, PLANNER, true);
+    replay(second, PLANNER, {
+      earlier: "before t5",
+      frames: [turn("t5", 5, 5), turn("t6", 6, 6)],
+    });
+    expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["t3", "t5", "t6"]);
+    expect(result.current.history.control).toMatchObject({ disabled: false, kind: "page" });
+
+    for (let press = 0; press < 5 && result.current.history.control?.kind === "page"; press += 1) {
+      const shown = result.current.conversation.messages.length;
+      await act(() => pressEarlier(result.current));
+      const control = result.current.history.control;
+      // A press adds at least one turn or shows an error.
+      expect(
+        result.current.conversation.messages.length > shown ||
+          (control?.kind === "page" && control.error)
+      ).toBe(true);
+    }
+    expect(result.current.conversation.messages.map(({ id }) => id)).toEqual([
+      "t1",
+      "t2",
+      "t3",
+      "t4",
+      "t5",
+      "t6",
+    ]);
+    expect(result.current.history).toMatchObject({ control: undefined, gaps: [] });
+  } finally {
+    read.mockRestore();
+  }
+});
+
 // While the page is away, the session can write more than one replay holds, so the replay of the
 // reconnect starts after the newest turn the view kept. The turns between are still on the host:
 // the view keeps its turns and must still reach those, not draw the two runs as one conversation.
