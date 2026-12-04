@@ -39,9 +39,9 @@ const (
 	// entry's real accounting weight, so this process can build two complete cache fills.
 	documentReadBudgetForTest = 256 << 20
 	// marginEditAllowance is the most a margin filled to its bounds may add to the live heap a cold
-	// edit of its document holds (coldEditLiveHeap). Read that way on a 288-CPU host, two cold edits
-	// of one heaviest document, with a full margin and without, differed by -5 to +5 MiB over 42
-	// pairs; an injected defect holding 1,361,082 bytes of margin records 100 times (129.8 MiB) read
+	// edit of its document holds (tryLiveHeapAboveIdle). Read that way on a 288-CPU host, two cold
+	// edits of one heaviest document, with a full margin and without, differed by -5 to +5 MiB over
+	// 42 pairs; an injected defect holding 1,361,082 bytes of margin records 100 times (129.8 MiB) read
 	// +126 to +132 MiB, and 160 times (207.7 MiB) +206 to +213 MiB.
 	marginEditAllowance = 128 << 20
 )
@@ -74,6 +74,7 @@ func TestEveryUploadAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 						upload = server.upload(t, mode, memory.issue, markdown)
 						memory.waitForSettlement(t, upload)
 					})
+					server.kill(t)
 					requireAnswered(t, upload)
 					t.Logf("%s %s: %d, %d MiB above idle in %s", shape.name, mode, upload.status, peak>>20, upload.elapsed)
 					if peak > requestMemoryBound {
@@ -134,6 +135,7 @@ func TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound(t *testing
 	peak := reader.peakAboveIdle(t, func() {
 		reader.get(t, "/api/v1/artifacts/"+artifactID+"/text")
 	})
+	reader.kill(t)
 	t.Logf("%s: %d durable updates, cold text peak %d MiB above idle", shape.name, updates, peak>>20)
 	if peak > requestMemoryBound {
 		t.Errorf("cold text read of %s with %d updates held %d MiB above idle, want at most %d MiB", shape.name, updates, peak>>20, requestMemoryBound>>20)
@@ -246,6 +248,7 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	first := cache()
 	secondPeak := reader.peakAboveIdle(t, func() { read(artifactIDs[perFill:]) })
 	second := cache()
+	reader.kill(t)
 	t.Logf("cache eviction: weight %d MiB, %d documents/fill, budget %d MiB, idle %d MiB; first fill: %d entries of %d MiB, peak %d MiB above idle; second fill: %d entries of %d MiB, peak %d MiB above idle",
 		weight>>20, perFill, documentReadBudgetForTest>>20, reader.idle>>20, first.Entries, first.Bytes>>20, firstPeak>>20, second.Entries, second.Bytes>>20, secondPeak>>20)
 	for _, fill := range []struct {
@@ -302,6 +305,7 @@ func TestTwoUploadsAtOnceStayWithinTheMemoryBound(t *testing.T) {
 					memory.waitForSettlement(t, upload)
 				}
 			})
+			server.kill(t)
 			for _, upload := range uploads {
 				requireAnswered(t, upload)
 			}
@@ -395,6 +399,7 @@ func TestEveryQuoteAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 				peak := server.peakAboveIdle(t, func() {
 					answer = server.send(t, http.MethodPost, route.path(issue), "application/json", bytes.NewReader(body), http.Header{"X-Dispatch-User": {"alice"}})
 				})
+				server.kill(t)
 				var refusal struct{ Code, Error string }
 				if answer.status >= 500 || answer.status >= 400 && (json.Unmarshal(answer.body, &refusal) != nil || refusal.Code == "") {
 					t.Fatalf("%s answered %d %.300s, want a success or a 4xx naming its code", route.name, answer.status, answer.body)
@@ -518,8 +523,11 @@ func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 			if upload.status != http.StatusCreated {
 				t.Errorf("an upload of the document's own %d-byte text answered %d %.300s, want 201", len(text), upload.status, upload.body)
 			}
-			// Wait for the round trip's final upload to settle, not just for its HTTP response.
+			// The upload of the document's own text must settle before the server is killed.
+			// A pending settlement left after a 201 would mean the server took the text but
+			// could not finish the write.
 			memory.waitForSettlement(t, upload)
+			reader.kill(t)
 		})
 	}
 }
@@ -611,7 +619,7 @@ func TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testin
 			peak := cold.peakAboveIdle(t, func() {
 				answer = cold.edit(t, issue.PrimaryArtifactID, map[string]any{"op": "replace", "find": "sentinel", "with": "marker"})
 			})
-			cold.stop(t)
+			cold.kill(t)
 			t.Logf("%s: a one-word edit of the %d-byte document answered %d, %d MiB above idle: %.200s", route.name, len(text), answer.status, peak>>20, answer.body)
 			if answer.status != http.StatusOK {
 				t.Errorf("a one-word edit answered %d %.300s, want 200", answer.status, answer.body)
@@ -668,16 +676,17 @@ func TestAnAsksTextIsWeighedBeforeItIsRendered(t *testing.T) {
 			t.Errorf("refusing an option description of %s took %s, want at most 10s", description.name, elapsed)
 		}
 	}
+	server.kill(t)
 }
 
 // An answer is held on its ask's node, and while a process of another
 // build serves, whose pages read it from the block, settlement writes it back into a block that
-// returns to the document (docs' rollWindowAskAttributes), so this test registers one
-// (registerOtherBuild) and returning blocks cannot grow a document past what one upload may hold
-// on a real Dispatch process there either: forty answers of 32,000 characters, the most an answer
-// may hold (INFRA-370), each taken against a document their deleted blocks had left small, then all
-// forty blocks returned in one edit, leave the document within 1 MiB, the edit and its settlement
-// hold at most the bound, and so does each cold read of the document. An answer of 900,000
+// returns to the document (docs' rollWindowAskAttributes). This test registers an earlier build
+// on the writer's database and on each cold server's clone. Returning blocks cannot grow a
+// document past what one upload may hold there either: forty answers of 32,000 characters, the
+// most an answer may hold (INFRA-370), are taken against a document their deleted blocks had left
+// small. Returning all forty blocks in one edit leaves the document within 1 MiB. The edit, its
+// settlement and each cold read of the document hold at most the bound. An answer of 900,000
 // characters, which this test took before that bound, is refused with 400 CAP_EXCEEDED saying how
 // far over the bound it is, so no answer reaches a block longer than that. Before settlement
 // weighed what it writes back, twenty-four such answers left a 21.6 MB document whose cold text
@@ -878,7 +887,7 @@ func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.
 			group := atOnce(t)
 			var noMarginAnswer, fullMarginAnswer response
 			noMargin := &memoryWindow{
-				name: "no-margin edit", harness: noMarginDB, kind: liveHeapWindow,
+				name: "no-margin edit", harness: noMarginDB, kind: liveHeapWindow, kill: true,
 				during: func(p *memoryServer) error {
 					var err error
 					noMarginAnswer, err = p.tryEdit(artifactID, edit)
@@ -916,7 +925,7 @@ func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.
 			})
 			textDB, taken := margin.open(t)
 			text := &memoryWindow{
-				name: "text read", harness: textDB,
+				name: "text read", harness: textDB, kill: true,
 				during: func(p *memoryServer) error { return p.tryGet("/api/v1/artifacts/" + artifactID + "/text") },
 			}
 			group.start(text)
@@ -931,11 +940,11 @@ func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.
 			fourDB, _ := afterWebsocket.open(t)
 			fullMarginDB, _ := afterWebsocket.open(t)
 			four := &memoryWindow{
-				name: "four text reads", harness: fourDB,
+				name: "four text reads", harness: fourDB, kill: true,
 				during: func(p *memoryServer) error { return p.tryColdTextReads(artifactID, 4) },
 			}
 			fullMargin := &memoryWindow{
-				name: "full-margin edit", harness: fullMarginDB, kind: liveHeapWindow,
+				name: "full-margin edit", harness: fullMarginDB, kind: liveHeapWindow, kill: true,
 				during: func(p *memoryServer) error {
 					var err error
 					fullMarginAnswer, err = p.tryEdit(artifactID, edit)
@@ -1067,6 +1076,7 @@ func TestASpecOfFrontMatterAndTheMostHeadingsIsStored(t *testing.T) {
 	if text := server.text(t, issue.PrimaryArtifactID); !strings.HasPrefix(text, "---\ntitle: a spec\n---\n") || strings.Count(text, "# a\n") != 16_384 {
 		t.Fatalf("the spec reads back %d bytes opening %q, want its front matter and 16,384 headings", len(text), text[:min(len(text), 40)])
 	}
+	server.kill(t)
 }
 
 // Every block's path and every table's rows in one walk (pmdoc.BlockPathsAndTableRows, which a

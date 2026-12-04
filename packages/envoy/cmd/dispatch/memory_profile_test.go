@@ -180,7 +180,7 @@ func TestProfileTheColdEditOfTheHeaviestDocuments(t *testing.T) {
 		time.Sleep(2 * time.Second)
 		setPhase("final")
 		time.Sleep(time.Second)
-		server.stop(t)
+		server.kill(t)
 		t.Logf("PROFILED\t%s\tedit in %s\t%s", name, elapsed, dir)
 	}
 	for _, shape := range heaviestAdmittedShapes(t) {

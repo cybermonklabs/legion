@@ -47,21 +47,24 @@ import (
 // The real-process harness the memory tests (memory_test.go) drive Dispatch through: a test
 // binary that runs main as a Dispatch server on the shared test database (memoryTestServeEnv), the
 // server's resident memory read from /proc, and requests over HTTP and the document websocket.
-// These tests build only under the `memory` tag, which the dispatch-memory CI job sets: their
-// rows run past go test's default deadline, so the unit run of every Go package leaves them out.
+// These tests build only under the `memory` tag, which the dispatch-memory CI job sets. The
+// unit run leaves them out: that run once reached go test's default deadline with them included.
 //
-// The tests run at the same time (t.Parallel), each on a database of its own (newMemoryHarness,
-// memorySnapshot). What a test measures is one server process's own memory - its resident peak
-// above its own idle (peakAboveIdle) or the heap its own collector found live (liveHeapAboveIdle) -
-// which other processes do not move while the machine has memory to spare. Independent readings
-// in a row can run at the same time, each on a clone of the state it reads (memoryWindowGroup).
-// The two tests that measure this test process's own allocations (TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound
-// and TestTableRowsOfSpannedTablesShareOneSpanBudget) do not call t.Parallel, so go test runs them
-// before any parallel test starts, and so does TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound
-// after them (stored_memory_test.go), which builds the stored copies the parallel tests clone. At
-// most testlimits.MaxProcessesAtOnce servers run at once (dispatchSlots), the count the lane's
-// Postgres is sized for. A row that runs several servers at once reserves its most before its
-// first start (dispatchSlots.reserve), after opening shared templates.
+// Parallel rows that start servers open databases of their own (newMemoryHarness, memorySnapshot).
+// Each server reading is that process's resident peak above its own idle (peakAboveIdle) or
+// the heap its own collector found live (tryLiveHeapAboveIdle). Other processes do not move
+// those readings while the machine has memory to spare. A memoryWindowGroup lets independent
+// readings in a row run together, each on a clone of the state it reads.
+//
+// TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound and
+// TestTableRowsOfSpannedTablesShareOneSpanBudget run alone because they measure this test
+// process's allocations. TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound runs after them
+// and before the parallel tests resume, so its parallel rows build the stored copies first.
+// At most testlimits.MaxProcessesAtOnce servers run at once (dispatchSlots), the count the lane's
+// Postgres is sized for. A row opens every template another test can build before reserving its
+// most servers at once, and reserves before a start that runs beside another of its own. A
+// snapshot built before the reservation runs as the row's first process and gives its slot back
+// before the reservation.
 
 const memoryTestToken = "memory-test-token"
 const memoryTestSigningKey = "memory-test-signing-key"
@@ -327,8 +330,8 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 			}
 		})
 	}
-	// Registered after StartThen's own cleanup, so it runs first: the server is stopped with
-	// SIGTERM as a deploy stops it, and StartThen's kill finds it gone.
+	// Registered after StartThen's own cleanup, so it runs first and stops any server still
+	// running with SIGTERM. StartThen's kill finds it gone.
 	t.Cleanup(func() { server.stop(t) })
 	return server
 }
@@ -1249,8 +1252,8 @@ func (p *memoryServer) outputFrom(offset int) string {
 	return output[offset:]
 }
 
-// coldPeaks reads the written document while a websocket load builds the state for the four
-// reads and the edit. The load can settle a document, so only the single text read runs before it.
+// coldPeaks reads a clone of the writes beside a websocket load on a separate clone. The load
+// can settle the document, so the four reads and the edit each clone what it leaves.
 func coldPeaks(t *testing.T, name, run string, writes memoryTemplate[createdIssue], rollWindow bool) {
 	t.Helper()
 	textDB, issue := writes.open(t)

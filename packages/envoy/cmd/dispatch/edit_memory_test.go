@@ -10,8 +10,8 @@ import (
 
 // A one-word edit of the heaviest documents the element limit admits, and the settlement after it,
 // hold at most the bound above the idle memory of a server that has not loaded the document, on a
-// real Dispatch process (LEGION-504). Each document comes from a stored copy and is edited once,
-// on a fresh server of its own.
+// real Dispatch process (LEGION-504). Each parallel row edits its own clone of a stored copy
+// once, on a fresh server.
 //
 // The row failed at random in CI for two reasons, both of them repaired (INFRA-985). A measured
 // server could start while a document was owed a block index or a settlement, so the block-index
@@ -40,7 +40,7 @@ func TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBound(t *testing.T) 
 				}
 				memory.waitForSettled(t, artifactID)
 			})
-			server.stop(t)
+			server.kill(t)
 			t.Logf("%s: a cold one-word edit and its settlement, %d MiB above idle", shape.name, peak>>20)
 			if peak > requestMemoryBound {
 				t.Errorf("a cold one-word edit of %s held %d MiB above idle, want at most %d MiB", shape.name, peak>>20, requestMemoryBound>>20)

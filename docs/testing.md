@@ -764,15 +764,16 @@ the limit, as on a dev box whose `TMPDIR` is on a data disk.
 
 ## A test in a package whose tests run beside each other
 
-Every top-level test of these packages, in every build (a file behind `e2e`, `multiprocess` or
-another tag included, since it runs in some lane), calls `t.Parallel()` as its first statement, or
-says on its first line, in a `// Not parallel:` comment, why it cannot:
+Every top-level test of these packages, in every build unless the list names a build, calls
+`t.Parallel()` as its first statement, or says on its first line, in a `// Not parallel:`
+comment, why it cannot:
 
 - in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`, `internal/bus`,
   `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api`, `cmd/cipherd`
   and `internal/cipher/natscallout`, the agent-secrets client's `internal/cipherclient`, the
   agent-secrets helper's `internal/cipher/helper`, and the 20 smaller packages of "A test in
   Dispatch's smaller packages runs beside the others" below, with `internal/dispatch/refs`;
+- in `packages/envoy/cmd/dispatch`: the `memory` build;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
   `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
   `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
@@ -792,8 +793,24 @@ Each package checks itself: its `TestEveryTestCallsParallelOrSaysWhyNot` (`paral
 or the file that declares `TestMain` in seven daemon packages: `main_test.go`, and `workspace_test.go`
 in `internal/workspace`) calls `packages/envoy/testparallel`'s `Require`, which reads every
 `_test.go` file of the package and fails naming each test that breaks the rule, and how. The
-daemon module's packages call the same check, since that module requires this one. A package that
-comes to run its tests beside each other adds itself to the list above and that test.
+daemon module's packages call the same check, since that module requires this one. A package
+whose files of other builds do not keep the rule holds one build's files to it with `RequireTag`
+instead. `RequireTag` reads only the `_test.go` files whose `//go:build` line is that tag alone,
+which are the files `.github/scripts/go-tagged-tests.sh` selects for the tag's CI step. It fails
+naming each file whose constraint names the tag in another shape, since that script refuses such
+a file. A package that comes to run its tests beside each other adds itself to the list above and
+that test.
+
+`cmd/dispatch`'s `TestEveryMemoryTestCallsParallelOrSaysWhyNot` (`parallel_rule_memory_test.go`)
+calls `RequireTag` with the tag `memory`. That test is one of those files, so
+`.github/scripts/go-tagged-tests.sh` puts it in the memory Go step of `dispatch-memory`. Three
+top-level tests run alone: `TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound` and
+`TestTableRowsOfSpannedTablesShareOneSpanBudget` read the test process's `TotalAlloc`, which
+other tests would add to, and `TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound` builds
+the stored copies the parallel tests clone. A memory row opens every template another test can
+build before it reserves slots (`dispatchSlots.reserve`), so it waits for no other test to build
+a template while holding slots. It reserves the most processes its schedule runs at once before
+its first start that runs beside another of its own.
 
 ## A test in `internal/dispatch/api`, `internal/dispatch/docs` or the daemon's `internal/intake` runs beside the others
 

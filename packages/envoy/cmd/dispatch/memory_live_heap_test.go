@@ -15,14 +15,14 @@ import (
 // bounds a full margin's cost by: the most heap the server's collector found live while the edit
 // ran, above what a collection found live just before it.
 //
-// That test compares two cold edits of one document, with a full margin and without, and a full
-// margin adds a few MiB to what the edit holds, so the comparison needs a reading that moves by
-// less than that from run to run. Resident memory above idle (peakAboveIdle) does not: read above
-// an idle taken as /healthz first answered, with the boot's dead pg_query heap in it or not
-// (memoryHarness.start), the two edits differed by -257 to +256 MiB on a 288-CPU host, against the
-// test's 128 (INFRA-3904: rows read 132 and 150); read above an idle taken after a collection that
-// gives the free heap back to the system, they still differed by -21 to +24 MiB, from where the
-// collector's GOGC=25 margin fell and from pages the heap held free.
+// Both cold edits start from the same stored document, one with a full margin and one without.
+// A full margin adds a few MiB to what the edit holds, so the comparison needs a reading that
+// moves by less than that from run to run. Resident memory above idle (peakAboveIdle) does not:
+// read above an idle taken as /healthz first answered, with the boot's dead pg_query heap in
+// it or not (memoryHarness.start), the two edits differed by -257 to +256 MiB on a 288-CPU host,
+// against the test's 128 (INFRA-3904: rows read 132 and 150); read above an idle taken after a
+// collection that gives the free heap back to the system, they still differed by -21 to +24 MiB,
+// from where the collector's GOGC=25 margin fell and from pages the heap held free.
 //
 // Read by the collector instead, what counts is the objects the server can still reach, and not
 // pages that are resident but free. Each measured server runs every collection with the world
@@ -47,10 +47,10 @@ import (
 // line, and the next one takes gcsema to start), so all of them are there by the time the second
 // reports itself.
 
-// liveHeapServerEnv is the environment liveHeapAboveIdle reads a server under: collections with
-// the world stopped, one each time the heap grows 5% past what the last found live, and each
-// one's live heap on standard error. memoryHarness.start puts it after its own GOGC=25, so it
-// wins, and every server it starts collects on SIGUSR1 (collectOnSignal).
+// liveHeapServerEnv is the environment tryLiveHeapAboveIdle reads a server under: collections
+// with the world stopped, one each time the heap grows 5% past what the last found live, and each
+// one's live heap on standard error. memoryHarness.launch puts it after its own GOGC=25, so it
+// wins, and every server it launches collects on SIGUSR1 (collectOnSignal).
 var liveHeapServerEnv = []string{
 	"GOGC=5",
 	"GODEBUG=gctrace=1,gcstoptheworld=1",
@@ -83,21 +83,11 @@ func collections(output string) ([]collection, error) {
 	return found, nil
 }
 
-// liveHeapAboveIdle runs during on a server started under liveHeapServerEnv and reports the most
+// tryLiveHeapAboveIdle runs during on a server started under liveHeapServerEnv and reports the most
 // heap the server's collections found live while it ran, above what a collection found live just
 // before it. A collection the test asks for after during returns closes the window. Every
 // collection between the two must be read from the trace: one the trace lost would leave the most
 // live heap unknown, which fails the test rather than reading lower.
-func (p *memoryServer) liveHeapAboveIdle(t *testing.T, during func()) int64 {
-	t.Helper()
-	held, err := p.measureWindow(liveHeapWindow, func() error { during(); return nil }, nil)
-	if err != nil {
-		reportMemoryWindowError(t, "", err)
-		t.FailNow()
-	}
-	return held
-}
-
 func (p *memoryServer) tryLiveHeapAboveIdle(during func() error, onClose func()) (int64, error) {
 	idle, opened, err := p.tryCollect()
 	if err != nil {
@@ -143,22 +133,6 @@ func liveHeapFromTrace(idle, last collection, window string) (int64, error) {
 			idle.number+1, next-1, idle.number+1, last.number-1, gctraceLine, window)
 	}
 	return held - idle.live, nil
-}
-
-// coldEditLiveHeap is coldEdit read by the server's live heap (liveHeapAboveIdle) rather than its
-// resident memory: it sends edit to a document on a server that has not loaded it, fails the test
-// unless it is taken, and logs and returns the most heap the server held live above idle.
-func (h *memoryHarness) coldEditLiveHeap(t *testing.T, name, artifactID string, edit map[string]any) int64 {
-	t.Helper()
-	server := h.launch(t, liveHeapServerEnv...)
-	if err := server.awaitReady(t, nil); err != nil {
-		t.Fatal(err)
-	}
-	var answer response
-	held := server.liveHeapAboveIdle(t, func() { answer = server.edit(t, artifactID, edit) })
-	server.stop(t)
-	recordColdLiveEdit(t, name, answer, held)
-	return held
 }
 
 func recordColdLiveEdit(t *testing.T, name string, answer response, held int64) {
