@@ -1,9 +1,11 @@
+import { referenceReading, wordsAreAddress } from "@legion/contracts/dispatch-mentions";
 import type { DOMSerializer, Node as ProseMirrorNode } from "prosemirror-model";
 import {
   type ReactNode,
   type RefObject,
   useContext,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -22,15 +24,27 @@ import {
   type SoftBreaks,
 } from "./markdown-engine";
 import { drawMermaidDiagrams } from "./mermaid-diagrams";
+import { type InlineLink, inlineLinks, isPartyRoute } from "./party-references";
 import {
   collectReferenceAnchors,
   HeldReferenceNames,
   linkifyDispatchRefs,
+  linksReference,
+  namedWithoutPage,
   type ReferenceAnchor,
   type ReferenceLinking,
   RefLink,
 } from "./RefLink";
 import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./reference-host";
+import { useReferenceHref, useReferenceLabel, useReferenceTarget } from "./reference-target";
+import {
+  buildDispatchReference,
+  type DispatchReferenceRoute,
+  nodeRouteFromHref,
+  referenceHref,
+  referenceRouteFromHref,
+} from "./routes";
+import type { TextReferences } from "./useTextReferences";
 
 /** The anchor list of a body with no references: one shared value, so re-rendering such a body
  *  leaves the state untouched instead of committing a fresh empty array each time. */
@@ -39,6 +53,8 @@ const NO_ANCHORS: readonly ReferenceAnchor[] = [];
 const NO_PICTURES: readonly PictureAnchor[] = [];
 /** The same, for a body with no decision card to mount. */
 const NO_ASK_HOSTS: readonly AskBlockHost[] = [];
+/** The same, for a body that reads no name before the engine draws its links. */
+const NO_EARLY_READS: readonly ReactNode[] = [];
 
 /**
  * A host for each `ask` shell `paint` drew under `element` (`renderAskBlockShell`), paired in
@@ -265,9 +281,25 @@ export interface RenderedMarkdownOptions {
    *  every other body is. */
   paintInSlices?: PaintMarkdownInSlices;
   /** What the link pass may link in the painted text (`ReferenceLinking`): what the surface's
-   *  own reading of its source cites and what is known about it (`useTextReferences`). */
-  references: ReferenceLinking;
+   *  own reading of its source cites and what is known about it, and the readings it was found
+   *  in (`useTextReferences`), whose links' names are read before the engine draws them
+   *  (`earlyNameReads`). */
+  references: TextReferences;
+  /** Which links of `references.reading` the paint draws, and so which names are read before
+   *  the engine draws them (`EarlyNames`); `every`, by default. */
+  earlyNames?: EarlyNames;
 }
+
+/**
+ * Which of the links a body's own reading finds its paint draws, and so which of their names are
+ * read before the engine draws them (`earlyNameReads`): `every` one; only the `bare` ones, the
+ * references standing on their own, for a paint that draws every block after the first as its
+ * plain words (`MarkdownBody`'s inline variant), where a worded link in a later block is its
+ * words and reads nothing; or `none`, for a reading of a text other than `markdown`
+ * (`MarkdownBody`'s `referenceText`), whose references are a whole field's and whose places say
+ * nothing of what this element draws.
+ */
+export type EarlyNames = "every" | "bare" | "none";
 
 /** Every anchor a paint leaves for a portal: the reference anchors the link pass found, and each
  *  Dispatch picture's placeholder after `decorate` has run. */
@@ -338,6 +370,119 @@ function portalAnchors(
   };
 }
 
+/** What the link to one target reads (`RefLink`): the target's route, as the link pass reads
+ *  its address, and whether the link names it by its label (`useReferenceLabel`), which a link
+ *  whose words its author wrote does not. */
+interface LinkRead {
+  readonly labelled: boolean;
+  readonly route: DispatchReferenceRoute;
+}
+
+/** What the link `collectReferenceAnchors` makes of the inline link `link` of `markdown` reads,
+ *  by the rules it reads the link's href and words by, or undefined where it makes none: an
+ *  address that names nothing is its words, and so is one that opens no page of this dashboard,
+ *  unless it names a person by words that are not the author's own. */
+function inlineLinkRead(markdown: string, link: InlineLink): LinkRead | undefined {
+  const href = markdown.slice(link.addressStart, link.addressEnd);
+  const words = markdown.slice(link.open + 1, link.wordsEnd);
+  const route = wordsAreAddress(words, href)
+    ? referenceRouteFromHref(href)
+    : nodeRouteFromHref(href);
+  if (route === undefined) {
+    return undefined;
+  }
+  const reads = referenceReading({ address: href, party: isPartyRoute(route), words });
+  if (referenceHref(route) === undefined && (reads === "words" || !namedWithoutPage(route))) {
+    return undefined;
+  }
+  return { labelled: reads !== "words", route };
+}
+
+/** The opening fence of a container directive, from the start of a line past the quote markers
+ *  and list item markers it may stand in: three colons or more, then a name. */
+const DIRECTIVE_OPENER = /(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])[ \t]))*[ \t]*:{3,}[A-Za-z]/y;
+
+/** Whether the character at `at` of `markdown` stands on a container directive's opening line -
+ *  `:::ask{…}`, `:::callout{kind="warning" title="…"}` - which the engine reads as a typed block's
+ *  name and attributes rather than as the body's text: it draws some of them in a header of its
+ *  own and drops the rest, a forged server attribute among them. */
+function onDirectiveOpener(markdown: string, at: number): boolean {
+  DIRECTIVE_OPENER.lastIndex = markdown.lastIndexOf("\n", at - 1) + 1;
+  return DIRECTIVE_OPENER.test(markdown);
+}
+
+/**
+ * What every link of a body painted from `markdown` reads once the engine draws it, once for each
+ * target, found in the body's own reading of that same text (`references.reading`) by the link
+ * pass's own rules (`RefLink.tsx`), which decide wherever the reading and the paint could differ:
+ *
+ * - an address standing on its own outside code, which the link pass links where
+ *   `linksReference` says, and names by its label;
+ * - where `drawn` is `every`, the address of an inline link (`inlineLinks`), read as
+ *   `inlineLinkRead` says;
+ * - nothing a link's words or its title hold, since the link pass reads no text inside a link and
+ *   a title is drawn as no text, and nothing of a picture, which draws as the picture;
+ * - no address with a short id still unresolved, whose item is read under the whole id once the
+ *   reading names it;
+ * - nothing on a container directive's opening line (`onDirectiveOpener`): an address the
+ *   block's header draws is read by its link once the engine draws it, as before.
+ *
+ * Two links to one target read it once, named by its label where either link is: the answer is
+ * keyed by the target's reference.
+ */
+function earlyNameReads(
+  markdown: string,
+  { cited, reading }: TextReferences,
+  drawn: "every" | "bare"
+): ReadonlyMap<string, LinkRead> {
+  const found = new Map<string, LinkRead>();
+  let links: readonly InlineLink[] | undefined;
+  for (const reference of reading.references) {
+    if (
+      reference.form !== "address" ||
+      reference.inCode ||
+      reference.unresolved ||
+      reference.route === undefined ||
+      onDirectiveOpener(markdown, reference.start)
+    ) {
+      continue;
+    }
+    links ??= inlineLinks(markdown);
+    const link = links.find((one) => one.open < reference.start && reference.start < one.close);
+    let read: LinkRead | undefined;
+    if (link === undefined) {
+      read = linksReference(reference, cited)
+        ? { labelled: true, route: reference.route }
+        : undefined;
+    } else if (
+      drawn === "every" &&
+      !link.picture &&
+      link.addressStart <= reference.start &&
+      reference.end <= link.addressEnd
+    ) {
+      read = inlineLinkRead(markdown, link);
+    }
+    if (read === undefined) {
+      continue;
+    }
+    const key = buildDispatchReference(read.route);
+    if (found.get(key)?.labelled !== true) {
+      found.set(key, read);
+    }
+  }
+  return found;
+}
+
+/** The reads the link to one target makes once the engine draws it, made by the link's own hooks
+ *  (`RefLink`) under the same keys and options, so the link finds each answered or still out
+ *  and sends none of its own. It draws nothing. */
+function EarlyNameRead({ labelled, route }: LinkRead): ReactNode {
+  const target = useReferenceTarget(route, { text: false });
+  useReferenceLabel(labelled ? route : undefined, target, true);
+  useReferenceHref(route);
+  return null;
+}
+
 /** Told of an element the parse worker has just formatted. */
 type LatePaintListener = (element: HTMLElement) => void;
 
@@ -369,6 +514,10 @@ export function onMarkdownLatePaint(listener: LatePaintListener): () => void {
  * href rewritten to the SPA route and its text handed to a portal-mounted `RefLink` for the
  * resolved title, or, under a host that names every reference its words cite
  * (`HeldReferenceNames`), for the name that host holds.
+ * What each such link reads for its target is read before that, in the commit that mounts the
+ * element, from the body's own reading of its text (`earlyNameReads`, `EarlyNameRead`), so a
+ * late engine delays the names and adds no wave of reads; a host that names every reference
+ * reads none of them, and `earlyNames` says which links the paint draws.
  * `decorate` runs last, on the fallback text as on a painted element, so a plain lead it
  * prepends is never read as a reference; it leaves every anchor where the link pass put it. Each
  * Dispatch picture's placeholder is found after it, wherever the paint left one, and gets a
@@ -449,6 +598,7 @@ export function useRenderedMarkdown(
   {
     pictures = "block",
     decorate,
+    earlyNames = "every",
     onRendered,
     paintInSlices,
     rawHtml = "refuse",
@@ -461,6 +611,24 @@ export function useRenderedMarkdown(
   const Card = useContext(TextAskCard);
   const host = useReferenceHost();
   const held = useContext(HeldReferenceNames);
+  // The engine's chunk can arrive after the reads sent beside this body have answered, and a link
+  // that waited for it to draw would send its target's read only then, a wave of reads of its
+  // own. A read that needs no other read's answer goes out in the same draw as the reads beside
+  // it, so each link's reads are made here, in the commit that mounts the element, from the text
+  // the page already holds, and a late chunk delays the names without adding a wave. A host that
+  // names every reference (`HeldReferenceNames`) reads no target for its links, and so none here.
+  const earlyReads = useMemo(
+    () =>
+      held !== undefined || earlyNames === "none"
+        ? NO_EARLY_READS
+        : Array.from(
+            earlyNameReads(markdown, references, earlyNames),
+            ([reference, { labelled, route }]) => (
+              <EarlyNameRead key={`name:${reference}`} labelled={labelled} route={route} />
+            )
+          ),
+    [earlyNames, held, markdown, references]
+  );
   const [referenceAnchors, setReferenceAnchors] = useState<readonly ReferenceAnchor[]>(NO_ANCHORS);
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
@@ -722,6 +890,7 @@ export function useRenderedMarkdown(
     isFallback,
     isPending,
     portals: [
+      ...earlyReads,
       ...referenceAnchors.map(
         ({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>
           createPortal(

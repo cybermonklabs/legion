@@ -416,13 +416,15 @@ function linkPassReads(node: Node, root: Node): boolean {
 
 /** Whether a reference that opens no page of this dashboard is still drawn by name: a person,
  *  whom no page shows yet, reads as their login wherever Dispatch knows it, with no link (R5).
- *  Its element is a `<span>` (`collectReferenceAnchors`), never a link. */
-function namedWithoutPage(route: DispatchReferenceRoute): boolean {
+ *  Its element is a `<span>` (`collectReferenceAnchors`), never a link. The names a body reads
+ *  before the engine draws its links hold to the same rule (`useRenderedMarkdown`). */
+export function namedWithoutPage(route: DispatchReferenceRoute): boolean {
   return route.kind === "person";
 }
 
-/** Whether the link pass links `reference`: the one filter both its passes read. */
-function linksReference(reference: TextReference, cited: ReadonlySet<string>): boolean {
+/** Whether the link pass links `reference`: the one filter both its passes read, and the names a
+ *  body reads before the engine draws its links (`useRenderedMarkdown`). */
+export function linksReference(reference: TextReference, cited: ReadonlySet<string>): boolean {
   return (
     reference.reference !== undefined &&
     cited.has(reference.reference) &&
