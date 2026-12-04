@@ -2199,10 +2199,13 @@ func ClaimWriteRefusedNotice(issue string, fact intake.ClaimWriteRefused) texts.
 // The report's cause chooses the record's cause and the pod's reading it names: the kernel's
 // (texts.KillKernel) for shimwire.MemoryKillCauseKernel, a command of the role's; the kernel's for
 // one of the processes that run the role's session (texts.KillKernelProtected) for
-// shimwire.MemoryKillCauseKernelProtected, each beside the pod's memory counter; and the guard's
+// shimwire.MemoryKillCauseKernelProtected, each beside the pod's memory counter; the guard's of the
+// role's own agent (texts.KillGuardAgent) for shimwire.MemoryKillCauseGuardAgent; and the guard's
 // (texts.KillGuard) for shimwire.MemoryKillCauseGuard, the only other cause the launcher session
-// lets through (shimwire.LauncherMemoryKill.Validate), beside the pod's anonymous memory reading.
-// The line logged names the cause.
+// lets through (shimwire.LauncherMemoryKill.Validate), each of the guard's two beside the pod's
+// anonymous memory reading. The line logged names the cause. The message is all this handler
+// does: the agent's end ends the role's generation, and the role starts again in its own session
+// through that generation's exit (supervise's died), as for any exit of a role's process.
 //
 // An issue the daemon does not record has no role of the workflow's to tell, so the fact is
 // logged and dropped.
@@ -2224,6 +2227,8 @@ func (e *Engine) memoryGuardKill(ctx context.Context, tx pgx.Tx, fact intake.Mem
 		told = "workflow: the role whose process the pod's kernel stopped is told why"
 	case texts.KillKernelProtected:
 		told = "workflow: the role whose session's own process the pod's kernel stopped is told why"
+	case texts.KillGuardAgent:
+		told = "workflow: the role whose agent the memory guard stopped is told why"
 	}
 	slot, _ := fact.Token.Slot()
 	reader := claim.Role(slot)
@@ -2257,15 +2262,19 @@ func MemoryKillMessage(issue string, report shimwire.LauncherMemoryKill) texts.M
 // memory reading that cause names in bytes: the kernel's (texts.KillKernel) for
 // shimwire.MemoryKillCauseKernel, a command, and the kernel's for one of the processes that run
 // the session (texts.KillKernelProtected) for shimwire.MemoryKillCauseKernelProtected, each with
-// the pod's memory counter; and the guard's (texts.KillGuard) for shimwire.MemoryKillCauseGuard,
-// the only other cause the launcher session lets through (shimwire.LauncherMemoryKill.Validate),
-// with the pod's anonymous memory reading.
+// the pod's memory counter; the guard's of the role's own agent (texts.KillGuardAgent) for
+// shimwire.MemoryKillCauseGuardAgent; and the guard's (texts.KillGuard) for
+// shimwire.MemoryKillCauseGuard, the only other cause the launcher session lets through
+// (shimwire.LauncherMemoryKill.Validate), each of the guard's two with the pod's anonymous memory
+// reading.
 func memoryKillCause(report shimwire.LauncherMemoryKill) (string, uint64) {
 	switch report.Cause {
 	case shimwire.MemoryKillCauseKernel:
 		return texts.KillKernel, report.CounterBytes
 	case shimwire.MemoryKillCauseKernelProtected:
 		return texts.KillKernelProtected, report.CounterBytes
+	case shimwire.MemoryKillCauseGuardAgent:
+		return texts.KillGuardAgent, report.ReadingBytes
 	}
 	return texts.KillGuard, report.ReadingBytes
 }
@@ -2280,10 +2289,12 @@ func memoryKillCause(report shimwire.LauncherMemoryKill) (string, uint64) {
 //
 // The report's cause chooses the notice's cause and the pod's reading it names, as
 // memoryGuardKill's does (memoryKillCause). The controller's pod in gVisor runs the guard, whose
-// reports carry no cause; the controller's pod in a microVM runs the guest watch over the
-// launcher's controllerClassifier in its place, and reports the kernel's kills with their causes,
-// where the daemon's acknowledgement carried KernelKills (runtime/sandbox's launcherHelloAck sets
-// it on the controller's). So texts.KillKernel answers shimwire.MemoryKillCauseKernel, a command
+// reports carry no cause: the daemon's acknowledgement to the controller's launcher carries no
+// AgentKills, so its guard ends no agent (shimwire.MemoryKillCauseGuardAgent). The controller's
+// pod in a microVM runs the guest watch over the launcher's controllerClassifier in its place, and
+// reports the kernel's kills with their causes, where the daemon's acknowledgement carried
+// KernelKills (runtime/sandbox's launcherHelloAck sets it on the controller's). So
+// texts.KillKernel answers shimwire.MemoryKillCauseKernel, a command
 // of the controller's; texts.KillKernelProtected answers shimwire.MemoryKillCauseKernelProtected,
 // one of the processes that run the controller's session; and texts.KillGuard answers
 // shimwire.MemoryKillCauseGuard. The line logged names the cause.

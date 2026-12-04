@@ -543,6 +543,21 @@ var goldenSteps = []goldenStep{
 	{texts.MemoryKill, "%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. ", "architect"},
 	{texts.MemoryKill, "%s (pid %d) held %s when the pod's memory read %s of its %s limit. ", "planner, implementer, tester, reviewer, merger"},
 	{texts.MemoryKill, "%s (pid %d) held %s when the pod's memory read %s of its %s limit. ", "architect"},
+	// An earlier release's note of a role's agent that the memory guard stopped
+	// (workflow/engine.go:guardAgentKillNote, with memoryKillRelaunch), whose cause the record names
+	// as guard-agent; its sizes are the held sentence above, and its last sentence the heavy work's.
+	{texts.MemoryKill, "The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: ", "planner, implementer, tester, reviewer, merger"},
+	{texts.MemoryKill, "The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: ", "architect"},
+	{texts.MemoryKill, "Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, " +
+		"and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. ", "planner, implementer, tester, reviewer, merger"},
+	{texts.MemoryKill, "Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, " +
+		"and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. ", "architect"},
+	{texts.MemoryKill, "Your turn ended with your agent, and so did every other process of your role. ", "planner, implementer, tester, reviewer, merger"},
+	{texts.MemoryKill, "Your turn ended with your agent, and so did every other process of your role. ", "architect"},
+	{texts.MemoryKill, "The daemon then starts the same session again and sends again any task that the turn was running. " +
+		"It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. ", "planner, implementer, tester, reviewer, merger"},
+	{texts.MemoryKill, "The daemon then starts the same session again and sends again any task that the turn was running. " +
+		"It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. ", "architect"},
 	{texts.HookPrompt, " Moves back this hook counts: %d.", "planner, implementer, tester, reviewer, merger"},
 	{texts.MergeForwardAsk, ", and a second read of GitHub confirmed it.", "implementer, merger"},
 	{texts.MergeForwardAsk, "The next step of the issue is the merge, and GitHub cannot merge a head that conflicts with its base.", "implementer, merger"},

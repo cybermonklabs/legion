@@ -556,7 +556,7 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: goldenStatusKeys},
 	{kind: texts.ApprovedRoundStuck, from: "workflow/review.go:tellStuckMergeState, headChecks, shownAs (each check run of the head GitHub skipped, named skipped)",
 		keys: goldenSkippedKeys},
-	{kind: texts.MemoryKill, from: "workflow/engine.go:memoryGuardNote, kernelKillNote (the process, its pid)",
+	{kind: texts.MemoryKill, from: "workflow/engine.go:memoryGuardNote, kernelKillNote, guardAgentKillNote (the process, its pid)",
 		keys: []string{"issue", "cause", "process", "pid"}},
 	{kind: texts.MergeForwardAsk, variants: []string{"ask"}, from: "record/outbox.go:MergeForwardMessage.Message (the pull request, the head, the base, the phase it stays in, why)",
 		keys: []string{"issue", "pull_request", "head", "conflicts_with", "phase", "why"}},

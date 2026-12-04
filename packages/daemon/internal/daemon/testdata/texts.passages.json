@@ -5881,6 +5881,216 @@
       "quote": "With `cause: kernel` or `cause: kernel-protected`, `pod_memory` is the pod's memory counter when the kernel stopped the process."
     },
     {
+      "kind": "memory-kill",
+      "sentence": "The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: ",
+      "reader": "planner",
+      "file": "roles/mechanics/headless.md",
+      "quote": "With `cause: guard-agent`, the launcher's memory guard stopped your agent itself with SIGKILL because the pod stayed near its memory limit"
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: ",
+      "reader": "implementer",
+      "file": "roles/mechanics/headless.md",
+      "quote": "With `cause: guard-agent`, the launcher's memory guard stopped your agent itself with SIGKILL because the pod stayed near its memory limit"
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: ",
+      "reader": "tester",
+      "file": "roles/mechanics/headless.md",
+      "quote": "With `cause: guard-agent`, the launcher's memory guard stopped your agent itself with SIGKILL because the pod stayed near its memory limit"
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: ",
+      "reader": "reviewer",
+      "file": "roles/mechanics/headless.md",
+      "quote": "With `cause: guard-agent`, the launcher's memory guard stopped your agent itself with SIGKILL because the pod stayed near its memory limit"
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: ",
+      "reader": "merger",
+      "file": "roles/mechanics/headless.md",
+      "quote": "With `cause: guard-agent`, the launcher's memory guard stopped your agent itself with SIGKILL because the pod stayed near its memory limit"
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: ",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "With `cause: guard-agent`, the launcher's memory guard stopped your agent itself with SIGKILL because the pod stayed near its memory limit"
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. ",
+      "reader": "planner",
+      "file": "roles/mechanics/headless.md",
+      "quote": "and both sizes are anonymous memory, as with `cause: guard`."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. ",
+      "reader": "implementer",
+      "file": "roles/mechanics/headless.md",
+      "quote": "and both sizes are anonymous memory, as with `cause: guard`."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. ",
+      "reader": "tester",
+      "file": "roles/mechanics/headless.md",
+      "quote": "and both sizes are anonymous memory, as with `cause: guard`."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. ",
+      "reader": "reviewer",
+      "file": "roles/mechanics/headless.md",
+      "quote": "and both sizes are anonymous memory, as with `cause: guard`."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. ",
+      "reader": "merger",
+      "file": "roles/mechanics/headless.md",
+      "quote": "and both sizes are anonymous memory, as with `cause: guard`."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. ",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "and both sizes are anonymous memory, as with `cause: guard`."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. ",
+      "reader": "planner",
+      "file": "roles/mechanics/headless.md",
+      "quote": "Your agent had grown by the guard's floor (`floor_percent` of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. ",
+      "reader": "implementer",
+      "file": "roles/mechanics/headless.md",
+      "quote": "Your agent had grown by the guard's floor (`floor_percent` of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. ",
+      "reader": "tester",
+      "file": "roles/mechanics/headless.md",
+      "quote": "Your agent had grown by the guard's floor (`floor_percent` of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. ",
+      "reader": "reviewer",
+      "file": "roles/mechanics/headless.md",
+      "quote": "Your agent had grown by the guard's floor (`floor_percent` of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. ",
+      "reader": "merger",
+      "file": "roles/mechanics/headless.md",
+      "quote": "Your agent had grown by the guard's floor (`floor_percent` of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. ",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "Your agent had grown by the guard's floor (`floor_percent` of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your turn ended with your agent, and so did every other process of your role. ",
+      "reader": "planner",
+      "file": "roles/mechanics/headless.md",
+      "quote": "Your turn ended with your agent, and so did every other process of your role."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your turn ended with your agent, and so did every other process of your role. ",
+      "reader": "implementer",
+      "file": "roles/mechanics/headless.md",
+      "quote": "Your turn ended with your agent, and so did every other process of your role."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your turn ended with your agent, and so did every other process of your role. ",
+      "reader": "tester",
+      "file": "roles/mechanics/headless.md",
+      "quote": "Your turn ended with your agent, and so did every other process of your role."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your turn ended with your agent, and so did every other process of your role. ",
+      "reader": "reviewer",
+      "file": "roles/mechanics/headless.md",
+      "quote": "Your turn ended with your agent, and so did every other process of your role."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your turn ended with your agent, and so did every other process of your role. ",
+      "reader": "merger",
+      "file": "roles/mechanics/headless.md",
+      "quote": "Your turn ended with your agent, and so did every other process of your role."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "Your turn ended with your agent, and so did every other process of your role. ",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "Your turn ended with your agent, and so did every other process of your role."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The daemon then starts the same session again and sends again any task that the turn was running. It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. ",
+      "reader": "planner",
+      "file": "roles/mechanics/headless.md",
+      "quote": "The daemon then starts the same session again and sends again any task that the turn was running; it counts the exit as a failed launch, and at the limit of failed launches it fails your claim instead."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The daemon then starts the same session again and sends again any task that the turn was running. It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. ",
+      "reader": "implementer",
+      "file": "roles/mechanics/headless.md",
+      "quote": "The daemon then starts the same session again and sends again any task that the turn was running; it counts the exit as a failed launch, and at the limit of failed launches it fails your claim instead."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The daemon then starts the same session again and sends again any task that the turn was running. It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. ",
+      "reader": "tester",
+      "file": "roles/mechanics/headless.md",
+      "quote": "The daemon then starts the same session again and sends again any task that the turn was running; it counts the exit as a failed launch, and at the limit of failed launches it fails your claim instead."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The daemon then starts the same session again and sends again any task that the turn was running. It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. ",
+      "reader": "reviewer",
+      "file": "roles/mechanics/headless.md",
+      "quote": "The daemon then starts the same session again and sends again any task that the turn was running; it counts the exit as a failed launch, and at the limit of failed launches it fails your claim instead."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The daemon then starts the same session again and sends again any task that the turn was running. It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. ",
+      "reader": "merger",
+      "file": "roles/mechanics/headless.md",
+      "quote": "The daemon then starts the same session again and sends again any task that the turn was running; it counts the exit as a failed launch, and at the limit of failed launches it fails your claim instead."
+    },
+    {
+      "kind": "memory-kill",
+      "sentence": "The daemon then starts the same session again and sends again any task that the turn was running. It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. ",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "The daemon then starts the same session again and sends again any task that the turn was running; it counts the exit as a failed launch, and at the limit of failed launches it fails your claim instead."
+    },
+    {
       "kind": "hook-prompt",
       "sentence": " Moves back this hook counts: %d.",
       "reader": "planner",

@@ -16308,6 +16308,48 @@
     },
     {
       "kind": "memory-kill",
+      "variant": "guard-agent",
+      "sample": 1,
+      "reader": "implementer",
+      "form": "role-message",
+      "urgency": "med",
+      "issue": "ALPHA-1260",
+      "summary": "memory-kill on ALPHA-1260",
+      "payload": {
+        "kind": "memory-kill",
+        "issue": "ALPHA-1260",
+        "cause": "guard-agent",
+        "process": "node-tjyz ",
+        "pid": 4001,
+        "size": "4.00 GiB",
+        "pod_memory": "7.00 GiB",
+        "limit": "8.00 GiB",
+        "heavy_work_runs": "where_deployment_instructions_say"
+      }
+    },
+    {
+      "kind": "memory-kill",
+      "variant": "guard-agent",
+      "sample": 2,
+      "reader": "architect",
+      "form": "role-message",
+      "urgency": "med",
+      "issue": "BRAVO-2260",
+      "summary": "memory-kill on BRAVO-2260",
+      "payload": {
+        "kind": "memory-kill",
+        "issue": "BRAVO-2260",
+        "cause": "guard-agent",
+        "process": "node-uiini",
+        "pid": 4002,
+        "size": "5.00 GiB",
+        "pod_memory": "8.00 GiB",
+        "limit": "8.00 GiB",
+        "heavy_work_runs": "where_deployment_instructions_say"
+      }
+    },
+    {
+      "kind": "memory-kill",
       "variant": "kernel",
       "sample": 1,
       "reader": "implementer",

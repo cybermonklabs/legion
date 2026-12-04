@@ -98,9 +98,11 @@ type ApprovedRoundStuckRecord struct {
 }
 
 // The words of what stopped a process for memory (MemoryKillRecord.Cause,
-// MemoryGuardKillRecord.Cause).
+// MemoryGuardKillRecord.Cause). KillGuardAgent is the memory guard's end of a role's own agent
+// (shimwire.MemoryKillCauseGuardAgent), which only an issue pod's guard makes.
 const (
 	KillGuard           = "guard"
+	KillGuardAgent      = "guard-agent"
 	KillKernel          = "kernel"
 	KillKernelProtected = "kernel-protected"
 )

@@ -1073,9 +1073,11 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 				"merge_state", string(stuck.MergeState), "list_passed", texts.ListPassed(r.repo, stuck.Number)))))
 	}
 
-	// memory-kill: the guard's kill, the kernel's kill of a command, and the kernel's kill of a
-	// process that runs the role's session; each says where heavy work runs.
-	for _, cause := range []shimwire.MemoryKillCause{shimwire.MemoryKillCauseGuard, shimwire.MemoryKillCauseKernel, shimwire.MemoryKillCauseKernelProtected} {
+	// memory-kill: the guard's kill, the kernel's kill of a command, the kernel's kill of a
+	// process that runs the role's session, and the guard's end of the role's own agent; each says
+	// where heavy work runs.
+	for _, cause := range []shimwire.MemoryKillCause{shimwire.MemoryKillCauseGuard, shimwire.MemoryKillCauseKernel, shimwire.MemoryKillCauseKernelProtected,
+		shimwire.MemoryKillCauseGuardAgent} {
 		report := shimwire.LauncherMemoryKill{PID: 4000 + r.n, Executable: "node-" + r.words("kill/exe", 5), SizeBytes: uint64(3+r.n) << 30,
 			ReadingBytes: uint64(6+r.n) << 30, CounterBytes: uint64(7+r.n) << 30, LimitBytes: 8 << 30, Cause: cause}
 		variant, word := "guard", texts.KillGuard
@@ -1084,6 +1086,8 @@ func (b *goldenBuild) roleMessages(r goldenRendering) {
 			variant, word = "kernel", texts.KillKernel
 		case shimwire.MemoryKillCauseKernelProtected:
 			variant, word = "kernel-protected", texts.KillKernelProtected
+		case shimwire.MemoryKillCauseGuardAgent:
+			variant, word = "guard-agent", texts.KillGuardAgent
 		}
 		reader := []claim.Role{claim.RoleImplementer, claim.RoleArchitect}[r.n-1]
 		b.roleMessage(r, variant, reader, issue, workflow.MemoryKillMessage(issue, report), texts.UrgencyOf(texts.MemoryKill, reader, texts.Variant{}),
