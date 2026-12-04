@@ -23,9 +23,9 @@
 // run as `bun packages/envoy-client/bin/dispatch.ts`, its corpus read from the working tree.
 //
 // Its own build tag and its own CI job, dispatch-two-builds in .github/workflows/ci.yaml, for the
-// reason the multiprocess suite has its own: a row waits for durable hand-overs and settings
-// polls, tens of seconds each. That job builds the previous release and the first-rollout release
-// with build-dispatch-build.sh, caches each build by its commit, and runs this suite against them.
+// reason the multiprocess suite has its own: a row waits for durable hand-overs, tens of seconds
+// each. That job builds the previous release and the first-rollout release with
+// build-dispatch-build.sh, caches each build by its commit, and runs this suite against them.
 //
 // The rows run beside each other within the package's process slots (dispatchSlots). Each row
 // calls t.Parallel() and then, before any helper, reserves the processes it runs at once
