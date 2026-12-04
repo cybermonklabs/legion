@@ -1039,11 +1039,14 @@ bucket refuses, answer the registration `503` with `Retry-After: 1`
 (`session.ErrPrincipalUnrecorded`) with nothing of it admitted.
 A listener whose known-session bucket is not open can read and write no record until its store
 opens the bucket; the first attempt waits at most 2 s.
-While the server refuses the bucket's grant, the store waits ten minutes between attempts
-(`bus.CopiedBucketNoGrantBackoff`, shared with the keeper).
+When the server refuses the grant, the store waits out the shared ten-minute backoff
+(`bus.CopiedBucketNoGrantBackoff`), even across a NATS reconnect.
 For a missing bucket or an unanswered open under a working grant, it retries after 1 s,
 doubling the wait to at most 5 minutes.
-It probes at once after a NATS reconnect and can pick up a new grant without restarting.
+A reconnect wakes the retry immediately if there is no active grant backoff; it moves an open
+watcher at once.
+When the self-health monitor finds a bucket the store last found missing, it calls `BucketPresent`
+to wake the retry without waiting for its timer.
 Until the bucket opens, the listener admits each registration, heartbeats included, with no
 principal recorded, answers it with a warning that says so, and logs that at most once a minute;
 it refuses every claim's handover.

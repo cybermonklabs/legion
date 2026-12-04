@@ -22,7 +22,7 @@ import (
 // is gone it is answered the 503 a failed delivery gets (webhook.failureOutcome), which GitHub
 // redelivers and Dispatch's redelivery sweep asks for again, and /healthz names the bucket as 200
 // "degraded". The control is the same delivery of another pull request before the bucket is
-// deleted: 200. A listener that created the bucket again for the write, as the one at main did,
+// deleted: 200. A listener that creates the bucket again for the write
 // answers it 200 and leaves the bucket there, which this row's bucket checks refuse; one that
 // swallowed the failed write answers 200 too.
 func TestAWriteThatNeedsTheCIStateBucketAnswers503WhileItIsMissing(t *testing.T) {

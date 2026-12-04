@@ -31,9 +31,9 @@ operator creates them with [`envoy-infra buckets`](#envoy-infra-buckets), the on
 does. A listener that finds one missing fails closed, but for `envoy_known_sessions`, which it
 serves without (the last bullet):
 
-- a start waits for each missing bucket with every route answering 503, and a read of any bucket
-  that fails holds that turn and is made again on the next, so a read the hub did not answer in
-  time never lets the start go with a bucket missing;
+- a start waits for each missing required bucket with every route answering 503.
+  A read the grant refuses waits out the shared backoff before the listener asks again.
+  A read that fails for another reason holds that turn and is made again on the next;
 - a running listener answers 503 to every write that needs a missing bucket, and serves reads from
   its last copy for at most the copy's stale bound, two minutes for these buckets
   (`internal/kvwatch/serving.go`), after which they answer 503 too;
@@ -3572,9 +3572,14 @@ last held and `/healthz` answers 200 `degraded`), `<N>-stream-subject-dropped` (
 dropped another deployment's overlapping stream subject), `<N>-durable-refused` (a start that
 refused its durable consumer, or whose NATS grant refused the durable's read, create or update),
 `<N>-subscribe-exhausted` (a start that gave up binding its durable subscription) and
-`<N>-bucket-missing` (a KV bucket the listener copies is missing, logged every 30 seconds while it
-stays missing, so the alarm holds until the operator recreates it with
-[`envoy-infra buckets`](#envoy-infra-buckets)). `<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
+`<N>-bucket-missing` (a missing required copied bucket is logged every 30 seconds, so the alarm
+holds until the operator recreates it with [`envoy-infra buckets`](#envoy-infra-buckets)).
+For `envoy_known_sessions`, a WARN is logged once per start:
+`listener KV bucket is missing; the listener serves without it ...` if it is lost while the
+listener runs, or `the known-session bucket is not open ...` with `bucket is missing` in `error`
+if it is missing at startup.
+That WARN raises the alarm for one five-minute period; it clears even while the bucket stays missing.
+`<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
 first failure or refusal in each listener task: a later one of the same delivery, such as each of
 the redeliveries Dispatch's sweep asks for over 72 hours, is logged
 `redelivery <delivery>: <action> refused` (or `failed`), which no filter counts, so one delivery
@@ -4897,12 +4902,17 @@ It publishes to:
   opens that bucket as it finds it); neither writes fewer copies than it found. A grant without
   it ends that raise at once with the server's refusal,
   `raise KV_<bucket>: ENVOY_NATS_REPLICAS=<n>: bus: NATS denied the publish to "$JS.API.STREAM.UPDATE.KV_<bucket>": ...`:
-  a start stops on it, and the keeper logs it once at WARN,
-  `envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff`,
-  and asks about that bucket again once every ten minutes rather than every pass, as it does for
-  a grant without the bucket's info. A listener whose grant
-  lacks `legion_agents`, one whose image is newer than the release that applied its grant, serves
-  everything else and answers 503 on the registry routes (`/v1/legion/agents`) while it retries
+  a start stops on it. The keeper, startup wait, self-health monitor and known-session store
+  share one ten-minute no-grant backoff (`bus.CopiedBucketNoGrantBackoff`) for refused bucket reads;
+  the keeper also waits ten minutes after a refused update.
+  When the keeper starts a refusal episode it logs one WARN,
+  `envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff`.
+  If another caller on the same client already recorded a refusal of that read, the keeper waits
+  without a second WARN.
+  For every copied or kept bucket, the connection logs `envoy nats async error` once at WARN
+  per bucket and request kind until the server answers a request of that kind for that bucket.
+  A listener with a grant that lacks `legion_agents` serves everything else and answers 503 on
+  the registry routes (`/v1/legion/agents`) while it retries
   the open in the background (1 s doubling to 1 min, and at once after each NATS reconnect), so
   the routes serve once the grant reaches it, by a reload or a reconnect, without a restart.
   A listener whose grant lacks `envoy_known_sessions` logs one WARN naming that bucket and serves
@@ -4911,12 +4921,9 @@ It publishes to:
   included, with a warning that says so (one more WARN line a minute at most), refuses every
   claim's handover of a replaced session's messages with a warning, and names no successor on
   `GET /v1/sessions/{session_id}/successors`.
-  That WARN is the store's own line. When the server refuses a publish to
-  `$JS.API.STREAM.INFO.KV_envoy_known_sessions`, the connection logs `envoy nats async error`
-  once at WARN until the server answers that subject again.
-  The keeper, known-session store and start-up wait share one ten-minute no-grant backoff
-  (`bus.CopiedBucketNoGrantBackoff`), so a listener whose grant lags asks at most once every
-  ten minutes, or at once after a NATS reconnect.
+  The WARN naming `envoy_known_sessions` at startup is the store's own line.
+  A reconnect does not end a refused bucket read's ten-minute backoff.
+  A reconnect still moves an open watcher or wakes the retry for a missing bucket at once.
   Under a working grant, the store retries a missing bucket or an unanswered open in the
   background, starting at 1 s and doubling to 5 min;
 - for the bucket `envoy_listener` (for a machine's delivery lease, the hand-back marks of its
