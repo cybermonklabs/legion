@@ -74,6 +74,13 @@ const timeout = "gh: dial tcp 192.0.2.1:443: i/o timeout";
 test.each([
   ["recovers after two timeouts", "gh", [timeout, timeout], [5_000, 15_000], true],
   [
+    "retries a body that gh read cut short",
+    "gh",
+    ["unexpected end of JSON input", "gh: unexpected EOF"],
+    [5_000, 15_000],
+    true,
+  ],
+  [
     "honors a rate-limit wait and retries connection failures",
     "gh",
     [
