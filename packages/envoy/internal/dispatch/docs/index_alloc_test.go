@@ -18,6 +18,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -99,30 +102,152 @@ func editIndexAllocMeasure(t *testing.T, paragraphs int, cold bool) uint64 {
 	if cold {
 		closeDocumentRoom(t, f.service, artifactID)
 	}
+	stand := editIndexAllocStandOn(t, f, artifactID, paragraphs)
+	return editCostAllocated(editIndexAllocAttempts, func() {
+		stand.inTransaction(t, func(ctx context.Context, tx pgx.Tx) { stand.index(t, ctx, tx) })
+	})
+}
+
+// editIndexAllocStand is the stored work one measured index pass runs over: the version the edit
+// wrote, the markdown and the blocks that version holds, and the fixture whose database and
+// service hold them. The row above and BenchmarkAnEditsIndex stand on the same one, so what the
+// benchmark times is the pass the row measures the allocation of.
+type editIndexAllocStand struct {
+	fixture    *editIndexFixture
+	artifactID string
+	// paragraphs is how many untouched paragraphs the document holds, which is how a failure
+	// names the document it ran on.
+	paragraphs int
+	version    int
+	versionAt  time.Time
+	markdown   string
+	blocks     []model.ArtifactBlock
+}
+
+// editIndexAllocStandOn makes on f's document the one edit the measurement is of, and reads back
+// what the measured pass is given: the markdown and the blocks of the version that edit wrote
+// (TextWithBlocks) and that version with the time it was written at (editIndexLatestVersion).
+// The edit is made with the write's block bound at 0, which leaves its blocks to the
+// reconciliation (blockIndexBound), so the measured pass is the only index of that version and
+// the measurement holds nothing of the write.
+func editIndexAllocStandOn(tb testing.TB, f *editIndexFixture, artifactID string, paragraphs int) editIndexAllocStand {
+	tb.Helper()
 	bound := f.service.blockIndexBound
 	f.service.blockIndexBound = 0
 	if _, err := editCostApply(f.service, artifactID, []model.EditOp{
 		{Op: "replace", Find: "Alpha paragraph cites", With: "Alpha paragraph now cites"},
 	}, nil); err != nil {
-		t.Fatalf("the edit of the %d-paragraph document: %v", paragraphs, err)
+		tb.Fatalf("the edit of the %d-paragraph document: %v", paragraphs, err)
 	}
 	f.service.blockIndexBound = bound
 	markdown, blocks, err := f.service.TextWithBlocks(context.Background(), artifactID)
 	if err != nil {
-		t.Fatalf("read the %d-paragraph document: %v", paragraphs, err)
+		tb.Fatalf("read the %d-paragraph document: %v", paragraphs, err)
 	}
-	version, versionAt := editIndexLatestVersion(t, f, artifactID)
-	return editCostAllocated(editIndexAllocAttempts, func() {
-		ctx := context.Background()
-		tx, err := f.database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the measured index of the %d-paragraph document: %v", paragraphs, err)
+	version, versionAt := editIndexLatestVersion(tb, f, artifactID)
+	return editIndexAllocStand{
+		fixture: f, artifactID: artifactID, paragraphs: paragraphs,
+		version: version, versionAt: versionAt, markdown: markdown, blocks: blocks,
+	}
+}
+
+// inTransaction runs run in a transaction of its own, which is rolled back: every run of it does
+// the same work on the same stored rows, whether it is one of the row's attempts or one of the
+// benchmark's iterations.
+func (stand editIndexAllocStand) inTransaction(tb testing.TB, run func(ctx context.Context, tx pgx.Tx)) {
+	tb.Helper()
+	ctx := context.Background()
+	tx, err := stand.fixture.database.Pool.Begin(ctx)
+	if err != nil {
+		tb.Fatalf("begin the measured index of the %d-paragraph document: %v", stand.paragraphs, err)
+	}
+	defer tx.Rollback(ctx)
+	run(ctx, tx)
+}
+
+// index is the measured pass: indexRenderedVersion over the version the edit wrote, given that
+// version's markdown and blocks and no rendering of its own, which is the pass from
+// planBlockIndex through the rows it writes.
+func (stand editIndexAllocStand) index(tb testing.TB, ctx context.Context, tx pgx.Tx) {
+	tb.Helper()
+	if _, _, err := stand.fixture.service.indexRenderedVersion(ctx, tx, stand.artifactID, stand.version, stand.versionAt, stand.markdown, stand.blocks, nil); err != nil {
+		tb.Fatalf("index version %d of the %d-paragraph document: %v", stand.version, stand.paragraphs, err)
+	}
+}
+
+// derive is the stream the measured pass makes of the document's stored document_blocks rows,
+// timed on its own: refs.DeriveBlockIndex over the version's markdown and blocks, called as
+// versionBlockIndex calls it for this pass, with what an earlier indexing of the transaction
+// queued, which a transaction of its own holds none of (queueFor finds no ledger on it). The
+// pass reaches that call because it holds the version's blocks and reads nothing whole
+// (indexRenderedVersion's whole is false and the version has blocks), so this is the residual
+// indexed range scan of the document's rows a version write still runs
+// (dispatch://INFRA-7453/comment/dbb4cd79-5c6f-4233-9b7d-cf887df47a01).
+//
+// It runs in the pass's own transaction and before the pass, so the stream and the index after
+// it read the very same stored rows. The index then streams them again, over the permutation
+// buffer this stream handed back (refs' blockIDOrders), which is why the stream is timed here
+// and left out of what the iteration reports allocating (b.StopTimer around it).
+func (stand editIndexAllocStand) derive(tb testing.TB, ctx context.Context, tx pgx.Tx) time.Duration {
+	tb.Helper()
+	started := time.Now()
+	_, err := refs.DeriveBlockIndex(ctx, tx, stand.artifactID, stand.markdown, stand.blocks, refs.BlockIndex{})
+	streamed := time.Since(started)
+	if err != nil {
+		tb.Fatalf("stream the stored blocks of the %d-paragraph document: %v", stand.paragraphs, err)
+	}
+	return streamed
+}
+
+// BenchmarkAnEditsIndex is the time of the pass TestAnEditsIndexAllocatesInProportion measures
+// the allocation of: one agent edit's index of the version it wrote (indexRenderedVersion), on
+// the same document with 100 untouched paragraphs beside the edited ones and with 10,000. Every
+// iteration runs that pass in a transaction of its own which is rolled back, so each of them
+// does the same work on the same stored rows.
+//
+// Beside ns/op and B/op it reports scan-ms/op: the time of the stream alone (derive), the
+// indexed range scan of the document's document_blocks rows a version write still runs after
+// this issue, which the handoff and the pull request body name with its time at 10,000 blocks
+// (dispatch://INFRA-7453/comment/dbb4cd79-5c6f-4233-9b7d-cf887df47a01).
+//
+// Each size's document is seeded by the first call of its sub-benchmark and kept for the later
+// ones, outside the timer (b.ResetTimer after it): the framework calls that sub-benchmark again
+// for the iteration count it settles on and once per -count, while seeding and indexing 10,000
+// paragraphs costs far more than the pass measured over them. The fixture's cleanups are held
+// back to the end of that sub-benchmark's last run, as BenchmarkRoomLoad holds its own fixture's
+// (room_load_bench_test.go:45-58, roomLoadFixtureTB). The seeding is the row's own warm set-up -
+// newEditIndexFixture, editIndexAllocDocument and editIndexAllocStandOn - so what is timed here
+// is the pass the row measures and no other.
+func BenchmarkAnEditsIndex(b *testing.B) {
+	for _, paragraphs := range editIndexAllocSizes {
+		var stand *editIndexAllocStand
+		var cleanups []func()
+		b.Run(fmt.Sprintf("paragraphs=%d", paragraphs), func(b *testing.B) {
+			if stand == nil {
+				tb := roomLoadFixtureTB{TB: b, cleanups: &cleanups}
+				f := newEditIndexFixture(tb)
+				artifactID := f.document(tb, editIndexAllocDocument(paragraphs))
+				seeded := editIndexAllocStandOn(tb, f, artifactID, paragraphs)
+				stand = &seeded
+			}
+			var streamed time.Duration
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				stand.inTransaction(b, func(ctx context.Context, tx pgx.Tx) {
+					b.StopTimer()
+					streamed += stand.derive(b, ctx, tx)
+					b.StartTimer()
+					stand.index(b, ctx, tx)
+				})
+			}
+			b.StopTimer()
+			b.ReportMetric(float64(streamed)/float64(b.N)/float64(time.Millisecond), "scan-ms/op")
+		})
+		for index := len(cleanups) - 1; index >= 0; index-- {
+			cleanups[index]()
 		}
-		defer tx.Rollback(ctx)
-		if _, _, err := f.service.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, nil); err != nil {
-			t.Fatalf("index version %d of the %d-paragraph document: %v", version, paragraphs, err)
-		}
-	})
+	}
 }
 
 // editIndexAllocDocument is the measured document: two paragraphs that mention a target, and

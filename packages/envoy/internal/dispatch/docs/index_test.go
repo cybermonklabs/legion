@@ -113,7 +113,7 @@ func (row editIndexRow) run(t *testing.T) {
 // newEditIndexFixture is the database, the project and the issues a row's documents live on, with
 // a service that settles nothing on a timer: a settlement writing a version between an edit and
 // the reading of its rows would index a version the other copy has not.
-func newEditIndexFixture(t *testing.T) *editIndexFixture {
+func newEditIndexFixture(t testing.TB) *editIndexFixture {
 	t.Helper()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -132,7 +132,7 @@ func newEditIndexFixture(t *testing.T) *editIndexFixture {
 // document seeds one copy of markdown and writes and indexes its version 1, which both copies
 // take from the whole pass so they start from one index. Its blocks take ids of their own,
 // minted the same way for both copies, so the two indexes name one set of blocks.
-func (f *editIndexFixture) document(t *testing.T, markdown string) string {
+func (f *editIndexFixture) document(t testing.TB, markdown string) string {
 	t.Helper()
 	f.documents++
 	minted := 0
@@ -180,7 +180,7 @@ func (f *editIndexFixture) document(t *testing.T, markdown string) string {
 // latest version from a whole render of it (block_index.go's indexOwedDocument, which calls
 // indexRenderedVersion). For the other copy it runs write as it stands, so that copy's rows are
 // the ones its own writes wrote.
-func (f *editIndexFixture) indexing(t *testing.T, whole bool, write func()) {
+func (f *editIndexFixture) indexing(t testing.TB, whole bool, write func()) {
 	t.Helper()
 	if !whole {
 		write()
@@ -717,7 +717,7 @@ func editIndexOwedWithinBoundEdit(t *testing.T, f *editIndexFixture, artifactID 
 // editIndexLatestVersion is the document's latest version and the time it was written at. It
 // stands in this file, which both builds compile, because the rows here read it and the race
 // build leaves out the file that measures allocation (index_alloc_test.go's `!race` tag).
-func editIndexLatestVersion(t *testing.T, f *editIndexFixture, artifactID string) (int, time.Time) {
+func editIndexLatestVersion(t testing.TB, f *editIndexFixture, artifactID string) (int, time.Time) {
 	t.Helper()
 	var number int
 	var at time.Time

@@ -91,14 +91,14 @@ func linesHolding(logged, substring string) string {
 // schema manifest: pmdoc's readers do not lock it, so the swap's restore must run after this
 // shutdown has stopped the service's room, settlement and flush goroutines, which read it.
 // Cleanups run last in first out, so such a test registers its restore before it calls this.
-func newTestServiceOn(t *testing.T, database *store.Store) *Service {
+func newTestServiceOn(t testing.TB, database *store.Store) *Service {
 	t.Helper()
 	return newTestServiceOnTo(t, database, nil)
 }
 
 // newTestServiceOnTo is newTestServiceOn with the service writing its lines to logger
 // (Deps.Logger); nil writes them where the default logger points as each is written.
-func newTestServiceOnTo(t *testing.T, database *store.Store, logger *slog.Logger) *Service {
+func newTestServiceOnTo(t testing.TB, database *store.Store, logger *slog.Logger) *Service {
 	t.Helper()
 	deps := testServiceDeps(database)
 	deps.Logger = logger
