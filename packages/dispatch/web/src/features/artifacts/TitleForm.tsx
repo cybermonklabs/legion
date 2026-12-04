@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, type SubmitEventHandler, useEffect, useRef } from "react";
 
 import { RefusableButton } from "../../components/RefusableButton";
 import { dangerText, inputClasses, linkHoverText, linkText } from "../../theme/shell-classes";
@@ -45,7 +45,7 @@ export function TitleForm({
   /** The control the strip holds while the form is closed. */
   readonly idle: ReactNode;
   readonly onCancel: () => void;
-  readonly onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  readonly onSubmit: SubmitEventHandler<HTMLFormElement>;
   readonly onTitleChange: (title: string) => void;
   readonly open: boolean;
   readonly pending: boolean;

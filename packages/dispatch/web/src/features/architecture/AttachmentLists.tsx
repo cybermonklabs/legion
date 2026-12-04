@@ -1,5 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, type SubmitEvent, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type {
@@ -262,7 +262,7 @@ function UnassignedRow({
   const write = useListWrite(issue, project, registry);
   const [reasonOpen, setReasonOpen] = useState(false);
   const [reason, setReason] = useState("");
-  const declareNone = (event: FormEvent<HTMLFormElement>) => {
+  const declareNone = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (reason.trim() === "") {
       return;

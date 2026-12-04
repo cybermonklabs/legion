@@ -1,5 +1,5 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type ReactNode, type SubmitEvent, useState } from "react";
 
 import {
   type ArtifactOwner,
@@ -123,7 +123,7 @@ export function CorrectTitle({
       if (error instanceof SendStoppedError) void refreshArtifact(queryClient, corrected);
     },
   });
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const name = title.trim();
     if (name === "" || name === artifact.name || refusal !== null) {

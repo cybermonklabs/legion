@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type ReactNode, type SubmitEvent, useState } from "react";
 
 import { api, apiErrorMessage, isSourceNotFound, removedEvenIfGone } from "../../api/client";
 import { architectureSourcesQuery, projectsQuery } from "../../api/queries";
@@ -119,7 +119,7 @@ export function ArchitectureSourcesSection(): ReactNode {
   // nothing then. The repository and the branch are held while a save is out, `aria-disabled` and
   // read-only. So the control the reader submitted from keeps the focus.
   const formHeld = saveSource.isPending || deleteSource.isPending;
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (formHeld) return;
     // The project list is a button, which no `required` holds: an empty one files nothing here.

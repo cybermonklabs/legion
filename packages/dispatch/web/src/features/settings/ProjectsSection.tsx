@@ -1,7 +1,7 @@
 import { PROJECT_NAME_MAX } from "@legion/contracts/dispatch-api-constants";
 import type { Mutation, QueryKey, QueryStatus } from "@tanstack/react-query";
 import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type ReactNode, type SubmitEvent, useState } from "react";
 
 import { api, apiErrorMessage, type WriteBounds } from "../../api/client";
 import {
@@ -110,7 +110,7 @@ export function ProjectsSection(): ReactNode {
   // the form starts on; the reader may pick anyone else who has signed in.
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const newProjectAssignee = projectAssignee ?? viewer ?? "";
-  const submitProject = (event: FormEvent<HTMLFormElement>) => {
+  const submitProject = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     // An emptied form - a create that landed - sends nothing, whatever submits it, and so does
     // one whose default assignee is nobody, which is a page whose viewer has not resolved: the
@@ -681,7 +681,7 @@ function DefaultRepositoryCell({
       write.submit(value);
     }
   };
-  const save = (event: FormEvent<HTMLFormElement>) => {
+  const save = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (draft === null) {
       return;
