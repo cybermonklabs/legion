@@ -1,6 +1,6 @@
 20261203030000_merged_into_issue_base adds `pull_requests.merged_into_issue_base` and fills it on existing merges into recorded branches of another issue in the same project and repository; it touches none of the six, so the phase entry block holds over it (see [Rolling back the release that records stacked merges](#rolling-back-the-release-that-records-stacked-merges)).
 
-A rollback of a store that the release that records stacked merges migrated, one that recorded `20261203030000_merged_into_issue_base`, runs the way back of [Rolling back the release that records stacked merges](#rolling-back-the-release-that-records-stacked-merges) before the line above's, with every daemon of the database stopped, since it stands above the branch refusals': it drops `pull_requests.merged_into_issue_base` and deletes that version's row.
+A rollback of a store that the release that records stacked merges migrated, one that recorded `20261203030000_merged_into_issue_base`, runs the way back of [Rolling back the release that records stacked merges](#rolling-back-the-release-that-records-stacked-merges) before [the branch-refusals rollback](20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good), with every daemon of the database stopped: it drops `pull_requests.merged_into_issue_base` and deletes that version's row.
 
 ## Rolling back the release that records stacked merges
 
