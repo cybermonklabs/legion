@@ -18,7 +18,7 @@ import (
 
 // Sever does not wait for the client's own lock. A caller can hold that lock while it waits for
 // nats.go's: ResendRefusedCore reads its connection's status under it, and Close closes the
-// connection under it. Connected does not: it reads the status with the client's lock released. A
+// connection under it. Connected does not: it is one atomic load (Client.ConnectedConn). A
 // Sever that took the client's lock to find the connection would wait behind such a caller for as
 // long as a write holds nats.go's lock, and once the link moves, the publish waiting behind the
 // write would go out before the sever. Two subtests: with no such caller (the control), and with a
@@ -28,8 +28,8 @@ import (
 // connection of its own again, a second marker published and flushed on it is the first the
 // subscriber receives.
 func TestASeverDoesNotWaitForACallerHoldingTheClientsLock(t *testing.T) {
-	// Serial (busTestParallelism): it reads back something the whole process shares, every
-	// goroutine's stack, which HoldStalledWrite reads to find its stalled write.
+	// Not parallel: it reads back something the whole process shares, every goroutine's stack,
+	// which HoldStalledWrite reads to find its stalled write.
 	testnats.RequireSocketQueues(t)
 	const subject = "testbus.sever.locked-marker"
 	for _, withRead := range []bool{false, true} {
@@ -109,6 +109,8 @@ func TestASeverDoesNotWaitForACallerHoldingTheClientsLock(t *testing.T) {
 // stream. A dialer that kept every socket until nats.go closed it kept these for the life of the
 // process, one descriptor per refused attempt.
 func TestASeverableDialerKeepsNoSocketItsConnectionDropped(t *testing.T) {
+	// Not parallel: it runs the whole process's garbage collector in a loop (runtime.GC) until
+	// the finalizers of its dropped sockets have closed them.
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen: %v", err)

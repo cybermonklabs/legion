@@ -32,6 +32,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -43,8 +44,10 @@ import (
 )
 
 // TestABurstableIssuePodRendersLive launches an issue pod from each case's configuration
-// and holds it to the case's reservation and QoS class, as the API server recorded them. It writes
-// `<case> <namespace>/<pod> <legion.yaml>` per case to LEGION_E2E_RESULT for the script.
+// and holds it to the case's reservation, QoS class and stop-eviction annotations, as the API
+// server recorded them: the Burstable case's pod carries Karpenter's do-not-disrupt and no
+// safe-to-evict, and the Guaranteed case's carries both (checkBurstableLiveStopEviction). It
+// writes `<case> <namespace>/<pod> <legion.yaml>` per case to LEGION_E2E_RESULT for the script.
 func TestABurstableIssuePodRendersLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
@@ -79,6 +82,8 @@ func TestABurstableIssuePodRendersLive(t *testing.T) {
 		roles := liveContainer(t, pod, runtime.IssuePodContainer)
 		fmt.Printf("   pod %s/%s: qosClass %s, runtimeClassName %s, node %s, PodScheduled %s\n", pod.Namespace, pod.Name,
 			pod.Status.QOSClass, liveString(pod.Spec.RuntimeClassName), pod.Spec.NodeName, liveCondition(pod, corev1.PodScheduled))
+		fmt.Printf("   stop-eviction annotations: %s=%q, %s=%q\n", liveDoNotDisruptAnnotation, pod.Annotations[liveDoNotDisruptAnnotation],
+			liveSafeToEvictAnnotation, pod.Annotations[liveSafeToEvictAnnotation])
 		fmt.Printf("   roles container: requests cpu %s memory %s; limits cpu %s memory %s\n",
 			roles.Resources.Requests.Cpu(), roles.Resources.Requests.Memory(), roles.Resources.Limits.Cpu(), roles.Resources.Limits.Memory())
 		// failed is this case's own errors, so its ok line is printed only for a case that held.
@@ -91,6 +96,7 @@ func TestABurstableIssuePodRendersLive(t *testing.T) {
 		if pod.Status.QOSClass != tc.qos {
 			errorf("%s: pod %s is %q, want %s", tc.name, pod.Name, pod.Status.QOSClass, tc.qos)
 		}
+		checkBurstableLiveStopEviction(t, tc.name, pod, tc.extendedRunTime)
 		for _, kind := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourceEphemeralStorage} {
 			if got, want := roles.Resources.Requests[kind], tc.issue.Requests[kind]; got.Cmp(want) != 0 {
 				errorf("%s: the roles container requests %s %s, want %s", tc.name, kind, got.String(), want.String())
@@ -141,6 +147,10 @@ type liveRoots struct {
 	defaultBranch string
 	rt            *sandbox.Runtime
 	clients       *kubernetes.Clientset
+	restConfig    *rest.Config
+	listener      *stream.Listener
+	leakCheckAPI  string
+	stopRuntime   context.CancelFunc
 	prompt        string
 	mu            sync.Mutex
 	boots         map[string]claim.Token
@@ -148,7 +158,7 @@ type liveRoots struct {
 
 // startLiveRoots runs the cluster check, creates cfg's providers Secret (putLiveProvidersSecret)
 // and builds the runtime of liveRoots from cfg.
-func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *slog.Logger, repo ghrepo.Repository, defaultBranch string) *liveRoots {
+func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *slog.Logger, repo ghrepo.Repository, defaultBranch string, options ...burstableLiveRuntimeOption) *liveRoots {
 	t.Helper()
 	k := *cfg.Runtime.Kubernetes
 	project, err := claim.ProjectToken(cfg.Project)
@@ -168,7 +178,7 @@ func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *s
 		t.Fatal(err)
 	}
 	l := &liveRoots{ctx: ctx, t: t, namespace: k.Namespace, project: project, repo: repo, defaultBranch: defaultBranch,
-		clients: clients, boots: map[string]claim.Token{}}
+		clients: clients, restConfig: rc, boots: map[string]claim.Token{}}
 	resolve := func(presented string) (claim.Token, uint64, bool, bool, error) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
@@ -186,7 +196,8 @@ func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *s
 		for range listener.Events() {
 		}
 	}()
-	if l.rt, _, err = burstableLiveRuntime(ctx, cfg, rc, listener, serveLiveLeakCheck(t), log, repo); err != nil {
+	l.listener, l.leakCheckAPI = listener, serveLiveLeakCheck(t)
+	if err := l.startRuntime(cfg, log, options...); err != nil {
 		t.Fatalf("the Sandbox runtime: %v", err)
 	}
 	l.prompt = filepath.Join(t.TempDir(), "role.md")
@@ -194,6 +205,22 @@ func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *s
 		t.Fatal(err)
 	}
 	return l
+}
+
+// startRuntime replaces the runtime without closing the worker stream or its boot-token resolver.
+func (l *liveRoots) startRuntime(cfg config.Config, log *slog.Logger, options ...burstableLiveRuntimeOption) error {
+	if l.stopRuntime != nil {
+		l.stopRuntime()
+	}
+	ctx, cancel := context.WithCancel(l.ctx)
+	l.stopRuntime = cancel
+	rt, _, err := burstableLiveRuntime(ctx, cfg, l.restConfig, l.listener, l.leakCheckAPI, log, l.repo, options...)
+	if err != nil {
+		cancel()
+		return err
+	}
+	l.rt = rt
+	return nil
 }
 
 // launch launches the root architect of issue through the runtime's Spawn and returns the issue

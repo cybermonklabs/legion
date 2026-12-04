@@ -70,11 +70,11 @@
 #      refused). `LEGION` is never such a project, so Legion's own `LEGION-<n>` keys always pass.
 #      A run that reads this rule with terms in the list and no `key:` line fails with exit 2, since
 #      it would report a clean result over no project at all. A Dispatch link is no private name
-#      (the operator decided so): no rule refuses a link for being one; a name, term or issue key
+#      by itself: no rule refuses a link for being one; a name, term or issue key
 #      in it is still refused.
 #
-# Rule 6 reads new text only: the tree keeps the keys from before it, which the operator's rule
-# ("Stop new leaks only") leaves in place. PRIVATE_NAME_RULES picks the rules a run reads: `names`
+# Rule 6 reads new text only: it does not ask to remove the keys the tree held before it.
+# PRIVATE_NAME_RULES picks the rules a run reads: `names`
 # (the default) reads rules 1 to 5, and `keys` reads rule 6 alone, which check-pr-text.sh asks for
 # over a pull request's new text (its header says which text, and from when).
 #
@@ -138,9 +138,8 @@
 # dist/ and legion/ through .github/actions/private-names-packed-plugin, in release.yaml's
 # claude_envoy_names job; and over each release's rendered changelog entries, the file its publish
 # job writes into the GitHub release's body, through .github/actions/private-names-release-notes,
-# in release-notes-names.yaml's job (which release.yaml's legion_names, pi_envoy_names and
-# pi_legion_names and release-envoy-listener.yaml's release_names call) and release.yaml's
-# claude_envoy_names job. Each of those steps maps PRIVATE_NAME_TERMS from its job's Environment.
+# in the names jobs of release.yaml and release-envoy-listener.yaml. Each maps
+# PRIVATE_NAME_TERMS from its own `release` Environment.
 # CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository in
 # ci-job-lint.yaml's private-names job, which ci.yaml's lint job calls; over the built site in
 # docs-site.yaml's private-names job, which ci.yaml's docs job and docs-pages.yaml's build job

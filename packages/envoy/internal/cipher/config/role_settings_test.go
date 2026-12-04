@@ -102,6 +102,7 @@ var settingRoles = map[string]settingRole{
 	"BROKER_AIRLOCK_TEST_KEEP_VALUES":     givesNone("a test-only switch"),
 	"BROKER_AIRLOCK_TEST_NO_KIND":         givesNone("a test-only switch"),
 	"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY": givesNone("a test-only host"),
+	"BROKER_AIRLOCK_TEST_GITHUB_API_HOST": givesNone("a test-only host"),
 	"BROKER_JUDGE_TEST_SKIP_CHECKS":       givesNone("a test-only switch"),
 	"BROKER_RESULT_GRANT_TEST_SECONDS":    givesNone("a test-only lifetime"),
 	"BROKER_LEASE_TEST_SECONDS":           givesNone("a test-only lifetime"),
@@ -116,7 +117,8 @@ var settingRoles = map[string]settingRole{
 		"a BROKER_SERVICES entry names its login service",
 		"a BROKER_SERVICES entry binds it",
 	),
-	"BROKER_SERVICE_LOGINS": givesARole("BROKER_SERVICE_LOGINS does not name it"),
+	"BROKER_SERVICE_LOGINS":    givesARole("BROKER_SERVICE_LOGINS does not name it"),
+	"BROKER_SERVICE_ENROLLERS": givesNone("pairs of services: an entry names no account, and a person's pod login never reads it (enroll.Service.podUnderTokenLogin, sameLauncher)"),
 	"BROKER_SESSION_ACCOUNT_PAIRS": givesARole(
 		"a BROKER_SESSION_ACCOUNT_PAIRS pair names it as the first account",
 		"a BROKER_SESSION_ACCOUNT_PAIRS pair names it as the second account",
@@ -177,6 +179,7 @@ var settingRoles = map[string]settingRole{
 	"BROKER_GITHUB_APP_FIELD":            givesNone("a switch, off or unset"),
 	"BROKER_GITHUB_APP_FIELD_REQUESTERS": givesNone("services and people a github_app field is answered for"),
 	"BROKER_GITHUB_APP_FIELD_SECRETS":    givesNone("the stored secrets a github_app field hands over"),
+	"BROKER_UPPERCASE_NAMES":             givesNone("a switch, on or off"),
 
 	// parseSignIn's.
 	"BROKER_SIGNIN_ISSUER":             givesNone("an issuer"),

@@ -10,6 +10,10 @@
 // addresses each caller still uses before one is retired. A request refused before any route read
 // it writes the same line (Refused).
 //
+// A request served at a past time records where its cut came from (NoteCut): cut=as_of for the
+// query's as_of, or cut=token for the cut of the caller's read-only token. A request served at
+// no cut carries no cut field. The line never carries the time of the cut.
+//
 // The line never carries a token, a cookie, a query string, a request body or a response body.
 // A search's line carries the keyed hash of the search in place of its query string (NoteSearch):
 // the key is one the server makes when it starts and never writes out, so the hash tells repeats
@@ -17,7 +21,10 @@
 // page's line carries the build the page names (web_build): its request header, or the one query
 // parameter its live socket names it in, since a browser sets no header on a websocket. The text in
 // it a caller wrote - the method, the path, the Host, the session id a bearer names, the address a
-// proxy forwarded, the user agent and the page's build - is each clipped to fieldBytes.
+// proxy forwarded, the user agent and the page's build - is each clipped to fieldBytes (Clip). A
+// search's record names the caller the line names (Caller), and keeps the same cut of the text it
+// shares with it where a database column can store that text; where it cannot, the record
+// replaces first and then cuts (searchorigin).
 package accesslog
 
 import (
@@ -98,7 +105,8 @@ type callerKey struct{}
 // copy.
 type recorder struct {
 	http.ResponseWriter
-	// mu guards caller and search fields, which can be recorded from another goroutine.
+	// mu guards caller, search and cut fields, which can be recorded from another goroutine,
+	// and read there too (Caller), while the handler is still writing.
 	mu   sync.Mutex
 	kind string
 	id   string
@@ -118,6 +126,8 @@ type recorder struct {
 	request context.Context
 	// closedByClient is set by MarkClosedByClient, on the handler's goroutine as status is.
 	closedByClient bool
+	// cut is where the request's cut came from (NoteCut).
+	cut CutSource
 	// timing is what the request spent waiting on others (TimingOf), added from any goroutine.
 	timing Timing
 }
@@ -312,6 +322,32 @@ func Note(ctx context.Context, kind, id string) {
 	rec.mu.Unlock()
 }
 
+// Caller is whom the authentication layer noted on ctx's request (Note), as the request's line
+// names them: the kind and the id of the last noting, the id as it was noted, before the line's
+// cut (Clip). A search's record reads it, so the record of a search and the line of its request
+// name one caller. A request nothing was noted on, a context no request made and one Detached
+// masks answer KindAnonymous and "", which is what the line of a request nothing was noted on
+// names.
+func Caller(ctx context.Context) (kind, id string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return KindAnonymous, ""
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return rec.kind, rec.id
+}
+
+// MarkedClosedByClient reports whether ctx's request was marked closed by its client
+// (MarkClosedByClient, which ClosedByClient calls), so its line names StatusClientClosed. A
+// search's record reads it, so the record of a search and the line of its request name one
+// status. A context no request made and one Detached masks answer false. Call it on the
+// handler's goroutine, once the handler has written its answer, as the mark is set there.
+func MarkedClosedByClient(ctx context.Context) bool {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	return rec != nil && rec.closedByClient
+}
+
 // Detached returns ctx with its request's recorder masked, so a caller resolved on it names no
 // one on the line. A connection that resolves its caller again on every heartbeat
 // (api.whileCallerResolves: the document socket and the live socket) does so on it: the line
@@ -356,6 +392,39 @@ func NoteSearchFallback(ctx context.Context, fallback string) {
 	}
 	rec.mu.Lock()
 	rec.searchFallback = fallback
+	rec.mu.Unlock()
+}
+
+// CutSource is where the cut of a past-time request came from. Zero means no cut.
+type CutSource uint8
+
+const (
+	// CutFromAsOf is a cut set by the query's as_of.
+	CutFromAsOf CutSource = iota + 1
+	// CutFromToken is a cut from the caller's read-only token.
+	CutFromToken
+)
+
+func (source CutSource) word() string {
+	switch source {
+	case CutFromAsOf:
+		return "as_of"
+	case CutFromToken:
+		return "token"
+	default:
+		return ""
+	}
+}
+
+// NoteCut records where the cut came from on its request's line. The caller notes it when it
+// serves the request at the cut. A context with no recorder, or one Detached masks, does nothing.
+func NoteCut(ctx context.Context, source CutSource) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.cut = source
 	rec.mu.Unlock()
 }
 
@@ -421,6 +490,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
+	cut := rec.cut
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -440,15 +510,15 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	// fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so nothing goes between
 	// them.
 	attrs := []any{
-		"method", clip(r.Method),
+		"method", Clip(r.Method),
 		"route", route,
-		"path", clip(r.URL.EscapedPath()),
+		"path", Clip(r.URL.EscapedPath()),
 		"caller_kind", kind,
-		"caller", clip(id),
-		"host", clip(r.Host),
-		"address", clip(address),
+		"caller", Clip(id),
+		"host", Clip(r.Host),
+		"address", Clip(address),
 		"peer", peerAddress(r),
-		"user_agent", clip(r.UserAgent()),
+		"user_agent", Clip(r.UserAgent()),
 		"status", status,
 		"elapsed_ms", elapsed.Milliseconds(),
 		"bytes", rec.written,
@@ -469,8 +539,11 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	if searchFallback != "" {
 		attrs = append(attrs, "search_fallback", searchFallback)
 	}
+	if word := cut.word(); word != "" {
+		attrs = append(attrs, "cut", word)
+	}
 	if build := pageBuild(route, r); build != "" {
-		attrs = append(attrs, "web_build", clip(build))
+		attrs = append(attrs, "web_build", Clip(build))
 	}
 	if aborted {
 		attrs = append(attrs, "aborted", true)
@@ -484,7 +557,7 @@ func peerAddress(r *http.Request) string {
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host
 	}
-	return clip(r.RemoteAddr)
+	return Clip(r.RemoteAddr)
 }
 
 // pageBuild is the build a dashboard page names on r, served under route: its request header, else,
@@ -498,8 +571,12 @@ func pageBuild(route string, r *http.Request) string {
 	return r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
 }
 
-// clip cuts caller-written text to fieldBytes, dropping a rune the cut splits.
-func clip(text string) string {
+// Clip cuts caller-written text to fieldBytes, dropping a rune the cut splits. It is the line's
+// cut of every field a caller wrote, exported so a store that keeps such text beside the line (a
+// search's record: its caller id and its client) keeps what the line names: byte for byte for text
+// a database column can store, and with each run of bytes that are not UTF-8, and each U+0000,
+// replaced before the cut (searchorigin).
+func Clip(text string) string {
 	if len(text) <= fieldBytes {
 		return text
 	}

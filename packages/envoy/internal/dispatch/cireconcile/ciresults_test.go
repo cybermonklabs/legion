@@ -329,7 +329,7 @@ func runCounts(t *testing.T, line map[string]any) [6]int {
 // completed run and reads none.
 func TestAPassRecordsACIResultsRunNoEventBrought(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	runs := newCIResultsRuns(t, h)
 	start := time.Now().UTC()
 	runs.addAt(8001, "completed", start.Add(-3*time.Hour))
@@ -384,7 +384,7 @@ func TestARateLimitEndsAPassAtTheCIResultsRuns(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			h := newHarness(t, reviewerAppID)
+			h := newHarness(t, verdictAppID)
 			runs := newCIResultsRuns(t, h)
 			runs.add(8001, "completed")
 			h.github.rateLimitNext(row.limited)
@@ -412,7 +412,7 @@ func TestARateLimitEndsAPassAtTheCIResultsRuns(t *testing.T) {
 // test's that is not about them, lists no run.
 func TestAPassWithNoReaderListsNoCIResultsRun(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	runs := newCIResultsRuns(t, h)
 	runs.add(8001, "completed")
 	h.reconciler.CIResults = nil
@@ -440,7 +440,7 @@ func TestAListingOfAWorkflowTheRepositoryDoesNotHoldIsNoFailure(t *testing.T) {
 	} {
 		t.Run(http.StatusText(row.status), func(t *testing.T) {
 			t.Parallel()
-			h := newHarness(t, reviewerAppID)
+			h := newHarness(t, verdictAppID)
 			runs := newCIResultsRuns(t, h)
 			runs.add(8001, "completed")
 			h.github.answerStatus(pushListing, row.status)
@@ -474,7 +474,7 @@ func (h *harness) clearLimits() {
 // run, and costs fewer pages.
 func TestASecondPassListsCIResultsRunsFromTheWatermark(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	start := time.Now().UTC().Truncate(time.Second)
 	advance := h.clockAt(start)
 	runs := newCIResultsRuns(t, h)
@@ -537,7 +537,7 @@ func TestARunTheListingDidNotFinishIsListedAndReadInTheNextPass(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			h := newHarness(t, reviewerAppID)
+			h := newHarness(t, verdictAppID)
 			start := time.Now().UTC().Truncate(time.Second)
 			advance := h.clockAt(start)
 			runs := newCIResultsRuns(t, h)
@@ -579,7 +579,7 @@ func TestARunTheListingDidNotFinishIsListedAndReadInTheNextPass(t *testing.T) {
 // run, and reads the runs the first did not: every run is read once.
 func TestAPassCutShortGoesOnFromWhereItStopped(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	start := time.Now().UTC().Truncate(time.Second)
 	advance := h.clockAt(start)
 	runs := newCIResultsRuns(t, h)
@@ -626,7 +626,7 @@ func TestAPassCutShortGoesOnFromWhereItStopped(t *testing.T) {
 // hours on, before the next sweep, the pass lists from CIResultsRetention ago, not from the run.
 func TestTheCIResultsListingNeverReachesPastItsFloors(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	start := time.Now().UTC().Truncate(time.Second)
 	advance := h.clockAt(start)
 	runs := newCIResultsRuns(t, h)
@@ -663,7 +663,7 @@ func TestTheCIResultsListingNeverReachesPastItsFloors(t *testing.T) {
 // would have ended, and whose report would have expired, long before.
 func TestAResumedSweepNeverReachesPastCIResultsSweepReach(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	start := time.Now().UTC().Truncate(time.Second)
 	advance := h.clockAt(start)
 	runs := newCIResultsRuns(t, h)
@@ -690,7 +690,7 @@ func TestAResumedSweepNeverReachesPastCIResultsSweepReach(t *testing.T) {
 // and reads the 5 left; every run is read once.
 func TestAPassReadsAtMostCIResultsReadsPerPassRuns(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	start := time.Now().UTC().Truncate(time.Second)
 	advance := h.clockAt(start)
 	runs := newCIResultsRuns(t, h)
@@ -746,7 +746,7 @@ func TestTheDailySweepReadsAReRunOfARunOlderThanTheWatermark(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			h := newHarness(t, reviewerAppID)
+			h := newHarness(t, verdictAppID)
 			start := time.Now().UTC().Truncate(time.Second)
 			advance := h.clockAt(start)
 			runs := newCIResultsRuns(t, h)
@@ -835,7 +835,7 @@ func TestTheDailySweepReadsAReRunOfARunOlderThanTheWatermark(t *testing.T) {
 // and records the second attempt's read.
 func TestTheDailySweepReadsAReRunOfARunCreatedMoreThanSevenDaysAgo(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	start := time.Now().UTC().Truncate(time.Second)
 	advance := h.clockAt(start)
 	runs := newCIResultsRuns(t, h)
@@ -906,7 +906,7 @@ func TestTheSweepReadsAReRunThatCompletedPastTheRerunLimit(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			h := newHarness(t, reviewerAppID)
+			h := newHarness(t, verdictAppID)
 			start := time.Now().UTC().Truncate(time.Second)
 			advance := h.clockAt(start)
 			now := start
@@ -1001,7 +1001,7 @@ func TestAPassRecordsACIResultsRunTheIntakeAcknowledgedWithoutARead(t *testing.T
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			h := newHarness(t, reviewerAppID)
+			h := newHarness(t, verdictAppID)
 			start := time.Now().UTC().Truncate(time.Second)
 			advance := h.clockAt(start)
 			runs := newCIResultsRuns(t, h)
@@ -1066,7 +1066,7 @@ func TestADailySweepCutShortGoesOnFromItsOwnPosition(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			h := newHarness(t, reviewerAppID)
+			h := newHarness(t, verdictAppID)
 			start := time.Now().UTC().Truncate(time.Second)
 			advance := h.clockAt(start)
 			runs := newCIResultsRuns(t, h)

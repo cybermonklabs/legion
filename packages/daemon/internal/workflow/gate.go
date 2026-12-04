@@ -1120,11 +1120,13 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 
 // personHandover says which of three outcomes fact comes to as a person's handover of its root
 // (handoverDecision). A person's handover is an approval (not a changes request or a version) that
-// Dispatch names a person as having made (Actor.Person()), of the primary document of a root — no
-// parent — that carries the legion label and is parked (backlog or icebox) in Dispatch's view
-// (intake.DispatchArtifact.MayQueueHandover), whose tree is not live: it queues the root
-// (handoverQueued) unless the root's status changed after it, which refuses it (handoverRefused,
-// below). Every other fact is no handover (handoverNone). The approval is the person's newer act
+// Dispatch names a person as having made (Actor.Person()), of the primary document of a root (an
+// issue with no Dispatch parent) or of an issue at the top of a tree of its own (one whose parent is
+// of another project, whose own daemon runs that parent's tree), that carries the legion label and
+// is parked (backlog or icebox) in Dispatch's view (intake.DispatchArtifact.MayQueueHandover),
+// whose tree is not live: it queues the issue (handoverQueued) unless its status changed after it,
+// which refuses it (handoverRefused, below). Every other fact is no handover (handoverNone). The
+// approval is the person's newer act
 // than the park: a person who approves a parked labelled root's spec wants it run, whoever parked
 // it and whether or not it ran before. An unrecorded root is queued by the write; a recorded root
 // whose tree finished is re-admitted by it as a new generation, as a person's own todo re-admits
@@ -1145,8 +1147,9 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 // of an earlier approval and not a new act of theirs.
 //
 // The controller's parked-root walk (skill://legion-controller/references/parked-decisions.md,
-// "The walk", step 3) repeats this decision in prose to skip the approvals it queues: a change to
-// what queues changes that step too.
+// "The walk", step 3) repeats this decision in prose to skip the approvals it queues, on an issue
+// with no parent or with a parent of another project: a change to what queues changes that step
+// too.
 //
 // The view is Dispatch's issue as it is when the fact is prepared, not as it was at the approval,
 // so it cannot say whether the park it shows came before the approval or after it. Dispatch's own
@@ -1658,17 +1661,20 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	if err != nil {
 		return err
 	}
-	// The members first, then the root's architect, since the gate is the root's.
+	// The members first, then the root's architect, since the gate is the root's. The workers told
+	// are the workers of each member's steps that take work (OpenStepsOf), each with the agent whose
+	// record of the news its opening settles, so a held step names nobody, and neither does a
+	// member's step of the architect, since accepting is an architect's own.
 	recipients := make([]roleRecipient, 0, len(members)+1)
 	for _, member := range members {
-		if role := RoleFor(member.Phase); role != claim.RoleArchitect {
-			recipients = append(recipients, roleRecipient{issue: member.Key, role: role, row: member.Key})
+		for _, running := range OpenStepsOf(member) {
+			recipients = append(recipients, roleRecipient{issue: member.Key, role: running.Role, row: member.Key, agent: running.Agent})
 		}
 	}
 	recipients = append(recipients, roleRecipient{issue: root.Tree, role: claim.RoleArchitect, row: root.Tree})
-	addressed, err := e.addressRoles(root.Project, recipients,
+	addressed, err := e.addressRoles(ctx, tx, root.Project, recipients,
 		e.logUnnamable(ctx, "workflow: the design gate moved and this holder could not be named, so it is not told",
-			"tree", root.Tree, "step", string(step), "version", version, "open", open))
+			"tree", root.Tree, "step", string(step), "version", version, "open", open), nil)
 	if err != nil {
 		return err
 	}
@@ -1700,11 +1706,11 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	messages, byNews := 0, 0
 	for _, to := range addressed {
 		audience := record.AudienceHolder
-		if role, _ := to.token.Role(); role == claim.RoleArchitect {
+		if to.role == claim.RoleArchitect {
 			audience = record.AudienceArchitect
 		}
-		way := openingDelivery(owed, facts.Told, to.issue, audience, opened, step, approved)
-		if err := e.store.SettleOpening(ctx, tx, to.issue, audience, way.byNews); err != nil {
+		way := openingDelivery(owed, facts.Told, to.issue, audience, to.agent, opened, step, approved)
+		if err := e.store.SettleOpening(ctx, tx, to.issue, audience, to.agent, way.byNews); err != nil {
 			return err
 		}
 		if way.byNews {
@@ -1721,7 +1727,7 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	var owedByNews []record.Issue
 	for _, member := range members {
 		if member.Phase == phase.Accepting && !claim.IsTreeRoot(member.Key, member.Tree) &&
-			openingDelivery(owed, facts.Told, member.Key, record.AudienceHolder, opened, step, approved).byNews {
+			openingDelivery(owed, facts.Told, member.Key, record.AudienceHolder, acceptingStepAgent(member), opened, step, approved).byNews {
 			owedByNews = append(owedByNews, member)
 		}
 	}
@@ -1823,18 +1829,18 @@ func basisStepsOf(steps []record.DesignStep, gates map[record.DesignStep]record.
 	return onBasis
 }
 
-// settleChildArchitectOpenings settles the gate's opening as owed on the holder row of each member
-// of owedByNews that a child's architect holds. owedByNews is the members of root's tree (members,
-// as tellGateMoved read them in tx) that stand in accepting below the root and are owed news
-// (openingDelivery). A child's architect holds such a member where the owner walk from the member
-// itself (record.OwningIssue) ends at an architect other than the tree root's. That is the walk
-// the reviewer's approval that moved the member there was routed by, and the architect sign_off
-// accepts it from. That architect holds the member's phase as the root's architect holds a member
-// it owns, so the task that carries the member's news to it leads with the opening, as a phase
-// worker's does, and it is sent no opened message (tellGateMoved). A member the tree root's
-// architect holds is passed over, since that architect is told the opening once, on its own row.
-// It answers how many rows it settled, and reads the architect claims the store records
-// (record.ArchitectRuns) only where owedByNews holds a member.
+// settleChildArchitectOpenings settles the gate's opening as owed on the record of the accepting
+// step's agent of each member of owedByNews that a child's architect holds (acceptingStepAgent).
+// owedByNews is the members of root's tree (members, as tellGateMoved read them in tx) that stand
+// in accepting below the root and are owed news (openingDelivery). A child's architect holds such
+// a member where the owner walk from the member itself (record.OwningIssue) ends at an architect
+// other than the tree root's. That is the walk the reviewer's approval that moved the member there
+// was routed by, and the architect sign_off accepts it from. That architect holds the member's
+// phase as the root's architect holds a member it owns, so the task that carries the member's news
+// to it leads with the opening, as a phase worker's does, and it is sent no opened message
+// (tellGateMoved). A member the tree root's architect holds is passed over, since that architect is
+// told the opening once, on its own row. It answers how many records it settled, and reads the
+// architect claims the store records (record.ArchitectRuns) only where owedByNews holds a member.
 func (e *Engine) settleChildArchitectOpenings(ctx context.Context, tx pgx.Tx, root record.Issue,
 	members, owedByNews []record.Issue) (int, error) {
 	if len(owedByNews) == 0 {
@@ -1854,12 +1860,23 @@ func (e *Engine) settleChildArchitectOpenings(ctx context.Context, tx pgx.Tx, ro
 		if record.OwningIssue(project, tree, member, false, runs) == root.Tree {
 			continue
 		}
-		if err := e.store.SettleOpening(ctx, tx, member.Key, record.AudienceHolder, true); err != nil {
+		if err := e.store.SettleOpening(ctx, tx, member.Key, record.AudienceHolder, acceptingStepAgent(member), true); err != nil {
 			return 0, err
 		}
 		settled++
 	}
 	return settled, nil
+}
+
+// acceptingStepAgent is the agent of member's accepting step (record.Issue.RunningAt of accepting,
+// RunningStep.Agent): the record the architect that holds member in the holder form is told on,
+// "" for a step of the key owner, whose agent has no name on the issue, and for a member at no
+// accepting step.
+func acceptingStepAgent(member record.Issue) claim.Agent {
+	if at := member.RunningAt(phase.Accepting); len(at) > 0 {
+		return at[0].Agent
+	}
+	return ""
 }
 
 // openingWay is how the opening of a tree's design gate reaches one holder (openingDelivery): by
@@ -1871,29 +1888,30 @@ type openingWay struct {
 }
 
 // openingDelivery is the one place the opening of a tree's design gate is decided for each holder
-// it reaches (tellGateMoved): the session holding a member's phase (audience holder, issue the
-// member), a child's architect holding a member in accepting among them
+// it reaches (tellGateMoved): an agent of a step of a member (audience holder, issue the member,
+// agent the step's agent), a child's architect holding a member in accepting among them
 // (settleChildArchitectOpenings), or the tree's root architect (audience architect, issue the tree
 // root). So a merger's opening is decided here too: one delivery of the opening per holder, decided
 // in one function, which is condition 1 of dispatch://INFRA-3522's R1 (spec v6).
 //
-// A holder owed news (owed, record.OwedNews over the record the opening leaves: a member's holder
-// row, or the root architect's own row) is told the opening by the task that carries that news,
+// A holder owed news (owed, record.OwedNews over the record the opening leaves: the agent's own
+// record, or the root architect's own row) is told the opening by the task that carries that news,
 // which leads with the opened sentence (RenderNews), so it is sent no role message beside it: for a
 // merger owed news, that task is its one delivery of the opening, and nothing else of the opening
 // reaches it. Every other holder is sent the opened role message (opened, gateOpenedMessage) with
 // one clause more: that nothing its issue holds changed since the version of step's document its
 // phase took (nothingChangedSince), or, for the architect, that nothing the tree holds changed
 // since the version it took. The clause is said only where the record shows it. For a member, that
-// is the reason OwedNews gives for owing it nothing (owed.Untold): its holder took every approved
-// version that concerns it (record.UntoldTaken), or every one it has not taken is of criteria,
-// whose checks are the root's alone (record.UntoldNotConcerned), and its told row knows a version
-// of step to name. For the architect, its row knows a version of step at or above the one approved
-// now (version). A holder the record shows no such thing of — its pull request merged, its status
-// out of the workflow, the version it took unknown to the record — is sent the opened message alone.
-func openingDelivery(owed record.TreeNews, told []record.DesignTold, issue string, audience record.DesignAudience,
+// is the reason OwedNews gives for owing it nothing (owed.Untold): its agents took every approved
+// version that concerns it (record.UntoldTaken), or every one they have not taken is of criteria,
+// whose checks are the root's alone (record.UntoldNotConcerned), and the agent's record knows a
+// version of step to name. For the architect, its row knows a version of step at or above the one
+// approved now (version). A holder the record shows no such thing of — its pull request merged, its
+// status out of the workflow, the version it took unknown to the record — is sent the opened
+// message alone.
+func openingDelivery(owed record.TreeNews, told []record.DesignTold, issue string, audience record.DesignAudience, agent claim.Agent,
 	opened string, step record.DesignStep, version int) openingWay {
-	took, known := record.ToldRow(told, issue, audience).Took(step)
+	took, known := record.ToldRow(told, issue, audience, agent).Took(step)
 	if audience == record.AudienceArchitect {
 		switch {
 		case owed.ArchitectOwed():
@@ -1903,7 +1921,7 @@ func openingDelivery(owed record.TreeNews, told []record.DesignTold, issue strin
 		}
 		return openingWay{message: opened}
 	}
-	if _, owes := owed.Member(issue); owes {
+	if _, owes := owed.MemberOf(issue, agent); owes {
 		return openingWay{byNews: true}
 	}
 	if reason := owed.Untold[issue]; known && (reason == record.UntoldTaken || reason == record.UntoldNotConcerned) {
@@ -1994,7 +2012,7 @@ func (e *Engine) putGateTold(ctx context.Context, tx pgx.Tx, gate record.DesignG
 	}
 	gates[step] = gate
 	if !released && (record.TreeGate{Steps: e.cfg.Steps, Rows: gates}).ToldOpen() {
-		if err := e.store.BaselineTold(ctx, tx, gate.Issue, record.AudienceArchitect, gate.Issue, e.now()); err != nil {
+		if err := e.store.BaselineTold(ctx, tx, gate.Issue, gate.Issue, e.now()); err != nil {
 			return err
 		}
 	}

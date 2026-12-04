@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,8 +18,10 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -262,13 +265,15 @@ type removedEvent struct {
 // say which test it failed and is still there after the refusal; a project's document is not
 // removed at all; the removal closes the document's editor room once its transaction has
 // committed; and a settlement of the document that queued behind the removal for the issue's owner
-// lock reads on only after the commit, finds the document gone and ends saying nothing of it.
+// lock reads on only after the commit, finds the document gone and ends saying nothing of it. The
+// two cases that read what the document service logged give each service they build a logger of
+// its own (testServerOptions.documentLogger), so the test runs beside the others.
 func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
-	// The settlement is held back for the test's duration, so an edit written into a room is
-	// still unsettled when the removal reads it. The room test below runs a server of its own,
-	// which settles.
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	t.Parallel()
+	// The settlement is held back past the run (pastTheRun), so an edit written into a room is
+	// still unsettled when the removal reads it. The room case and the queue case below run
+	// servers of their own.
+	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
 	spec := createInteractionIssue(t, handler, "TEST", "A spec of its own", "# Spec\n\nA passage.\n")
 	ctx := context.Background()
 
@@ -627,8 +632,13 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 	})
 
 	t.Run("the removal closes the document's room", func(t *testing.T) {
-		// A server that settles, so the version pass below is the one settlement makes.
-		roomHandler, roomDatabase, deps := newTestServer(t, testServerOptions{})
+		// A server of its own, whose settlements run on roomClock, a fake clock the case moves, at
+		// production's settle delay, and whose document service writes to a log of its own (logs),
+		// the one the case reads.
+		roomClock, logs := clocktest.New(time.Now()), &storetest.LockedLog{}
+		roomHandler, roomDatabase, deps := newTestServer(t, testServerOptions{
+			documentClock: roomClock, documentLogger: slog.New(slog.NewTextHandler(logs, nil)),
+		})
 		documents, ok := deps.Docs.(*docs.Service)
 		if !ok {
 			t.Fatalf("the test server's document service is %T, which holds no rooms to read", deps.Docs)
@@ -652,28 +662,36 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		}
 
 		removedDocument(t, roomHandler, document.ID)
+		// The service's log is read from here on, as it stands once the removal has answered.
+		from := logs.Len()
 
 		if rooms := documents.ResidentRooms(); slices.Contains(rooms, document.ID) {
 			t.Fatalf("this process still holds the room of the removed document %s: %v", document.ID, rooms)
 		}
 		// Nothing settles against the row that has gone: the eviction ended what the room had
-		// armed, so a settle window passes with no room loaded again and nothing said about the
-		// document in the service's log. The log is taken from after the removal, so the
-		// request's own line is not one of the lines read.
-		logs := captureLogs(t)
-		if testwait.Holds(time.Second, 10*time.Millisecond, func() bool {
-			return slices.Contains(documents.ResidentRooms(), document.ID) || strings.Contains(logs.String(), document.ID)
-		}) {
+		// armed. Every settlement the service still had armed at the removal - those the creation
+		// of the issue and of the document armed among them, which nothing has moved roomClock
+		// past - runs now, and each one those arm in their turn (settleArmed), so a timer
+		// the eviction left armed has fired, and its settlement returned, before the one read
+		// below: no room of the document is loaded again, and the service's log says nothing of
+		// the document after the removal. The service runs no room sync, so no room query of it
+		// waits on roomClock.
+		settleArmed(t, "the settlements the room's service had armed at the removal to run", roomClock)
+		if said := loggedSince(logs, from, document.ID); slices.Contains(documents.ResidentRooms(), document.ID) || said != "" {
 			t.Fatalf("the service read the removed document %s again: rooms=%v log=%s",
-				document.ID, documents.ResidentRooms(), logs.Lines(document.ID))
+				document.ID, documents.ResidentRooms(), said)
 		}
 		assertNoRowNamesTheDocument(t, roomDatabase, document.ID)
 	})
 
 	t.Run("a settlement queued behind the removal finds the document gone and says nothing", func(t *testing.T) {
 		// A server of its own, whose settlement runs only when the case starts it (SettleNow),
-		// so the one settlement queued below is the case's, and whose rooms Quiesce closes.
-		queueHandler, queueDatabase, queueDeps := newTestServer(t, testServerOptions{settle: time.Hour})
+		// so the one settlement queued below is the case's, and whose rooms Quiesce closes. Its
+		// document service writes to a log of its own (logs), the one the case reads.
+		logs := &storetest.LockedLog{}
+		queueHandler, queueDatabase, queueDeps := newTestServer(t, testServerOptions{
+			settle: pastTheRun, documentLogger: slog.New(slog.NewTextHandler(logs, nil)),
+		})
 		documents, ok := queueDeps.Docs.(*docs.Service)
 		if !ok {
 			t.Fatalf("the test server's document service is %T, which holds no rooms to settle", queueDeps.Docs)
@@ -698,9 +716,9 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		if err := store.LockOwner(ctx, holder, store.IssueOwner(issue.Key)); err != nil {
 			t.Fatalf("hold the issue's owner lock: %v", err)
 		}
-		// The log is taken from before the removal: the settlement reads on as soon as the
+		// The log is read from before the removal: the settlement reads on as soon as the
 		// removal commits, which can be before the removal's request has returned.
-		logs := captureLogs(t)
+		from := logs.Len()
 		removal := startRequest(func() *httptest.ResponseRecorder { return removeDocument(t, queueHandler, document.ID) })
 		awaitLockWaits(t, ctx, queueDatabase, "the removal never queued for the issue's owner lock", func(waiting func(string) int) bool {
 			return waiting(store.OwnerLockStatement) == 1
@@ -712,7 +730,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatalf("let the issue's owner lock go: %v", err)
 		}
-		<-removal.done
+		testwait.Receive(t, "the removal's answer, once the issue's owner lock went", removal.done)
 		if removal.response.Code != http.StatusNoContent {
 			t.Fatalf("remove the document: %s, want 204 and no body", removal)
 		}
@@ -721,20 +739,14 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		if err := documents.Quiesce(ctx); err != nil {
 			t.Fatalf("wait for the settlements under way: %v", err)
 		}
-		// The removal's own request line names the document, and is the one line that may: it
-		// is also what says the log read covers the removal.
-		requests, said := 0, ""
-		for line := range strings.Lines(logs.Lines(document.ID)) {
-			if strings.Contains(line, `msg="dispatch: request"`) {
-				requests++
-				continue
-			}
-			said += line
+		// The service has written to this log since New (docs.Deps.Logger), whose line of the
+		// rooms' limits stands in it before the removal: the log read is the service's own and
+		// began before the removal, so it covers the removal and the settlement queued behind it.
+		if before := logs.String()[:from]; !strings.Contains(before, "dispatch: document rooms' limits") {
+			t.Fatalf("the log read holds no line the document service wrote before the removal of %s, so it is not the service's log; it read:\n%s",
+				document.ID, logs.String())
 		}
-		if requests != 1 {
-			t.Fatalf("the log read holds %d request lines naming %s, want the removal's one; it read:\n%s", requests, document.ID, logs.String())
-		}
-		if said != "" {
+		if said := loggedSince(logs, from, document.ID); said != "" {
 			t.Fatalf("the settlement queued behind the removal of %s went on against the row that has gone:\n%s", document.ID, said)
 		}
 		if rooms := documents.ResidentRooms(); slices.Contains(rooms, document.ID) {
@@ -763,10 +775,18 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 //
 // The close carries no content: the removal is refused for anything but an untouched document,
 // which the test reads as the document's one empty version before it removes anything.
+//
+// The removing and the second process run their document services' timers on fake clocks at
+// production's settle delay, which only the test's waits move: the wait for each process's room
+// moves that process's clock, and once the rooms have closed the test runs every settlement
+// either process still has armed (settleArmed) before it reads that neither process took
+// the room up again. The third process settles past the run (pastTheRun): no wait of the test
+// needs a settlement of it.
 func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	removingClock, holdingClock := clocktest.New(time.Now()), clocktest.New(time.Now())
+	handler, database, deps := newTestServer(t, testServerOptions{documentClock: removingClock})
 	removing, ok := deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatalf("the test server's document service is %T, which holds no rooms to read", deps.Docs)
@@ -775,8 +795,8 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	// The second process: a document service of its own on a second pool, as cmd/dispatch runs
 	// one, hearing the first's announcements over the database alone.
 	secondStore := storetest.SecondProcess(t, database)
-	holding := docs.New(docs.Deps{Store: secondStore, Identity: headerIdentity(secondStore), Settle: time.Hour})
-	t.Cleanup(func() { _ = holding.Shutdown(context.Background()) })
+	holding := docs.New(docs.Deps{Store: secondStore, Identity: headerIdentity(secondStore), Clock: holdingClock})
+	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), holding) })
 	runDocumentRoomSync(t, secondStore, holding)
 
 	issue := createInteractionIssue(t, handler, "ROOM", "A document two processes hold", "# Spec\n")
@@ -810,23 +830,27 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	t.Cleanup(func() { _ = connection.Close() })
 
 	// Each process is read holding a room of the document, so what is said of the two rooms
-	// after the removal is said of rooms that existed. The removing process loaded its own when
-	// the document was made.
+	// after the removal is said of rooms that existed. The removing process loads its own in the
+	// settlement the document's making armed on its clock, which the wait runs by moving that
+	// clock (awaitSettledOn), as time passing would; the second loaded its own for the socket. A
+	// room query that settlement asks of the second process is answered at once, since the second
+	// process's room holds nothing it has not stored.
 	for _, process := range []struct {
 		what    string
 		service *docs.Service
+		clock   *clocktest.Fake
 	}{
-		{what: "the removing process", service: removing},
-		{what: "the second process", service: holding},
+		{what: "the removing process", service: removing, clock: removingClock},
+		{what: "the second process", service: holding, clock: holdingClock},
 	} {
 		if text, err := process.service.Text(ctx, document.ID); err != nil || text != "" {
 			t.Fatalf("%s reads the live document as %q, %v; want the empty document it was made as", process.what, text, err)
 		}
-		testwait.Until(t, fmt.Sprintf("%s to hold a room of %s, whose room the removal must close (the rooms it holds)", process.what, document.ID),
+		awaitSettledOn(t, fmt.Sprintf("%s to hold a room of %s, whose room the removal must close (the rooms it holds)", process.what, document.ID),
 			func() ([]string, bool) {
 				rooms := process.service.ResidentRooms()
 				return rooms, slices.Contains(rooms, document.ID)
-			})
+			}, process.clock)
 	}
 
 	removedDocument(t, handler, document.ID)
@@ -845,13 +869,17 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	// takes their socket with it, and their browser reconnects to a document that has gone.
 	waitForDocumentConnectionClose(t, connection)
 	// No append of either room reached the database after the removal, and neither process takes
-	// the room up again: a settle window passes with doc_updates holding nothing of the document
-	// and no room of it resident anywhere.
-	if testwait.Holds(time.Second, testwait.Poll, func() bool {
-		return documentAppendCount(t, database, document.ID) > 0 ||
-			slices.Contains(holding.ResidentRooms(), document.ID) ||
-			slices.Contains(removing.ResidentRooms(), document.ID)
-	}) {
+	// the room up again. Every settlement either process still had armed at the removal runs now,
+	// with each one those arm in their turn (settleArmed), so a timer an eviction left
+	// armed has fired, and its settlement returned, before the one read below: doc_updates holds
+	// nothing of the document, and no room of it is resident anywhere. A room query such a
+	// settlement asks of the other process is answered at once, by a process that holds no room of
+	// the document settled, and the clocks move one at a time, so no wait for an answer rests on a
+	// move of the other clock.
+	settleArmed(t, "the settlements the two processes had armed at the removal to run", removingClock, holdingClock)
+	if documentAppendCount(t, database, document.ID) > 0 ||
+		slices.Contains(holding.ResidentRooms(), document.ID) ||
+		slices.Contains(removing.ResidentRooms(), document.ID) {
 		t.Fatalf("after the removal of %s the store holds %d appends of it, the second process the rooms %v and the removing process %v",
 			document.ID, documentAppendCount(t, database, document.ID), holding.ResidentRooms(), removing.ResidentRooms())
 	}
@@ -865,8 +893,8 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	// room goes when that hub connects again.
 	untouched := emptyDocument(t, handler, issue.Key, "Notes a third process holds")
 	thirdStore := storetest.SecondProcess(t, database)
-	third := docs.New(docs.Deps{Store: thirdStore, Identity: headerIdentity(thirdStore), Settle: time.Hour})
-	t.Cleanup(func() { _ = third.Shutdown(context.Background()) })
+	third := docs.New(docs.Deps{Store: thirdStore, Identity: headerIdentity(thirdStore), Settle: pastTheRun})
+	t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), third) })
 	// The hub's first dial fails and every later one waits on through, so this process hears
 	// nothing until the test lets it dial: the shape
 	// docs.TestAnIssueClosedWhileTheListenerWasDownClosesItsRoomsOnTheReconnect drives the
@@ -936,6 +964,18 @@ func documentAppendCount(t *testing.T, database *store.Store, artifactID string)
 	return appends
 }
 
+// loggedSince is the lines of logs written after its first from bytes (logtest.Buffer.Len) that
+// hold substring.
+func loggedSince(logs *storetest.LockedLog, from int, substring string) string {
+	var said strings.Builder
+	for line := range strings.Lines(logs.String()[from:]) {
+		if strings.Contains(line, substring) {
+			said.WriteString(line)
+		}
+	}
+	return said.String()
+}
+
 // Removing the document the search fill's cursor names leaves the fill's progress row as it was,
 // and the boot's fill still runs after it (dispatch://INFRA-4018). document_search_backfill holds
 // one row (migration 20261101182501), whose artifact_id is the keyset cursor: the highest document
@@ -960,6 +1000,8 @@ func TestRemovingTheDocumentTheSearchFillCursorNamesKeepsTheFillsProgressRow(t *
 		done  bool
 	}{{"finished", true}, {"running", false}} {
 		t.Run("a "+pass.state+" pass", func(t *testing.T) {
+			// Each pass builds a server and a database of its own, so the two run beside each other.
+			t.Parallel()
 			handler, database := newTestHandlerWithStore(t)
 			issue := createInteractionIssue(t, handler, "TEST", "A document the search fill reached last", "# Spec\n\nA passage.\n")
 			document := emptyDocument(t, handler, issue.Key, "Cursor notes")
