@@ -12,6 +12,7 @@ import { useTableLayout } from "../../components/table-layout";
 import { useTableAddress } from "../../lib/page-address";
 import { textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { ALL_ROWS, PAGE_SIZES } from "../project/issues-table-model";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { NOTHING_KEPT, usedOn } from "./field-arrival";
 import { ChangedMeanwhile } from "./InPlaceField";
 import { NewPriority } from "./NewPriority";
@@ -103,14 +104,17 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
     useTableAddress(VIEW_ADDRESS);
   // On a desktop the title fills the box: it takes the width the other shown columns leave, so
   // the table fits the window and nothing scrolls sideways (`PRIORITY_LAYOUT`'s `fills`). A
-  // phone's box draws the place and the title alone, whatever the reader shows, and the title's
-  // cell names what the others hold (`PRIORITY_PHONE_HIDDEN`); what the reader shows stays
-  // theirs, since a change under Columns writes the reader's own visibility, never this one.
-  const stored = useTableLayout(LAYOUT_KEY, PRIORITY_LAYOUT);
-  const { compact } = stored.responsive;
+  // phone draws the place and the title alone, whatever the reader shows, at their own widths
+  // and taking the whole box (`useTableLayout`'s `phone`), with no resize edge (`resizable`), and
+  // the title's cell names what the others hold (`PRIORITY_PHONE_HIDDEN`); what the reader shows
+  // stays theirs, since a change under Columns writes the reader's own visibility, never this
+  // one. The rule is the phone's, not the box's: a box as narrow as a phone's off a phone draws
+  // the columns the reader shows, and their edges, and scrolls sideways inside itself.
+  const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const stored = useTableLayout(LAYOUT_KEY, PRIORITY_LAYOUT, { phone });
   const visibility = useMemo(
-    () => (compact ? { ...stored.visibility, ...PRIORITY_PHONE_HIDDEN } : stored.visibility),
-    [compact, stored.visibility]
+    () => (phone ? { ...stored.visibility, ...PRIORITY_PHONE_HIDDEN } : stored.visibility),
+    [phone, stored.visibility]
   );
   const layout = { ...stored, visibility };
   const { attachAbove, boxWidth } = layout;
@@ -140,6 +144,7 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
     getRowId: (item) => item.priority.id,
     layout,
     names: NAMES,
+    resizable: !phone,
     state: {
       sorting: view.sorting,
       grouping: view.grouping,
@@ -240,7 +245,7 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
     () => ({
       canReorder,
       canWrite,
-      compact,
+      compact: phone,
       dragging,
       kept: keptDescription,
       keptMadeOn: descriptionMadeOn,
@@ -256,7 +261,6 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
     [
       canReorder,
       canWrite,
-      compact,
       descriptionMadeOn,
       dragging,
       keepDescription,
@@ -267,6 +271,7 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
       onOpen,
       onPressMove,
       openId,
+      phone,
     ]
   );
   // The reader's descriptions kept beside a priority the table no longer draws - one the other
@@ -301,7 +306,8 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
     <section aria-label="Priorities" className="space-y-3">
       <div className="space-y-3" ref={attachAbove}>
         <TableToolbar
-          compact={compact}
+          layout={layout}
+          phone={phone}
           searchLabel="Search priorities"
           searchPlaceholder="Search priorities: title, owner"
           table={table}

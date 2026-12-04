@@ -440,9 +440,13 @@ function Facet({
 }
 
 /**
- * The one row the page's controls sit in: the search box, the one trigger over the facets, and
- * a chip for every value that is on, so every facet can be set and taken
- * off from this row in either view.
+ * The one row the page's controls sit in: the search box, the one trigger over the facets, a
+ * chip for every value that is on, so every facet can be set and taken off from this row in
+ * either view, and, while the List view draws the list, the list's Columns menu, which shows,
+ * hides, moves and sizes the list's columns. The row keeps an empty slot for that menu then
+ * (`columnsMenuSlot`), which the list draws its menu into (`PRList`): the table is the list's,
+ * so the menu stands in the row's own markup, where Tab reaches it after the Filter trigger, and
+ * goes with the list when the Timeline is chosen.
  *
  * The panel holds the four facets that are no column of the list. While the List view is chosen
  * (`columnsDrawn`) the other five belong to the headers of the columns they narrow, where
@@ -476,6 +480,7 @@ function Facet({
  */
 function DeliveryControls({
   columnsDrawn,
+  columnsMenuSlot,
   counted,
   data,
   filters,
@@ -485,6 +490,9 @@ function DeliveryControls({
   /** Whether the List view is chosen, whose list's headers hold the five facets that are its
    *  columns. */
   columnsDrawn: boolean;
+  /** Takes the empty slot the row keeps for the list's Columns menu, given while the List view
+   *  draws the list, which draws its menu into it (`PRList`'s `columnsMenuSlot`). */
+  columnsMenuSlot?: (slot: HTMLElement | null) => void;
   /** Whether `data` is the answer for the window, filters and search the address names, the
    *  page's own gate on its count, and on the panel's. */
   counted: boolean;
@@ -563,6 +571,18 @@ function DeliveryControls({
     }))
   );
   const inPanel = columnsDrawn ? PANEL_FACETS : FACETS;
+  const slot =
+    columnsMenuSlot === undefined ? null : <span className="contents" ref={columnsMenuSlot} />;
+  const editor =
+    editingGroups && data !== undefined ? (
+      <SessionGroupsEditor
+        counted={windowCounted}
+        counts={data.session_pr_counts ?? {}}
+        groups={data.session_groups ?? []}
+        onClose={() => setEditingGroups(false)}
+        titles={data.session_titles ?? {}}
+      />
+    ) : null;
   return (
     <ControlRow
       chips={filterChips(chosen, "compact")}
@@ -614,15 +634,13 @@ function DeliveryControls({
         </PanelTrigger>
       }
     >
-      {editingGroups && data !== undefined ? (
-        <SessionGroupsEditor
-          counted={windowCounted}
-          counts={data.session_pr_counts ?? {}}
-          groups={data.session_groups ?? []}
-          onClose={() => setEditingGroups(false)}
-          titles={data.session_titles ?? {}}
-        />
-      ) : null}
+      {/* Nothing where neither is drawn, so the row draws no empty slot of the page's own. */}
+      {slot === null && editor === null ? null : (
+        <>
+          {slot}
+          {editor}
+        </>
+      )}
     </ControlRow>
   );
 }
@@ -800,6 +818,11 @@ export function DeliveryPage(): ReactNode {
   // (`DeliveryControls`), at the one place in the tree, so the answer arriving does not remount
   // it and a link's narrowing has its chip and its way off while the page reads.
   const drawn = data !== undefined && activeWindow !== null;
+  // The empty slot the control row keeps for the list's Columns menu while the List view draws
+  // the list, handed to the list, which draws its menu into it (`PRList`'s `columnsMenuSlot`).
+  // The table stays the list's own, so its model, its virtualizer and its keys exist only while
+  // the list is drawn, and a scroll of the list draws the list again rather than this page.
+  const [columnsMenuSlot, setColumnsMenuSlot] = useState<HTMLElement | null>(null);
   // The count is the answer's for the filter and the window the address names, so it is drawn
   // only while the answer on screen is that one (`counted`): not while a new filter's or a new
   // window's read is out and the previous answer stays on screen (`isPlaceholderData`), nor while
@@ -945,6 +968,7 @@ export function DeliveryPage(): ReactNode {
 
           <DeliveryControls
             columnsDrawn={state.view.mode === "list"}
+            columnsMenuSlot={state.view.mode === "list" && drawn ? setColumnsMenuSlot : undefined}
             counted={counted}
             data={data}
             filters={state.filters}
@@ -977,6 +1001,7 @@ export function DeliveryPage(): ReactNode {
                     colorBy={state.view.colorBy}
                     colorScale={colorScale}
                     columnFilters={columnFilters}
+                    columnsMenuSlot={columnsMenuSlot}
                     counted={counted}
                     facetCounts={data.facet_counts ?? {}}
                     issueTitles={data.issue_titles ?? {}}

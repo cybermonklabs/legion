@@ -657,6 +657,7 @@ export function IssuesTable({
         ) : null}
 
         <IssueTableToolbar
+          layout={model.layout}
           selection={pickedChip}
           stateKey={stateKey}
           table={table}

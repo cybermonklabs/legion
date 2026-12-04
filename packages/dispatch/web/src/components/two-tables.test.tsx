@@ -164,7 +164,7 @@ function PrefixedTable({
   });
   return (
     <section aria-label={label}>
-      <ColumnsMenu columns={model.table.getAllLeafColumns()} />
+      <ColumnsMenu layout={model.layout} table={model.table} />
       <DataTable
         empty={`No ${label} match.`}
         filterCounts={NO_COUNTS}

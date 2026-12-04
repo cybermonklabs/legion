@@ -33,6 +33,7 @@ import type {
   LiveServerFrame,
   LiveSubscribe,
 } from "../../api/types";
+import { CONTROL, controlIn } from "../../components/control-names";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DeliveryPage } from "./DeliveryPage";
 
@@ -1455,6 +1456,49 @@ test("in the List a value picked on a column's header draws its chip in the row,
       .getAllByRole("button", { name: /^[^:]+: Any / })
       .map((trigger) => trigger.getAttribute("aria-label")?.split(":")[0])
   ).toEqual(NINE_FACETS.slice(0, 4));
+});
+
+// INFRA-7684 (plan D3, with the architect's portal: dispatch://INFRA-7684/comment/45ac129a-4385-453b-a11e-867aecc786b6):
+// the list keeps its own table and draws its Columns menu into the slot the control row keeps
+// for it while the list is drawn. So the menu stands in the row's own markup at that slot, after
+// the Filter trigger, where Tab reaches it next; and it goes with the list, so the Timeline's row
+// draws none, and the List's one again, not two, once the reader comes back to it.
+test("the List draws one Columns menu in the control row after its Filter trigger, the Timeline none, and the List one again", async () => {
+  const user = userEvent.setup();
+  const restoreCanvas = stubCanvasContext();
+  try {
+    renderPage();
+    await answered(everyFacet);
+    await screen.findByRole("table", { name: "Merged pull requests" });
+    // Every Columns menu the page draws, and how many of them stand in its control row.
+    const menus = () => {
+      const row = controlIn(document, CONTROL.controlRow);
+      const drawn = [...document.querySelectorAll(`[data-control="${CONTROL.columnsMenu}"]`)];
+      return { drawn: drawn.length, inRow: drawn.filter((menu) => row?.contains(menu)).length };
+    };
+    await waitFor(() => expect(menus()).toEqual({ drawn: 1, inRow: 1 }));
+    act(() => screen.getByRole("button", { name: /^Filter(?: · \d+)?$/ }).focus());
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Columns" }));
+
+    await user.click(screen.getByRole("button", { name: "Timeline" }));
+    await screen.findByRole("img", { name: /^Delivery timeline/ });
+    expect(menus()).toEqual({ drawn: 0, inRow: 0 });
+
+    await user.click(screen.getByRole("button", { name: "List" }));
+    await screen.findByRole("table", { name: "Merged pull requests" });
+    await waitFor(() => expect(menus()).toEqual({ drawn: 1, inRow: 1 }));
+    // The menu is the list's table's: it names the colour column whose header draws no words.
+    await user.click(screen.getByRole("button", { name: "Columns" }));
+    expect(
+      within(screen.getByRole("dialog", { name: "Columns" })).getByRole("checkbox", {
+        name: "Colour",
+      })
+    ).toBeChecked();
+  } finally {
+    cleanup();
+    restoreCanvas();
+  }
 });
 
 // F2 item 2: the row was drawn only once an answer was in, so while the page read - and after a

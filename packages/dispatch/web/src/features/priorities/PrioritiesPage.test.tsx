@@ -41,6 +41,7 @@ import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
+import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { writesOf } from "../writes/write-store";
 import { SAVE_AFTER_MS } from "./InPlaceField";
 import { PrioritiesPage } from "./PrioritiesPage";
@@ -187,9 +188,11 @@ function Steer({ held }: { held: { navigate?: NavigateFunction } }) {
 /** The page as a signed-in person sees it, with the reads it makes answered from `answer`; a
  *  reader who is not a person, and so may not write a priority, where `writer` is false; at the
  *  address `at`; each table's box `box` px wide where a test names a width, which the unit DOM
- *  otherwise measures as none, a phone's; in the window's own history where `history` is
- *  `window`, so a test reads how many entries it holds, rather than in one of the router's own;
- *  and under React's StrictMode where `strict` is true, as the app is drawn (`main.tsx`). */
+ *  otherwise measures as none, a phone's; in a phone's window (`PHONE_VIEWPORT_QUERY`) where
+ *  `phone` is true, as it is unless the test says otherwise for a box narrower than a desktop's
+ *  640 px, and in a wider window where it is false; in the window's own history where `history`
+ *  is `window`, so a test reads how many entries it holds, rather than in one of the router's
+ *  own; and under React's StrictMode where `strict` is true, as the app is drawn (`main.tsx`). */
 function page(
   answer: Priorities,
   issues: IssueSummary[] = [],
@@ -198,8 +201,15 @@ function page(
     at = "/priorities",
     box,
     history = "memory",
+    phone = (box ?? 0) < 640,
     strict = false,
-  }: { at?: string; box?: number; history?: "memory" | "window"; strict?: boolean } = {}
+  }: {
+    at?: string;
+    box?: number;
+    history?: "memory" | "window";
+    phone?: boolean;
+    strict?: boolean;
+  } = {}
 ) {
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(answer);
   const listing = spyOn(api, "listIssues").mockImplementation(answerListing(issues));
@@ -234,6 +244,21 @@ function page(
             ? new DOMRect(0, 0, box, 600)
             : measured.call(this);
         });
+  // The window's width as the phone query reads it; every other query as the unit DOM answers.
+  const media = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    query === PHONE_VIEWPORT_QUERY
+      ? ({
+          addEventListener: () => {},
+          addListener: () => {},
+          dispatchEvent: () => true,
+          matches: phone,
+          media: query,
+          onchange: null,
+          removeEventListener: () => {},
+          removeListener: () => {},
+        } as MediaQueryList)
+      : media.call(window, query)) as typeof window.matchMedia;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], whoami);
   // An open row's description is drawn in the documents' own editor, which a test edits through.
@@ -271,6 +296,7 @@ function page(
     for (const spy of [priorities, listing, state, agents, viewer, create, patch])
       spy.mockRestore();
     rect?.mockRestore();
+    window.matchMedia = media;
     if (descriptor) Object.defineProperty(HTMLElement.prototype, "clientHeight", descriptor);
     else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
     if (history === "window") window.history.replaceState(null, "", "/");
@@ -1302,6 +1328,71 @@ test("on a phone held sideways the place and the title take the whole box", asyn
     "76px",
     `${560 - 76}px`,
   ]);
+});
+
+/** The columns the priorities table draws, by id, left to right. */
+const drawnColumns = () =>
+  within(screen.getByRole("table", { name: "Priorities table" }))
+    .getAllByRole("columnheader")
+    .map((header) => header.getAttribute("data-column"));
+
+// INFRA-7684 (plan D3): the phone's rules are the phone's, not the box's. Off a phone, a box as
+// narrow as a phone's - a window 768 px wide or wider whose shown columns do not fit the box -
+// draws the columns the reader shows, the place and the title pinned, each with its resize edge,
+// and scrolls sideways inside itself; so its toolbar holds the Columns menu, whose tick boxes act.
+test("a box as narrow as a phone's off a phone draws the reader's columns with their edges, and its Columns menu shows and hides Owner", async () => {
+  const user = userEvent.setup();
+  page(FIFTEEN, [], true, { box: PHONE_BOX, phone: false });
+  await screen.findByRole("row", { name: "#1 Legion works reliably first" });
+  const shown = ["order", "title", "owner", "in-flight", "waiting", "backlog", "newest"];
+  expect(drawnColumns()).toEqual(shown);
+  expect(
+    screen
+      .getByRole("table", { name: "Priorities table" })
+      .querySelectorAll("span.cursor-col-resize")
+  ).toHaveLength(shown.length);
+  await user.click(
+    within(screen.getByRole("region", { name: "Priorities" })).getByRole("button", {
+      name: "Columns",
+    })
+  );
+  const owner = within(screen.getByRole("dialog", { name: "Columns" })).getByRole("checkbox", {
+    name: "Owner",
+  });
+  await user.click(owner);
+  expect(drawnColumns()).toEqual(shown.filter((id) => id !== "owner"));
+  await user.click(owner);
+  expect(drawnColumns()).toEqual(shown);
+});
+
+// The same box on a phone draws the place and the title alone, whatever the reader shows, and
+// its toolbar no Columns menu: nothing there would change what the reader sees (plan D3).
+test("on a phone the same box draws the place and the title alone, and no Columns menu", async () => {
+  page(FIFTEEN, [], true, { box: PHONE_BOX, phone: true });
+  await screen.findByRole("row", { name: "#1 Legion works reliably first" });
+  expect(drawnColumns()).toEqual(["order", "title"]);
+  expect(
+    within(screen.getByRole("region", { name: "Priorities" })).queryByRole("button", {
+      name: "Columns",
+    })
+  ).toBeNull();
+});
+
+// R1's one exception (plan D3): a phone draws no resize edge, so no column's width moves there,
+// by a drag or by a press; a desktop draws one at the right of each header, every column of this
+// table resizing.
+test.each([
+  ["a phone's box draws no resize edge", PHONE_BOX, true, 0],
+  ["a desktop's box draws one resize edge at each header", DESKTOP_BOX, false, 1],
+] as const)("%s", async (_name, box, phone, edges) => {
+  page(FIFTEEN, [], true, { box, phone });
+  await screen.findByRole("row", { name: "#1 Legion works reliably first" });
+  const headers = within(screen.getByRole("table", { name: "Priorities table" })).getAllByRole(
+    "columnheader"
+  );
+  expect(headers.map((header) => header.querySelectorAll("span.cursor-col-resize").length)).toEqual(
+    headers.map(() => edges)
+  );
 });
 
 test("the start of a description shows on a closed row, its lines run together in two lines at most, and the whole of it when it opens", async () => {

@@ -68,9 +68,9 @@ export interface PriorityRowActions {
    *  the drop of the priority onto the drawn row just above or below it (`OrderCell`'s Move up
    *  and Move down). */
   readonly onPressMove: (item: PriorityItem, by: -1 | 1) => void;
-  /** Whether the table stands in a phone's box (`useTableLayout`'s `compact`), where it draws
-   *  the place and the title alone (`PRIORITY_PHONE_HIDDEN`), and the title's cell names what
-   *  the other columns hold. */
+  /** Whether the table stands on a phone (`PrioritiesTable`'s `phone`), where it draws the place
+   *  and the title alone (`PRIORITY_PHONE_HIDDEN`), and the title's cell names what the other
+   *  columns hold. */
   readonly compact: boolean;
 }
 

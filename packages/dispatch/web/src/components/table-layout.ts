@@ -103,6 +103,20 @@ export interface LayoutColumns extends StoredColumns {
   readonly wrappedHeaders?: readonly string[];
 }
 
+/** What the caller knows of the window that the box cannot say. */
+export interface LayoutOptions {
+  /** Whether the window is a phone's (`PHONE_VIEWPORT_QUERY`), where the caller draws no resize
+   *  edge (`useDataTable`'s `resizable`). Its box is then a phone's whatever the shown columns
+   *  fit (`compact`), and no width the reader saved on a desktop is drawn in it: each pinned
+   *  column but the flexible one stands at its own width (`sizes`), and the flexible one takes
+   *  the room they leave (`LayoutPins.phone`). The saved widths stay the reader's, and a
+   *  desktop's box draws them again. A caller that gives none is laid out by its box alone. */
+  readonly phone?: boolean;
+}
+
+/** No width of the reader's: what a phone's box draws in place of the saved ones. */
+const NO_SIZING: ColumnSizingState = {};
+
 /** A table's layout as `useTableLayout` keeps it: the reader's widths, order and visibility,
  *  what the box measures, and the refs and setters the table and its box are wired with. */
 export interface TableLayoutModel {
@@ -232,7 +246,9 @@ export function reorder(current: readonly string[], dragged: string, before: str
  * How wide the table's columns are, in what order, which are shown, and how big a box it gets
  * in the window. The widths, order and visibility are the reader's, saved under `layoutKey` —
  * the whole key, which the caller names and this prefixes nothing to — for the `columns` the
- * table has; the box and the pinned columns follow the window, by the rules `columns` gives.
+ * table has; the box and the pinned columns follow the window, by the rules `columns` gives,
+ * and a phone's window, which the caller says (`LayoutOptions.phone`), lays them out as a
+ * phone's box whatever the box measures.
  *
  * Measuring reads layout, so it happens only when something that changes the answer happens: a
  * `ResizeObserver` over the box and over everything drawn above it — which covers the rows the
@@ -255,7 +271,11 @@ export function reorder(current: readonly string[], dragged: string, before: str
  * until its row is drawn, so a resize moves no width by what the box happens to draw either; one
  * that leaves the window's width as it was, its height alone, reads nothing.
  */
-export function useTableLayout(layoutKey: string, columns: LayoutColumns): TableLayoutModel {
+export function useTableLayout(
+  layoutKey: string,
+  columns: LayoutColumns,
+  { phone: onPhone = false }: LayoutOptions = {}
+): TableLayoutModel {
   const saved = useMemo(() => readLayout(layoutKey, columns), [layoutKey, columns]);
   const [sizing, setSizing] = useState<ColumnSizingState>(saved.sizing);
   const [order, setOrder] = useState<ColumnOrderState>(saved.order);
@@ -304,11 +324,13 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     const { fitted, headerFloors } = measured;
     // Each column at the reader's width, else the width what it holds needs (`fits`), else its
     // starting width, never below its minimum nor below what it holds needs; a column with none
-    // of these keeps the width its definition gives it.
+    // of these keeps the width its definition gives it. A phone's window draws no width the
+    // reader saved (`LayoutOptions.phone`): no edge is drawn there to set one by.
+    const own = onPhone ? NO_SIZING : sizing;
     const widths: ColumnSizingState = Object.fromEntries(
       ids.flatMap((id): [string, number][] => {
         const fit = fitted[id]?.width;
-        const width = sizing[id] ?? fit ?? sizes[id];
+        const width = own[id] ?? fit ?? sizes[id];
         return width === undefined ? [] : [[id, Math.max(minimums[id] ?? 0, fit ?? 0, width)]];
       })
     );
@@ -320,10 +342,11 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
         trailing
       );
     // A desktop's box: one 640 px wide or wider, or a narrower one the table fits with the
-    // column that fills it at its minimum (`PHONE_BOX_BELOW`).
+    // column that fills it at its minimum (`PHONE_BOX_BELOW`), and never a phone's window's.
     const desktop =
-      boxWidth >= PHONE_BOX_BELOW ||
-      (fills !== undefined && others() + (minimums[fills] ?? 0) + EDGE_ROOM <= boxWidth);
+      !onPhone &&
+      (boxWidth >= PHONE_BOX_BELOW ||
+        (fills !== undefined && others() + (minimums[fills] ?? 0) + EDGE_ROOM <= boxWidth));
     // On a desktop, where a header's words wrap, a column whose header does so is never narrower
     // than it needs as the table draws it now (`wrappedHeaders`), sorted or not.
     if (desktop)
@@ -378,7 +401,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
       if (flexibleWidth !== undefined)
         widths[flexible] = Math.max(
           phone.flexibleMin,
-          fills === undefined || sizing[flexible] !== undefined
+          fills === undefined || own[flexible] !== undefined
             ? Math.min(flexibleWidth, spare)
             : spare
         );
@@ -395,7 +418,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     while (pinned.length > 1 && covered(pinned) > budget) pinned.pop();
     fill();
     return { sizing: widths, pinned, compact: false };
-  }, [boxEdge, boxWidth, columns, measured, sizing, visibility]);
+  }, [boxEdge, boxWidth, columns, measured, onPhone, sizing, visibility]);
 
   const boxHeightNow = useCallback(
     (box: HTMLDivElement): number => {

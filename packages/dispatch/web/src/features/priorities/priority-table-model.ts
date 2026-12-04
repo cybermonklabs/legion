@@ -152,15 +152,13 @@ export function tableLayout<Row>(
   };
 }
 
-/** What a phone's box hides of these columns, whatever the reader shows: every one but the
- *  pinned, which take the whole of the box there (`tableLayout`), so the table draws no column
- *  past its edge and does not scroll sideways. The flexible column's cell names what the hidden
- *  ones hold. It is laid over the reader's own visibility, which stays theirs, and a desktop's
- *  box draws what they chose. */
+/** What a phone draws of these columns, whatever the reader shows: the pinned ones, which take
+ *  the whole of the box there (`tableLayout`), and no other, so the table draws no column past
+ *  its edge and does not scroll sideways. A pinned column the reader hid on a desktop is drawn
+ *  all the same, and the flexible column's cell names what the hidden ones hold. It is laid over
+ *  the reader's own visibility, which stays theirs, and a desktop's box draws what they chose. */
 export function phoneHidden<Row>(columns: readonly TableColumn<Row>[]): VisibilityState {
-  return Object.fromEntries(
-    columns.filter((column) => !column.pinned).map(({ id }) => [id, false])
-  );
+  return Object.fromEntries(columns.map(({ id, pinned = false }) => [id, pinned]));
 }
 
 /**
