@@ -36,6 +36,9 @@ var (
 	issueClaimList = sqlList(issueClaimTypes)
 )
 
+// IssueStateList is the literal SQL list named in the partial index events_issue_state's predicate.
+func IssueStateList() string { return issueStateList }
+
 // issueStateAt is the newest whole-issue event of the issue aliased issue at the cut, by seq:
 // its seq, its created_at and its payload. One owner's seq is its events' commit order, which
 // created_at, each transaction's start, is not.
