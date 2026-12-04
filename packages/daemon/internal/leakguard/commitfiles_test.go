@@ -27,6 +27,7 @@ func pushOf(t *testing.T, held, added map[string]string, edit func(t *testing.T,
 	repo = filepath.Join(root, "repo")
 	fixture := fixturegit.Isolated(t, home)
 	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	noAutoMaintenance(fixture, "git", repo)
 	files := map[string]string{"README.md": "one\n"}
 	maps.Copy(files, held)
 	base = commitFiles(t, fixture, repo, files, "the commit the destination holds")

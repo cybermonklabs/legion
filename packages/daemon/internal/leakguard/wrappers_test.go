@@ -448,6 +448,7 @@ func newGitPushRig(t *testing.T) gitPushRig {
 	repo := filepath.Join(dir, "repo")
 	run.Run(dir, fixturegit.InitBare(remote, "main")...)
 	run.Run(dir, fixturegit.InitWorkTree(repo, "main")...)
+	noAutoMaintenance(run, realGit, remote, repo)
 	if err := os.WriteFile(filepath.Join(repo, "f.txt"), []byte("one commit\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
