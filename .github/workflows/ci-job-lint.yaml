@@ -49,7 +49,7 @@ on:
           on a run that selects every job and on one whose filters fell open. The step that runs
           the tools module's integration tests below runs when `quality_tools` is in it, the two
           that install the model tools and run the Apalache server test when `apalache_server`
-          is, and the gotestsum install before them when either is.
+          is, and the gotestsum and bpftrace installs before them when either is.
         type: string
         required: true
 
@@ -297,12 +297,16 @@ jobs:
           a=0; xargs -0 -r -n 1 -a "$RUNNER_TEMP/alone" "${sc[@]}" --memory "${cap}g" --memory-swap "${cap}g" "$IMAGE" -c "$CHECK" sh || a=$?
           xargs -0 -r -n 32 -P "$jobs" -a "$RUNNER_TEMP/together" "${sc[@]}" --memory 4g --memory-swap 4g "$IMAGE" -c "$CHECK" sh && exit "$a"
 
-      # The go tests below run under .github/scripts/go-test.sh, so the gotestsum they run is
-      # installed first, behind their own filters: a run the filters leave both tests out of needs
-      # no gotestsum.
+      # The go tests below run under .github/scripts/go-test.sh, so the gotestsum they run and the
+      # pinned bpftrace go-test.sh traces each test binary with (the runner's own is a version its
+      # preflight refuses) are installed first, behind their own filters: a run the filters leave
+      # both tests out of needs neither.
       - name: Install gotestsum
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"quality_tools"') || contains(inputs.matched-filters, '"apalache_server"')
         uses: ./.github/actions/install-gotestsum
+      - name: Install bpftrace
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"quality_tools"') || contains(inputs.matched-filters, '"apalache_server"')
+        uses: ./.github/actions/install-bpftrace
 
       # The tools module's integration tests (tools/quality/internal/tools): each puts one tool of
       # the quality report to the real tool at its pin, and each needs QUALITY_REQUIRE_TOOLS=1,

@@ -203,7 +203,8 @@ jobs:
       # tenth of the script's own defaults. It is the longest entry of the pool when it runs and
       # the one harness of this job that compiles Go, so it is queued before the vm parts; behind
       # its own filter it is absent from every run but one that changes what it reads.
-      - name: Parity fuzz of the proof editor's markdown patches and nesting bound
+      - id: parity-fuzz
+        name: Parity fuzz of the proof editor's markdown patches and nesting bound
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"parity_fuzz"')
         run: ../../.github/scripts/harness-pool.sh start scripts/parity-fuzz.ts bun scripts/parity-fuzz.ts --documents 5200 --deep 800 --lazy 1200
         working-directory: packages/proof-editor
@@ -475,10 +476,23 @@ jobs:
         with:
           check-run-id: ${{ job.check_run_id }}
       # The parity fuzz runs pmdoc's test binary itself and keeps that run's test2json events
-      # where go-test.sh keeps every other job's, and the backend-count harness's runs of its stub
-      # go leave theirs there too, so this keeps the job's record of which tests ran, including on
-      # failure. It stands after the wait: both run in the harness pool and write their events as
-      # they end.
+      # apart, in untraced-test-events: go-test.sh's tracer does not see the run, and the upload
+      # after this one holds the go test events to what the tracer saw. It stands after the wait,
+      # since the fuzz runs in the harness pool and writes its events as it ends. The fuzz runs
+      # the binary only when the bound changed a document's reading, so no file is no lost record:
+      # a run of the binary that fails, or whose events it cannot write, fails the fuzz's check.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the untraced test events
+        if: always() && steps.parity-fuzz.outcome != 'skipped'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: untraced-test-events-${{ job.check_run_id }}
+          path: ${{ runner.temp }}/untraced-test-events/
+          if-no-files-found: ignore
+      # The backend-count harness's runs of its stub go through go-test.sh leave their test2json
+      # events where go-test.sh keeps every job's, so this keeps the job's record of which tests
+      # ran, including on failure. It stands after the wait: the harness runs in the pool and
+      # writes its events as it ends.
       # why: docs/testing.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()

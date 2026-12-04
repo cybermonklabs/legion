@@ -753,9 +753,12 @@ the unpatched one, with the protocol before `.jsonl` for a proxy run (`.http-1.1
 `airlock-mutants-<mutant>.compare.jsonl` for the comparison fuzz test. Each named test's binary
 runs with `-test.v=test2json`, and `go tool test2json -t -p` turns its output into the events it
 appends to its file and back into the text `-test.v` prints, which is what the script reads.
-On CI the files are in `$RUNNER_TEMP/go-test-events`, which the `airlock-lean` job's step "Upload
-the go test events" keeps for the job's artifact. Locally they are under the script's temporary
-directory, deleted on exit.
+On CI the files are in `$RUNNER_TEMP/untraced-test-events`, which the `airlock-lean` job's step
+"Upload the untraced test events" keeps as the artifact `untraced-test-events-<job id>`. They are
+not in `$RUNNER_TEMP/go-test-events`, whose upload holds each package that ran tests there to the
+record of `.github/scripts/go-test.sh`'s trace: every run is in a copy of the tree, which is no
+checkout of this repository, so the comparison runs with `GO_TEST_TRACE=off`. Locally they are
+under the script's temporary directory, deleted on exit.
 
 ```bash
 BROKER_TEST_DATABASE_URL=<a Postgres server> \

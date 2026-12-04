@@ -31,12 +31,12 @@
 #   - with no database, the mutant is UNKNOWN and the run exits 3; with --skip-database-mutants it
 #     is SKIPPED, and a run in which no mutant ran at all still exits 3, as UNKNOWN;
 #   - each run keeps its test2json events in a file of its own under the RUNNER_TEMP the run is
-#     given, named for the mutant, for which side of it ran and for the protocol, so that a CI
-#     job's "Upload the go test events" step keeps them: the runs of a requests mutant leave
-#     airlock-mutants-<mutant>.baseline.jsonl and airlock-mutants-<mutant>.jsonl there, a proxy
-#     mutant's a file of each side for each of its two protocols, and a Go mutant's comparison
-#     airlock-mutants-<mutant>.compare.jsonl; each named test's events hold its verdict in that
-#     run, under the package's import path;
+#     given, in untraced-test-events, named for the mutant, for which side of it ran and for the
+#     protocol, so that a CI job's "Upload the untraced test events" step keeps them: the runs of a
+#     requests mutant leave airlock-mutants-<mutant>.baseline.jsonl and
+#     airlock-mutants-<mutant>.jsonl there, a proxy mutant's a file of each side for each of its
+#     two protocols, and a Go mutant's comparison airlock-mutants-<mutant>.compare.jsonl; each
+#     named test's events hold its verdict in that run, under the package's import path;
 #   - a model mutant (lean-*) whose `lake build` fails in Airlock/Proofs.lean is PASS and names
 #     the theorem the error's line is in, and one whose build fails in another file is FAIL and
 #     the run exits 1, since a mutant that does not build is no proof that no longer holds. The
@@ -353,9 +353,9 @@ check_runs() { # <label> <want run log>
 	check "$1" 0 "$2" "$actual_runs" "$runs_status"
 }
 # Each run takes a RUNNER_TEMP of its own, as a runner gives one, so the events it keeps land
-# under this harness's scratch and never in the go-test-events of the job running it.
+# under this harness's scratch and never in the untraced-test-events of the job running it.
 runner_temp="$work/runner-temp"
-events="$runner_temp/go-test-events"
+events="$runner_temp/untraced-test-events"
 run() { # <database url, or "" for none> <args...>
 	local url="$1"
 	shift

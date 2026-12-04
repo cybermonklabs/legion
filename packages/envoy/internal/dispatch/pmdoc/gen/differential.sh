@@ -103,17 +103,20 @@ engineRead "$corpus" "$out/engine.jsonl" md
 # and what the head's display read is held to (the cross-reader gate, above).
 engineRead "$corpus" "$out/engine-readonly.jsonl" md --read-only
 # Each test binary's run keeps its test2json events where RUNNER_TEMP is set, as on a CI runner:
-# $RUNNER_TEMP/go-test-events/differential-<dump-base|dump-head|compare>.jsonl, the events
-# `go test -json` writes and .github/scripts/go-test.sh keeps for every other go test of a job
-# ci-ok needs, which the job's last step uploads (.github/actions/go-test-events-upload). There the
-# binary runs with -test.v=test2json, and keepEvents turns its output into those events with
-# `go tool test2json` and prints each event's output, the text -test.v prints; elsewhere the binary
-# runs with -test.v and keepEvents passes its output on. Either way each run's log reads the same
-# lines, and a failing binary's status is the run's: pipefail keeps it through the pipes after it.
+# $RUNNER_TEMP/untraced-test-events/differential-<dump-base|dump-head|compare>.jsonl, the events
+# `go test -json` writes, which the job's step "Upload the untraced test events" uploads. They are
+# kept apart from $RUNNER_TEMP/go-test-events, where .github/scripts/go-test.sh keeps every other
+# go test's of a job ci-ok needs: its tracer does not see a binary this script runs itself, and
+# that directory's upload (.github/actions/go-test-events-upload) holds each package that ran tests
+# there to the record of what the tracer saw. Where RUNNER_TEMP is set the binary runs with
+# -test.v=test2json, and keepEvents turns its output into those events with `go tool test2json`
+# and prints each event's output, the text -test.v prints; elsewhere the binary runs with -test.v
+# and keepEvents passes its output on. Either way each run's log reads the same lines, and a
+# failing binary's status is the run's: pipefail keeps it through the pipes after it.
 # packages/proof-editor/scripts/parity-fuzz.ts, the parity fuzz of envoy-go-checks, keeps the
 # events of its own run of this package's test binary the same way, in parity-fuzz-dump.jsonl, so
 # a reader of which tests a job ran reads the two alike.
-events=${RUNNER_TEMP:+$RUNNER_TEMP/go-test-events}
+events=${RUNNER_TEMP:+$RUNNER_TEMP/untraced-test-events}
 verbose=-test.v
 if [ -n "$events" ]; then
   mkdir -p "$events"

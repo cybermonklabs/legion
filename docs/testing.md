@@ -1803,12 +1803,23 @@ go-test.sh runs the command under gotestsum (gotest.tools/gotestsum) with `--for
 The file is `$RUNNER_TEMP/go-test-events/<name>.jsonl`: go-test.sh's own `<job>-<n>.jsonl`, n the next number free there, or the name a script gives it through `GO_TEST_JSONFILE` (`database-skips-*.jsonl`, `natslive-<package>-*.jsonl`, and so on), so no two go test runs of a job share a file.
 In a merge group a test that failed runs once more from its root test, and go-test.sh writes gotestsum's rerun report, one line `<package>.<test>: <N> runs, <M> failures` per test that failed at least once, beside the file as `<name>.rerun-fails.txt`.
 Both attempts go into the one file, so a test that failed and then passed has a `fail` event and, after it, a `run` and a `pass`: each attempt of a package begins with that package's own `start` event, so the events after the package's second `start` are the rerun's, and the rerun report beside the file names each test that ran again.
-Where a script names the file it reads afterwards, it keeps it there when `RUNNER_TEMP` is set, and in a temporary file that it deletes when it is not.
+Where a script names the file it reads afterwards, it keeps it in that directory when `RUNNER_TEMP` is set, or in the directory the next paragraph names for a run the tracer does not see, and in a temporary file that it deletes when it is not.
 `.github/scripts/ci_filter_coverage.py`'s `reduce_line` and `.github/scripts/go_test_steps.py`'s `GO_WRAPPERS` read a step's `go-test.sh go test <its arguments>` as `go test <its arguments>` for every CI tool that reads a step's go test.
 The job's step "Upload the go test events" (`.github/actions/go-test-events-upload`) runs after its last go test step, under `if: always()`, or under `always() &&` the conditions of its go test steps where each of them has one, so a failed, timed-out or cancelled job keeps the events written before it ended; it uploads the rerun reports with them, and ci.yaml's ci-ok job reads both to name each test that passed only on its retry (`.github/scripts/ci-ok-retries.sh`).
 A job whose go test ran and that kept no file, or whose upload failed, fails at that step, so a run whose record was lost never reads as green.
 The Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) also keep their CPU record in the artifact's directory `cpu/` (the next section), so their upload finds a file in every job that reaches their step "Report the CPU time of each test binary" (`.github/actions/go-cpu-report`), which runs under `if: always()` and saves the record's `cpu/runner/stat-end.txt` whether or not the record's start step ran.
 In those jobs the step "Check the job kept go test events", right before the upload and under the upload's own `if:`, is the one that fails a job that kept no `*.jsonl` file.
+
+Three scripts run tests that go-test.sh's tracer does not see, and keep those runs' events in `$RUNNER_TEMP/untraced-test-events/` instead, with the same file names: `packages/envoy/internal/dispatch/pmdoc/gen/differential.sh` (envoy-go-build) and `packages/proof-editor/scripts/parity-fuzz.ts` (envoy-go-checks), which each run a test binary they built themselves, and `packages/envoy/scripts/airlock-mutants.sh` (airlock-lean), which runs each mutant's tests, and the unmutated baseline's, in a copy of the tree, its comparison under go-test.sh with the trace off.
+They are kept apart because the go test events' upload step holds that directory to what the tracer saw: its reads-check fails each package that ran tests there with no record of its trace.
+Each of those jobs uploads the directory in its step "Upload the untraced test events", under `always()` once the script's step ran, as the artifact `untraced-test-events-<job id>`.
+An upload that finds no file fails the job, except the parity fuzz's: the fuzz runs pmdoc's test binary only when its bound changed how a document reads, and a run of it that fails, or whose events it cannot write, fails the fuzz's own check.
+So a reader of which tests such a job ran reads both artifacts, which `gh` puts in a directory of each one's name:
+
+```sh
+gh run download <run id> -R cybermonklabs/legion -n go-test-events-<job id> -n untraced-test-events-<job id> -D <directory>
+jq -c 'select(.Test == "<TestName>" and (.Action == "pass" or .Action == "fail" or .Action == "skip"))' <directory>/*/*.jsonl
+```
 
 A new `go test` step of ci.yaml's run keeps its events in the same way: it runs its go test under go-test.sh, and its job has the install step (`.github/actions/install-gotestsum`) before it and the upload step after it.
 No check refuses a step that does not; the reviewer of the pull request holds that line.

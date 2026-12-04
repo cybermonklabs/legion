@@ -78,8 +78,9 @@
 #        file name, with or without the .patch suffix (for example go-carries-value).
 #
 # The comparison fuzz test runs under .github/scripts/go-test.sh, with its retry off: a run
-# against a mutant is expected to fail, so a rerun would only run the failure again. So it needs
-# go and jq (go-test.sh reads each run's events with jq, and this script reads each test binary
+# against a mutant is expected to fail, so a rerun would only run the failure again. Its trace is
+# off too, since the copy it runs in is no checkout of this repository. The script needs go and
+# jq (go-test.sh reads each run's events with jq, and this script reads each test binary
 # run's with it), GNU patch or git (the patches are plain unified diffs, and `git apply -p1`
 # applies them where patch is not installed), gotestsum for the go-* and lean-* mutants, whose
 # comparison go-test.sh runs under it, coreutils timeout for the proxy, policy and requests
@@ -97,9 +98,12 @@
 # test's test binary run, with -test.v=test2json, appends to the file of its mutant, side and
 # protocol the events `go tool test2json -t -p` turns its output into, and the script reads the
 # text those events hold, which is what -test.v prints. The events directory is
-# $RUNNER_TEMP/go-test-events where RUNNER_TEMP is set, as on a runner, so that the airlock-lean
-# job's step "Upload the go test events" keeps them with the job's other events, and under
-# WORK_DIR, which the EXIT trap removes, elsewhere.
+# $RUNNER_TEMP/untraced-test-events where RUNNER_TEMP is set, as on a runner, so that the
+# airlock-lean job's step "Upload the untraced test events" keeps them, and under WORK_DIR, which
+# the EXIT trap removes, elsewhere. They stay out of $RUNNER_TEMP/go-test-events, whose upload
+# holds each package that ran tests there to the record of what go-test.sh's tracer saw: every run
+# is in a copy of the tree under $TMPDIR, no checkout of this repository, so the comparison runs
+# with the trace off and each named test's binary under no tracer at all.
 #
 # The comparison fuzz test runs under a -timeout of a minute, COMPARE_TIMEOUT, so a hang of either
 # side ends it there rather than at go test's default ten minutes. A run that bound ends with the
@@ -123,6 +127,8 @@ GO_TEST="$REPO_DIR/.github/scripts/go-test.sh"
 # The comparison fuzz test's run against a mutant is expected to fail, so it takes no merge
 # group's retry.
 export GO_TEST_RETRY=off
+# This script's go tests run in a copy, no checkout of this repository: go-test.sh's case for off.
+export GO_TEST_TRACE=off
 # The comparison fuzz test's bound: the run takes about a second in CI (the airlock-lean job's own
 # comparison step takes 8 s, its compile included, which a -timeout does not count).
 COMPARE_TIMEOUT=60s
@@ -309,7 +315,7 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/airlock-mutants.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
 # EVENTS_DIR holds each run's test2json events (the header says which file each run writes).
-EVENTS_DIR="${RUNNER_TEMP:-$WORK_DIR}/go-test-events"
+EVENTS_DIR="${RUNNER_TEMP:-$WORK_DIR}/untraced-test-events"
 mkdir -p "$EVENTS_DIR"
 # ENVOY_MODULE is packages/envoy's module path, the start of the import path test2json writes
 # into each event of a test binary run.

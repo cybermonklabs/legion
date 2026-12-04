@@ -30,8 +30,10 @@
  * That Go run is no `go test`, so no `.github/scripts/go-test.sh` keeps its test2json events and
  * the run keeps them itself, as `gen/differential.sh` does for the same test binary: where
  * `RUNNER_TEMP` is set, as on a runner, they go to
- * `$RUNNER_TEMP/go-test-events/parity-fuzz-dump.jsonl`, which the `envoy-go-checks` job's step
- * "Upload the go test events" keeps with the job's other events.
+ * `$RUNNER_TEMP/untraced-test-events/parity-fuzz-dump.jsonl`, which the `envoy-go-checks` job's
+ * step "Upload the untraced test events" keeps. They stay out of the job's go test events, since
+ * go-test.sh's tracer does not see this run and the upload of those events holds each package that
+ * ran tests there to the record of what the tracer saw.
  *
  * The oracle is installed under `$TMPDIR`, at the versions this workspace resolves, and the
  * workspace's own `node_modules` is never written to. The run asserts that the oracle's sources
@@ -604,15 +606,17 @@ interface Verdict {
 }
 
 /**
- * Where a run of pmdoc's test binary keeps its test2json events: `$RUNNER_TEMP/go-test-events`,
- * which the job's step "Upload the go test events" keeps as its artifact, where `RUNNER_TEMP` is
- * set, as on a CI runner. Off a runner no step uploads anything, so the run keeps no events and
- * its own output is its record.
+ * Where a run of pmdoc's test binary keeps its test2json events:
+ * `$RUNNER_TEMP/untraced-test-events`, which the job's step "Upload the untraced test events"
+ * keeps as its artifact, where `RUNNER_TEMP` is set, as on a CI runner. Not `go-test-events`:
+ * go-test.sh's tracer does not see this run, and that directory's upload fails each package that
+ * ran tests there with no record of its trace. Off a runner no step uploads anything, so the run
+ * keeps no events and its own output is its record.
  */
 function eventsDirectory(): string | undefined {
   const temp = process.env.RUNNER_TEMP;
   if (temp === undefined || temp === "") return undefined;
-  const directory = join(temp, "go-test-events");
+  const directory = join(temp, "untraced-test-events");
   mkdirSync(directory, { recursive: true });
   return directory;
 }

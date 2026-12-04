@@ -47,6 +47,7 @@ GATE = gate("envoy_go_checks", "envoy-go-checks", reads=reads(
     (".github/scripts/runner-load.sh", at("envoy-go-checks", "Sample the runner's load while the harnesses run")),
 ) + go_cpu_reads("envoy-go-checks") + setup_go("envoy-go-checks", f"{ENVOY}/go.mod") + install_gotestsum("envoy-go-checks") + bun_job("envoy-go-checks")
   + bun_test_run("envoy-go-checks", SCAN_TESTS_STEP)
-  # The parity fuzz's run of pmdoc's test binary keeps its test2json events, and so do
-  # backend-count.test.sh's runs of its stub go through go-test.sh, so the job uploads them.
+  # backend-count.test.sh's runs of its stub go through go-test.sh keep their test2json events,
+  # so the job uploads them. The parity fuzz keeps its run's apart, which the job's inline step
+  # "Upload the untraced test events" uploads.
   + go_test_events("envoy-go-checks"))

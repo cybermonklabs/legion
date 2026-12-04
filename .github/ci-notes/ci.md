@@ -4118,22 +4118,30 @@ and not by a `go test` of the package. The unit legs therefore leave them out th
 skip for a missing prerequisite is what c-no-skip refuses.
 
 No go test of the package runs those two tests, so no .github/scripts/go-test.sh keeps their
-test2json events, and the script keeps them itself, as go-test.sh does for every other go test of
-a job ci-ok needs. Where RUNNER_TEMP is set it runs each test binary with `-test.v=test2json`,
-turns the output into events with `go tool test2json -t -p` and the package's import path, writes
-them to `$RUNNER_TEMP/go-test-events/differential-dump-base.jsonl`, `differential-dump-head.jsonl`
+test2json events, and the script keeps them itself. Where RUNNER_TEMP is set it runs each test
+binary with `-test.v=test2json`, turns the output into events with `go tool test2json -t -p` and
+the package's import path, writes them to
+`$RUNNER_TEMP/untraced-test-events/differential-dump-base.jsonl`, `differential-dump-head.jsonl`
 and `differential-compare.jsonl`, and prints each event's output, the text `-test.v` prints, so
 its logs and its checks read the same lines as off a runner, and each run keeps the binary's exit
-status. envoy-go-build uploads them through `.github/actions/go-test-events-upload` with
-`if: always()`, as the other jobs do.
+status. The directory is not `$RUNNER_TEMP/go-test-events`, where go-test.sh keeps every other
+run's events: its tracer does not see a binary the script runs itself, and the reads-check of
+`.github/actions/go-test-events-upload` fails each package that ran tests in go-test-events with
+no record of its trace ([the trace](#the-trace-of-each-go-test-binary)). envoy-go-build's step
+"Upload the untraced test events", an inline actions/upload-artifact step under
+`if: always() && steps.pmdoc-differential.outcome != 'skipped'`, uploads the directory as the
+artifact `untraced-test-events-<check run id>`, and fails the job when it finds no file.
 The parity fuzz of envoy-go-checks keeps the events of its own run of pmdoc's test binary the
 same way, in parity-fuzz-dump.jsonl of that directory
-(packages/proof-editor/scripts/parity-fuzz.ts). The mutants of airlock-lean keep theirs there
-too, in files packages/envoy/scripts/airlock-mutants.sh names itself, since the copy of the tree
-each mutant runs in is removed with the run: its comparison fuzz test runs under go-test.sh,
-into airlock-mutants-<mutant>.compare.jsonl, and each named test's test binary run turns its
-output into events the same way, with `-test.v=test2json` and `go tool test2json -t -p`,
-appending them to airlock-mutants-<mutant>.jsonl for the mutated copy or
+(packages/proof-editor/scripts/parity-fuzz.ts), and that job's step of the same name uploads it
+after the harness wait, once the parity fuzz step ran. The mutants of airlock-lean keep theirs
+there too, in files packages/envoy/scripts/airlock-mutants.sh names itself, since the copy of the
+tree each mutant runs in is removed with the run, and that job's step of the same name uploads
+them once the mutants step ran: a mutant's comparison fuzz test runs under go-test.sh with
+`GO_TEST_TRACE=off`, since the copy is no checkout of this repository, into
+airlock-mutants-<mutant>.compare.jsonl, and each named test's test binary run turns its output
+into events the same way, with `-test.v=test2json` and `go tool test2json -t -p`, appending them
+to airlock-mutants-<mutant>.jsonl for the mutated copy or
 airlock-mutants-<mutant>.baseline.jsonl for the unmutated one, with a proxy run's protocol
 (.http-1.1 or .h2) before the .jsonl.
 

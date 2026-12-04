@@ -258,7 +258,8 @@ jobs:
       # Both builds compile pmdoc and its dependencies cold: GOWORK=off uses the module's own
       # versions, which differ from the workspace's. The differential took 48 s on two CPUs;
       # 3 minutes leaves room for the two cold compiles on a slower runner.
-      - name: Compare pmdoc's reading with the browser editor's
+      - id: pmdoc-differential
+        name: Compare pmdoc's reading with the browser editor's
         timeout-minutes: 3
         env:
           BASE: ${{ steps.edited-migrations.outputs.base }}
@@ -283,6 +284,17 @@ jobs:
           path: |
             out/pr-artifacts/legion-envoy-amd64.tar.gz
             out/pr-artifacts/legion-envoy-arm64.tar.gz
+      # The pmdoc differential runs the test binaries it builds itself and keeps their test2json
+      # events apart, in untraced-test-events: go-test.sh's tracer does not see those runs, and the
+      # upload below holds the go test events to what the tracer saw. Kept including on failure.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the untraced test events
+        if: always() && steps.pmdoc-differential.outcome != 'skipped'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: untraced-test-events-${{ job.check_run_id }}
+          path: ${{ runner.temp }}/untraced-test-events/
+          if-no-files-found: error
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
