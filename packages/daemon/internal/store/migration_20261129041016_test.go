@@ -14,6 +14,8 @@ import (
 // through everything before it whatever lands beside it.
 const dropMergeHoldsVersion = 20261129041016
 
+const projectControllerPublishVersion = 20261201022639
+
 // dropMergeHoldsRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
 const dropMergeHoldsRelease = "the release that removes the project merge holds"
@@ -26,12 +28,10 @@ const dropMergeHoldsRelease = "the release that removes the project merge holds"
 // outbox_kind_check again without merge_holds_changed. The negative control is the store before
 // the migration, which holds both rows and admits the kind. Every other row stays: a notice of
 // another kind and a merge-queue removal, the merger's other held message. After it the check
-// admits exactly the kinds the outbox's lanes run (record.OutboxLanes) except
-// project_controller_publish (admitted by the later 20261201022639) and task_branch (admitted by
-// the task copies' later 20261202072600): no other kind this release queues is refused, and no
-// kind it cannot run is admitted; migrating through 20261201022639 then admits
-// project_controller_publish too (all lane kinds but task_branch). Its way back, the last
-// paragraph of the migration's header
+// admits exactly the kinds the outbox's lanes run (record.OutboxLanes) except the three
+// that later migrations add: project_controller_publish (20261201022639), task_branch
+// (20261202072600) and agent_message (20261203093000). Migrating through 20261201022639
+// then admits project_controller_publish too. Its way back, the last paragraph of the header
 // (migrations.WayBack), writes the check again with merge_holds_changed, which the release before
 // queues at each change of the document, and deletes the migration's version row, so the
 // roll-forward applies the file again and deletes what that release queued.
@@ -87,7 +87,7 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	var lanes []string
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
-			if kind != record.OutboxKindTaskBranch {
+			if kind != record.OutboxKindTaskBranch && kind != record.OutboxKindAgentMessage {
 				lanes = append(lanes, string(kind))
 			}
 		}
@@ -121,7 +121,6 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	}
 	refused("after the roll-forward")
 
-	const projectControllerPublishVersion = 20261201022639
 	migrateThrough(t, store, projectControllerPublishVersion)
 	requireAdmittedKinds("after the project controller publication migration", lanes)
 }

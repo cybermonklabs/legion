@@ -36,16 +36,16 @@ const (
 // each open request, each issue whose merge read was pending, and each issue whose confirmation
 // was not taken. Each is seeded alone, so a list is held to its own rows and the two others print
 // empty. It deletes the rows the release before cannot read, the requests, the merge reads and
-// the merge-unread notices, and keeps every other notice. Seven migrations stand above it. The store
-// is migrated through the outbox kinds' 20261203030347, so it holds five of them, and their ways
-// back run before this one, newest first: the outbox kinds', which writes outbox_kind_check again
+// the merge-unread notices, and keeps every other notice. The store is migrated through the
+// outbox kinds' 20261203030347. The ways back of the five newer migrations it holds that have a
+// way back run first, newest first: the outbox kinds', which writes outbox_kind_check again
 // from its table, the stacked merge record's 20261203030000_merged_into_issue_base, the branch
 // refusals' and 20261202072700_pull_requests_by_task's, which write no check, and the task
 // copies', which writes the check again last, over the seeded merge read, which both lists keep.
-// The store holds no migration above 20261203030347, so not the sixth,
-// 20261203085337_phase_step_key, or the seventh, 20261204000100_task_held, whose own ways back
-// would run before theirs. It is then exactly the store the release before migrated, every
-// migration below this one, which is the store that release boots on.
+// The ways back of 20261204000100_task_held, 20261203093000_outbox_kind_agent_message and
+// 20261203085337_phase_step_key would run before theirs, but the fixture holds none of those
+// migrations. The rollback leaves every migration below this one and the eight answer-record
+// migrations (answerRecordVersions), which carry no way back.
 //
 // The negative controls are the migration absent, where each of the three is refused after Migrate
 // as before and the test fails at the first, and the way back without its restore of the defects'
@@ -91,7 +91,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	}
 
 	released := emptyStore(t)
-	migrateThrough(t, released, mergedNewWorkVersion-1)
+	migrateThroughKeepingTheAnswerRecords(t, released, mergedNewWorkVersion-1)
 	releasedShape := schemaShape(t, released)
 	for _, tc := range []struct {
 		name  string
@@ -160,13 +160,14 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // stranding its own version. Block B has taken the done-by-checks version row, so the statements
 // that read the defects table and restore the two kind checks are guarded off, and the
 // unconditional deletes, the column drop and the version-row delete still run. The store is
-// migrated through the outbox kinds' 20261203030347, and the ways back of the five of the seven
-// migrations above this one that it holds run first, newest first, as a rollback runs them: the
-// outbox kinds', the stacked merge record's 20261203030000_merged_into_issue_base, the branch
-// refusals', 20261202072700_pull_requests_by_task's and then the task copies'. The store holds no
-// migration above 20261203030347, so not 20261203085337_phase_step_key or
-// 20261204000100_task_held, whose own ways back would run before theirs. So the release
-// before done-by-checks is the database of every migration below 20261201223437.
+// migrated through the outbox kinds' 20261203030347. The ways back of the five newer migrations
+// it holds that have a way back run first, newest first: the outbox kinds', the stacked merge
+// record's 20261203030000_merged_into_issue_base, the branch refusals',
+// 20261202072700_pull_requests_by_task's and then the task copies'. The ways back of
+// 20261204000100_task_held, 20261203093000_outbox_kind_agent_message and
+// 20261203085337_phase_step_key would run before theirs if present. The rollback leaves every
+// migration below 20261201223437 and the eight answer-record migrations (answerRecordVersions),
+// which carry no way back.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.
@@ -198,7 +199,7 @@ func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	}
 
 	released := emptyStore(t)
-	migrateThrough(t, released, doneByChecksVersion-1)
+	migrateThroughKeepingTheAnswerRecords(t, released, doneByChecksVersion-1)
 	if got, want := schemaShape(t, store), schemaShape(t, released); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store the release before done-by-checks migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)

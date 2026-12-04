@@ -810,6 +810,34 @@ func migrateThrough(t *testing.T, store *Store, version int) {
 	}
 }
 
+// answerRecordVersions are the answer records' eight migrations, 20261202073000 through
+// 20261202073007. None carries a way back, so a rollback to a release below them leaves each one
+// recorded and its tables and columns standing.
+var answerRecordVersions = []int{
+	20261202073000, 20261202073001, 20261202073002, 20261202073003,
+	20261202073004, 20261202073005, 20261202073006, 20261202073007,
+}
+
+// migrateThroughKeepingTheAnswerRecords applies every embedded migration up to and including
+// version, then each of answerRecordVersions above it: the store that a rollback to the release of
+// version leaves, since no way back takes the answer records out.
+func migrateThroughKeepingTheAnswerRecords(t *testing.T, store *Store, version int) {
+	t.Helper()
+	migrateThrough(t, store, version)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, migration := range all {
+		if migration.Version <= version || !slices.Contains(answerRecordVersions, migration.Version) {
+			continue
+		}
+		if _, err := store.apply(context.Background(), migration); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
+	}
+}
+
 // phaseRowOf is the phases row of role on issue, read through st as the record reads it, and the
 // zero row where it holds none (record.PhaseRowOf). The migration tests read a row through the
 // store they migrated and through one reopened as a daemon restart reopens it.
@@ -1101,18 +1129,17 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // upgrade fails on those rows at an earlier rewrite (20261105081500). So does one that reads a
 // column or a table a version of the list adds, as t-e-54's 20261116144907 reads
 // claims.abandoned_session (20261029121200), dispatch://INFRA-5463's 20261123212127 reads
-// claims.last_start_failure (20261029121000) and 20261126164240 fills run_retros from step_starts
-// (20261117004117) and phases.step_task (20261117034837): applied before that version, it fails on
-// the missing column or table. So does one that changes a table a version of the list creates, as
-// the givers of a plan version (20261124033010), the parent of a plan task (20261124022547) and the
-// task copies (20261202072600) add a column to 20261117034837's issue_plans and plan_tasks, and
-// the design news agents' 20261201070351 adds three to 20261119203047's design_news_told: applied
-// as ones outside the list, before that table exists, each fails on the missing table. So would
-// the held task's 20261204000100, which writes plan_tasks' state check again, adds
-// plan_tasks.hold_reason and the three columns of a task's held start, and holds the running task
-// of each held issue from issues; it stands above 20261203030347, so it is this release's with no
-// line of its own (inThisRelease, below). So do the launch totals' 20261125171320 and the owner's
-// told columns' 20261128211638, which alter step_starts (20261117004117).
+// claims.last_start_failure (20261029121000), 20261126164240 fills run_retros from step_starts
+// (20261117004117) and phases.step_task (20261117034837), and the cyber-policy sessions'
+// 20261202073006 backfills from claims.abandoned_session (20261029121200): applied before the
+// migration that adds the column or table, each fails. So does one that changes a table a version
+// of the list creates, as the givers of a plan version (20261124033010), the parent of a plan task
+// (20261124022547) and the task copies (20261202072600) add a column to 20261117034837's
+// issue_plans and plan_tasks, the design news agents' 20261201070351 adds three to
+// 20261119203047's design_news_told, and the launch totals' 20261125171320 and the owner's told
+// columns' 20261128211638 alter step_starts (20261117004117). The held task's 20261204000100
+// likewise changes plan_tasks and backfills its state from issues; inThisRelease includes it
+// without a map entry because it stands above 20261203030347.
 // 20261202072600 is the last migration that writes outbox_kind_check: it stands above the
 // close wait's 20261201223438 and 20261201223437, which stand above main's 20261201022639, which
 // stands above main's 20261129041016, which stands above 20261126164240, which stands above
@@ -1133,11 +1160,14 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // (20261112012123, 20261112215432, 20261118073048 and 20261122212816): none writes
 // outbox_kind_check, and each changes only tables and columns that versions outside the list
 // create (issues, claims, pending_task_deliveries, parked_decisions, phases.entry_verbatim and
-// readmitted_approvals). The project pause's 20261115194357 is in it as well, though it rewrites
-// no kind list: a database migrated before the pause takes it in the upgrade, over a row of every
-// kind the schema admits, and its held_by_pause column on the outbox must take them all. Any
-// other version left out makes the cases below weaker, never red, which is why the comment says
-// where the list comes from.
+// readmitted_approvals). Nor are the answer loop's other seven, 20261202073000 through
+// 20261202073005 and 20261202073007: none writes outbox_kind_check, and each creates or changes
+// only the answer loop's own tables (answer_tool_calls, agent_conversations, answer_questions and
+// answer_spend), which no version of the list touches. The project pause's 20261115194357 is in it
+// as well, though it rewrites no kind list: a database migrated before the pause takes it in the
+// upgrade, over a row of every kind the schema admits, and its held_by_pause column on the outbox
+// must take them all. Any other version left out makes the cases below weaker, never red, which is
+// why the comment says where the list comes from.
 var thisRelease = map[int]bool{
 	20261029120000: true, 20261029120100: true, 20261029120200: true, 20261029120300: true,
 	20261029120400: true, 20261029120600: true, 20261029120700: true, 20261029120800: true,
@@ -1162,6 +1192,7 @@ var thisRelease = map[int]bool{
 	20261201223437:        true,
 	20261201223438:        true,
 	migrations.TaskCopies: true,
+	20261202073006:        true,
 	// The branch refusals (20261202160500) write no kind list.
 	20261202160500:         true,
 	20261203030000:         true,

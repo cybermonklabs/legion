@@ -6,10 +6,13 @@
 -- project. If Dispatch still serves the route, clear the published controller with its
 -- authorized PUT and confirm GET returns a null session before restarting the project.
 -- The older daemon cannot maintain that registration. It ignores the unknown outbox kind.
--- The additive schema can stay. If removing pending publications, delete only that project's
--- project_controller_publish row, whose issue column is its bare project key. Remove all
--- such rows before restoring an older outbox_kind_check. A broker-enabled boot queues the
--- current controller again, even if the project had no pending row.
+-- The additive schema can stay unless the rollback restores or reruns an older
+-- outbox_kind_check. To discard one project's pending publication, delete only its
+-- project_controller_publish row, whose issue column is its bare project key. Before restoring
+-- or rerunning an older outbox_kind_check, delete all such rows, drop
+-- outbox_project_controller_publish_project_unique and delete this version's row
+-- (docs/kubernetes.md, "Rolling back or recovering controller publication"). A broker-enabled
+-- boot queues the current controller again, even if the project had no pending row.
 
 alter table outbox drop constraint outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (
