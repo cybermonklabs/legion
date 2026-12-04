@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"maps"
@@ -14,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -342,7 +344,7 @@ var issueListV2TenfoldFilters = []struct{ name, query string }{
 	{"updated", "updated_from={il_updated_from}&updated_to={il_updated_to}"},
 	{"closed", "closed_from={il_closed_from}&closed_to={il_closed_to}"},
 	{"ancestor", "ancestor={il_largest_subtree}"},
-	{"changed-after", "changed_after={il_changed_after}"},
+	{"changed-after", "changed_after={il_page_cursor}"},
 	{"keys", "{il_keys_100}"},
 	{"ref", "ref={il_leaf}"},
 }
@@ -351,13 +353,18 @@ var issueListV2TenfoldFilters = []struct{ name, query string }{
 // c-v2-tenfold's forms: GET /api/v2/issues and GET /api/v2/projects/{il_big_project}/issues, each
 // with no filter and with each filter c-v2-tenfold names (issueListV2TenfoldFilters), each at
 // limit=250 and 1 a second, in identity encoding with no trees header, read with a person's token
-// but for the pinned forms, which read as the corpus's pinner (person:person-0); the mix holds
-// nothing else, and every issue-list mix's checks hold it (checkIssueListMix).
+// but for the pinned forms, which read as the corpus's pinner (person:person-0); each form pages
+// through its whole answer, by offset= ({il_page_offset}, a pager from offset 0) and the
+// changed_after forms by their cursor ({il_page_cursor}, a pager from the corpus's cursor); the mix
+// holds nothing else, and every issue-list mix's checks hold it (checkIssueListMix).
 func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 	mix := checkIssueListMix(t, issueListV2TenfoldMixName)
 	want := map[string]string{}
 	for _, f := range issueListV2TenfoldFilters {
-		query := "limit=250"
+		query := "limit=250&offset={il_page_offset}"
+		if f.name == "changed-after" {
+			query = "limit=250"
+		}
 		if f.query != "" {
 			query = f.query + "&" + query
 		}
@@ -366,6 +373,7 @@ func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 			want["v2-project-"+f.name] = "/api/v2/projects/{il_big_project}/issues?" + query
 		}
 	}
+	corpus := testIssueListCorpus()
 	for _, rt := range mix.Routes {
 		template, ok := want[rt.Caller]
 		if !ok {
@@ -383,9 +391,410 @@ func TestTheV2TenfoldMixNamesEveryFormAtOneASecond(t *testing.T) {
 		if rt.form != nil && (rt.form.gzip || rt.form.trees) {
 			t.Errorf("%s sends gzip %t and trees %t, want identity encoding and no trees header", rt.Caller, rt.form.gzip, rt.form.trees)
 		}
+		key, start := "offset", int64(0)
+		if strings.HasSuffix(rt.Caller, "-changed-after") {
+			key, start = "changed_after", corpus.ChangedAfter
+		}
+		if rt.form == nil || rt.form.pager == nil || !rt.form.keep || rt.form.pager.key != key || rt.form.pager.start != start || rt.cursor != nil {
+			t.Errorf("%s pages with %+v, want a pager of %s from %d that keeps its pages and no follower's cursor", rt.Caller, rt.form, key, start)
+		}
 	}
 	for name := range want {
 		t.Errorf("the mix holds no line of the form %s", name)
+	}
+}
+
+// offsetPages is a list of total issues paged by offset as GET /api/v2/issues pages it: a request
+// at offset o and limit l answers the items from o to the smaller of o+l and total (each {}) with
+// total, limit and offset; a request whose offset names a status in fail answers it once, with an
+// error body. It records each request's offset.
+type offsetPages struct {
+	mu      sync.Mutex
+	total   int
+	fail    map[string]int
+	offsets []string
+}
+
+func (s *offsetPages) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	s.mu.Lock()
+	s.offsets = append(s.offsets, query.Get("offset"))
+	status, failing := s.fail[query.Get("offset")]
+	delete(s.fail, query.Get("offset"))
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	if failing {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, `{"error":{"code":"FIXTURE","message":"a fixture's failure"}}`)
+		return
+	}
+	offset, _ := strconv.Atoi(query.Get("offset"))
+	limit, _ := strconv.Atoi(query.Get("limit"))
+	n := max(0, min(limit, s.total-offset))
+	_, _ = fmt.Fprintf(w, `{"items":[%s],"total":%d,"limit":%d,"offset":%d}`, strings.TrimSuffix(strings.Repeat("{},", n), ","), s.total, limit, offset)
+}
+
+func (s *offsetPages) sent() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.offsets)
+}
+
+// TestTheV2PagerPagesByOffsetThroughTheWholeAnswer: a line of {il_page_offset} reads its form's
+// answer as the deployed readers page it, over a fixture of answers of a list paged by offset
+// (offsetPages): offset 0, then each answer's offset plus its items, until a page holds fewer
+// items than its limit or the offset reaches its total, and then offset 0 again; after a refusal
+// offset 0, and after a 5xx the same offset again. Its summary counts the pages it read on from,
+// its last pages, the refusal and the fault. An answer moves the pager only from the page its own
+// request read, so an answer of a page the pager has moved on from (a late one, or the second of
+// two requests of one page in flight together) moves it nowhere. A line that pages two ways, or
+// pages with no encoding, is refused.
+func TestTheV2PagerPagesByOffsetThroughTheWholeAnswer(t *testing.T) {
+	const line = "1 v2-plain token GET /api/v2/issues?limit=250&offset={il_page_offset} identity\n"
+	ctx := context.Background()
+	for _, c := range []struct {
+		name  string
+		total int
+		fail  map[string]int
+		sends int
+		want  []string
+		sum   cursorSummary
+	}{
+		{"a last page with fewer items than its limit", 600, nil, 7,
+			[]string{"0", "250", "500", "0", "250", "500", "0"}, cursorSummary{Pages: 5, LastPages: 2}},
+		{"a full page whose next offset reaches the total", 500, nil, 4,
+			[]string{"0", "250", "0", "250"}, cursorSummary{Pages: 2, LastPages: 2}},
+		{"offset 0 after a refusal, the same offset after a 5xx", 600, map[string]int{"250": http.StatusBadRequest, "500": http.StatusServiceUnavailable}, 7,
+			[]string{"0", "250", "0", "250", "500", "500", "0"}, cursorSummary{Pages: 4, LastPages: 1, Refusals: 1, Faults: 1}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			server := &offsetPages{total: c.total, fail: c.fail}
+			srv := httptest.NewServer(server)
+			defer srv.Close()
+			mix := mustMix(t, line)
+			if err := bindIssueList(testIssueListCorpus(), "test", mix); err != nil {
+				t.Fatal(err)
+			}
+			rt := &mix.Routes[0]
+			a := newAPI(srv.URL, "token", 4)
+			var recs []reqRec
+			for range c.sends {
+				res, outcome := rt.send(ctx, a, rt.render(seedIssue{}, "", ""), who{token: "dsp_token_of_person-0"})
+				recs = append(recs, requestRecord(rt, res, outcome))
+			}
+			if sent := server.sent(); !slices.Equal(sent, c.want) {
+				t.Fatalf("the line sent offset %v, want %v", sent, c.want)
+			}
+			if rs := summarizeRequests(recs, 0, 0, 0).Routes[rt.Name]; rs.Cursor == nil || *rs.Cursor != c.sum {
+				t.Fatalf("the line's summary counts %+v, want %+v", rs.Cursor, c.sum)
+			}
+		})
+	}
+
+	t.Run("an answer moves the pager only from its own page", func(t *testing.T) {
+		mix := mustMix(t, line)
+		if err := bindIssueList(testIssueListCorpus(), "test", mix); err != nil {
+			t.Fatal(err)
+		}
+		p := mix.Routes[0].form.pager
+		page := func(offset, items int) callResult {
+			return callResult{status: http.StatusOK, body: fmt.Appendf(nil, `{"items":[%s],"total":600,"limit":250,"offset":%d}`, strings.TrimSuffix(strings.Repeat("{},", items), ","), offset)}
+		}
+		path := func(offset int) string { return "/api/v2/issues?limit=250&offset=" + strconv.Itoa(offset) }
+		for _, step := range []struct {
+			offset, items int
+			outcome       string
+			next          int64
+		}{
+			{0, 250, cursorPage, 250},
+			{250, 250, cursorPage, 500},
+			// A late answer of offset 0, read after the pager moved on.
+			{0, 250, cursorPage, 500},
+			// The last page: the pager reads offset 0 next.
+			{500, 100, cursorLast, 0},
+			// A late answer of offset 250, read after the pager started again.
+			{250, 250, cursorPage, 0},
+		} {
+			if outcome := p.observe(path(step.offset), page(step.offset, step.items)); outcome != step.outcome || p.next.Load() != step.next {
+				t.Fatalf("the answer of offset %d with %d items was %q and left the pager at %d, want %q and %d", step.offset, step.items, outcome, p.next.Load(), step.outcome, step.next)
+			}
+		}
+	})
+
+	t.Run("a line that pages two ways or names no encoding is refused", func(t *testing.T) {
+		for line, want := range map[string]string{
+			"1 v2-x token GET /api/v2/issues?changed_after={il_page_cursor}&offset={il_page_offset} identity\n":   "a line pages one way",
+			"1 v2-x token GET /api/v2/issues?changed_after={il_changed_after}&offset={il_page_offset} identity\n": "a line pages one way",
+			"1 v2-x token GET /api/v2/issues?offset={il_page_offset}\n":                                           "names no encoding",
+		} {
+			if err := bindIssueList(testIssueListCorpus(), "test", mustMix(t, line)); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%q was bound with %v, want a refusal that says %q", line, err, want)
+			}
+		}
+		corpus := testIssueListCorpus()
+		corpus.ChangedAfter = 0
+		if err := bindIssueList(corpus, "test", mustMix(t, "1 v2-x token GET /api/v2/issues?changed_after={il_page_cursor} identity\n")); err == nil || !strings.Contains(err.Error(), "names no cursor") {
+			t.Errorf("a cursor pager over a corpus that names no cursor was bound with %v, want a refusal", err)
+		}
+	})
+}
+
+// TestTheV2PagerPagesByChangedThroughToChangedComplete: a line of {il_page_cursor} reads its
+// changed_after form's answer as a reader that pages it does, over the pages Dispatch answered
+// (testdata/changedafter): the corpus's cursor, then each page's changed_through while the page
+// says changed_complete: false, and the corpus's cursor again after a page that says true, and
+// after the base's refusal (base-refused.json); its summary counts the pages it read on from, its
+// last page and the refusal. Unlike a changed_after line that follows the changes
+// ({il_changed_after}), it never reads on from the horizon of a complete page.
+func TestTheV2PagerPagesByChangedThroughToChangedComplete(t *testing.T) {
+	full := readChangedAfterPage(t, "full.json", http.StatusOK)
+	incomplete := readChangedAfterPage(t, "incomplete-with-item.json", http.StatusOK)
+	final := readChangedAfterPage(t, "final-with-item.json", http.StatusOK)
+	refused := readChangedAfterPage(t, "base-refused.json", http.StatusBadRequest)
+	if full.complete || incomplete.complete || !final.complete {
+		t.Fatalf("the captured pages are not the rows they are named for: full %+v, incomplete %+v, final %+v", full, incomplete, final)
+	}
+	pages := []changedAfterPage{full, incomplete, final, refused, full}
+	server := &pageServer{pages: pages}
+	srv := httptest.NewServer(server)
+	defer srv.Close()
+	corpus := issuelistseed.Corpus{ChangedAfter: 3000}
+	mix := mustMix(t, "1 v2-changed-after token GET /api/v2/issues?changed_after={il_page_cursor}&limit=250 identity\n")
+	if err := bindIssueList(corpus, "test", mix); err != nil {
+		t.Fatal(err)
+	}
+	rt := &mix.Routes[0]
+	a := newAPI(srv.URL, "token", 4)
+	var recs []reqRec
+	for range pages {
+		res, outcome := rt.send(context.Background(), a, rt.render(seedIssue{}, "", ""), who{token: "dsp_token_of_person-0"})
+		recs = append(recs, requestRecord(rt, res, outcome))
+	}
+	seed := strconv.FormatInt(corpus.ChangedAfter, 10)
+	want := []string{seed, strconv.FormatInt(full.through, 10), strconv.FormatInt(incomplete.through, 10), seed, seed}
+	if sent, _ := server.sent(); !slices.Equal(sent, want) {
+		t.Fatalf("the line sent changed_after %v, want %v: the corpus's cursor, each incomplete page's changed_through, and the corpus's cursor after the complete page and after the refusal", sent, want)
+	}
+	if rs := summarizeRequests(recs, 0, 0, 0).Routes[rt.Name]; rs.Cursor == nil || *rs.Cursor != (cursorSummary{Pages: 3, LastPages: 1, Refusals: 1}) {
+		t.Fatalf("the line's summary counts %+v, want 3 pages, 1 last page and 1 refusal", rs.Cursor)
+	}
+}
+
+// v2TenfoldCountsName is the SQL count of each form of routes-INFRA-7548-v2-tenfold.txt, with
+// which the Job's v2-tenfold mode compares each page's total (job/issue-list-run.sh, v2_totals).
+const v2TenfoldCountsName = "routes-INFRA-7548-v2-tenfold.counts.sql"
+
+// v2TenfoldCountVariables are the psql variables v2_totals sets for the counts file, from the
+// corpus, each as the load client's placeholder renders it (v2TenfoldCountValues).
+var v2TenfoldCountVariables = []string{"big_project", "parent_20", "leaf", "largest_subtree", "largest_priority",
+	"updated_from", "updated_to", "closed_from", "closed_to", "pinned_by", "keys"}
+
+// countStatement is one statement of the counts file: the row it names, a form of the mix or a
+// check of the readers (check:<what>), and its text.
+type countStatement struct{ name, text string }
+
+var (
+	countRowPattern     = regexp.MustCompile(`select '([a-z0-9:-]+)' as form, `)
+	psqlVariablePattern = regexp.MustCompile(`:'([a-z0-9_]+)'`)
+)
+
+// readCountStatements is the counts file's statements in its order: its text less its comment
+// lines, split at each ';' that ends a line, each with the one row its select names.
+func readCountStatements(t *testing.T) []countStatement {
+	t.Helper()
+	b, err := os.ReadFile(v2TenfoldCountsName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for _, line := range strings.Split(string(b), "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "--") {
+			kept = append(kept, line)
+		}
+	}
+	var out []countStatement
+	for _, text := range strings.Split(strings.Join(kept, "\n"), ";\n") {
+		if text = strings.TrimSpace(text); text == "" {
+			continue
+		}
+		names := countRowPattern.FindAllStringSubmatch(text, -1)
+		if len(names) != 1 {
+			t.Fatalf("%s holds a statement that names %d rows, want one: %s", v2TenfoldCountsName, len(names), text)
+		}
+		out = append(out, countStatement{name: names[0][1], text: strings.TrimSuffix(text, ";")})
+	}
+	return out
+}
+
+// v2TenfoldCountValues are the counts file's psql variables over corpus, as v2_totals sets them:
+// each corpus value as the load client's placeholder renders it (issueListValues) before its URL
+// escape, the pins' person, and the 100 keys as one text[] literal.
+func v2TenfoldCountValues(t *testing.T, corpus issuelistseed.Corpus) map[string]string {
+	t.Helper()
+	rendered := issueListValues(corpus)
+	values := map[string]string{"pinned_by": corpus.PinnedBy, "keys": "{" + strings.Join(corpus.Keys, ",") + "}"}
+	for name, hole := range map[string]string{
+		"big_project": "il_big_project", "parent_20": "il_parent_20", "leaf": "il_leaf", "largest_subtree": "il_largest_subtree",
+		"largest_priority": largestPriorityHole, "updated_from": "il_updated_from", "updated_to": "il_updated_to",
+		"closed_from": "il_closed_from", "closed_to": "il_closed_to",
+	} {
+		value, err := url.QueryUnescape(rendered[hole])
+		if err != nil || value == "" {
+			t.Fatalf("the corpus renders {%s} as %q (%v), which the counts' %s cannot take", hole, rendered[hole], err, name)
+		}
+		values[name] = value
+	}
+	if len(values) != len(v2TenfoldCountVariables) {
+		t.Fatalf("the counts' variables are %v, want each of %v", slices.Sorted(maps.Keys(values)), v2TenfoldCountVariables)
+	}
+	return values
+}
+
+// TestTheV2TenfoldCountsHoldOneStatementForEachForm holds routes-INFRA-7548-v2-tenfold.counts.sql to
+// its mix: one statement for each form of routes-INFRA-7548-v2-tenfold.txt, which names its row as
+// the form, and no other but the two checks of the readers, a private project and a restricted
+// member; no psql variable but those v2_totals sets; a null row for each changed_after form and
+// for no other; and each form of the project's route held to its project, which no form of
+// GET /api/v2/issues is.
+func TestTheV2TenfoldCountsHoldOneStatementForEachForm(t *testing.T) {
+	mix, err := loadRouteMix(issueListV2TenfoldMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forms := map[string]int{}
+	var checks []string
+	for _, s := range readCountStatements(t) {
+		for _, m := range psqlVariablePattern.FindAllStringSubmatch(s.text, -1) {
+			if !slices.Contains(v2TenfoldCountVariables, m[1]) {
+				t.Errorf("%s's statement uses the variable %s, which v2_totals does not set", s.name, m[1])
+			}
+		}
+		if strings.HasPrefix(s.name, "check:") {
+			checks = append(checks, s.name)
+			continue
+		}
+		forms[s.name]++
+		changed := strings.HasSuffix(s.name, "-changed-after")
+		if null := strings.Contains(s.text, "null::bigint as total"); null != changed {
+			t.Errorf("%s's statement answers a null total %t, want %t (a changed_after form's alone)", s.name, null, changed)
+		}
+		held := strings.Contains(s.text, "i.project_key = :'big_project'")
+		if project := strings.HasPrefix(s.name, "v2-project-"); held != (project && !changed) {
+			t.Errorf("%s's statement holds its issues to the project %t, want %t", s.name, held, project && !changed)
+		}
+	}
+	for _, rt := range mix.Routes {
+		if forms[rt.Caller] != 1 {
+			t.Errorf("%s holds %d statements of the form %s, want one", v2TenfoldCountsName, forms[rt.Caller], rt.Caller)
+		}
+		delete(forms, rt.Caller)
+	}
+	for name := range forms {
+		t.Errorf("%s counts %s, which is no form of %s", v2TenfoldCountsName, name, issueListV2TenfoldMixName)
+	}
+	if !slices.Equal(checks, []string{"check:private-projects", "check:restricted-people"}) {
+		t.Errorf("%s checks %v, want the private projects and the restricted people", v2TenfoldCountsName, checks)
+	}
+}
+
+// TestTheV2TenfoldCountsCountWhatTheFormsKeep runs routes-INFRA-7548-v2-tenfold.counts.sql on
+// Production's corpus (issuelistseed.Production) in a database of its own, with nothing started,
+// its variables as v2_totals sets them (v2TenfoldCountValues): each statement runs and answers its
+// row, both checks of the readers 0, the changed_after forms null and every other form a count.
+// Three forms' counts equal a count made another way, and so do four more that the corpus counted
+// as its layout made them: the plain list's and the project's, the corpus's own sizes as its layout
+// counted them in Go; status=in_progress's, the issues whose newest event that carries a status
+// says in_progress, read from the event log rather than the issues' rows; and ancestor='s on both
+// routes, the corpus's subtree size and the issues whose parent chain climbs to the anchor within
+// 32 links, a walk up from each issue in place of the statement's walk down. Beside them open=
+// (the corpus's open issues, of each route), advances= (its largest priority's list), pinned=
+// (its pins, each of an open issue) and key= (its 100 keys). The Job's v2-tenfold run proves the
+// other statements first-hand, against the totals the server answers.
+func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
+	ctx := context.Background()
+	db := storetest.Open(t)
+	corpus, err := issuelistseed.Seed(ctx, db.Pool, issuelistseed.Production)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := v2TenfoldCountValues(t, corpus)
+	got := map[string]*int64{}
+	for _, s := range readCountStatements(t) {
+		text := psqlVariablePattern.ReplaceAllStringFunc(s.text, func(m string) string {
+			return "'" + strings.ReplaceAll(values[psqlVariablePattern.FindStringSubmatch(m)[1]], "'", "''") + "'"
+		})
+		var row string
+		var total *int64
+		if err := db.Pool.QueryRow(ctx, text).Scan(&row, &total); err != nil {
+			t.Fatalf("the statement of %s: %v\n%s", s.name, err, text)
+		}
+		got[row] = total
+		switch {
+		case strings.HasPrefix(row, "check:") && (total == nil || *total != 0):
+			t.Errorf("%s answers %v over Production's corpus, want 0", row, total)
+		case strings.HasSuffix(row, "-changed-after") && total != nil:
+			t.Errorf("%s answers %d, want null", row, *total)
+		case !strings.HasSuffix(row, "-changed-after") && total == nil:
+			t.Errorf("%s answers null, want a count", row)
+		}
+		if total != nil {
+			t.Logf("%s: %d", row, *total)
+		}
+	}
+	other := func(what, statement string, args ...any) int64 {
+		t.Helper()
+		var n int64
+		if err := db.Pool.QueryRow(ctx, statement, args...).Scan(&n); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		return n
+	}
+	byEvents := other("the issues whose newest status event says in_progress", `
+		select count(*) from (
+			select distinct on (e.issue_key) e.payload->>'status' as status
+			from events e
+			where e.payload ? 'status'
+			order by e.issue_key, e.seq desc
+		) newest
+		where newest.status = 'in_progress'`)
+	climbs := func(project string) int64 {
+		return other("the issues whose chain climbs to "+corpus.LargestSubtree, `
+			with recursive up as (
+				select i.key as start, i.parent_key as above, 1 as depth from issues i
+				where i.parent_key is not null and ($2 = '' or i.project_key = $2)
+				union all
+				select u.start, p.parent_key, u.depth + 1
+				from up u join issues p on p.key = u.above
+				where p.parent_key is not null and u.depth < 32
+			)
+			select count(distinct start) from up where above = $1`, corpus.LargestSubtree, project)
+	}
+	count := func(row string) int64 {
+		if got[row] == nil {
+			t.Fatalf("the counts answered no count of %s", row)
+		}
+		return *got[row]
+	}
+	for _, c := range []struct {
+		row  string
+		want []int64
+	}{
+		{"v2-plain", []int64{int64(corpus.Issues)}},
+		{"v2-project-plain", []int64{int64(corpus.Projects[0].Issues)}},
+		{"v2-status", []int64{byEvents}},
+		{"v2-ancestor", []int64{int64(corpus.LargestSubtreeIssues), climbs("")}},
+		{"v2-project-ancestor", []int64{climbs(corpus.LargestProject)}},
+		{"v2-open", []int64{int64(corpus.Open)}},
+		{"v2-project-open", []int64{int64(corpus.Projects[0].Open)}},
+		{"v2-advances", []int64{int64(corpus.Priorities[0].Issues)}},
+		{"v2-pinned", []int64{int64(corpus.Pinned)}},
+		{"v2-keys", []int64{int64(len(corpus.Keys))}},
+	} {
+		for _, want := range c.want {
+			if n := count(c.row); n != want || n == 0 {
+				t.Errorf("%s counts %d, and another way counts %d", c.row, n, want)
+			}
+		}
 	}
 }
 

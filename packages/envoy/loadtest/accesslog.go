@@ -443,6 +443,7 @@ func runAccessLog(args []string) error {
 	samplesPath := fs.String("samples", "", "the step's samples.json, whose in-window CPU ticks of Postgres give the issue list's report the stack's Postgres cores: their mean over the window and their highest mean over a whole minute (default: not known); the issue list's report alone reads it")
 	issueList := fs.Bool("issue-list", false, "give the issue list's report (dispatch://INFRA-7548) with no mix of its forms, as over production's log: its routes, the list of one priority by advances_form, the /api/v2 filters by query_keys, the size classes of GET /api/v1/issues and the streams")
 	expectHead := fs.Bool("expect-head", false, "judge the issue list's run as the head's: a form whose answers streamed (stream_fetches) fails on any 499, since no client of the run closes a request (default: the base's, whose 499 answers are counted and not judged)")
+	v2Forms := fs.Bool("v2-forms", false, "give the issue list's report of a -mix of /api/v2 forms alone (routes-INFRA-7548-v2-tenfold.txt, c-v2-tenfold): the /api/v2 routes, the filters and the forms, with no size class and no list of one priority, and under -judge each form judged on the read limits as a route is; a mix with a line of GET /api/v1/issues is refused")
 	judge := fs.Bool("judge", false, "judge each route on the read limits (p95 at most 300 ms and p99 at most 1,000 ms of each line's first_byte_ms where it carries one, else its elapsed_ms; at most one 5xx in 1,000, a line with aborted=true counted a 5xx; and served at least 95% of what was offered) and exit 1 when one fails. The issue list's report judges its routes, the list of one priority and the filters so, fails a route, filter, size class or form with no line (unmeasured), and fails a run whose share of requests in a size class of GET /api/v1/issues is off production's by more than the smaller of 1 point and a fifth of production's share, of which it then reports the shares and no latency")
 	if err := parseArgs(fs, args); err != nil {
 		return err
@@ -474,8 +475,8 @@ func runAccessLog(args []string) error {
 		mix = &m
 	}
 	listReport := *issueList || mixNamesAForm(mix)
-	if !listReport && (*samplesPath != "" || *expectHead) {
-		return errors.New("-samples and -expect-head are read by the issue list's report alone: give -issue-list, or a -mix that names a form of the issue list")
+	if !listReport && (*samplesPath != "" || *expectHead || *v2Forms) {
+		return errors.New("-samples, -expect-head and -v2-forms are read by the issue list's report alone: give -issue-list, or a -mix that names a form of the issue list")
 	}
 	var offered map[string]int
 	if *summaryPath != "" {
@@ -506,6 +507,11 @@ func runAccessLog(args []string) error {
 		rep, err := issueListReportOf(lines, mix, offered)
 		if err != nil {
 			return err
+		}
+		if *v2Forms {
+			if err := rep.keepV2Forms(mix); err != nil {
+				return err
+			}
 		}
 		rep.coresFrom(samples, *samplesPath != "")
 		fmt.Printf("Dispatch's access log %s, %s: %d request lines\n\n", *logPath, window, len(lines))

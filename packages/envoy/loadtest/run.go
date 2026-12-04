@@ -589,8 +589,8 @@ type reqRec struct {
 	// cut says an issue-list form's answer came with its status and its body ended before its
 	// last byte (callResult.cut): it is no transport error and no 2xx answer.
 	cut bool
-	// cursor is what the answer did to a changed_after line's cursor (changedAfterLine.observe),
-	// "" for a route with none.
+	// cursor is what the answer did to a changed_after line's cursor (changedAfterLine.observe)
+	// or to a paging line's pager (formPager.observe), "" for a route with neither.
 	cursor string
 	// at is when the client began the request, Unix ns.
 	at       int64
@@ -616,7 +616,8 @@ type routeSummary struct {
 	// Refusals counts the route's answers that carry a refusal code (refusalCodes), by code; a
 	// code with none is absent.
 	Refusals map[string]int `json:"refusals,omitempty"`
-	// Cursor is what a changed_after line's answers did to its cursor; nil for every other route.
+	// Cursor is what a changed_after line's answers did to its cursor, or a paging line's to its
+	// pager; nil for every other route.
 	Cursor *cursorSummary `json:"cursor,omitempty"`
 }
 
@@ -1416,7 +1417,7 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 
 // requestRecord is the record of one request of route rt that the generator sent in the window:
 // an issue-list form's body that ended early counted apart from a transport error (callResult.cut),
-// and cursor what the answer did to a changed_after line's cursor.
+// and cursor what the answer did to a changed_after line's cursor or to a paging line's pager.
 func requestRecord(rt *route, res callResult, cursor string) reqRec {
 	return reqRec{route: rt.Name, status: res.status, transport: res.err != nil && !res.cut, cut: res.cut, cursor: cursor,
 		code: res.code, connFailure: res.connFailure, at: res.start, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait}

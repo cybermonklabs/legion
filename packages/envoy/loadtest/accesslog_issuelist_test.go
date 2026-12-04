@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"maps"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -854,5 +855,112 @@ func TestTheAccessLogJudgeFailsAMixOutsideProductionsShares(t *testing.T) {
 				t.Fatalf("GET /api/v1/issues holds %d lines and the list of one priority %d, want %d and %d", v1.Completed, one.Completed, route, onePriority)
 			}
 		})
+	}
+}
+
+// TestTheV2FormsJudgeHoldsEachFormToTheReadLimits: under -v2-forms (keepV2Forms) the issue list's
+// report of routes-INFRA-7548-v2-tenfold.txt holds the two /api/v2 routes, the filters and each
+// form, and no row of GET /api/v1/issues, of the list of one priority or of a size class, and
+// judges each form on the read limits as a route is. Over a fixture of 100 lines of each form at
+// 40 ms (production's line of GET /api/v2/issues with the form's User-Agent), a form with 6 lines
+// at 400 ms fails on its p95, one with 2 at 1,500 ms on its p99 and one with a 5xx on its 5xx,
+// each naming the limit, and the verdict names the failed row; the control, a form at both bounds
+// (p95 300 ms and p99 1,000 ms), passes with every other row, and the verdict says PASS. Without
+// -v2-forms the report keeps its verdict of the same lines: each form is measured, and none fails.
+// A mix with a line of GET /api/v1/issues is refused.
+func TestTheV2FormsJudgeHoldsEachFormToTheReadLimits(t *testing.T) {
+	mix, err := loadRouteMix(issueListV2TenfoldMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2 := fixtureText(t, "issue-list-production.txt")[6]
+	// lineOf is one line of the form rt's, answered in ms with status.
+	lineOf := func(rt route, ms, status int) accessLine {
+		fields := map[string]string{"user_agent": formAgent(rt.Caller), "elapsed_ms": strconv.Itoa(ms), "db_ms": strconv.Itoa(ms / 2), "status": strconv.Itoa(status)}
+		if templateForm(rt.Template).route == issueListProjectRoute {
+			fields["route"], fields["path"] = "/api/v2/projects/{key}/issues", "/api/v2/projects/P01/issues"
+		}
+		return linesOf(t, withFields(v2, fields))[0]
+	}
+	// logWith is 100 lines of each form at 40 ms, the first of form's taking the times of ms and the
+	// next faults of them answered 500.
+	logWith := func(form string, ms []int, faults int) []accessLine {
+		var lines []accessLine
+		for _, rt := range mix.Routes {
+			n := 100
+			if rt.Caller == form {
+				for _, d := range ms {
+					lines = append(lines, lineOf(rt, d, http.StatusOK))
+				}
+				lines = append(lines, slices.Repeat([]accessLine{lineOf(rt, 40, http.StatusInternalServerError)}, faults)...)
+				n -= len(ms) + faults
+			}
+			lines = append(lines, slices.Repeat([]accessLine{lineOf(rt, 40, http.StatusOK)}, n)...)
+		}
+		return lines
+	}
+	for _, c := range []struct {
+		name, form string
+		ms         []int
+		faults     int
+		fail       string
+	}{
+		{"a p95 over 300 ms", "v2-plain", slices.Repeat([]int{400}, 6), 0, "p95 400 ms is over 300 ms"},
+		{"a p99 over 1 s", "v2-project-ancestor", []int{1500, 1500}, 0, "p99 1500 ms is over 1000 ms"},
+		{"a 5xx in 100", "v2-open", nil, 1, "1 5xx in 100 is over 1 in 1000"},
+		{"the control at both bounds", "v2-changed-after", []int{300, 300, 300, 300, 1000, 5000}, 0, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lines := logWith(c.form, c.ms, c.faults)
+			plain := reportOf(t, lines, &mix, nil)
+			plain.judgeRows(true)
+			if form := rowNamed(t, plain.Forms, c.form); len(form.Failures) != 0 {
+				t.Fatalf("without -v2-forms the form %s judged %q, want it measured and not failed", c.form, form.Failures)
+			}
+
+			rep := reportOf(t, lines, &mix, nil)
+			if err := rep.keepV2Forms(&mix); err != nil {
+				t.Fatal(err)
+			}
+			var out strings.Builder
+			verdict := issueListVerdict(&out, &rep, true, true, false)
+			var names []string
+			for _, r := range rep.Routes {
+				names = append(names, r.Route)
+			}
+			if want := []string{issueListV2Route, issueListProjectRoute, "ancestor=", "changed_after=", "key="}; !slices.Equal(names, want) || len(rep.Classes) != 0 || len(rep.Forms) != len(mix.Routes) {
+				t.Fatalf("the report holds the rows %v, %d size classes and %d forms, want %v, none and the mix's %d", names, len(rep.Classes), len(rep.Forms), want, len(mix.Routes))
+			}
+			for _, r := range append(slices.Clone(rep.Routes), rep.Forms...) {
+				failures := strings.Join(r.Failures, "; ")
+				switch {
+				case r.Route == c.form && (c.fail == "") != (failures == ""):
+					t.Errorf("the form %s judged %q, want %q", r.Route, failures, c.fail)
+				case r.Route == c.form && !strings.Contains(failures, c.fail):
+					t.Errorf("the form %s judged %q, want %q", r.Route, failures, c.fail)
+				case r.Route != c.form && failures != "":
+					t.Errorf("%s judged %q, want a pass", r.Route, failures)
+				}
+			}
+			if form := rowNamed(t, rep.Forms, c.form); form.DBMs.N != 100 || form.DBMs.P50 != 20 {
+				t.Errorf("the form %s's db_ms is %+v, want its 100 lines at p50 20", c.form, form.DBMs)
+			}
+			text := out.String()
+			if strings.Contains(text, "size classes of GET /api/v1/issues") {
+				t.Errorf("the report gives the size classes' shares:\n%s", text)
+			}
+			if c.fail == "" {
+				if verdict != nil || !strings.Contains(text, "PASS: every one of 38 rows of the /api/v2 issue list meets the read limits") {
+					t.Fatalf("the control's verdict is %v:\n%s", verdict, text)
+				}
+				return
+			}
+			if verdict == nil || verdict.Error() != "1 of 38 rows of the /api/v2 issue list fail the read limits" || !strings.Contains(text, "FAIL: "+c.fail) {
+				t.Fatalf("the verdict is %v, want 1 of 38 rows failed and the row's FAIL naming %q:\n%s", verdict, c.fail, text)
+			}
+		})
+	}
+	if rep := reportOf(t, nil, issueListMix(t), nil); rep.keepV2Forms(issueListMix(t)) == nil {
+		t.Fatal("-v2-forms took routes-INFRA-7548.txt, whose lines of GET /api/v1/issues it would leave out")
 	}
 }

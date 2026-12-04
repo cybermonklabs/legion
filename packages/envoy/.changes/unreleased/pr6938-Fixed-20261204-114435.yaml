@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  An issue created with a parent, a reparent and a new `advances` relation no longer pay, at their
+  commit, for every `advances` relation the deployment holds. `priority_members_recompute`, which
+  the `priority_members` triggers call at those commits, read every `advances` fact of the database
+  on each call and kept those of the issues above the issue written; it now reads the facts of
+  those issues alone, each issue's by its key through `priority_tuples_current` (migration
+  `20261204112800`), and writes the same membership. At the commit of a seed of 35,004 issues a
+  call cost 2.83 ms and now costs 0.41 ms; at 70,008 issues it costs 0.38 ms.
+time: 2026-12-04T11:44:35Z
+custom:
+    Issue: pr6938

@@ -41,18 +41,35 @@
 #                 analyzes the step's database after its reset and the probe and writes
 #                 stats-before.json, and writes stats-after.json once the load is over and Dispatch
 #                 has stopped (pg_stat_user_tables and pg_relation_size of issues and of
-#                 issue_last_event, pg_stat_user_indexes of each of their indexes, pg_stat_wal and
-#                 pg_current_wal_lsn(); step.tgz carries both). From those and the step's
-#                 dispatch.log it writes heap-only.json, one object: the run, the side, the commits,
-#                 the PostgreSQL version, the container's CPUs and kernel (gVisor's or the node's),
-#                 the snapshots' times and span, the write requests (POST, PUT, PATCH and DELETE) and
-#                 the read requests of the access log's msg="dispatch: request" lines between them,
-#                 the WAL bytes (the LSN difference) and records, each per write request too, and
-#                 its full-page images, and for each table its updates, its heap-only (HOT) updates
-#                 and their share, and its heap's, its indexes' and each index's size at both
-#                 snapshots (null for a table the build has not); and heap-only.md, the same as
-#                 tables. It passes once both are in the bucket; heap-only-judge, below, gives the
-#                 check's verdict.
+#                 issue_last_event, pg_stat_user_indexes of each of their indexes with its
+#                 pg_get_indexdef, pg_stat_wal and pg_current_wal_lsn(); step.tgz carries both).
+#                 Then the kinds phase: stack.sh reset starts Dispatch again on a fresh clone of
+#                 the seeded template, and with no load each kind of write runs alone,
+#                 ISSUE_LIST_KIND_WRITES times (default 200), one kind after another, through
+#                 Dispatch's HTTP API with person-0's identity header, as the mix's writes by a
+#                 person send it, on issues of the corpus's largest project: append, a comment on
+#                 an issue (an event append and its update of issues); create, an issue; status,
+#                 an open issue's status back and forth between todo and backlog; rank, an issue's
+#                 rank after and then before another's, the move the web app's board sends. It
+#                 reads pg_stat_wal (wal_records, wal_fpi, wal_bytes) and pg_current_wal_lsn()
+#                 around a quiet window of 60 s with no request before the kinds (Dispatch's own
+#                 loops), and around each kind: just before its first write and 12 s after its
+#                 last, once every backend has reported its WAL. A kind's records, full-page
+#                 images and bytes for each write are its own, raw, and corrected: less the quiet
+#                 window's rate over the kind's span, divided by its writes. A write not answered
+#                 2xx fails the run, naming its kind. From the snapshots, the step's dispatch.log
+#                 and the kinds phase it writes heap-only.json, one object: the run, the side, the
+#                 commits, the PostgreSQL version, the container's CPUs and kernel (gVisor's or
+#                 the node's), the snapshots' times and span, the write requests (POST, PUT, PATCH
+#                 and DELETE) and the read requests of the access log's msg="dispatch: request"
+#                 lines between them, the WAL bytes (the LSN difference) and records, each per
+#                 write request too, and its full-page images, for each table its updates, its
+#                 heap-only (HOT) updates and their share, and its heap's, its indexes' and each
+#                 index's size at both snapshots and each index's definition (null for a table the
+#                 build has not), and kinds, the kinds phase's object (kinds.json: the quiet
+#                 window, and each kind's request, issues, writes, answers, span and WAL); and
+#                 heap-only.md, the same as tables. It passes once both are in the bucket;
+#                 heap-only-judge, below, gives the check's verdict.
 #   v2-explain    R7's measurement, before c-v2-tenfold's run. load's setup at ISSUE_LIST_SIDE's
 #                 commit (the same Job shape) with routes-INFRA-7548-v2-tenfold.txt, every /api/v2
 #                 form that c-v2-tenfold names, seeded with --corpus issue-lists at the profile
@@ -70,6 +87,44 @@
 #                 execution time (plan_terms: each CTE, InitPlan and SubPlan off the main plan's
 #                 tree, and the main plan, by its actual total time times its loops). No step and no
 #                 judge: it passes once both files are in the bucket and every statement EXPLAINed.
+#   v2-tenfold    c-v2-tenfold, R7's run of the /api/v2 list at ten times the data, at
+#                 ISSUE_LIST_SIDE's commit in load's Job shape: v2-explain's setup and seed
+#                 (routes-INFRA-7548-v2-tenfold.txt over the Tenfold corpus), no EXPLAIN, and
+#                 load's step at the mix's 33 requests a second (each form at 1 a second, the plain
+#                 forms too, as the mix's header says), load's sessions, writes and 5-minute
+#                 warm-up, and a 30-minute window. Each form pages through its whole answer at
+#                 limit 250, a page a request in its own slots, and then from its first page again
+#                 (loadtest/issuelist.go, formPager): by offset, as the deployed readers page it,
+#                 and the changed_after forms by changed_through to changed_complete. Then loadgen
+#                 accesslog -judge -v2-forms over the window with the step's summary.json and
+#                 samples.json (-expect-head on the head side): for each /api/v2 route, filter and
+#                 form, its offered and completed counts, the p50, p95 and p99 of its server time
+#                 and of its db_ms, and its 5xx count, each form judged on the read limits (p95 at
+#                 most 300 ms, p99 at most 1 s, at most one 5xx in 1,000). Then the totals after
+#                 the window (v2_totals): stack.sh reset starts Dispatch again, which the step
+#                 stopped, on a fresh clone of the seeded template, with the listener restarted and
+#                 no write, so no total moves while it is read; psql runs
+#                 loadtest/routes-INFRA-7548-v2-tenfold.counts.sql, each form's count by SQL, with
+#                 its variables from the corpus, and the run fails on its checks of the readers (a
+#                 private project, a restricted member) and on a listener that lists a session
+#                 before or after the pages (route_status=no_holder counts each open routed issue).
+#                 Each form is then read one request at a time as the load client sends it: by
+#                 offset at up to 20 pages spread evenly over the pages of its count, the first and
+#                 the last among them, and a changed_after form along its whole chain from the
+#                 corpus's cursor; each page's total must equal its form's count (null for
+#                 changed_after). It writes report.md (the judge's report, then the totals' table)
+#                 and v2-tenfold.json (the run, the commits, the corpus, the window, the judge's
+#                 command, rows and verdict, and each form's count, pages and totals), and passes
+#                 only when every row meets the read limits and every page's total is its count.
+#                 Its negative controls run the same Job at ISSUE_LIST_SIDE=base: with
+#                 ISSUE_LIST_BASE_COMMIT=aefc0ed54a9338aef5fd6de168e4e93dbca59c5d, the head of
+#                 #6938 when R7 was written, whose page statement gathers, sorts and counts the
+#                 whole filtered list in one statement (the base side builds that commit's Dispatch
+#                 with this tree's harness, as load's base side does), it must fail GET
+#                 /api/v2/issues's plain form on the read limits; and with ISSUE_LIST_BASE_COMMIT a
+#                 scratch commit of the head with job/v2-tenfold-count-cap.patch applied (git
+#                 apply), pushed and never merged, whose totals count at most 1,000 issues, the
+#                 totals must differ on each form whose count is above 1,000.
 #   check-stream  c-stream. Builds the D/api test binary at ISSUE_LIST_COMMIT and runs it against
 #                 the Job's own PostgreSQL 18 (an initdb of its own, with pgvector, collating under
 #                 en_US.UTF-8 with the libc provider as CI's does (start_test_pg), started with the
@@ -114,34 +169,51 @@
 #                 two at the head, each a run's name under ISSUE_LIST_BUCKET, whose heap-only.json it
 #                 reads with gcloud storage cat. It prints the four runs' tables and c-heap-only's
 #                 verdict term by term, for each head run on its own: its HOT share of issues
-#                 updates at least the lower base share; its WAL records per write request at most
-#                 the higher base value; and the heap of issues and each index of issues at its first
-#                 snapshot at most the larger base value plus the two base runs' difference of it (an
-#                 index a run has not counts 0 there). Its last line is `heap-only-judge: pass`
-#                 (exit 0) or `heap-only-judge: fail: <the terms that fail>` (exit 1); four runs it
-#                 cannot read, or a run with no write request or no update of issues to judge, are
-#                 refused (exit 2). Touches no cluster.
+#                 updates at least the lower base share; the WAL records of each append of the
+#                 kinds phase, less the quiet window, at most the higher base value plus one for
+#                 the row of the issue in issue_last_event and one for each index of
+#                 issue_last_event in the head run's own snapshots (none for a run without that
+#                 table, as a base run is), its line giving the base values, that allowance with
+#                 the count of indexes, the bound and each head run's value (the WAL records per
+#                 write request of the step's window stay in the tables, unjudged);
+#                 the heap of issues and each index of issues the base has at its first snapshot
+#                 at most the larger base value plus the two base runs' difference of it (an index
+#                 a run has not counts 0 there); each index of issues the base lacks reported at
+#                 both snapshots, not judged on its size, and failed when its definition names a
+#                 column the append writes (last_seq, last_event_at, last_event_at_seq or
+#                 updated_at); and the WAL records of each create, status change and rank change
+#                 of the kinds phase, less the quiet window, at most the larger base value plus
+#                 one for each index of issues the head run has and the base lacks. Its last line
+#                 is `heap-only-judge: pass` (exit 0) or `heap-only-judge: fail: <the terms that
+#                 fail>` (exit 1); four runs it cannot read, a run with no write request or no
+#                 update of issues to judge, a run without the kinds phase's object (any run before
+#                 the phase), and a head run whose snapshots hold no definition of an index the
+#                 base lacks are refused (exit 2). Touches no cluster.
 #   help          prints this header.
 #
 # Every mode prints its last line as `issue-list-run: <mode> pass` and exits 0, or as
 # `issue-list-run: <mode> fail: <why>` and exits 3 when the check ran and failed (a route over the
 # read limits, which the base load run's GET /api/v1/issues line must be: c-limits' negative
-# control; a test that failed; a base verdict other than the test's doc names; a new lint finding)
-# or 4 when the harness could not run it, which it reads from the text its tools print as well as
-# from their status (a build that failed, a seed or a step that did not say it was done, a probe
-# that did not pass, a step set aside, a named test that reported SKIP or no verdict, a report that
-# gave no verdict, a statement that did not EXPLAIN). The manifest's podFailurePolicy ends the Job
-# on 3 and 4; a reclaimed pod (any other status, a signal's among them) runs again from the start.
-# It writes each result to ISSUE_LIST_BUCKET/ISSUE_LIST_RUN/ as it is made, with the pod's own
-# Google identity (gcloud storage cp), and every log it wrote as logs.tgz at its end, a signal's
-# end among them: the script is the container's PID 1 (exec bash), which ignores a signal it has no
-# handler for, so it traps TERM and INT and exits 143, which runs that end on a Spot reclaim.
+# control; a form over the read limits or a page whose total is not its form's count by SQL,
+# which v2-tenfold's controls must give; a test that failed; a base verdict other than the test's
+# doc names; a new lint finding) or 4 when the harness could not run it, which it reads from the
+# text its tools print as well as from their status (a build that failed, a seed or a step that did
+# not say it was done, a probe that did not pass, a step set aside, a named test that reported SKIP
+# or no verdict, a report that gave no verdict, a statement that did not EXPLAIN, a write of the
+# kinds phase not answered 2xx, a count v2-tenfold's totals cannot compare with).
+# The manifest's podFailurePolicy ends the Job on 3 and 4; a reclaimed pod (any other status, a
+# signal's among them) runs again from the start. It writes each result to
+# ISSUE_LIST_BUCKET/ISSUE_LIST_RUN/ as it is made, with the pod's own Google identity (gcloud
+# storage cp), and every log it wrote as logs.tgz at its end, a signal's end among them: the script
+# is the container's PID 1 (exec bash), which ignores a signal it has no handler for, so it traps
+# TERM and INT and exits 143, which runs that end on a Spot reclaim.
 #
 # The Job's environment (the manifest sets each):
 #   ISSUE_LIST_COMMIT       the 40-hex pushed head whose tree runs: this script, the harness, the tests
-#   ISSUE_LIST_BASE_COMMIT  the 40-hex base. Required by load, heap-only, v2-explain, v1-same and
-#                           lint-counts; check-stream runs the base tree only when it is set
-#   ISSUE_LIST_SIDE         load, heap-only and v2-explain alone: base or head, the commit Dispatch is built at
+#   ISSUE_LIST_BASE_COMMIT  the 40-hex base. Required by load, heap-only, v2-explain, v2-tenfold,
+#                           v1-same and lint-counts; check-stream runs the base tree only when it is
+#                           set; v2-tenfold's base side builds Dispatch at it (its controls' commits)
+#   ISSUE_LIST_SIDE         load, heap-only, v2-explain and v2-tenfold alone: base or head, the commit Dispatch is built at
 #   ISSUE_LIST_RUN          the run's name, the bucket prefix's last part: letters, digits, '.', '_', '-'
 #   ISSUE_LIST_BUCKET       the build bucket's output prefix for this issue, gs://<build bucket>/out/infra-7548
 #   ISSUE_LIST_QUALITY_REPORT  lint-counts alone: 1 runs the quality report too
@@ -152,8 +224,10 @@
 #                           is 2h, and 3h20m for v1-same, below its 4-hour deadline less its
 #                           setup; set, it is every mode's
 #   ISSUE_LIST_EVENTS, ISSUE_LIST_SESSIONS, ISSUE_LIST_WARMUP, ISSUE_LIST_DURATION
-#                           load's and heap-only's writes a second, sessions, warm-up and window:
-#                           20.6, 1000, 5m, and 30m for load and 10m for heap-only
+#                           load's, heap-only's and v2-tenfold's writes a second, sessions, warm-up
+#                           and window: 20.6, 1000, 5m, and 30m for load and v2-tenfold and 10m for
+#                           heap-only
+#   ISSUE_LIST_KIND_WRITES  heap-only alone: each kind's writes in the kinds phase, default 200
 #   LOADTEST_MAX_BUSY_BEFORE  default 1: the Job's node is shared, so the quiet-box gate would read
 #                           the node's other pods (loadtest/README.md, "A quiet box before each step");
 #                           the step still records box_busy_before in meta.json
@@ -176,6 +250,9 @@
 #   ISSUE_LIST_SIDE=head ISSUE_LIST_RUN=heap-only-head-1 bash issue-list-run.sh render heap-only >"$TMPDIR/infra-7548-heap-only-head-1.yaml"
 #   ISSUE_LIST_SIDE=head ISSUE_LIST_RUN=heap-only-head-2 bash issue-list-run.sh render heap-only >"$TMPDIR/infra-7548-heap-only-head-2.yaml"
 #   ISSUE_LIST_SIDE=head ISSUE_LIST_RUN=v2-explain-head-1 bash issue-list-run.sh render v2-explain >"$TMPDIR/infra-7548-v2-explain-head-1.yaml"
+#   ISSUE_LIST_SIDE=head ISSUE_LIST_RUN=v2-tenfold-head-1 bash issue-list-run.sh render v2-tenfold >"$TMPDIR/infra-7548-v2-tenfold-head-1.yaml"
+#   ISSUE_LIST_SIDE=base ISSUE_LIST_BASE_COMMIT=aefc0ed54a9338aef5fd6de168e4e93dbca59c5d ISSUE_LIST_RUN=v2-tenfold-base-1 bash issue-list-run.sh render v2-tenfold >"$TMPDIR/infra-7548-v2-tenfold-base-1.yaml"
+#   ISSUE_LIST_SIDE=base ISSUE_LIST_BASE_COMMIT=<the count-cap scratch commit, 40 hex> ISSUE_LIST_RUN=v2-tenfold-cap-1 bash issue-list-run.sh render v2-tenfold >"$TMPDIR/infra-7548-v2-tenfold-cap-1.yaml"
 #   ISSUE_LIST_RUN=check-stream-1 bash issue-list-run.sh render check-stream >"$TMPDIR/infra-7548-check-stream-1.yaml"
 #   ISSUE_LIST_RUN=v1-same-1 bash issue-list-run.sh render v1-same >"$TMPDIR/infra-7548-v1-same-1.yaml"
 #   ISSUE_LIST_QUALITY_REPORT=1 ISSUE_LIST_RUN=lint-counts-1 bash issue-list-run.sh render lint-counts >"$TMPDIR/infra-7548-lint-counts-1.yaml"
@@ -225,10 +302,10 @@ note() { printf 'issue-list-run: %s\n' "$*" >&2; }
 # ---- render: the submitter's side ---------------------------------------------------------------
 
 # render_mode MODE: the mode's compute class, deadline and size, which render fills the manifest
-# with, and timed, true for a mode whose runs are timed in c-limits' shape (load, heap-only and
-# v2-explain), whose Job render gives a guaranteed CPU and no gVisor. A number no run of its kind
-# has measured is [placeholder], with the figures it was estimated from; a measured number is
-# [measured], with the run it was read from (references/sizing.md).
+# with, and timed, true for a mode whose runs are timed in c-limits' shape (load, heap-only,
+# v2-explain and v2-tenfold), whose Job render gives a guaranteed CPU and no gVisor. A number no
+# run of its kind has measured is [placeholder], with the figures it was estimated from; a measured
+# number is [measured], with the run it was read from (references/sizing.md).
 render_mode() {
   case $1 in
     load)
@@ -264,8 +341,13 @@ render_mode() {
       # 34 min from run.txt to logs.tgz: the setup 1 to 2 min, the seed 11 to 13 min, load's EXPLAIN
       # of the forms about 2 min, which this mode leaves out, and the step about 16.5 min (its
       # reset, the probe, the vacuum, the 5-minute warm-up, the 10-minute window, the grace and the
-      # tables). That is about 32 min here; 2 h holds two such runs, the first and one rerun, with
-      # the node's start and the clone, under the class's 43,200 s.
+      # tables). Then the kinds phase, [placeholder] about 6 min estimated: the reset under 66 s
+      # (hot-base-1's step took 986 s, 66 s beyond its warm-up, window and grace for its reset,
+      # the probe, the vacuum and the tables), the 30 s settle and the 60 s quiet window, four kinds
+      # of 200 writes at about 0.15 s each at most (one curl and one jq each; a comment took 58.5 ms
+      # at p50 under the load in hot-base-1, summary.json), so 2 min, and each kind's 12 s wait
+      # before its second reading. That is about 38 min here; 2 h holds two such runs, the first
+      # and one rerun, with the node's start and the clone, under the class's 43,200 s.
       # cpu: load's, since c-heap-only runs in c-limits' Job shape: a CPU request equal to its limit
       # of 16, the label theorem.dev/cpu-qos "guaranteed" and no runtimeClassName (render), so the
       # updates and the WAL it counts are those of the build c-limits times.
@@ -296,6 +378,32 @@ render_mode() {
       # plans it times are those of the build c-v2-tenfold times.
       # memory: [placeholder] load's 32 GiB: Postgres's 1 GB of shared buffers, the seed's layout
       # of 163,710 issues and about 590,000 events in loadgen, and the page cache of the corpus.
+      class=default deadline=16200 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
+      ;;
+    v2-tenfold)
+      # class: the on-demand class, as load: the run cannot resume, and one rerun from scratch would
+      # cost its whole run (references/sizing.md, "Which class").
+      # deadline: about 2 h 10 min estimated, from: the setup and start, [measured] 2.3 min in
+      # v2-explain-1 (run.txt's start at 10:57:46Z to envoy-dispatch.json at 11:00:05Z); the seed,
+      # [measured] 4,095 s in v2-explain-1 (seed.meta.json's seed_seconds: the Tenfold corpus
+      # about 57 min of it, then the stack's own seed, references, tokens and seed-finish); the
+      # step, [placeholder] about 40 min: 36.4 min in load-head-3 over Production's corpus (its
+      # explain-dispatch.log at 02:47:09Z to its step.log at 03:23:35Z: the reset, the probe, the
+      # 5-minute warm-up, the 30-minute window, the grace and the tables), and more here for the
+      # reset's clone of a template ten times as large; the judge and its uploads, [measured] 32 s
+      # in load-head-3 (step.log to report.md); and the totals, [placeholder] about 15 min: a
+      # second reset, the counts by SQL (a few seconds over Production's corpus, in
+      # TestTheV2TenfoldCountsCountWhatTheFormsKeep), and 31 forms' 20 pages and the two
+      # changed_after chains (at most a few hundred pages) read one at a time, each in about 1 s at
+      # most (the base's plain list's p95 was 1,081 ms in INFRA-7641's run). 4.5 h holds two such
+      # runs, the first and one rerun, with the node's start and the clone, under the class's
+      # 43,200 s.
+      # cpu: load's, since c-v2-tenfold runs in c-limits' Job shape: a CPU request equal to its
+      # limit of 16, the label theorem.dev/cpu-qos "guaranteed" and no runtimeClassName (render),
+      # so a base and a head, and each control, are timed alike.
+      # memory: [placeholder] v2-explain's 32 GiB: Postgres's 1 GB of shared buffers, the seed's
+      # layout of 163,710 issues in loadgen, the step's 1,000 sessions and its pages of 250 issues,
+      # whose bodies the pagers read, and the page cache of the corpus.
       class=default deadline=16200 cpu_request=16 cpu_limit=16 memory=32Gi timed=true
       ;;
     check-stream)
@@ -347,16 +455,17 @@ render_mode() {
 # render MODE: prints the Job of MODE: issue-list-job.yaml with each string that holds a ${NAME}
 # filled by yq's envsubst from the environment (an unset name is refused) and the mode's row of
 # render_mode, and its two deadlines made integers. For a mode whose row sets timed=true (load,
-# heap-only and v2-explain, runs in c-limits' shape whose rows set the CPU request equal to the
-# limit), the same expression gives the pod template the label theorem.dev/cpu-qos "guaranteed",
-# so the manager's CPU-burst policy keeps that request, and deletes its runtimeClassName, so
-# Postgres and Dispatch are timed without gVisor's syscall cost (references/timing.md); the other
-# modes keep gVisor. The container's own script names its variables without braces, so the render
-# leaves it alone; a ${NAME} left in the printed Job is refused.
+# heap-only, v2-explain and v2-tenfold, runs in c-limits' shape whose rows set the CPU request
+# equal to the limit), the same expression gives the pod template the label theorem.dev/cpu-qos
+# "guaranteed", so the manager's CPU-burst policy keeps that request, and deletes its
+# runtimeClassName, so Postgres and Dispatch are timed without gVisor's syscall cost
+# (references/timing.md); the other modes keep gVisor. The container's own script names its
+# variables without braces, so the render leaves it alone; a ${NAME} left in the printed Job is
+# refused.
 render() {
   local mode=${1:-} class deadline cpu_request cpu_limit memory timed session title rendered
   render_mode "$mode" || {
-    printf 'issue-list-run: render: the mode %q is none of load, heap-only, v2-explain, check-stream, v1-same and lint-counts\n' "$mode" >&2
+    printf 'issue-list-run: render: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, check-stream, v1-same and lint-counts\n' "$mode" >&2
     return 2
   }
   session=${OMP_SESSION_ID:-${DISPATCH_SESSION_ID:-${PI_SESSION_ID:-}}}
@@ -372,10 +481,10 @@ render() {
     *) [[ ${ISSUE_LIST_BASE_COMMIT:-} =~ $hex40 ]] ;;
   esac || refused+=("ISSUE_LIST_BASE_COMMIT='${ISSUE_LIST_BASE_COMMIT:-}' is not a 40-hex commit, which $mode needs")
   case $mode in
-    load | heap-only | v2-explain)
+    load | heap-only | v2-explain | v2-tenfold)
       [[ ${ISSUE_LIST_SIDE:-} =~ ^(base|head)$ ]] || refused+=("ISSUE_LIST_SIDE='${ISSUE_LIST_SIDE:-}' is neither base nor head, which $mode needs")
       ;;
-    *) [ -z "${ISSUE_LIST_SIDE:-}" ] || refused+=("ISSUE_LIST_SIDE is load's, heap-only's and v2-explain's alone, and $mode was given '${ISSUE_LIST_SIDE}'") ;;
+    *) [ -z "${ISSUE_LIST_SIDE:-}" ] || refused+=("ISSUE_LIST_SIDE is load's, heap-only's, v2-explain's and v2-tenfold's alone, and $mode was given '${ISSUE_LIST_SIDE}'") ;;
   esac
   if [ "$mode" = lint-counts ]; then
     [[ ${ISSUE_LIST_QUALITY_REPORT:-} =~ ^1?$ ]] || refused+=("ISSUE_LIST_QUALITY_REPORT='${ISSUE_LIST_QUALITY_REPORT}' is neither 1 nor empty")
@@ -1086,16 +1195,13 @@ plan_terms='def terms: ."Execution Time" as $exec
       | .Plans[]? | select(."Parent Relationship" == "InitPlan" or ."Parent Relationship" == "SubPlan") | term(."Subplan Name")),
     (.Plan | term("main plan"))];'
 
-# explain_request MIX_FORM PAGE RATE PATH WHO ENCODING TREES: under explain_forms (its dir, tokens
-# and the mix's form's line: RATE, WHO, ENCODING and TREES), one request of the form MIX_FORM at
-# PATH: its first page (PAGE first), as the form's name, or its last (PAGE last), as
-# MIX_FORM-last. It keeps the answer's body (<form>.body), the statements of the request's window
-# of the stack Postgres's jsonlog and those kept as its own (<form>.window.jsonl and
-# <form>.statements.json), and its line of forms.jsonl, and sends it with the User-Agent of its
-# name, so its line of Dispatch's log is its own.
-explain_request() {
-  local mix_form=$1 page=$2 rate=$3 path=$4 who=$5 encoding=$6 trees=$7 form=$1 ident before after status bytes ttfb total code
-  [ "$page" = first ] || form=$mix_form-last
+# form_headers FORM WHO ENCODING TREES FILE: into FILE, the headers of one request of the form FORM
+# as the load client sends it (routeForm.setHeaders and the identity of its line), its User-Agent
+# apart: Accept, WHO's identity (token: person-0's own agent token, from the seed's tokens.json;
+# agent: the stack's bearer; person and person:<login>: the identity header), and Accept-Encoding
+# and Dispatch-Trees as ENCODING and TREES name them.
+form_headers() {
+  local form=$1 who=$2 encoding=$3 trees=$4 file=$5 ident tokens=$LOADTEST_ROOT/tokens.json
   case $who in
     token) ident="Authorization: Bearer $(jq -er '."person-0"' "$tokens")" || fail "the people's tokens $tokens hold none of person-0" ;;
     agent) ident="Authorization: Bearer $(jq -er .dispatch_token "$stack_json")" || fail "$stack_json holds no dispatch_token" ;;
@@ -1107,7 +1213,20 @@ explain_request() {
     printf 'Accept: application/json\n%s\n' "$ident"
     [ "$encoding" != gzip ] || printf 'Accept-Encoding: gzip\n'
     [ "$trees" != true ] || printf 'Dispatch-Trees: 1\n'
-  } >"$work/tmp/explain-headers"
+  } >"$file"
+}
+
+# explain_request MIX_FORM PAGE RATE PATH WHO ENCODING TREES: under explain_forms (its dir and the
+# mix's form's line: RATE, WHO, ENCODING and TREES), one request of the form MIX_FORM at PATH: its
+# first page (PAGE first), as the form's name, or its last (PAGE last), as MIX_FORM-last, with the
+# form's headers (form_headers). It keeps the answer's body (<form>.body), the statements of the
+# request's window of the stack Postgres's jsonlog and those kept as its own (<form>.window.jsonl
+# and <form>.statements.json), and its line of forms.jsonl, and sends it with the User-Agent of its
+# name, so its line of Dispatch's log is its own.
+explain_request() {
+  local mix_form=$1 page=$2 rate=$3 path=$4 who=$5 encoding=$6 trees=$7 form=$1 before after status bytes ttfb total code
+  [ "$page" = first ] || form=$mix_form-last
+  form_headers "$form" "$who" "$encoding" "$trees" "$work/tmp/explain-headers"
   before=$(jsonlog_sizes)
   read -r status bytes ttfb total < <(curl -sS --max-time 300 -H @"$work/tmp/explain-headers" -A "loadgen-issue-list/$form" \
     -o "$dir/$form.body" -w '%{http_code} %{size_download} %{time_starttransfer} %{time_total}\n' \
@@ -1129,15 +1248,20 @@ explain_request() {
   note "explain: $form answered $status, $bytes bytes: $(jq -r '"\(.statements | map(select(.sql | test("^\\s*fetch\\s"; "i") | not)) | length) statements and \(.fetches) fetches of its own, of the window'"'"'s \(.window_reads) reads (\(.dropped_as_loops) dropped as the loops'"'"', \(.dropped_as_repeats) as repeats)"' "$dir/$form.statements.json")"
 }
 
+# path_with_def: the jq definition with($key; $value), the request path $path (a jq variable its
+# caller binds) with each key= pair of its query left out and one key=value added at its end: the
+# path of another page of a form, which last_page_path and v2_totals send.
+# shellcheck disable=SC2016 # jq's definition, whose $-words are its own
+path_with_def='def with($key; $value): ($path | index("?")) as $at
+  | $path[:$at] + "?" + ([$path[$at + 1:] | split("&")[] | select(startswith($key + "=") | not)] + ["\($key)=\($value)"] | join("&"));'
+
 # last_page_path BODY PATH: the path of the last page of the form whose first page, at PATH,
 # answered BODY (gzipped or not): PATH with offset= the last multiple of the page's limit below its
 # total, or, where its total is null (changed_after), with changed_after= its changed_through while
-# it says changed_complete false. Nothing for a form whose first page is its last, or a body that
-# is no page.
+# it says changed_complete false (path_with_def). Nothing for a form whose first page is its last,
+# or a body that is no page.
 last_page_path() {
-  { gzip -dc <"$1" 2>/dev/null || cat -- "$1"; } | jq -r --arg path "$2" '
-    def with($key; $value): ($path | index("?")) as $at
-      | $path[:$at] + "?" + ([$path[$at + 1:] | split("&")[] | select(startswith($key + "=") | not)] + ["\($key)=\($value)"] | join("&"));
+  { gzip -dc <"$1" 2>/dev/null || cat -- "$1"; } | jq -r --arg path "$2" "$path_with_def"'
     if (.total | type) == "number" and (.limit | type) == "number" and .limit > 0 and .total > .limit then
       with("offset"; ((.total - 1) / .limit | floor) * .limit)
     elif .total == null and (.changed_through | type) == "number" and .changed_complete == false then
@@ -1150,7 +1274,7 @@ last_page_path() {
 # (ANALYZE, BUFFERS) of each, custom and generic (the header says how), into $out/explain/ and
 # explain.md.
 explain_forms() {
-  local pages=${1:-} dir=$out/explain tokens=$LOADTEST_ROOT/tokens.json
+  local pages=${1:-} dir=$out/explain
   local rate form who path encoding trees before after last how_pages=""
   local item sql args plan i n=0 version extensions
   mkdir -p -- "$dir"
@@ -1290,12 +1414,13 @@ capture_fixture() {
   upload "$file"
 }
 
-# load_setup MIX PROFILE: load's, heap-only's and v2-explain's part before the step. It builds
-# Dispatch at the side's commit (dispatch_commit) with stack.sh setup on the image's PostgreSQL 18
-# (pg, its version), starts the stack (pg_port, dispatch_port) and seeds it with --corpus
-# issue-lists at the issue list's profile PROFILE (LOADTEST_ISSUE_LIST_PROFILE, which stack.sh
-# hands loadgen seed-issue-lists), each checked by what it says, and reads the forms of the route
-# mix MIX, a file of loadtest/ (mix_forms), and its rate (requests, the forms' rates summed).
+# load_setup MIX PROFILE: load's, heap-only's, v2-explain's and v2-tenfold's part before the step.
+# It builds Dispatch at the side's commit (dispatch_commit: the base commit on the base side, which
+# it fetches, with this tree's harness) with stack.sh setup on the image's PostgreSQL 18 (pg, its
+# version), starts the stack (pg_port, dispatch_port) and seeds it with --corpus issue-lists at the
+# issue list's profile PROFILE (LOADTEST_ISSUE_LIST_PROFILE, which stack.sh hands loadgen
+# seed-issue-lists), each checked by what it says, and reads the forms of the route mix MIX, a file
+# of loadtest/ (mix_forms), and its rate (requests, the forms' rates summed).
 load_setup() {
   local named built
   # The head side reads the base commit's hash alone, which report.md names.
@@ -1346,10 +1471,10 @@ load_setup() {
   [ "$requests" = "$named" ] || fail "the mix's rates sum to $requests a second, and its header names --requests $named"
 }
 
-# load_step: load's and heap-only's step, run-step.sh issue-lists --probe over the mix at its rate
-# (step, its directory), with the container's cgroup read at its start and at its end, checked by
-# what it says; its tables, summary, meta.json, run.log, access log (gzipped) and archive (step.tgz,
-# the access log left out) go to the bucket.
+# load_step: load's, heap-only's and v2-tenfold's step, run-step.sh issue-lists --probe over the mix
+# at its rate (step, its directory), with the container's cgroup read at its start and at its end,
+# checked by what it says; its tables, summary, meta.json, run.log, access log (gzipped) and
+# archive (step.tgz, the access log left out) go to the bucket.
 load_step() {
   local f
   # The step: every form of the mix at its rate, the writes at ten times production's, behind the
@@ -1501,15 +1626,437 @@ run_v2_explain() {
   finish 0
 }
 
+# ---- v2-tenfold --------------------------------------------------------------------------------
+
+# v2_total_pages is how many pages of a form paged by offset the totals read at most (the check's
+# 20), and v2_chain_pages how many pages of a changed_after form's chain they follow before they
+# give up on it: a chain of pages of 250 over Tenfold's 163,710 issues and the stack's own seed is
+# well under 1,000 pages.
+v2_total_pages=20
+v2_chain_pages=2000
+
+# v2_totals_how: how the totals read what they give, which report.md and v2-tenfold.json print.
+v2_totals_how="How: after the window, stack.sh reset starts Dispatch again, which the step stopped, on a fresh clone of the seeded template, with the listener restarted and no write running, so no total moves while it is read. psql runs loadtest/routes-INFRA-7548-v2-tenfold.counts.sql, with its variables from the corpus as the load client renders its placeholders, which counts by SQL the issues each form's filters keep; each is one the reader may read, since its checks find no private project and no restricted member, and the listener lists no session before the pages or after them, so route_status=no_holder keeps each open issue with a route. Each form is read one request at a time as the load client sends it (its identity, encoding and User-Agent): a form paged by offset at up to $v2_total_pages pages spread evenly over the pages of its count, the first and the last among them, and a changed_after form along its whole chain of changed_through from the corpus's cursor to changed_complete. A page is equal when it answered 200 with its form's count as its total (null for changed_after), and a form passes when every page it read is equal."
+
+# v2_count_vars: into count_vars, psql's -v NAME=VALUE for each variable of the counts file, from
+# the corpus the seed wrote (issue-list-corpus.json), each as the load client's placeholder renders
+# it (issuelist.go, issueListValues) before its URL escape: a moment in RFC 3339 to the second, as
+# Go's time.RFC3339 writes it, and the 100 keys as one text[] literal.
+v2_count_vars() {
+  local pair
+  count_vars=()
+  while IFS= read -r pair; do
+    count_vars+=(-v "$pair")
+  done < <(jq -r 'def second: sub("\\.[0-9]+"; "");
+      "big_project=\(.largest_project)", "parent_20=\(.parent_of_20)", "leaf=\(.leaf)",
+      "largest_subtree=\(.largest_subtree)", "largest_priority=\(.priorities[0].id)",
+      "updated_from=\(.updated_window.from | second)", "updated_to=\(.updated_window.to | second)",
+      "closed_from=\(.closed_window.from | second)", "closed_to=\(.closed_window.to | second)",
+      "pinned_by=\(.pinned_by)", "keys={\(.keys | join(","))}"' "$LOADTEST_ROOT/issue-list-corpus.json")
+  ((${#count_vars[@]} == 22)) || fail "the corpus gave ${#count_vars[@]} of the counts' 22 psql arguments (issue-list-corpus.json)"
+}
+
+# v2_listener_sessions WHEN: the sessions the stack's listener lists, live and unresponsive
+# (totals/listener-WHEN.json), which must be none, since the counts file's route_status=no_holder
+# counts each open issue with a route; before the pages, a listener that does not answer yet, as
+# one that refills its list after its start, is asked again every 2 s for up to a minute.
+v2_listener_sessions() {
+  local file=$out/totals/listener-$1.json n try=1
+  until printf 'Authorization: Bearer %s' "$(jq -r .listener_token "$stack_json")" |
+    curl -fsS --max-time 10 -H @- "http://127.0.0.1:$listener_port/v1/sessions?include=unresponsive" >"$file" 2>>"$out/totals/curl.err"; do
+    if [ "$1" != before ] || ((try >= 30)); then
+      fail "the stack's listener did not answer its sessions $1 the totals' pages (totals/curl.err)"
+    fi
+    try=$((try + 1))
+    sleep 2
+  done
+  n=$(jq -er 'length' "$file") || fail "the stack's listener answered no list of sessions $1 the totals' pages (totals/listener-$1.json)"
+  ((n == 0)) || fail "the stack's listener lists $n sessions $1 the totals' pages, so route_status=no_holder's count by SQL, each open issue with a route, is not the server's (totals/listener-$1.json)"
+}
+
+# v2_total_page FORM K POSITION PATH COUNT: the totals' request K of the form FORM at PATH (its
+# offset or its cursor, POSITION) with the headers form_headers wrote (totals-headers), recorded as
+# one line of totals/pages.jsonl beside the form's COUNT (a number, or null for a changed_after
+# form): its status, total, items, changed_through, changed_complete and error code, and equal,
+# whether it answered 200 with a total that is COUNT. It sets page_status, and page_complete and
+# page_through to a changed_after page's (none where the answer holds none).
+v2_total_page() {
+  local form=$1 k=$2 position=$3 path=$4 count=$5 body=$work/tmp/totals-page.body parsed
+  page_status=$(curl -sS --max-time 300 -H @"$work/tmp/totals-headers" -A "loadgen-issue-list/$form" -o "$body" -w '%{http_code}' \
+    "http://127.0.0.1:$dispatch_port$path" </dev/null 2>>"$out/totals/curl.err" || true)
+  [[ $page_status =~ ^[0-9]{3}$ ]] || page_status=0
+  parsed=$(jq -c 'if type == "object" then {total, has_total: has("total"), items: (.items | if type == "array" then length else null end),
+      changed_through, changed_complete, error_code: (.error.code // .code // null)} else empty end' "$body" 2>/dev/null) || parsed=""
+  [ -n "$parsed" ] || parsed='{}'
+  jq -nc --arg form "$form" --argjson k "$k" --arg position "$position" --arg path "$path" --argjson count "$count" \
+    --argjson status "$((10#$page_status))" --argjson b "$parsed" '
+    {form: $form, page: $k, position: $position, path: $path, status: $status, count: $count} + ($b | del(.has_total))
+    | .equal = ($status == 200 and ($b.has_total // false) and $b.total == $count)' >>"$out/totals/pages.jsonl" ||
+    fail "could not record the totals' page $k of $form (totals/pages.jsonl)"
+  page_complete=$(jq -rn --argjson b "$parsed" '$b.changed_complete | if . == null then "none" else tostring end')
+  page_through=$(jq -rn --argjson b "$parsed" '$b.changed_through | if . == null then "none" else tostring end')
+}
+
+# v2_totals: the totals after the window (the header, v2_totals_how): stack.sh reset, the counts by
+# SQL (totals/counts.tsv) with their checks of the readers, the listener's sessions before and
+# after the pages, and each form of the mix (mix_forms' lines) read at its pages (v2_total_page).
+# It writes totals.json, each form's count, the pages it read and equal, the totals and statuses
+# they answered and its verdict, and totals.md, the same as a table.
+v2_totals() {
+  local dir=$out/totals counts_file=$lt/routes-INFRA-7548-v2-tenfold.counts.sql checks
+  local form rate path who encoding trees count limit offset offsets cursor k
+  local -a count_vars
+  mkdir -p -- "$dir"
+  : >"$dir/pages.jsonl"
+  logged totals-reset "$lt/stack.sh" reset "$out/totals-dispatch.log" || fail "stack.sh reset before the totals failed (totals-reset.log)"
+  listener_port=$(jq -er .ports.listener "$stack_json") || fail "stack.json records no listener port"
+  v2_count_vars
+  stack_psql dispatch -F $'\t' "${count_vars[@]}" -f "$counts_file" >"$dir/counts.tsv" ||
+    fail "psql did not run routes-INFRA-7548-v2-tenfold.counts.sql (totals/counts.tsv)"
+  checks=$(awk -F '\t' '$1 ~ /^check:/ && $2 != "0" { printf "%s %s; ", $1, $2 }' "$dir/counts.tsv")
+  [ -z "$checks" ] || fail "the database holds readers the counts do not count for: ${checks}(totals/counts.tsv)"
+  v2_listener_sessions before
+  # Dispatch keeps one answer of the listener for 5 s (routeRosterTTL), so no page reads one older
+  # than the listener's answer above.
+  sleep 6
+
+  while IFS=$'\t' read -r form rate path who encoding trees; do
+    form_headers "$form" "$who" "$encoding" "$trees" "$work/tmp/totals-headers"
+    count=$(awk -F '\t' -v f="$form" '$1 == f { print ($2 == "" ? "null" : $2); found = 1 } END { if (!found) print "missing" }' "$dir/counts.tsv")
+    [ "$count" != missing ] || fail "routes-INFRA-7548-v2-tenfold.counts.sql holds no statement of the form $form (totals/counts.tsv)"
+    k=0
+    if [[ $path == *changed_after=* ]]; then
+      cursor=$(jq -rn --arg path "$path" '$path | capture("[?&]changed_after=(?<c>[0-9]+)").c')
+      [[ $cursor =~ ^[0-9]+$ ]] || fail "the form $form's path $path names no changed_after cursor"
+      while :; do
+        v2_total_page "$form" "$k" "$cursor" "$(jq -rn --arg path "$path" --arg value "$cursor" "$path_with_def"' with("changed_after"; $value)')" "$count"
+        k=$((k + 1))
+        if [ "$page_status" != 200 ] || [ "$page_complete" != false ] || [[ ! $page_through =~ ^[0-9]+$ ]]; then
+          break
+        fi
+        ((k < v2_chain_pages)) || fail "the changed_after form $form's chain did not end within $v2_chain_pages pages (totals/pages.jsonl)"
+        cursor=$page_through
+      done
+      continue
+    fi
+    [[ $count =~ ^[0-9]+$ ]] || fail "routes-INFRA-7548-v2-tenfold.counts.sql answers $count for $form, which pages by offset (totals/counts.tsv)"
+    limit=$(jq -rn --arg path "$path" '$path | capture("[?&]limit=(?<l>[0-9]+)").l')
+    [[ $limit =~ ^[1-9][0-9]*$ ]] || fail "the form $form's path $path names no limit"
+    # The page indexes: each page of the count where it has at most v2_total_pages, else that many
+    # spread evenly from the first to the last.
+    offsets=$(jq -rn --argjson count "$count" --argjson limit "$limit" --argjson most "$v2_total_pages" '
+      ([1, (($count + $limit - 1) / $limit | floor)] | max) as $pages
+      | [range(0; [$most, $pages] | min) | if $pages <= $most then . else (. * ($pages - 1) / ($most - 1) | round) end]
+      | unique | .[] | . * $limit')
+    [ -n "$offsets" ] || fail "no page offsets for the form $form, whose count is $count at limit $limit"
+    while IFS= read -r offset; do
+      v2_total_page "$form" "$k" "$offset" "$(jq -rn --arg path "$path" --arg value "$offset" "$path_with_def"' with("offset"; $value)')" "$count"
+      k=$((k + 1))
+    done <<<"$offsets"
+  done < <(jq -r '[.form, (.rate | tostring), .path, .identity, .encoding, (.trees | tostring)] | @tsv' "$forms")
+  v2_listener_sessions after
+
+  jq -n --slurpfile pages "$dir/pages.jsonl" --slurpfile forms "$forms" '
+    [$forms[] | .form as $f | [$pages[] | select(.form == $f)] as $p
+      | {form: $f, count: $p[0].count, pages_read: ($p | length), pages_equal: ([$p[] | select(.equal)] | length),
+         totals: ([$p[].total] | unique), statuses: ([$p[].status] | unique), pass: (($p | length) > 0 and all($p[]; .equal))}]' \
+    >"$out/totals.json" || fail "could not write totals.json (totals/pages.jsonl)"
+  jq -r '"| Form | Count by SQL | Pages read | Pages equal | Totals answered | Statuses | Verdict |",
+    "| --- | ---: | ---: | ---: | --- | --- | --- |",
+    (.[] | "| \(.form) | \(.count // "null") | \(.pages_read) | \(.pages_equal) | \(.totals | map(tostring) | join(", ")) | \(.statuses | map(tostring) | join(", ")) | \(if .pass then "pass" else "FAIL" end) |")' \
+    "$out/totals.json" >"$out/totals.md" || fail "could not write totals.md (totals.json)"
+}
+
+# v2_judge_rows_def: the jq definition judge_rows, the rows of loadgen accesslog's issue list
+# report (writeIssueListRows' tables in report.log) as objects: each row's table, its name, its
+# offered and completed counts, the p50, p95 and p99 of its judged server time and of its db_ms,
+# its 5xx, 4xx and 499 counts and its verdict.
+# shellcheck disable=SC2016 # jq's definition, whose $-words are its own
+v2_judge_rows_def='def judge_rows:
+  def ms($cell): if $cell == "-" then null else ($cell | split(" / ") | map(tonumber) | {p50: .[0], p95: .[1], p99: .[2]}) end;
+  def count($cell): $cell | tonumber? // null;
+  reduce (split("\n")[]) as $line ({table: null, rows: []};
+    if ($line | startswith("## ")) then .table = ($line | ltrimstr("## "))
+    elif ($line | startswith("| `")) then
+      ($line | ltrimstr("| ") | rtrimstr(" |") | split(" | ")) as $c
+      | .rows += [{table: .table, row: ($c[0] | ltrimstr("`") | rtrimstr("`")), offered: count($c[1]), completed: count($c[2]),
+          server_ms: ms($c[3]), db_ms: ms($c[6]), faults_5xx: count($c[9]), refused_4xx: count($c[10]),
+          client_left_499: count($c[11]), verdict: $c[12]}]
+    else . end)
+  | .rows;'
+
+# run_v2_tenfold: v2-tenfold (the header): v2-explain's setup and seed with no EXPLAIN, load's step,
+# the judge of each /api/v2 route, filter and form (-v2-forms), the totals after the window
+# (v2_totals), and report.md and v2-tenfold.json; it passes only when every row meets the read
+# limits and every page of every form answered its form's count.
+run_v2_tenfold() {
+  local from to verdict=0 judged totals_failed why=""
+  local -a judge
+  load_setup routes-INFRA-7548-v2-tenfold.txt tenfold
+  load_step
+  from=$(jq -er .window_start "$step/meta.json") || fail "the step's meta.json names no window_start"
+  to=$(jq -er .window_end "$step/meta.json") || fail "the step's meta.json names no window_end"
+  judge=(-log "$step/dispatch.log" -from "$from" -to "$to" -mix "$mix" -summary "$step/summary.json" -samples "$step/samples.json" -judge -v2-forms)
+  [ "$side" != head ] || judge+=(-expect-head)
+  logged report "$lt/stack.sh" loadgen accesslog "${judge[@]}" || verdict=$?
+  if grep -qE '^PASS: every one of [0-9]+ rows of the /api/v2 issue list meets the read limits' "$out/report.log" && ((verdict == 0)); then
+    judged=pass
+  elif grep -q 'rows of the /api/v2 issue list fail the read limits' "$out/report.log"; then
+    judged=fail
+  else
+    fail "loadgen accesslog -judge -v2-forms gave no verdict (report.log)"
+  fi
+
+  v2_totals
+  totals_failed=$(jq '[.[] | select(.pass | not)] | length' "$out/totals.json") || fail "could not read the totals' verdicts (totals.json)"
+  {
+    report_head c-v2-tenfold " ($from to $to)"
+    printf 'The container at the start of the step: %s\nat its end: %s\n\n' "$(cat "$out/cgroup-start.txt")" "$(cat "$out/cgroup-end.txt")"
+    # shellcheck disable=SC2016 # Markdown's code span, not a command substitution
+    printf '`loadgen accesslog %s`\n\n' "${judge[*]}"
+    cat -- "$out/report.log"
+    printf '\n## The totals after the window\n\n%s\n\n' "$v2_totals_how"
+    cat -- "$out/totals.md"
+  } >"$out/report.md"
+  jq -n --arg run "$run" --arg side "$side" --arg dispatch "$dispatch_commit" --arg harness "$head_commit" --arg base "$base_commit" \
+    --arg postgres "$pg" --arg mix "$(basename -- "$mix")" --arg from "$from" --arg to "$to" --arg command "loadgen accesslog ${judge[*]}" \
+    --arg judged "$judged" --arg how "$v2_totals_how" --rawfile report "$out/report.log" --slurpfile corpus "$out/issue-list-corpus.json" \
+    --slurpfile totals "$out/totals.json" --slurpfile pages "$out/totals/pages.jsonl" "$v2_judge_rows_def"'
+    {run: $run, side: $side, dispatch_commit: $dispatch, harness_commit: $harness, base_commit: $base, postgres: $postgres, mix: $mix,
+     corpus: ($corpus[0] | {profile, issues, open, events, largest_project, largest_project_issues: .projects[0].issues}),
+     window: {from: $from, to: $to},
+     judge: {command: $command, verdict: $judged, rows: ($report | judge_rows)},
+     totals: {how: $how, verdict: (if all($totals[0][]; .pass) then "pass" else "fail" end),
+              forms: [$totals[0][] as $f | $f + {pages: [$pages[] | select(.form == $f.form) | del(.form)]}]}}' \
+    >"$out/v2-tenfold.json" || fail "could not write v2-tenfold.json (report.log, totals.json, totals/pages.jsonl)"
+  cp -- "$out/totals/pages.jsonl" "$out/totals-pages.jsonl"
+  cp -- "$out/totals/counts.tsv" "$out/totals-counts.tsv"
+  upload "$out/report.md" "$out/v2-tenfold.json" "$out/totals-pages.jsonl" "$out/totals-counts.tsv" "$out/totals-dispatch.log"
+  printf '\n========== the report ==========\n' >&2
+  cat -- "$out/report.md" >&2
+
+  if [ "$judged" = pass ] && ((totals_failed == 0)); then
+    finish 0
+  fi
+  [ "$judged" = pass ] || why="$(grep -oE '[0-9]+ of [0-9]+ rows of the /api/v2 issue list fail the read limits' "$out/report.log" | sed -n 1p) (report.md)"
+  ((totals_failed == 0)) || why="${why:+$why; }$totals_failed forms' totals are not their count by SQL (report.md)"
+  finish 3 "$why"
+}
+
 # ---- heap-only ---------------------------------------------------------------------------------
 
-# heap_only_summary BEFORE AFTER LOG: heap-only.json's object (the header) from the step's two stats
-# snapshots (run-step.sh stats_snapshot) and its access log LOG, with the run's own values from the
-# globals run, side, head_commit, base_commit, dispatch_commit, pg and cpus, and the kernel from
-# uname -sr. awk counts the request lines of LOG whose time is between the two snapshots' (each
-# time made seconds since the epoch, its offset from UTC taken off), a POST, PUT, PATCH or DELETE
-# as a write and any other method as a read; jq takes each counter's difference between the two
-# snapshots, the WAL bytes from the two LSNs, and each table's and index's size at both.
+# heap_only_lsn: the jq definition lsn, a WAL location (two hexadecimal halves high/low) as bytes,
+# which heap_only_summary and kinds_summary take WAL bytes from.
+# shellcheck disable=SC2016 # jq's definition, whose $-words are its own
+heap_only_lsn='
+  def lsn: split("/") | map(ascii_downcase | explode | reduce .[] as $c (0; . * 16 + (if $c >= 97 then $c - 87 else $c - 48 end)))
+    | .[0] * 4294967296 + .[1];'
+
+# The columns the append's update of issues writes (QueueAppendWithLogins in
+# internal/dispatch/events/broker.go: last_seq, last_event_at, last_event_at_seq and updated_at).
+# An index that names one of them takes that update off the heap-only path, so heap_only_judge
+# fails an index of issues the base lacks that names one.
+heap_only_append_columns="last_seq last_event_at last_event_at_seq updated_at"
+
+# The kinds phase (the header, heap-only): with no load, each kind of write alone through
+# Dispatch's HTTP API, one kind after another, so that c-heap-only's judge tells their WAL apart.
+# kind_writes is each kind's count, ISSUE_LIST_KIND_WRITES, default 200: the judge allows a create,
+# a status change and a rank change one record a write more than the base for each index of
+# issues the base lacks, so a kind's mean must resolve one record a write, and the error of the
+# quiet window's correction (the loops' records over the kind's span, which the window's rate only
+# estimates) is shared among the kind's writes; 200 writes keep it a small part of one record a
+# write, and four kinds of them take a few minutes (render_mode's heap-only row).
+kinds=(append create status rank)
+# kinds_person is the person each write names in Dispatch's identity header, as the mix's writes
+# by a person do (events.go, writer.do: X-Dispatch-User, person-N), with no idempotency key, as
+# they send none; kinds_text is an append's comment, of about the length of the mix's (30 words).
+kinds_person=person-0
+kinds_text="The kinds phase writes this comment to read the write-ahead log of one event append and of its update of the issue row, alone, while Dispatch and Postgres carry no other load at all."
+# kinds_settle_s: the wait after stack.sh reset's /healthz, so that Dispatch's own start is over
+# before the quiet window. kinds_quiet_s: the quiet window, no request and Dispatch's own loops
+# alone, longer than a kind's span so that its rate is the loops' mean over several of their ticks
+# rather than whether one of them fell inside it; the correction scales that rate to each kind's
+# span. kinds_flush_s: the wait after a kind's last write before its second reading. A backend
+# adds its WAL counts to pg_stat_wal when it reports its statistics, at most once a second while
+# it works and within 10 s once it is idle (PostgreSQL's PGSTAT_IDLE_INTERVAL), so a reading 12 s
+# after the last write holds every write's records; the kind's span runs to that reading, and the
+# quiet window's rate is taken off over the whole of it.
+kinds_settle_s=30
+kinds_quiet_s=60
+kinds_flush_s=12
+
+# kind_reading FILE PHASE WHEN: one reading of the stack Postgres's WAL counters, a JSON line
+# appended to FILE: PHASE (quiet or a kind) and WHEN (before or after), the time (at, and epoch in
+# seconds), pg_current_wal_lsn() (lsn), and pg_stat_wal's wal_records, wal_fpi and wal_bytes
+# (records, fpi and bytes). One that fails ends the run.
+kind_reading() {
+  stack_psql dispatch -c "select json_build_object('phase', '$2', 'when', '$3', 'at', c.t, 'epoch', extract(epoch from c.t),
+      'lsn', pg_current_wal_lsn()::text, 'records', w.wal_records, 'fpi', w.wal_fpi, 'bytes', w.wal_bytes)
+    from (select clock_timestamp() as t) c, pg_stat_wal w" >>"$1" || fail "could not read pg_stat_wal $3 the kinds phase's $2"
+}
+
+# kind_write DIR KIND I: the I-th write (from 0) of KIND through Dispatch's HTTP API, on the issues
+# kinds_pick chose, as kinds_person. It appends "KIND<TAB>I<TAB>STATUS<TAB>SECONDS" to
+# DIR/writes.tsv, and a write not answered 2xx with the start of its body to DIR/refused.txt. The
+# requests, as D/api's routes take them (route_api_v1_issues+post.go,
+# route_api_v1_issues_{key}+patch.go, route_api_v1_issues_{key}_comments+post.go):
+#   append  POST /api/v1/issues/{key}/comments {body}, a comment on kinds_append_key: an event
+#           append and its update of issues.
+#   create  POST /api/v1/issues {project, title}, an issue of kinds_project titled "Kinds create"
+#           and a word of letters of its own, so that the near-copy gate finds no issue it copies
+#           (api/duplicates.go: a text with fewer than three terms another issue holds is not
+#           scored, and no issue holds the same words).
+#   status  PATCH /api/v1/issues/{key} {status}, kinds_status_key from its status to the other of
+#           todo and backlog and back, so each write changes it: two statuses of one group, of a
+#           root with no open child, which no rule of a parent's status refuses.
+#   rank    PATCH /api/v1/issues/{key} {rank: {after}} and then {rank: {before}}, kinds_rank_key
+#           after kinds_rank_anchor and then before it, the request the web app's board sends for a
+#           move (packages/dispatch/web, board-model.ts, moveIssue).
+kind_write() {
+  local dir=$1 kind=$2 i=$3 method=POST side=before path body status seconds
+  case $kind in
+    append)
+      path=/api/v1/issues/$kinds_append_key/comments
+      body=$(jq -n -c --arg b "kinds append $((i + 1)) of $kind_writes: $kinds_text" '{body: $b}')
+      ;;
+    create)
+      path=/api/v1/issues
+      body=$(jq -n -c --arg p "$kinds_project" --arg t "Kinds create $(printf 'kinds %s' "$i" | sha256sum | cut -c1-16 | tr 0-9a-f a-p)" \
+        '{project: $p, title: $t}')
+      ;;
+    status)
+      method=PATCH path=/api/v1/issues/$kinds_status_key
+      body=$(jq -n -c --arg s "${kinds_statuses[$(((i + 1) % 2))]}" '{status: $s}')
+      ;;
+    rank)
+      ((i % 2)) || side=after
+      method=PATCH path=/api/v1/issues/$kinds_rank_key
+      body=$(jq -n -c --arg side "$side" --arg k "$kinds_rank_anchor" '{rank: {($side): $k}}')
+      ;;
+  esac
+  read -r status seconds < <(curl -sS --max-time 60 -X "$method" -H 'Accept: application/json' -H 'Content-Type: application/json' \
+    -H "X-Dispatch-User: $kinds_person" -A "issue-list-run/kinds-$kind" --data-binary "$body" -o "$dir/body" \
+    -w '%{http_code} %{time_total}\n' "http://127.0.0.1:$dispatch_port$path" </dev/null 2>>"$dir/curl.err" || true)
+  printf '%s\t%s\t%s\t%s\n' "$kind" "$i" "${status:-000}" "${seconds:-0}" >>"$dir/writes.tsv"
+  [[ ${status:-000} =~ ^2[0-9][0-9]$ ]] ||
+    printf '%s write %s: %s %s\n' "$kind" "$((i + 1))" "${status:-000}" "$(head -c 300 "$dir/body" 2>/dev/null | tr '\n' ' ')" >>"$dir/refused.txt"
+}
+
+# kinds_pick CORPUS: the issues the kinds phase writes on, from the corpus that CORPUS
+# (issue-list-corpus.json) names: kinds_project, its largest project, where every kind writes; and
+# of that project's open issues without the label legion, the keys the corpus lists first and then
+# the rest by number: kinds_status_key, the first that is todo or backlog, a root and with no open
+# child, with kinds_statuses its status and the other of the two; then kinds_append_key,
+# kinds_rank_key and kinds_rank_anchor, the next three. Each kind has issues of its own, so a kind
+# finds its issue as the seed left it. A corpus or a project that holds none of them ends the run.
+kinds_pick() {
+  local keys picked from=""
+  kinds_project=$(jq -r '.largest_project // ""' "$1")
+  keys=$(jq -r '.keys // [] | join(",")' "$1")
+  [[ $kinds_project =~ ^[A-Z][A-Z0-9]*$ ]] || fail "$1 names no largest project of the form [A-Z][A-Z0-9]*: '$kinds_project'"
+  [[ $keys =~ ^[A-Z][A-Z0-9]*-[0-9]+(,[A-Z][A-Z0-9]*-[0-9]+)*$ ]] || fail "$1 lists no issue keys of the form <project>-<number>"
+  picked=$(stack_psql dispatch -F ' ' -c "select key, status, parent_key is null and not exists (
+        select 1 from issues c where c.parent_key = i.key and c.status <> 'done')
+      from issues i where project_key = '$kinds_project' and status <> 'done' and not ('legion' = any(labels))
+      order by key = any('{$keys}'::text[]) desc, number limit 1000") || fail "could not read the open issues of $kinds_project"
+  kinds_status_key="" kinds_append_key="" kinds_rank_key="" kinds_rank_anchor=""
+  read -r kinds_status_key from < <(awk '$3 == "t" && ($2 == "todo" || $2 == "backlog") { print $1, $2; exit }' <<<"$picked") || true
+  case $from in
+    todo) kinds_statuses=(todo backlog) ;;
+    backlog) kinds_statuses=(backlog todo) ;;
+    *) fail "of the open issues of $kinds_project, none is todo or backlog, a root and with no open child, whose status the kinds phase changes" ;;
+  esac
+  read -r kinds_append_key kinds_rank_key kinds_rank_anchor < <(awk -v s="$kinds_status_key" '$1 != s { k[n++] = $1 } n == 3 { print k[0], k[1], k[2]; exit }' <<<"$picked") || true
+  [ -n "$kinds_rank_anchor" ] || fail "$kinds_project holds fewer than four open issues without the label legion, which the kinds phase writes on"
+}
+
+# kinds_measure DIR: the quiet window and then each kind alone (kind_write, kind_writes times),
+# each between two readings (kind_reading) appended to DIR/readings.jsonl: the quiet window
+# kinds_quiet_s long with no request, after kinds_settle_s; each kind's first reading just before
+# its first write and its second kinds_flush_s after its last.
+kinds_measure() {
+  local dir=$1 kind i
+  sleep "$kinds_settle_s"
+  kind_reading "$dir/readings.jsonl" quiet before
+  sleep "$kinds_quiet_s"
+  kind_reading "$dir/readings.jsonl" quiet after
+  for kind in "${kinds[@]}"; do
+    kind_reading "$dir/readings.jsonl" "$kind" before
+    for ((i = 0; i < kind_writes; i++)); do kind_write "$dir" "$kind" "$i"; done
+    sleep "$kinds_flush_s"
+    kind_reading "$dir/readings.jsonl" "$kind" after
+  done
+}
+
+# kinds_summary DIR: heap-only.json's kinds object from DIR's meta.json (the person, the count of
+# writes, the pauses and each kind's request and issues), readings.jsonl and writes.tsv
+# (kinds_measure): the quiet window's span and WAL (records, full-page images, bytes from
+# pg_stat_wal and lsn_bytes from the two LSNs); and for each kind its writes, their answers counted
+# by HTTP status (answers), its span (its first reading to its second), its WAL, and its records,
+# full-page images and bytes for each write, raw (per_write) and corrected (corrected_per_write:
+# its own less the quiet window's a second times its span, divided by its writes).
+kinds_summary() {
+  jq -n --slurpfile meta "$1/meta.json" --slurpfile readings "$1/readings.jsonl" --rawfile writes "$1/writes.tsv" "$heap_only_lsn"'
+    (reduce $readings[] as $r ({}; .[$r.phase][$r.when] = $r)) as $at
+    | [$writes | split("\n")[] | select(. != "") | split("\t") | {kind: .[0], status: .[2]}] as $sent
+    # wal(p): the span and the WAL between the two readings of the phase p.
+    | def wal($p): $at[$p].before as $b | $at[$p].after as $a
+        | {span_s: ($a.epoch - $b.epoch), records: ($a.records - $b.records), full_page_images: ($a.fpi - $b.fpi),
+           bytes: ($a.bytes - $b.bytes), lsn_bytes: (($a.lsn | lsn) - ($b.lsn | lsn))};
+    wal("quiet") as $q
+    | ($meta[0] | del(.kinds)) + {quiet: $q}
+      + ($meta[0].kinds | with_entries(.key as $k | wal($k) as $w | [$sent[] | select(.kind == $k)] as $s | ($s | length) as $n
+          | .value += {writes: $n, answers: ($s | group_by(.status) | map({key: .[0].status, value: length}) | from_entries),
+              span_s: $w.span_s, wal: ($w | del(.span_s)),
+              per_write: ($w | {records, full_page_images, bytes} | map_values(. / $n)),
+              corrected_per_write: ($w | {records, full_page_images, bytes}
+                | with_entries(.value = ((.value - $q[.key] / $q.span_s * $w.span_s) / $n)))}))'
+}
+
+# heap_only_kinds: the kinds phase (the header), after the step, which stopped Dispatch. stack.sh
+# reset, the subcommand the step and the forms' EXPLAIN start Dispatch with, starts it again on a
+# fresh clone of the seeded template (its log kinds-dispatch.log); kinds_pick picks the issues and
+# kinds_measure measures each kind alone; stack.sh stops Dispatch; and kinds.json (kinds_summary)
+# and kinds.tgz (each reading, each write's answer and each refusal) go to the bucket. A write not
+# answered 2xx then fails the run, naming its kind and its first such write in the log.
+heap_only_kinds() {
+  local dir=$out/kinds kind n refused=()
+  mkdir -p -- "$dir"
+  : >"$dir/readings.jsonl"
+  : >"$dir/writes.tsv"
+  logged kinds-reset "$lt/stack.sh" reset "$out/kinds-dispatch.log" || fail "stack.sh reset before the kinds phase failed (kinds-reset.log)"
+  kinds_pick "$LOADTEST_ROOT/issue-list-corpus.json"
+  jq -n --arg person "$kinds_person" --argjson writes "$kind_writes" --argjson settle "$kinds_settle_s" --argjson quiet "$kinds_quiet_s" \
+    --argjson flush "$kinds_flush_s" --arg project "$kinds_project" --arg append "$kinds_append_key" --arg status "$kinds_status_key" \
+    --arg from "${kinds_statuses[0]}" --arg to "${kinds_statuses[1]}" --arg rank "$kinds_rank_key" --arg anchor "$kinds_rank_anchor" '
+    {person: $person, writes: $writes, settle_s: $settle, quiet_s: $quiet, flush_s: $flush,
+     kinds: {append: {request: "POST /api/v1/issues/\($append)/comments", issue: $append},
+             create: {request: "POST /api/v1/issues", project: $project},
+             status: {request: "PATCH /api/v1/issues/\($status)", issue: $status, statuses: [$from, $to]},
+             rank: {request: "PATCH /api/v1/issues/\($rank)", issue: $rank, after_and_before: $anchor}}}' >"$dir/meta.json"
+  note "kinds: $kind_writes writes of each kind as $kinds_person: append on $kinds_append_key, create in $kinds_project, status of $kinds_status_key (${kinds_statuses[*]}), rank of $kinds_rank_key after and before $kinds_rank_anchor"
+  kinds_measure "$dir"
+  logged kinds-stop "$lt/stack.sh" stop dispatch || fail "stack.sh stop dispatch after the kinds phase failed (kinds-stop.log)"
+  kinds_summary "$dir" >"$out/kinds.json" || fail "could not compute kinds.json from the kinds phase's readings (kinds.tgz)"
+  tar -C "$out" -czf "$out/kinds.tgz" kinds
+  upload "$out/kinds.json" "$out/kinds.tgz" "$out/kinds-reset.log" "$out/kinds-dispatch.log"
+  for kind in "${kinds[@]}"; do
+    n=$(awk -F '\t' -v k="$kind" '$1 == k && $3 !~ /^2[0-9][0-9]$/ { n++ } END { print n + 0 }' "$dir/writes.tsv")
+    ((n == 0)) && continue
+    note "kinds: $kind: $n of its $kind_writes writes not answered 2xx; the first, $(grep -m 1 "^$kind write " "$dir/refused.txt")"
+    refused+=("$kind ($n)")
+  done
+  ((${#refused[@]} == 0)) || fail "the kinds phase: writes not answered 2xx in ${refused[*]} (kinds.tgz, kinds/refused.txt)"
+}
+
+# heap_only_summary BEFORE AFTER LOG KINDS: heap-only.json's object (the header) from the step's two
+# stats snapshots (run-step.sh stats_snapshot), its access log LOG and the kinds phase's object
+# KINDS (kinds.json, kinds_summary), with the run's own values from the globals run, side,
+# head_commit, base_commit, dispatch_commit, pg and cpus, and the kernel from uname -sr. awk counts
+# the request lines of LOG whose time is between the two snapshots' (each time made seconds since
+# the epoch, its offset from UTC taken off), a POST, PUT, PATCH or DELETE as a write and any other
+# method as a read; jq takes each counter's difference between the two snapshots, the WAL bytes
+# from the two LSNs, each table's and index's size at both, and each index's definition.
 heap_only_summary() {
   local requests
   requests=$(awk -v from="$(jq -r .at "$1")" -v to="$(jq -r .at "$2")" '
@@ -1542,26 +2089,27 @@ heap_only_summary() {
       if (method == "POST" || method == "PUT" || method == "PATCH" || method == "DELETE") writes++; else reads++
     }
     END { if (!failed) printf "{\"span_s\": %.3f, \"write_requests\": %d, \"read_requests\": %d}\n", t1 - t0, writes, reads }' "$3") || return 1
-  jq -n --slurpfile before "$1" --slurpfile after "$2" --argjson requests "$requests" --arg run "$run" --arg side "$side" \
+  jq -n --slurpfile before "$1" --slurpfile after "$2" --slurpfile kinds "$4" --argjson requests "$requests" --arg run "$run" --arg side "$side" \
     --arg head "$head_commit" --arg base "$base_commit" --arg dispatch "$dispatch_commit" --arg postgres "$pg" \
-    --arg cpu_requested "${ISSUE_LIST_CPU_REQUESTED:-}" --arg cpu_limit "$cpus" --arg runtime "$(uname -sr)" '
-    # lsn: a WAL location, two hexadecimal halves high/low, as bytes.
-    def lsn: split("/") | map(ascii_downcase | explode | reduce .[] as $c (0; . * 16 + (if $c >= 97 then $c - 87 else $c - 48 end)))
-      | .[0] * 4294967296 + .[1];
+    --arg cpu_requested "${ISSUE_LIST_CPU_REQUESTED:-}" --arg cpu_limit "$cpus" --arg runtime "$(uname -sr)" "$heap_only_lsn"'
     def per($n): if $n > 0 then . / $n else null end;
     # table(f; g): the table whose counters f and indexes g give in a snapshot: its updates, its
-    # heap-only updates and their share, and its heap, its indexes and each index in bytes at the
-    # first snapshot and at the second; null where a snapshot has no such table.
+    # heap-only updates and their share, its heap, its indexes and each index in bytes at the first
+    # snapshot and at the second, and the definition of each index at the second, else at the
+    # first (null for a snapshot taken before the snapshot read definitions); null where a snapshot
+    # has no such table.
     def table(f; g):
       ($before[0] | f) as $b | ($after[0] | f) as $a
       | if $b == null or $a == null then null else
           ($a.n_tup_upd - $b.n_tup_upd) as $updates
           | ($a.n_tup_hot_upd - $b.n_tup_hot_upd) as $hot
           | [($before[0], $after[0]) | g // [] | map({key: .name, value: .bytes}) | from_entries] as [$ib, $ia]
+          | [($before[0], $after[0]) | g // [] | map({key: .name, value: .definition}) | from_entries] as [$db, $da]
           | {updates: $updates, hot_updates: $hot, hot_share: ($hot | per($updates)),
              newpage_updates: (($a.n_tup_newpage_upd // 0) - ($b.n_tup_newpage_upd // 0)),
              heap_bytes: [$b.heap_bytes, $a.heap_bytes], indexes_bytes: [$b.indexes_bytes, $a.indexes_bytes],
-             indexes: ([($ib, $ia) | keys[]] | unique | map({key: ., value: [$ib[.], $ia[.]]}) | from_entries)}
+             indexes: ([($ib, $ia) | keys[]] | unique | map({key: ., value: [$ib[.], $ia[.]]}) | from_entries),
+             index_definitions: ([($ib, $ia) | keys[]] | unique | map({key: ., value: ($da[.] // $db[.])}) | from_entries)}
         end;
     $before[0] as $b | $after[0] as $a
     | (($a.wal_lsn | lsn) - ($b.wal_lsn | lsn)) as $wal_bytes
@@ -1574,7 +2122,8 @@ heap_only_summary() {
                bytes_per_write_request: ($wal_bytes | per($requests.write_requests)),
                records_per_write_request: ($records | per($requests.write_requests))},
          issues: table(.issues; .indexes),
-         issue_last_event: table(.issue_last_event; .issue_last_event_indexes)}'
+         issue_last_event: table(.issue_last_event; .issue_last_event_indexes),
+         kinds: $kinds[0]}'
 }
 
 # heap_only_formats: the jq definitions heap_only_tables and heap_only_judge write their numbers
@@ -1585,7 +2134,7 @@ heap_only_summary() {
 heap_only_formats='
   def group: if length <= 3 then . else (.[0:-3] | group) + "," + .[-3:] end;
   def num: if . == null then "-" elif . < 0 then "-" + (-. | num) else round | tostring | group end;
-  def dec2: if . == null then "-" else (. * 100 | round) as $c
+  def dec2: if . == null then "-" elif . < 0 then "-" + (-. | dec2) else (. * 100 | round) as $c
     | "\($c / 100 | floor | num).\($c % 100 | tostring | if length < 2 then "0" + . else . end)" end;
   def pct: if . == null then "-" else (. * 100 | dec2) + "%" end;
   def mib: if . == null then "-" else (. / 1048576 * 10 | round) as $t | "\($t / 10 | floor | num).\($t % 10) MiB" end;
@@ -1594,9 +2143,12 @@ heap_only_formats='
 
 # heap_only_tables: the tables of the heap-only runs whose heap-only.json objects are the array on
 # stdin, a row a run in its order: each run's build and container, its requests and WAL, its two
-# tables' updates and sizes, and each index's size in KiB at the first snapshot and at the second.
+# tables' updates and sizes, each index's size in KiB at the first snapshot and at the second, each
+# index's definition, and the kinds phase's quiet window and kinds of write, each with the rows of
+# every run together, so the base's and the head's figures stand side by side (a run without a
+# kinds object shows none).
 heap_only_tables() {
-  jq -r "$heap_only_formats"'
+  jq -r --arg kinds "${kinds[*]}" "$heap_only_formats"'
     "| run | side | Dispatch built at | PostgreSQL | CPU request / limit | kernel | first snapshot | span |",
     "| --- | --- | --- | --- | --- | --- | --- | --- |",
     (.[] | "| \(.run) | \(.side) | \(.dispatch_commit[0:12]) | \(.postgres) | \(.cpus.requested) / \(.cpus.limit) | \(.runtime) | \(.snapshots[0]) | \(.span_s | dec2) s |"),
@@ -1616,24 +2168,46 @@ heap_only_tables() {
     (. as $runs
       | [.[] | ((.issues.indexes // {}) | keys[] | {table: "issues", index: .}), ((.issue_last_event.indexes // {}) | keys[] | {table: "issue_last_event", index: .})]
       | unique_by([.table != "issues", .index])[] as $x
-      | "| `\($x.index)` of `\($x.table)` | \([$runs[] | .[$x.table].indexes[$x.index] | pair(kib)] | join(" | ")) |")'
+      | "| `\($x.index)` of `\($x.table)` | \([$runs[] | .[$x.table].indexes[$x.index] | pair(kib)] | join(" | ")) |"),
+    "",
+    "Each index definition (pg_get_indexdef at the second snapshot, else at the first; - for a snapshot that read none), with the runs that have it:",
+    "",
+    "| index | definition | runs |",
+    "| --- | --- | --- |",
+    ([.[] | .run as $r | ("issues", "issue_last_event") as $t | (.[$t].index_definitions // {}) | to_entries[]
+        | {table: $t, index: .key, definition: .value, run: $r}]
+      | group_by([.table != "issues", .index, .definition])[]
+      | "| `\(.[0].index)` of `\(.[0].table)` | \(if .[0].definition == null then "-" else "`\(.[0].definition | gsub("\\|"; "\\|"))`" end) | \(map(.run) | join(", ")) |"),
+    "",
+    "The kinds phase, after the load: the quiet window, with no request, and then each kind of write alone, each with the rows of every run together; for each write, its WAL raw / corrected (less the rate of the quiet window over the span of the kind):",
+    "",
+    "| run | kind | request | writes | answers | span | WAL records | records per write | full-page images per write | WAL bytes per write |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    (. as $runs | ("quiet", ($kinds | split(" ")[])) as $kind | $runs[] | .run as $run | .kinds | select(. != null)
+      | if $kind == "quiet" then
+          "| \($run) | quiet | - | - | - | \(.quiet.span_s | dec2) s | \(.quiet.records | num) | - | \(.quiet.full_page_images | num) in all | \(.quiet.bytes | num) in all |"
+        else .[$kind]
+          | "| \($run) | \($kind) | `\(.request)` | \(.writes | num) | \(.answers | to_entries | map("\(.value) \(.key)") | join(", ")) | \(.span_s | dec2) s | \(.wal.records | num) | \(.per_write.records | dec2) / \(.corrected_per_write.records | dec2) | \(.per_write.full_page_images | dec2) / \(.corrected_per_write.full_page_images | dec2) | \(.per_write.bytes | num) / \(.corrected_per_write.bytes | num) |"
+        end)'
 }
 
-# heap_only_report: heap-only.json (heap_only_summary) and heap-only.md (its tables, after the run's
-# commits, its load and how the numbers were read) of the step, in $out. A step whose snapshots are
-# missing, or with no update of issues or no write request between them, ends the run.
+# heap_only_report: heap-only.json (heap_only_summary, with the kinds phase's kinds.json) and
+# heap-only.md (its tables, after the run's commits, its load and how the numbers were read) of the
+# step and the kinds phase, in $out. A step whose snapshots are missing, or with no update of
+# issues or no write request between them, ends the run.
 heap_only_report() {
   local f
   for f in stats-before.json stats-after.json; do
     [ -s "$step/$f" ] || fail "run-step.sh wrote no $f in the step directory with LOADTEST_STATS_SNAPSHOT=1 (step.log)"
   done
-  heap_only_summary "$step/stats-before.json" "$step/stats-after.json" "$step/dispatch.log" >"$out/heap-only.json" ||
+  heap_only_summary "$step/stats-before.json" "$step/stats-after.json" "$step/dispatch.log" "$out/kinds.json" >"$out/heap-only.json" ||
     fail "could not compute heap-only.json from the step's stats snapshots and its dispatch.log"
   jq -e '.issues.updates > 0 and .write_requests > 0' "$out/heap-only.json" >/dev/null ||
     fail "heap-only.json counts no update of issues or no write request between the snapshots, which c-heap-only judges"
   {
     report_head c-heap-only ""
-    printf '%s\n\n' "How: run-step.sh issue-lists --probe with LOADTEST_STATS_SNAPSHOT=1 took the first snapshot after its reset, the probe and a vacuum (analyze) of the database, and the second after the load, once Dispatch had stopped (stats-before.json and stats-after.json in step.tgz): pg_stat_user_tables and pg_relation_size of issues and of issue_last_event, pg_stat_user_indexes of each of their indexes, pg_stat_wal and pg_current_wal_lsn(). The write requests are the msg=\"dispatch: request\" lines of the step's dispatch.log between the two snapshots whose method is POST, PUT, PATCH or DELETE, and the read requests the other such lines; the WAL bytes are the difference of the two LSNs. A table or an index the build has not shows -."
+    printf '%s\n\n' "How: run-step.sh issue-lists --probe with LOADTEST_STATS_SNAPSHOT=1 took the first snapshot after its reset, the probe and a vacuum (analyze) of the database, and the second after the load, once Dispatch had stopped (stats-before.json and stats-after.json in step.tgz): pg_stat_user_tables and pg_relation_size of issues and of issue_last_event, pg_stat_user_indexes of each of their indexes with its pg_get_indexdef, pg_stat_wal and pg_current_wal_lsn(). The write requests are the msg=\"dispatch: request\" lines of the step's dispatch.log between the two snapshots whose method is POST, PUT, PATCH or DELETE, and the read requests the other such lines; the WAL bytes are the difference of the two LSNs. A table or an index the build has not shows -."
+    printf '%s\n\n' "The kinds phase (kinds.json, kinds.tgz): after the step, stack.sh reset started Dispatch on a fresh clone of the seeded template; after ${kinds_settle_s} s, a quiet window of ${kinds_quiet_s} s with no request read Dispatch's own loops; then each kind of write ran alone, ${kind_writes} times, one after another, through Dispatch's HTTP API as $kinds_person: append, a comment on an issue of the corpus; create, an issue in its largest project; status, an open issue's status back and forth between todo and backlog; rank, an issue's rank after and then before another's. Each kind's span runs from a reading of pg_stat_wal and pg_current_wal_lsn() just before its first write to one ${kinds_flush_s} s after its last, once every backend has reported its WAL; its WAL for each write is corrected by taking off the rate of the quiet window over that span."
     jq -s . "$out/heap-only.json" | heap_only_tables
   } >"$out/heap-only.md"
 }
@@ -1642,6 +2216,7 @@ run_heap_only() {
   load_setup routes-INFRA-7548.txt production
   export LOADTEST_STATS_SNAPSHOT=1
   load_step
+  heap_only_kinds
   heap_only_report
   upload "$out/heap-only.json" "$out/heap-only.md"
   printf '\n========== heap-only.md ==========\n' >&2
@@ -1652,9 +2227,11 @@ run_heap_only() {
 # heap_only_judge RUN RUN RUN RUN: c-heap-only's verdict (the header) over the heap-only.json of two
 # base runs and then two head runs, read from ISSUE_LIST_BUCKET with gcloud storage cat: the four
 # runs' tables (heap_only_tables); a note for a run whose side is not its place's; a line for each
-# term, with the two base runs' values, the bound they give and each head run's value against it;
-# and the last line, `heap-only-judge: pass` (status 0) or `heap-only-judge: fail:` and each term
-# that fails with its head runs (status 1). Runs it cannot read or judge are refused (status 2).
+# term, with what the base runs give and each head run's value against it; and the last line,
+# `heap-only-judge: pass` (status 0) or `heap-only-judge: fail:` and each term that fails with its
+# head runs (status 1). Runs it cannot read or judge are refused (status 2): a run with no write
+# request or no update of issues, a run without the kinds phase (no kinds object, as in any run
+# before the phase), and a head run whose snapshots hold no definition of an index the base lacks.
 heap_only_judge() {
   local r doc runs="" unjudged verdict
   if (($# != 4)); then
@@ -1685,29 +2262,69 @@ heap_only_judge() {
     printf 'issue-list-run: heap-only-judge: no update of issues or no write request to judge in %s\n' "$(paste -sd ' ' <<<"$unjudged")" >&2
     return 2
   fi
+  unjudged=$(jq -r --arg kinds "${kinds[*]}" '.[]
+    | select(.kinds == null or any(($kinds | split(" "))[] as $k | .kinds[$k].corrected_per_write.records; type != "number")) | .run' <<<"$runs")
+  if [ -n "$unjudged" ]; then
+    printf 'issue-list-run: heap-only-judge: no kinds phase to judge in %s: no kinds object with the WAL records of each kind of write (%s), which the kinds terms read, is in its heap-only.json, as a heap-only run before the kinds phase wrote none; run it again at a tree with the phase\n' \
+      "$(paste -sd ' ' <<<"$unjudged")" "${kinds[*]}" >&2
+    return 2
+  fi
+  unjudged=$(jq -r '([.[0:2][] | .issues.indexes // {} | keys[]] | unique) as $based
+    | [.[2:4][] | .run as $r | .issues as $t | ($t.indexes // {}) | keys[]
+       | select(. as $i | any($based[]; . == $i) | not) | select($t.index_definitions[.] == null) | "\($r): \(.)"] | join(", ")' <<<"$runs")
+  if [ -n "$unjudged" ]; then
+    printf 'issue-list-run: heap-only-judge: no definition of an index of issues that the base lacks, whose columns the judge reads, in %s (its snapshots were taken before run-step.sh read pg_get_indexdef)\n' "$unjudged" >&2
+    return 2
+  fi
   heap_only_tables <<<"$runs"
   printf '\n'
-  verdict=$(jq -r "$heap_only_formats"'
+  verdict=$(jq -r --arg kinds "${kinds[*]}" --arg columns "$heap_only_append_columns" "$heap_only_formats"'
     .[0:2] as $base | .[2:4] as $head
+    | ($columns | split(" ")) as $columns
+    | ([$base[] | .issues.indexes // {} | keys[]] | unique) as $based
     # spread(f): the values of f in the two base runs, the lower, the higher and their difference.
     | def spread(f): [$base[] | f] as $v
         | {values: $v, low: ($v | min), high: ($v | max), diff: ($v[0] - $v[1] | if . < 0 then -. else . end)};
     # size(name; f): the term of a size at the first snapshot: at most the larger base value plus
     # the difference of the two base values, a size a run has not counted 0.
     def size($name; f): spread(f // 0) as $s | ($s.high + $s.diff) as $bound
-      | {name: $name, base: ($s.values | map(num + " bytes")), bound: "at most \($bound | num) bytes, the larger base value plus the difference of the two",
+      | {name: $name, said: "the base runs \($s.values | map(num + " bytes") | join(" and ")), so at most \($bound | num) bytes, the larger base value plus the difference of the two",
          heads: [$head[] | {run, value: (((f // 0) | num) + " bytes"), pass: ((f // 0) <= $bound)}]};
+    # lacked: the indexes of issues of the run on its input that no base run has.
+    def lacked: [(.issues.indexes // {}) | keys[] | select(. as $i | any($based[]; . == $i) | not)];
+    # named($d): the columns of the append that the index definition $d names after its USING (its
+    # keys, expressions, INCLUDE and predicate, not its name).
+    def named($d): ($d | sub("^.*? USING "; "")) as $body | [$columns[] | . as $c | select($body | test("\\b" + $c + "\\b"))];
+    # kind(k): the WAL records of each write of the kind k, less the quiet window.
+    def kind($k): .kinds[$k].corrected_per_write.records;
     (to_entries[] | (if .key < 2 then "base" else "head" end) as $place | select(.value.side != $place)
       | "heap-only-judge: note: \(.value.run) is a run of the \(.value.side), given in the place of a \($place) run"),
     ([(spread(.issues.hot_share) as $s
-        | {name: "the HOT share of issues updates", base: ($s.values | map(pct)), bound: "at least \($s.low | pct), the lower base share",
+        | {name: "the HOT share of issues updates", said: "the base runs \($s.values | map(pct) | join(" and ")), so at least \($s.low | pct), the lower base share",
            heads: [$head[] | {run, value: (.issues.hot_share | pct), pass: (.issues.hot_share >= $s.low)}]}),
-      (spread(.wal.records_per_write_request) as $s
-        | {name: "WAL records per write request", base: ($s.values | map(dec2)), bound: "at most \($s.high | dec2), the higher base value",
-           heads: [$head[] | {run, value: (.wal.records_per_write_request | dec2), pass: (.wal.records_per_write_request <= $s.high)}]}),
+      # The append at the head also writes the row of its issue in issue_last_event, and an entry
+      # in each index of that table, as the snapshots of the head run itself count them; a run
+      # without issue_last_event, as a base run is, is allowed none.
+      (spread(kind("append")) as $s
+        | {name: "the WAL records of each append (a comment: an event append and its update of issues), less the quiet window",
+           said: "the base runs \($s.values | map(dec2) | join(" and ")), so at most \($s.high | dec2), the higher base value, plus one for the row of the issue in issue_last_event and one for each index of issue_last_event in the head run (none for a run without issue_last_event)",
+           heads: [$head[] | (.issue_last_event | if . == null then 0 else 1 + ((.indexes // {}) | length) end) as $a | ($s.high + $a) as $bound
+             | {run, value: "\(kind("append") | dec2) against at most \($bound | dec2) (\($s.high | dec2) plus \($a): \(if $a == 0 then "no issue_last_event" else "its row and \($a - 1) indexes of issue_last_event" end))",
+                pass: (kind("append") <= $bound)}]}),
       size("the heap of issues at the first snapshot"; .issues.heap_bytes[0]),
-      (([.[].issues.indexes | keys[]] | unique)[] as $i | size("the index \($i) of issues at the first snapshot"; .issues.indexes[$i][0]))]
-     | (.[] | "heap-only-judge: \(.name): the base runs \(.base | join(" and ")), so \(.bound); \(.heads | map("\(.run) \(.value) \(if .pass then "passes" else "fails" end)") | join(", "))"),
+      ($based[] as $i | size("the index \($i) of issues at the first snapshot"; .issues.indexes[$i][0])),
+      (([$head[] | lacked[]] | unique)[] as $i
+        | {name: "the index \($i) of issues, which the base lacks",
+           said: "not judged on its size, and it may name none of the columns the append writes (\($columns | join(", ")))",
+           heads: [$head[] | select(.issues.indexes[$i] != null) | .issues.index_definitions[$i] as $d | named($d) as $n
+             | {run, value: "(\(.issues.indexes[$i] | pair(kib)) KiB at the two snapshots; \($d)) names \(if $n == [] then "none of them" else $n | join(", ") end)",
+                pass: ($n == [])}]}),
+      (($kinds | split(" ") - ["append"])[] as $k | spread(kind($k)) as $s
+        | {name: "the WAL records of each \($k) write, less the quiet window",
+           said: "the base runs \($s.values | map(dec2) | join(" and ")), so at most \($s.high | dec2), the larger, plus one for each index of issues that the head run has and the base lacks",
+           heads: [$head[] | (lacked | length) as $n | ($s.high + $n) as $bound
+             | {run, value: "\(kind($k) | dec2) against at most \($bound | dec2) (\($n) such indexes)", pass: (kind($k) <= $bound)}]})]
+     | (.[] | "heap-only-judge: \(.name): \(.said); \(.heads | map("\(.run) \(.value) \(if .pass then "passes" else "fails" end)") | join(", "))"),
        ([.[] | select(any(.heads[]; .pass | not)) | "\(.name) (\([.heads[] | select(.pass | not) | .run] | join(", ")))"] as $failed
         | if $failed == [] then "heap-only-judge: pass" else "heap-only-judge: fail: \($failed | join("; "))" end))' <<<"$runs") || {
     printf 'issue-list-run: heap-only-judge: jq could not judge the four runs\n' >&2
@@ -1735,9 +2352,9 @@ case $mode in
     heap_only_judge "$@"
     exit
     ;;
-  load | heap-only | v2-explain | check-stream | v1-same | lint-counts) ;;
+  load | heap-only | v2-explain | v2-tenfold | check-stream | v1-same | lint-counts) ;;
   *)
-    printf 'issue-list-run: the mode %q is none of load, heap-only, v2-explain, check-stream, v1-same, lint-counts, render, heap-only-judge and help\n\n' "$mode" >&2
+    printf 'issue-list-run: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, check-stream, v1-same, lint-counts, render, heap-only-judge and help\n\n' "$mode" >&2
     usage >&2
     exit 2
     ;;
@@ -1772,6 +2389,8 @@ case $mode in
   heap-only) duration=${ISSUE_LIST_DURATION:-10m} ;;
   *) duration=${ISSUE_LIST_DURATION:-30m} ;;
 esac
+# heap-only's kinds phase: each kind's writes (the heap-only section, kind_writes).
+kind_writes=${ISSUE_LIST_KIND_WRITES:-200}
 explain_errors=0
 
 # Everything the run writes is on the claim: Go's caches, the stack's root, the trees, the Job's
@@ -1793,9 +2412,10 @@ case $mode in
   *) [[ $base_commit =~ $hex40 ]] || fail "ISSUE_LIST_BASE_COMMIT='$base_commit' is not a 40-hex commit, which $mode needs" ;;
 esac
 case $mode in
-  load | heap-only | v2-explain) [[ $side =~ ^(base|head)$ ]] || fail "ISSUE_LIST_SIDE='$side' is neither base nor head, which $mode needs" ;;
+  load | heap-only | v2-explain | v2-tenfold) [[ $side =~ ^(base|head)$ ]] || fail "ISSUE_LIST_SIDE='$side' is neither base nor head, which $mode needs" ;;
 esac
 [[ $quality =~ ^1?$ ]] || fail "ISSUE_LIST_QUALITY_REPORT='$quality' is neither 1 nor empty"
+[[ $kind_writes =~ ^[1-9][0-9]*$ ]] || fail "ISSUE_LIST_KIND_WRITES='$kind_writes' is not a whole number of writes above 0"
 src=$(git -C "$job_dir" rev-parse --show-toplevel) || fail "this script's directory $job_dir is in no git tree"
 [ "$(git -C "$src" rev-parse HEAD)" = "$head_commit" ] || fail "the tree $src is at $(git -C "$src" rev-parse HEAD), not $head_commit"
 if [ ! -x "$pg_bin/postgres" ] || [ ! -x "$pg_bin/psql" ]; then fail "the image has no PostgreSQL 18 in $pg_bin"; fi
@@ -1810,6 +2430,7 @@ case $mode in
   load) run_load ;;
   heap-only) run_heap_only ;;
   v2-explain) run_v2_explain ;;
+  v2-tenfold) run_v2_tenfold ;;
   check-stream) run_check_stream ;;
   v1-same) run_v1_same ;;
   lint-counts) run_lint_counts ;;

@@ -1,0 +1,30 @@
+v2-tenfold-count-cap.patch: c-v2-tenfold's second negative control (dispatch://INFRA-7548), a build
+whose /api/v2 issue list answers a total that counts at most 1,000 issues. It changes one line in
+each of the list's two page builders (internal/dispatch/api/issue_list_v2.go): newIssueListPageV2,
+which every page whose total a statement counts goes through, and issueListPageOfV2, which pages a
+route_status list in Go. It is applied to the head in a scratch commit of its own, which is pushed
+and never merged (git apply packages/envoy/loadtest/job/v2-tenfold-count-cap.patch), and the Job's
+v2-tenfold mode runs that commit as its base side (job/issue-list-run.sh's header): the totals'
+comparison must fail on each form whose SQL count is above 1,000.
+
+diff --git a/packages/envoy/internal/dispatch/api/issue_list_v2.go b/packages/envoy/internal/dispatch/api/issue_list_v2.go
+--- a/packages/envoy/internal/dispatch/api/issue_list_v2.go
++++ b/packages/envoy/internal/dispatch/api/issue_list_v2.go
+@@ -48,7 +48,7 @@ func newIssueListPageV2(items []issueListItemV2, total int, query pageQuery) issueListPageV2 {
+ 	return issueListPageV2{
+ 		logPage: logPage[issueListItemV2]{
+ 			Items:  items,
+-			Total:  &total,
++			Total:  new(min(total, 1000)),
+ 			Limit:  query.Limit,
+ 			Offset: query.Offset,
+ 		},
+@@ -76,7 +76,7 @@ func issueListPageOfV2(items []issueListItemV2, query pageQuery) issueListPageV2 {
+ 	return issueListPageV2{
+ 		logPage: logPage[issueListItemV2]{
+ 			Items:  p.Items,
+-			Total:  &total,
++			Total:  new(min(total, 1000)),
+ 			Limit:  p.Limit,
+ 			Offset: p.Offset,
+ 		},
