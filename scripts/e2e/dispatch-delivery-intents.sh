@@ -37,7 +37,12 @@
 # --timing runs no case: it sends 200 direct messages to a running session and prints p50, p95 and
 # p99 of the server's own time of each create, read from the server's own access lines
 # (`msg="dispatch: request"`, elapsed_ms). At this checkout's build it holds them to R5's bounds,
-# p95 at most 500 ms and p99 at most 2 s.
+# p95 at most 500 ms and p99 at most 2 s. It then sends a burst of 10 and a burst of 40 direct
+# messages at once to that session, and prints for each burst what the creates answered and p50,
+# p95 and p99 of their server time, which c-answers-keep reads beside the same burst at the base
+# (the head's p99 at most the base's plus the 1 s the create waits for the relay). At any build a
+# burst fails the run when an answer is neither an outcome of the relay nor pending, or a copy
+# does not reach the session exactly once.
 # --build-from <commit> runs the timing against an envoy-dispatch built from that commit instead
 # of this checkout's, for the numbers to read beside this build's; those numbers are judged by
 # nothing here. It takes a `git worktree` of that commit under TMPDIR, and so needs a repository

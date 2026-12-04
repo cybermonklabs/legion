@@ -98,8 +98,15 @@ const agentMessageRoute = "/api/v1/agents/{session_id}/messages";
 /** What R5 holds the server's own time of a message create to (plan v9, c-answers-keep). */
 const p95BoundMs = 500;
 const p99BoundMs = 2_000;
-/** How many creates --timing measures. */
+/** How many creates --timing measures one after another. */
 const timingCreates = 200;
+/** The bursts --timing sends after them: that many creates at once, all to one running session
+ *  (c-answers-keep). The relay sends one session's intents one at a time (R2), so a burst's later
+ *  answers wait for the earlier sends, and past the wait's bound they read pending. */
+const burstSizes = [10, 40];
+/** What a create's attempt may answer: an outcome the relay settles a message's attempt with, or
+ *  pending (R5). */
+const answeredStates: Record<string, true> = { pending: true, sent: true, queued: true, failed: true };
 
 const person = "delivery-intents";
 const sessionA = "dintents-a";
@@ -555,34 +562,80 @@ if (mode === "timing") {
     );
   }
   const wall = Date.now() - started;
-  // The server's own time of each create, from the one line each served request writes.
-  const times: number[] = [];
-  for (const line of dispatchLog().split("\n")) {
-    if (!line.includes(requestLine) || !line.includes(`route=${agentMessageRoute}`)) continue;
-    const elapsed = /\belapsed_ms=(\d+)\b/.exec(line);
-    if (elapsed !== null) times.push(Number(elapsed[1]));
-  }
-  times.sort((left, right) => left - right);
+  // The server's own time of each create, from the one line each served request writes after
+  // byte `from` of the log.
+  const serverTimes = (from: number): number[] => {
+    const times: number[] = [];
+    for (const line of dispatchLog().slice(from).split("\n")) {
+      if (!line.includes(requestLine) || !line.includes(`route=${agentMessageRoute}`)) continue;
+      const elapsed = /\belapsed_ms=(\d+)\b/.exec(line);
+      if (elapsed !== null) times.push(Number(elapsed[1]));
+    }
+    return times.sort((left, right) => left - right);
+  };
+  // The nearest-rank percentile: the smallest time at or above the fraction of the run.
+  const percentileOf = (sorted: number[], fraction: number) =>
+    sorted[Math.max(1, Math.ceil(fraction * sorted.length)) - 1];
+  const times = serverTimes(0);
   if (times.length !== timingCreates) {
     setupFailed(
       "the access lines",
       `the log holds ${times.length} lines of ${agentMessageRoute}, not the ${timingCreates} creates this run made`
     );
   }
-  // The nearest-rank percentile: the smallest time at or above the fraction of the run.
-  const percentile = (fraction: number) =>
-    times[Math.max(1, Math.ceil(fraction * times.length)) - 1];
-  const p50 = percentile(0.5);
-  const p95 = percentile(0.95);
-  const p99 = percentile(0.99);
+  const p50 = percentileOf(times, 0.5);
+  const p95 = percentileOf(times, 0.95);
+  const p99 = percentileOf(times, 0.99);
   console.log(
     `timing: ${timingCreates} direct messages to ${sessionA} in ${(wall / 1000).toFixed(1)}s; the server's own time of each create: p50 ${p50}ms p95 ${p95}ms p99 ${p99}ms (min ${times[0]}ms, max ${times[times.length - 1]}ms)`
   );
   note(
     `${countOf(sessionA, marker)} of the ${timingCreates} copies reached ${sessionA}'s consumer`
   );
+  // The bursts: each answer is the attempt the relay settled, or pending, and each copy reaches
+  // the session once, at any build; the server's time of each create is printed for the burst
+  // rule, which reads this build's p99 beside the base's (c-answers-keep).
+  const burstFaults: string[] = [];
+  for (const size of burstSizes) {
+    const burstMarker = (index: number) => markerFor(`burst${size}-${String(index).padStart(2, "0")}`);
+    const from = dispatchLog().length;
+    const answers = (await Promise.all(
+      Array.from({ length: size }, (_, index) => agentMessage(sessionA, burstMarker(index)))
+    ).catch((error: unknown) => setupFailed(`the burst of ${size}`, error))) as Json[];
+    const states = new Map<string, number>();
+    for (const answer of answers) {
+      const attempts = (answer.deliveries ?? []) as Json[];
+      const state = String(attempts[0]?.state ?? "none");
+      states.set(state, (states.get(state) ?? 0) + 1);
+    }
+    const deadline = Date.now() + copyWaitMs;
+    const counts = () => Array.from({ length: size }, (_, index) => countOf(sessionA, burstMarker(index)));
+    while (counts().some((count) => count < 1) && Date.now() < deadline) await Bun.sleep(200);
+    await Bun.sleep(repeatWaitMs);
+    const burstTimes = serverTimes(from);
+    console.log(
+      `burst: ${size} direct messages at once to ${sessionA}; answers ${[...states].map(([state, count]) => `${state} x${count}`).join(", ")}; the server's own time of each create: p50 ${percentileOf(burstTimes, 0.5)}ms p95 ${percentileOf(burstTimes, 0.95)}ms p99 ${percentileOf(burstTimes, 0.99)}ms (max ${burstTimes[burstTimes.length - 1]}ms)`
+    );
+    if (burstTimes.length !== size) {
+      burstFaults.push(`the burst of ${size} left ${burstTimes.length} access lines, not ${size}`);
+    }
+    const unanswered = [...states.keys()].filter((state) => !answeredStates[state]);
+    if (unanswered.length > 0) {
+      burstFaults.push(`the burst of ${size} answered ${unanswered.join(", ")}, neither an outcome of the relay nor pending`);
+    }
+    const wrong = counts().flatMap((count, index) => (count === 1 ? [] : [`${burstMarker(index)}: ${count}`]));
+    if (wrong.length > 0) {
+      burstFaults.push(`the burst of ${size} did not reach ${sessionA} once each (${wrong.join(", ")})`);
+    } else {
+      note(`each of the ${size} copies reached ${sessionA}'s consumer once`);
+    }
+  }
   await killDispatch();
   await nats.close();
+  if (burstFaults.length > 0) {
+    console.log(`FAIL burst: ${burstFaults.join("; ")}`);
+    process.exit(1);
+  }
   if (!judgeTiming) {
     console.log(
       "timing: these are the numbers of the build this run was given, judged by nothing here"
