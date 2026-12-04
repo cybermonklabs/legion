@@ -2070,11 +2070,9 @@ func (m *Machine) retirePending(ctx context.Context) error {
 	}
 	p := m.claim.Pending
 	// The ladder's wait is this task's, so it ends with it (providererror.go), and so does the
-	// grace deadline of a hold on its adoption (armAdoptionRetry) and the bound of a confirmation
-	// of it in doubt (armRestoredResult).
+	// grace deadline of a hold on its adoption (armAdoptionRetry).
 	m.disarm(TimerPromptRetry)
 	m.disarm(TimerAdoptionRetry)
-	m.disarm(TimerRestoredResult)
 	retired := m.stored()
 	if !p.ConfirmedAt.IsZero() {
 		retired.ServingGeneration, retired.ServedEntry, retired.ServingCheckLook, retired.ServingRetroRun =
@@ -3336,7 +3334,8 @@ func (m *Machine) doubtConfirmation(id, event string) {
 
 // clearRestoredDoubt ends the doubt of a confirmation this machine changes (Machine.restoredDoubt)
 // and disarms its bound (TimerRestoredResult): a confirmation made (confirmCarrying), one taken
-// back (takeBackConfirmation, takeBackInterrupted) and a task retired (retirePending).
+// back (takeBackConfirmation, takeBackInterrupted), a task retired (retirePending) and a let-go
+// (letGo).
 func (m *Machine) clearRestoredDoubt() {
 	m.restoredDoubt = restoredDoubt{}
 	m.disarm(TimerRestoredResult)

@@ -6015,7 +6015,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	}
 	m.forgetSend()
 	m.forgetOutstanding()
-	m.restoredDoubt = restoredDoubt{}
+	m.clearRestoredDoubt()
 	if p := m.claim.Pending; p != nil && m.copyTurnNews(p) {
 		m.unsaved = true
 	}

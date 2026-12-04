@@ -3001,16 +3001,18 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 			return unsaved
 		}
 	}
-	if m.claim.State == StateWorking {
-		return errors.Join(unsaved, m.sendPending(ctx))
+	var err error
+	switch {
+	case m.claim.State == StateWorking:
+		err = m.sendPending(ctx)
+	case m.pauseHoldAtResult():
+		err = m.suspendHeld(ctx)
+	default:
+		if err = m.settle(ctx); err == nil {
+			err = m.afterTurn(ctx)
+		}
 	}
-	if m.pauseHoldAtResult() {
-		return errors.Join(unsaved, m.suspendHeld(ctx))
-	}
-	if err := m.settle(ctx); err != nil {
-		return errors.Join(unsaved, err)
-	}
-	return errors.Join(unsaved, m.afterTurn(ctx))
+	return errors.Join(unsaved, err)
 }
 
 // waitedOutAnswer is the answer, with no turn run, of a prompt of the task whose wait for its turn
