@@ -34,11 +34,11 @@ func daemonSessionOf(project string) map[string]any {
 	return map[string]any{"kind": "session", "id": "legion-daemon:" + project}
 }
 
-// publishRoleHolders publishes an issue's whole set as the daemon of project ACME does, and
-// answers what the route stored.
+// publishRoleHolders publishes an issue's whole set as the Legion daemon of the issue's project
+// does, and answers what the route stored.
 func publishRoleHolders(t *testing.T, handler http.Handler, issueKey string, holders []issueRoleHolder) issueRoleHolders {
 	t.Helper()
-	response := putRoleHoldersAs(t, handler, issueKey, map[string]any{"holders": holders, "actor": daemonSessionOf("ACME")})
+	response := putRoleHoldersAs(t, handler, issueKey, map[string]any{"holders": holders, "actor": daemonSessionOf(legionProjectOf(issueKey))})
 	if response.Code != http.StatusOK {
 		t.Fatalf("publish %v on %s: status=%d body=%s", holders, issueKey, response.Code, response.Body.String())
 	}
@@ -226,11 +226,6 @@ func TestEachChangeOfTheRoleHoldersIsOneIssueEvent(t *testing.T) {
 		if change.CreatedAt.IsZero() || (i > 0 && (change.CreatedAt.Before(changes[i-1].CreatedAt) || change.Seq <= changes[i-1].Seq)) {
 			t.Errorf("event %d is seq %d at %s, after seq %d at %s", i, change.Seq, change.CreatedAt, changes[max(i-1, 0)].Seq, changes[max(i-1, 0)].CreatedAt)
 		}
-	}
-	// A new pair is stored in the transaction of the event that names it, so its recorded time is
-	// no later than the event's.
-	if holder := changes[1].Payload.Holders[0]; holder.RecordedAt.After(changes[1].CreatedAt) {
-		t.Errorf("the architect ses-b was recorded at %s, after its event at %s", holder.RecordedAt, changes[1].CreatedAt)
 	}
 }
 

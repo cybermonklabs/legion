@@ -2787,6 +2787,78 @@ job's record, and says so in their rows. The repository variable `QUALITY_REPORT
 Secrets and variables, Actions, Variables) turns the build and the report off at once, without a
 commit; deleting the variable turns them on again.
 
+## Dispatch reaches Envoy through public packages
+
+The lint job's step "Dispatch reaches Envoy through public packages" runs golangci-lint from
+packages/envoy over `./internal/dispatch/...` and `./cmd/dispatch/...`, Dispatch's server (the
+second pattern does not reach cmd/dispatch-seed), with the configuration
+`packages/envoy/.golangci-boundaries.yml`. Its depguard rule refuses an import of a package under
+packages/envoy/internal that is neither Dispatch's own nor on the file's allow list, and its
+forbidigo rule a use of the bus client's raw NATS handles: the methods `JS` and `Connection` and
+the field `Conn` of bus.Client, which return the connection or the JetStream context, and its
+methods `AddReconnectHook` and `ConfirmMarkedBy`, which hand the connection to the callback they
+take. Neither reads a test file. The step has no `continue-on-error`, so a new such import or use
+fails the lint job, and with it ci-ok, on the pull request and in the merge group: Dispatch
+reaches Envoy only through its public packages. A file that has such an import or handle is
+excluded there by its path and by a `text:` that names only the packages it imports or the
+handles it uses, one rule per linter, with a comment naming the issue that removes them: a new
+denied import or a new raw handle in that file still fails the step. The pull request that
+removes one of them takes it out of that text, and deletes the exclusion with the last one. The
+root .golangci.yml stays the quality report's, which blocks nothing
+(.github/ci-notes/ci.md#the-quality-report-in-the-lint-job), so the boundary changes none of the
+report's counts.
+
+Each rule names its own files in the configuration, not through the step's package patterns
+alone: a later change can widen those patterns to more of Dispatch's packages and add rules of
+its own, and a rule must keep to its files whatever the step loads. depguard's rule has a
+`files` list: the files under internal/dispatch and cmd/dispatch, less `$test`. forbidigo has no
+list of files, so two exclusion rules, each matching that rule's own message, set its files: one
+drops its findings outside internal/dispatch/ and cmd/dispatch/ (`path-except`), the other those
+in a `_test.go` file (`path`). Another forbidigo rule, with a message of its own, keeps its own
+files. The configuration sets `run.tests` to false, which keeps the step from loading and
+type-checking the test files while no rule reads them; a rule set that reads test files turns it
+on, and these two rules leave the test files out by their own file lists either way. While the
+step reads only Dispatch's server, the `path-except` rule matches no finding, and while
+`run.tests` is false neither does the `path` rule, so golangci-lint warns that each is unused;
+those warnings name no stale exclusion.
+
+It is a step of the lint job, not a job of its own. A lint check runs on every pull request and in
+every merge group whatever its job's time
+(.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), and the lint
+job already runs on both with Go set up, so the step adds no job, no runner allocation and no queue
+wait, and repeats no checkout or setup.
+
+It runs under the notices step's condition: when the go_notices filter matched, which it does for
+every Go and module file of the repository, or when `changes` did not succeed. A change with no Go
+file cannot add an import. It runs after the go-notices restore, since its go commands write the
+module cache that restore names
+(.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names),
+and so reads the modules that entry holds, those the release builds of this same module use among
+them, rather than downloading them. The entry holds no golangci-lint: ci-caches.yaml's notices job,
+which fills it, neither installs nor runs golangci-lint, so each run builds it.
+
+The step reads golangci-lint's version from `tools/quality/internal/tools/golangci.go#GolangciVersion`,
+the pin the quality report installs, so the repository keeps one pin, and fails with an `::error`
+on that file when it finds no such line. `go install` of a package at a version builds it with the
+Go setup-go installed, in module mode outside the workspace, so it reads no file of this
+repository. It installs into `$RUNNER_TEMP/quality-cache/golangci-lint-<version>`, the directory
+the quality report later in the same job runs that version from, under its cache
+(`tools/quality/internal/run/env.go#DefaultCache`), and the report installs it only where no
+binary is there (`tools/quality/internal/tools/golangci.go#golangciInstall`), so a pull-request
+run builds golangci-lint once.
+
+Rule 4 of .github/scripts/check-ci-filters.sh needs a Run of a gate on the job to claim each go
+command a step starts. The version read, the install and the run are outside the simple form, so
+`.github/ci-gates/lint.go_notices.py#GATE` pins the step whole, to
+`.github/scripts/ci_job_reads.py#BOUNDARY_SCRIPT`, with one Run that stands for what golangci-lint
+loads: a build (mode `build`) of those two patterns in packages/envoy, which loads their packages
+without their tests and runs nothing, as golangci-lint loads them with `run.tests` false. The gate
+reads the configuration and the pin file too, so a change to either selects the step. The cost of
+the shared filter: it now also selects every file that sits beside the Go files of the packages
+Dispatch's server builds from and every file they embed (cmd/dispatch/README.md among them), so a
+change to one of those, or to the configuration, also runs the notices step and the release-path
+check.
+
 ## Why every Biome step prints every warning and error
 
 Every step that runs Biome over a tree links here, and each but lint's whole-tree check carries
