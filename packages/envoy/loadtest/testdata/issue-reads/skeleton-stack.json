@@ -110,6 +110,29 @@
   "download": {
     "status": 200,
     "content_type": "application/pdf",
+    "content_disposition": "attachment; filename=\"file-2.pdf\"",
     "length": 4096
+  },
+  "doc_version": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "markdown": "# Plan\n\nThe final version of the plan.\n",
+      "number": 3,
+      "named": false,
+      "summary": null,
+      "authors": [{ "kind": "session", "id": "session-9" }],
+      "created_at": "2026-12-03T08:00:03Z",
+      "sha256": "6302356fbc22ab48f2829c8b1cdbc566de7d2a996a29fa7f8a7b2a3153468fef"
+    }
+  },
+  "json_file": {
+    "status": 200,
+    "content_type": "application/json",
+    "content_disposition": "attachment; filename=\"file-3.json\"",
+    "body": {
+      "segments": [{ "label": "passed" }, { "label": "failed" }],
+      "head": { "labels": ["passed"] }
+    }
   }
 }

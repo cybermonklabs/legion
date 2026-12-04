@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -12,10 +13,12 @@ import (
 )
 
 // fixtureAnswer is one answer of skeleton-production.json or skeleton-stack.json: its status,
-// its Content-Type, and its JSON body or, for a download, its byte length.
+// its Content-Type, its Content-Disposition where it is a download, and its body or, for a
+// download whose bytes no row reads (a PDF's), its byte length.
 type fixtureAnswer struct {
 	Status      int             `json:"status"`
 	ContentType string          `json:"content_type"`
+	Disposition string          `json:"content_disposition,omitempty"`
 	Body        json.RawMessage `json:"body,omitempty"`
 	Length      int             `json:"length,omitempty"`
 }
@@ -27,6 +30,15 @@ func (a fixtureAnswer) bytes() []byte {
 	return a.Body
 }
 
+// header is the answer's Content-Type and, where it has one, its Content-Disposition.
+func (a fixtureAnswer) header() http.Header {
+	h := http.Header{"Content-Type": {a.ContentType}}
+	if a.Disposition != "" {
+		h.Set("Content-Disposition", a.Disposition)
+	}
+	return h
+}
+
 func readFixtureAnswers(t *testing.T, name string) map[string]fixtureAnswer {
 	t.Helper()
 	var out map[string]fixtureAnswer
@@ -36,17 +48,21 @@ func readFixtureAnswers(t *testing.T, name string) map[string]fixtureAnswer {
 	return out
 }
 
-// skeletonRowTargets is the stack's targets.json of the skeleton rows: the document and the file
-// of the issue, at the stack's own ids.
+// skeletonRowTargets is the stack's targets.json of the skeleton rows: the document and the two
+// files of the issue (a PDF and a JSON file), at the stack's own ids.
 var skeletonRowTargets = issueReadsTargets{
 	Issues: map[string]seededIssue{"PRJA-1": {Project: "PRJA"}},
 	Artifacts: map[string]seededArtifact{
 		"doc-1":  {ID: "00000000-0000-4000-8000-000000000201", OwnerKind: "issue", Owner: "PRJA-1", Slug: "doc-1", Filename: "doc-1.md", Newest: 3, Kind: "doc"},
 		"file-2": {ID: "00000000-0000-4000-8000-000000000202", OwnerKind: "issue", Owner: "PRJA-1", Slug: "file-2", Filename: "file-2.pdf", Newest: 2, Kind: "file"},
+		"file-3": {ID: "00000000-0000-4000-8000-000000000203", OwnerKind: "issue", Owner: "PRJA-1", Slug: "file-3", Filename: "file-3.json", Newest: 1, Kind: "file"},
 	},
 }
 
 // skeletonReads are the reads of the rows: the stack's answer each is read from, and its entry.
+// Three read the version route: the PDF's download, the document's version (a JSON answer, with
+// no Content-Disposition) and the JSON file's download (its type application/json as the
+// document version's, its Content-Disposition attachment).
 var skeletonReads = []struct {
 	answer string
 	entry  skeletonEntry
@@ -55,6 +71,8 @@ var skeletonReads = []struct {
 	{"text", skeletonEntry{Variant: "v1-artifact-text", Route: "/api/v1/artifacts/{id}/text", Path: "/api/v1/artifacts/{id}/text", TargetKind: targetArtifact, Target: readTarget{Artifact: "doc-1"}}},
 	{"row_text", skeletonEntry{Variant: "v2-artifact", Route: "/api/v2/artifacts/{id}", Path: "/api/v2/artifacts/{id}", Query: "include=text", TargetKind: targetArtifact, Target: readTarget{Artifact: "doc-1"}}},
 	{"download", skeletonEntry{Variant: "v1-artifact-version", Route: "/api/v1/artifacts/{id}/versions/{number}", Path: "/api/v1/artifacts/{id}/versions/{number}", TargetKind: targetArtifact, Target: readTarget{Artifact: "file-2", Number: 2}}},
+	{"doc_version", skeletonEntry{Variant: "v1-artifact-version", Route: "/api/v1/artifacts/{id}/versions/{number}", Path: "/api/v1/artifacts/{id}/versions/{number}", TargetKind: targetArtifact, Target: readTarget{Artifact: "doc-1", Number: 3}}},
+	{"json_file", skeletonEntry{Variant: "v1-artifact-version", Route: "/api/v1/artifacts/{id}/versions/{number}", Path: "/api/v1/artifacts/{id}/versions/{number}", TargetKind: targetArtifact, Target: readTarget{Artifact: "file-3", Number: 1}}},
 }
 
 // mutateBody is a copy of an answer with its decoded body changed by change.
@@ -95,7 +113,11 @@ func at(v any, keys ...any) any {
 // fail, for a v1 text read and a v2 row with include=text; a key only one side holds fails (the
 // asks production's text read answers and the stack's omits), unless the two builds' response
 // schemas differ by it, when it is listed and passes; and a capture answering a status other
-// than its route's success is refused.
+// than its route's success is refused. A download is told by its Content-Disposition, which
+// both sides read alike, and not by its content type: a JSON file served as one
+// (application/json, attachment) is its length alone, so two of one length and different keys
+// pass and two of different lengths name the length, while a JSON answer of the same type with
+// no Content-Disposition (a document's version) is read as JSON.
 func TestTheAnswerSkeletonNamesEachDifference(t *testing.T) {
 	production := readFixtureAnswers(t, "skeleton-production.json")
 	stack := readFixtureAnswers(t, "skeleton-stack.json")
@@ -108,7 +130,11 @@ func TestTheAnswerSkeletonNamesEachDifference(t *testing.T) {
 		// want are the paths the differences name, each with what it says; none for a row that
 		// passes. listed are the keys the schemas' difference lists.
 		want, listed []string
+		// downloads are the reads whose production skeleton is a download's: a length and no
+		// nodes.
+		downloads []string
 	}
+	jsonFileLength := len(production["json_file"].Body)
 	deployed, err := readOpenAPISchemas([]string{filepath.Join("..", "..", "contracts", "schemas", "dispatch-openapi.json")})
 	if err != nil {
 		t.Fatal(err)
@@ -174,6 +200,19 @@ func TestTheAnswerSkeletonNamesEachDifference(t *testing.T) {
 			change: func(s map[string]fixtureAnswer) {
 				s["text"] = mutateBody(t, s["text"], func(b map[string]any) { delete(b, "asks") })
 			}},
+		{name: "a JSON file served as a download whose two contents have one length and different keys passes, its skeleton a length and no nodes",
+			downloads: []string{"json_file"}},
+		{name: "a JSON file served as a download whose two contents have different lengths names the length",
+			want: []string{fmt.Sprintf("$ length: production %d bytes, the stack %d bytes", jsonFileLength, jsonFileLength+1)},
+			change: func(s map[string]fixtureAnswer) {
+				f := s["json_file"]
+				f.Body = slices.Concat(f.Body, json.RawMessage("\n"))
+				s["json_file"] = f
+			}},
+		{name: "a JSON answer with no Content-Disposition is read as JSON", want: []string{"$.summary: production {null}, the stack {string}"},
+			change: func(s map[string]fixtureAnswer) {
+				s["doc_version"] = mutateBody(t, s["doc_version"], func(b map[string]any) { b["summary"] = "A summary" })
+			}},
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
@@ -198,9 +237,12 @@ func TestTheAnswerSkeletonNamesEachDifference(t *testing.T) {
 				if readsText(e.Route) {
 					newest = 3
 				}
-				s, err := productionSkeleton(http.StatusOK, p.Status, p.ContentType, p.bytes(), newest)
+				s, err := productionSkeleton(http.StatusOK, p.Status, p.header(), p.bytes(), newest)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if slices.Contains(r.downloads, read.answer) && (s.Length == nil || s.Nodes != nil) {
+					t.Errorf("production's skeleton of %s is %+v; want a download's, a length and no nodes", read.answer, s)
 				}
 				e.Skeleton = s
 				entries = append(entries, e)
@@ -218,7 +260,7 @@ func TestTheAnswerSkeletonNamesEachDifference(t *testing.T) {
 				if !ok {
 					return http.StatusNotFound, http.Header{"Content-Type": {"application/json"}}, []byte(`{"code":"NOT_FOUND"}`), nil
 				}
-				return a.Status, http.Header{"Content-Type": {a.ContentType}}, a.bytes(), nil
+				return a.Status, a.header(), a.bytes(), nil
 			}
 			differences, listed, err := compareStackSkeletons(context.Background(), get, entries, skeletonRowTargets, r.differs)
 			if err != nil {
@@ -233,12 +275,13 @@ func TestTheAnswerSkeletonNamesEachDifference(t *testing.T) {
 		})
 	}
 	t.Run("a capture answering a status other than its route's success is refused", func(t *testing.T) {
+		jsonHeader := http.Header{"Content-Type": {"application/json"}}
 		for _, status := range []int{http.StatusNotFound, http.StatusBadRequest, http.StatusInternalServerError} {
-			if _, err := productionSkeleton(http.StatusOK, status, "application/json", []byte(`{"code":"X"}`), 0); err == nil {
+			if _, err := productionSkeleton(http.StatusOK, status, jsonHeader, []byte(`{"code":"X"}`), 0); err == nil {
 				t.Errorf("a capture answering %d made a skeleton", status)
 			}
 		}
-		if s, err := productionSkeleton(http.StatusNotFound, http.StatusNotFound, "application/json", []byte(`{"code":"NOT_FOUND"}`), 0); err != nil || s.Status != http.StatusNotFound {
+		if s, err := productionSkeleton(http.StatusNotFound, http.StatusNotFound, jsonHeader, []byte(`{"code":"NOT_FOUND"}`), 0); err != nil || s.Status != http.StatusNotFound {
 			t.Errorf("a recorded miss's 404 = %+v, %v; want its status", s, err)
 		}
 	})
@@ -248,7 +291,7 @@ func TestTheAnswerSkeletonNamesEachDifference(t *testing.T) {
 		if !refused || key != "exclude" || query != "include=children" || len(dropped) != 1 || dropped[0] != "$.artifacts" {
 			t.Fatalf("refusal %t of %q: read %q, dropped %q; want exclude refused, include=children read, $.artifacts dropped", refused, key, query, dropped)
 		}
-		s, err := skeletonOf(http.StatusOK, "application/json", production["issue"].Body, 0)
+		s, err := skeletonOf(http.StatusOK, "application/json", false, production["issue"].Body, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

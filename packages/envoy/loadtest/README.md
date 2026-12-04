@@ -3337,7 +3337,8 @@ dispatch://INFRA-7290/comment/929d3773-10d8-4a7b-b42a-ecbd5970eaa4). It writes
 `issue-reads-report.json` and `ISSUE-READS.md` into the step directory, prints one verdict line
 per limit (a cohort issue's lines name its key), and exits 1 on any miss.
 
-An answer's skeleton (`skeletonOf`, `skeleton.go`) is its status and type, a download's length,
+An answer's skeleton (`skeletonOf`, `skeleton.go`) is its status and type, a download's length (an
+answer whose `Content-Disposition` is `attachment`, a JSON file's among them, on both sides),
 and each JSON path's facts: each value's JSON type and whether it is null, each array's length,
 each enumerated field's value, each text field's byte length, a list's total, and for a text read
 and a v2 row with `include=text` which version the live text is (`live=newest`,

@@ -26,15 +26,16 @@ import (
 // seeded copy to what production answers, for every fact a read branches on: before the clock,
 // each target production's capture read is read again on the stack, and the two answers'
 // skeletons must agree. A skeleton (skeletonOf) is an answer with nothing of what it names: its
-// status and content type; a download's byte length; and, for a JSON answer, each JSON path with
-// its facts - each value's JSON type and whether it is null, each array's length, the value of
-// each enumerated field (enumFields), the byte length of each text field (textFields), a list's
-// total, and for a text read and a v2 row with include=text which version the live text is
-// (liveFact: the newest, an older one by its distance from the newest, or none, which decides
-// the work versionOfText does). An array's elements share one path (name[]), each fact counted,
-// so a skeleton's size follows the answer's shape and not its length. Keys, slugs, ids and times
-// leave no trace but their type, and an object key that is no field name (a map keyed by ids) is
-// read as *.
+// status and content type; the byte length of a download (downloadAnswer: an answer served as a
+// file, whatever its content type, a JSON file's among them) and of any other answer that is no
+// JSON; and, for any other JSON answer, each JSON path with its facts - each value's JSON type
+// and whether it is null, each array's length, the value of each enumerated field (enumFields),
+// the byte length of each text field (textFields), a list's total, and for a text read and a v2
+// row with include=text which version the live text is (liveFact: the newest, an older one by
+// its distance from the newest, or none, which decides the work versionOfText does). An array's
+// elements share one path (name[]), each fact counted, so a skeleton's size follows the answer's
+// shape and not its length. Keys, slugs, ids and times leave no trace but their type, and an
+// object key that is no field name (a map keyed by ids) is read as *.
 //
 // loadgen issue-reads-skeleton capture reads production (the pod's own Dispatch credential, at
 // most 5 reads a second) into skeletons.json, a run input of placeholders and skeletons alone;
@@ -46,7 +47,8 @@ type answerSkeleton struct {
 	Status int `json:"status"`
 	// ContentType is the answer's media type, its parameters but charset dropped.
 	ContentType string `json:"content_type,omitempty"`
-	// Length is a download's byte length (an answer that is no JSON).
+	// Length is the byte length of an answer not read as JSON: a download (downloadAnswer),
+	// whatever its content type, or an answer whose content type is no JSON.
 	Length *int64 `json:"length,omitempty"`
 	// Nodes is each JSON path's facts, each with how many values at the path hold it.
 	Nodes map[string]map[string]int `json:"nodes,omitempty"`
@@ -104,15 +106,30 @@ func mediaType(contentType string) string {
 	return media
 }
 
-// skeletonOf is an answer's skeleton. newest is the newest version's number of the document a v1
-// text read answers (whose answer does not name it), 0 for any other read: a v2 row names its
-// own (latest_version). An answer other than a success keeps its status and type alone.
-func skeletonOf(status int, contentType string, body []byte, newest int) (answerSkeleton, error) {
+// downloadAnswer reports whether an answer is a download: its Content-Disposition is of type
+// attachment, as a version stored as bytes is served (serveFileVersion) and a Markdown version
+// read with download=true. Its content type cannot tell: a JSON file is served as its stored
+// type, application/json, the type of the JSON a Markdown version's read answers (WriteJSON,
+// with no Content-Disposition). An inline disposition, or none, is no download; a disposition
+// whose parameters do not parse (a filename) is still of its type.
+func downloadAnswer(header http.Header) bool {
+	disposition, _, err := mime.ParseMediaType(header.Get("Content-Disposition"))
+	return (err == nil || errors.Is(err, mime.ErrInvalidMediaParameter)) && disposition == "attachment"
+}
+
+// skeletonOf is an answer's skeleton. download is whether the answer is a download
+// (downloadAnswer): its skeleton is its status, content type and byte length, whatever its
+// content type, since a file's content holds no answer's fields and the stack's seeded bytes
+// match production's in length alone. Any other answer of a JSON media type is read as JSON, and
+// any other is its byte length. newest is the newest version's number of the document a v1 text
+// read answers (whose answer does not name it), 0 for any other read: a v2 row names its own
+// (latest_version). An answer other than a success keeps its status and type alone.
+func skeletonOf(status int, contentType string, download bool, body []byte, newest int) (answerSkeleton, error) {
 	s := answerSkeleton{Status: status, ContentType: mediaType(contentType)}
 	if status < 200 || status > 299 {
 		return s, nil
 	}
-	if !jsonMediaType(s.ContentType) {
+	if download || !jsonMediaType(s.ContentType) {
 		n := int64(len(body))
 		s.Length = &n
 		return s, nil
@@ -516,7 +533,7 @@ func compareStackSkeletons(ctx context.Context, get stackGetter, entries []skele
 			differences = append(differences, name+": the read failed: "+gerr.Error())
 			continue
 		}
-		stack, serr := skeletonOf(status, header.Get("Content-Type"), body, stackNewest(e, targets))
+		stack, serr := skeletonOf(status, header.Get("Content-Type"), downloadAnswer(header), body, stackNewest(e, targets))
 		if serr != nil {
 			differences = append(differences, name+": "+serr.Error())
 			continue
@@ -677,12 +694,14 @@ func withoutKey(query, key string) (string, []string) {
 }
 
 // productionSkeleton is the skeleton of a production answer the capture read, refused unless its
-// status is the route's success: any other status is no skeleton.
-func productionSkeleton(expected, status int, contentType string, body []byte, newest int) (answerSkeleton, error) {
+// status is the route's success: any other status is no skeleton. header is the answer's: its
+// Content-Type, and its Content-Disposition, which says whether it is a download as the
+// comparison says it of the stack's (compareStackSkeletons).
+func productionSkeleton(expected, status int, header http.Header, body []byte, newest int) (answerSkeleton, error) {
 	if status != expected {
 		return answerSkeleton{}, fmt.Errorf("production answered %d, not its route's %d: no skeleton", status, expected)
 	}
-	return skeletonOf(status, contentType, body, newest)
+	return skeletonOf(status, header.Get("Content-Type"), downloadAnswer(header), body, newest)
 }
 
 // captureNames resolves a workload's placeholders back to production's names through the map and
@@ -977,7 +996,7 @@ func (c *captureRun) captureOne(ctx context.Context, v workloadVariant, e *skele
 		if e.ProductionQuery != "" {
 			full += "?" + e.ProductionQuery
 		}
-		status, contentType, body, err := c.getRaw(ctx, full)
+		status, header, body, err := c.getRaw(ctx, full)
 		if err != nil {
 			return answerSkeleton{}, err
 		}
@@ -986,7 +1005,7 @@ func (c *captureRun) captureOne(ctx context.Context, v workloadVariant, e *skele
 			e.ProductionQuery, e.Dropped = query, append(e.Dropped, dropped...)
 			continue
 		}
-		s, err := productionSkeleton(e.ExpectedStatus, status, contentType, body, newest)
+		s, err := productionSkeleton(e.ExpectedStatus, status, header, body, newest)
 		if err != nil {
 			return answerSkeleton{}, err
 		}
@@ -999,23 +1018,24 @@ func (c *captureRun) captureOne(ctx context.Context, v workloadVariant, e *skele
 	}
 }
 
-// getRaw reads path from production at the run's pace: its status, its Content-Type and its body.
-func (c *captureRun) getRaw(ctx context.Context, path string) (int, string, []byte, error) {
+// getRaw reads path from production at the run's pace: its status, its header (the Content-Type
+// and the Content-Disposition its skeleton reads) and its body.
+func (c *captureRun) getRaw(ctx context.Context, path string) (int, http.Header, []byte, error) {
 	<-c.pace.C
 	c.reads++
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
 	if err != nil {
-		return 0, "", nil, err
+		return 0, nil, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("User-Agent", "loadgen-issue-reads/skeleton-capture")
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return 0, "", nil, errors.New("the read failed")
+		return 0, nil, nil, errors.New("the read failed")
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
-	return resp.StatusCode, resp.Header.Get("Content-Type"), body, err
+	return resp.StatusCode, resp.Header, body, err
 }
 
 // sessionMembers is every file and image of a production session the census pages, newest first
