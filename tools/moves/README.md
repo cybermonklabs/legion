@@ -217,8 +217,9 @@ The list holds every tracked TypeScript and JavaScript file of a commit, set (a)
 It needs Bun on `PATH`, and TypeScript at the version `bun.lock` pins:
 
 ```bash
-set -o pipefail
+set -euo pipefail
 run=$(mktemp -d)
+mkdir "$run/ts"
 bun add --cwd "$run/ts" typescript@<the version bun.lock pins>
 gh pr list --repo cybermonklabs/legion --state open --limit 1000 --json number,headRefOid,baseRefOid \
   --jq '.[] | [.number, .headRefOid, .baseRefOid] | @tsv' > "$run/prs.tsv" ||
@@ -232,5 +233,6 @@ go -C tools run ./moves/cmd/specifier-corpus -C "$PWD" --typescript "$run/ts/nod
 `list` exits 1, naming the pull request, where a head or a base commit is missing or the two have no single merge base, and writes no list.
 The comparison prints `files (a): <n>`, `files (b): <n>` and `specifiers: <n>`, then a `differs:` line, with both lists, for each file whose lists differ, that the scanner refuses, or that TypeScript reads with a parse error.
 A comparison that counts no file or no specifier prints an `UNKNOWN:` line, since it proves nothing.
-It exits 0 only when it counts both and no file differs; `specifier-corpus compare <scanner.jsonl> <typescript.jsonl>` compares the two lists it wrote again.
+It exits 0 only when it counts both and no file differs.
+`specifier-corpus compare <scanner.jsonl> <typescript.jsonl>` compares the two lists a run wrote again; it counts only the files that have a line in either list, so its file counts can be lower than the run's.
 A file that differs is a scanner defect: fix the scanner before the map merges, since a specifier the scanner misses keeps its old path.

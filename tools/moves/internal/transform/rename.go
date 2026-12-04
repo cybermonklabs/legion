@@ -8,7 +8,6 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
-	"maps"
 	"path"
 	"slices"
 	"strconv"
@@ -151,7 +150,7 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 	for p := range clauseFiles {
 		changing[p] = true
 	}
-	pass := newSpecPass(m, entries, moved, pairs)
+	pass := newSpecPass(m, entries, moved)
 	for _, f := range pass.files {
 		changing[f.Path] = true
 	}
@@ -301,29 +300,29 @@ func newPath(moved map[string]string, p string) string {
 
 // refuseMovedUnderSource refuses a tree on which a path the move moves lands at or under a
 // source of m, where a second application of m would move it again (dispatch://INFRA-7733/spec,
-// R4). It checks the new places in sorted order and the sources in m's order, so one tree always
-// names the same path.
+// R4). It names the first such path by new place, then old path, and the first source in m's
+// order that the new place is at or under, so one tree always names the same path.
 func refuseMovedUnderSource(m manifest.Manifest, moved map[string]string) error {
-	olds := slices.SortedFunc(maps.Keys(moved), func(a, b string) int {
-		return cmp.Or(strings.Compare(moved[a], moved[b]), strings.Compare(a, b))
-	})
-	for _, old := range olds {
-		place := moved[old]
-		for _, source := range m.Sources {
-			if place != source && !strings.HasPrefix(place, source+"/") {
-				continue
-			}
-			return &refuse.Refusal{
-				Kind:    "moved-under-source",
-				Subject: refuse.Path(place),
-				Reason: fmt.Sprintf("map %s moves %s to %s, which is at or under its source %s, so a second application of the map would move it again",
-					m.ID, refuse.Path(old), refuse.Path(place), refuse.Path(source)),
-				Next: fmt.Sprintf("make this move as two moves, each map in a commit of its own, so that no path a map moves lands at or under a source of the same map: first a map that takes %s out of the way, then a map that moves %s to %s",
-					refuse.Path(source), refuse.Path(old), refuse.Path(place)),
-			}
+	var old, place, source string
+	for o, p := range moved {
+		if source != "" && cmp.Or(strings.Compare(p, place), strings.Compare(o, old)) > 0 {
+			continue
+		}
+		if i := slices.IndexFunc(m.Sources, func(s string) bool { return manifest.Under(p, s) }); i >= 0 {
+			old, place, source = o, p, m.Sources[i]
 		}
 	}
-	return nil
+	if source == "" {
+		return nil
+	}
+	return &refuse.Refusal{
+		Kind:    "moved-under-source",
+		Subject: refuse.Path(place),
+		Reason: fmt.Sprintf("map %s moves %s to %s, which is at or under its source %s, so a second application of the map would move it again",
+			m.ID, refuse.Path(old), refuse.Path(place), refuse.Path(source)),
+		Next: fmt.Sprintf("make this move as two moves, each map in a commit of its own, so that no path a map moves lands at or under a source of the same map: first a map that takes %s out of the way, then a map that moves %s to %s",
+			refuse.Path(source), refuse.Path(old), refuse.Path(place)),
+	}
 }
 
 // importPaths is the Go import path of source and of destination, from the module the tree

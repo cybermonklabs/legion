@@ -20,6 +20,18 @@ import (
 // specSuffixes are the suffixes of the files the pass reads.
 var specSuffixes = []string{".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"}
 
+// SpecifierFile reports whether e is a file the specifier pass reads: a blob that is no symbolic
+// link, and whose path has one of R1's eight suffixes (HasSpecifierSuffix).
+func SpecifierFile(e gitx.Entry) bool {
+	return e.Type == "blob" && e.Mode != "120000" && HasSpecifierSuffix(e.Path)
+}
+
+// HasSpecifierSuffix reports whether p ends in one of R1's eight suffixes: .ts, .tsx, .mts, .cts,
+// .js, .jsx, .mjs or .cjs.
+func HasSpecifierSuffix(p string) bool {
+	return slices.ContainsFunc(specSuffixes, func(x string) bool { return strings.HasSuffix(p, x) })
+}
+
 // specNamedEndings are the endings a specifier's last part splits on into a stem S and an ending
 // E: E is the first of them that it ends in, or else the text from its last dot on.
 var specNamedEndings = []string{".d.ts", ".d.mts", ".d.cts", ".mjs", ".mts", ".cjs", ".cts", ".ts", ".js", ".tsx", ".jsx", ".json"}
@@ -80,11 +92,33 @@ func parseSpecValue(value string) specValue {
 	v.dir = v.slash || last == "." || last == ".."
 	if dot := strings.LastIndexByte(last, '.'); !v.dir && dot >= 0 {
 		v.ending = last[dot:]
-		if i := slices.IndexFunc(specNamedEndings, func(e string) bool { return strings.HasSuffix(last, e) }); i >= 0 {
-			v.ending = specNamedEndings[i]
+		if e, ok := namedEnding(last); ok {
+			v.ending = e
 		}
 	}
 	return v
+}
+
+// namedEnding is the first of specNamedEndings that s ends in.
+func namedEnding(s string) (string, bool) {
+	for _, e := range specNamedEndings {
+		if strings.HasSuffix(s, e) {
+			return e, true
+		}
+	}
+	return "", false
+}
+
+// longestSuffix is the longest of list that n ends in, the first of them where two are as long,
+// or "" where n ends in none.
+func longestSuffix(n string, list []string) string {
+	best := ""
+	for _, e := range list {
+		if strings.HasSuffix(n, e) && len(e) > len(best) {
+			best = e
+		}
+	}
+	return best
 }
 
 // stemEndings are the endings the stem S takes for the ending E.
@@ -122,27 +156,42 @@ func (t specTree) resolve(dir string, v specValue, url bool) []specTarget {
 		return nil
 	}
 	var found []specTarget
-	add := func(c specTarget) {
-		if t.files[c.path] && !slices.ContainsFunc(found, func(f specTarget) bool { return f.path == c.path }) {
-			found = append(found, c)
+	// Each candidate is built in buf, and becomes a string only where t holds it: try keeps the
+	// first n bytes of buf, writes tail after them, and adds the candidate where found does not
+	// hold it yet.
+	buf := make([]byte, 0, len(p)+len("/package.json"))
+	try := func(n int, tail string, kind specKind, ending string) {
+		buf = append(buf[:n], tail...)
+		if t.files[string(buf)] && !slices.ContainsFunc(found, func(f specTarget) bool { return f.path == string(buf) }) {
+			found = append(found, specTarget{string(buf), kind, ending})
 		}
 	}
 	if !v.dir {
-		add(specTarget{p, specSelf, ""})
+		buf = append(buf, p...)
+		try(len(p), "", specSelf, "")
 		if v.ending != "" {
-			stem := strings.TrimSuffix(p, v.ending)
+			stem := len(strings.TrimSuffix(p, v.ending))
 			for _, e := range stemEndings(v.ending) {
-				add(specTarget{stem + e, specStem, e})
+				try(stem, e, specStem, e)
 			}
+			buf = append(buf[:stem], p[stem:]...) // p again, which the stem's endings wrote over
 		}
 		for _, e := range specAddedEndings {
-			add(specTarget{p + e, specAdded, e})
+			try(len(p), e, specAdded, e)
 		}
 	}
-	for _, e := range specAddedEndings {
-		add(specTarget{path.Join(p, "index"+e), specIndex, e})
+	// p is clean, so a name under it is p, "/" and the name, or the name alone where p is the root.
+	buf = buf[:0]
+	if p != "." {
+		buf = append(append(buf, p...), '/')
 	}
-	if t.files[path.Join(p, "package.json")] || url && t.dirs[p] {
+	under := len(buf)
+	buf = append(buf, "index"...)
+	for _, e := range specAddedEndings {
+		try(under+len("index"), e, specIndex, e)
+	}
+	buf = append(buf[:under], "package.json"...)
+	if t.files[string(buf)] || url && t.dirs[p] {
 		found = append(found, specTarget{p, specDir, ""})
 	}
 	return found
@@ -197,32 +246,20 @@ func withoutAddedEnding(n, ending string) string {
 	if stem, ok := strings.CutSuffix(n, ending); ok {
 		return stem
 	}
-	best := ""
-	for _, e := range specAddedEndings {
-		if strings.HasSuffix(n, e) && len(e) > len(best) {
-			best = e
-		}
-	}
-	return strings.TrimSuffix(n, best)
+	return strings.TrimSuffix(n, longestSuffix(n, specAddedEndings))
 }
 
 // withEnding is n written with the ending e of a specifier that named its file by a stem: the
 // longest ending of e's line that n ends in gives way to e; else, where e is a JavaScript ending,
 // n's TypeScript ending gives way to its JavaScript one; else n is written whole.
 func withEnding(n, e string) string {
-	best := ""
-	for _, s := range stemEndings(e) {
-		if strings.HasSuffix(n, s) && len(s) > len(best) {
-			best = s
-		}
-	}
-	if best != "" {
+	if best := longestSuffix(n, stemEndings(e)); best != "" {
 		return strings.TrimSuffix(n, best) + e
 	}
 	if slices.Contains([]string{".js", ".jsx", ".mjs", ".cjs"}, e) {
-		if i := slices.IndexFunc(specNamedEndings, func(s string) bool { return strings.HasSuffix(n, s) }); i >= 0 {
-			if js, ok := specJSEndings[specNamedEndings[i]]; ok {
-				return strings.TrimSuffix(n, specNamedEndings[i]) + js
+		if named, ok := namedEnding(n); ok {
+			if js, ok := specJSEndings[named]; ok {
+				return strings.TrimSuffix(n, named) + js
 			}
 		}
 	}
@@ -308,20 +345,18 @@ type specified struct {
 type specPass struct {
 	m        manifest.Manifest
 	moved    map[string]string
-	pairs    []renamePair
 	files    []specFile
 	old, new specTree
 }
 
-// newSpecPass selects the files of the pass: each blob that is no symbolic link, has one of R1's
-// suffixes, and that reads selects at its old path or the move moves; and each such blob that
-// non_go_targets selects at its new path. They are in sorted path order, so one tree always gives
-// the same first refusal.
-func newSpecPass(m manifest.Manifest, entries []gitx.Entry, moved map[string]string, pairs []renamePair) *specPass {
-	s := &specPass{m: m, moved: moved, pairs: pairs}
+// newSpecPass selects the files of the pass: each file the pass reads (SpecifierFile) that reads
+// selects at its old path or the move moves; and each such file that non_go_targets selects at
+// its new path. They are in sorted path order, so one tree always gives the same first refusal.
+func newSpecPass(m manifest.Manifest, entries []gitx.Entry, moved map[string]string) *specPass {
+	s := &specPass{m: m, moved: moved}
 	rewrites := false
 	for _, e := range entries {
-		if e.Type != "blob" || e.Mode == "120000" || !slices.ContainsFunc(specSuffixes, func(x string) bool { return strings.HasSuffix(e.Path, x) }) {
+		if !SpecifierFile(e) {
 			continue
 		}
 		_, isMoved := moved[e.Path]
@@ -412,8 +447,9 @@ func (s *specPass) specifier(file string, src []byte, sp Specifier) (string, err
 		moves = moves || places[i] != t.path
 	}
 	want := slices.Compact(slices.Sorted(slices.Values(places)))
-	text, value, got := sp.Text, sp.Value, s.new.resolve(dir, v, url)
-	if len(targets) > 0 && moves && !slices.Equal(targetPaths(got), want) {
+	text, value := sp.Text, sp.Value
+	found := targetPaths(s.new.resolve(dir, v, url))
+	if len(targets) > 0 && moves && !slices.Equal(found, want) {
 		var values []string
 		for i, t := range targets {
 			if w := writeSpecifier(dir, v, t, places[i]); !slices.Contains(values, w) {
@@ -425,9 +461,9 @@ func (s *specPass) specifier(file string, src []byte, sp Specifier) (string, err
 				refuse.Paths(targetPaths(targets)), refuse.Paths(want), refuse.Paths(values)))
 		}
 		value = values[0]
-		text, got = specLiteral(sp.Quote, value), s.new.resolve(dir, parseSpecValue(value), url)
+		text, found = specLiteral(sp.Quote, value), targetPaths(s.new.resolve(dir, parseSpecValue(value), url))
 	}
-	if found := targetPaths(got); !slices.Equal(found, want) {
+	if !slices.Equal(found, want) {
 		named := "it names no file"
 		if len(targets) > 0 {
 			named = fmt.Sprintf("it names %s, which the move takes to %s", refuse.Paths(targetPaths(targets)), refuse.Paths(want))
@@ -438,14 +474,15 @@ func (s *specPass) specifier(file string, src []byte, sp Specifier) (string, err
 }
 
 // place is the new path of the target t: a file's by the move, and a directory's where a source
-// of the map is that directory or holds it.
+// of the map is that directory or holds it. A source that is a file holds no directory, so every
+// source that is a directory's prefix is a directory.
 func (s *specPass) place(t specTarget) string {
 	if t.kind != specDir {
 		return newPath(s.moved, t.path)
 	}
-	for _, p := range s.pairs {
-		if rest, ok := strings.CutPrefix(t.path+"/", p.source+"/"); ok && !p.file {
-			return strings.TrimSuffix(p.destination+"/"+rest, "/")
+	for i, source := range s.m.Sources {
+		if rest, ok := strings.CutPrefix(t.path+"/", source+"/"); ok {
+			return strings.TrimSuffix(s.m.Destinations[i]+"/"+rest, "/")
 		}
 	}
 	return t.path

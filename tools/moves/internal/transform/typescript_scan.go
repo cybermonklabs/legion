@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -27,11 +28,10 @@ type Specifier struct {
 // bracket at end of file) is refused with a *refuse.Refusal of kind "unscanned-module".
 func ScanSpecifiers(path string, src []byte) ([]Specifier, error) {
 	s := &tsScanner{
-		path:         path,
-		src:          src,
-		jsx:          isJSXPath(path),
-		regexAllowed: true,
-		stmtStart:    true,
+		tsState: tsState{regexAllowed: true, stmtStart: true},
+		path:    path,
+		src:     src,
+		jsx:     isJSXPath(path),
 	}
 	if err := s.scan(); err != nil {
 		return nil, err
@@ -106,93 +106,93 @@ func (t tsToken) isIdentText(src []byte, word string) bool {
 }
 
 type bracketFrame struct {
-	open           byte // '(', '[', '{', '$' (for ${)
-	pos            int  // byte offset of opening delimiter
-	parenHead      bool // for '(': opened after if/for/while/with or 'for await'
-	braceBlock     bool // for '{': opened a block rather than an object literal
-	isJSXExpr      bool // for '{': opened inside JSX
-	typeBody       bool // interface / type-literal body
-	ternaryDepth   int  // saved outer ternaryDepth
-	prevInType     bool // saved outer inType
-	prevTypeAngle  int  // saved outer typeAngleDepth
-	prevTypeBody   bool // saved outer typeBody
-	prevStmtStart  bool // saved outer stmtStart
-	inParenOfType  bool // '(' inside a type expression
-	braceClassBody bool // '{' opened a class body
+	open             byte // '(', '[', '{', '$' (for ${)
+	pos              int  // byte offset of opening delimiter
+	parenHead        bool // for '(': opened after if/for/while/with or 'for await'
+	braceBlock       bool // for '{': opened a block rather than an object literal
+	isJSXExpr        bool // for '{': opened inside JSX
+	typeBody         bool // interface / type-literal body
+	prevTernaryDepth int  // saved outer ternaryDepth
+	prevInType       bool // saved outer inType
+	prevTypeAngle    int  // saved outer typeAngleDepth
+	prevTypeBody     bool // saved outer typeBody
+	prevStmtStart    bool // saved outer stmtStart
+	inParenOfType    bool // '(' inside a type expression
+	braceClassBody   bool // '{' opened a class body
+}
+
+// tsState is the scanner's position and the state it reads the next token in, which a trial
+// scan of JSX saves and restores.
+type tsState struct {
+	pos            int
+	regexAllowed   bool
+	stmtStart      bool
+	inType         bool
+	typeAngleDepth int
+	typeBody       bool
+	classHead      bool
+	typeHead       bool
+	forAwait       bool
+	prev           tsToken
+	prevPrev       tsToken
+	ternaryDepth   int
 }
 
 type scannerState struct {
-	pos            int
-	regexAllowed   bool
-	stmtStart      bool
-	inType         bool
-	typeAngleDepth int
-	typeBody       bool
-	classHead      bool
-	typeHead       bool
-	forAwait       bool
-	prev           tsToken
-	prevPrev       tsToken
-	ternaryDepth   int
-	specLen        int
-	stackLen       int
+	tsState
+	specLen  int
+	stackLen int
 }
 
 type tsScanner struct {
-	path           string
-	src            []byte
-	jsx            bool
-	pos            int
-	regexAllowed   bool
-	stmtStart      bool
-	inType         bool
-	typeAngleDepth int
-	typeBody       bool
-	classHead      bool
-	typeHead       bool
-	forAwait       bool
-	prev           tsToken
-	prevPrev       tsToken
-	ternaryDepth   int
-	specs          []Specifier
-	stack          []bracketFrame
-	trialDepth     int
+	tsState
+	path       string
+	src        []byte
+	jsx        bool
+	specs      []Specifier
+	stack      []bracketFrame
+	trialDepth int
 }
 
 func (s *tsScanner) save() scannerState {
-	return scannerState{
-		pos:            s.pos,
-		regexAllowed:   s.regexAllowed,
-		stmtStart:      s.stmtStart,
-		inType:         s.inType,
-		typeAngleDepth: s.typeAngleDepth,
-		typeBody:       s.typeBody,
-		classHead:      s.classHead,
-		typeHead:       s.typeHead,
-		forAwait:       s.forAwait,
-		prev:           s.prev,
-		prevPrev:       s.prevPrev,
-		ternaryDepth:   s.ternaryDepth,
-		specLen:        len(s.specs),
-		stackLen:       len(s.stack),
-	}
+	return scannerState{s.tsState, len(s.specs), len(s.stack)}
 }
 
 func (s *tsScanner) restore(st scannerState) {
-	s.pos = st.pos
-	s.regexAllowed = st.regexAllowed
-	s.stmtStart = st.stmtStart
-	s.inType = st.inType
-	s.typeAngleDepth = st.typeAngleDepth
-	s.typeBody = st.typeBody
-	s.classHead = st.classHead
-	s.typeHead = st.typeHead
-	s.forAwait = st.forAwait
-	s.prev = st.prev
-	s.prevPrev = st.prevPrev
-	s.ternaryDepth = st.ternaryDepth
+	s.tsState = st.tsState
 	s.specs = s.specs[:st.specLen]
 	s.stack = s.stack[:st.stackLen]
+}
+
+// push opens the bracket frame f, saving in it the outer state its closing bracket restores.
+func (s *tsScanner) push(f bracketFrame) {
+	f.prevInType = s.inType
+	f.prevTypeAngle = s.typeAngleDepth
+	f.prevTypeBody = s.typeBody
+	f.prevTernaryDepth = s.ternaryDepth
+	f.prevStmtStart = s.stmtStart
+	s.stack = append(s.stack, f)
+}
+
+// pop closes the innermost bracket frame and restores the outer state it saved; each caller sets
+// regexAllowed and stmtStart itself.
+func (s *tsScanner) pop() bracketFrame {
+	f := s.stack[len(s.stack)-1]
+	s.stack = s.stack[:len(s.stack)-1]
+	s.inType = f.prevInType
+	s.typeAngleDepth = f.prevTypeAngle
+	s.typeBody = f.prevTypeBody
+	s.ternaryDepth = f.prevTernaryDepth
+	return f
+}
+
+// unterminated is the refusal of what, a comment or token starting at start that does not end;
+// inside a trial scan of JSX it aborts the trial instead.
+func (s *tsScanner) unterminated(start int, what string) error {
+	if s.trialDepth > 0 {
+		return errJSXAbort
+	}
+	return s.refuseAt(start, "unterminated "+what)
 }
 
 func (s *tsScanner) refuseAt(pos int, what string) error {
@@ -276,13 +276,7 @@ func (s *tsScanner) scanCode(stopOnJSXClose bool) error {
 		}
 
 		if tok.kind == tokRBrace && stopOnJSXClose && len(s.stack) == targetDepth+1 && s.stack[targetDepth].isJSXExpr {
-			frame := s.stack[targetDepth]
-			s.stack = s.stack[:targetDepth]
-			s.inType = frame.prevInType
-			s.typeAngleDepth = frame.prevTypeAngle
-			s.typeBody = frame.prevTypeBody
-			s.ternaryDepth = frame.ternaryDepth
-			s.stmtStart = frame.prevStmtStart
+			s.stmtStart = s.pop().prevStmtStart
 			return nil
 		}
 
@@ -334,10 +328,7 @@ func (s *tsScanner) skipTrivia() (bool, error) {
 					s.pos++
 				}
 				if !closed {
-					if s.trialDepth > 0 {
-						return false, errJSXAbort
-					}
-					return false, s.refuseAt(start, "unterminated block comment")
+					return false, s.unterminated(start, "block comment")
 				}
 			} else {
 				return newline, nil
@@ -361,9 +352,10 @@ func (s *tsScanner) skipTrivia() (bool, error) {
 	return newline, nil
 }
 
+// isUnicodeSpace reports whether r, a rune of U+0080 or above, is white space: a space separator
+// or the byte order mark.
 func isUnicodeSpace(r rune) bool {
-	return r == '\u00A0' || r == '\uFEFF' || r == '\u1680' ||
-		(r >= '\u2000' && r <= '\u200A') || r == '\u202F' || r == '\u205F' || r == '\u3000'
+	return unicode.Is(unicode.Zs, r) || r == '\uFEFF'
 }
 
 func (s *tsScanner) nextToken() (tsToken, error) {
@@ -387,13 +379,7 @@ func (s *tsScanner) nextToken() (tsToken, error) {
 		return s.scanTemplate(true, newline)
 	}
 	if c == '}' && len(s.stack) > 0 && s.stack[len(s.stack)-1].open == '$' {
-		frame := s.stack[len(s.stack)-1]
-		s.stack = s.stack[:len(s.stack)-1]
-		s.inType = frame.prevInType
-		s.typeAngleDepth = frame.prevTypeAngle
-		s.typeBody = frame.prevTypeBody
-		s.ternaryDepth = frame.ternaryDepth
-		s.stmtStart = frame.prevStmtStart
+		s.stmtStart = s.pop().prevStmtStart
 		return s.scanTemplate(false, newline)
 	}
 	if c == '/' {
@@ -448,17 +434,11 @@ func (s *tsScanner) scanString(quote byte, newline bool) (tsToken, error) {
 			continue
 		}
 		if c == '\n' || c == '\r' {
-			if s.trialDepth > 0 {
-				return tsToken{}, errJSXAbort
-			}
-			return tsToken{}, s.refuseAt(start, "unterminated string literal")
+			return tsToken{}, s.unterminated(start, "string literal")
 		}
 		s.pos++
 	}
-	if s.trialDepth > 0 {
-		return tsToken{}, errJSXAbort
-	}
-	return tsToken{}, s.refuseAt(start, "unterminated string literal")
+	return tsToken{}, s.unterminated(start, "string literal")
 }
 
 func (s *tsScanner) scanTemplate(isStart bool, newline bool) (tsToken, error) {
@@ -486,15 +466,7 @@ func (s *tsScanner) scanTemplate(isStart bool, newline bool) (tsToken, error) {
 		if c == '$' && s.pos+1 < n && src[s.pos+1] == '{' {
 			subPos := s.pos
 			s.pos += 2
-			s.stack = append(s.stack, bracketFrame{
-				open:          '$',
-				pos:           subPos,
-				prevInType:    s.inType,
-				prevTypeAngle: s.typeAngleDepth,
-				prevTypeBody:  s.typeBody,
-				ternaryDepth:  s.ternaryDepth,
-				prevStmtStart: s.stmtStart,
-			})
+			s.push(bracketFrame{open: '$', pos: subPos})
 			kind := tokTemplateHead
 			if !isStart {
 				kind = tokTemplateMiddle
@@ -503,10 +475,7 @@ func (s *tsScanner) scanTemplate(isStart bool, newline bool) (tsToken, error) {
 		}
 		s.pos++
 	}
-	if s.trialDepth > 0 {
-		return tsToken{}, errJSXAbort
-	}
-	return tsToken{}, s.refuseAt(start, "unterminated template literal")
+	return tsToken{}, s.unterminated(start, "template literal")
 }
 
 func (s *tsScanner) tryScanRegex(newline bool) (tsToken, bool) {
@@ -561,7 +530,10 @@ func (s *tsScanner) scanNumber() {
 		next := src[s.pos+1]
 		if next == 'x' || next == 'X' || next == 'b' || next == 'B' || next == 'o' || next == 'O' {
 			s.pos += 2
-			for s.pos < n && (isHexDigit(src[s.pos]) || src[s.pos] == '_') {
+			for s.pos < n {
+				if _, hex := hexVal(src[s.pos]); !hex && src[s.pos] != '_' {
+					break
+				}
 				s.pos++
 			}
 			if s.pos < n && src[s.pos] == 'n' {
@@ -820,7 +792,7 @@ type tsLookahead struct {
 }
 
 func (p *tsLookahead) next() (tsToken, bool) {
-	tmp := tsScanner{src: p.src, pos: p.pos, trialDepth: 1}
+	tmp := tsScanner{tsState: tsState{pos: p.pos}, src: p.src, trialDepth: 1}
 	tok, err := tmp.nextToken()
 	if err != nil {
 		return tsToken{}, false
@@ -883,16 +855,7 @@ func (s *tsScanner) scanJSXElement() error {
 func (s *tsScanner) scanJSXExprContainer() error {
 	openPos := s.pos
 	s.pos++ // skip '{'
-	s.stack = append(s.stack, bracketFrame{
-		open:          '{',
-		pos:           openPos,
-		isJSXExpr:     true,
-		prevInType:    s.inType,
-		prevTypeAngle: s.typeAngleDepth,
-		prevTypeBody:  s.typeBody,
-		ternaryDepth:  s.ternaryDepth,
-		prevStmtStart: s.stmtStart,
-	})
+	s.push(bracketFrame{open: '{', pos: openPos, isJSXExpr: true})
 	s.inType = false
 	s.typeAngleDepth = 0
 	s.typeBody = false
@@ -1120,7 +1083,7 @@ func (s *tsScanner) scanJSXTypeArguments() error {
 	s.pos++
 	depth := 1
 	baseStack := len(s.stack)
-	for depth > 0 {
+	for {
 		tok, err := s.nextToken()
 		if err != nil || tok.kind == tokEOF {
 			return errJSXAbort
@@ -1155,9 +1118,6 @@ func (s *tsScanner) scanJSXTypeArguments() error {
 		s.prevPrev = s.prev
 		s.prev = tok
 	}
-	s.inType = savedInType
-	s.typeAngleDepth = savedAngle
-	return nil
 }
 
 func (s *tsScanner) checkForms(tok tsToken) {
@@ -1183,12 +1143,8 @@ func (s *tsScanner) recordLiteral(lit tsToken, form string) {
 		return
 	}
 	raw := s.src[lit.start:lit.end]
-	var val string
-	if lit.kind == tokString {
-		val = decodeStringLiteral(raw)
-	} else {
-		val = decodeTemplateLiteral(raw)
-	}
+	// A string or no-substitution template token holds both its quotes.
+	val := decodeJSStringBody(raw[1:len(raw)-1], lit.kind == tokNoSubTemplate)
 	if !isRelativeSpecifier(val) {
 		return
 	}
@@ -1205,6 +1161,50 @@ func (s *tsScanner) recordLiteral(lit tsToken, form string) {
 	})
 }
 
+// recordCallArgument records the first argument of a call whose "(" p has read, where it is a
+// string or a no-substitution template followed by ")" or ",".
+func (s *tsScanner) recordCallArgument(p *tsLookahead, form string) {
+	arg, ok := p.next()
+	if !ok || (arg.kind != tokString && arg.kind != tokNoSubTemplate) {
+		return
+	}
+	after, ok := p.next()
+	if !ok || (after.kind != tokRParen && after.kind != tokComma) {
+		return
+	}
+	s.recordLiteral(arg, form)
+}
+
+// recordFromLiteral records the string of `from "s"`, where those are the next two tokens of p.
+func (s *tsScanner) recordFromLiteral(p *tsLookahead, form string) {
+	from, ok := p.next()
+	if !ok || !from.isIdentText(s.src, "from") {
+		return
+	}
+	if lit, ok := p.next(); ok && lit.kind == tokString {
+		s.recordLiteral(lit, form)
+	}
+}
+
+// recordImportEquals records the string of `import n = require("s")`, where p has read the "=".
+func (s *tsScanner) recordImportEquals(p *tsLookahead) {
+	req, ok := p.next()
+	if !ok || !req.isIdentText(s.src, "require") {
+		return
+	}
+	lp, ok := p.next()
+	if !ok || lp.kind != tokLParen {
+		return
+	}
+	lit, ok := p.next()
+	if !ok || (lit.kind != tokString && lit.kind != tokNoSubTemplate) {
+		return
+	}
+	if rp, ok := p.next(); ok && rp.kind == tokRParen {
+		s.recordLiteral(lit, "import-equals")
+	}
+}
+
 func (s *tsScanner) matchImport(tok tsToken) {
 	p := tsLookahead{src: s.src, pos: tok.end}
 	t1, ok := p.next()
@@ -1216,19 +1216,11 @@ func (s *tsScanner) matchImport(tok tsToken) {
 		return
 	}
 	if t1.kind == tokLParen {
-		arg, ok := p.next()
-		if !ok || (arg.kind != tokString && arg.kind != tokNoSubTemplate) {
-			return
-		}
-		after, ok := p.next()
-		if !ok || (after.kind != tokRParen && after.kind != tokComma) {
-			return
-		}
 		form := "import-call"
 		if s.inType || s.typeAngleDepth > 0 {
 			form = "import-type"
 		}
-		s.recordLiteral(arg, form)
+		s.recordCallArgument(&p, form)
 		return
 	}
 	if t1.kind == tokDot || t1.kind == tokColon || t1.kind == tokSemi || t1.kind == tokEOF {
@@ -1251,21 +1243,8 @@ func (s *tsScanner) matchImport(tok tsToken) {
 
 	if cur.kind == tokIdent {
 		pSave := p
-		t2, ok := p.next()
-		if ok && t2.kind == tokEq {
-			req, ok := p.next()
-			if ok && req.isIdentText(s.src, "require") {
-				lp, ok := p.next()
-				if ok && lp.kind == tokLParen {
-					lit, ok := p.next()
-					if ok && (lit.kind == tokString || lit.kind == tokNoSubTemplate) {
-						rp, ok := p.next()
-						if ok && rp.kind == tokRParen {
-							s.recordLiteral(lit, "import-equals")
-						}
-					}
-				}
-			}
+		if t2, ok := p.next(); ok && t2.kind == tokEq {
+			s.recordImportEquals(&p)
 			return
 		}
 		p = pSave
@@ -1301,14 +1280,7 @@ func (s *tsScanner) matchImport(tok tsToken) {
 		if !ok || nsTok.kind != tokIdent {
 			return
 		}
-		fromTok, ok := p.next()
-		if !ok || !fromTok.isIdentText(s.src, "from") {
-			return
-		}
-		lit, ok := p.next()
-		if ok && lit.kind == tokString {
-			s.recordLiteral(lit, "import")
-		}
+		s.recordFromLiteral(&p, "import")
 		return
 	}
 
@@ -1316,14 +1288,7 @@ func (s *tsScanner) matchImport(tok tsToken) {
 		if !skipBalancedBraces(&p) {
 			return
 		}
-		fromTok, ok := p.next()
-		if !ok || !fromTok.isIdentText(s.src, "from") {
-			return
-		}
-		lit, ok := p.next()
-		if ok && lit.kind == tokString {
-			s.recordLiteral(lit, "import")
-		}
+		s.recordFromLiteral(&p, "import")
 	}
 }
 
@@ -1367,14 +1332,7 @@ func (s *tsScanner) matchExport(tok tsToken) {
 		if !skipBalancedBraces(&p) {
 			return
 		}
-		fromTok, ok := p.next()
-		if !ok || !fromTok.isIdentText(s.src, "from") {
-			return
-		}
-		lit, ok := p.next()
-		if ok && lit.kind == tokString {
-			s.recordLiteral(lit, "export")
-		}
+		s.recordFromLiteral(&p, "export")
 	}
 }
 
@@ -1403,15 +1361,7 @@ func (s *tsScanner) matchRequire(tok tsToken) {
 	if !ok || lp.kind != tokLParen {
 		return
 	}
-	arg, ok := p.next()
-	if !ok || (arg.kind != tokString && arg.kind != tokNoSubTemplate) {
-		return
-	}
-	after, ok := p.next()
-	if !ok || (after.kind != tokRParen && after.kind != tokComma) {
-		return
-	}
-	s.recordLiteral(arg, "require")
+	s.recordCallArgument(&p, "require")
 }
 
 func (s *tsScanner) matchNewURL(tok tsToken) {
@@ -1485,15 +1435,7 @@ func (s *tsScanner) matchMockModule(tok tsToken) {
 	if !ok || lp.kind != tokLParen {
 		return
 	}
-	arg, ok := p.next()
-	if !ok || (arg.kind != tokString && arg.kind != tokNoSubTemplate) {
-		return
-	}
-	after, ok := p.next()
-	if !ok || (after.kind != tokRParen && after.kind != tokComma) {
-		return
-	}
-	s.recordLiteral(arg, "mock-module")
+	s.recordCallArgument(&p, "mock-module")
 }
 
 func (s *tsScanner) advanceState(tok tsToken) {
@@ -1542,17 +1484,7 @@ func (s *tsScanner) advanceState(tok tsToken) {
 			prev.isWord(s.src, "while") ||
 			prev.isWord(s.src, "with")
 		s.forAwait = false
-		s.stack = append(s.stack, bracketFrame{
-			open:          '(',
-			pos:           tok.start,
-			parenHead:     parenHead,
-			prevInType:    s.inType,
-			prevTypeAngle: s.typeAngleDepth,
-			prevTypeBody:  s.typeBody,
-			ternaryDepth:  s.ternaryDepth,
-			prevStmtStart: s.stmtStart,
-			inParenOfType: s.inType,
-		})
+		s.push(bracketFrame{open: '(', pos: tok.start, parenHead: parenHead, inParenOfType: s.inType})
 		s.ternaryDepth = 0
 		if !s.inType {
 			s.typeAngleDepth = 0
@@ -1563,41 +1495,23 @@ func (s *tsScanner) advanceState(tok tsToken) {
 
 	case tokRParen:
 		if len(s.stack) > 0 && s.stack[len(s.stack)-1].open == '(' {
-			frame := s.stack[len(s.stack)-1]
-			s.stack = s.stack[:len(s.stack)-1]
-			s.regexAllowed = frame.parenHead
-			s.inType = frame.prevInType
-			s.typeAngleDepth = frame.prevTypeAngle
-			s.typeBody = frame.prevTypeBody
-			s.ternaryDepth = frame.ternaryDepth
-			s.stmtStart = frame.parenHead
+			parenHead := s.pop().parenHead
+			s.regexAllowed = parenHead
+			s.stmtStart = parenHead
 		} else {
 			s.regexAllowed = false
 			s.stmtStart = false
 		}
 
 	case tokLBracket:
-		s.stack = append(s.stack, bracketFrame{
-			open:          '[',
-			pos:           tok.start,
-			prevInType:    s.inType,
-			prevTypeAngle: s.typeAngleDepth,
-			prevTypeBody:  s.typeBody,
-			ternaryDepth:  s.ternaryDepth,
-			prevStmtStart: s.stmtStart,
-		})
+		s.push(bracketFrame{open: '[', pos: tok.start})
 		s.ternaryDepth = 0
 		s.regexAllowed = true
 		s.stmtStart = false
 
 	case tokRBracket:
 		if len(s.stack) > 0 && s.stack[len(s.stack)-1].open == '[' {
-			frame := s.stack[len(s.stack)-1]
-			s.stack = s.stack[:len(s.stack)-1]
-			s.inType = frame.prevInType
-			s.typeAngleDepth = frame.prevTypeAngle
-			s.typeBody = frame.prevTypeBody
-			s.ternaryDepth = frame.ternaryDepth
+			s.pop()
 			s.stmtStart = false
 		}
 		s.regexAllowed = false
@@ -1617,18 +1531,7 @@ func (s *tsScanner) advanceState(tok tsToken) {
 			isTypeBody = false
 			braceBlock = true
 		}
-		s.stack = append(s.stack, bracketFrame{
-			open:           '{',
-			pos:            tok.start,
-			braceBlock:     braceBlock,
-			prevInType:     s.inType,
-			prevTypeAngle:  s.typeAngleDepth,
-			prevTypeBody:   s.typeBody,
-			ternaryDepth:   s.ternaryDepth,
-			prevStmtStart:  s.stmtStart,
-			typeBody:       isTypeBody,
-			braceClassBody: isClassBody,
-		})
+		s.push(bracketFrame{open: '{', pos: tok.start, braceBlock: braceBlock, typeBody: isTypeBody, braceClassBody: isClassBody})
 		s.classHead = false
 		s.typeHead = false
 		s.ternaryDepth = 0
@@ -1640,13 +1543,8 @@ func (s *tsScanner) advanceState(tok tsToken) {
 
 	case tokRBrace:
 		if len(s.stack) > 0 && s.stack[len(s.stack)-1].open == '{' {
-			frame := s.stack[len(s.stack)-1]
-			s.stack = s.stack[:len(s.stack)-1]
+			frame := s.pop()
 			s.regexAllowed = frame.braceBlock
-			s.inType = frame.prevInType
-			s.typeAngleDepth = frame.prevTypeAngle
-			s.typeBody = frame.prevTypeBody
-			s.ternaryDepth = frame.ternaryDepth
 			s.stmtStart = frame.braceBlock || frame.braceClassBody
 		} else {
 			s.regexAllowed = false
@@ -1846,7 +1744,7 @@ func (s *tsScanner) looksLikeTypeAlias(afterType int) bool {
 }
 
 func (s *tsScanner) looksLikeGenericCallTypeArgs(afterLT int) bool {
-	tmp := tsScanner{src: s.src, pos: afterLT, inType: true, typeAngleDepth: 1, trialDepth: 1}
+	tmp := tsScanner{tsState: tsState{pos: afterLT, inType: true, typeAngleDepth: 1}, src: s.src, trialDepth: 1}
 	angleDepth := 1
 	bracketDepth := 0
 	for angleDepth > 0 {
@@ -1917,10 +1815,6 @@ func isStatementStartKeyword(src []byte, tok tsToken) bool {
 	return false
 }
 
-func isHexDigit(c byte) bool {
-	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
-}
-
 func hexVal(c byte) (rune, bool) {
 	switch {
 	case c >= '0' && c <= '9':
@@ -1932,20 +1826,6 @@ func hexVal(c byte) (rune, bool) {
 	default:
 		return 0, false
 	}
-}
-
-func decodeStringLiteral(raw []byte) string {
-	if len(raw) < 2 {
-		return ""
-	}
-	return decodeJSStringBody(raw[1:len(raw)-1], false)
-}
-
-func decodeTemplateLiteral(raw []byte) string {
-	if len(raw) < 2 {
-		return ""
-	}
-	return decodeJSStringBody(raw[1:len(raw)-1], true)
 }
 
 func decodeJSStringBody(body []byte, isTemplate bool) string {
@@ -1999,37 +1879,17 @@ func decodeJSStringBody(body []byte, isTemplate bool) string {
 			b.WriteByte('\v')
 		case '0':
 			if !isTemplate && i < n && body[i] >= '0' && body[i] <= '7' {
-				v := 0
-				for range 2 {
-					if i >= n || body[i] < '0' || body[i] > '7' {
-						break
-					}
-					nv := v*8 + int(body[i]-'0')
-					if nv > 255 {
-						break
-					}
-					v = nv
-					i++
-				}
-				b.WriteRune(rune(v))
+				var r rune
+				r, i = legacyOctal(body, i, 0)
+				b.WriteRune(r)
 			} else {
 				b.WriteByte(0)
 			}
 		case '1', '2', '3', '4', '5', '6', '7':
 			if !isTemplate {
-				v := int(esc - '0')
-				for range 2 {
-					if i >= n || body[i] < '0' || body[i] > '7' {
-						break
-					}
-					nv := v*8 + int(body[i]-'0')
-					if nv > 255 {
-						break
-					}
-					v = nv
-					i++
-				}
-				b.WriteRune(rune(v))
+				var r rune
+				r, i = legacyOctal(body, i, int(esc-'0'))
+				b.WriteRune(r)
 			} else {
 				b.WriteByte(esc)
 			}
@@ -2085,6 +1945,24 @@ func decodeJSStringBody(body []byte, isTemplate bool) string {
 		}
 	}
 	return b.String()
+}
+
+// legacyOctal reads the rest of a legacy octal escape whose digits so far have the value v: up to
+// two more octal digits from body[i], while the value stays at most 255. It returns the escape's
+// rune and the index after its last digit.
+func legacyOctal(body []byte, i, v int) (rune, int) {
+	for range 2 {
+		if i >= len(body) || body[i] < '0' || body[i] > '7' {
+			break
+		}
+		nv := v*8 + int(body[i]-'0')
+		if nv > 255 {
+			break
+		}
+		v = nv
+		i++
+	}
+	return rune(v), i
 }
 
 func parseHex4(b []byte) (rune, bool) {

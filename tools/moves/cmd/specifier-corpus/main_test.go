@@ -2,16 +2,12 @@ package main
 
 import (
 	"bytes"
-	"errors"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
-	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
 func runCLI(stdin string, args ...string) (int, string, string) {
@@ -183,9 +179,7 @@ func TestList(t *testing.T) {
 		if err := os.Symlink("a.ts", filepath.Join(dir, "src/x.ts")); err != nil {
 			t.Fatal(err)
 		}
-		testrepo.Git(t, dir, "add", "src/x.ts")
-		testrepo.Git(t, dir, "commit", "-q", "--no-verify", "-m", "add symlink")
-		head := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		head := testrepo.Commit(t, dir, nil, nil, "add symlink")
 
 		prFile := writePRs(t)
 		code, stdout, stderr := runCLI("", "list", "-C", dir, "--head", head, "--pull-requests", prFile)
@@ -311,72 +305,6 @@ func TestList(t *testing.T) {
 		}
 		if !strings.Contains(stderr, "888") {
 			t.Errorf("stderr must name pull request 888, got:\n%s", stderr)
-		}
-	})
-}
-
-func TestScanSpecifiersRefusalsAndEscapes(t *testing.T) {
-	const head = "import { foo } from \"./ui/foo\";\nfoo;\n"
-	unscanned := []struct {
-		name, src string
-	}{
-		{"block_comment", head + "/* a comment with no end"},
-		{"single_string", head + "const s = 'a string a line break ends\nfoo;\n"},
-		{"double_string", head + "const s = \"a string a line break ends\nfoo;\n"},
-		{"template", head + "const t = `a template with no end"},
-		{"template_substitution", head + "const t = `a ${foo"},
-		{"open_bracket", head + "function f() { return foo;"},
-	}
-	line3Re := regexp.MustCompile(`(?i)\bline 3\b|:3\b`)
-	for _, tc := range unscanned {
-		t.Run("unscanned/"+tc.name, func(t *testing.T) {
-			_, err := transform.ScanSpecifiers("src/bad.ts", []byte(tc.src))
-			var refusal *refuse.Refusal
-			if !errors.As(err, &refusal) {
-				t.Fatalf("ScanSpecifiers = %v, want *refuse.Refusal", err)
-			}
-			if refusal.Kind != "unscanned-module" {
-				t.Errorf("Kind = %q, want unscanned-module", refusal.Kind)
-			}
-			if refusal.Subject != refuse.Path("src/bad.ts") {
-				t.Errorf("Subject = %q, want %q", refusal.Subject, refuse.Path("src/bad.ts"))
-			}
-			if !line3Re.MatchString(refusal.Reason) {
-				t.Errorf("Reason %q does not name line 3", refusal.Reason)
-			}
-			if strings.TrimSpace(refusal.Next) == "" {
-				t.Errorf("Next must be non-empty")
-			}
-		})
-	}
-
-	t.Run("decoded escapes", func(t *testing.T) {
-		src := "import \"../shell/rov\\x69ng\";\n" +
-			"import \"../shell/rov\\u0069ng\";\n" +
-			"import \"../shell/rov\\u{69}ng\";\n" +
-			"import \".\\\n/line-cont\";\n" +
-			"const r = require(`../shell/roving`);\n"
-		specs, err := transform.ScanSpecifiers("src/a.ts", []byte(src))
-		if err != nil {
-			t.Fatalf("ScanSpecifiers error: %v", err)
-		}
-		wantVals := []string{
-			"../shell/roving",
-			"../shell/roving",
-			"../shell/roving",
-			"./line-cont",
-			"../shell/roving",
-		}
-		if len(specs) != len(wantVals) {
-			t.Fatalf("got %d specs, want %d: %+v", len(specs), len(wantVals), specs)
-		}
-		for i, want := range wantVals {
-			if specs[i].Value != want {
-				t.Errorf("specs[%d].Value = %q, want %q", i, specs[i].Value, want)
-			}
-		}
-		if specs[4].Quote != '`' || specs[4].Form != "require" {
-			t.Errorf("specs[4] = %+v, want backtick require", specs[4])
 		}
 	})
 }

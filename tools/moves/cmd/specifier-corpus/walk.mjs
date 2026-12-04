@@ -73,7 +73,7 @@ function walkFile(set, commit, filePath, contentBuf, lines) {
     filePath,
     text,
     ts.ScriptTarget.Latest,
-    true,
+    false,
     scriptKindFor(filePath)
   );
 

@@ -9,6 +9,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -16,23 +17,22 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
 //go:embed walk.mjs
 var walkScript []byte
-
-var tsSuffixes = []string{".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"}
 
 var setBTrees = []string{
 	"packages/dispatch",
@@ -56,24 +56,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 	return runDefault(args, stdin, stdout, stderr)
-}
-
-func isTSPath(p string) bool {
-	for _, s := range tsSuffixes {
-		if strings.HasSuffix(p, s) {
-			return true
-		}
-	}
-	return false
-}
-
-func inSetBTree(p string) bool {
-	for _, dir := range setBTrees {
-		if strings.HasPrefix(p, dir+"/") {
-			return true
-		}
-	}
-	return false
 }
 
 func runList(args []string, stdout, stderr io.Writer) int {
@@ -104,7 +86,6 @@ func runList(args []string, stdout, stderr io.Writer) int {
 	}
 
 	var out bytes.Buffer
-	seen := map[fileKey]bool{}
 
 	// Set (a): every non-symlink blob of head's tree with one of R1's eight suffixes.
 	headEntries, err := r.LsTree(ctx, headOID)
@@ -113,12 +94,7 @@ func runList(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	for _, e := range headEntries {
-		if e.Type != "blob" || e.Mode == "120000" || !isTSPath(e.Path) {
-			continue
-		}
-		k := fileKey{set: "a", commit: headOID, path: e.Path}
-		if !seen[k] {
-			seen[k] = true
+		if transform.SpecifierFile(e) {
 			_, _ = fmt.Fprintf(&out, "a\t%s\t%s\n", headOID, e.Path)
 		}
 	}
@@ -130,7 +106,7 @@ func runList(args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintf(stderr, "specifier-corpus list: read %s: %v\n", *prFile, err)
 			return 2
 		}
-		treeCache := map[string]map[string]gitx.Entry{}
+		seen := map[fileKey]bool{}
 		sc := bufio.NewScanner(bytes.NewReader(rawPRs))
 		lineNo := 0
 		for sc.Scan() {
@@ -165,25 +141,23 @@ func runList(args []string, stdout, stderr io.Writer) int {
 				_, _ = fmt.Fprintf(stderr, "specifier-corpus list: pull request %s: diff %s..%s: %v\n", prNum, mergeBase, hOID, err)
 				return 1
 			}
+			changed = slices.DeleteFunc(changed, func(p string) bool {
+				return !manifest.MatchAny(setBTrees, p) || !transform.HasSpecifierSuffix(p)
+			})
 			if len(changed) == 0 {
 				continue
 			}
-			byPath, ok := treeCache[hOID]
-			if !ok {
-				entries, err := r.LsTree(ctx, hOID)
-				if err != nil {
-					_, _ = fmt.Fprintf(stderr, "specifier-corpus list: pull request %s: ls-tree %s: %v\n", prNum, hOID, err)
-					return 1
-				}
-				byPath = make(map[string]gitx.Entry, len(entries))
-				for _, e := range entries {
-					byPath[e.Path] = e
-				}
-				treeCache[hOID] = byPath
+			entries, err := r.LsTree(ctx, hOID)
+			if err != nil {
+				_, _ = fmt.Fprintf(stderr, "specifier-corpus list: pull request %s: ls-tree %s: %v\n", prNum, hOID, err)
+				return 1
+			}
+			byPath := make(map[string]gitx.Entry, len(entries))
+			for _, e := range entries {
+				byPath[e.Path] = e
 			}
 			for _, p := range changed {
-				e, exists := byPath[p]
-				if !exists || e.Type != "blob" || e.Mode == "120000" || !inSetBTree(p) || !isTSPath(p) {
+				if e, exists := byPath[p]; !exists || !transform.SpecifierFile(e) {
 					continue
 				}
 				k := fileKey{set: "b", commit: hOID, path: p}
@@ -327,14 +301,18 @@ func readBlobsBatch(ctx context.Context, r *gitx.Repo, items []listItem) (map[st
 		return nil, fmt.Errorf("UNKNOWN: git cat-file --batch failed: %w", err)
 	}
 
+	// Each blob is sliced out of out. A short read fails as bufio and io.ReadFull fail: io.EOF
+	// where nothing is left, io.ErrUnexpectedEOF where a blob's content is cut short.
 	blobs := make(map[string][]byte, len(specs))
-	reader := bufio.NewReader(bytes.NewReader(out))
+	pos := 0
 	for _, se := range specs {
-		header, err := reader.ReadString('\n')
-		if err != nil {
+		nl := bytes.IndexByte(out[pos:], '\n')
+		if nl < 0 {
 			return nil, fmt.Errorf("UNKNOWN: line %d (%s\t%s\t%s): git cat-file --batch ended early: %v",
-				se.item.line, se.item.set, se.item.commit, se.item.path, err)
+				se.item.line, se.item.set, se.item.commit, se.item.path, io.EOF)
 		}
+		header := string(out[pos : pos+nl+1])
+		pos += nl + 1
 		fields := strings.Fields(header)
 		if len(fields) != 3 || fields[1] != "blob" {
 			return nil, fmt.Errorf("UNKNOWN: line %d (%s\t%s\t%s): missing or non-blob object (%s)",
@@ -345,15 +323,21 @@ func readBlobsBatch(ctx context.Context, r *gitx.Repo, items []listItem) (map[st
 			return nil, fmt.Errorf("UNKNOWN: line %d (%s\t%s\t%s): invalid blob size (%s)",
 				se.item.line, se.item.set, se.item.commit, se.item.path, strings.TrimSpace(header))
 		}
-		content := make([]byte, size)
-		if _, err := io.ReadFull(reader, content); err != nil {
+		if left := len(out) - pos; left < size {
+			short := io.ErrUnexpectedEOF
+			if left == 0 {
+				short = io.EOF
+			}
 			return nil, fmt.Errorf("UNKNOWN: line %d (%s\t%s\t%s): read blob content: %v",
-				se.item.line, se.item.set, se.item.commit, se.item.path, err)
+				se.item.line, se.item.set, se.item.commit, se.item.path, short)
 		}
-		if _, err := reader.Discard(1); err != nil {
+		content := out[pos : pos+size : pos+size]
+		pos += size
+		if pos == len(out) {
 			return nil, fmt.Errorf("UNKNOWN: line %d (%s\t%s\t%s): read trailing newline: %v",
-				se.item.line, se.item.set, se.item.commit, se.item.path, err)
+				se.item.line, se.item.set, se.item.commit, se.item.path, io.EOF)
 		}
+		pos++
 		blobs[se.spec] = content
 	}
 	return blobs, nil
@@ -580,17 +564,8 @@ func readJSONL(p string) (map[fileKey]*fileRecords, int, error) {
 }
 
 func sortSpecs(s []specKey) {
-	sort.Slice(s, func(i, j int) bool {
-		if s[i].Start != s[j].Start {
-			return s[i].Start < s[j].Start
-		}
-		if s[i].End != s[j].End {
-			return s[i].End < s[j].End
-		}
-		if s[i].Form != s[j].Form {
-			return s[i].Form < s[j].Form
-		}
-		return s[i].Text < s[j].Text
+	slices.SortFunc(s, func(a, b specKey) int {
+		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(a.End, b.End), strings.Compare(a.Form, b.Form), strings.Compare(a.Text, b.Text))
 	})
 }
 
@@ -613,18 +588,8 @@ func compareFiles(scannerPath, tsPath string, knownSetCounts map[string]int, std
 	for k := range tsMap {
 		allKeysMap[k] = true
 	}
-	allKeys := make([]fileKey, 0, len(allKeysMap))
-	for k := range allKeysMap {
-		allKeys = append(allKeys, k)
-	}
-	sort.Slice(allKeys, func(i, j int) bool {
-		if allKeys[i].set != allKeys[j].set {
-			return allKeys[i].set < allKeys[j].set
-		}
-		if allKeys[i].commit != allKeys[j].commit {
-			return allKeys[i].commit < allKeys[j].commit
-		}
-		return allKeys[i].path < allKeys[j].path
+	allKeys := slices.SortedFunc(maps.Keys(allKeysMap), func(a, b fileKey) int {
+		return cmp.Or(strings.Compare(a.set, b.set), strings.Compare(a.commit, b.commit), strings.Compare(a.path, b.path))
 	})
 
 	setCounts := knownSetCounts
@@ -647,7 +612,7 @@ func compareFiles(scannerPath, tsPath string, knownSetCounts map[string]int, std
 			extraSets = append(extraSets, s)
 		}
 	}
-	sort.Strings(extraSets)
+	slices.Sort(extraSets)
 	for _, s := range extraSets {
 		_, _ = fmt.Fprintf(stdout, "files (%s): %d\n", s, setCounts[s])
 	}

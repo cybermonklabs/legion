@@ -316,8 +316,8 @@ func TestRenameTypeScript(t *testing.T) {
 	}
 }
 
-// Inventory 1: one row per form of R1, each an importer under web/src/features/inbox/ of the
-// moved roving.ts, rewritten in its own form.
+// R1: one row per form, each an importer under web/src/features/inbox/ of the moved roving.ts,
+// rewritten in its own form.
 func tsForms() []tsRow {
 	return []tsRow{
 		tsImporter("forms/static_import", tsPane,
@@ -403,8 +403,8 @@ func tsQuotes() []tsRow {
 	}
 }
 
-// Inventory 2: an importer of each of R1's eight suffixes that reads selects is read and
-// rewritten; a .css and a .md file holding the same text are not read.
+// R1: an importer of each of the eight suffixes that reads selects is read and rewritten; a .css
+// and a .md file holding the same text are not read.
 func tsSuffixes() []tsRow {
 	var rows []tsRow
 	for _, suffix := range []string{".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"} {
@@ -871,7 +871,7 @@ func TestRenameTypeScriptResolution(t *testing.T) {
 	}
 }
 
-// tsCandidate is a row of Inventory 3: the tree holds only the candidate file and src/main.ts,
+// tsCandidate is a row of R2's candidates: the tree holds only the candidate file and src/main.ts,
 // which imports it as specifier; the move takes the candidate into src/moved/ under its own name,
 // and main.ts must hold moved, in the specifier's own form.
 func tsCandidate(name, candidate, specifier, moved string) tsRow {
@@ -1174,8 +1174,8 @@ func tsMissing() []tsRow {
 	}}
 }
 
-// Inventory 4: a file the scanner cannot read to its end is refused with unscanned-module, which
-// names the file and the line, 3 in each row; rows 1 to 6 name the moved foo.ts first.
+// A file the scanner cannot read to its end is refused with unscanned-module, which names the file
+// and the line, 3 in each row; rows 1 to 6 name the moved foo.ts first.
 func tsUnscanned() []tsRow {
 	const head = `import { foo } from "./ui/foo";` + "\nfoo;\n"
 	plain := tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts")
