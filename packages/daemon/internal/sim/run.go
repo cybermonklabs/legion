@@ -661,7 +661,7 @@ func (r *run) placed(ev event) bool {
 // pass runs one admission pass: the rule is given the cap and the P0 bound in force, the issues
 // holding a slot and the line of issues that wait for one, in the priority rule's order, and
 // the run does what it answers, releases first. A down span of the daemon holds the pass whole,
-// so it holds every start the pass would make (assumption 18). The piece of work whose end a
+// so it holds every start the pass would make (assumption 19). The piece of work whose end a
 // rule held and holds no longer ends first, so that the pass reads where its issue stands now
 // (endHeldPieces).
 //
@@ -1058,7 +1058,7 @@ func (r *run) nextPiece(iss *issueRun) {
 
 // stopWork stops the work of each issue that waits on something the rule stops the phase for:
 // what is left of the work starts again from where it stopped when the issue comes back
-// (assumption 19). Under the daemon's own rule that is a wait on open children alone, which
+// (assumption 20). Under the daemon's own rule that is a wait on open children alone, which
 // moves the parent out of its phase; the work of an issue that waits on a link or on a person
 // goes on. A hold and a design gate hold a start alone, whatever the rule says, so neither
 // stops work under way.

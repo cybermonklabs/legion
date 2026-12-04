@@ -223,6 +223,41 @@ The first starts waited 0 and 60 minutes, whose median is 30 and whose 90th perc
 ACME-1's own recorded loop is one round of a quarter of an hour, from the move at 10:30 to its return into testing at 10:45.
 The record shows ACME-1 holding its slot to the window's end with no turn after 11:00, which is one issue of work left, two slot-hours in a turn and three with none, and five hours in flight with a maximum of two.
 
+## conflict-moved-past-a-push
+
+ACME-1 holds the cap's one slot with an hour of implementing from 10:00, and ACME-2's record is the four half-hour segments of a conflict loop from 10:00, with a read at 10:50 that GitHub answered conflicting against the commit `b0000001`.
+ACME-2's pull request stands on the head `h0000002` from 10:00, and its implementer pushes `h0000003` at 11:20, inside the rework the conflict caused; the base branch takes the commit `b0000002` at 11:30, which changes a path both heads change.
+git's verdict of `h0000002` against `b0000002` is a conflict, and of `h0000003` against it a clean merge, which is why the record's own work ends at 12:00.
+The run takes `main+cap=1`, so ACME-2 starts only at 11:00, and its read moves with its work to 11:50, past the push at 11:20.
+By then the base branch stands at `b0000002`, which is not the commit the record's read was against, so the run asks git rather than keeping the record's answer.
+The head it asks of is the read's own, `h0000002`, and not `h0000003`, which is the head the record shows at 11:50: only the base follows the run's clock.
+git's answer is a conflict, and the work the issue stands to run already holds that conflict's loop, so nothing is added: ACME-2 reworks from 12:00 to 12:30, returns into testing to 13:00 and is done there.
+Had the run read the head the record shows at its own moment, git's verdict of `h0000003` would have been clean, the loop would have been dropped and ACME-2 would have been done at 12:00 with no round.
+Two issues reach done; the hours in flight are 1 for ACME-1 and 2 for ACME-2, so `inFlight.hours` is 3 and the average is 0.75, and they never stand in flight together, so the maximum is 1.
+Both hold a slot with a worker in a turn throughout, so `slotHours.inTurn` is 3.
+The first starts waited 0 and 60 minutes, whose median is 30 and whose 90th percentile is 60.
+The conflict's round runs from the move at 12:00 to the return into testing at 12:30, so `loops[conflict]` is one round of half an hour.
+The record ran under the cap of two: both issues started at 10:00, so its hours in flight are the same 3 with a maximum of 2, its slot-hours in a turn are 3, and its own conflict round, from 11:00 to 11:30, is one round of half an hour.
+
+## conflict-reads-built
+
+The log of this window holds no read of a pull request's merge state, as the log of every window recorded before the daemon's line for it does, so its reader built one read at the end of each stretch of work in which a head could conflict with its base.
+ACME-1 holds the cap's one slot with an hour of implementing from 10:00.
+ACME-2 implements from 10:00 to 10:30 and tests to 11:00, where a conflict sends it back to implementing; its implementer's turn starts a quarter of an hour later, implementing from 11:15 to 11:45, and it tests again to 12:15 and leaves there.
+Its pull request 20 stands on the head `h0000002` from 10:00; the base branch holds `b0000001`, the head's merge base, and takes `b0000002` at 11:30, which changes a path the head does not.
+ACME-2 works two stretches past implementing: the first opened when it entered testing at 10:30 and the conflict ended it at 11:00, and the second opened at 11:45 and the move to done ended it at 12:15.
+So the reader built two reads of 20's head, each marked as one it built: at 11:00 against `b0000001`, answered conflicting, since that stretch ended in a conflict, and at 12:15 against `b0000002`, answered mergeable.
+The run takes `main+cap=1`, so ACME-2 starts at 11:00 and its work moves an hour: implementing 11:00 to 11:30 and testing 11:30 to 12:00.
+The first built read stands at the move that ended its stretch, so it falls at 12:00, between two pieces of the issue's work, and the base stands at `b0000002` there, which the record's read was not against, so git decides.
+The head changes `a.go` and `b0000002` changes `b.go`, so no commit the base took since the head's merge base touches the head and git's merge is clean.
+A clean answer drops the loop the record held: the send-back, the rework and the segment the issue returned in are no work of the run, so `loops[conflict]` is 0 and ACME-2 is done at 12:00.
+The second built read stands inside the work that drop took away, so the run never reaches it: of the two reads the reader built, the run answers one, and it counts that one apart from the reads the daemon's log holds, of which this window has none.
+Two issues reach done; each is in flight for an hour, so `inFlight.hours` is 2, the maximum is 1 and the average is 0.5, and both hold their slots in a turn throughout.
+The first starts waited 0 and 60 minutes, whose median is 30 and whose 90th percentile is 60.
+The record ran under the cap of two: ACME-1 is in flight for an hour and ACME-2 from 10:00 to 12:15, so its hours in flight are 3.25 with a maximum of 2 and an average of 0.8125.
+ACME-2 holds its slot through the whole of that stretch and runs a turn for two hours of it, so the record's slot-hours are 3 in a turn and the quarter hour from 11:00 to 11:15 is a slot held with no turn.
+Its conflict round runs from the move at 11:00 to its return into testing at 11:45, so the record's `loops[conflict]` is one round of three quarters of an hour, and the start at 11:15 waited the quarter hour the turn took to begin, so the record's later starts of 0, 15 and 0 minutes give a median of 0 and a 90th percentile of 15.
+
 ## conflict-two-heads
 
 ACME-1 and ACME-2 each implement for half an hour from 10:00 and merge for twenty minutes; their pull requests 10 and 20 enter the queue at 10:40 and 10:45, and git's verdict of merging their two heads is a conflict.
@@ -238,11 +273,35 @@ Under `merge-window+build=2` the window asks git's verdict before it lets a pull
 Its stay is again ten minutes and 23.5 seconds, measured from the entry the window delayed, so the queue's medians do not move; what moves is ACME-2's time in flight, 1 hour 47 seconds, which takes `inFlight.hours` to 1.8529166666666668 and its wait for a slot to 0.18625 hours in all.
 The record shows each stay as ten minutes and each issue done when its own pull request merged, so its hours in flight are 1.75 and its wait for a slot is the five minutes ACME-2 stood with no turn.
 
+## conflict-no-path-in-common
+
+ACME-1 and ACME-2 each implement for half an hour from 10:00 and merge for twenty minutes; their pull requests 10 and 20 enter the queue at 10:40 and 10:45, as in `conflict-two-heads`, and 10's head changes `a.go` while 20's changes `b.go`.
+The window holds no verdict of that pair: the collection merges two heads that share a path and reads the paths of the rest, so a pair with no path in common is one git never had to merge.
+ACME-3 holds a third slot with four ten-minute segments from 10:00 — implementing, testing, a conflict back to implementing at 10:20, and testing again from 10:30 — and is done at 10:40; it has no pull request of its own.
+That is the window's one recorded stretch and it conflicted, so the model fitted on the window's own record gives a chance of one: a question sent to the model would be answered a conflict.
+Under `github-queue+build=2` the queue asks no question of the pair: 10's group runs from 10:40:10 to 10:50:10 and it merges at 10:50:23.5, and 20's runs from 10:45:10 on the group of 10 ahead of it, passes at 10:55:10 and merges at 10:55:23.5.
+Under `merge-window+build=2` the window does ask, at 10:45, where 10 stands in the queue, which makes it ready, and ranks above 20: git read the paths of both heads and they change no path in common, so merging the one adds no conflict to the other and 20 goes in at its own moment.
+The two runs therefore give the same measures, which is the window's point: had the question fallen to the model, its chance of one would have held 20 out until 10 merged, as in `conflict-two-heads`.
+Three issues reach done: ACME-1 at 10:50:23.5, ACME-2 at 10:55:23.5 and ACME-3 at 10:40.
+The hours in flight are 50 minutes 23.5 seconds, 55 minutes 23.5 seconds and 40 minutes, so `inFlight.hours` is 2.4297222222222224 and the average is 0.6074305555555556; all three stand in flight from 10:00 to 10:40, so the maximum is 3.
+ACME-1 and ACME-2 each hold a slot in a turn for their half hour of implementing and ACME-3 for its forty minutes, so `slotHours.inTurn` is 1.6666666666666665.
+ACME-1 and ACME-2 each stand past their review with no slot from 10:30 to their done, 0.7630555555555556 hours in all, and each runs no turn and holds no slot from 10:50 to its done, 0.09638888888888889 hours of waiting for a slot, all of it with a pod.
+ACME-3's slot comes back at 10:40, before either of the others begins to wait, so no pair of a holder and a waiter ever stands and `priorityTaken` is 0 in every order.
+Its conflict round runs from the move at 10:20 to its return into testing at 10:30, so `loops[conflict]` is one round of 0.16666666666666666 hours.
+The record shows each stay as ten minutes and each issue done when its own pull request merged: 2.4166666666666665 hours in flight with a maximum of 3, the same slot-hours in a turn, 0.75 hours past the review with no slot, and the five minutes ACME-2 stood with no turn.
+
 ## merge-window
 
-ACME-1 implements for half an hour from 10:00 and merges to 11:20; a person approved its head at 10:35 and its pull request 10 enters the queue at 11:10.
-ACME-2 implements for half an hour from 10:00 and merges to 10:50; its pull request 20 asks to enter at 10:45, and git's verdict of merging the two heads is a conflict.
-At 10:45 the merge window reads 10 as ready, since an approval stands on its head, and above 20 in the delivery order, so it holds 20 out although 10 stands in no queue yet.
+The record of this window ran under a cap of one.
+ACME-1, at P1 and board rank `a0`, takes that slot at 10:00, implements for half an hour and merges to 11:20; a person approved its head `h0000001` at 10:35, and its pull request 10 enters the queue at 11:10 and merges at 11:20.
+ACME-2, at P1 and board rank `a1`, reaches the line at 10:00 and waits for the slot ACME-1 gives back at 10:30, when its merging begins; it implements 10:30 to 11:00 and merges to 11:20.
+Its pull request 20 is opened at 10:35 on the head `h0000002`, its implementer pushes `h0000004` at 11:10, and 20 asks to enter the queue at 11:15 and merges at 11:25.
+git's verdict of merging 10's head with 20's later head `h0000004` is a conflict, and with its earlier head `h0000002` a clean merge.
+The run takes `main+cap=2`, so both start at 10:00 and ACME-2's work moves half an hour earlier than the record: implementing 10:00 to 10:30 and merging 10:30 to 10:50, with ACME-1's work the record's own.
+20 asks to enter a quarter of an hour into its merging, where the record put it a quarter of an hour into its own, so its entry falls at 10:45.
+At 10:45 the merge window reads 10 as ready, since an approval stands on its head, and above 20 in the delivery order, so it asks git's verdict of the two heads although 10 stands in no queue yet.
+Each head is the one that pull request's own work has reached: ACME-2's work stands at 11:15 of the record, which is past the push of `h0000004` at 11:10, so 20's head is `h0000004` and not `h0000002`, the head the record shows at the run's own moment of 10:45.
+That pair is a conflict, so 20 is held out; had the run read the head of the run's own moment, git's merge of `h0000001` with `h0000002` is clean and 20 would have gone in at 10:45.
 10 enters at 11:10, its group runs from 11:10:10 to 11:20:10 and it merges at 11:20:23.5, which ends ACME-1 and lets 20 in.
 20's group runs from 11:20:33.5 to 11:30:33.5 and it merges at 11:30:47, which ends ACME-2.
 Each stay is ten minutes and 23.5 seconds, so the merges' median and 90th percentile are 10.391666666666667 minutes.
@@ -250,7 +309,9 @@ The hours in flight are 1 hour 20 minutes 23.5 seconds and 1 hour 30 minutes 47 
 Each holds a slot in a turn for its half hour of implementing, so `slotHours.inTurn` is 1, and each stands past its review with no slot from 10:30 to its done, 1.8529166666666668 hours in all.
 ACME-1 runs no turn from 11:20 to 11:20:23.5 and ACME-2 from 10:50 to 11:30:47, which is 0.68625 hours of waiting for a slot, all of it with a pod.
 Both issues are P1 and reached the line at 10:00, so `urgent.P1.issues` is 2 and their times to done, 80.39166666666667 and 90.78333333333333 minutes, give a median of 85.5875 and a 90th percentile of 90.78333333333333.
-The record shows each pull request merging at the recorded time and each issue leaving then: 2.25 hours in flight, 1.25 past review with no slot, the five minutes ACME-2 stood with no turn, stays of ten minutes each, and times to done of 80 and 55 minutes, whose median is 67.5 and whose 90th percentile is 80.
+In the record ACME-1 is in flight from 10:00 to 11:20 and ACME-2 from 10:30 to 11:25, so its hours in flight are 2.25 with a maximum of 2; each holds a slot in a turn for its half hour of implementing, so its slot-hours in a turn are 1.
+ACME-1 stands past its review with no slot from 10:30 to 11:20 and ACME-2 from 11:00 to 11:25, 1.25 hours in all, and ACME-2 runs no turn and holds no slot for the five minutes from 11:20 to its leave, all of it with a pod.
+The record's stays are ten minutes each; ACME-2 waited half an hour in the line for its first start, so the record's first starts of 0 and 30 minutes give a median of 15 and a 90th percentile of 30, which are the waits for a slot of its two P1 issues too, and their times to done, 80 and 85 minutes, give a median of 82.5 and a 90th percentile of 85.
 
 ## board-rank-alone
 

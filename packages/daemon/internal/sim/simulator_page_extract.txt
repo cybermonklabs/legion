@@ -151,56 +151,63 @@ to: against the same work in the window beside it.
   If it is wrong, `queue`: The queue's waits are as long as the entries of other projects make them in the record.
   The reading that would test it: Read the share of each queue's entries that belong to other projects, over the window's own span.
 
-- **18.** The daemon's down spans happen at their recorded times, and no pass runs inside one.
+- **18.** The base takes its recorded merges at their recorded times under every rule, and a head holds what the record shows it held.
+  Evidence: The window holds each first-parent commit of the base branch with the moment GitHub merged it and each head of a pull request with the moment it was pushed, and the run reads each at the moment the work it stands for has reached (`window.Repository.BaseAt`, `window.PullRequest.HeadAt`).
+  If it is wrong, every measure: Doubtful, and the direction is unknown: a rule that moves many merges of the project's own pull requests changes what the base holds at each moment, and the run does not.
+  If it is wrong, `loops`: The rounds of the conflict loops are the ones the recorded base and the recorded heads make: a read is decided on the head it names, and two pull requests a rule puts in one queue or one merge window on the heads their work has reached (R2).
+  If it is wrong, `queue`: The queue's waits hold the base's merges at their recorded moments, whichever of its own pull requests a rule brings to the queue.
+  The reading that would test it: Read the moment each of a window's own merges entered the base against the moment the run's rule brings that pull request to the queue, over a window whose rules move many merges.
+
+- **19.** The daemon's down spans happen at their recorded times, and no pass runs inside one.
   Evidence: The log of a recorded window gives each boot and each stop of the daemon, and the reader holds the span between two of them as a down span (`window.Window.DownSpans`).
   If it is wrong, every measure: Sound for the record: work that arrives while the daemon is down waits for the next boot under every rule, so a run that passed then would start issues earlier than any daemon could.
   If it is wrong, `lineWait`: The waits in the admission line hold the down spans of the record under every rule.
   The reading that would test it: Read the daemon's boots and stops against the first start after each of them.
 
-- **19.** A phase a wait stopped starts again from where it stopped, with what is left of its work.
+- **20.** A phase a wait stopped starts again from where it stopped, with what is left of its work.
   Evidence: The daemon's own rule stops the phase of an issue that waits on its children and brings it back at the step its return takes; the record holds the work before and after the wait as one segment with the wait inside it.
   If it is wrong, every measure: If the work started again from the beginning, a rule that stops a phase for a wait would be charged the work twice, which disfavours it.
   If it is wrong, `loops`: A stopped phase counts no round of a send-back loop, since no move takes the work back.
   The reading that would test it: Read the work segments that hold a wait on children, before and after the wait, over a window recorded under a rule that stops the phase.
 
-- **20.** An issue with no priority of its own takes the priority Dispatch resolves for it, rebuilt from its ancestors' recorded events where Dispatch recorded none.
+- **21.** An issue with no priority of its own takes the priority Dispatch resolves for it, rebuilt from its ancestors' recorded events where Dispatch recorded none.
   Evidence: Dispatch began to record a resolved priority part way through the recorded windows; before that the reader walks each issue's parent chain, as Dispatch's own rule does (`window.ResolvedAt.Recorded`).
   If it is wrong, every measure: An issue counted at a priority it did not have starts outside the cap under a rule with the new P0 start, which favours that rule.
   If it is wrong, `urgent`: The wait of urgent work counts each such issue at the priority the walk gave it.
   If it is wrong, `priorityTaken`: The banded order of the line reads each such issue at that priority too.
   The reading that would test it: Read the resolved priorities Dispatch recorded against the ones the walk rebuilds, over a window recorded after Dispatch served them.
 
-- **21.** A queue removal's cause is the one the reader's classifier gives from GitHub's REST facts, where GitHub's own reason is not in the window.
+- **22.** A queue removal's cause is the one the reader's classifier gives from GitHub's REST facts, where GitHub's own reason is not in the window.
   Evidence: GitHub serves a removal's reason only over GraphQL, which is a read sent as a POST; the reader classifies each removal from the pull request's timeline and the window's merge group runs (`raw.ClassifyRemoval`).
   If it is wrong, every measure: A removal classified wrongly moves the cost of the queue between the causes, and none of it to or from any other measure.
   If it is wrong, `queue`: The removals by cause are the classifier's, and the output counts how many of them it named.
   The reading that would test it: Read the classifier's cause for each removal against GitHub's own reason, read once outside the collection.
 
-- **22.** A merge queue's settings are the ones its ruleset history gives, or those read at the collection where the history is refused.
+- **23.** A merge queue's settings are the ones its ruleset history gives, or those read at the collection where the history is refused.
   Evidence: GitHub refuses a ruleset's history to the review App's token, so a window whose history could not be read names its settings as taken, with the largest number of the queue's group runs in progress at once beside them.
   If it is wrong, every measure: Settings read later than the window move the queue's group size and build limit, which moves the queue's waits under every rule alike.
   If it is wrong, `queue`: The queue's waits and rebuilt groups rest on the settings the window names.
   The reading that would test it: Read the ruleset history of the window's span against the settings read at the collection.
 
-- **23.** Two heads whose path sets share no path merge clean.
+- **24.** Two heads whose path sets share no path merge clean.
   Evidence: The collection reads the paths each head changes, and git's own merge of two heads that change no path in common has nothing to conflict over.
   If it is wrong, every measure: A conflict between two heads that share no path would be missed, which favours a rule that brings more heads to one queue at once.
   If it is wrong, `loops`: The rounds of the conflict loops are understated by each such conflict.
   The reading that would test it: Read git's merge of each pair of heads of one queue that share no path, over a window's own pairs.
 
-- **24.** A pull request's checks are its Actions runs, and no check outside Actions holds its merge.
+- **25.** A pull request's checks are its Actions runs, and no check outside Actions holds its merge.
   Evidence: The collection reads each pull request's checks from the repository's Actions runs of its head, and the recorded windows' repositories run their required checks there.
   If it is wrong, every measure: A required check outside Actions would hold a merge that the run lets through, which favours every rule alike.
   If it is wrong, `queue`: The queue's waits hold only the Actions runs of each group.
   The reading that would test it: Read the required checks of the base branch's rules against the Actions runs the window holds.
 
-- **25.** A base commit enters the base branch at GitHub's merge time, which is the moment a head read after it meets it.
+- **26.** A base commit enters the base branch at GitHub's merge time, which is the moment a head read after it meets it.
   Evidence: The collection reads each first-parent commit of the base branch with the moment GitHub merged it, which is the only moment the record gives for a commit entering the base.
   If it is wrong, every measure: A commit read into the base late makes a conflict with it late, which moves the conflict loops of every rule alike.
   If it is wrong, `loops`: The rounds of the conflict loops move with the moment each base commit lands.
   The reading that would test it: Read each base commit's merge time against the first read of a head that meets it.
 
-- **26.** A work segment the window's edge cuts is unfinished there, and its length is the part of it the window holds.
+- **27.** A work segment the window's edge cuts is unfinished there, and its length is the part of it the window holds.
   Evidence: A window's collection ends at its own reach, so a segment that runs past the end has no end in the record (`window.WorkSegment.End`).
   If it is wrong, every measure: A cut segment is shorter than the work was, which understates the work of every rule alike at the window's edges.
   If it is wrong, `done`: An issue whose last segment the edge cuts is counted as work left and not as done.

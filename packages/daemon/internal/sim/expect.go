@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
@@ -146,7 +147,8 @@ func compareRuns(at string, first, again Scorecard) []string {
 // its rules with their parameters, its seeds, its scenario, the assumptions of R3 it rests on,
 // the count of each kind of conflict decision with the model the questions git could not answer
 // were drawn from, the reads its reader built counted apart from those the daemon's log held,
-// and the settings of each merge queue the window holds.
+// the recorded moment of the work each conflict decision stands for, and the settings of each
+// merge queue the window holds.
 func missingNames(w window.Window, report Report) []string {
 	var missing []string
 	if len(report.Picked) != len(Kinds) {
@@ -176,6 +178,12 @@ func missingNames(w window.Window, report Report) []string {
 	}
 	if reads := report.Conflicts.ReadsLogged + report.Conflicts.ReadsBuilt; reads != readDecisions(report.Conflicts) {
 		missing = append(missing, "count of the reads its reader built, apart from the logged reads")
+	}
+	for _, decision := range report.Conflicts.Decisions {
+		if decision.Recorded.IsZero() {
+			missing = append(missing, fmt.Sprintf("recorded moment of the conflict decision of %s %d at %s",
+				decision.Repo, decision.PullRequest, decision.At.Format(time.RFC3339)))
+		}
 	}
 	named := map[string]bool{}
 	for _, settings := range report.QueueSettings {

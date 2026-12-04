@@ -12,7 +12,7 @@
       "rule": "main"
     }
   ],
-  "caps": [{ "at": "2001-03-05T00:00:00Z", "cap": 2 }],
+  "caps": [{ "at": "2001-03-05T00:00:00Z", "cap": 1 }],
   "tickInterval": "1h0m0s",
   "paths": ["a.go", "b.go"],
   "pathSets": [[0], [0, 1]],
@@ -78,47 +78,47 @@
       "priority": [{ "at": "2001-03-05T10:00:00Z", "priority": "P1" }],
       "rank": [{ "at": "2001-03-05T10:00:00Z", "rank": "a1" }],
       "timeline": {
-        "slots": [{ "start": "2001-03-05T10:00:00Z", "end": "2001-03-05T10:30:00Z" }],
+        "slots": [{ "start": "2001-03-05T10:30:00Z", "end": "2001-03-05T11:00:00Z" }],
         "segments": [
           {
             "phase": "implementing",
             "role": "implementer",
-            "start": "2001-03-05T10:00:00Z",
-            "end": "2001-03-05T10:30:00Z",
+            "start": "2001-03-05T10:30:00Z",
+            "end": "2001-03-05T11:00:00Z",
             "endedBy": "move"
           },
           {
             "phase": "merging",
             "role": "merger",
-            "start": "2001-03-05T10:30:00Z",
-            "end": "2001-03-05T10:50:00Z",
+            "start": "2001-03-05T11:00:00Z",
+            "end": "2001-03-05T11:20:00Z",
             "endedBy": "move"
           }
         ],
         "turns": [
           {
             "role": "implementer",
-            "start": "2001-03-05T10:00:00Z",
-            "end": "2001-03-05T10:30:00Z",
+            "start": "2001-03-05T10:30:00Z",
+            "end": "2001-03-05T11:00:00Z",
             "endedBy": "ended"
           },
           {
             "role": "merger",
-            "start": "2001-03-05T10:30:00Z",
-            "end": "2001-03-05T10:50:00Z",
+            "start": "2001-03-05T11:00:00Z",
+            "end": "2001-03-05T11:20:00Z",
             "endedBy": "ended"
           }
         ],
         "moves": [
           {
-            "at": "2001-03-05T10:30:00Z",
+            "at": "2001-03-05T11:00:00Z",
             "from": "implementing",
             "to": "merging",
             "trigger": "review_passed"
           }
         ],
-        "pods": [{ "start": "2001-03-05T10:00:00Z", "end": "2001-03-05T10:55:00Z" }],
-        "leaves": [{ "at": "2001-03-05T10:55:00Z", "status": "done" }]
+        "pods": [{ "start": "2001-03-05T10:30:00Z", "end": "2001-03-05T11:25:00Z" }],
+        "leaves": [{ "at": "2001-03-05T11:25:00Z", "status": "done" }]
       }
     }
   },
@@ -161,8 +161,8 @@
           "base": "main",
           "baseSha": "b0000001",
           "headBranch": "gh-readonly-queue/main/pr-20-b0000001",
-          "start": "2001-03-05T10:45:00Z",
-          "end": "2001-03-05T10:55:00Z",
+          "start": "2001-03-05T11:15:00Z",
+          "end": "2001-03-05T11:25:00Z",
           "conclusion": "success"
         }
       ],
@@ -206,21 +206,28 @@
           "issue": "ACME-2",
           "state": "closed",
           "base": "main",
-          "created": "2001-03-05T10:25:00Z",
-          "merged": "2001-03-05T10:55:00Z",
+          "created": "2001-03-05T10:35:00Z",
+          "merged": "2001-03-05T11:25:00Z",
           "heads": [
             {
               "sha": "h0000002",
-              "at": "2001-03-05T10:25:00Z",
+              "at": "2001-03-05T10:35:00Z",
               "tip": "h0000002",
+              "mergeBase": "b0000001",
+              "pathSet": 1
+            },
+            {
+              "sha": "h0000004",
+              "at": "2001-03-05T11:10:00Z",
+              "tip": "h0000004",
               "mergeBase": "b0000001",
               "pathSet": 1
             }
           ],
           "queueStays": [
             {
-              "entered": "2001-03-05T10:45:00Z",
-              "exited": "2001-03-05T10:55:00Z",
+              "entered": "2001-03-05T11:15:00Z",
+              "exited": "2001-03-05T11:25:00Z",
               "exitCause": "merged",
               "exitCauseSource": "github",
               "merged": true
@@ -228,9 +235,10 @@
           ]
         }
       ],
-      "headShas": ["h0000001", "h0000002"],
+      "headShas": ["h0000001", "h0000002", "h0000004"],
       "pairVerdicts": [
-        { "pr1": 10, "head1": 0, "pr2": 20, "head2": 1, "conflict": true, "pathCount": 1 }
+        { "pr1": 10, "head1": 0, "pr2": 20, "head2": 2, "conflict": true, "pathCount": 1 },
+        { "pr1": 10, "head1": 0, "pr2": 20, "head2": 1 }
       ]
     }
   },
@@ -238,7 +246,7 @@
     "seeds": [1, 2],
     "runs": [
       {
-        "admission": "main",
+        "admission": "main+cap=2",
         "merge": "merge-window",
         "priority": "priority-first",
         "measures": {
@@ -278,8 +286,12 @@
       "queue[acme/repo-1].toMerge.medianMinutes": 10,
       "queue[acme/repo-1].toMerge.p90Minutes": 10,
       "urgent.P1.issues": 2,
-      "urgent.P1.done.medianMinutes": 67.5,
-      "urgent.P1.done.p90Minutes": 80
+      "lineWait.firstStart.medianMinutes": 15,
+      "lineWait.firstStart.p90Minutes": 30,
+      "urgent.P1.firstSlot.medianMinutes": 15,
+      "urgent.P1.firstSlot.p90Minutes": 30,
+      "urgent.P1.done.medianMinutes": 82.5,
+      "urgent.P1.done.p90Minutes": 85
     }
   }
 }

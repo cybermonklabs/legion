@@ -63,7 +63,7 @@ type Distribution struct {
 // QueueSettingsUsed is one stretch of the merge queue settings of one base branch of a
 // repository a run ran under, with the source the window gives them: "history", the ruleset's
 // own history, or "taken", the settings read at the collection where GitHub refused that
-// history (assumption 22).
+// history (assumption 23).
 type QueueSettingsUsed struct {
 	Repo             string             `json:"repo"`
 	Branch           string             `json:"branch,omitempty"`

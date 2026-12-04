@@ -25,8 +25,8 @@ type Direction struct {
 
 // Assumption is one assumption the simulator makes about a window under another rule.
 type Assumption struct {
-	// Number is the assumption's number: 1 to 17 are the list of the spec's Design, in its
-	// order, and 18 to 26 the ones the simulator adds of its own.
+	// Number is the assumption's number: 1 to 18 are the list of the spec's Design, in its
+	// order, and 19 to 27 the ones the simulator adds of its own.
 	Number int `json:"number"`
 	// Text is what the simulator assumes.
 	Text string `json:"text"`
@@ -41,7 +41,7 @@ type Assumption struct {
 	applies func(w window.Window) bool
 }
 
-// Assumptions is every assumption the simulator makes, by number, in order: the seventeen of
+// Assumptions is every assumption the simulator makes, by number, in order: the eighteen of
 // the spec's Design in its order, then the nine the simulator adds of its own. A run names the
 // ones its own window and rules rest on (AssumptionsOf).
 var Assumptions = []Assumption{
@@ -220,6 +220,18 @@ var Assumptions = []Assumption{
 	},
 	{
 		Number:   18,
+		Text:     "The base takes its recorded merges at their recorded times under every rule, and a head holds what the record shows it held.",
+		Evidence: "The window holds each first-parent commit of the base branch with the moment GitHub merged it and each head of a pull request with the moment it was pushed, and the run reads each at the moment the work it stands for has reached (window.Repository.BaseAt, window.PullRequest.HeadAt).",
+		Directions: []Direction{
+			{Measure: EveryMeasure, Moves: "Doubtful, and the direction is unknown: a rule that moves many merges of the project's own pull requests changes what the base holds at each moment, and the run does not."},
+			{Measure: "loops", Moves: "The rounds of the conflict loops are the ones the recorded base and the recorded heads make: a read is decided on the head it names, and two pull requests a rule puts in one queue or one merge window on the heads their work has reached (R2)."},
+			{Measure: "queue", Moves: "The queue's waits hold the base's merges at their recorded moments, whichever of its own pull requests a rule brings to the queue."},
+		},
+		Reading: "Read the moment each of a window's own merges entered the base against the moment the run's rule brings that pull request to the queue, over a window whose rules move many merges.",
+		applies: func(w window.Window) bool { return len(w.Repositories) > 0 },
+	},
+	{
+		Number:   19,
 		Text:     "The daemon's down spans happen at their recorded times, and no pass runs inside one.",
 		Evidence: "The log of a recorded window gives each boot and each stop of the daemon, and the reader holds the span between two of them as a down span (window.Window.DownSpans).",
 		Directions: []Direction{
@@ -230,7 +242,7 @@ var Assumptions = []Assumption{
 		applies: func(w window.Window) bool { return len(w.DownSpans) > 0 },
 	},
 	{
-		Number:   19,
+		Number:   20,
 		Text:     "A phase a wait stopped starts again from where it stopped, with what is left of its work.",
 		Evidence: "The daemon's own rule stops the phase of an issue that waits on its children and brings it back at the step its return takes; the record holds the work before and after the wait as one segment with the wait inside it.",
 		Directions: []Direction{
@@ -240,7 +252,7 @@ var Assumptions = []Assumption{
 		Reading: "Read the work segments that hold a wait on children, before and after the wait, over a window recorded under a rule that stops the phase.",
 	},
 	{
-		Number:   20,
+		Number:   21,
 		Text:     "An issue with no priority of its own takes the priority Dispatch resolves for it, rebuilt from its ancestors' recorded events where Dispatch recorded none.",
 		Evidence: "Dispatch began to record a resolved priority part way through the recorded windows; before that the reader walks each issue's parent chain, as Dispatch's own rule does (window.ResolvedAt.Recorded).",
 		Directions: []Direction{
@@ -252,7 +264,7 @@ var Assumptions = []Assumption{
 		applies: hasRebuiltPriority,
 	},
 	{
-		Number:   21,
+		Number:   22,
 		Text:     "A queue removal's cause is the one the reader's classifier gives from GitHub's REST facts, where GitHub's own reason is not in the window.",
 		Evidence: "GitHub serves a removal's reason only over GraphQL, which is a read sent as a POST; the reader classifies each removal from the pull request's timeline and the window's merge group runs (raw.ClassifyRemoval).",
 		Directions: []Direction{
@@ -263,7 +275,7 @@ var Assumptions = []Assumption{
 		applies: hasClassifiedRemoval,
 	},
 	{
-		Number:   22,
+		Number:   23,
 		Text:     "A merge queue's settings are the ones its ruleset history gives, or those read at the collection where the history is refused.",
 		Evidence: "GitHub refuses a ruleset's history to the review App's token, so a window whose history could not be read names its settings as taken, with the largest number of the queue's group runs in progress at once beside them.",
 		Directions: []Direction{
@@ -274,7 +286,7 @@ var Assumptions = []Assumption{
 		applies: func(w window.Window) bool { return len(w.Repositories) > 0 },
 	},
 	{
-		Number:   23,
+		Number:   24,
 		Text:     "Two heads whose path sets share no path merge clean.",
 		Evidence: "The collection reads the paths each head changes, and git's own merge of two heads that change no path in common has nothing to conflict over.",
 		Directions: []Direction{
@@ -285,7 +297,7 @@ var Assumptions = []Assumption{
 		applies: func(w window.Window) bool { return len(w.Repositories) > 0 },
 	},
 	{
-		Number:   24,
+		Number:   25,
 		Text:     "A pull request's checks are its Actions runs, and no check outside Actions holds its merge.",
 		Evidence: "The collection reads each pull request's checks from the repository's Actions runs of its head, and the recorded windows' repositories run their required checks there.",
 		Directions: []Direction{
@@ -296,7 +308,7 @@ var Assumptions = []Assumption{
 		applies: func(w window.Window) bool { return len(w.Repositories) > 0 },
 	},
 	{
-		Number:   25,
+		Number:   26,
 		Text:     "A base commit enters the base branch at GitHub's merge time, which is the moment a head read after it meets it.",
 		Evidence: "The collection reads each first-parent commit of the base branch with the moment GitHub merged it, which is the only moment the record gives for a commit entering the base.",
 		Directions: []Direction{
@@ -307,7 +319,7 @@ var Assumptions = []Assumption{
 		applies: func(w window.Window) bool { return len(w.Repositories) > 0 },
 	},
 	{
-		Number:   26,
+		Number:   27,
 		Text:     "A work segment the window's edge cuts is unfinished there, and its length is the part of it the window holds.",
 		Evidence: "A window's collection ends at its own reach, so a segment that runs past the end has no end in the record (window.WorkSegment.End).",
 		Directions: []Direction{
@@ -337,7 +349,7 @@ func hasClassifiedRemoval(w window.Window) bool {
 
 // ClassifiedRemovals is how many stays in the merge queues of w ended at a cause the reader's
 // classifier gave from GitHub's REST facts rather than at GitHub's own reason, which a run's
-// output names beside the removals by cause (assumption 21).
+// output names beside the removals by cause (assumption 22).
 func ClassifiedRemovals(w window.Window) int {
 	classified := 0
 	for _, repo := range w.Repositories {

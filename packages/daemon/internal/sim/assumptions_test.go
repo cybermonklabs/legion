@@ -7,7 +7,7 @@ import (
 )
 
 // designAssumptions is the list of the spec's Design, "The assumptions", copied here as data:
-// the seventeen the spec names, in its order, each by its number. sim.Assumptions holds each of
+// the eighteen the spec names, in its order, each by its number. sim.Assumptions holds each of
 // them, in the same order, and then the nine the plan of the simulator added.
 var designAssumptions = map[int]string{
 	1:  "A work segment takes the length that the record or its model gives, at any number in flight, times the slowdown factor of R3.",
@@ -27,6 +27,7 @@ var designAssumptions = map[int]string{
 	15: "Arrivals, priorities and ranks are the same under every rule.",
 	16: "The tokens and the kills move with the work in flight at the rates fitted on the other windows.",
 	17: "The merge queue's entries of other projects arrive as recorded, and its settings are those in force in the window.",
+	18: "The base takes its recorded merges at their recorded times under every rule, and a head holds what the record shows it held.",
 }
 
 // Every assumption of the spec's Design is in sim.Assumptions under its own number and in the
@@ -57,7 +58,7 @@ func TestEveryAssumptionOfTheDesignIsListed(t *testing.T) {
 		}
 	}
 	if len(Assumptions) <= len(designAssumptions) {
-		t.Errorf("the list holds %d assumptions; the Design's seventeen and the nine of the plan are 26",
+		t.Errorf("the list holds %d assumptions; the Design's eighteen and the nine of the plan are 27",
 			len(Assumptions))
 	}
 	for _, assumption := range Assumptions {

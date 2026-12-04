@@ -114,13 +114,28 @@ var k1Rows = []k1Row{
 		rules: []string{"main"},
 	},
 	{
+		file:  "conflict-moved-past-a-push",
+		fact:  "a read a rule moves past a push of its pull request, which git decides on the head the read names",
+		rules: []string{"main"},
+	},
+	{
+		file:  "conflict-reads-built",
+		fact:  "a window whose log holds no read of a merge state, whose reader builds one read at the end of each stretch after implementing",
+		rules: []string{"main"},
+	},
+	{
 		file:  "conflict-two-heads",
 		fact:  "a conflict between two pull requests of one queue",
 		rules: []string{"github-queue"},
 	},
 	{
+		file:  "conflict-no-path-in-common",
+		fact:  "two pull requests whose heads change no path in common, which the merge window lets in together",
+		rules: []string{"github-queue", "merge-window"},
+	},
+	{
 		file:  "merge-window",
-		fact:  "the merge window's order holds a pull request behind a ready one of higher delivery rank that it conflicts with",
+		fact:  "the merge window's order holds a pull request behind a ready one of higher delivery rank that it conflicts with, decided on the head each pull request's work has reached where a rule moves that work past a push",
 		rules: []string{"merge-window", "priority-first"},
 	},
 	{
