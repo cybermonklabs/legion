@@ -207,6 +207,23 @@ func TestTheStreamedTokenEqualsTokenJSON(t *testing.T) {
 	}
 	t.Logf("shapes: %d", shapes)
 
+	t.Run("a text whose string items end inside a rune", func(t *testing.T) {
+		// An item split cuts a surrogate pair, leaving a string item that ends on the first
+		// bytes of a rune, which the next item completes. The stream carries those bytes to the
+		// next item, so the run hashes as the rune it is and never as the stray bytes of its
+		// halves. The items here end on a euro sign's first two bytes and on an emoji's first
+		// two and first three, one of them past the end of a piece the stream escapes at a time.
+		euro, emoji := "\u20ac", "\U0001F600"
+		filler := strings.Repeat("the run goes on ", 300)
+		doc := itemsDoc(
+			stringItem("Before "),
+			stringItem(euro[:2]), stringItem(euro[2:]),
+			stringItem(emoji[:2]), stringItem(emoji[2:]),
+			stringItem(filler+emoji[:3]), stringItem(emoji[3:]),
+			stringItem(" after."),
+		)
+		check(t, "string items ending inside a rune", doc, doc.GetXmlFragment("prosemirror"), 0)
+	})
 	t.Run("one short paragraph and an untouched text run of about 1 MiB", func(t *testing.T) {
 		long := strings.Repeat("the untouched run goes on ", (1<<20)/len("the untouched run goes on "))
 		doc, fragment := yjsDocument(t, document(paragraphOf(textOf("Short.")), paragraphOf(textOf(long))))
@@ -2524,6 +2541,24 @@ func TestTheBlocksDecideReadBackAsTheWholeDocument(t *testing.T) {
 			identified(document(cloneNode(looseList), spanning(), spanning())),
 			func(doc *Node) blockChange {
 				return newBlockChanger(doc, "changed", "the list replaced").replace(cloneNode(replacement)).done()
+			}},
+		// A replacement that leaves the document one block longer: the window the write touched
+		// stands at one pair of indexes in the new document and at another in the old one, which
+		// the layout records, and the block no reader reads stands outside the window in the old
+		// document and inside it in the new.
+		{"a block replacement that adds a block, beside a block whose rendering no reader reads",
+			identified(document(cloneNode(looseList), cloneNode(unreadable), paragraphOf(textOf("After.")))),
+			func(doc *Node) blockChange {
+				return newBlockChanger(doc, "changed", "the list replaced and a paragraph inserted after it").
+					replace(cloneNode(replacement)).insert(paragraphOf(textOf("New."))).done()
+			}},
+		// A replacement that leaves it one block shorter, dropping the block no reader reads:
+		// what is left reads back, as the whole document's read-back reads it.
+		{"a block replacement that drops the block whose rendering no reader reads",
+			identified(document(cloneNode(looseList), cloneNode(unreadable), paragraphOf(textOf("After.")))),
+			func(doc *Node) blockChange {
+				return newBlockChanger(doc, "changed", "the list replaced and the next block deleted").
+					replace(cloneNode(replacement)).remove().done()
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

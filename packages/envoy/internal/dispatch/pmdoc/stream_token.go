@@ -373,7 +373,10 @@ func (s *tokenStream) escape(chunk string) {
 		s.carried -= size
 	}
 	for len(chunk) > 0 {
-		cut := len(chunk)
+		// rest is what is left of the chunk once the piece is written: the bytes a chunk longer
+		// than a piece keeps for the next pass, and none where the piece and the carry take the
+		// whole of it, which ends the loop.
+		cut, rest := len(chunk), ""
 		if cut > tokenEscapeChunk {
 			cut = tokenEscapeChunk
 			// Cut no rune in half: a cut inside one would write each of its bytes as the
@@ -384,13 +387,16 @@ func (s *tokenStream) escape(chunk string) {
 			if cut == 0 {
 				cut = tokenEscapeChunk
 			}
+			rest = chunk[cut:]
 		} else if tail := incompleteTail(chunk); tail > 0 {
 			copy(s.carry[:], chunk[len(chunk)-tail:])
 			s.carried = tail
 			cut -= tail
 		}
-		s.escapePiece(chunk[:cut])
-		chunk = chunk[cut:]
+		if cut > 0 {
+			s.escapePiece(chunk[:cut])
+		}
+		chunk = rest
 	}
 }
 
