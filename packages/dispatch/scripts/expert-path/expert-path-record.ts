@@ -81,7 +81,9 @@ function formatRowSource(row: ReportRow): string {
 }
 
 function formatCoverage(coverage: Coverage): string[] {
-  const notes: string[] = [];
+  const notes: string[] = [
+    "A monitoring batch the browser accepts on page exit can still be lost depending on how you leave, and the production loss rate is unmeasured.",
+  ];
   const { historicalAskAnswers, deliveryLogs, journal, transcript, transcriptHosts } = coverage;
   if (historicalAskAnswers !== undefined) {
     const attributionLimit = historicalAskAnswers.listsRead
@@ -349,7 +351,6 @@ export function renderReport(
     "",
     "## Coverage",
     "",
-    "- A monitoring batch the browser accepts on page exit can still be lost depending on how you leave, and the production loss rate is unmeasured.",
     ...formatCoverage(summary.coverage).map((note) => `- ${md(note)}`),
     "",
     "## Read-only source queries",

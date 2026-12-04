@@ -62,10 +62,16 @@ func TestRUMForwardKeepsOnlyIntakeRequest(t *testing.T) {
 		body              []byte
 		err               error
 	}
-	requests := make(chan intakeRequest, 2)
+	requests := make(chan intakeRequest, 1)
 	capture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
-		requests <- intakeRequest{r.Method, r.RequestURI, r.Host, r.Header.Clone(), body, err}
+		select {
+		case requests <- intakeRequest{r.Method, r.RequestURI, r.Host, r.Header.Clone(), body, err}:
+		default:
+			t.Error("the intake received another request before the previous capture was checked")
+			http.Error(w, "unexpected extra intake request", http.StatusInternalServerError)
+			return
+		}
 		w.Header().Set("X-Intake-Only", "must not be relayed")
 		w.WriteHeader(http.StatusAccepted)
 		_, _ = io.WriteString(w, "must not be relayed")
@@ -110,10 +116,10 @@ func TestRUMForwardKeepsOnlyIntakeRequest(t *testing.T) {
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, req)
 			if test.cancelAtEOF && req.Context().Err() != context.Canceled {
-				t.Fatal("the request context was not canceled at EOF")
+				t.Error("the request context was not canceled at EOF")
 			}
 			if response.Code != http.StatusAccepted || response.Body.Len() != 0 || response.Header().Get("X-Intake-Only") != "" {
-				t.Fatalf("forward response = %d with %d body bytes, want only the intake's 202", response.Code, response.Body.Len())
+				t.Errorf("forward response = %d with %d body bytes, want only the intake's 202", response.Code, response.Body.Len())
 			}
 			select {
 			case got := <-requests:

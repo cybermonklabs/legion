@@ -1068,7 +1068,8 @@ To enable browser Real User Monitoring (RUM), set `DISPATCH_RUM_APPLICATION_ID`,
 Use the browser client token, not a Datadog API key.
 Dispatch serves these settings in the dashboard shell at runtime.
 The browser sends its batches to the same-origin `/api/v2/rum/forward` route.
-After Dispatch reads a complete, valid batch from a signed-in browser, it forwards the batch even if the browser disconnects.
+Once a signed-in browser's request passes Dispatch's checks and Dispatch reads the full body within the size limit, a browser disconnect does not cancel forwarding.
+Dispatch forwards the body unchanged without validating its contents.
 The intake request still has a five-second timeout.
 A monitoring batch the browser accepts on page exit can still be lost depending on how you leave, and the production loss rate is unmeasured.
 The dashboard uses Datadog Browser RUM Slim: it records views, actions and vitals, but ships neither session replay nor profiling code.

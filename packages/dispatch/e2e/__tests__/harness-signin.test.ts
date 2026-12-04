@@ -46,6 +46,7 @@ function dispatchServerEnvs(listeners: readonly HarnessListener[]) {
 
 const twoProcesses = { DISPATCH_E2E_PROCESSES: "2" };
 const oidc = { ...twoProcesses, DISPATCH_E2E_SIGNIN: "oidc" };
+const base64urlKeyPattern = /^[A-Za-z0-9_-]{43}$/;
 
 describe("DISPATCH_E2E_SIGNIN", () => {
   // Each value is one import of its own, so the row's limit is read from the two lists.
@@ -155,13 +156,13 @@ describe("DISPATCH_E2E_SIGNIN", () => {
       expect(client(issuerEnv)).toEqual({
         group: "dispatch-e2e-people",
         id: "dispatch-e2e",
-        secret: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+        secret: expect.stringMatching(base64urlKeyPattern),
       });
       for (const env of [a, b]) {
         expect(client(env)).toEqual(client(issuerEnv));
         expect(env).not.toHaveProperty("DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY");
       }
-      expect(a.DISPATCH_E2E_SIGNING_KEY).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(a.DISPATCH_E2E_SIGNING_KEY).toMatch(base64urlKeyPattern);
       expect(b.DISPATCH_E2E_SIGNING_KEY).toEqual(a.DISPATCH_E2E_SIGNING_KEY);
       expect(a.DISPATCH_E2E_SIGNING_KEY).not.toEqual(issuerEnv.DISPATCH_E2E_SIGNIN_CLIENT_SECRET);
     },
@@ -176,7 +177,7 @@ describe("DISPATCH_E2E_SIGNIN", () => {
       const proxy = listeners.find((listener) => listener.id === "round-robin-proxy");
       expect(proxy?.env).toEqual({ DISPATCH_E2E_RUM_FIXTURE: "1" });
       const [a, b] = dispatchServerEnvs(listeners);
-      expect(a.DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(a.DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY).toMatch(base64urlKeyPattern);
       expect(b.DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY).toBe(a.DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY);
       for (const env of [a, b]) {
         expect(env).not.toHaveProperty("DISPATCH_E2E_SIGNING_KEY");
