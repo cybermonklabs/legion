@@ -582,9 +582,9 @@ const COPY_REFERENCE_REASON =
 /** Why a rename is the same control under a new name, keyed as `INVENTORY_RENAMES` is. */
 export const INVENTORY_RENAME_REASONS: Readonly<Record<string, string>> = {
   'tab "Dashboard"':
-    "Today's Dashboard tab is the Dashboard control of the view row, its first control, which the issue's bare address opens (R2, Dashboard's spec): a button in the toolbar and a menu item in the one control.",
+    "Today's Dashboard tab is the Dashboard control of the view row, its first control, which the issue's bare address opens (R2, Dashboard's spec): a button in the toolbar and a radio in the one control's menu.",
   'tab "Spec"':
-    "The Spec tab is the Spec view of the view row (R2), a button in the toolbar and a menu item in the one control.",
+    "The Spec tab is the Spec view of the view row (R2), a button in the toolbar and a radio in the one control's menu.",
   'tab "Verification"': "The Verification tab is the Verification view of the view row (R2).",
   'tab "Plan"': "The Plan tab is the Plan view of the view row (R2).",
   'tab "Steps"':
