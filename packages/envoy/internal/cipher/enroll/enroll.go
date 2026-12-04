@@ -318,8 +318,9 @@ type Service struct {
 	Pod identity.PodVerifier
 	// Issuers is BROKER_K8S_OIDC_ISSUER: the issuers whose tokens Pod verifies, in the setting's
 	// order. A token login's credential and a pod's enrollment record the URL of the issuer whose
-	// token made them (IssuerURL), and AuthenticateLauncher reads a credential's back as that
-	// issuer's name (oidc.IssuerName).
+	// token made them (IssuerURL), and a pod's enrollment or a token login whose token's issuer it
+	// does not hold is refused; AuthenticateLauncher reads a credential's back as that issuer's
+	// name (oidc.IssuerName).
 	Issuers []oidc.NamedIssuer
 
 	// Projects asks Dispatch whether a person may see a project and what kind of member they are
@@ -774,16 +775,18 @@ func (s *Service) loginIssuerNamed(names []string, issuer *string) bool {
 	return ok && oidc.NamesIssuer(names, name)
 }
 
-// IssuerURL is the URL of the issuer of Issuers named name, the name a verified token's claims
-// carry (identity.AccountClaims.Issuer), which a credential or an enrollment records, and "" where
-// Issuers holds no issuer of that name.
-func (s *Service) IssuerURL(name string) string {
+// IssuerURL is the URL of the issuer of Issuers named name, the name a verified Kubernetes token's
+// claims carry (identity.AccountClaims.Issuer), which a credential or an enrollment records. ok is
+// false where Issuers holds no issuer of that name, and so for every name while Issuers is empty:
+// a write of such a token's row refuses it rather than record no issuer, since a row that records
+// none is read as the first issuer's (oidc.IssuerName).
+func (s *Service) IssuerURL(name string) (url string, ok bool) {
 	for _, issuer := range s.Issuers {
-		if issuer.Name == name {
-			return issuer.URL
+		if issuer.Name == name && issuer.URL != "" {
+			return issuer.URL, true
 		}
 	}
-	return ""
+	return "", false
 }
 
 // CredentialForKey loads a launcher credential's own identity (operator, service, host, and a
@@ -922,7 +925,11 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 		if err := s.podUnderTokenLogin(cred, claims, in); err != nil {
 			return Enrollment{}, err
 		}
-		in.Subject, in.issuer = &claims.Subject, nullable(s.IssuerURL(claims.Issuer))
+		issuer, ok := s.IssuerURL(claims.Issuer)
+		if !ok {
+			return Enrollment{}, fmt.Errorf("enroll: the pod's token is of the issuer %q, which the broker's BROKER_K8S_OIDC_ISSUER issuers do not hold, so its enrollment cannot record its issuer", claims.Issuer)
+		}
+		in.Subject, in.issuer = &claims.Subject, &issuer
 	}
 	// The list is held sorted, the one order a credential's list takes (oauthwire.ValidProjects),
 	// so a caller's order is no refusal and two spellings of one list are one list.

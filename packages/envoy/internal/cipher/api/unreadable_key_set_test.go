@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -404,9 +405,9 @@ func issuerToken(t *testing.T, issuer *oidctest.Issuer, key *oidctest.Key, accou
 // TestTheRetryAfterOfAnUnreadableKeySetIsItsFailureSpacingRoundedUp: the wait an answer through an
 // unreadable key set names is that key set's own FailureSpacing, how long it answers its failure
 // before it reads the issuer again, in whole seconds rounded up and at least 1: 2.5 s is
-// Retry-After 3 and 400 ms is 1, on POST /v1/oauth/introspect with the listed caller's token.
-// "refused": a token signed by a key the issuer never published, the set readable, is 401
-// ACCOUNT_TOKEN_INVALID with no Retry-After.
+// Retry-After 3 and 400 ms is 1, driven on POST /v1/oauth/introspect with a listed Google caller's
+// identity token. "refused": a token signed by a key the issuer never published, the set readable,
+// is 401 ACCOUNT_TOKEN_INVALID with no Retry-After.
 func TestTheRetryAfterOfAnUnreadableKeySetIsItsFailureSpacingRoundedUp(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -418,18 +419,18 @@ func TestTheRetryAfterOfAnUnreadableKeySetIsItsFailureSpacingRoundedUp(t *testin
 		{"400 ms", 400 * time.Millisecond, "1"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			ts := newTestServer(t)
-			ts.keys.FailureSpacing = row.spacing
-			ts.podIssuer.FailKeys(http.StatusServiceUnavailable)
-			answeredIssuerUnavailableAfter(t, "introspection with the listed caller's token, the key set's FailureSpacing "+row.spacing.String(),
-				introspectCall(t, ts.URL, ts.uiToken), row.retryAfter)
+			g := newGoogleCallerServer(t)
+			g.keys.FailureSpacing = row.spacing
+			g.issuer.FailKeys(http.StatusServiceUnavailable)
+			answeredIssuerUnavailableAfter(t, "introspection with the listed Google caller's token, the key set's FailureSpacing "+row.spacing.String(),
+				introspectCall(t, g.URL, g.live(t, listenerGoogleAccount)), row.retryAfter)
 		})
 	}
 	t.Run("refused", func(t *testing.T) {
-		ts := newTestServer(t)
-		ts.keys.FailureSpacing = 2500 * time.Millisecond
-		answeredRefusal(t, "introspection with the listed caller's token signed by a key the issuer never published",
-			introspectCall(t, ts.URL, ts.tokenSignedBy(t, neverPublished(t), dispatchAccount, "", podAudience)),
+		g := newGoogleCallerServer(t)
+		g.keys.FailureSpacing = 2500 * time.Millisecond
+		answeredRefusal(t, "introspection with the listed Google caller's token signed by a key the issuer never published",
+			introspectCall(t, g.URL, googleIdentityToken(t, g.issuer, neverPublished(t), listenerGoogleAccount)),
 			http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID")
 	})
 }
@@ -480,32 +481,30 @@ func TestAGoogleAccountTokenThroughAnUnreadableKeySetIsAnswered503(t *testing.T)
 	})
 }
 
-// TestTokenLoginsThroughAnUnreadableKeySetSpendNoAddressRequest: a token login whose token check
-// reached no verdict, because the issuer's key set could not be read, gives back the address
-// request it spent before its token was checked. "unreadable": eleven logins from one address,
-// one more than its bucket holds (api.DefaultLauncherLimits), are each answered 503
-// ISSUER_UNAVAILABLE and none 429; once the set answers again and its FailureSpacing has passed
-// since its last failed read, the next login from that address is answered 200. The set's spacing
-// is 300 ms here (Retry-After 1), so the row waits no 5 s for it. "refused": a token signed by a
-// key the issuer never published, the set readable, is 401 TOKEN_INVALID and keeps its address
-// request as it did: once the bucket's ten are spent, the eleventh such login is 429.
+// TestTokenLoginsThroughAnUnreadableKeySetSpendNoAddressRequest: a Kubernetes token login whose
+// token check reached no verdict, because the issuer's key set could not be read, gives back the
+// address request it spent before its token was checked. "unreadable": eleven logins from one
+// address, one more than its bucket holds (api.DefaultLauncherLimits), are each answered 503
+// ISSUER_UNAVAILABLE with Retry-After 5 and none 429; once the set answers again and
+// oidc.DefaultKeysFailureSpacing has passed since its last failed read, the next login from that
+// address is answered 200. "refused": a token signed by a key the issuer never published, the set
+// readable, is 401 TOKEN_INVALID and keeps its address request: once the bucket's ten are spent,
+// the eleventh such login is 429.
 func TestTokenLoginsThroughAnUnreadableKeySetSpendNoAddressRequest(t *testing.T) {
 	t.Parallel()
 	burst := api.DefaultLauncherLimits.PerAddress.Burst
 	t.Run("unreadable", func(t *testing.T) {
-		const spacing = 300 * time.Millisecond
 		ts := newTestServer(t)
-		ts.keys.FailureSpacing = spacing
 		ts.podIssuer.FailKeys(http.StatusServiceUnavailable)
 		var answeredAt time.Time
 		for i := range burst + 1 {
 			got := ts.tokenLoginCall(t, ts.accountToken(t, daemonAccount, "", time.Hour))
 			answeredAt = time.Now()
-			answeredIssuerUnavailableAfter(t, fmt.Sprintf("the daemon's token login %d of %d from one address", i+1, burst+1), got, "1")
+			answeredIssuerUnavailableAfter(t, fmt.Sprintf("the daemon's token login %d of %d from one address", i+1, burst+1), got, unreadableRetryAfter)
 		}
 		ts.podIssuer.FailKeys(0)
 		testwait.Eventually(t, "the key set's FailureSpacing to pass since the last login's answer", func() bool {
-			return time.Since(answeredAt) >= spacing
+			return time.Since(answeredAt) >= oidc.DefaultKeysFailureSpacing
 		})
 		if got := ts.tokenLoginCall(t, ts.accountToken(t, daemonAccount, "", time.Hour)); got.status != http.StatusOK {
 			t.Fatalf("the daemon's token login once the key set answers again = %d %s, want 200: the %d logins the outage answered 503 spent none of the address's bucket of %d",

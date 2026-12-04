@@ -138,7 +138,7 @@ func anyProjectTagged(set *policy.Set, granted []requestedSecret) bool {
 // (enroll.Service.Create); a pod of no person names the one project its operator's entry maps its
 // service account to, checked against that entry's person, and so does a person's pod the setting
 // no longer maps, which acts for no person — but only while that entry names the issuer whose
-// token enrolled the pod (exchange.Set.MappedProjectsFrom), since the same account name in
+// token enrolled the pod (exchange.Set.Listed, oidc.NamesIssuer), since the same account name in
 // another cluster is another ServiceAccount, whose token the exchange refuses too. The enrollment
 // records that issuer's URL, read as its name in BROKER_K8S_OIDC_ISSUER (Issuers, oidc.IssuerName):
 // one recording none was enrolled before enrollments recorded one, under the first issuer, and a
@@ -162,7 +162,11 @@ func (m *Machine) credentialProjects(e enrollmentRow) (person string, projects [
 		if !known {
 			return "", nil
 		}
-		person, projects, _ := m.Exchange.MappedProjectsFrom(m.Subjects.PodPrincipal(*e.Subject), issuer)
+		principal := m.Subjects.PodPrincipal(*e.Subject)
+		if listing, listed := m.Exchange.Listed(principal); !listed || !oidc.NamesIssuer(listing.Issuers, issuer) {
+			return "", nil
+		}
+		person, projects, _ := m.Exchange.MappedProjects(principal)
 		return person, projects
 	case e.Kind == "session":
 		if read := m.Subjects.ReadSubject(*e.Subject); read.Kind == identity.SubjectMachine {

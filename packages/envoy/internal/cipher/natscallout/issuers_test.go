@@ -100,15 +100,15 @@ func TestAnEdgeListenersTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	requireNotListed(t, err, "service not listed: "+edgeAccount)
 }
 
-// TestTheNatsCalloutRefusesAnUnnamedIssuerInMainsWords: one account named in a stepdown entry
-// that names the second issuer and in a jsread entry that names none, so the first: the callout
-// picks the entry by the connection's user before it judges the issuer, so each user is held to
-// its own entry's issuers. The user stepdown is admitted with a token of the second issuer and
-// refused one of the first; the user service is admitted with a token of the first and refused one
-// of the second. Each refusal is service_not_listed in the words main refuses an account with no
-// entry for that user, "service not listed: <account>" with " as user stepdown" for the stepdown
-// user, and names no issuer.
-func TestTheNatsCalloutRefusesAnUnnamedIssuerInMainsWords(t *testing.T) {
+// TestTheNatsCalloutRefusesAnUnnamedIssuer: one account named in a stepdown entry that names the
+// second issuer and in a jsread entry that names none, so the first: the callout picks the entry
+// by the connection's user before it judges the issuer, so each user is held to its own entry's
+// issuers. The user stepdown is admitted with a token of the second issuer and refused one of the
+// first; the user service is admitted with a token of the first and refused one of the second.
+// Each refusal is service_not_listed in the same words as an account with no entry for that user,
+// "service not listed: <account>" with " as user stepdown" for the stepdown user, and names no
+// issuer.
+func TestTheNatsCalloutRefusesAnUnnamedIssuer(t *testing.T) {
 	const both = "system:serviceaccount:example-ns:example-legion"
 	now := time.Now()
 	services, err := config.ParseNATSServices("jsread/-/*="+both+" stepdown/-/*="+both+"=second", namedIssuers(t))

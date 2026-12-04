@@ -413,12 +413,9 @@ func storedEnrollment(t *testing.T, row recordedRow) (*enroll.Service, enroll.Cr
 	// launcher, exactly as the recorder's rig did.
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "cluster-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
-	if err != nil {
-		t.Fatal(err)
-	}
+	issuers := []oidc.NamedIssuer{{URL: issuer.URL()}}
 	pods, err := kubernetes.New(kubernetes.Config{
-		Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, Keys: keys,
+		Issuers:  issuers,
 		Accounts: []kubernetes.AccountEntry{{Account: c.Account, Project: storedProject, Person: storedPerson}},
 	})
 	if err != nil {
@@ -429,6 +426,7 @@ func storedEnrollment(t *testing.T, row recordedRow) (*enroll.Service, enroll.Cr
 		t.Fatalf("identity.NewRegistry: %v", err)
 	}
 	svc := enrolltest.NewService(t, registry, registry.Policy(), pods.PodVerifier([]string{storedPodAudience}))
+	svc.Issuers = issuers
 	svc.ServiceLogins = map[string]enroll.ServiceLogin{c.LauncherAccount: {Service: c.Service}}
 	svc.ServicesByAccount = map[string]string{c.Account: c.Service}
 	cred := enrolltest.TokenLogin(t, svc, enroll.TokenLogin{

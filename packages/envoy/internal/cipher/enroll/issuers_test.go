@@ -156,3 +156,41 @@ func TestAPodsEnrollmentRecordsTheIssuerOfItsToken(t *testing.T) {
 		}
 	})
 }
+
+// TestCreateRefusesAPodWhoseIssuerNameIsNotInIssuers: a pod token whose issuer name svc.Issuers
+// does not hold (including when svc.Issuers is nil) is refused by Create with an error and writes
+// no enrollment row, rather than storing NULL for enrollments.issuer.
+func TestCreateRefusesAPodWhoseIssuerNameIsNotInIssuers(t *testing.T) {
+	const account = "system:serviceaccount:legion:worker"
+	ctx := context.Background()
+	for _, c := range []struct {
+		name    string
+		issuers func(firstURL string) []oidc.NamedIssuer
+	}{
+		{"Issuers omits the token's issuer", func(firstURL string) []oidc.NamedIssuer {
+			return []oidc.NamedIssuer{{Name: "first", URL: firstURL}}
+		}},
+		{"Issuers is nil", func(string) []oidc.NamedIssuer { return nil }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			svc := newService(t)
+			first, second, _, secondKey := withTwoIssuers(t, svc)
+			svc.Issuers = c.issuers(first.URL())
+			cred := mintCredential(t, svc, nil, str("legion-daemon"), "cluster")
+			_, err := svc.Create(ctx, cred, Enrollment{
+				Kind: "pod", RuntimeID: "pod-unlisted-issuer", Thumbprint: "tp-unlisted-issuer",
+				PodToken: mintPodToken(t, second, secondKey, account, "pod-unlisted-issuer"),
+			})
+			if err == nil {
+				t.Fatal("Create = nil error, want a refusal when the token's issuer is not in Issuers")
+			}
+			var rows int
+			if err := svc.Store.Pool.QueryRow(ctx, `select count(*) from enrollments`).Scan(&rows); err != nil {
+				t.Fatal(err)
+			}
+			if rows != 0 {
+				t.Fatalf("enrollments holds %d rows after the refused Create, want 0", rows)
+			}
+		})
+	}
+}

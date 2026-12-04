@@ -1,5 +1,5 @@
 // other_issuer_test.go holds, for a broker of one issuer, each route's answer to a token of an
-// issuer the broker does not trust, as the broker answered it before it took named issuers.
+// issuer the broker does not trust.
 package api_test
 
 import (
@@ -99,17 +99,15 @@ func otherIssuerAnswers(t *testing.T) map[string]string {
 	return answers
 }
 
-// TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuerAsMainDoes: on a broker of one bare issuer, a
-// token of another issuer is answered on every route that checks a token (otherIssuerAnswers) with
-// the status and code main answered it with before the broker took named issuers, read from main
-// and written here: a listed caller's, a service's and an edge listener's bearer 401
+// TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer: on a broker of one bare issuer, a token of
+// another issuer is answered on every route that checks a token (otherIssuerAnswers) with the
+// expected status and code: a listed caller's, a service's and an edge listener's bearer 401
 // ACCOUNT_TOKEN_INVALID, the operator's 403 not_operator, the token login 401 TOKEN_INVALID, a
 // pod's enrolment and renewal 403 POD_IDENTITY_MISMATCH, a registration's pod token 401
 // POD_TOKEN_INVALID and the token exchange 400 invalid_request. A route added to the table later
 // is a row this test has no answer for, and fails it until one is written.
-func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuerAsMainDoes(t *testing.T) {
+func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 	t.Parallel()
-	// Read from the broker before it took named issuers, by this test's own calls.
 	want := map[string]string{
 		"DELETE /v1/nats-hold/records":                          "403 not_operator",
 		"GET /v1/grant-log":                                     "401 ACCOUNT_TOKEN_INVALID",
@@ -157,6 +155,6 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuerAsMainDoes(t *testing.T) 
 	}
 	sort.Strings(mismatched)
 	if len(mismatched) > 0 {
-		t.Fatalf("a token of another issuer is answered otherwise than main answered it:\n%s", strings.Join(mismatched, "\n"))
+		t.Fatalf("a token of another issuer is answered otherwise than expected:\n%s", strings.Join(mismatched, "\n"))
 	}
 }

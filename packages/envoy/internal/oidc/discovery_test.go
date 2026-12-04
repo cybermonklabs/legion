@@ -250,7 +250,7 @@ func TestDiscoverOutlivesACallerThatGoesAway(t *testing.T) {
 // does (TestAKeysDeadlineEndsTheWaitAsUnavailable): never ErrCancelled, the answer to a context
 // that ended while it waited, which a server answers as a refused token. So it is for a verifier
 // over an issuer of a set (NewWithKeys over IssuerSet.Key), as the broker checks a cluster's
-// tokens, for the set's own VerifyClaims, and for its Key, as the token exchange reads a key. Each
+// tokens, and for the set's Key, as the token exchange reads a key. Each
 // caller's context ends 2 seconds after it begins, standing in for its route's bound, and its keys
 // deadline 100 ms after it begins. The read goes on and is shared: once the issuer answers it, a
 // token verifies, and the discovery document was read once.
@@ -265,10 +265,6 @@ func TestAKeysDeadlineEndsTheDiscoveryWaitAsUnavailable(t *testing.T) {
 	}{
 		{"a verifier over the set's issuer", func(ctx context.Context) error {
 			_, err := verifier.Verify(ctx, token)
-			return err
-		}},
-		{"the set's VerifyClaims", func(ctx context.Context) error {
-			_, _, err := set.VerifyClaims(ctx, token)
 			return err
 		}},
 		{"the set's Key", func(ctx context.Context) error {

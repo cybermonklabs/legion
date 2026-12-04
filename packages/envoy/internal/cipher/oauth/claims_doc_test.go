@@ -156,7 +156,7 @@ func claimsDecider(t *testing.T) (*Provider, []claimsSubject) {
 	unread := oidc.NewKeysAt("https://keys.example/unread")
 	cluster := []oidc.NamedIssuer{{URL: claimsIssuer}}
 	pods, err := kubernetes.New(kubernetes.Config{
-		Issuers: cluster, ExchangeIssuers: cluster, Keys: unread, ExchangeAudience: claimsAudience,
+		Issuers: cluster, ExchangeIssuers: cluster, ExchangeAudience: claimsAudience,
 		Accounts: []kubernetes.AccountEntry{{Account: claimsPodAccount, Project: claimsProject, Person: claimsPerson}},
 		Reads:    []kubernetes.ReadEntry{{Account: claimsReadAccount, Service: claimsReadService, Session: claimsSessionName}},
 	})

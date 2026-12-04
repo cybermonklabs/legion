@@ -173,14 +173,20 @@ func exchangeIssuers(value, audience string, issuers []oidc.NamedIssuer) ([]oidc
 	return taken, nil
 }
 
+// namedIssuers reports whether issuers is a named list of BROKER_K8S_OIDC_ISSUER entries rather
+// than unset or one bare issuer URL.
+func namedIssuers(issuers []oidc.NamedIssuer) bool {
+	return len(issuers) > 0 && issuers[0].Name != ""
+}
+
 // exchangeIssuerForm says where an entry of BROKER_EXCHANGE_ACCOUNTS, of
-// BROKER_EXCHANGE_READ_ACCOUNTS or of BROKER_EXCHANGE_JOB_ACCOUNTS names its issuers, for the
-// refusals of an entry not of its setting's form and of the issuer names an entry gives: field is
-// the field that holds them, sessionWithIssuers the form of an entry whose fixed session holds "=",
-// which is written with the issuer field after it, and afterEmptySession where an entry writes its
-// issuers after an empty session, for the refusal of an entry that gives no issuer field and whose
-// session is only issuer names (exchangeEntryIssuers). A read entry, whose session is required,
-// makes no such refusal, so readIssuerForm has no afterEmptySession.
+// BROKER_EXCHANGE_READ_ACCOUNTS or of BROKER_EXCHANGE_JOB_ACCOUNTS names its issuers beside named
+// issuers, for the refusals of an entry not of its setting's form and of the issuer names an entry
+// gives: field is the field that holds them, sessionWithIssuers the form of an entry whose fixed
+// session holds "=", which is written with the issuer field after it, and afterEmptySession where
+// an entry writes its issuers after an empty session, for the refusal of an entry that gives no
+// issuer field and whose session is only issuer names (exchangeEntryIssuers). A read entry, whose
+// session is required, makes no such refusal, so readIssuerForm has no afterEmptySession.
 type exchangeIssuerForm struct{ field, sessionWithIssuers, afterEmptySession string }
 
 // accountIssuerForm is the exchangeIssuerForm of a BROKER_EXCHANGE_ACCOUNTS entry, readIssuerForm
@@ -212,21 +218,17 @@ var (
 // accountIssuers refuses of the names an entry gives; and a name exchangeTakes does not hold. A
 // refusal of the names an entry gives also says which field holds them, form's, after the session,
 // which the broker reads after the entry's last "=", because an entry whose fixed session holds "="
-// and gives no issuer field reads the session's last part as issuer names; and, where the issuers
-// have names, it lists the issuers BROKER_EXCHANGE_K8S_ISSUER names. With no exchange issuers it
-// answers none, and LoadConfig refuses the entry for the audience it needs.
+// and gives no issuer field reads the session's last part as issuer names, and lists the issuers
+// BROKER_EXCHANGE_K8S_ISSUER names. With no exchange issuers it answers none, and LoadConfig
+// refuses the entry for the audience it needs.
 func exchangeAccountIssuers(setting, text string, form exchangeIssuerForm, names []string, issuers, exchangeTakes []oidc.NamedIssuer) ([]string, error) {
 	if len(exchangeTakes) == 0 {
 		return nil, nil
 	}
 	// namesRefused is err, a refusal of the names the entry gives, saying as well which field
-	// holds those names and, where the issuers have names, which of them the exchange takes.
+	// holds those names and which of the list's issuers the exchange takes.
 	namesRefused := func(err error) error {
-		err = fmt.Errorf(`%w; %s, so a fixed session that holds "=" is written with the issuer field after it, %s`, err, form.field, form.sessionWithIssuers)
-		if exchangeTakes[0].Name == "" {
-			return err
-		}
-		return fmt.Errorf("%w; the exchange takes the issuers BROKER_EXCHANGE_K8S_ISSUER names, %s", err, issuerNames(exchangeTakes))
+		return fmt.Errorf(`%w; %s, so a fixed session that holds "=" is written with the issuer field after it, %s; the exchange takes the issuers BROKER_EXCHANGE_K8S_ISSUER names, %s`, err, form.field, form.sessionWithIssuers, issuerNames(exchangeTakes))
 	}
 	taken, err := accountIssuers(setting, text, names, issuers)
 	if err != nil {
@@ -263,7 +265,7 @@ func exchangeEntryIssuers(setting, text, session string, form exchangeIssuerForm
 // <issuer names>, or <service account>=<projects>=<issuer names> for a job entry, reads as its
 // session. One bare issuer URL has no name, so no session names it.
 func sessionNamesIssuers(session string, issuers []oidc.NamedIssuer) bool {
-	if len(issuers) == 0 || issuers[0].Name == "" {
+	if !namedIssuers(issuers) {
 		return false
 	}
 	for name := range strings.SplitSeq(session, ",") {

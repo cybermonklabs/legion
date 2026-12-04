@@ -21,7 +21,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 var (
@@ -387,8 +386,8 @@ func (s *Set) Reservations() []Reservation {
 }
 
 // MappedProjects is the person and the projects the entry of principal gives its tokens, and
-// false for a principal no listing names. It reads no issuer: a pod's account is answered for the
-// issuer its token came from by MappedProjectsFrom.
+// false for a principal no listing names. It reads no issuer: a caller that holds an issuer checks
+// Listed(principal).Issuers beside it.
 func (s *Set) MappedProjects(principal string) (person string, projects []string, ok bool) {
 	if s == nil {
 		return "", nil, false
@@ -398,17 +397,6 @@ func (s *Set) MappedProjects(principal string) (person string, projects []string
 		return "", nil, false
 	}
 	return entry.person, slices.Clone(entry.projects), true
-}
-
-// MappedProjectsFrom is MappedProjects for a token of the issuer named issuer, and false, with no
-// person and no project, where the entry of principal does not take that issuer
-// (oidc.NamesIssuer): the same account name in another cluster is another ServiceAccount, whose
-// token the exchange refuses too (ErrIssuerNotNamed).
-func (s *Set) MappedProjectsFrom(principal, issuer string) (person string, projects []string, ok bool) {
-	if listing, listed := s.Listed(principal); !listed || !oidc.NamesIssuer(listing.Issuers, issuer) {
-		return "", nil, false
-	}
-	return s.MappedProjects(principal)
 }
 
 // Listed is the listing of principal, and false for a principal no listing names, a person's own

@@ -93,31 +93,30 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	// writes wherever a token that names no project may. A request may name no project or only
 	// projects of the entry, and one naming any other is refused. It writes under the session the
 	// entry fixes; an entry that fixes none requires the pod to name its own session, which a
-	// registration (BROKER_POD_REGISTRARS) may choose for it. An entry names its issuers, by their
-	// names in BROKER_K8S_OIDC_ISSUER, in a fourth "="-separated field, after its session field
-	// (empty for none). A session may hold "=", so the broker reads everything after an entry's
-	// second "=" as its session where that holds no "=", and otherwise as the session up to its
-	// last "=" and the issuer field after it. So an entry written as three fields whose session
-	// holds "=" is read as four, and a fixed session that holds "=" is kept only where
-	// BROKER_K8S_OIDC_ISSUER names its issuers, with the issuer field written after it. An entry of
-	// two fields fixes no session. The exchange takes the account's token only from the issuers its
-	// entry names, and an entry that names none takes the first issuer of BROKER_K8S_OIDC_ISSUER
-	// alone, as a BROKER_EXCHANGE_ACCOUNTS entry that names none does, so an entry written for one
-	// cluster keeps its meaning while that cluster stays first in the list. A token of an issuer
-	// its entry does not name is refused with 400 invalid_request. Refused at start, naming the
-	// setting and the entry: an entry not of that form, with a blank account or an empty issuer
+	// registration (BROKER_POD_REGISTRARS) may choose for it. Beside one bare issuer URL in
+	// BROKER_K8S_OIDC_ISSUER, the session is everything after an entry's second "=" and the entry
+	// takes that issuer with no issuer field. Where BROKER_K8S_OIDC_ISSUER holds named entries, an
+	// entry names its issuers in a fourth "="-separated field, after its session field (empty for
+	// none): the broker reads everything after an entry's second "=" as its session where that holds
+	// no "=", and otherwise as the session up to its last "=" and the issuer field after it, so a
+	// fixed session that holds "=" is written with the issuer field after it. An entry of two fields
+	// fixes no session. The exchange takes the account's token only from the issuers its entry names,
+	// and an entry that names none takes the first issuer of BROKER_K8S_OIDC_ISSUER alone, as a
+	// BROKER_EXCHANGE_ACCOUNTS entry that names none does, so an entry written for one cluster keeps
+	// its meaning while that cluster stays first in the list. A token of an issuer its entry does not
+	// name is refused with 400 invalid_request. Refused at start, naming the setting and the entry:
+	// an entry not of that form, with a blank account or, beside named issuers, an empty issuer
 	// field; an account that is not system:serviceaccount:<namespace>:<name>, or is a namespace's
 	// default account; an account listed twice; projects of any other spelling; an account
 	// BROKER_EXCHANGE_ACCOUNTS or BROKER_EXCHANGE_READ_ACCOUNTS lists too, since one account has one
 	// answer; and an account BROKER_POD_OPERATORS maps to a person. The broker refuses to boot,
 	// naming this setting and BROKER_EXCHANGE_K8S_ISSUER, for an entry that names an issuer
 	// BROKER_EXCHANGE_K8S_ISSUER does not name, names one issuer twice, or names none while
-	// BROKER_EXCHANGE_K8S_ISSUER leaves out the list's first issuer; naming this setting and
-	// BROKER_K8S_OIDC_ISSUER, for any issuer name while BROKER_K8S_OIDC_ISSUER is one bare URL; and,
-	// naming this setting, for an entry that gives no issuer field and whose session is only names
-	// of BROKER_K8S_OIDC_ISSUER's issuers, separated by commas, since the entry reads that text as
-	// its session: its issuers go in the fourth field, after an empty session,
-	// <service account>=<projects>==<issuer names>. Needs BROKER_K8S_OIDC_ISSUER and
+	// BROKER_EXCHANGE_K8S_ISSUER leaves out the list's first issuer; and, naming this setting, for an
+	// entry that gives no issuer field and whose session is only names of BROKER_K8S_OIDC_ISSUER's
+	// issuers, separated by commas, since the entry reads that text as its session: its issuers go in
+	// the fourth field, after an empty session, <service account>=<projects>==<issuer names>. Needs
+	// BROKER_K8S_OIDC_ISSUER and
 	// BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present. A broker of a build older than
 	// this setting does not read it, so it mints those accounts no token at all. Unset, no account
 	// exchanges for a job's token.
@@ -369,26 +368,40 @@ func ParsePodAccount(setting, text, account string) (string, error) {
 }
 
 // parseAccounts reads setting's whitespace-separated entries, the identities
-// BROKER_EXCHANGE_ACCOUNTS lists, in order: <service account>=<project>=<person>[=<session>], or
-// <service account>=<project>=<person>=[<session>]=<issuer name>[,<issuer name>…] where the entry
-// names the issuers its pods' tokens come from (exchange.EntryIssuerFields). The project may be
-// empty (<service account>==<person>), which is the shared public-session account's entry: its
-// named tokens act for the person and name no project. The person may be empty with it (<service
-// account>==), an account whose tokens act as the account itself. Each entry's issuers are
-// exchangeEntryIssuers' answer over issuers, BROKER_K8S_OIDC_ISSUER, and exchangeTakes, the issuers
-// BROKER_EXCHANGE_K8S_ISSUER names. It refuses, naming the entry: one not of that form, with a blank
-// account, or naming a project and no person, since an entry that names a project names its
-// person, so no account entry's token that names a project is personless; an account that is not
-// AccountForm, or a namespace's default account (podAccountRefusal); an account listed twice, since
-// one account writes as one identity; and what exchangeEntryIssuers refuses. New is the second
-// gate, and the session name's own form is its to refuse.
+// BROKER_EXCHANGE_ACCOUNTS lists, in order: beside one bare issuer URL (or none),
+// <service account>=<project>=<person>[=<session>] entries with the session everything after the
+// third "=" (exchange.EntryFields) and no issuer field; beside named issuers, also
+// <service account>=<project>=<person>=[<session>]=<issuer name>[,<issuer name>…] entries
+// (exchange.EntryIssuerFields). The project may be empty (<service account>==<person>), which is
+// the shared public-session account's entry: its named tokens act for the person and name no
+// project. The person may be empty with it (<service account>==), an account whose tokens act as
+// the account itself. Each entry's issuers are exchangeEntryIssuers' answer over issuers,
+// BROKER_K8S_OIDC_ISSUER, and exchangeTakes, the issuers BROKER_EXCHANGE_K8S_ISSUER names. It
+// refuses, naming the entry: one not of that form, with a blank account, or naming a project and
+// no person, since an entry that names a project names its person, so no account entry's token
+// that names a project is personless; an account that is not AccountForm, or a namespace's default
+// account (podAccountRefusal); an account listed twice, since one account writes as one identity;
+// and what exchangeEntryIssuers refuses. New is the second gate, and the session name's own form
+// is its to refuse.
 func parseAccounts(setting, value string, issuers, exchangeTakes []oidc.NamedIssuer) ([]AccountEntry, error) {
+	named := namedIssuers(issuers)
 	var entries []AccountEntry
 	seen := map[string]bool{}
 	for _, text := range strings.Fields(value) {
-		fields, names, ok := exchange.EntryIssuerFields(text, 4)
+		var (
+			fields, names []string
+			ok            bool
+		)
+		if named {
+			fields, names, ok = exchange.EntryIssuerFields(text, 4)
+		} else {
+			fields, ok = exchange.EntryFields(text, 4)
+		}
 		if !ok || fields[0] == "" {
-			return nil, fmt.Errorf(`%s must be <service account>=<project>=<person>[=<session>] or <service account>=<project>=<person>=[<session>]=<issuer name>[,<issuer name>…] entries, the project empty for an entry naming none and the person empty only beside it: %s, got %q`, setting, accountIssuerForm.field, text)
+			if named {
+				return nil, fmt.Errorf(`%s must be <service account>=<project>=<person>[=<session>] or <service account>=<project>=<person>=[<session>]=<issuer name>[,<issuer name>…] entries, the project empty for an entry naming none and the person empty only beside it: %s, got %q`, setting, accountIssuerForm.field, text)
+			}
+			return nil, fmt.Errorf("%s must be <service account>=<project>=<person>[=<session>] entries, the project empty for an entry naming none, the person empty only beside it, and the session everything after the third =, got %q", setting, text)
 		}
 		if fields[1] != "" && fields[2] == "" {
 			return nil, fmt.Errorf("%s names a project and no person in %q; an entry names no person only when it names no project either (<service account>==): an entry that names a project names its person, so no account entry's token that names a project is personless", setting, text)
@@ -410,26 +423,38 @@ func parseAccounts(setting, value string, issuers, exchangeTakes []oidc.NamedIss
 }
 
 // parseReadAccounts reads setting's whitespace-separated entries, the read entries
-// BROKER_EXCHANGE_READ_ACCOUNTS lists, in order: <service account>=<service>=<session>, or
-// <service account>=<service>=<session>=<issuer name>[,<issuer name>…] where the entry names the
-// issuers its pods' tokens come from. Every field but the issuer field is required, and the session
-// is read as parseAccounts reads one (exchange.EntryIssuerFields). Each entry's issuers are
-// exchangeAccountIssuers' answer, as a BROKER_EXCHANGE_ACCOUNTS entry's are. It refuses, naming the
-// setting and the entry: one with fewer than three fields, a blank one or an empty issuer field; an
-// account that is not AccountForm, or a namespace's default account (podAccountRefusal); a service
-// that is not a service's name, or is policy.OwnerShared; an account listed twice, since one
-// account reads as one identity; and what exchangeAccountIssuers refuses. An account
-// BROKER_EXCHANGE_ACCOUNTS lists too is listingRefusal's to refuse, since it reads both settings.
+// BROKER_EXCHANGE_READ_ACCOUNTS lists, in order: beside one bare issuer URL (or none),
+// <service account>=<service>=<session> entries with every field required and the session
+// everything after the second "=" (exchange.EntryFields); beside named issuers, also
+// <service account>=<service>=<session>=<issuer name>[,<issuer name>…] entries
+// (exchange.EntryIssuerFields). Each entry's issuers are exchangeAccountIssuers' answer, as a
+// BROKER_EXCHANGE_ACCOUNTS entry's are. It refuses, naming the setting and the entry: one with
+// fewer than three fields, a blank one or, beside named issuers, an empty issuer field; an account
+// that is not AccountForm, or a namespace's default account (podAccountRefusal); a service that is
+// not a service's name, or is policy.OwnerShared; an account listed twice, since one account reads
+// as one identity; and what exchangeAccountIssuers refuses. An account BROKER_EXCHANGE_ACCOUNTS
+// lists too is listingRefusal's to refuse, since it reads both settings.
 func parseReadAccounts(setting, value string, issuers, exchangeTakes []oidc.NamedIssuer) ([]ReadEntry, error) {
+	named := namedIssuers(issuers)
 	var entries []ReadEntry
 	seen := map[string]bool{}
 	for _, text := range strings.Fields(value) {
-		// An entry with no session comes back with a blank one (exchange.EntryIssuerFields), which
-		// the blank check refuses as it refuses any other blank field: a read entry's session is
-		// required.
-		fields, names, ok := exchange.EntryIssuerFields(text, 3)
+		// An entry with no session comes back with a blank one, which the blank check refuses as
+		// it refuses any other blank field: a read entry's session is required.
+		var (
+			fields, names []string
+			ok            bool
+		)
+		if named {
+			fields, names, ok = exchange.EntryIssuerFields(text, 3)
+		} else {
+			fields, ok = exchange.EntryFields(text, 3)
+		}
 		if !ok || fields[0] == "" || fields[1] == "" || fields[2] == "" {
-			return nil, fmt.Errorf(`%s must be <service account>=<service>=<session> or <service account>=<service>=<session>=<issuer name>[,<issuer name>…] entries, every field but the issuer field required: %s, got %q`, setting, readIssuerForm.field, text)
+			if named {
+				return nil, fmt.Errorf(`%s must be <service account>=<service>=<session> or <service account>=<service>=<session>=<issuer name>[,<issuer name>…] entries, every field but the issuer field required: %s, got %q`, setting, readIssuerForm.field, text)
+			}
+			return nil, fmt.Errorf("%s must be <service account>=<service>=<session> entries, every field required and the session everything after the second =, got %q", setting, text)
 		}
 		account, service, session := fields[0], fields[1], fields[2]
 		if err := podAccountRefusal(setting, text, account); err != nil {
@@ -452,17 +477,27 @@ func parseReadAccounts(setting, value string, issuers, exchangeTakes []oidc.Name
 }
 
 // parseJobAccounts reads setting's whitespace-separated entries, the job accounts
-// BROKER_EXCHANGE_JOB_ACCOUNTS lists, in order: <service account>=<projects>[=<session>], or
-// <service account>=<projects>=[<session>]=<issuer name>[,<issuer name>…] where the entry names the
-// issuers its pods' tokens come from, each with its projects as Job and no person and no project.
-// Each entry's issuers are exchangeEntryIssuers' answer, as a BROKER_EXCHANGE_ACCOUNTS entry's are.
-// It refuses what exchange.ParseJobEntriesNamingIssuers refuses, an account podAccountRefusal
-// refuses and an empty issuer field among them, and what exchangeEntryIssuers refuses. An account
-// another exchange setting lists too is listingRefusal's to refuse, since it reads them all. New is
-// the second gate, and the session name's own form is its to refuse.
+// BROKER_EXCHANGE_JOB_ACCOUNTS lists, in order: beside one bare issuer URL (or none),
+// <service account>=<projects>[=<session>] entries with the session everything after the second "="
+// (exchange.ParseJobEntries); beside named issuers, also
+// <service account>=<projects>=[<session>]=<issuer name>[,<issuer name>…] entries
+// (exchange.ParseJobEntriesNamingIssuers), each with its projects as Job and no person and no
+// project. Each entry's issuers are exchangeEntryIssuers' answer, as a BROKER_EXCHANGE_ACCOUNTS
+// entry's are. It refuses what the entry parser refuses, an account podAccountRefusal refuses
+// among them, and what exchangeEntryIssuers refuses. An account another exchange setting lists too
+// is listingRefusal's to refuse, since it reads them all. New is the second gate, and the session
+// name's own form is its to refuse.
 func parseJobAccounts(setting, value string, issuers, exchangeTakes []oidc.NamedIssuer) ([]AccountEntry, error) {
-	const form = "<service account>=<projects>[=<session>] or <service account>=<projects>=[<session>]=<issuer name>[,<issuer name>…] entries: "
-	parsed, err := exchange.ParseJobEntriesNamingIssuers(setting, value, form+jobIssuerForm.field, podAccountRefusal)
+	var (
+		parsed []exchange.JobEntry
+		err    error
+	)
+	if namedIssuers(issuers) {
+		const form = "<service account>=<projects>[=<session>] or <service account>=<projects>=[<session>]=<issuer name>[,<issuer name>…] entries: "
+		parsed, err = exchange.ParseJobEntriesNamingIssuers(setting, value, form+jobIssuerForm.field, podAccountRefusal)
+	} else {
+		parsed, err = exchange.ParseJobEntries(setting, value, "<service account>=<projects>[=<session>]", podAccountRefusal)
+	}
 	if err != nil {
 		return nil, err
 	}

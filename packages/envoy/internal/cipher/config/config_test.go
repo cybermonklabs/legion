@@ -2995,17 +2995,13 @@ func TestTheK8sIssuerSettingTakesNamedIssuers(t *testing.T) {
 // refuses, naming itself and the entry, what BROKER_EXCHANGE_ACCOUNTS refuses of the issuer
 // field: a name the list does not hold and a name BROKER_EXCHANGE_K8S_ISSUER does not name, each
 // naming that setting, one name twice, an empty issuer field, an issuer field with no session
-// before it, any name while the list is one bare URL, a session holding "=" written with no issuer
-// field, saying where the issuer field goes, and an entry naming none while
-// BROKER_EXCHANGE_K8S_ISSUER leaves out the list's first issuer, naming that setting. A
-// BROKER_EXCHANGE_JOB_ACCOUNTS entry names its issuers in a fourth field too, after its session
-// field (empty for none): one naming none takes the first issuer alone, one naming some takes
-// those in its order, and a session holding "=" is kept before an issuer field. It refuses,
-// naming itself and the entry, what BROKER_EXCHANGE_ACCOUNTS refuses: a name the list does not
-// hold, one name twice and a name BROKER_EXCHANGE_K8S_ISSUER does not name, each naming that
-// setting, an entry naming none while that setting leaves out the list's first issuer, any name
-// while the list is one bare URL, a session holding "=" written with no issuer field, and issuer
-// names read as its session.
+// before it, a session holding "=" written with no issuer field beside named issuers, saying where
+// the issuer field goes, and an entry naming none while BROKER_EXCHANGE_K8S_ISSUER leaves out the
+// list's first issuer, naming that setting. A BROKER_EXCHANGE_JOB_ACCOUNTS entry names its issuers
+// in a fourth field too, after its session field (empty for none): one naming none takes the first
+// issuer alone, one naming some takes those in its order, and a session holding "=" is kept before
+// an issuer field. Beside one bare issuer URL, an exchange, read or job entry keeps everything
+// after its session's "=" as the whole session and takes the list's one issuer.
 func TestAnAccountEntryNamesItsIssuers(t *testing.T) {
 	const (
 		dispatchSubject = "system:serviceaccount:example-ns:example-dispatch"
@@ -3153,6 +3149,30 @@ func TestAnAccountEntryNamesItsIssuers(t *testing.T) {
 		}
 	})
 
+	t.Run("beside one bare URL an exchange, read or job session holding = keeps it whole", func(t *testing.T) {
+		e := withExchange()
+		e["BROKER_EXCHANGE_ACCOUNTS"] = workerSubject + "=EXAMPLE=ada@example.com=example-session:EXAMPLE=1"
+		e["BROKER_EXCHANGE_READ_ACCOUNTS"] = viewerSubject + "=example-viewer=example-viewer=1"
+		e["BROKER_EXCHANGE_JOB_ACCOUNTS"] = jobAccount + "=EXAMPLE=example-job:EXAMPLE=1"
+		cfg, err := Load(env(e))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantAccounts := []kubernetes.AccountEntry{
+			{Account: workerSubject, Project: "EXAMPLE", Person: "ada@example.com", Session: "example-session:EXAMPLE=1", Issuers: []string{""}},
+			{Account: jobAccount, Job: jobList(t, "EXAMPLE"), Session: "example-job:EXAMPLE=1", Issuers: []string{""}},
+		}
+		if got := podsOf(cfg).Accounts; !reflect.DeepEqual(got, wantAccounts) {
+			t.Errorf("the exchange's accounts = %+v, want %+v", got, wantAccounts)
+		}
+		wantReads := []kubernetes.ReadEntry{
+			{Account: viewerSubject, Service: "example-viewer", Session: "example-viewer=1", Issuers: []string{""}},
+		}
+		if got := podsOf(cfg).Reads; !reflect.DeepEqual(got, wantReads) {
+			t.Errorf("the exchange's read entries = %+v, want %+v", got, wantReads)
+		}
+	})
+
 	t.Run("a read entry names its issuers after its session, and one naming none takes the first alone while the exchange takes two", func(t *testing.T) {
 		e := exchangeTaking("first,second")()
 		e["BROKER_EXCHANGE_READ_ACCOUNTS"] = readerEntry + " " +
@@ -3228,8 +3248,7 @@ func TestAnAccountEntryNamesItsIssuers(t *testing.T) {
 		{"BROKER_EXCHANGE_ACCOUNTS: one issuer twice", exchangeTaking("first,second"), "BROKER_EXCHANGE_ACCOUNTS", workerSubject + "=ACME=ada@example.com=example-session=first,first", []string{`"first"`, "twice", exchangeSetting}},
 		{"BROKER_EXCHANGE_ACCOUNTS: an entry ending in = with no name", exchangeTaking("first,second"), "BROKER_EXCHANGE_ACCOUNTS", workerSubject + "=ACME=ada@example.com=example-session=", nil},
 		{"BROKER_EXCHANGE_ACCOUNTS: an entry naming none while the exchange leaves out the first issuer", exchangeTaking("second"), "BROKER_EXCHANGE_ACCOUNTS", workerSubject + "=ACME=ada@example.com", []string{`"first"`, exchangeSetting}},
-		{"BROKER_EXCHANGE_ACCOUNTS: an issuer name beside one bare URL", withExchange, "BROKER_EXCHANGE_ACCOUNTS", workerSubject + "=ACME=ada@example.com==first", []string{"BROKER_K8S_OIDC_ISSUER", "bare"}},
-		{"BROKER_EXCHANGE_ACCOUNTS: a fixed session holding = with no issuer field", withExchange, "BROKER_EXCHANGE_ACCOUNTS", workerSubject + "=ACME=ada@example.com=legion-daemon:EXAMPLE=1", []string{"<session>=<issuer name>"}},
+		{"BROKER_EXCHANGE_ACCOUNTS: a fixed session holding = with no issuer field", exchangeTaking("first,second"), "BROKER_EXCHANGE_ACCOUNTS", workerSubject + "=ACME=ada@example.com=legion-daemon:EXAMPLE=1", []string{"<session>=<issuer name>"}},
 		{"BROKER_EXCHANGE_ACCOUNTS: issuer names as the session of an entry with no issuer field", exchangeTaking("first,second"), "BROKER_EXCHANGE_ACCOUNTS", workerSubject + "=ACME=ada@example.com=first,second", []string{`reads "first,second"`, "as its session", "<service account>=<project>=<person>==<issuer names>"}},
 		{"BROKER_EXCHANGE_ACCOUNTS: one issuer name as the session of an entry with no issuer field", exchangeTaking("first,second"), "BROKER_EXCHANGE_ACCOUNTS", workerSubject + "=ACME=ada@example.com=second", []string{`reads "second"`, "as its session", "<service account>=<project>=<person>==<issuer names>"}},
 		{"BROKER_EXCHANGE_ACCOUNTS: issuer names as the session of an entry naming no project", exchangeTaking("first,second"), "BROKER_EXCHANGE_ACCOUNTS", workerSubject + "==ada@example.com=first,second", []string{`reads "first,second"`, "as its session", "<service account>=<project>=<person>==<issuer names>"}},
@@ -3239,14 +3258,13 @@ func TestAnAccountEntryNamesItsIssuers(t *testing.T) {
 		{"BROKER_EXCHANGE_READ_ACCOUNTS: one issuer twice", exchangeTaking("first,second"), "BROKER_EXCHANGE_READ_ACCOUNTS", readerEntry + "=second,second", []string{`"second"`, "twice", exchangeSetting}},
 		{"BROKER_EXCHANGE_READ_ACCOUNTS: an entry ending in = with no name", exchangeTaking("first,second"), "BROKER_EXCHANGE_READ_ACCOUNTS", readerEntry + "=", []string{"fourth"}},
 		{"BROKER_EXCHANGE_READ_ACCOUNTS: an issuer field with no session before it", exchangeTaking("first,second"), "BROKER_EXCHANGE_READ_ACCOUNTS", viewerSubject + "=example-viewer==second", []string{"<session>"}},
-		{"BROKER_EXCHANGE_READ_ACCOUNTS: an issuer name beside one bare URL", withExchange, "BROKER_EXCHANGE_READ_ACCOUNTS", readerEntry + "=first", []string{"BROKER_K8S_OIDC_ISSUER", "bare"}},
-		{"BROKER_EXCHANGE_READ_ACCOUNTS: a session holding = with no issuer field", withExchange, "BROKER_EXCHANGE_READ_ACCOUNTS", viewerSubject + "=example-viewer=example-viewer=1", []string{"<service account>=<service>=<session>=<issuer name>"}},
+		{"BROKER_EXCHANGE_READ_ACCOUNTS: a session holding = with no issuer field", exchangeTaking("first,second"), "BROKER_EXCHANGE_READ_ACCOUNTS", viewerSubject + "=example-viewer=example-viewer=1", []string{"<service account>=<service>=<session>=<issuer name>"}},
 		{"BROKER_EXCHANGE_JOB_ACCOUNTS: an issuer the list does not hold", exchangeTaking("first,second"), "BROKER_EXCHANGE_JOB_ACCOUNTS", jobAccount + "=ACME==third", []string{`"third"`, exchangeSetting}},
 		{"BROKER_EXCHANGE_JOB_ACCOUNTS: an issuer BROKER_EXCHANGE_K8S_ISSUER does not name", exchangeTaking("first"), "BROKER_EXCHANGE_JOB_ACCOUNTS", jobAccount + "=ACME==second", []string{`"second"`, exchangeSetting}},
 		{"BROKER_EXCHANGE_JOB_ACCOUNTS: one issuer twice", exchangeTaking("first,second"), "BROKER_EXCHANGE_JOB_ACCOUNTS", jobAccount + "=ACME==second,second", []string{`"second"`, "twice", exchangeSetting}},
 		{"BROKER_EXCHANGE_JOB_ACCOUNTS: an entry naming none while the exchange leaves out the first issuer", exchangeTaking("second"), "BROKER_EXCHANGE_JOB_ACCOUNTS", jobAccount + "=ACME", []string{`"first"`, exchangeSetting}},
-		{"BROKER_EXCHANGE_JOB_ACCOUNTS: an issuer name beside one bare URL", withExchange, "BROKER_EXCHANGE_JOB_ACCOUNTS", jobAccount + "=ACME==first", []string{"BROKER_K8S_OIDC_ISSUER", "bare"}},
-		{"BROKER_EXCHANGE_JOB_ACCOUNTS: a fixed session holding = with no issuer field", withExchange, "BROKER_EXCHANGE_JOB_ACCOUNTS", jobAccount + "=ACME=example-job:ACME=1", []string{"<service account>=<projects>=<session>=<issuer name>"}},
+		{"BROKER_EXCHANGE_JOB_ACCOUNTS: an entry ending in = with no name", exchangeTaking("first,second"), "BROKER_EXCHANGE_JOB_ACCOUNTS", jobAccount + "=ACME=example-job=", []string{"fourth"}},
+		{"BROKER_EXCHANGE_JOB_ACCOUNTS: a fixed session holding = with no issuer field", exchangeTaking("first,second"), "BROKER_EXCHANGE_JOB_ACCOUNTS", jobAccount + "=ACME=example-job:ACME=1", []string{"<service account>=<projects>=<session>=<issuer name>"}},
 		{"BROKER_EXCHANGE_JOB_ACCOUNTS: issuer names as the session of an entry with no issuer field", exchangeTaking("first,second"), "BROKER_EXCHANGE_JOB_ACCOUNTS", jobAccount + "=public,PRIVA=first,second", []string{`reads "first,second"`, "as its session", "<service account>=<projects>==<issuer names>"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -3335,14 +3353,14 @@ func TestLoadReadsTheJobSettings(t *testing.T) {
 		{
 			setting: "BROKER_EXCHANGE_JOB_ACCOUNTS",
 			env:     jobPodEnv,
-			value:   jobAccount + "=EXAMPLE=example-job:EXAMPLE\n " + sweeper + "=public,PRIVB,PRIVA",
+			value:   jobAccount + "=EXAMPLE=example-job:EXAMPLE=1\n " + sweeper + "=public,PRIVB,PRIVA",
 			got: func(cfg Config) any {
 				pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind)
 				return pods.Accounts
 			},
 			want: func(t *testing.T) any {
 				return []kubernetes.AccountEntry{
-					{Account: jobAccount, Job: jobList(t, "EXAMPLE"), Session: "example-job:EXAMPLE", Issuers: []string{""}},
+					{Account: jobAccount, Job: jobList(t, "EXAMPLE"), Session: "example-job:EXAMPLE=1", Issuers: []string{""}},
 					{Account: sweeper, Job: jobList(t, "public,PRIVA,PRIVB"), Issuers: []string{""}},
 				}
 			},
@@ -3432,9 +3450,8 @@ func TestLoadRefusesAJobEntryItCannotServe(t *testing.T) {
 			name: "BROKER_EXCHANGE_JOB_ACCOUNTS",
 			env:  jobPodEnv,
 			rows: append([]refusal{
-				{name: "an entry with no =", value: jobAccount, says: "must be <service account>=<projects>[=<session>] or <service account>=<projects>=[<session>]=<issuer name>[,<issuer name>…] entries"},
-				{name: "a blank account", value: "=EXAMPLE", says: "must be <service account>=<projects>[=<session>] or <service account>=<projects>=[<session>]=<issuer name>[,<issuer name>…] entries"},
-				{name: "an empty issuer field", value: jobAccount + "=EXAMPLE=example-job=", says: `an entry names its issuers in a fourth "="-separated field`},
+				{name: "an entry with no =", value: jobAccount, says: "must be <service account>=<projects>[=<session>] entries"},
+				{name: "a blank account", value: "=EXAMPLE", says: "must be <service account>=<projects>[=<session>] entries"},
 				{name: "an account that is no ServiceAccount subject", value: "example-job=EXAMPLE", says: "must name system:serviceaccount:<namespace>:<name> accounts"},
 				{name: "a namespace's default account", value: "system:serviceaccount:example-ns:default=EXAMPLE", says: "names a namespace's default service account"},
 				{name: "an account named twice", value: jobAccount + "=EXAMPLE " + jobAccount + "=public", entry: jobAccount + "=public", says: "names the service account " + jobAccount + " twice"},

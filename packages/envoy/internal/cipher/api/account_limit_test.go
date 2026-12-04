@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -240,15 +241,15 @@ func TestAForgedAccountTokenFloodFromManyAddressesCostsOneFetchPerMinute(t *test
 }
 
 // TestAForgedAccountTokenFloodCostsAFetchEachWithoutTheKeyCachesMinimumRefresh is the negative
-// control for the bound above, on the same routes and the same flood: a broker whose account
-// verifier reads through a key cache with no minimum refresh (MinRefresh 0, every miss free to
-// read again, which is what go-oidc's own RemoteKeySet does) pays the issuer one key-set read for
-// every forged token. The one read the test above counts is that bound working, not an issuer
-// nobody asked.
+// control for the bound above, driven on the same routes with a listed Google caller's identity
+// tokens: a broker whose Google account verifier reads through a key cache with no minimum refresh
+// (MinRefresh 0, every miss free to read again, which is what go-oidc's own RemoteKeySet does)
+// pays the issuer one key-set read for every forged token. The one read the test above counts is
+// that bound working, not an issuer nobody asked.
 func TestAForgedAccountTokenFloodCostsAFetchEachWithoutTheKeyCachesMinimumRefresh(t *testing.T) {
 	t.Parallel()
 	issuer := oidctest.New(t)
-	published := issuer.PublishKey(t, "signing-key")
+	published := issuer.PublishKey(t, "google-signing-key")
 	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
 	if err != nil {
 		t.Fatalf("oidc.NewKeys: %v", err)
@@ -258,23 +259,33 @@ func TestAForgedAccountTokenFloodCostsAFetchEachWithoutTheKeyCachesMinimumRefres
 	var counting *countingAccountTokens
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.TrustedProxyHeader = "X-Forwarded-For"
-		d.Callers = []identity.CallerVerifier{kubernetesCaller(t, issuer.URL(), keys, podAudience)}
+		d.APIAccounts[ofGoogle(listenerGoogleAccount)] = ciphertest.Caller(t, dispatchCaller)
+		d.Callers = []identity.CallerVerifier{googleCaller(t, issuer.URL(), keys, machineAudience)}
 		counting = countVerifications(d)
 	})
 
 	// A valid token of this issuer first, as above: it caches the set, so the reads counted below
 	// are the misses' own and not a cold cache's.
 	now := time.Now()
-	valid := issuer.Claims(dispatchAccount, podAudience)
-	valid["iat"], valid["exp"] = now.Add(-5*time.Second).Unix(), now.Add(time.Hour).Unix()
+	valid := issuer.Claims(listenerGoogleAccount, machineAudience)
+	valid["email"], valid["email_verified"] = listenerGoogleAccount, true
+	valid["iat"], valid["nbf"], valid["exp"] = now.Add(-5*time.Second).Unix(), now.Add(-5*time.Second).Unix(), now.Add(time.Hour).Unix()
 	if status, _, body := accountCall(t, ts, false, issuer.Mint(t, published, valid), listedAddress); status != http.StatusOK {
-		t.Fatalf("the listed caller's GET /v1/pending = %d %s, want 200: the key set has to be cached before the flood", status, body)
+		t.Fatalf("the listed Google caller's GET /v1/pending = %d %s, want 200: the key set has to be cached before the flood", status, body)
 	}
 	verifiedBefore, fetchesBefore := counting.verified.Load(), issuer.JWKSFetches()
 
-	for i, forged := range forgedFlood(t, issuer, floodTokens) {
+	forgedKeys := make([]*oidctest.Key, floodKeys)
+	for i := range forgedKeys {
+		forgedKeys[i] = oidctest.NewKey(t, fmt.Sprintf("never-published-%d", i))
+	}
+	for i := range floodTokens {
+		claims := issuer.Claims(listenerGoogleAccount, machineAudience)
+		claims["email"], claims["email_verified"] = listenerGoogleAccount, true
+		claims["jti"] = fmt.Sprintf("forgery-%d", i)
+		forged := issuer.Mint(t, forgedKeys[i%len(forgedKeys)], claims)
 		if status, _, body := accountCall(t, ts, i%2 == 1, forged, floodAddress(i)); status != http.StatusUnauthorized || decode[wireError](t, body).Code != "ACCOUNT_TOKEN_INVALID" {
-			t.Fatalf("forged token %d from %s = %d %s, want 401 ACCOUNT_TOKEN_INVALID", i, floodAddress(i), status, body)
+			t.Fatalf("forged Google token %d from %s = %d %s, want 401 ACCOUNT_TOKEN_INVALID", i, floodAddress(i), status, body)
 		}
 	}
 	if got := counting.verified.Load() - verifiedBefore; got != floodTokens {

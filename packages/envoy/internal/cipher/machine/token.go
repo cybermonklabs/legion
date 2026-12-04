@@ -171,8 +171,14 @@ func (s *Service) verifyKubernetes(claims identity.AccountClaims) (ServiceAccoun
 // Refusals: record.ErrRequestInvalid (a request object that does not verify, names no single
 // launcher_credential detail, or repeats a jti), ErrAccountNotListed (it names another service),
 // ErrKeyHoldsLiveCredential (a key another live credential holds), and ErrKeyBindsReadToken (a
-// key a live read token is bound to, enroll.ErrKeyBindsReadToken).
+// key a live read token is bound to, enroll.ErrKeyBindsReadToken). An account whose token is of an
+// issuer enroll.Service.Issuers does not name is an internal error, before the request object is
+// read and with nothing written, since its credential could record no issuer (IssuerURL).
 func (s *Service) TokenLogin(ctx context.Context, account ServiceAccount, compactRequest string) (TokenCredential, error) {
+	issuer, ok := s.Enroll.IssuerURL(account.Issuer)
+	if !ok {
+		return TokenCredential{}, fmt.Errorf("machine: %s's token is of the issuer %q, which the broker's BROKER_K8S_OIDC_ISSUER issuers do not hold, so its credential cannot record its issuer", account.Subject, account.Issuer)
+	}
 	now := time.Now()
 	obj, err := s.verifyLauncherRequest(ctx, compactRequest, now, func(obj record.RequestObject) error {
 		if obj.Service() != account.Service {
@@ -194,7 +200,7 @@ func (s *Service) TokenLogin(ctx context.Context, account ServiceAccount, compac
 	expires = expires.UTC().Truncate(time.Microsecond)
 	login := enroll.TokenLogin{
 		Subject: account.Subject, Service: account.Service, Host: account.Host, PodUID: account.PodUID,
-		Issuer: s.Enroll.IssuerURL(account.Issuer), TokenExpires: account.Expiry,
+		Issuer: issuer, TokenExpires: account.Expiry,
 		Thumbprint: obj.Thumbprint, JWK: jwk, Expires: expires,
 	}
 	if account.PodUID != "" {

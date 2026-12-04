@@ -48,98 +48,68 @@ func NamesIssuer(names []string, issuer string) bool {
 	return slices.Contains(names, issuer)
 }
 
-// IssuerSet verifies tokens of several issuers for one audience, or for any of one list of
-// audiences that serves every issuer of the set (NewIssuerSetFor), such as the projected
-// ServiceAccount tokens of several Kubernetes clusters, each its own issuer. It reads a token's iss
-// without trusting it and gives the token to that issuer's verifier alone, so a token of one
-// issuer never makes another's verifier read its keys. Each issuer is a LazyVerifier, read when
-// first needed or in the background, so an issuer that cannot be read stops no other.
+// IssuerSet reads the key sets of several named issuers, such as the issuers of the projected
+// ServiceAccount tokens of several Kubernetes clusters, each its own issuer: for each issuer, one
+// discovery of its key set (NewKeys), read when first needed or in the background, so an issuer
+// that cannot be read stops no other. A caller checks a token of an issuer of the set with a
+// Verifier over that issuer's keys as the set reads them (NewWithKeysFor over Key), picking the
+// issuer by the token's iss read without trusting it (UnverifiedIssuer), so a token of one issuer
+// never makes the set read another issuer.
 type IssuerSet struct {
 	entries []issuerEntry
 }
 
-// issuerEntry is one issuer of a set and its verifier.
+// issuerEntry is one issuer of a set and the discovery of its key set.
 type issuerEntry struct {
-	issuer   NamedIssuer
-	verifier *LazyVerifier
+	issuer NamedIssuer
+	keys   *discovery[*Keys]
 }
 
-// NewIssuerSet returns a set verifying tokens each of issuers issues to audience, and reads
-// nothing (NewLazyVerifier). failureSpacing is each issuer's key set's Keys.FailureSpacing: after a
-// failed read of it, no other read is made for that long, as DefaultKeysFailureSpacing spaces a
-// key set NewLazyVerifier reads; zero spaces nothing. The issuers' URLs are distinct, as the
-// configuration that names them refuses a repeated one; a token naming a URL twice listed goes to
-// the first.
-func NewIssuerSet(issuers []NamedIssuer, audience string, failureSpacing time.Duration) *IssuerSet {
-	return newIssuerSet(issuers, []string{audience}, failureSpacing)
-}
-
-// errNoAudience refuses an IssuerSet of no audience (NewIssuerSetFor).
-var errNoAudience = errors.New("oidc: an issuer set needs one or more audiences")
-
-// NewIssuerSetFor is NewIssuerSet for tokens each of issuers issues to any of audiences, one list
-// that serves every issuer of the set: a token of any listed audience is taken from any issuer,
-// and each token is judged by the listed audience it carries, as a Verifier of that list judges
-// it (newWithKeys). The caller passes one or more audiences and none of them twice; an empty list
-// is refused here, where the set is built, since a set of no audience could take no token. The
-// set keeps no reference to audiences.
-func NewIssuerSetFor(issuers []NamedIssuer, audiences []string, failureSpacing time.Duration) (*IssuerSet, error) {
-	if len(audiences) == 0 {
-		return nil, errNoAudience
-	}
-	return newIssuerSet(issuers, slices.Clone(audiences), failureSpacing), nil
-}
-
-// newIssuerSet is the set NewIssuerSet and NewIssuerSetFor return, of audiences, which holds one
-// or more.
-func newIssuerSet(issuers []NamedIssuer, audiences []string, failureSpacing time.Duration) *IssuerSet {
+// NewIssuerSet returns a set reading the key set of each of issuers, and reads nothing.
+// failureSpacing is each issuer's key set's Keys.FailureSpacing: after a failed read of it, no
+// other read is made for that long, as DefaultKeysFailureSpacing spaces a key set NewKeys reads;
+// zero spaces nothing. The issuers' URLs are distinct, as the configuration that names them
+// refuses a repeated one; Key of a URL listed twice reads the first.
+func NewIssuerSet(issuers []NamedIssuer, failureSpacing time.Duration) *IssuerSet {
 	set := &IssuerSet{entries: make([]issuerEntry, 0, len(issuers))}
 	for _, issuer := range issuers {
 		set.entries = append(set.entries, issuerEntry{
-			issuer:   issuer,
-			verifier: newLazyVerifier(issuer.URL, audiences, failureSpacing),
+			issuer: issuer,
+			keys: newDiscovery(issuer.URL, func(ctx context.Context) (*Keys, error) {
+				keys, err := NewKeys(ctx, issuer.URL)
+				if err != nil {
+					return nil, err
+				}
+				keys.FailureSpacing = failureSpacing
+				return keys, nil
+			}),
 		})
 	}
 	return set
 }
 
-// VerifyClaims checks raw against the issuer its iss names, and answers the claims and that
-// issuer, unmarshalling the verified payload into each of into through that issuer's
-// LazyVerifier (Verifier.VerifyClaims): the one way a caller of the set reads a claim Claims does
-// not carry, such as a pod's private claims. The iss is read from raw with every space removed
-// (stripSpaces), as the verifier reads the token, so a token with a trailing line feed or a space
-// inside a segment goes to its issuer and verifies as it does through that issuer's Verifier. A
-// token that cannot be decoded is ErrMalformed, and one whose iss no issuer of the set names is
-// ErrIssuer, as Verifier.Verify classifies each; neither reads anything. Every other answer is
-// that issuer's LazyVerifier's, ErrIssuerUnavailable while its discovery document has not been
-// read or its key set cannot be, and it carries the issuer even when it is an error, so a caller
-// can say which issuer could not be read. The unverified iss only chooses the verifier: every
-// claim the answer carries is read from the payload that issuer's signature covers.
-func (s *IssuerSet) VerifyClaims(ctx context.Context, raw string, into ...any) (Claims, NamedIssuer, error) {
-	iss, err := UnverifiedIssuer(raw)
-	if err != nil {
-		return Claims{}, NamedIssuer{}, fmt.Errorf("%w: %v", ErrMalformed, err)
-	}
-	entry, err := s.entry(iss)
-	if err != nil {
-		return Claims{}, NamedIssuer{}, err
-	}
-	verified, err := entry.verifier.VerifyClaims(ctx, raw, into...)
-	return verified, entry.issuer, err
-}
-
-// Key answers the key the issuer of the set whose URL is issuer publishes under kid for alg,
-// through that issuer's LazyVerifier (LazyVerifier.Key), so a caller that needs the key itself,
-// as the RFC 8693 token exchange does, or a Verifier of that issuer for another audience
-// (NewWithKeys), reads the discovery document and the key set VerifyClaims reads, with their
-// background read, their spacing and their errors, ErrIssuerUnavailable among them. An issuer the
-// set does not name is ErrIssuer, and reads nothing.
+// Key answers the key the issuer of the set whose URL is issuer publishes under kid for alg, from
+// that issuer's key set (Keys.Key), discovering the issuer first when it is not and an attempt is
+// due: for a Verifier of that issuer over the set (NewWithKeysFor), as the broker checks a
+// cluster's tokens, and for a caller that needs the key itself, as the RFC 8693 token exchange
+// does. An issuer the set does not name is ErrIssuer, and reads nothing. Its error matches
+// ErrIssuerUnavailable while the issuer's discovery document has not been read, and where Keys.Key
+// answers ErrKeySet, since a key set that cannot be read decides nothing about the token, as a
+// Verifier classifies the same error. Every other error is Keys.Key's.
 func (s *IssuerSet) Key(ctx context.Context, issuer, kid, alg string) (crypto.PublicKey, error) {
 	entry, err := s.entry(issuer)
 	if err != nil {
 		return nil, err
 	}
-	return entry.verifier.Key(ctx, kid, alg)
+	keys, err := entry.keys.discover(ctx)
+	if err != nil {
+		return nil, err
+	}
+	key, err := keys.Key(ctx, kid, alg)
+	if errors.Is(err, ErrKeySet) {
+		return nil, fmt.Errorf("%w: %w", ErrIssuerUnavailable, err)
+	}
+	return key, err
 }
 
 // entry is the entry of the set whose issuer's URL is url, and ErrIssuer for a URL no issuer of
@@ -161,7 +131,7 @@ type IssuerRead struct {
 
 // Boot tries every issuer's discovery at once, each try bounded by discoveryAttemptTimeout, and
 // answers, in the set's order, each issuer and whether it was read. A failed try is no error of
-// Boot's: Run reads that issuer in the background, and until then its tokens are
+// Boot's: Run reads that issuer in the background, and until then its keys are
 // ErrIssuerUnavailable.
 func (s *IssuerSet) Boot(ctx context.Context) []IssuerRead {
 	reads := make([]IssuerRead, len(s.entries))
@@ -171,25 +141,26 @@ func (s *IssuerSet) Boot(ctx context.Context) []IssuerRead {
 		wg.Go(func() {
 			attempt, cancel := context.WithTimeout(ctx, discoveryAttemptTimeout)
 			defer cancel()
-			reads[i].Read = entry.verifier.Discover(attempt) == nil
+			_, err := entry.keys.discover(attempt)
+			reads[i].Read = err == nil
 		})
 	}
 	wg.Wait()
 	return reads
 }
 
-// Run reads in the background each issuer not read when it is called (LazyVerifier.Run), and
-// calls read once for each of them when its read succeeds, from that issuer's own goroutine. It
-// returns once every one of them is read or ctx ends.
+// Run reads in the background each issuer not read when it is called (discovery.run), and calls
+// read once for each of them when its read succeeds, from that issuer's own goroutine. It returns
+// once every one of them is read or ctx ends.
 func (s *IssuerSet) Run(ctx context.Context, read func(NamedIssuer)) {
 	var wg sync.WaitGroup
 	for _, entry := range s.entries {
-		if entry.verifier.Discovered() {
+		if entry.keys.done() {
 			continue
 		}
 		wg.Go(func() {
-			entry.verifier.Run(ctx)
-			if entry.verifier.Discovered() {
+			entry.keys.run(ctx)
+			if entry.keys.done() {
 				read(entry.issuer)
 			}
 		})

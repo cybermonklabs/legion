@@ -19,7 +19,7 @@ func twoIssuers(t *testing.T) (set *IssuerSet, first, second *oidctest.Issuer, f
 	t.Helper()
 	first, second = oidctest.New(t), oidctest.New(t)
 	firstKey, secondKey = first.PublishKey(t, "signing-key"), second.PublishKey(t, "signing-key")
-	set = NewIssuerSet([]NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}}, testAudience, 0)
+	set = NewIssuerSet([]NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}}, 0)
 	return set, first, second, firstKey, secondKey
 }
 
@@ -28,148 +28,11 @@ func reads(issuer *oidctest.Issuer) [2]int {
 	return [2]int{issuer.DiscoveryRequests(), issuer.JWKSFetches()}
 }
 
-// An issuer set checks each token against the issuer its iss names and answers that issuer, and
-// a token of one issuer reads nothing of the other: neither its discovery document nor its keys.
-func TestAnIssuerSetChecksATokenByTheIssuerItNames(t *testing.T) {
-	set, first, second, firstKey, secondKey := twoIssuers(t)
-	ctx := context.Background()
-
-	claims, issuer, err := set.VerifyClaims(ctx, first.Mint(t, firstKey, first.Claims(testSubject, testAudience)))
-	if err != nil || claims.Subject != testSubject || issuer != (NamedIssuer{Name: "first", URL: first.URL()}) {
-		t.Fatalf("VerifyClaims(the first issuer's token) = %+v, %+v, %v; want %s from the first issuer", claims, issuer, err, testSubject)
-	}
-	if got := reads(second); got != [2]int{} {
-		t.Fatalf("the first issuer's token read the second issuer's discovery document and key set %v times, want none", got)
-	}
-
-	claims, issuer, err = set.VerifyClaims(ctx, second.Mint(t, secondKey, second.Claims(testSubject, testAudience)))
-	if err != nil || claims.Subject != testSubject || issuer != (NamedIssuer{Name: "second", URL: second.URL()}) {
-		t.Fatalf("VerifyClaims(the second issuer's token) = %+v, %+v, %v; want %s from the second issuer", claims, issuer, err, testSubject)
-	}
-
-	// The second issuer's key under the first issuer's iss: the token goes to the first issuer,
-	// whose keys do not verify it, and the second issuer's keys are not read for it.
-	before := reads(second)
-	_, issuer, err = set.VerifyClaims(ctx, second.Mint(t, secondKey, first.Claims(testSubject, testAudience)))
-	if !errors.Is(err, ErrSignature) || issuer.Name != "first" {
-		t.Fatalf("VerifyClaims(a token naming the first issuer, signed by the second) = %+v, %v; want ErrSignature from the first issuer", issuer, err)
-	}
-	if got := reads(second); got != before {
-		t.Fatalf("a token naming the first issuer read the second issuer: reads went from %v to %v", before, got)
-	}
-
-	if _, _, err := set.VerifyClaims(ctx, first.Mint(t, firstKey, first.Claims(testSubject, "another-audience"))); !errors.Is(err, ErrAudience) {
-		t.Fatalf("VerifyClaims(a token for another audience) = %v, want ErrAudience", err)
-	}
-}
-
-// A set of a list of audiences (NewIssuerSetFor) takes from every issuer a token of any listed
-// audience, and refuses each issuer's token of an audience the list does not hold as ErrAudience:
-// one list serves every issuer of the set. An empty list builds no set.
-func TestAnIssuerSetOfAListTakesEachListedAudienceFromEveryIssuer(t *testing.T) {
-	first, second := oidctest.New(t), oidctest.New(t)
-	firstKey, secondKey := first.PublishKey(t, "signing-key"), second.PublishKey(t, "signing-key")
-	issuers := []NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}}
-	audiences := []string{testAudience, "second-audience"}
-	set, err := NewIssuerSetFor(issuers, audiences, 0)
-	if err != nil {
-		t.Fatalf("NewIssuerSetFor: %v", err)
-	}
-	// The set keeps no reference to the caller's list.
-	audiences[1] = "changed-after"
-	ctx := context.Background()
-	for _, row := range []struct {
-		name     string
-		issuer   *oidctest.Issuer
-		key      *oidctest.Key
-		audience string
-		want     error
-	}{
-		{"the first issuer's token of the first listed audience", first, firstKey, testAudience, nil},
-		{"the first issuer's token of the second listed audience", first, firstKey, "second-audience", nil},
-		{"the second issuer's token of the first listed audience", second, secondKey, testAudience, nil},
-		{"the second issuer's token of the second listed audience", second, secondKey, "second-audience", nil},
-		{"the second issuer's token of an audience the list does not hold", second, secondKey, "another-audience", ErrAudience},
-		{"the second issuer's token of the audience changed after the set was built", second, secondKey, "changed-after", ErrAudience},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			claims, issuer, err := set.VerifyClaims(ctx, row.issuer.Mint(t, row.key, row.issuer.Claims(testSubject, row.audience)))
-			if row.want != nil {
-				if !errors.Is(err, row.want) || issuer.URL != row.issuer.URL() {
-					t.Fatalf("VerifyClaims = %+v, %v; want %v from that issuer", issuer, err, row.want)
-				}
-				return
-			}
-			if err != nil || claims.Subject != testSubject || issuer.URL != row.issuer.URL() || !slices.Equal(claims.Audience, []string{row.audience}) {
-				t.Fatalf("VerifyClaims = %+v, %+v, %v; want %s of %s from that issuer", claims, issuer, err, testSubject, row.audience)
-			}
-		})
-	}
-	for _, empty := range [][]string{nil, {}} {
-		if set, err := NewIssuerSetFor(issuers, empty, 0); err == nil || set != nil {
-			t.Errorf("NewIssuerSetFor(%#v) = %v, %v; want no set and an error", empty, set, err)
-		}
-	}
-}
-
-// A token whose iss no issuer of the set names is ErrIssuer, the error of a token of another
-// issuer, and reads nothing: no issuer of the set is asked anything for it.
-func TestAnIssuerSetRefusesATokenOfAnIssuerItDoesNotName(t *testing.T) {
-	set, first, second, _, _ := twoIssuers(t)
-	third := oidctest.New(t)
-	thirdKey := third.PublishKey(t, "signing-key")
-
-	_, issuer, err := set.VerifyClaims(context.Background(), third.Mint(t, thirdKey, third.Claims(testSubject, testAudience)))
-	if !errors.Is(err, ErrIssuer) || issuer != (NamedIssuer{}) {
-		t.Fatalf("VerifyClaims(a token of an issuer the set does not name) = %+v, %v; want ErrIssuer and no issuer", issuer, err)
-	}
-	for name, issuer := range map[string]*oidctest.Issuer{"first": first, "second": second, "third": third} {
-		if got := reads(issuer); got != [2]int{} {
-			t.Errorf("the %s issuer's discovery document and key set were read %v times for that token, want none", name, got)
-		}
-	}
-}
-
-// A token the set cannot decode is ErrMalformed, as Verifier.Verify classifies it, and reads
-// nothing.
-func TestAnIssuerSetRefusesAMalformedToken(t *testing.T) {
-	set, first, second, _, _ := twoIssuers(t)
-	for name, raw := range map[string]string{
-		"not a JWT":               "not-a-token",
-		"a payload not base64url": "e30.!!!.c2ln",
-		"a payload not JSON":      "e30.bm90IGpzb24.c2ln",
-	} {
-		t.Run(name, func(t *testing.T) {
-			if _, issuer, err := set.VerifyClaims(context.Background(), raw); !errors.Is(err, ErrMalformed) || issuer != (NamedIssuer{}) {
-				t.Fatalf("VerifyClaims(%q) = %+v, %v; want ErrMalformed and no issuer", raw, issuer, err)
-			}
-		})
-	}
-	if got := [2][2]int{reads(first), reads(second)}; got != [2][2]int{} {
-		t.Fatalf("malformed tokens read the issuers %v times, want none", got)
-	}
-}
-
-// While an issuer of the set has not been read, its tokens are ErrIssuerUnavailable, naming that
-// issuer, and the other issuer's tokens still verify.
-func TestAnIssuerSetAnswersAnIssuerItCannotReadUnavailable(t *testing.T) {
-	set, first, second, firstKey, secondKey := twoIssuers(t)
-	first.FailDiscovery(http.StatusServiceUnavailable)
-	ctx := context.Background()
-
-	_, issuer, err := set.VerifyClaims(ctx, first.Mint(t, firstKey, first.Claims(testSubject, testAudience)))
-	if !errors.Is(err, ErrIssuerUnavailable) || issuer.Name != "first" {
-		t.Fatalf("VerifyClaims(a token of an issuer that cannot be read) = %+v, %v; want ErrIssuerUnavailable from the first issuer", issuer, err)
-	}
-	if _, issuer, err := set.VerifyClaims(ctx, second.Mint(t, secondKey, second.Claims(testSubject, testAudience))); err != nil || issuer.Name != "second" {
-		t.Fatalf("VerifyClaims(the other issuer's token) = %+v, %v; want it verified", issuer, err)
-	}
-}
-
 // Key answers the key the issuer named by URL publishes, and reads nothing of the other issuer
 // for it. An issuer the set does not name is ErrIssuer and reads nothing. A key the issuer does
 // not publish is ErrNoKey and not ErrIssuerUnavailable; an issuer whose discovery document or key
-// set cannot be read is ErrIssuerUnavailable, the key set's failure carrying ErrKeySet.
+// set cannot be read is ErrIssuerUnavailable, the key set's failure carrying ErrKeySet, while the
+// other issuer's keys still answer.
 func TestAnIssuerSetAnswersEachIssuersKey(t *testing.T) {
 	set, first, second, _, _ := twoIssuers(t)
 	ctx := context.Background()
@@ -200,10 +63,13 @@ func TestAnIssuerSetAnswersEachIssuersKey(t *testing.T) {
 		t.Fatalf("Key(a key the first issuer does not publish) = %v, want ErrNoKey and not ErrIssuerUnavailable", err)
 	}
 
-	unread, down, _, _, _ := twoIssuers(t)
+	unread, down, up, _, _ := twoIssuers(t)
 	down.FailDiscovery(http.StatusServiceUnavailable)
 	if _, err := unread.Key(ctx, down.URL(), "signing-key", testAlgorithm); !errors.Is(err, ErrIssuerUnavailable) {
 		t.Fatalf("Key(an issuer whose discovery document cannot be read) = %v, want ErrIssuerUnavailable", err)
+	}
+	if _, err := unread.Key(ctx, up.URL(), "signing-key", testAlgorithm); err != nil {
+		t.Fatalf("Key(the other issuer's key while the first cannot be read) = %v", err)
 	}
 	keyless, _, failing, _, _ := twoIssuers(t)
 	failing.FailKeys(http.StatusServiceUnavailable)
@@ -223,27 +89,29 @@ func (k setKeys) Key(ctx context.Context, kid, alg string) (crypto.PublicKey, er
 	return k.set.Key(ctx, k.url, kid, alg)
 }
 
-// A Verifier over an issuer of a set (NewWithKeys) verifies that issuer's tokens for its own
-// audience and not the set's, and reads the issuer's discovery document only through the set, so
-// the verifier and the set read it once between them. While the set cannot read the issuer, the
-// verifier answers its tokens ErrIssuerUnavailable and not ErrSignature, both before the
-// discovery document is read and while the key set cannot be.
+// A Verifier over an issuer of a set (NewWithKeys) verifies that issuer's tokens for its audience
+// and reads the issuer's discovery document only through the set, so two verifiers of different
+// audiences over one issuer of the set read it once between them. While the set cannot read the
+// issuer, the verifier answers its tokens ErrIssuerUnavailable and not ErrSignature, both before
+// the discovery document is read and while the key set cannot be.
 func TestAVerifierOverAnIssuerOfASetReadsItThroughTheSet(t *testing.T) {
 	const audience = "another-audience"
 	set, first, _, firstKey, _ := twoIssuers(t)
 	ctx := context.Background()
-	verifier := NewWithKeys(first.URL(), audience, setKeys{set: set, url: first.URL()})
+	keys := setKeys{set: set, url: first.URL()}
+	verifier := NewWithKeys(first.URL(), audience, keys)
+	other := NewWithKeys(first.URL(), testAudience, keys)
 	if claims, err := verifier.Verify(ctx, first.Mint(t, firstKey, first.Claims(testSubject, audience))); err != nil || claims.Subject != testSubject {
 		t.Fatalf("Verify(the issuer's token for the verifier's audience) = %+v, %v; want %s", claims, err, testSubject)
 	}
 	if _, err := verifier.Verify(ctx, first.Mint(t, firstKey, first.Claims(testSubject, testAudience))); !errors.Is(err, ErrAudience) {
-		t.Fatalf("Verify(the issuer's token for the set's audience) = %v, want ErrAudience", err)
+		t.Fatalf("Verify(the issuer's token for another audience) = %v, want ErrAudience", err)
 	}
-	if _, _, err := set.VerifyClaims(ctx, first.Mint(t, firstKey, first.Claims(testSubject, testAudience))); err != nil {
-		t.Fatalf("the set's VerifyClaims(the issuer's token for the set's audience) = %v", err)
+	if _, err := other.Verify(ctx, first.Mint(t, firstKey, first.Claims(testSubject, testAudience))); err != nil {
+		t.Fatalf("other.Verify(the issuer's token for the other audience) = %v", err)
 	}
 	if got := first.DiscoveryRequests(); got != 1 {
-		t.Fatalf("the issuer's discovery document was read %d times, want once: the verifier reads it through the set", got)
+		t.Fatalf("the issuer's discovery document was read %d times, want once: the verifiers read it through the set", got)
 	}
 
 	for name, fail := range map[string]func(*oidctest.Issuer){
@@ -269,7 +137,7 @@ func TestAnIssuerSetBootsAndReadsTheRestInTheBackground(t *testing.T) {
 	// A failed read holds the next one back for discoveryRetrySpacing; on a clock of its own, the
 	// first issuer can be moved past it so Run reads at once rather than after its wait.
 	clock := newTestClock()
-	set.entries[0].verifier.discovery.now = clock.Now
+	set.entries[0].keys.now = clock.Now
 	ctx := context.Background()
 
 	want := []IssuerRead{{Issuer: NamedIssuer{Name: "first", URL: first.URL()}}, {Issuer: NamedIssuer{Name: "second", URL: second.URL()}, Read: true}}
@@ -298,8 +166,8 @@ func TestAnIssuerSetBootsAndReadsTheRestInTheBackground(t *testing.T) {
 }
 
 // An issuer set gives each issuer's key set the failure spacing its caller names (NewIssuerSet):
-// once a key set it holds is stale and the issuer's key set fails, the tokens that arrive go on
-// verifying from the set it holds, and cost the issuer one read of it with the broker's spacing,
+// once a key set it holds is stale and the issuer's key set fails, the Key calls that arrive go on
+// answering from the set it holds, and cost the issuer one read of it with the broker's spacing,
 // or one read each with none.
 func TestAnIssuerSetSpacesTheRefreshOfAKeySetItHolds(t *testing.T) {
 	for _, c := range []struct {
@@ -312,29 +180,28 @@ func TestAnIssuerSetSpacesTheRefreshOfAKeySetItHolds(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			issuer := oidctest.New(t)
-			verifier := NewIssuerSet([]NamedIssuer{{URL: issuer.URL()}}, testAudience, c.spacing).entries[0].verifier
-			token := issuer.Mint(t, issuer.PublishKey(t, "signing-key"), issuer.Claims(testSubject, testAudience))
+			issuer.PublishKey(t, "signing-key")
+			set := NewIssuerSet([]NamedIssuer{{URL: issuer.URL()}}, c.spacing)
 			ctx := context.Background()
-			if _, err := verifier.Verify(ctx, token); err != nil {
-				t.Fatalf("Verify(the first token): %v", err)
+			if _, err := set.Key(ctx, issuer.URL(), "signing-key", testAlgorithm); err != nil {
+				t.Fatalf("Key(the first call): %v", err)
 			}
-			discovered, err := verifier.discovery.discover(ctx)
+			keys, err := set.entries[0].keys.discover(ctx)
 			if err != nil {
-				t.Fatalf("the discovered verifier: %v", err)
+				t.Fatalf("the discovered key set: %v", err)
 			}
-			// Every token finds the set past Lifetime + MinRefresh, so it reads the key set first
-			// and the set held is only ever the fallback.
-			keys := discovered.keys.(*Keys)
+			// Every Key call finds the set past Lifetime + MinRefresh, so it reads the key set
+			// first and the set held is only ever the fallback.
 			keys.Lifetime, keys.MinRefresh = 0, 0
 			issuer.FailKeys(http.StatusServiceUnavailable)
 			before := issuer.JWKSFetches()
 			for i := range spacedCalls {
-				if _, err := verifier.Verify(ctx, token); err != nil {
-					t.Fatalf("Verify, token %d, with the stale key set failing: %v, want it verified from the set held", i+1, err)
+				if _, err := set.Key(ctx, issuer.URL(), "signing-key", testAlgorithm); err != nil {
+					t.Fatalf("Key, call %d, with the stale key set failing: %v, want it answered from the set held", i+1, err)
 				}
 			}
 			if reads := issuer.JWKSFetches() - before; reads != c.reads {
-				t.Fatalf("%d tokens read the failing key set %d times, want %d", spacedCalls, reads, c.reads)
+				t.Fatalf("%d Key calls read the failing key set %d times, want %d", spacedCalls, reads, c.reads)
 			}
 		})
 	}

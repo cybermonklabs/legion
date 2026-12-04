@@ -140,7 +140,7 @@ func (id identities) build() (*identity.Registry, error) {
 		config.Issuers, config.ExchangeIssuers, config.Audiences = id.clusters, id.clusters, []string{podAudience + "/pods"}
 	case id.cluster.URL != "":
 		clusters := []oidc.NamedIssuer{{URL: id.cluster.URL}}
-		config.Issuers, config.ExchangeIssuers, config.Keys = clusters, clusters, id.cluster.Keys
+		config.Issuers, config.ExchangeIssuers = clusters, clusters
 	}
 	pods, err := kubernetes.New(config)
 	if err != nil {
@@ -201,16 +201,12 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...fun
 	t.Helper()
 	cluster, ghIssuer := oidctest.New(t), oidctest.New(t)
 	clusterKey, githubKey := cluster.PublishKey(t, "cluster-key"), ghIssuer.PublishKey(t, "github-key")
-	clusterKeys, err := oidc.NewKeys(context.Background(), cluster.URL())
-	if err != nil {
-		t.Fatalf("cluster keys: %v", err)
-	}
 	githubKeys, err := oidc.NewKeys(context.Background(), ghIssuer.URL())
 	if err != nil {
 		t.Fatalf("GitHub keys: %v", err)
 	}
 	id := identities{
-		cluster:      issuer{URL: cluster.URL(), Audience: podAudience, Keys: clusterKeys},
+		cluster:      issuer{URL: cluster.URL(), Audience: podAudience},
 		githubIssuer: issuer{URL: ghIssuer.URL(), Audience: workflowAudience, Keys: githubKeys},
 		accounts: []kubernetes.AccountEntry{
 			{Account: account, Project: project, Person: person},

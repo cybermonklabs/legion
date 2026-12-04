@@ -79,12 +79,8 @@ func TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses(t *tes
 	})
 
 	issuerURL := awaitListening(t, &stderr)
-	keys, err := oidc.NewKeys(context.Background(), issuerURL)
-	if err != nil {
-		t.Fatalf("oidc.NewKeys(%s): %v", issuerURL, err)
-	}
 	// The broker's own verifier of a projected token, the kubernetes identity provider's.
-	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuerURL}}, Keys: keys})
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuerURL}}})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}

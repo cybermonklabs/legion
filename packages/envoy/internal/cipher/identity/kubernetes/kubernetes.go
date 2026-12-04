@@ -83,10 +83,6 @@ type Config struct {
 	// another, and removes the old one once no pod projects a token of it. Held in the order given;
 	// nil with neither setting.
 	Audiences []string
-	// Keys is the key set of a provider of one issuer that its builder has read already, which
-	// every verifier of the provider and its exchange token type read in place of the reads New
-	// makes of each issuer; LoadConfig leaves it nil.
-	Keys *oidc.Keys
 	// BROKER_EXCHANGE_K8S_AUDIENCE: the audience a pod's projected service-account token must carry
 	// to be exchanged (RFC 8693) for a Dispatch access token. Its issuers are those of
 	// BROKER_K8S_OIDC_ISSUER's issuers that BROKER_EXCHANGE_K8S_ISSUER names, so this needs
@@ -130,28 +126,27 @@ type Config struct {
 	// legion-status too. Dispatch reads that scope (DISPATCH_LEGION_STATUS_SCOPE): where the setting
 	// is on, a write of a Legion issue's status needs it or the person scope, but for a status write
 	// of the architect of an issue above, which writes with its own broker token. No other token the
-	// exchange mints holds legion-status, whatever session it carries. An entry names its issuers,
-	// by their names in BROKER_K8S_OIDC_ISSUER, in a fifth "="-separated field, after its session
-	// field (empty for none). A session may hold "=", so the broker reads everything after an
-	// entry's third "=" as its session where that holds no "=", and otherwise as the session up to
-	// its last "=" and the issuer field after it. So an entry written as four fields whose session
-	// holds "=" is read as five, and a fixed session that holds "=" is kept only where
-	// BROKER_K8S_OIDC_ISSUER names its issuers, with the issuer field written after it. An entry of
-	// three fields fixes no session. The exchange takes the account's token only from the issuers
-	// its entry names, and an entry that names none takes the first issuer of
-	// BROKER_K8S_OIDC_ISSUER alone, so an entry written for one cluster keeps its meaning while that
-	// cluster stays first in the list. A token of an issuer its entry does not name is refused with
-	// 400 invalid_request. A namespace's default account is refused, as is an account listed twice.
-	// The broker refuses to boot, naming this setting and BROKER_EXCHANGE_K8S_ISSUER, for an entry
-	// that names an issuer BROKER_EXCHANGE_K8S_ISSUER does not name, names one issuer twice, or
-	// names none while BROKER_EXCHANGE_K8S_ISSUER leaves out the list's first issuer; naming this
-	// setting and BROKER_K8S_OIDC_ISSUER, for any issuer name while BROKER_K8S_OIDC_ISSUER is one
-	// bare URL; and, naming this setting, for an entry that gives no issuer field and whose session
-	// is only names of BROKER_K8S_OIDC_ISSUER's issuers, separated by commas, since the entry reads
-	// that text as its session: its issuers go in the fifth field, after an empty session,
-	// <service account>=<project>=<person>==<issuer names>. Needs BROKER_K8S_OIDC_ISSUER and
-	// BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present. A broker of a build older than
-	// the entry naming no person refuses to start on one. Unset, no account exchanges.
+	// exchange mints holds legion-status, whatever session it carries. Beside one bare issuer URL
+	// in BROKER_K8S_OIDC_ISSUER, the session is everything after an entry's third "=" and the entry
+	// takes that issuer with no issuer field. Where BROKER_K8S_OIDC_ISSUER holds named entries, an
+	// entry names its issuers in a fifth "="-separated field, after its session field (empty for
+	// none): the broker reads everything after an entry's third "=" as its session where that holds
+	// no "=", and otherwise as the session up to its last "=" and the issuer field after it, so a
+	// fixed session that holds "=" is written with the issuer field after it. An entry of three
+	// fields fixes no session. The exchange takes the account's token only from the issuers its
+	// entry names, and an entry that names none takes the first issuer of BROKER_K8S_OIDC_ISSUER
+	// alone, so an entry written for one cluster keeps its meaning while that cluster stays first in
+	// the list. A token of an issuer its entry does not name is refused with 400 invalid_request. A
+	// namespace's default account is refused, as is an account listed twice. The broker refuses to
+	// boot, naming this setting and BROKER_EXCHANGE_K8S_ISSUER, for an entry that names an issuer
+	// BROKER_EXCHANGE_K8S_ISSUER does not name, names one issuer twice, or names none while
+	// BROKER_EXCHANGE_K8S_ISSUER leaves out the list's first issuer; and, naming this setting, for
+	// an entry that gives no issuer field and whose session is only names of BROKER_K8S_OIDC_ISSUER's
+	// issuers, separated by commas, since the entry reads that text as its session: its issuers go
+	// in the fifth field, after an empty session, <service account>=<project>=<person>==<issuer names>.
+	// Needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present.
+	// A broker of a build older than the entry naming no person refuses to start on one. Unset, no
+	// account exchanges.
 	Accounts []AccountEntry
 	// BROKER_EXCHANGE_READ_ACCOUNTS: the Kubernetes service accounts whose pods exchange their
 	// projected token for one that only reads, whitespace-separated
@@ -165,12 +160,12 @@ type Config struct {
 	// service that reads the broker's tokens, the Envoy listener among them, refuses it. So that
 	// token reads everything a read route answers, across every project: issues, documents, asks,
 	// comments and the rest, closed and iceboxed ones included. No setting holds a read entry to
-	// some projects. An entry names its issuers, by their names in BROKER_K8S_OIDC_ISSUER, in a
-	// fourth "="-separated field, after its session. A session may hold "=", so the broker reads
-	// everything after an entry's second "=" as its session where that holds no "=", and otherwise
-	// as the session up to its last "=" and the issuer field after it. So an entry written as three
-	// fields whose session holds "=" is read as four, and a session that holds "=" is kept only
-	// where BROKER_K8S_OIDC_ISSUER names its issuers, with the issuer field written after it. The
+	// some projects. Beside one bare issuer URL in BROKER_K8S_OIDC_ISSUER, the session is everything
+	// after an entry's second "=" and the entry takes that issuer with no issuer field. Where
+	// BROKER_K8S_OIDC_ISSUER holds named entries, an entry names its issuers in a fourth "="-separated
+	// field, after its session: the broker reads everything after an entry's second "=" as its
+	// session where that holds no "=", and otherwise as the session up to its last "=" and the issuer
+	// field after it, so a session that holds "=" is written with the issuer field after it. The
 	// exchange mints the account's read-only token only for a token of an issuer its entry names,
 	// and an entry that names none takes the first issuer of BROKER_K8S_OIDC_ISSUER alone, as a
 	// BROKER_EXCHANGE_ACCOUNTS entry that names none does, so an entry written for one cluster
@@ -181,11 +176,10 @@ type Config struct {
 	// listed twice, and an account BROKER_EXCHANGE_ACCOUNTS lists too. The broker refuses to boot,
 	// naming this setting, the entry and BROKER_EXCHANGE_K8S_ISSUER, for an entry that names an
 	// issuer BROKER_EXCHANGE_K8S_ISSUER does not name, names one issuer twice, or names none while
-	// BROKER_EXCHANGE_K8S_ISSUER leaves out the list's first issuer; and, naming this setting, the
-	// entry and BROKER_K8S_OIDC_ISSUER, for any issuer name while BROKER_K8S_OIDC_ISSUER is one
-	// bare URL. Needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its
-	// pods present. A broker of a build older than this setting does not read it, so it mints those
-	// accounts no token at all. Unset, no account exchanges for a read-only token.
+	// BROKER_EXCHANGE_K8S_ISSUER leaves out the list's first issuer. Needs BROKER_K8S_OIDC_ISSUER
+	// and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present. A broker of a build older
+	// than this setting does not read it, so it mints those accounts no token at all. Unset, no
+	// account exchanges for a read-only token.
 	Reads []ReadEntry
 	// NATSAudience is BROKER_NATS_K8S_AUDIENCE, the audience a service's projected token must
 	// carry at the NATS auth service (the NATS settings' own comment in config.Config documents
@@ -212,8 +206,7 @@ type Config struct {
 // Provider is the Kubernetes identity provider of one configuration.
 type Provider struct {
 	config Config
-	// issuers reads each issuer's discovery document and key set, nil for a provider of no
-	// issuer and for one built on a key set read already (Config.Keys).
+	// issuers reads each issuer's discovery document and key set, nil for a provider of no issuer.
 	issuers  *issuerReads
 	accounts map[string]AccountEntry
 	reads    map[string]ReadEntry
@@ -226,28 +219,20 @@ var _ identity.PodProvider = (*Provider)(nil)
 // that is not a service account's subject, an entry missing what it must name, an account listed
 // twice, and an account both an account entry and a read entry list. A session name two entries
 // fix is refused where the registry composes every provider's listings
-// (exchange.NewSet), with the same words. It refuses too a key set read already beside other than
-// one issuer, issuers with no audience to read them for, and an exchange issuer that is none of
-// the issuers. It reads nothing: each issuer is read when its first token, key or boot needs it.
+// (exchange.NewSet), with the same words. It refuses too an exchange issuer that is none of the
+// issuers. It reads nothing: each issuer is read when its first token, key or boot needs it.
 func New(c Config) (*Provider, error) {
 	p := &Provider{
 		config:   c,
 		accounts: make(map[string]AccountEntry, len(c.Accounts)),
 		reads:    make(map[string]ReadEntry, len(c.Reads)),
 	}
-	switch {
-	case c.Keys != nil && len(c.Issuers) != 1:
-		return nil, fmt.Errorf("kubernetes: a key set read already is one issuer's, and the configuration names %d", len(c.Issuers))
-	case c.Keys == nil && len(c.Issuers) > 0:
+	if len(c.Issuers) > 0 {
 		// A key set whose read failed is read again at most once in DefaultKeysFailureSpacing.
 		// The token login gives a token answered 503 its address's request back, so while an
 		// issuer's key set cannot be read, this spacing and not that bucket is what holds a flood
 		// of the issuer's tokens to one read of its key set in 5 seconds.
-		set, err := oidc.NewIssuerSetFor(c.Issuers, c.Audiences, oidc.DefaultKeysFailureSpacing)
-		if err != nil {
-			return nil, fmt.Errorf("kubernetes: the issuers of BROKER_K8S_OIDC_ISSUER: %w", err)
-		}
-		p.issuers = newIssuerReads(set, c.Issuers)
+		p.issuers = newIssuerReads(oidc.NewIssuerSet(c.Issuers, oidc.DefaultKeysFailureSpacing), c.Issuers)
 	}
 	for _, issuer := range c.ExchangeIssuers {
 		if !slices.Contains(c.Issuers, issuer) {
@@ -320,17 +305,13 @@ func (p *Provider) TokenTypes() []identity.TokenType {
 	return []identity.TokenType{tt}
 }
 
-// keysOf is the key source of issuer, one of the provider's issuers: the key set read already
-// (Config.Keys), or that issuer's keys as the provider reads them (issuerReads.keys); nil for a
-// provider of no issuer.
+// keysOf is the key source of issuer, one of the provider's issuers, as the provider reads it
+// (issuerReads.keys); nil for a provider of no issuer.
 func (p *Provider) keysOf(issuer oidc.NamedIssuer) identity.KeySource {
-	switch {
-	case p.config.Keys != nil:
-		return p.config.Keys
-	case p.issuers != nil:
-		return p.issuers.keys(issuer)
+	if p.issuers == nil {
+		return nil
 	}
-	return nil
+	return p.issuers.keys(issuer)
 }
 
 // Listings are the account entries and then the read entries, each under its account's

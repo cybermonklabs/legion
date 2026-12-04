@@ -47,9 +47,7 @@ func issuerAttrs(issuer oidc.NamedIssuer) []any {
 // read once: issuerUnreadableMessage when a key of it is answered oidc.ErrIssuerUnavailable, and
 // issuerReadableMessage when, after that or after a boot that could not read it, a key of it is
 // read or the background read of it succeeds. Every route answers a token of such an issuer and
-// logs nothing, and package oidc reads an issuer and logs nothing, since the Dispatch server and
-// the Envoy listener read their issuers through it too; so these lines, with the boot's, are the
-// log of an issuer the broker cannot read.
+// logs nothing, so these lines, with the boot's, are the broker's log of an issuer it cannot read.
 type issuerReads struct {
 	set *oidc.IssuerSet
 	// unreadable is, for the URL of each issuer of set, whether its last line said that it could
@@ -86,7 +84,7 @@ func (r *issuerReads) boot(ctx context.Context) {
 func (r *issuerReads) run(ctx context.Context) { r.set.Run(ctx, r.readable) }
 
 // keys is the key source of issuer, an issuer of the set: IssuerSet.Key, which reads that issuer
-// through the set's own verifier of it, logging the change each read finds in the issuer (note).
+// through the set's own key set for it, logging the change each read finds in the issuer (note).
 func (r *issuerReads) keys(issuer oidc.NamedIssuer) identity.KeySource {
 	return issuerKeys{reads: r, issuer: issuer}
 }
