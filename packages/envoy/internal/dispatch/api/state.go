@@ -277,9 +277,10 @@ type userAgentState struct {
 // the caller's state for each agent conversation it holds one for, by session id.
 type userAgentStates map[string]userAgentState
 
-// agentStateCutoffSkew is how far ahead of the server clock a Clear or a read mark may land. The
-// client stamps the cutoff with its own clock, and a browser a few seconds fast must not be
-// refused.
+// agentStateCutoffSkew is how far ahead of the server clock a cutoff the client stamps may land:
+// a Clear's cleared_before, a read mark's read_through, and a dismissal's dismiss_through or
+// dismissed_through, each judged by parseAgentStateCutoff. The client stamps the cutoff with its
+// own clock, and a browser a few seconds fast must not be refused.
 const agentStateCutoffSkew = time.Minute
 
 // userAgentStatesQuery reads a viewer's per-session state from three sources, so a session named
@@ -347,9 +348,14 @@ func (s *server) getUserAgentState(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, states)
 }
 
-// parseAgentStateCutoff reads one optional cutoff of a PUT: absent is nil, anything else must
-// be an RFC3339 timestamp no further ahead of the server clock than agentStateCutoffSkew.
-func parseAgentStateCutoff(name string, value *string) (*time.Time, error) {
+// parseAgentStateCutoff reads one optional cutoff that the client stamps: absent is nil, anything
+// else must be an RFC3339 timestamp no further ahead of now than agentStateCutoffSkew. now is the
+// server clock's reading (server.clock()), which a test can move. It judges the cutoffs of PUT
+// /api/v1/me/agents/{session_id}/state (through parseUserAgentStateInput), PUT
+// /api/v1/me/threads/{id}/read (putThreadRead), POST /api/v1/me/inbox/read (markInboxRead), POST
+// /api/v1/me/inbox/dismiss (dismissInbox), and PATCH /api/v2/me/marks and PATCH
+// /api/v2/me/marks/{kind}/{id} (planMarkWrite, planThreadMark and patchMarksByFilter).
+func parseAgentStateCutoff(now time.Time, name string, value *string) (*time.Time, error) {
 	if value == nil {
 		return nil, nil
 	}
@@ -357,7 +363,7 @@ func parseAgentStateCutoff(name string, value *string) (*time.Time, error) {
 	if err != nil {
 		return nil, errorf(apicode.InvalidState, "%s must be an RFC3339 timestamp", name)
 	}
-	if parsed.After(time.Now().Add(agentStateCutoffSkew)) {
+	if parsed.After(now.Add(agentStateCutoffSkew)) {
 		return nil, errorf(apicode.InvalidState, "%s must not be in the future", name)
 	}
 	return &parsed, nil
@@ -403,7 +409,7 @@ func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	write, err := parseUserAgentStateInput(r.PathValue("session_id"), input)
+	write, err := parseUserAgentStateInput(s.clock().Now(), r.PathValue("session_id"), input)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -471,20 +477,21 @@ type userAgentStateWrite struct {
 }
 
 // parseUserAgentStateInput reads input as a write onto the conversation of sessionID, refusing
-// one that names nothing, a cutoff that is no RFC3339 time or lies ahead of the server, a reply id
-// that is no message id, and a session id no route can name, each 400 INVALID_STATE: what PUT
+// one that names nothing, a cutoff that is no RFC3339 time or lies more than agentStateCutoffSkew
+// ahead of now (the server clock's reading, parseAgentStateCutoff), a reply id that is no message
+// id, and a session id no route can name, each 400 INVALID_STATE: what PUT
 // /api/v1/me/agents/{session_id}/state and an agent mark's PATCH under /api/v2 refuse before they
 // write.
-func parseUserAgentStateInput(sessionID string, input userAgentStateInput) (userAgentStateWrite, error) {
+func parseUserAgentStateInput(now time.Time, sessionID string, input userAgentStateInput) (userAgentStateWrite, error) {
 	if input.ClearedBefore == nil && input.ReadThrough == nil && len(input.ReadReplies) == 0 && input.Pinned == nil {
 		return userAgentStateWrite{}, errorf(apicode.InvalidState,
 			"cleared_before, read_through, read_replies or pinned is required")
 	}
-	clearedBefore, err := parseAgentStateCutoff("cleared_before", input.ClearedBefore)
+	clearedBefore, err := parseAgentStateCutoff(now, "cleared_before", input.ClearedBefore)
 	if err != nil {
 		return userAgentStateWrite{}, err
 	}
-	readThrough, err := parseAgentStateCutoff("read_through", input.ReadThrough)
+	readThrough, err := parseAgentStateCutoff(now, "read_through", input.ReadThrough)
 	if err != nil {
 		return userAgentStateWrite{}, err
 	}

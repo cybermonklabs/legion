@@ -95,8 +95,6 @@ func awsWriterRig(t *testing.T) secretstoretest.WriterRig {
 	}
 }
 
-// awsHooked is awstest.Local with one-shot losses and denials of the writer's calls; each armed
-// loss is set once its call applied and its answer was lost.
 type awsHooked struct {
 	*awstest.Local
 	mu   sync.Mutex
@@ -104,7 +102,6 @@ type awsHooked struct {
 	deny map[string]string
 }
 
-// awsCalls are the Secrets Manager operations each writer call kind makes.
 var awsCalls = map[string][]string{
 	"create": {"CreateSecret"}, "set": {"PutSecretValue"}, "tags": {"TagResource", "UntagResource"},
 	"delete": {"DeleteSecret"}, "restore": {"RestoreSecret"},
@@ -121,8 +118,6 @@ func (a *awsHooked) kindOf(op string) string {
 	return ""
 }
 
-// around runs apply for op, refusing it first where its kind is to be denied, and losing its
-// answer after it where its kind is to be lost.
 func around[T any](a *awsHooked, op string, apply func() (T, error)) (T, error) {
 	var zero T
 	kind := a.kindOf(op)
@@ -167,8 +162,6 @@ func (a *awsHooked) RestoreSecret(ctx context.Context, in *secretsmanager.Restor
 	return around(a, "RestoreSecret", func() (*secretsmanager.RestoreSecretOutput, error) { return a.Local.RestoreSecret(ctx, in, o...) })
 }
 
-// gcpWriterRig is the GCP writer over the fake Secret Manager, under a person's Application Default
-// Credentials.
 func gcpWriterRig(t *testing.T) secretstoretest.WriterRig {
 	fake := gcptest.NewFakeSecretManager()
 	opts := gcptest.Failing(t)
@@ -228,8 +221,6 @@ func gcpWriterRig(t *testing.T) secretstoretest.WriterRig {
 	}
 }
 
-// memoryWriterRig is the memory store's writer over an empty secrets file of its own; another
-// writer's retag is a second writer over the same file.
 func memoryWriterRig(t *testing.T) secretstoretest.WriterRig {
 	const prefix = "example/agent-secrets/"
 	path := filepath.Join(t.TempDir(), "memory-secrets.json")

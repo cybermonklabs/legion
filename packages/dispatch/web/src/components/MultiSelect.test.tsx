@@ -1,11 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 // fireEvent also gives one row's press below a click with no pointer press before it, and a turn
 // of the wheel over a list below, which user-event has no form for either.
-// biome-ignore lint/style/noRestrictedImports: the outside-press sites below are a pointerdown with no release, and the keys that end or move an IME composition are keys marked as the input method's; user-event has no form for either.
+// biome-ignore lint/style/noRestrictedImports: the outside-press sites below are a pointerdown with no release, which user-event has no form for.
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
+import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../__tests__/input-method-keys";
 import { panelOf, pickNamed } from "../__tests__/list-picks";
 import { installResizeObserver } from "../__tests__/scroll-box";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
@@ -1253,12 +1254,11 @@ test("a single pick's trigger is named for its list and then for what it shows",
   }
 });
 
-// INFRA-3135, round 12: below 1280 px every button is a flex box (`styles.css`), whose own text
-// ends in no ellipsis, so a trigger cut a long value mid-word; and no trigger showed that it
-// opens a list. In both modes the trigger's text is an element of its own that truncates - a
-// single pick's carries its whole value as its title and is still what the trigger's name ends
-// in - with a hidden chevron after it; a host whose children are a look of their own, a badge,
-// draws them alone. `e2e/table-controls.e2e.ts` reads the ellipsis and the chevron in a browser.
+// Below 1280 px with a coarse pointer, buttons are flex boxes, so their own text does not end
+// in an ellipsis. In both modes, the trigger truncates its text in a separate element before
+// a hidden chevron. A single pick's text carries its whole value as its title and still ends
+// the trigger's name. A host that supplies its own children, such as a badge, draws them alone.
+// `e2e/table-controls.e2e.ts` reads the ellipsis and the chevron in a browser.
 test("a trigger's text truncates in its own element before a hidden chevron, unless its host draws a look of its own", () => {
   const view = render(
     <>
@@ -1365,7 +1365,7 @@ test("Escape, Tab and an outside press close a single pick with nothing picked a
 
 // An input method composes text in the list's text box from several keys and ends with Enter,
 // which commits what it composed, or Escape, which cancels it: neither is the reader's pick or
-// close. user-event has no form for a composing key, so each is fired with `isComposing`.
+// close. Chromium and Firefox mark each `isComposing`.
 test("Enter, Escape and Tab that end or move an IME composition leave a single pick open with nothing picked", async () => {
   const user = userEvent.setup();
   const view = render(<SingleHost initial="api" options={["api", "docs"]} />);
@@ -1375,9 +1375,7 @@ test("Enter, Escape and Tab that end or move an IME composition leave a single p
     const box = screen.getByRole("combobox", { name: "Search epics" });
     await user.keyboard("{ArrowDown}");
     for (const key of ["Enter", "Escape", "Tab"]) {
-      // user-event cannot mark a key as part of an IME composition, so the key is fired with
-      // `isComposing` set.
-      fireEvent.keyDown(box, { isComposing: true, key });
+      pressInputMethodKey(box, key, COMPOSING);
       expect(screen.queryByRole("listbox"), `${key} composing`).toBeInTheDocument();
       expect(box, `${key} composing`).toHaveFocus();
     }
@@ -1403,8 +1401,7 @@ test("Enter, Escape and Tab that end an IME composition in Safari, at keyCode 22
     const box = screen.getByRole("combobox", { name: "Search epics" });
     await user.keyboard("{ArrowDown}");
     for (const key of ["Enter", "Escape", "Tab"]) {
-      // user-event cannot mark a key as an input method's, so the key is fired with keyCode 229.
-      fireEvent.keyDown(box, { isComposing: false, key, keyCode: 229 });
+      pressInputMethodKey(box, key, KEY_CODE_229);
       expect(screen.queryByRole("listbox"), `${key} at keyCode 229`).not.toBeNull();
       expect(box, `${key} at keyCode 229`).toHaveFocus();
     }

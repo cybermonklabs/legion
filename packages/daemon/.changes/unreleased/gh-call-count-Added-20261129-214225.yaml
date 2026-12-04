@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+    `legion gh` in a pod writes JSON lines for each call on the `roles` container's log, `"msg":"legion_gh_calls"`, and none of them to the caller: the role, the issue, the role's App, the owner whose token ran the call, the repository, gh's command path, the REST requests gh made (by path after the repository), its GraphQL requests, its requests to other hosts, the ones gh's own cache answered, how much of the leak guard ran and the requests of the guard's own visibility reads, the call's time and its exit status.
+    gh runs with `GH_DEBUG=1`, and `legion gh` takes the request, git and DNS lines that adds out of gh's standard error and passes every other byte of it on in order; a line of gh's own standard error with a request line's exact shape where one could come, such as a quoted `GH_DEBUG` capture, is taken out too. gh's standard output passes through no filter. Where the caller's standard output and standard error are one file, as an agent's shell gives a command, a line of gh's standard error can land at another place among its standard output than a direct run puts it.
+    `gh api --verbose` is counted from its own standard output, which is passed on unchanged.
+    A call whose caller's standard error is a terminal is not counted, but for `gh api --verbose`, which is counted from its standard output; nor is `gh attestation` or `gh api --verbose` with a terminal standard output, nor a call for which no pipe could be made, and the line says why.
+    `legion gh auth git-credential` writes a line on the container's log only where it reads a fork from GitHub, and its line of the call log then names that fork as its repository.
+    A call that runs longer writes a line every 50 seconds while gh runs, each counting what the call made since its previous line, so a sum over any span counts each request once.
+    The lines let an operator sum a role pod's GitHub API use by role and command, which no record counted before.
+time: 2026-11-29T21:42:25Z
+custom:
+    Issue: gh-call-count

@@ -323,7 +323,6 @@ const OldAskFollowerEventPayloadSchema = z.object({
   by: z.object({ kind: z.string(), id: z.string().optional() }).passthrough().optional(),
 });
 
-/** The parsers as they stood when the payload types were hand-written beside them. */
 const OLD = {
   artifactCreated: OldArtifactCreatedEventPayloadSchema,
   artifactHumanEdited: OldArtifactHumanEditedEventPayloadSchema,
@@ -345,7 +344,6 @@ const OLD = {
   targetedMessage: OldDispatchTargetedMessagePayloadSchema,
 } as const;
 
-/** The readings the package exports today, each beside the exact schema it is derived from. */
 const NEW: Readonly<Record<keyof typeof OLD, z.ZodType>> = {
   artifactCreated: ArtifactCreatedEventPayloadSchema,
   artifactHumanEdited: ArtifactHumanEditedEventPayloadSchema,
@@ -1166,20 +1164,11 @@ const WHOLE: Readonly<Record<ParserName, Frame>> = {
   },
 };
 
-/** A frame like `frame` without `key`. */
 function without(frame: Frame, key: string): Frame {
   const { [key]: _dropped, ...rest } = frame;
   return rest;
 }
 
-/**
- * Every generated sample: for each field of each parser, the frame without it and the frame
- * carrying a value of the wrong shape in it (an object where a scalar belongs, and a boolean,
- * which is the wrong shape for every field no parser declares as a boolean); for each object a
- * frame carrying a field no parser declares; and, for the fields the parsers deliberately read
- * more loosely than the payload's own type, a frame whose value the parser takes and the exact
- * type refuses.
- */
 function generated(): Sample[] {
   const samples: Sample[] = [];
   for (const parser of Object.keys(WHOLE) as ParserName[]) {

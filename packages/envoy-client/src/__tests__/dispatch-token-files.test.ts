@@ -86,6 +86,7 @@ const issue = {
   advances_revision: 0,
   repo: null,
   resolved_repo: null,
+  due_date: null,
 };
 
 const READS: Readonly<Record<string, unknown>> = {

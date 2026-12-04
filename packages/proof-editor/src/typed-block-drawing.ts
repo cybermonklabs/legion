@@ -5,7 +5,6 @@ import {
   type Schema,
 } from "@milkdown/prose/model";
 
-/** The part of an mdast node the typed-block decision reads. */
 export type MdastNode = {
   type: string;
   name?: string;
@@ -19,9 +18,7 @@ export type MdastNode = {
   };
 };
 
-/** Which container directives may stay typed blocks, and what their content is checked against. */
 type TypedBlockDecision = {
-  /** The ProseMirror schema the parse builds with. */
   schema: Schema;
   /** The parsed text, as `markdownSource` returns it, which the tree's offsets count into. */
   source: string;
@@ -29,10 +26,8 @@ type TypedBlockDecision = {
   accepts(node: MdastNode): boolean;
 };
 
-/** The part of a Milkdown node or mark spec that names the markdown nodes it parses. */
 type ParseRule = { parseMarkdown?: { match(node: MdastNode): boolean } };
 
-/** A closing fence line: container prefixes, a run of three or more colons, trailing blanks. */
 const CLOSING_FENCE = /^[ \t>]*(:{3,})[ \t]*$/;
 
 /**
@@ -49,7 +44,6 @@ function isLabel(node: MdastNode): boolean {
   return node.type === "paragraph" && node.data?.directiveLabel === true;
 }
 
-/** Every attribute of `type` at its default, null where it has none. */
 function defaultAttrs(type: NodeType): Record<string, unknown> {
   return Object.fromEntries(
     Object.entries(type.spec.attrs ?? {}).map(([key, attr]) => [key, attr.default ?? null])
@@ -183,11 +177,6 @@ function decideTypedBlocks(nodes: MdastNode[], decision: TypedBlockDecision): Md
   });
 }
 
-/**
- * The remark transformer that runs `decideTypedBlocks` over the whole tree, checked against the
- * ProseMirror `schema` the parse builds with, keeping a container directive typed only when
- * `accepts` takes it.
- */
 export function remarkDecideTypedBlocks(schema: Schema, accepts: (node: MdastNode) => boolean) {
   return (tree: MdastNode, file: { toString(): string }): void => {
     if (tree.children !== undefined) {

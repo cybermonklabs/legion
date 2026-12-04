@@ -127,7 +127,6 @@ export function agentSubject(project: string, session: string) {
   return `${AGENT_TOPIC_PREFIX}${project}.${session}`;
 }
 
-/** One session's messages in the old form, with no project: `notifications.agent.<session>`. */
 export type LegacyAgentSubject<Session extends string = string> =
   `${typeof AGENT_TOPIC_PREFIX}${Session}`;
 
@@ -410,10 +409,6 @@ export function githubDefaultBranchWorkflowSubject(
   return `${githubRepositoryPrefix(owner, repo)}.default_branch.workflow.${sanitizeSubjectSegment(workflowFilename)}.${sanitizeSubjectSegment(action)}.${sanitizeSubjectSegment(event)}`;
 }
 
-/**
- * Whether `subject` is a subject `githubDefaultBranchWorkflowSubject` builds: nine non-empty
- * tokens, `notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<event>`.
- */
 export function isGithubDefaultBranchWorkflowSubject(
   subject: string
 ): subject is GithubDefaultBranchWorkflowSubject {

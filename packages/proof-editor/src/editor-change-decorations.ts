@@ -46,7 +46,6 @@ const noChangeDecorations: ChangeDecorationsState = {
   decorations: DecorationSet.empty,
 };
 
-/** One top-level block of the document and the position it starts at. */
 interface TopLevelBlock {
   node: ProseMirrorNode;
   start: number;
@@ -114,14 +113,11 @@ function positionAt(
       return run.position + Math.min(Math.max(offset - run.offset, 0), run.length);
   }
   const last = runs.at(-1);
-  // A `"from"` at the very end of the text: the last run's end is the only position it names.
   if (last !== undefined && offset === last.offset + last.length)
     return last.position + last.length;
   return undefined;
 }
 
-/** Where a widget is drawn: the document position, and whether it stands inside a block's own
- *  text rather than among the blocks. */
 interface WidgetPlacement {
   position: number;
   inline: boolean;
@@ -173,7 +169,6 @@ function changeDecorations(doc: ProseMirrorNode, value: ChangeDecorations): Deco
   if (value.text.length === 0 && value.widgets.length === 0) return DecorationSet.empty;
   const blocks = topLevelBlocks(doc);
   const walked = new Map<number, readonly TextRun[]>();
-  /** The runs of the block at `blockIndex`, which the caller has already found in `blocks`. */
   const runsOf = (blockIndex: number): readonly TextRun[] => {
     const cached = walked.get(blockIndex);
     if (cached !== undefined) return cached;

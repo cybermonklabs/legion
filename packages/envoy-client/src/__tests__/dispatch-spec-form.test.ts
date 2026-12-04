@@ -152,6 +152,7 @@ function issueBody(issue: StubIssue) {
     components: [],
     repo: null,
     resolved_repo: null,
+    due_date: null,
     closed_at: null,
     external_links: [],
     primary_artifact_id: issue.artifacts.find((artifact) => artifact.primary)?.id ?? "",

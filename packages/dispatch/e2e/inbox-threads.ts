@@ -17,6 +17,7 @@ import {
   replyToMessageDelivery,
   requestApproval,
 } from "./api";
+import { inboxPane, selectRow } from "./inbox-pane";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { sessionIds } from "./session-ids";
@@ -317,6 +318,15 @@ export async function holdReadMarks(page: Page): Promise<void> {
         : route.fulfill({ body: "{}", contentType: "application/json", status: 503 })
     );
   }
+}
+
+/** Opens the Inbox with the page's read marks held (`holdReadMarks`), and selects the Reply row
+ *  of the thread `threadId` roots: its reading pane. */
+export async function openThread(page: Page, threadId: string): Promise<Locator> {
+  await holdReadMarks(page);
+  await page.goto("/");
+  await selectRow(page, replyRowId(threadId));
+  return inboxPane(page);
 }
 
 /** The sidebar's own Inbox entry, which carries the one count. */

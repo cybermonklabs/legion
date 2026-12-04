@@ -15,8 +15,6 @@ import {
 // proves that the field the command fills is the field the server records an attempt for, which
 // is what the row below posts a real comment to find out.
 
-// Destructured: claude-envoy's typecheck, which compiles this package's test files, forbids
-// `process.env.X`.
 const { PATH: SHELL_PATH } = process.env;
 
 /** The CLI entry the row runs, as an agent's shell reaches it: this checkout's own `dispatch`. */
