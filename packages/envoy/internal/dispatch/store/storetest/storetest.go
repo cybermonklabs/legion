@@ -45,6 +45,8 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -295,12 +297,42 @@ func (h *heldConnections) split() (open int, closed []*pgx.Conn) {
 	return open, closed
 }
 
-// BeforeVersionForm is the newest embedded migration below the three that give a document
-// version its form (20261203203220_artifact_versions_text_form and the two after it):
-// OpenThrough at it is the schema the release before them leaves, which a tool that reads or
-// fills a database before this release's migrations run meets (`envoy-dispatch census`,
-// `dispatch-seed --no-migrate`).
-const BeforeVersionForm = 20261202061244
+// VersionForm is the version of 20261203203220_artifact_versions_text_form, the first of the three
+// migrations that give a document version its form.
+const VersionForm = 20261203203220
+
+// BeforeVersionForm is the version of the embedded migration that sorts right before VersionForm,
+// read from the store package's migration files as the store package's migrationBefore reads
+// them: OpenThrough at it is the schema the release before the version form leaves, which a tool
+// that reads or fills a database before this release's migrations run meets (`envoy-dispatch
+// census`, `dispatch-seed --no-migrate`). The files are found from this file's own path rather
+// than from the process's working directory, so the test of every package reads the one directory.
+func BeforeVersionForm(t testing.TB) int {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("this test binary carries no path for storetest.go")
+	}
+	entries, err := os.ReadDir(filepath.Join(filepath.Dir(file), "..", "migrations"))
+	if err != nil {
+		t.Fatalf("read the migrations directory: %v", err)
+	}
+	before := 0
+	for _, entry := range entries {
+		digits, _, _ := strings.Cut(entry.Name(), "_")
+		number, err := strconv.Atoi(digits)
+		if err != nil {
+			t.Fatalf("%s: %v", entry.Name(), err)
+		}
+		if number < VersionForm && number > before {
+			before = number
+		}
+	}
+	if before == 0 {
+		t.Fatalf("no migration sorts before %d", VersionForm)
+	}
+	return before
+}
 
 // OpenThrough is Open for a database this tree's runner migrated through version and no further
 // (store.MigrateThrough): the schema a release whose newest migration is version leaves. Each

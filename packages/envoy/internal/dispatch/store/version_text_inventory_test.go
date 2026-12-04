@@ -87,6 +87,11 @@ func TestEveryGoReaderOfVersionTextGoesThroughTheAccessor(t *testing.T) {
 	root, module := envoyModuleRoot(t)
 	positions := token.NewFileSet()
 	sources := moduleVersionTextSources(t, positions, root, module)
+	// A scan of no file reports nothing, and so would pass whatever the module holds: the module
+	// has thousands of non-test Go files, so fewer than a hundred is a walk that missed them.
+	if len(sources) < 100 {
+		t.Fatalf("the scan parsed %d non-test Go files under %s, want at least 100: it read too little of the module to hold it to anything", len(sources), root)
+	}
 	scan := newVersionTextScan(positions, sources, module+"/"+versionTextAccessorDir)
 	for _, finding := range scan.findings() {
 		t.Errorf("%s:%d: %s names %s of artifact_versions: read it through %s",
@@ -1723,7 +1728,7 @@ var versionTextPinnedTriggers = map[string]string{
 }
 
 var (
-	versionTextColumnWord   = regexp.MustCompile(`\b(markdown|search|text_form|delta|delta_base|text_sha256|text_length|schema_version)\b`)
+	versionTextColumnWord   = regexp.MustCompile(`\b(` + strings.Join(slices.Sorted(maps.Keys(versionTextColumns)), "|") + `)\b`)
 	versionTextRelationWord = regexp.MustCompile(`\bartifact_versions\b`)
 )
 

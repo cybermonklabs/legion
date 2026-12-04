@@ -352,7 +352,7 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := storetest.OpenThrough(t, storetest.BeforeVersionForm)
+	database := storetest.OpenThrough(t, storetest.BeforeVersionForm(t))
 	requireBeforeTheVersionForm(t, database, "before the seed")
 	var stdout, stderr bytes.Buffer
 	if status := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--scale", fmt.Sprint(testScale), "--no-migrate"},
@@ -377,7 +377,10 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 	for _, line := range reportCountLine.FindAllStringSubmatch(counted, -1) {
 		reported[line[1]] = line[2]
 	}
-	held := rowCountsOf(t, database)
+	held, err := rowCountsOf(database)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, table := range reportTables {
 		if want := fmt.Sprint(held[table]); reported[table] != want {
 			t.Errorf("the report counts %q rows of %s, which holds %s", reported[table], table, want)
@@ -393,9 +396,9 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 var reportCountLine = regexp.MustCompile(`(?m)^  (\S+) +(\d+)$`)
 
 // requireBeforeTheVersionForm holds database to the schema before the version form, at when: its
-// newest migration is storetest.BeforeVersionForm, it holds none of the columns the version form's
-// migrations add to artifact_versions and server_processes, none of the functions they create,
-// and none of the trigger functions they replace reads text_form yet.
+// newest applied migration sorts before storetest.VersionForm, it holds none of the columns the
+// version form's migrations add to artifact_versions and server_processes, none of the functions
+// they create, and none of the trigger functions they replace reads text_form yet.
 func requireBeforeTheVersionForm(t *testing.T, database *store.Store, when string) {
 	t.Helper()
 	var newest, columns, functions, replaced int
@@ -412,9 +415,9 @@ func requireBeforeTheVersionForm(t *testing.T, database *store.Store, when strin
 		           and prosrc like '%text_form%')`).Scan(&newest, &columns, &functions, &replaced); err != nil {
 		t.Fatalf("%s: read the schema: %v", when, err)
 	}
-	if newest != storetest.BeforeVersionForm || columns != 0 || functions != 0 || replaced != 0 {
-		t.Fatalf("%s: the newest migration is %d, and the database holds %d of the version form's columns, %d of its functions and %d trigger function(s) reading text_form; want %d and none",
-			when, newest, columns, functions, replaced, storetest.BeforeVersionForm)
+	if newest >= storetest.VersionForm || columns != 0 || functions != 0 || replaced != 0 {
+		t.Fatalf("%s: the newest migration is %d, and the database holds %d of the version form's columns, %d of its functions and %d trigger function(s) reading text_form; want one before %d and none",
+			when, newest, columns, functions, replaced, storetest.VersionForm)
 	}
 }
 

@@ -349,7 +349,7 @@ func TestARoleFilesConversionCountsNoUnguardedReplacement(t *testing.T) {
 	}
 	counted := func(want int, after string) {
 		t.Helper()
-		if sample, line := unguardedReplacementSample(t, registry), fmt.Sprintf("%s %d", unguardedReplacementsMetric, want); sample != line {
+		if sample, line := counterSampleLine(t, registry, unguardedReplacementsMetric), fmt.Sprintf("%s %d", unguardedReplacementsMetric, want); sample != line {
 			t.Errorf("after %s the counter reads %q, want %q", after, sample, line)
 		}
 		if lines := strings.Count(logged.String(), unguardedReplacementMessage); lines != want {

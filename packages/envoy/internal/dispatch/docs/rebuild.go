@@ -132,8 +132,8 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		// The version's markdown is the server's own, not the caller's, so an element this build
 		// does not know in it is newer content, as every read of the document answers it, not
 		// invalid markdown; so is a version that declares a schema version this build does not
-		// read, which is refused before any parse (latestVersionRow.tree).
-		parsed, parseErr := latest.tree()
+		// read, which is refused before any parse (versions.Stored.Tree).
+		parsed, parseErr := latest.stored().Tree()
 		if newer := documentSchemaError(parseErr); errors.Is(newer, ErrDocNewerContent) {
 			return RebuildReport{}, VersionResult{}, newer
 		}
@@ -218,7 +218,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		// this build cannot read (cmd/dispatch/README.md, "No route repairs, replaces or rebuilds
 		// such a document"). The check blocks the write introduces are found once, for both
 		// refusals that read them.
-		latestTree, err := latest.tree()
+		latestTree, err := latest.stored().Tree()
 		if newer := documentSchemaError(err); errors.Is(newer, ErrDocNewerContent) {
 			return RebuildReport{}, VersionResult{}, newer
 		}

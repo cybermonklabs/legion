@@ -176,25 +176,28 @@ func newFirstRolloutBuilds(t *testing.T) *twoBuilds {
 	return newTwoBuildsOf(t, openFirstRolloutBuild(t))
 }
 
-// newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter), and fails the
-// test unless build booted on it first (requireEarlierBuildFirst).
+// newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter, twoBuildsOn).
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	t.Helper()
 	binary := cmdtest.Build(t, "envoy-dispatch")
-	b := &twoBuilds{dispatchPair: newPairOn(t, laneDatabaseAfter(t, build, binary)), build: build, binary: binary}
-	requireEarlierBuildFirst(t, b)
-	return b
+	return twoBuildsOn(t, build, binary, laneDatabaseAfter(t, build, binary))
 }
 
 // newTwoBuildsOnThePreviousSchema is newTwoBuilds on a database the previous build alone migrated
-// (previousOnlyDatabase), at the previous build's schema: this tree's first process to start on it
-// runs this tree's migrations there, beside the previous build's process if one serves, as the
-// first process of a rollout does on production's database. It fails the test unless the previous
-// build booted on it first (requireEarlierBuildFirst).
+// (previousOnlyDatabase, twoBuildsOn), at the previous build's schema: this tree's first process
+// to start on it runs this tree's migrations there, beside the previous build's process if one
+// serves, as the first process of a rollout does on production's database.
 func newTwoBuildsOnThePreviousSchema(t *testing.T) *twoBuilds {
 	t.Helper()
 	build := openPreviousBuild(t)
-	b := &twoBuilds{dispatchPair: newPairOn(t, previousOnlyDatabase(t, build)), build: build, binary: cmdtest.Build(t, "envoy-dispatch")}
+	return twoBuildsOn(t, build, cmdtest.Build(t, "envoy-dispatch"), previousOnlyDatabase(t, build))
+}
+
+// twoBuildsOn is the pair of build and binary, this tree's envoy-dispatch, on database, and fails
+// the test unless build booted on database first (requireEarlierBuildFirst).
+func twoBuildsOn(t *testing.T, build previousBuild, binary string, database *store.Store) *twoBuilds {
+	t.Helper()
+	b := &twoBuilds{dispatchPair: newPairOn(t, database), build: build, binary: binary}
 	requireEarlierBuildFirst(t, b)
 	return b
 }

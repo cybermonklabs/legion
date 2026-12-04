@@ -27,7 +27,7 @@ func TestTheSeedRecordsTheSchemaVersionOfEachVersion(t *testing.T) {
 		`alter table artifact_versions add column if not exists schema_version integer`); err != nil {
 		t.Fatalf("add the schema_version column the database lacks: %v", err)
 	}
-	seedAtOnce(t, database)
+	seedAtOnce(t, testScale, database)
 
 	rows, err := database.Pool.Query(ctx, `
 		select artifact_id::text, number, markdown, schema_version from artifact_versions

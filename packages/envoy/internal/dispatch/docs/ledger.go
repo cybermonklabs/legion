@@ -94,7 +94,7 @@ type Ledger struct {
 	// rendering that write stores and the schema version that reads it, pmdoc.DocumentSince of
 	// the tree it was rendered from, which the version its caller queues of that rendering
 	// records (SchemaVersionOf, QueueVersion), and whether the write repaired a tree outside the
-	// Proof schema (noteRepaired, WrittenText.Repaired). Discard drops them: each holds its
+	// Proof schema (wroteWholeText, WrittenText.Repaired). Discard drops them: each holds its
 	// document's whole markdown.
 	wholeTexts map[string]wholeText
 	// copies are the documents showing a copy of an ask this transaction answered or resolved,
@@ -1743,8 +1743,8 @@ func (l *Ledger) ReadBackOf(artifactID, markdown string) *pmdoc.Node {
 }
 
 // wholeText is the rendering a write of a document's whole text stores, the schema version that
-// reads it (Ledger.wroteWholeText), and whether that write repaired a tree outside the Proof
-// schema (Ledger.noteRepaired).
+// reads it, and whether that write repaired a tree outside the Proof schema
+// (Ledger.wroteWholeText).
 type wholeText struct {
 	markdown      string
 	schemaVersion int
@@ -1754,17 +1754,20 @@ type wholeText struct {
 // wroteWholeText records that a write of artifactID's whole text (SeedText, ReplaceText) stores
 // markdown, the rendering of tree, with the schema version that reads tree
 // (pmdoc.DocumentSince): what the version its caller queues of that markdown records
-// (SchemaVersionOf). The schema version is kept rather than the tree, which the write lets go. It
-// replaces the record of an earlier such write of artifactID in this transaction, its repair note
-// (noteRepaired) included.
-func (l *Ledger) wroteWholeText(artifactID, markdown string, tree *pmdoc.Node) {
+// (SchemaVersionOf). The schema version is kept rather than the tree, which the write lets go.
+// repaired says the write replaced a live tree outside the Proof schema (ReplaceText): a repair,
+// which the upload route counts apart from a replacement that names no token
+// (WrittenText.Repaired). The write knows it under its own locks, from the tree it replaced, so
+// nothing reads the document again to guess it. It replaces the record of an earlier such write
+// of artifactID in this transaction.
+func (l *Ledger) wroteWholeText(artifactID, markdown string, tree *pmdoc.Node, repaired bool) {
 	if l == nil {
 		return
 	}
 	if l.wholeTexts == nil {
 		l.wholeTexts = make(map[string]wholeText, 1)
 	}
-	l.wholeTexts[artifactID] = wholeText{markdown: markdown, schemaVersion: pmdoc.DocumentSince(tree)}
+	l.wholeTexts[artifactID] = wholeText{markdown: markdown, schemaVersion: pmdoc.DocumentSince(tree), repaired: repaired}
 }
 
 // SchemaVersionOf is the schema version a version row storing markdown records, for a version a
@@ -1784,23 +1787,8 @@ func (l *Ledger) SchemaVersionOf(artifactID, markdown string) int {
 	return written.schemaVersion
 }
 
-// noteRepaired records that the write of artifactID's whole text that wroteWholeText recorded
-// last replaced a live tree outside the Proof schema (ReplaceText): a repair, which the upload
-// route counts apart from a replacement that names no token (WrittenText.Repaired). The write
-// knows it under its own locks, from the tree it replaced, so nothing reads the document again to
-// guess it. It records nothing where this transaction wrote no whole text of artifactID.
-func (l *Ledger) noteRepaired(artifactID string) {
-	if l == nil {
-		return
-	}
-	if written, held := l.wholeTexts[artifactID]; held {
-		written.repaired = true
-		l.wholeTexts[artifactID] = written
-	}
-}
-
 // repairedOf reports whether this transaction's write of artifactID's whole text that stores
-// markdown repaired a tree outside the Proof schema (noteRepaired): false where it made no such
+// markdown repaired a tree outside the Proof schema (wroteWholeText): false where it made no such
 // write, made one that stores another rendering, or replaced a tree it could read.
 func (l *Ledger) repairedOf(artifactID, markdown string) bool {
 	if l == nil {

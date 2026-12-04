@@ -390,7 +390,8 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // against every live process but id itself, it returns the refusal of the first whose key set does
 // not share instance's (keySetsShared) and writes nothing; when each shares, it writes id's row as
 // instance, or, where the row is there already (a lapsed heartbeat, Registration.renew), stamps its
-// heartbeat. The second result is a failure to reach a decision. The caller commits.
+// heartbeat and rewrites its version_forms with this build's (VersionForms). The second result is a
+// failure to reach a decision. The caller commits.
 //
 // The row names this build's owner lock protocol, store.OwnerLockProtocol, which no Instance
 // carries: the column's default, 0, is an earlier build's, whose insert takes the owner lock gate

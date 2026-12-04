@@ -211,7 +211,7 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 		markdown string
 		declared int
 	}
-	versions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (approvedVersion, error) {
+	approvedVersions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (approvedVersion, error) {
 		var each approvedVersion
 		document := &each.document
 		err := row.Scan(&document.id, &document.name, &document.issue, &document.slug, &document.createdAt, &document.version, &each.stored, &each.markdown, &each.declared)
@@ -224,7 +224,7 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 		approved  = approvedSpec{unread: []specFormUnread{}} // an answer with no unread version answers [], not null
 		documents []approvedSpecDocument
 	)
-	for _, each := range versions {
+	for _, each := range approvedVersions {
 		document := each.document
 		if each.stored == nil {
 			return approvedSpec{}, errorf(apicode.VersionNotFound, "%s has no version %d", document.name, document.version)
@@ -448,17 +448,17 @@ func definitionJoins(ctx context.Context, q queryer, root string, roots []string
 		return joins, nil, nil
 	}
 	var (
-		ids      = make([]string, 0, len(contested))
-		versions = make([]int, 0, len(contested))
-		moved    []string
-		unread   []specFormUnread
+		ids     = make([]string, 0, len(contested))
+		numbers = make([]int, 0, len(contested))
+		moved   []string
+		unread  []specFormUnread
 	)
 	byID := make(map[string]approvedSpecDocument, len(contested))
 	queued := make(map[string]bool, len(contested)) // each issue of moved once
 	for index := range contested {
 		document := documents[index]
 		ids = append(ids, document.id)
-		versions = append(versions, document.version)
+		numbers = append(numbers, document.version)
 		byID[document.id] = document
 		if issue := document.issue; issue != root && !queued[issue] {
 			queued[issue] = true
@@ -471,7 +471,7 @@ func definitionJoins(ctx context.Context, q queryer, root string, roots []string
 	}
 	approvals := map[string][]approval{}
 	held := map[string]map[int]map[string]bool{} // the keys of each approved version of each document
-	rows, err := q.Query(ctx, definitionJoinsQuery, ids, versions)
+	rows, err := q.Query(ctx, definitionJoinsQuery, ids, numbers)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the approved versions of %d covered documents: %w", len(ids), err)
 	}

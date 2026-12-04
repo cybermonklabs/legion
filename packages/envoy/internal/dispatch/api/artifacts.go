@@ -2707,38 +2707,30 @@ func (s *server) loadVersions(ctx context.Context, q queryer, artifactID string)
 	return versions, rows.Err()
 }
 
-// loadVersion reads one version of a document with its text (versions.Text), which the content
-// route answers, so its size is that text's length rather than a second read of the column. The
-// stored row is nil for a version that stores a file's bytes instead (versions.Stored.File), one
-// a document holds from before an upload made it a document (storeArtifact), and nothing more of
-// the version is read. The text is read first, so a file version costs one statement; a document
-// version's metadata is read after it. The row carries the schema version the version declares,
-// which admits it before a parse of its text (docs.VersionBlocks).
+// loadVersion reads one version of a document with its text and metadata in one statement
+// (versions.Version), the text which the content route answers, so its size is that text's length
+// rather than a second read of the column. The stored row is nil for a version that stores a
+// file's bytes instead (versions.Stored.File), one a document holds from before an upload made it
+// a document (storeArtifact). The row carries the schema version the version declares, which
+// admits it before a parse of its text (docs.VersionBlocks).
 func (s *server) loadVersion(ctx context.Context, q queryer, artifactID string, number int) (model.Version, *versions.Stored, error) {
-	stored, err := versions.Text(ctx, q, artifactID, number)
+	row, err := versions.Version(ctx, q, artifactID, number)
 	if err != nil {
 		return model.Version{}, nil, err
 	}
-	if stored.File {
+	if row.File {
 		return model.Version{}, nil, nil
 	}
-	var version model.Version
-	var authors []byte
-	if err := q.QueryRow(ctx, `
-		select v.number, v.named, v.summary, v.authors, v.created_at, v.mime, v.sha256
-		from artifact_versions v where v.artifact_id = $1 and v.number = $2
-	`, artifactID, number).Scan(
-		&version.Number, &version.Named, &version.Summary, &authors, &version.CreatedAt,
-		&version.MIME, &version.SHA256,
-	); err != nil {
-		return model.Version{}, nil, err
+	version := model.Version{
+		Number: row.Number, Named: row.Named, Summary: row.Summary, CreatedAt: row.CreatedAt,
+		MIME: row.MIME, SHA256: row.SHA256,
 	}
-	if err := json.Unmarshal(authors, &version.Authors); err != nil {
+	if err := json.Unmarshal(row.Authors, &version.Authors); err != nil {
 		return model.Version{}, nil, fmt.Errorf("decode version authors: %w", err)
 	}
-	size := len(stored.Text)
+	size := len(row.Text)
 	version.Size = &size
-	return version, &stored, nil
+	return version, &row.Stored, nil
 }
 
 // artifactKind is what an upload is stored as - doc, image or file - and the type a file or an

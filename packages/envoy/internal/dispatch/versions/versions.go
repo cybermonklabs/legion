@@ -12,7 +12,6 @@ package versions
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
@@ -188,11 +187,6 @@ func (f Form) SearchOf(alias string) string {
 	return colPrefix(alias) + "search"
 }
 
-// SearchSizeOf returns the search-vector stored size expression matching f's schema.
-func (f Form) SearchSizeOf(alias string) string {
-	return SearchSizeOf(alias)
-}
-
 // SchemaVersionOf returns the expression of the row's declared schema version matching f's
 // schema: the schema_version column, or null on a schema that has none, where no row declares one.
 func (f Form) SchemaVersionOf(alias string) string {
@@ -208,14 +202,6 @@ func (f Form) IsDocument(alias string) string {
 		return IsDocument(alias)
 	}
 	return "(" + colPrefix(alias) + "markdown is not null)"
-}
-
-// IsFile returns the file-row predicate matching f's schema.
-func (f Form) IsFile(alias string) string {
-	if f.hasTextForm {
-		return IsFile(alias)
-	}
-	return "(" + colPrefix(alias) + "markdown is null)"
 }
 
 // CopyColumns returns the artifact_versions column list for bulk COPY of whole document versions
@@ -239,14 +225,6 @@ func (f Form) CopyRow(id, artifactID string, number int, markdown, authors strin
 	return []any{id, artifactID, number, markdown, authors, named, createdAt}, nil
 }
 
-// CopyColumns returns the head schema's bulk COPY column list.
-func CopyColumns() []string { return HeadForm.CopyColumns() }
-
-// CopyRow builds one bulk COPY row for the head schema.
-func CopyRow(id, artifactID string, number int, markdown, authors string, named bool, createdAt time.Time, schemaVersion int) ([]any, error) {
-	return HeadForm.CopyRow(id, artifactID, number, markdown, authors, named, createdAt, schemaVersion)
-}
-
 // Stored is one version row read through the accessor.
 // File is true when the row holds a file version rather than document text.
 // SchemaVersion is 0 when the row records no schema version.
@@ -266,20 +244,74 @@ func (s Stored) Admit() error {
 	return pmdoc.AdmitDeclared(s.SchemaVersion)
 }
 
-// NewestRow is the newest version row of an artifact, holding both its Stored fields and the
-// metadata, size, doc_update_version and render stamp that docs.latestVersion and docs.storedText
-// read.
-type NewestRow struct {
+// Tree is the version's text read back into a tree as every parse of a stored version reads it:
+// admitted first by the schema version it declares (Admit), so a declaration this build does not
+// read is refused before any parse, then parsed as a rendering (pmdoc.ParseRendering). Its error is
+// pmdoc's. A file version's Text is empty, so a caller tells a file version apart before it asks.
+func (s Stored) Tree() (*pmdoc.Node, error) {
+	if err := s.Admit(); err != nil {
+		return nil, err
+	}
+	return pmdoc.ParseRendering(s.Text)
+}
+
+// VersionRow is one version row read with its Stored fields and the metadata a read of the version
+// answers beside its text: whether it is named, its summary, authors and creation time, and the
+// MIME type and SHA-256 a version stored as bytes records.
+type VersionRow struct {
 	Stored
-	Named            bool
-	Summary          *string
-	Authors          []byte
-	CreatedAt        time.Time
+	Named     bool
+	Summary   *string
+	Authors   []byte
+	CreatedAt time.Time
+	MIME      *string
+	SHA256    *string
+}
+
+// NewestRow is the newest version row of an artifact, holding its VersionRow fields, its size and
+// its doc_update_version, which docs.latestVersion reads.
+type NewestRow struct {
+	VersionRow
 	Size             *int
 	DocUpdateVersion int64
-	HeadVersion      *int64
-	DocUpdateRow     *string
-	DocumentToken    *string
+}
+
+// storedColumns is the select list of a Stored row of artifact_versions aliased v, in the order
+// scanStored reads it.
+var storedColumns = `v.number, ` + TextOf("v") + `, ` + IsFile("v") + `, coalesce(` + SchemaVersionOf("v") + `, 0), v.renderer_version`
+
+// versionColumns is the select list of a VersionRow: storedColumns and then its metadata, in the
+// order scanVersion reads it.
+var versionColumns = storedColumns + `, v.named, v.summary, v.authors, v.created_at, v.mime, v.sha256`
+
+// scanStored reads storedColumns from row; extra receives the columns after them.
+func scanStored(row pgx.Row, extra ...any) (Stored, error) {
+	var stored Stored
+	var text *string
+	targets := make([]any, 0, 5+len(extra))
+	targets = append(targets, &stored.Number, &text, &stored.File, &stored.SchemaVersion, &stored.RendererVersion)
+	targets = append(targets, extra...)
+	if err := row.Scan(targets...); err != nil {
+		return Stored{}, wrapReadError(err)
+	}
+	if text != nil {
+		stored.Text = *text
+	}
+	return stored, nil
+}
+
+// scanVersion reads versionColumns from row; extra receives the columns after them.
+func scanVersion(row pgx.Row, extra ...any) (VersionRow, error) {
+	var version VersionRow
+	targets := make([]any, 0, 6+len(extra))
+	targets = append(targets, &version.Named, &version.Summary, &version.Authors, &version.CreatedAt, &version.MIME, &version.SHA256)
+	targets = append(targets, extra...)
+	stored, err := scanStored(row, targets...)
+	if err != nil {
+		return VersionRow{}, err
+	}
+	version.Stored = stored
+	return version, nil
 }
 
 func wrapReadError(err error) error {
@@ -296,24 +328,21 @@ func wrapReadError(err error) error {
 // Text reads version number of artifactID. It returns pgx.ErrNoRows when no such row exists, and
 // wraps SQLSTATE XX001 in ErrCorruptVersion.
 func Text(ctx context.Context, q Querier, artifactID string, number int) (Stored, error) {
-	var row Stored
-	var text *string
-	err := q.QueryRow(ctx, `
-		select v.number,
-		       `+TextOf("v")+`,
-		       `+IsFile("v")+`,
-		       coalesce(`+SchemaVersionOf("v")+`, 0),
-		       v.renderer_version
+	return scanStored(q.QueryRow(ctx, `
+		select `+storedColumns+`
 		  from artifact_versions v
 		 where v.artifact_id = $1::uuid and v.number = $2
-	`, artifactID, number).Scan(&row.Number, &text, &row.File, &row.SchemaVersion, &row.RendererVersion)
-	if err != nil {
-		return Stored{}, wrapReadError(err)
-	}
-	if text != nil {
-		row.Text = *text
-	}
-	return row, nil
+	`, artifactID, number))
+}
+
+// Version reads version number of artifactID with its metadata, in one statement. It returns
+// pgx.ErrNoRows when no such row exists, and wraps SQLSTATE XX001 in ErrCorruptVersion.
+func Version(ctx context.Context, q Querier, artifactID string, number int) (VersionRow, error) {
+	return scanVersion(q.QueryRow(ctx, `
+		select `+versionColumns+`
+		  from artifact_versions v
+		 where v.artifact_id = $1::uuid and v.number = $2
+	`, artifactID, number))
 }
 
 // Texts reads the requested version numbers of artifactID in one query, keyed by version number.
@@ -323,11 +352,7 @@ func Texts(ctx context.Context, q Querier, artifactID string, numbers []int) (ma
 		return map[int]Stored{}, nil
 	}
 	rows, err := q.Query(ctx, `
-		select v.number,
-		       `+TextOf("v")+`,
-		       `+IsFile("v")+`,
-		       coalesce(`+SchemaVersionOf("v")+`, 0),
-		       v.renderer_version
+		select `+storedColumns+`
 		  from artifact_versions v
 		 where v.artifact_id = $1::uuid and v.number = any($2::int[])
 	`, artifactID, numbers)
@@ -337,13 +362,9 @@ func Texts(ctx context.Context, q Querier, artifactID string, numbers []int) (ma
 	defer rows.Close()
 	out := make(map[int]Stored, len(numbers))
 	for rows.Next() {
-		var row Stored
-		var text *string
-		if err := rows.Scan(&row.Number, &text, &row.File, &row.SchemaVersion, &row.RendererVersion); err != nil {
-			return nil, wrapReadError(err)
-		}
-		if text != nil {
-			row.Text = *text
+		row, err := scanStored(rows)
+		if err != nil {
+			return nil, err
 		}
 		out[row.Number] = row
 	}
@@ -360,12 +381,7 @@ func TextsByID(ctx context.Context, q Querier, ids []string) (map[string]Stored,
 		return map[string]Stored{}, nil
 	}
 	rows, err := q.Query(ctx, `
-		select v.id::text,
-		       v.number,
-		       `+TextOf("v")+`,
-		       `+IsFile("v")+`,
-		       coalesce(`+SchemaVersionOf("v")+`, 0),
-		       v.renderer_version
+		select `+storedColumns+`, v.id::text
 		  from artifact_versions v
 		 where v.id = any($1::uuid[])
 	`, ids)
@@ -376,13 +392,9 @@ func TextsByID(ctx context.Context, q Querier, ids []string) (map[string]Stored,
 	out := make(map[string]Stored, len(ids))
 	for rows.Next() {
 		var id string
-		var row Stored
-		var text *string
-		if err := rows.Scan(&id, &row.Number, &text, &row.File, &row.SchemaVersion, &row.RendererVersion); err != nil {
-			return nil, wrapReadError(err)
-		}
-		if text != nil {
-			row.Text = *text
+		row, err := scanStored(rows, &id)
+		if err != nil {
+			return nil, err
 		}
 		out[id] = row
 	}
@@ -392,65 +404,45 @@ func TextsByID(ctx context.Context, q Querier, ids []string) (map[string]Stored,
 	return out, nil
 }
 
-// Newest reads the highest-numbered version row of artifactID with its text, size, metadata,
-// doc_update_version, render stamp and schema version.
+// Newest reads the highest-numbered version row of artifactID with its text, metadata, size,
+// doc_update_version, renderer version and schema version.
 func Newest(ctx context.Context, q Querier, artifactID string) (NewestRow, error) {
 	var row NewestRow
-	var text *string
-	err := q.QueryRow(ctx, `
-		select v.number,
-		       `+TextOf("v")+`,
-		       `+IsFile("v")+`,
-		       coalesce(`+SchemaVersionOf("v")+`, 0),
-		       v.renderer_version,
-		       v.named,
-		       v.summary,
-		       v.authors,
-		       v.created_at,
-		       `+SizeOf("v")+`,
-		       v.doc_update_version,
-		       v.head_version,
-		       v.doc_update_row,
-		       v.document_token
+	version, err := scanVersion(q.QueryRow(ctx, `
+		select `+versionColumns+`, `+SizeOf("v")+`, v.doc_update_version
 		  from artifact_versions v
 		 where v.artifact_id = $1::uuid
 		 order by v.number desc
 		 limit 1
-	`, artifactID).Scan(
-		&row.Number, &text, &row.File, &row.SchemaVersion, &row.RendererVersion,
-		&row.Named, &row.Summary, &row.Authors, &row.CreatedAt,
-		&row.Size, &row.DocUpdateVersion, &row.HeadVersion, &row.DocUpdateRow, &row.DocumentToken,
-	)
+	`, artifactID), &row.Size, &row.DocUpdateVersion)
 	if err != nil {
-		return NewestRow{}, wrapReadError(err)
+		return NewestRow{}, err
 	}
-	if text != nil {
-		row.Text = *text
-	}
+	row.VersionRow = version
 	return row, nil
 }
 
-// Match returns the highest version number of artifactID whose document text equals text:
-// whole rows are compared by markdown = text, and delta rows by text_length and text_sha256
-// without reconstructing the delta chain. File rows never match.
-func Match(ctx context.Context, q Querier, artifactID, text string) (number int, found bool, err error) {
-	sum := sha256.Sum256([]byte(text))
+// Match reads, in one statement and so of one snapshot, the highest version number of artifactID
+// whose document text equals text (matched) and the highest version number of artifactID (newest),
+// each nil where there is none. A whole row is compared by markdown = text, and a delta row by its
+// text_length and then its text_sha256, so Postgres hashes text only for a delta row of text's
+// length and reconstructs no delta chain. File rows never match.
+func Match(ctx context.Context, q Querier, artifactID, text string) (matched, newest *int, err error) {
 	err = q.QueryRow(ctx, `
-		select v.number
-		  from artifact_versions v
-		 where v.artifact_id = $1::uuid
-		   and ((v.text_form is null and v.markdown = $2)
-		     or (v.text_form = 2 and v.text_length = $3 and v.text_sha256 = $4))
-		 order by v.number desc
-		 limit 1
-	`, artifactID, text, len(text), sum[:]).Scan(&number)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, false, nil
-	}
+		select (select v.number
+		          from artifact_versions v
+		         where v.artifact_id = $1
+		           and case when v.text_form is null then v.markdown = $2
+		                    when v.text_form = 2 and v.text_length = octet_length($2) then v.text_sha256 = sha256(convert_to($2, 'UTF8'))
+		                    else false end
+		         order by v.number desc
+		         limit 1),
+		       (select max(number) from artifact_versions where artifact_id = $1)
+	`, artifactID, text).Scan(&matched, &newest)
 	if err != nil {
-		return 0, false, wrapReadError(err)
+		return nil, nil, wrapReadError(err)
 	}
-	return number, true, nil
+	return matched, newest, nil
 }
 
 // InsertParams describes the insert of one document version stored whole. The caller names the

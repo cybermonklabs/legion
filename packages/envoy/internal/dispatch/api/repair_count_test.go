@@ -12,18 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// counterSampleLine is the sample line of the counter name, which carries no label, in registry's
-// /metrics body, "" when the body holds none: a HELP or TYPE line alone is no sample.
-func counterSampleLine(t *testing.T, registry *metrics.Registry, name string) string {
-	t.Helper()
-	for line := range strings.Lines(scrape(t, registry)) {
-		if strings.HasPrefix(line, name+" ") {
-			return strings.TrimSpace(line)
-		}
-	}
-	return ""
-}
-
 // envoy_dispatch_document_replacements_unguarded_total is the signal for bringing back the refusal
 // of a replacement that names no token, so it counts only those: a replacement of a document this
 // build reads, stored with no token, adds one to it and logs its line with kind=replacement. A
@@ -47,7 +35,7 @@ func TestAnUnguardedReplacementIsCountedApartFromARepair(t *testing.T) {
 	// corruption and the upload and fails its room, which would answer the upload 503.
 	handler, database, deps := newTestServer(t, testServerOptions{files: filestest.NewMemory(), metrics: registry, settle: pastTheRun})
 	logged := captureLog(t)
-	fileSample := unguardedFileReplacementSample(t, registry)
+	fileSample := counterSampleLine(t, registry, unguardedFileReplacementsMetric)
 	counted := func(after string, wantReplacements, wantRepairs int) {
 		t.Helper()
 		for _, counter := range []struct {
@@ -58,7 +46,7 @@ func TestAnUnguardedReplacementIsCountedApartFromARepair(t *testing.T) {
 				t.Errorf("after %s the sample line of %s reads %q, want %q", after, counter.name, sample, want)
 			}
 		}
-		if sample := unguardedFileReplacementSample(t, registry); sample != fileSample {
+		if sample := counterSampleLine(t, registry, unguardedFileReplacementsMetric); sample != fileSample {
 			t.Errorf("after %s the file counter reads %q, want %q as before any write", after, sample, fileSample)
 		}
 		for _, kind := range []struct {

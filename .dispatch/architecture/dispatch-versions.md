@@ -19,13 +19,14 @@ Its SQL fragments (`TextOf`, `SizeOf`, `DocumentSizeOf`, `SearchOf`, `SearchSize
 `ReadForm` inspects the database catalog so tools that read or fill a database of the previous release's schema (`dispatch-seed --no-migrate` and the store passes it runs, the pre-deploy `envoy-dispatch census --store --sizing`, and the load test, which names `public` through `ReadFormIn`) emit base-schema SQL through `Form`, while the server uses `HeadForm` with no catalog read.
 On a database without the version form's columns, `BaseForm` gives the base's SQL (`markdown`, `search`, `markdown is not null`, no `schema_version`), where every row is whole.
 
-Its Go reads are `Text`, `Texts` and `TextsByID`, which answer `Stored` rows, `Newest`, which answers the newest row with its text, metadata, size, `doc_update_version` and render stamp (`NewestRow`), and `Match`, which answers the newest number whose text is a given text.
-`Match` compares a whole row by its `markdown` and a delta row by its recorded length and SHA-256, so it builds no delta.
+Its Go reads are `Text`, `Texts` and `TextsByID`, which answer `Stored` rows, `Version`, which answers one row with its metadata in one statement (`VersionRow`), `Newest`, which answers the newest row with its text, metadata, size, `doc_update_version` and renderer version (`NewestRow`), and `Match`, which answers in one statement the newest number whose text is a given text and the newest number.
+`Match` compares a whole row by its `markdown` and a delta row by its recorded length and then its SHA-256, so Postgres hashes the text only for a delta row of its length and builds no delta.
 Each read wraps PostgreSQL's `XX001` (`data_corrupted`), which `artifact_version_text` raises for a delta chain or a result that does not hold, in `ErrCorruptVersion`, and answers no text.
 A `Stored` row carries the schema version its row declares, 0 for none, and `Stored.Admit` admits the version by it (`pmdoc.AdmitDeclared`), which every parse of a stored version that can refuse calls first.
+`Stored.Tree` is that admission followed by the parse (`pmdoc.ParseRendering`).
 
 `Insert` writes the statement of a document version's insert from the caller's own `with` clause, columns, values or `select` source and `returning` list, adding `markdown` and `schema_version`.
-`CopyColumns` and `CopyRow` give a bulk copy's columns and rows for a form, with `schema_version` on the head's.
+`Form.CopyColumns` and `Form.CopyRow` give a bulk copy's columns and rows for a form, with `schema_version` on the head's.
 `Insert` and the head form's `CopyRow` refuse a schema version below 1 (`ErrInvalidSchemaVersion`), so a caller that holds no tree, whose `DocumentSince` is 0, never records it.
 A delta is a JSON array of `[offset, length]` copies of the next version's UTF-8 bytes and of inserted strings, and a read applies at most 15 deltas to reach a whole row and refuses a result that is not the recorded length and SHA-256 or not valid UTF-8.
-`Encode` writes a delta from a line diff, so each copied range starts and ends at a line end, and `Apply` applies one to its base text by the operation and UTF-8 rules of `artifact_version_text`.
+`Encode` writes a delta from a line diff, so each copied range starts and ends at a line end, and the package's test applies one to its base text by the operation and UTF-8 rules of `artifact_version_text`, as its oracle.

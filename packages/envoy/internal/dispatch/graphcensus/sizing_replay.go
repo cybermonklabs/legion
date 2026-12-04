@@ -186,13 +186,14 @@ type placedVersion struct {
 
 // placeVersion parses one version's markdown and places its blocks, and answers nil for a
 // version with no markdown, one that declares a schema version this build does not read
-// (pmdoc.AdmitDeclared, before any parse), or one that does not parse. The blocks are those of
-// the render, as the index takes them from it, so their ranges index into the render's markdown.
+// (versions.Stored.Tree admits it before any parse), or one that does not parse. The blocks are
+// those of the render, as the index takes them from it, so their ranges index into the render's
+// markdown.
 func placeVersion(refKey string, markdown *string, declared int) *placedVersion {
-	if markdown == nil || pmdoc.AdmitDeclared(declared) != nil {
+	if markdown == nil {
 		return nil
 	}
-	tree, err := pmdoc.ParseRendering(*markdown)
+	tree, err := versions.Stored{Text: *markdown, SchemaVersion: declared}.Tree()
 	if err != nil {
 		return nil
 	}

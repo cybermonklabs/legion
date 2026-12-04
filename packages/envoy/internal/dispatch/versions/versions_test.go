@@ -1,15 +1,19 @@
 package versions_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"os"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -102,6 +106,81 @@ func convertToDelta(t *testing.T, db *store.Store, artifactID string, number int
 	}
 }
 
+// applyDelta is the test's oracle of artifact_version_text: it applies a JSON delta produced by
+// versions.Encode to base and returns the reconstructed UTF-8 text, validating every operation,
+// copy range and UTF-8 result by the rules of the SQL function.
+func applyDelta(base string, delta []byte) (string, error) {
+	dec := json.NewDecoder(bytes.NewReader(delta))
+	dec.UseNumber()
+	var raw []json.RawMessage
+	if err := dec.Decode(&raw); err != nil {
+		return "", fmt.Errorf("decode delta array: %w", err)
+	}
+	if raw == nil {
+		return "", errors.New("delta must be a JSON array, got null")
+	}
+
+	var out bytes.Buffer
+	for i, elem := range raw {
+		trimmed := bytes.TrimSpace(elem)
+		if len(trimmed) == 0 {
+			return "", fmt.Errorf("delta op %d is empty", i)
+		}
+		switch trimmed[0] {
+		case '"':
+			var s string
+			if err := json.Unmarshal(trimmed, &s); err != nil {
+				return "", fmt.Errorf("delta op %d string: %w", i, err)
+			}
+			out.WriteString(s)
+		case '[':
+			var pair []json.Number
+			d := json.NewDecoder(bytes.NewReader(trimmed))
+			d.UseNumber()
+			if err := d.Decode(&pair); err != nil || len(pair) != 2 {
+				return "", fmt.Errorf("delta op %d must be [offset, length]", i)
+			}
+			off, err := parseNonNegInt(pair[0])
+			if err != nil {
+				return "", fmt.Errorf("delta op %d offset: %w", i, err)
+			}
+			length, err := parseNonNegInt(pair[1])
+			if err != nil {
+				return "", fmt.Errorf("delta op %d length: %w", i, err)
+			}
+			if off > len(base) || length > len(base)-off {
+				return "", fmt.Errorf("delta op %d copy [%d, %d] out of bounds for base length %d", i, off, length, len(base))
+			}
+			out.WriteString(base[off : off+length])
+		default:
+			return "", fmt.Errorf("delta op %d has unsupported JSON value", i)
+		}
+	}
+	if !utf8.Valid(out.Bytes()) {
+		return "", errors.New("delta produced invalid UTF-8")
+	}
+	return out.String(), nil
+}
+
+func parseNonNegInt(n json.Number) (int, error) {
+	v, err := n.Int64()
+	if err != nil {
+		return 0, err
+	}
+	if v < 0 || v > math.MaxInt {
+		return 0, fmt.Errorf("value %d out of range", v)
+	}
+	return int(v), nil
+}
+
+// pointed is what p points to as a failure prints it, and "null" for nil.
+func pointed(p *int) string {
+	if p == nil {
+		return "null"
+	}
+	return fmt.Sprint(*p)
+}
+
 func TestEncodeAndTheSQLApplyAgree(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -174,12 +253,12 @@ func TestEncodeAndTheSQLApplyAgree(t *testing.T) {
 	// Convert v1..v15 into deltas (leaving v16 whole) so v1 requires 15 hops.
 	for i := range 15 {
 		delta := versions.Encode(texts[i+1], texts[i])
-		gotGo, err := versions.Apply(texts[i+1], delta)
+		gotGo, err := applyDelta(texts[i+1], delta)
 		if err != nil {
-			t.Fatalf("versions.Apply v%d: %v", i+1, err)
+			t.Fatalf("applyDelta v%d: %v", i+1, err)
 		}
 		if gotGo != texts[i] {
-			t.Fatalf("versions.Apply v%d mismatch:\n got %q\nwant %q", i+1, gotGo, texts[i])
+			t.Fatalf("applyDelta v%d mismatch:\n got %q\nwant %q", i+1, gotGo, texts[i])
 		}
 		convertToDelta(t, db, artifactID, i+1, texts[i+1], texts[i])
 	}
@@ -287,30 +366,35 @@ func TestMatchFindsTheNewestVersionHoldingTheText(t *testing.T) {
 	convertToDelta(t, db, artifactID, 3, textA, textB)
 	convertToDelta(t, db, artifactID, 2, textB, textA)
 
-	// Match A -> must find newest (v4, a delta row), not v2.
-	num, found, err := versions.Match(ctx, db.Pool, artifactID, textA)
-	if err != nil || !found || num != 4 {
-		t.Errorf("Match(A) = (%d, %v, %v), want (4, true, nil)", num, found, err)
+	// Match A -> must find newest (v4, a delta row), not v2; v5 is the newest version.
+	matched, newest, err := versions.Match(ctx, db.Pool, artifactID, textA)
+	if err != nil || pointed(matched) != "4" || pointed(newest) != "5" {
+		t.Errorf("Match(A) = (%s, %s, %v), want (4, 5, nil)", pointed(matched), pointed(newest), err)
 	}
 	// Match B -> v3 (delta row).
-	num, found, err = versions.Match(ctx, db.Pool, artifactID, textB)
-	if err != nil || !found || num != 3 {
-		t.Errorf("Match(B) = (%d, %v, %v), want (3, true, nil)", num, found, err)
+	matched, newest, err = versions.Match(ctx, db.Pool, artifactID, textB)
+	if err != nil || pointed(matched) != "3" || pointed(newest) != "5" {
+		t.Errorf("Match(B) = (%s, %s, %v), want (3, 5, nil)", pointed(matched), pointed(newest), err)
 	}
 	// Match C -> v5 (whole row).
-	num, found, err = versions.Match(ctx, db.Pool, artifactID, textC)
-	if err != nil || !found || num != 5 {
-		t.Errorf("Match(C) = (%d, %v, %v), want (5, true, nil)", num, found, err)
+	matched, newest, err = versions.Match(ctx, db.Pool, artifactID, textC)
+	if err != nil || pointed(matched) != "5" || pointed(newest) != "5" {
+		t.Errorf("Match(C) = (%s, %s, %v), want (5, 5, nil)", pointed(matched), pointed(newest), err)
 	}
 	// Match "" -> must NOT match the file row at v1.
-	num, found, err = versions.Match(ctx, db.Pool, artifactID, "")
-	if err != nil || found {
-		t.Errorf("Match(\"\") = (%d, %v, %v), want (0, false, nil)", num, found, err)
+	matched, newest, err = versions.Match(ctx, db.Pool, artifactID, "")
+	if err != nil || matched != nil || pointed(newest) != "5" {
+		t.Errorf("Match(\"\") = (%s, %s, %v), want (null, 5, nil)", pointed(matched), pointed(newest), err)
 	}
 	// Match unknown text -> not found.
-	num, found, err = versions.Match(ctx, db.Pool, artifactID, "never stored\n")
-	if err != nil || found {
-		t.Errorf("Match(unknown) = (%d, %v, %v), want (0, false, nil)", num, found, err)
+	matched, newest, err = versions.Match(ctx, db.Pool, artifactID, "never stored\n")
+	if err != nil || matched != nil || pointed(newest) != "5" {
+		t.Errorf("Match(unknown) = (%s, %s, %v), want (null, 5, nil)", pointed(matched), pointed(newest), err)
+	}
+	// A document with no version matches nothing and has no newest version.
+	matched, newest, err = versions.Match(ctx, db.Pool, seedDocument(t, db, "MAT", "MAT-1", 1, "empty"), textA)
+	if err != nil || matched != nil || newest != nil {
+		t.Errorf("Match of a document with no version = (%s, %s, %v), want (null, null, nil)", pointed(matched), pointed(newest), err)
 	}
 }
 
@@ -375,12 +459,12 @@ func TestInsertAndCopyRowRefuseSchemaVersionBelowOne(t *testing.T) {
 		}); !errors.Is(err, versions.ErrInvalidSchemaVersion) {
 			t.Errorf("Insert(schemaVersion=%d): err = %v, want ErrInvalidSchemaVersion", bad, err)
 		}
-		if _, err := versions.CopyRow(
+		if _, err := versions.HeadForm.CopyRow(
 			"00000000-0000-4000-8000-000000000002",
 			"00000000-0000-4000-8000-000000000001",
 			1, "hi\n", "[]", false, time.Now(), bad,
 		); !errors.Is(err, versions.ErrInvalidSchemaVersion) {
-			t.Errorf("CopyRow(schemaVersion=%d): err = %v, want ErrInvalidSchemaVersion", bad, err)
+			t.Errorf("HeadForm.CopyRow(schemaVersion=%d): err = %v, want ErrInvalidSchemaVersion", bad, err)
 		}
 	}
 	// BaseForm CopyRow omits schema_version and succeeds even with 0.
@@ -455,8 +539,7 @@ func TestNewestAndSQLFragments(t *testing.T) {
 	if got.Number != 1 || got.Text != "first body\n" || got.File || got.SchemaVersion != 5 ||
 		!got.Named || got.Summary == nil || *got.Summary != summary ||
 		got.Size == nil || *got.Size != len("first body\n") ||
-		got.DocUpdateVersion != 7 || got.HeadVersion == nil || *got.HeadVersion != 0 ||
-		got.DocumentToken == nil || *got.DocumentToken != token ||
+		got.DocUpdateVersion != 7 ||
 		got.RendererVersion == nil || *got.RendererVersion != renderer {
 		t.Errorf("Newest = %+v, unexpected fields", got)
 	}

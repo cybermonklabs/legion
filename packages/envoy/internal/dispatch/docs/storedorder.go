@@ -629,15 +629,11 @@ func compareStoredVersion(version storedVersion, fold storedRender) (StoredOrder
 	return mismatch, mismatch.FoldMD5 != version.md5 || mismatch.FoldLength != version.length
 }
 
-// respelledTextsBatch is how many versions' markdown judgeRespelledVersions reads at once, so the
-// check holds that many texts at most however many versions another renderer wrote.
-const respelledTextsBatch = 32
-
-// judgeRespelledVersions reads the markdown of each version respelled names (versions.Texts), and
-// of no other, and takes out of the report the version mismatch of each whose markdown reads as
-// the fold's render it was compared with, whose sum respelled holds by the version's number: this
-// build renders that markdown again (renderAgain, as readsAs does), and the sum of what it renders
-// is the fold's (pmdoc.RenderingSum, the sum of what pmdoc.SameRendering compares), so the
+// judgeRespelledVersions reads the markdown of each version respelled names (versions.TextOf),
+// and of no other, and takes out of the report the version mismatch of each whose markdown reads
+// as the fold's render it was compared with, whose sum respelled holds by the version's number:
+// this build renders that markdown again (renderAgain, as readsAs does), and the sum of what it
+// renders is the fold's (pmdoc.RenderingSum, the sum of what pmdoc.SameRendering compares), so the
 // markdown is its renderer's spelling of the fold's tree. A version that declares a schema
 // version this build does not read (versions.Stored.Admit) is not rendered, as one holding an
 // element it does not know renders nothing, and its mismatch keeps its place. The fold compares
@@ -651,20 +647,29 @@ func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, r
 	for number := range respelled {
 		numbers = append(numbers, number)
 	}
+	rows, err := tx.Query(ctx, `
+		select v.number, coalesce(`+versions.TextOf("v")+`, ''), coalesce(`+versions.SchemaVersionOf("v")+`, 0)
+		from artifact_versions v where v.artifact_id = $1 and v.number = any($2::int[])
+	`, artifactID, numbers)
+	if err != nil {
+		return fmt.Errorf("read the markdown of the document's versions another renderer wrote: %w", err)
+	}
+	defer rows.Close()
 	readsAsFold := make(map[int]bool, len(respelled))
-	for batch := range slices.Chunk(numbers, respelledTextsBatch) {
-		stored, err := versions.Texts(ctx, tx, artifactID, batch)
-		if err != nil {
-			return fmt.Errorf("read the markdown of the document's versions another renderer wrote: %w", err)
+	for rows.Next() {
+		var version versions.Stored
+		if err := rows.Scan(&version.Number, &version.Text, &version.SchemaVersion); err != nil {
+			return fmt.Errorf("scan a document version's markdown: %w", err)
 		}
-		for number, version := range stored {
-			if version.Admit() != nil {
-				continue
-			}
-			if again, rendered := renderAgain(version.Text); rendered && pmdoc.RenderingSum(again) == respelled[number] {
-				readsAsFold[number] = true
-			}
+		if version.Admit() != nil {
+			continue
 		}
+		if again, rendered := renderAgain(version.Text); rendered && pmdoc.RenderingSum(again) == respelled[version.Number] {
+			readsAsFold[version.Number] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the markdown of the document's versions another renderer wrote: %w", err)
 	}
 	kept := report.Mismatches[:0]
 	for _, mismatch := range report.Mismatches {

@@ -98,25 +98,25 @@ func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) {
 
 // askedText is TextWithAsks, or KeptText where kept.
 func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, kept bool) (AskedText, error) {
-	var stored *AskedText
-	var declared int
+	var stored *versions.Stored
+	var token string
 	if !withBlocks {
-		markdown, token, schemaVersion, served, err := s.storedText(ctx, artifactID)
+		version, versionToken, served, err := s.storedText(ctx, artifactID)
 		if err != nil {
 			return AskedText{}, err
 		}
 		if served {
-			if !holdsAskOpener(markdown) {
+			if !holdsAskOpener(version.Text) {
 				// kept for one release: stored-ask-state
-				return AskedText{Markdown: markdown, Kept: markdown, Token: token}, nil
+				return AskedText{Markdown: version.Text, Kept: version.Text, Token: versionToken}, nil
 			}
-			stored, declared = &AskedText{Markdown: markdown, Token: token}, schemaVersion
+			stored, token = &version, versionToken
 		}
 	}
 	read, tree, err := s.readDocument(ctx, artifactID)
 	if err != nil {
 		if stored != nil && errors.Is(err, ErrDocumentUnloadable) {
-			return s.storedAskedText(ctx, artifactID, *stored, declared, err, kept)
+			return s.storedAskedText(ctx, artifactID, *stored, token, err, kept)
 		}
 		return AskedText{}, err
 	}
@@ -214,24 +214,24 @@ func holdsAskOpener(markdown string) bool {
 	return strings.Contains(markdown, askOpenerMark)
 }
 
-// storedAskedText is askedText for stored, the markdown and the token of the document's latest
-// version, which a room of this process holds, where the history the room stands behind does not
+// storedAskedText is askedText for stored, the document's latest version, and token, the token it
+// stored, which a room of this process holds, where the history the room stands behind does not
 // decode (unloadable, the read's error): the version's markdown read back into a tree, admitted
-// first by declared, the schema version that version declares (ReadStoredVersion), rendered again
-// only where an ask block of it held an attribute the read takes off (servedAskTree), with the
-// version's own token, and the asks of the tree it serves. A version that declares a schema
-// version this build does not read, or holds an element it does not know, is newer content
-// (NewerContentError), as every other read of the document answers it; any other markdown that
-// does not read back answers unloadable.
-func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored AskedText, declared int, unloadable error, kept bool) (AskedText, error) {
-	tree, err := ReadStoredVersion(versions.Stored{Text: stored.Markdown, SchemaVersion: declared})
+// first by the schema version that version declares (ReadStoredVersion), rendered again only where
+// an ask block of it held an attribute the read takes off (servedAskTree), with the version's own
+// token, and the asks of the tree it serves. A version that declares a schema version this build
+// does not read, or holds an element it does not know, is newer content (NewerContentError), as
+// every other read of the document answers it; any other markdown that does not read back answers
+// unloadable.
+func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored versions.Stored, token string, unloadable error, kept bool) (AskedText, error) {
+	tree, err := ReadStoredVersion(stored)
 	if errors.Is(err, ErrDocNewerContent) {
 		return AskedText{}, err
 	}
 	if err != nil {
 		return AskedText{}, unloadable
 	}
-	return s.servedText(ctx, artifactID, stored, tree, false, kept)
+	return s.servedText(ctx, artifactID, AskedText{Markdown: stored.Text, Token: token}, tree, false, kept)
 }
 
 // VersionAskedText is stored, a version of document artifactID, as the text routes serve a

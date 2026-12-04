@@ -103,17 +103,6 @@ func newestVersionNumber(t *testing.T, database *store.Store, artifactID string)
 	return newest
 }
 
-// owesSettlement reports whether artifactID owes a settlement (doc_settlements_pending).
-func owesSettlement(t *testing.T, database *store.Store, artifactID string) bool {
-	t.Helper()
-	var owed bool
-	if err := database.Pool.QueryRow(context.Background(),
-		`select exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)`, artifactID).Scan(&owed); err != nil {
-		t.Fatalf("read whether %s owes a settlement: %v", artifactID, err)
-	}
-	return owed
-}
-
 // TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent walks each pass of plan S3's
 // branches that parses a stored version with each variant of what the version holds and declares
 // (backgroundVariants). A version that declares the schema version after this build's and holds
@@ -217,7 +206,7 @@ func declaredSettlementCarry(t *testing.T, v backgroundVariant) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Intro.\n\n:::ask{#wave urgency=\"med\" multiple=\"false\"}\nHow many regions take the first wave?\n\n- Two: The two with the fewest tenants.\n- Five: Half of them.\n:::\n")
 	settleCurrentGeneration(t, service, artifactID)
-	approved := newestVersionNumber(t, database, artifactID)
+	approved := latestVersionNumber(t, service, artifactID)
 	var indexed int
 	if err := database.Pool.QueryRow(context.Background(),
 		`select count(*) from asks where block_artifact_id = $1::uuid and block_id = 'wave'`, artifactID).Scan(&indexed); err != nil || indexed != 1 {
@@ -235,8 +224,11 @@ func declaredSettlementCarry(t *testing.T, v backgroundVariant) {
 		return tree
 	})
 	settleCurrentGeneration(t, service, artifactID)
-	wrote := newestVersionNumber(t, database, artifactID) > approved
-	owed := owesSettlement(t, database, artifactID)
+	wrote := latestVersionNumber(t, service, artifactID) > approved
+	owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if wrote == v.newer || owed != v.newer {
 		t.Errorf("the settlement over %s wrote a version %t and left the document owed %t; want a version %t and owed %t",
 			v.name, wrote, owed, !v.newer, v.newer)

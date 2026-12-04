@@ -794,7 +794,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	ledgerFrom(ctx).wroteReadBack(artifactID, read)
 	// The version the caller queues of this rendering records the schema version that reads the
 	// tree it was rendered from (Ledger.SchemaVersionOf).
-	ledgerFrom(ctx).wroteWholeText(artifactID, seeded.markdown, seeded.tree)
+	ledgerFrom(ctx).wroteWholeText(artifactID, seeded.markdown, seeded.tree, false)
 	return seeded.markdown, nil
 }
 
@@ -847,7 +847,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	// (replicaRendering), so taking it costs the observer no render either.
 	var written renderedTree
 	// repaired says this write replaced a tree outside the Proof schema, which it knows only under
-	// the locks the operation holds; the ledger records it beside the rendering (noteRepaired).
+	// the locks the operation holds; the ledger records it beside the rendering (wroteWholeText).
 	var repaired bool
 	err = s.applyLiveOperation(ctx, artifactID, actor, &written, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
@@ -1041,12 +1041,8 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	ledger.wroteReadBack(artifactID, read)
 	// The version the caller queues of this rendering records the schema version that reads the
 	// tree it was rendered from, the replacement as parsed (Ledger.SchemaVersionOf): a write the
-	// document already held stores that rendering too.
-	ledger.wroteWholeText(artifactID, canonical, written.tree)
-	// A repair is noted on that record, which this write has just made its own (noteRepaired).
-	if repaired {
-		ledger.noteRepaired(artifactID)
-	}
+	// document already held stores that rendering too. A repair is recorded with it.
+	ledger.wroteWholeText(artifactID, canonical, written.tree, repaired)
 	return canonical, nil
 }
 
@@ -1273,9 +1269,9 @@ func (s *Service) Text(ctx context.Context, artifactID string) (string, error) {
 // version is still the document's state (storedText); otherwise it reads the document and
 // renders it.
 func (s *Service) TextWithToken(ctx context.Context, artifactID string) (string, string, error) {
-	markdown, token, _, served, err := s.storedText(ctx, artifactID)
+	stored, token, served, err := s.storedText(ctx, artifactID)
 	if err != nil || served {
-		return markdown, token, err
+		return stored.Text, token, err
 	}
 	read, tree, err := s.readDocument(ctx, artifactID)
 	switch {
@@ -1447,17 +1443,14 @@ func documentBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
 }
 
 // ReadStoredVersion is stored, a document version as the store holds it (versions.Stored), read
-// back into a tree as every read of a stored version that can refuse it reads one: admitted by the
-// schema version it declares (versions.Stored.Admit) before any parse, then parsed as a rendering
-// (pmdoc.ParseRendering). A version that declares a schema version this build does not read, or
-// that holds an element it does not know, is a NewerContentError, which every route answers 409
+// back into a tree as every read of a stored version that can refuse it reads one
+// (versions.Stored.Tree): admitted by the schema version it declares before any parse, then parsed
+// as a rendering. A version that declares a schema version this build does not read, or that holds
+// an element it does not know, is a NewerContentError, which every route answers 409
 // DOC_NEWER_CONTENT; any other refusal is the parser's own error, which each caller answers as it
 // answers that refusal (documentSchemaError where it reads a document's tree).
 func ReadStoredVersion(stored versions.Stored) (*pmdoc.Node, error) {
-	if err := stored.Admit(); err != nil {
-		return nil, newerContent(err)
-	}
-	tree, err := pmdoc.ParseRendering(stored.Text)
+	tree, err := stored.Tree()
 	if errors.Is(err, pmdoc.ErrUnknownElement) {
 		return nil, newerContent(err)
 	}
@@ -2742,14 +2735,11 @@ func (v latestVersionRow) holds(rendering string) bool {
 	return holdsRendering(v.markdown, v.rendererVersion, v.schemaVersion, rendering)
 }
 
-// tree is the version's stored markdown read back into a tree (pmdoc.ParseRendering), admitted
-// first by the schema version it declares (pmdoc.AdmitDeclared), so a declaration this build does
-// not read is refused before any parse, as an element it does not know is. Its error is pmdoc's.
-func (v latestVersionRow) tree() (*pmdoc.Node, error) {
-	if err := pmdoc.AdmitDeclared(v.schemaVersion); err != nil {
-		return nil, err
-	}
-	return pmdoc.ParseRendering(v.markdown)
+// stored is the version as the accessor reads a stored row (versions.Stored): its number, its
+// stored markdown, the renderer version that wrote it and the schema version it declares, which
+// admits it before a parse of it (versions.Stored.Tree).
+func (v latestVersionRow) stored() versions.Stored {
+	return versions.Stored{Number: v.Number, Text: v.markdown, RendererVersion: v.rendererVersion, SchemaVersion: v.schemaVersion}
 }
 
 // latestVersion is artifactID's latest version as tx sees it: the last one this transaction has
@@ -2902,7 +2892,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 		// person (MoveApprovalAsk). A move over versions written while the issue was closed names
 		// the editor a closed issue's settlement kept, where this version names SettlementActor only
 		// because it adds none of that editor's text (versionWrite.keptEditor).
-		if err := moveApprovalAsk(ctx, tx, s.events, artifactID, version, markdown, 0, tree, actor, spec.keptEditor, spec.settlement, s.origins); err != nil {
+		if err := moveApprovalAsk(ctx, tx, s.events, artifactID, version, versions.Stored{Text: markdown}, tree, actor, spec.keptEditor, spec.settlement, s.origins); err != nil {
 			return versionWriteResult{}, err
 		}
 		// A human's approval carries to the version this writes by carryApproval's rules: his

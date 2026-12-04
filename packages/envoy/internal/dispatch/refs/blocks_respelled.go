@@ -116,9 +116,7 @@ func respelledBlocks(ctx context.Context, q Queryer, artifactID string, candidat
 		return nil, fmt.Errorf("read the stored markdown of the versions of %s its blocks were recorded at: %w", artifactID, err)
 	}
 	for number, version := range stored {
-		if !version.File {
-			markdowns[number] = version.Text
-		}
+		markdowns[number] = version.Text
 	}
 	kept := readsAlone[:0]
 	for _, candidate := range readsAlone {

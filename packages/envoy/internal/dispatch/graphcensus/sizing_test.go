@@ -1261,7 +1261,7 @@ var owedDocumentsLine = regexp.MustCompile(`(?m)^census: sizing backlog owed_doc
 // the document replayed and none unreadable, and the same documents owed.
 func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
 	ctx := context.Background()
-	before, head := storetest.OpenThrough(t, storetest.BeforeVersionForm), storetest.Open(t)
+	before, head := storetest.OpenThrough(t, storetest.BeforeVersionForm(t)), storetest.Open(t)
 	for _, c := range []struct {
 		name     string
 		database *store.Store

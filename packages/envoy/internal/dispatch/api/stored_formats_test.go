@@ -208,10 +208,7 @@ func writeStoredFormat(t *testing.T, rows [3]storedFormatRow) *storedFormatDocum
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	// The column of migration M1 that a declaration stands in: at the head the statement changes
 	// nothing, and at the base it adds the column, which no reader there reads.
-	if _, err := database.Pool.Exec(t.Context(),
-		`alter table artifact_versions add column if not exists schema_version integer`); err != nil {
-		t.Fatalf("add the schema_version column the database lacks: %v", err)
-	}
+	addSchemaVersionColumn(t, database)
 	createReferenceAPIProject(t, handler, storedFormatProject)
 	d := &storedFormatDocument{
 		handler: handler, database: database, rows: rows,

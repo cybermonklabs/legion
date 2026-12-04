@@ -932,11 +932,11 @@ func (input carryInput) neutral(cases []carryCase, skipped []bool) (approved, ve
 // turn across it (changesAskAttributesAlone): R5's.
 var turnCases = []carryCase{attributeRemovalCase}
 
-// changesAskAttributesAlone reports whether the version number of artifactID, written as markdown
-// from tree, differs from its stored version earlier in the server-owned attributes of its ask
-// blocks alone, by the test R5's case makes for the carry: every ask block of the version agrees
-// with its node (asksAgreeWithTheirNodes), and the two texts, earlier's as stored - held to what
-// this build renders it to as the carry holds it (carryVerdictOver: byte for byte where this
+// changesAskAttributesAlone reports whether the version number of artifactID, written as
+// stored.Text from tree, differs from its stored version earlier in the server-owned attributes of
+// its ask blocks alone, by the test R5's case makes for the carry: every ask block of the version
+// agrees with its node (asksAgreeWithTheirNodes), and the two texts, earlier's as stored - held to
+// what this build renders it to as the carry holds it (carryVerdictOver: byte for byte where this
 // renderer version stored it, and as this build renders it where another renderer version stored
 // it or none stamped it) - and the version's, are byte for byte the same once the eight attributes
 // are taken off every ask block of each (carryVerdictOver with attributeRemovalCase alone), every
@@ -944,19 +944,16 @@ var turnCases = []carryCase{attributeRemovalCase}
 // restoresApprovedText: the version a person's answer, resolve or decline writes, or a reopen's
 // settlement, changes no more than that when the answer, resolve, decline or reopen is that
 // version's whole change. Text a person was editing in the browser and settled into the same
-// version makes this false, and the request goes back to its agent. A nil tree is markdown's
-// read-back, parsed here once markdown is admitted by declared, the schema version the stored
-// version that markdown is declares (pmdoc.AdmitDeclared), 0 for a markdown that is no stored
-// version's or declares none; a version holding no ask block differs in no ask attribute. Its
-// reads run where it is called, and its lines go to the logger of the service whose ledger ctx
-// holds (Ledger.logger), as the move that calls it holds no service (MoveApprovalAsk).
-func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, markdown string, declared int, tree *pmdoc.Node) (bool, error) {
+// version makes this false, and the request goes back to its agent. A nil tree is stored's
+// read-back, read here (versions.Stored.Tree), which admits it first by the schema version it
+// declares, 0 for a markdown that is no stored version's or declares none; a version holding no
+// ask block differs in no ask attribute. Its reads run where it is called, and its lines go to the
+// logger of the service whose ledger ctx holds (Ledger.logger), as the move that calls it holds no
+// service (MoveApprovalAsk).
+func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, stored versions.Stored, tree *pmdoc.Node) (bool, error) {
 	logger := ledgerFrom(ctx).logger()
 	if tree == nil {
-		if err := pmdoc.AdmitDeclared(declared); err != nil {
-			return false, skipUnreadableVersion(logger, artifactID, number, err)
-		}
-		parsed, err := pmdoc.ParseRendering(markdown)
+		parsed, err := stored.Tree()
 		if err != nil {
 			return false, skipUnreadableVersion(logger, artifactID, number, err)
 		}
@@ -1027,8 +1024,8 @@ func typedBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 // pmdoc.OtherRenderer); and whether that version could be read: a version outside the Proof schema
 // is logged, to logger, and not readable, a number below 1, before the document's first version,
 // is no version and not readable either, and a version holding an element this build does not
-// know, or declaring a schema version it does not read (versions.Stored.Admit, before any parse),
-// is an error (skipUnreadableVersion). A version that stores no markdown is not readable: a
+// know, or declaring a schema version it does not read (versions.Stored.Tree admits it before any
+// parse), is an error (skipUnreadableVersion). A version that stores no markdown is not readable: a
 // document holds one from before an upload made a file or an image that document (the api
 // package's storeArtifact), and an approval of it - a plan review of a plan stored as a file -
 // approved no text, so it carries nothing.
@@ -1043,10 +1040,7 @@ func approvedVersion(ctx context.Context, logger *slog.Logger, q Queryer, artifa
 	if stored.File {
 		return carryInput{}, false, nil
 	}
-	if err := stored.Admit(); err != nil {
-		return carryInput{}, false, skipUnreadableVersion(logger, artifactID, number, err)
-	}
-	tree, err := pmdoc.ParseRendering(stored.Text)
+	tree, err := stored.Tree()
 	if err != nil {
 		return carryInput{}, false, skipUnreadableVersion(logger, artifactID, number, err)
 	}

@@ -341,10 +341,9 @@ func productionGETHandlers() map[string]string {
 			continue
 		}
 		name := handlerFuncName(row.Handler)
-		if row.Versions != onlyV2 {
-			handlers[row.Method+" "+versionPrefix(apiV1)+row.Pattern] = name
+		for _, mounted := range mountRow(row) {
+			handlers[mounted.Method+" "+mounted.Pattern] = name
 		}
-		handlers[row.Method+" "+versionPrefix(apiV2)+row.Pattern] = name
 	}
 	return handlers
 }

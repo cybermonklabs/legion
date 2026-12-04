@@ -78,23 +78,15 @@ func settledVersionNumber(ctx context.Context, q queryer, artifactID string) (in
 // markdown alone: the document token is no part of it, since the token covers inline marks the
 // markdown leaves out, and a comment anchored after a version changes the document's token and
 // writes no version, which would leave that version's own text matching no version. A version of
-// another length costs the match no read of its text.
-//
-// The newest version is read first and the match after it, two statements that answer as one
-// snapshot would at the first: a version's text never changes, so a match the second finds that
-// the first's snapshot did not hold is a version written in between that stores markdown, which
-// is the version to name, and a match it does not find was not there at the first either.
+// another length costs the match no read of its text. One statement (versions.Match), so the
+// newest version and the match are of one snapshot.
 func versionOfText(ctx context.Context, q queryer, artifactID, markdown string) (version *int, unsettled bool, err error) {
-	latest, err := latestVersionNumber(ctx, q, artifactID)
+	matched, latest, err := versions.Match(ctx, q, artifactID, markdown)
 	if err != nil {
 		return nil, false, fmt.Errorf("read the version of the document's text: %w", err)
 	}
-	matched, found, err := versions.Match(ctx, q, artifactID, markdown)
-	if err != nil {
-		return nil, false, fmt.Errorf("read the version of the document's text: %w", err)
-	}
-	if found {
-		return &matched, false, nil
+	if matched != nil {
+		return matched, false, nil
 	}
 	return latest, true, nil
 }

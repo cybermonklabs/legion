@@ -221,20 +221,6 @@ func artifactRowIsUntouched(artifact model.Artifact) error {
 	return nil
 }
 
-// artifactVersionsUntouchedQuery reads the versions of document $1 in one row for
-// artifactIsUntouched: how many there are, whether version 1 holds text, whether any later
-// version does, and the doc_update_version the newest one was settled through. A version holds
-// text where its document text has a byte (versions.DocumentSizeOf, null for a file version), so
-// the read reads no version's body.
-var artifactVersionsUntouchedQuery = `
-		select count(*)::int,
-		       coalesce(bool_or(v.number = 1 and coalesce(` + versions.DocumentSizeOf("v") + `, 0) > 0), false),
-		       coalesce(bool_or(v.number <> 1 and coalesce(` + versions.DocumentSizeOf("v") + `, 0) > 0), false),
-		       coalesce((select latest.doc_update_version from artifact_versions latest
-		                 where latest.artifact_id = $1 order by latest.number desc limit 1), 0)
-		from artifact_versions v where v.artifact_id = $1
-	`
-
 // artifactIsUntouched answers the refusal what the document holds reads, or nil when it holds
 // nothing and nothing names it. These are the rest of the tests R10 names, in its order: the
 // versions, the unsettled edits, what points at the document and what links to it. The four
@@ -251,11 +237,20 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	// made at holds text, and whether any later version does. A document made by typing a title
 	// holds version 1 and nothing in it; one made with content holds that content at version 1;
 	// one someone wrote in holds what settlement versioned above version 1; and a named version
-	// of an empty document is a second empty row.
-	var versions int
+	// of an empty document is a second empty row. A version holds text where its document text
+	// has a byte (versions.DocumentSizeOf, null for a file version), so the read reads no
+	// version's body.
+	var versionCount int
 	var madeWithContent, writtenSince bool
 	var settledThrough int64
-	if err := tx.QueryRow(ctx, artifactVersionsUntouchedQuery, artifact.ID).Scan(&versions, &madeWithContent, &writtenSince, &settledThrough); err != nil {
+	if err := tx.QueryRow(ctx, `
+		select count(*)::int,
+		       coalesce(bool_or(v.number = 1 and coalesce(`+versions.DocumentSizeOf("v")+`, 0) > 0), false),
+		       coalesce(bool_or(v.number <> 1 and coalesce(`+versions.DocumentSizeOf("v")+`, 0) > 0), false),
+		       coalesce((select latest.doc_update_version from artifact_versions latest
+		                 where latest.artifact_id = $1 order by latest.number desc limit 1), 0)
+		from artifact_versions v where v.artifact_id = $1
+	`, artifact.ID).Scan(&versionCount, &madeWithContent, &writtenSince, &settledThrough); err != nil {
 		return fmt.Errorf("read the versions of %s: %w", artifact.ID, err)
 	}
 	// The count is read for every value that is not one, because R10 passes only a document
@@ -269,9 +264,9 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 		return artifactNotUntouched(artifact, "it holds writing")
 	case madeWithContent:
 		return artifactNotUntouched(artifact, "its first version is not empty")
-	case versions > 1:
+	case versionCount > 1:
 		return artifactNotUntouched(artifact, "it holds more than one version")
-	case versions != 1:
+	case versionCount != 1:
 		return artifactNotUntouched(artifact, "it holds no version at all")
 	}
 	// An edit that has not settled, in the durable terms a room is read by: a doc_updates row
