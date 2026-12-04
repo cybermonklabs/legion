@@ -1,0 +1,312 @@
+// Package testdbcost records what a test's databases cost: each create, drop, migration and seed
+// a test helper makes, and each reading of a Postgres server a test starts itself, as one JSON
+// line in a file of the test binary's own. A reader joins those lines to the test events and to
+// the row .github/scripts/go-cpu-exec.py writes for the binary.
+//
+// A helper times one operation with a span: Start before it takes its admin connection, End after
+// its last statement for that operation. A span sends no statement to any server.
+//
+//	span := testdbcost.Start(t, "create", "storetest.Open", testdbcost.String("database", "test"),
+//		testdbcost.String("from", "template"), testdbcost.DB(name))
+//	err := create(ctx, name)
+//	span.End(err)
+//
+// The lines go to the directory DATABASE_COST_DIR names, else to go-test-events/database-cost
+// under RUNNER_TEMP, else nowhere: with neither set, Start returns a nil span, End does nothing,
+// and the package writes no file. It reads the two variables at each Start, ServerReading and
+// reported migration, so a test's t.Setenv moves its lines. Each binary's lines go to
+// <dir>/<exec row>-<pid>.jsonl, where the exec row is GO_CPU_PARENT, the id of the wrapper's row
+// that go-cpu-exec.py gives a test binary, or "none".
+// Each line is appended with one write(2) of the whole line, so lines that processes append to one
+// file beside each other stay whole.
+//
+// A key or an attribute is a constant label of the helper, never a URL, a DSN, a host or a
+// statement's argument: a key, an attribute's name, or a text value holding "://" or "@" is
+// recorded as "refused", so no address or password reaches a line. A line says whether the
+// operation failed, never its error's text, which can hold a statement or an address.
+//
+// A binary that links this package and starts with its directory set records at its start, before
+// any test runs: one "open" line in its file, so a binary that made no database work still leaves
+// a file, and in a copy of a test binary that a test started (its parent is not the wrapper whose
+// row GO_CPU_PARENT names) one "child" line naming its pid in its parent's file, so the reader
+// expects the copy's file too. It also sets the migrationtime observer, so every migration the
+// binary applies is a "migrate" span whoever applies it.
+//
+// It is a public package of the envoy module so that the daemon module's tests import it as they
+// import testpool, and it imports the standard library and migrationtime alone, so a test binary
+// that links it links nothing more. A test that reads a server's counters runs CountersQuery with
+// its own client and hands the typed values to ServerReading.
+package testdbcost
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/migrationtime"
+)
+
+// refused is what a line holds in place of a key, an attribute's name or a text value that could
+// be an address or hold a password.
+const refused = "refused"
+
+// Attr is one attribute of a span: a constant name and its value.
+type Attr struct {
+	Key   string
+	Value any
+}
+
+// String is a text attribute.
+func String(key, value string) Attr { return Attr{Key: key, Value: value} }
+
+// Bool is a true-or-false attribute.
+func Bool(key string, value bool) Attr { return Attr{Key: key, Value: value} }
+
+// Int is a whole-number attribute.
+func Int(key string, value int) Attr { return Attr{Key: key, Value: value} }
+
+// Int64 is a whole-number attribute too wide for an int on some machine: a byte count, a version.
+func Int64(key string, value int64) Attr { return Attr{Key: key, Value: value} }
+
+// Float64 is a fractional attribute.
+func Float64(key string, value float64) Attr { return Attr{Key: key, Value: value} }
+
+// DB names the database a span works on, the random name its helper made.
+func DB(name string) Attr { return String("db", name) }
+
+// Server names a server a test started itself; id is the whole label, "own:" and its InstanceID.
+func Server(id string) Attr { return String("server", id) }
+
+// Span is one timed operation. A nil Span, which Start returns when no directory is set, does
+// nothing. A span belongs to the goroutine that started it: Set and End are not to be called on
+// one span from two goroutines at once.
+type Span struct {
+	dir   string
+	test  string
+	kind  string
+	key   string
+	attrs []Attr
+	start time.Time
+	ended bool
+}
+
+// Start starts a span of kind (create, drop, migrate, seed, prepare, rename) for the helper key
+// names. t is the test the operation is for, or nil for work no test owns, such as a TestMain's.
+// It returns nil, and records nothing, when no directory is set.
+func Start(t testing.TB, kind, key string, attrs ...Attr) *Span {
+	dir := directory()
+	if dir == "" {
+		return nil
+	}
+	// Clipped, so a Set appends to a copy rather than into a slice the caller passed with room.
+	s := &Span{dir: dir, kind: kind, key: key, attrs: slices.Clip(attrs), start: time.Now()}
+	if t != nil {
+		s.test = t.Name()
+	}
+	return s
+}
+
+// Set adds attributes to the span, or replaces those of the same name, before End: the database a
+// helper named after its span started, a template's size.
+func (s *Span) Set(attrs ...Attr) {
+	if s == nil {
+		return
+	}
+	s.attrs = append(s.attrs, attrs...)
+}
+
+// End stops the span's clock and appends its line, which says whether err is non-nil. A second
+// End does nothing.
+func (s *Span) End(err error) {
+	if s == nil || s.ended {
+		return
+	}
+	s.ended = true
+	seconds := time.Since(s.start).Seconds()
+	record(s.dir, false, entry{Test: s.test, Kind: s.kind, Key: s.key, Attrs: attrMap(s.attrs),
+		Start: unixSeconds(s.start), Seconds: seconds, Error: err != nil})
+}
+
+// Migration runs fn, a migration a test applies by its own code and no store reports, in a
+// "migrate" span of key "direct" that names the database, the version and the name, and returns
+// fn's error unchanged.
+func Migration(t testing.TB, database string, version int64, name string, fn func() error) error {
+	s := Start(t, "migrate", "direct", DB(database), Int64("version", version), String("name", name))
+	err := fn()
+	s.End(err)
+	return err
+}
+
+// directory is where the lines go: DATABASE_COST_DIR, else go-test-events/database-cost under
+// RUNNER_TEMP, else "", which records nothing.
+func directory() string {
+	if dir := os.Getenv("DATABASE_COST_DIR"); dir != "" {
+		return dir
+	}
+	if runnerTemp := os.Getenv("RUNNER_TEMP"); runnerTemp != "" {
+		return filepath.Join(runnerTemp, "go-test-events", "database-cost")
+	}
+	return ""
+}
+
+// execRow is the id of the go-cpu-exec.py row of the binary's execution, or "none" outside it.
+func execRow() string {
+	if row := os.Getenv("GO_CPU_PARENT"); row != "" {
+		return row
+	}
+	return "none"
+}
+
+// binaryPackage is the import path of the package the binary tests: its main package's path
+// without the ".test" go gives a test binary's.
+var binaryPackage = sync.OnceValue(func() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	return strings.TrimSuffix(info.Path, ".test")
+})
+
+// entry is one line of a span file.
+type entry struct {
+	V       int            `json:"v"`
+	Package string         `json:"package"`
+	PID     int            `json:"pid"`
+	PPID    int            `json:"ppid"`
+	ExecRow string         `json:"exec_row"`
+	Test    string         `json:"test"`
+	Kind    string         `json:"kind"`
+	Key     string         `json:"key"`
+	Attrs   map[string]any `json:"attrs,omitempty"`
+	Start   float64        `json:"start"`
+	Seconds float64        `json:"seconds"`
+	Error   bool           `json:"error"`
+}
+
+// writeMu holds one process's appends one at a time.
+var writeMu sync.Mutex
+
+// dropped is whether a line has failed to be written, so that the failure is said once.
+var dropped atomic.Bool
+
+// record fills the process's fields of e and appends it to <dir>/<exec row>-<pid>.jsonl, or to its
+// parent's file, <exec row>-<ppid>.jsonl, where toParent. A line it cannot write is not written,
+// and the first such failure of the process is one line on standard error: no test's result
+// depends on the record, and the reader finds a file that is missing.
+func record(dir string, toParent bool, e entry) {
+	e.V = 1
+	e.Package = binaryPackage()
+	e.PID = os.Getpid()
+	e.PPID = os.Getppid()
+	e.ExecRow = execRow()
+	e.Key = refuseAddress(e.Key)
+	file := e.PID
+	if toParent {
+		file = e.PPID
+	}
+	if err := appendLine(dir, e.ExecRow+"-"+strconv.Itoa(file)+".jsonl", e); err != nil && dropped.CompareAndSwap(false, true) {
+		fmt.Fprintf(os.Stderr, "testdbcost: a span line was not written, and this process writes no more of these notes: %v\n", err)
+	}
+}
+
+// appendLine appends e and a newline to the file name in dir with one write(2).
+func appendLine(dir, name string, e entry) error {
+	line, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	line = append(line, '\n')
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(line)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return err
+}
+
+// attrMap is attrs as a line holds them, a later attribute replacing an earlier one of its name,
+// with each name and text value that could be an address refused; nil when there are none.
+func attrMap(attrs []Attr) map[string]any {
+	if len(attrs) == 0 {
+		return nil
+	}
+	m := make(map[string]any, len(attrs))
+	for _, a := range attrs {
+		value := a.Value
+		if text, ok := value.(string); ok {
+			value = refuseAddress(text)
+		}
+		m[refuseAddress(a.Key)] = value
+	}
+	return m
+}
+
+// refuseAddress is text, or "refused" where it holds "://" or "@", as a URL, a DSN's user and host
+// or a password can.
+func refuseAddress(text string) string {
+	if strings.Contains(text, "://") || strings.Contains(text, "@") {
+		return refused
+	}
+	return text
+}
+
+// unixSeconds is t in Unix seconds, to the microsecond, as go-cpu-exec.py writes a row's start.
+func unixSeconds(t time.Time) float64 {
+	return float64(t.UnixMicro()) / 1e6
+}
+
+// recordRun is the migrationtime observer: one "migrate" span of key "store" for each migration a
+// store, or pgmigrate, applied in this process.
+func recordRun(r migrationtime.Run) {
+	dir := directory()
+	if dir == "" {
+		return
+	}
+	record(dir, false, entry{Kind: "migrate", Key: "store",
+		Attrs: attrMap([]Attr{String("source", "store"), DB(r.Database), Int64("version", r.Version), String("name", r.Name)}),
+		Start: unixSeconds(r.Start), Seconds: r.Seconds, Error: r.Failed})
+}
+
+// open writes the lines a binary writes at its start: one "open" line in its own file and, in a
+// copy of a test binary that a test started, one "child" line in its parent's. A binary is such a
+// copy when GO_CPU_PARENT names a row whose wrapper pid, the number after its last "-", is not
+// the binary's parent: the wrapper starts the test binary itself, and a copy's parent is the test
+// binary that started it, whose environment it inherited.
+func open(dir string) {
+	now := unixSeconds(time.Now())
+	record(dir, false, entry{Kind: "open", Key: "init", Start: now})
+	row := os.Getenv("GO_CPU_PARENT")
+	cut := strings.LastIndexByte(row, '-')
+	if cut < 0 {
+		return
+	}
+	wrapper, err := strconv.Atoi(row[cut+1:])
+	if err != nil || wrapper == os.Getppid() {
+		return
+	}
+	record(dir, true, entry{Kind: "child", Key: "child", Attrs: attrMap([]Attr{Int("child_pid", os.Getpid())}), Start: now})
+}
+
+func init() {
+	if dir := directory(); dir != "" {
+		migrationtime.Observe(recordRun)
+		open(dir)
+	}
+}
