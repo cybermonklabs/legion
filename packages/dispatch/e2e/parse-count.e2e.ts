@@ -568,6 +568,8 @@ async function wordsOf(element: Locator): Promise<string> {
 /** The words of the nearest element around `inner` that `holder` selects: by default the
  *  renderer's root around a bold word of the passage. */
 async function wordsAround(inner: Locator, holder = RENDERED): Promise<string> {
+  // Every caller reads `words` only after its surface's `show` has awaited the passage drawn, so
+  // the element and its holder are already on the page when this probe reads them.
   const text = await inner.evaluate((node, selector) => {
     const held = node.closest(selector);
     // A passage inside a closed disclosure is on the page and not rendered, where `innerText`
