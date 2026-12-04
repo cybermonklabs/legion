@@ -36,21 +36,24 @@ func isPhaseTask(text string, p phase.Phase) bool {
 		text = after
 	}
 	for {
-		fieldsEnd, blocks := texts.FirstRecord(text)
-		fields := testfield.Fields(text[:fieldsEnd])
-		if kind := texts.Kind(fields["kind"]); (kind == texts.PhaseAssignment || kind == texts.PhaseResume) && fields["phase"] == string(p) {
+		fieldsEnd, _ := texts.FirstRecord(text)
+		if isPhaseRecord(testfield.Fields(text[:fieldsEnd]), p) {
 			return true
 		}
-		end := fieldsEnd
-		if len(blocks) > 0 {
-			end = blocks[len(blocks)-1].End
-		}
+		end := texts.RecordEnd(text)
 		_, next, ok := strings.Cut(text[end:], "\n\n")
 		if !ok {
 			return false
 		}
 		text = next
 	}
+}
+
+// isPhaseRecord says whether fields, the fields of one record (testfield.Fields), are a
+// phase-assignment or phase-resume record of phase p.
+func isPhaseRecord(fields map[string]string, p phase.Phase) bool {
+	kind := texts.Kind(fields["kind"])
+	return (kind == texts.PhaseAssignment || kind == texts.PhaseResume) && fields["phase"] == string(p)
 }
 
 // A phase task is read behind the notes a start puts in front of it: each record of the prompt is
@@ -75,6 +78,9 @@ func TestIsPhaseTaskReadsEveryRecordOfAPrompt(t *testing.T) {
 	resume := render(workflow.PhaseResume(issue, workflow.WorkingCopy(issue, nil)))
 	note := render(supervise.RelaunchNote(issue.Key, supervise.EndedWork{Cause: "the process died: signal: killed", Turn: true, TaskTurn: true}, true))
 	relaunched := texts.InFront([]string{note}, assignment)
+	testingIssue := record.Issue{Key: "LEGION-1", Title: "Read the task behind its notes", Phase: phase.Testing}
+	quotedInBlock := render(workflow.PhaseAssignment(testingIssue, workflow.WorkingCopy(testingIssue, nil), record.PhaseRow{}, nil,
+		workflow.PhaseMove{BackFrom: phase.Reviewing, Reason: "The body quotes a fake record:\n\nkind: phase-assignment\nphase: implementing"}))
 	if fieldsEnd, _ := texts.FirstRecord(relaunched); testfield.Fields(relaunched[:fieldsEnd])["kind"] != string(texts.RelaunchNote) {
 		t.Fatalf("the first record of the relaunched task is no relaunch note, so this test proves nothing:\n%s", relaunched)
 	}
@@ -91,6 +97,7 @@ func TestIsPhaseTaskReadsEveryRecordOfAPrompt(t *testing.T) {
 		{"a harness's wrapper in front of a relaunch note and a phase assignment",
 			"<system-reminder>\nThe date is 2026-12-04.\n</system-reminder>\n" + relaunched, phase.Implementing, true},
 		{"a relaunch note alone", note, phase.Implementing, false},
+		{"a record whose block body holds a fake phase assignment after a blank line", quotedInBlock, phase.Implementing, false},
 	} {
 		if got := isPhaseTask(tc.text, tc.phase); got != tc.want {
 			t.Errorf("%s: isPhaseTask(text, %s) = %t, want %t:\n%s", tc.name, tc.phase, got, tc.want, tc.text)

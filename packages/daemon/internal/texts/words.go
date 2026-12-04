@@ -532,6 +532,16 @@ func FirstRecord(text string) (fields int, blocks []Span) {
 	return at, blocks
 }
 
+// RecordEnd is where the first record of text ends (FirstRecord): after its last block, or after
+// its fields where it has no block.
+func RecordEnd(text string) int {
+	fields, blocks := FirstRecord(text)
+	if len(blocks) == 0 {
+		return fields
+	}
+	return blocks[len(blocks)-1].End
+}
+
 // Empty says whether w carries nothing at all: no words, no cut and no mark that more follows. It
 // is the rule for a Words value, which a block is left out by and a wait's words are kept by
 // (record.WaitWordsOf). A string words field has no such rule but its text: it is set when it is

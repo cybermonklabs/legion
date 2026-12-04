@@ -1147,22 +1147,38 @@ func (a *lookIDAgent) prompt(what, want string) shimwire.Prompt {
 }
 
 // isLookIDPhaseTask says whether text is a phase task of p: at the head (!base), a prompt one of
-// whose paragraphs, the parts of it between blank lines (a record, or a note a start puts in front
-// of the task: supervise's Delivery.message), opens with `kind: phase-assignment` or
-// `kind: phase-resume` and carries the line `phase: <p>` before any block; under
-// PRODUCTION_CHECK_LOOK_ID_BASE=1 (base), the base daemon's `Phase: <p>` sentence. This file spells
-// the record's words itself rather than importing internal/texts or calling the shared helper
-// isPhaseTask (phase_task_test.go) because scripts/e2e/production-check-look-id.sh --base-commit
-// lays this one file over the base commit, which has neither (the script's paragraph on
-// `--base-commit <rev>`).
+// whose records — each separated by a blank line outside `<tag...>...</tag>` blocks (a record, or
+// a note a start puts in front of the task: supervise's Delivery.message) — opens with
+// `kind: phase-assignment` or `kind: phase-resume` and carries the line `phase: <p>` before any
+// block; under PRODUCTION_CHECK_LOOK_ID_BASE=1 (base), the base daemon's `Phase: <p>` sentence.
+// This file spells the record's words and skips blocks itself rather than importing internal/texts
+// or calling the shared helper isPhaseTask (phase_task_test.go) because
+// scripts/e2e/production-check-look-id.sh --base-commit lays this one file over the base commit,
+// which has neither (the script's paragraph on `--base-commit <rev>`).
 func isLookIDPhaseTask(text string, p phase.Phase, base bool) bool {
 	if base {
 		return strings.Contains(text, "Phase: "+string(p))
 	}
-	for _, paragraph := range strings.Split(text, "\n\n") {
+	var stripped []string
+	lines := strings.Split(text, "\n")
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		if strings.HasPrefix(line, "<") && strings.HasSuffix(line, ">") && !strings.HasPrefix(line, "</") {
+			tag, _, _ := strings.Cut(line[1:len(line)-1], " ")
+			if tag != "" {
+				closing := "</" + tag + ">"
+				if closeRel := slices.Index(lines[i+1:], closing); closeRel >= 0 {
+					i += closeRel + 1
+					continue
+				}
+			}
+		}
+		stripped = append(stripped, line)
+	}
+	for _, paragraph := range strings.Split(strings.Join(stripped, "\n"), "\n\n") {
 		fields, _, _ := strings.Cut(paragraph, "\n<")
-		lines := strings.Split(fields, "\n")
-		if (lines[0] == "kind: phase-assignment" || lines[0] == "kind: phase-resume") && slices.Contains(lines, "phase: "+string(p)) {
+		recordLines := strings.Split(fields, "\n")
+		if (recordLines[0] == "kind: phase-assignment" || recordLines[0] == "kind: phase-resume") && slices.Contains(recordLines, "phase: "+string(p)) {
 			return true
 		}
 	}

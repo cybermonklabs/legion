@@ -524,18 +524,8 @@ func withTaskTextBlock(task string, words texts.Words) string {
 		return task
 	}
 	body, ending, _ := reviewround.Split(task)
-	at := recordEnd(body)
+	at := texts.RecordEnd(body)
 	return body[:at] + "\n" + texts.BlockUnder(texts.BlockTag(taskTextName, words, task), words) + body[at:] + ending
-}
-
-// recordEnd is where the first record of task, a task a record drew, ends: after its last block,
-// or after its fields where it has no block.
-func recordEnd(task string) int {
-	fields, blocks := texts.FirstRecord(task)
-	if len(blocks) == 0 {
-		return fields
-	}
-	return blocks[len(blocks)-1].End
 }
 
 // ownersOpening is how the owners part of a step's task an earlier release composed in prose

@@ -447,8 +447,7 @@ func (r *parentWaitsLive) rootComesBack() {
 	// workflow sets them only in a merging task (workflow.PhaseAssignment), and this one is
 	// implementing. A forward-merge ask fails the check after this one, that nothing follows the
 	// children-merged record.
-	if kind := texts.Kind(head["kind"]); (kind != texts.PhaseAssignment && kind != texts.PhaseResume) || head["phase"] != string(phase.Implementing) ||
-		head["issue"] != r.key || len(blocks) != 0 {
+	if !isPhaseRecord(head, phase.Implementing) || head["issue"] != r.key || len(blocks) != 0 {
 		t.Fatalf("the implementer's return task = %q (fields %v), want an implementing phase task of %s with no blocks",
 			prompt.Message, head, r.key)
 	}

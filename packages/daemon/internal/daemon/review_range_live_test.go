@@ -1,7 +1,7 @@
 //go:build e2e
 
 // The live proof's driver for the commit a later review round is told: the task the daemon prompts
-// the reviewer with in its second review round holds ` Last reviewed commit: <sha>.`, the head the
+// the reviewer with in its second review round holds `Last reviewed commit: <sha>.` on its own line, the head the
 // reviewer's own deciding review of the first round read, a review whose footer names the entry of
 // that round (record.PhaseRow.ReviewedHead, which workflow's review writes and workflow's
 // namingTheReviewRound names), and the task of the first round names `none` in that sentence.
@@ -234,7 +234,7 @@ func (r *reviewRangeLive) roundOne(issue *reviewRangeIssue) string {
 	issue.tester.awaitPhasePrompt(phase.Testing, "kind: "+string(texts.PhaseResume))
 	test := r.pass(issue, 1)
 	issue.reviewer = r.claimant(claim.RoleReviewer, issue.key, "ses_"+issue.name+"_reviewer")
-	issue.task = issue.reviewer.awaitPhasePrompt(phase.Reviewing, handoffLine(issue.key, "test", test.version)).Message
+	issue.task = issue.reviewer.awaitPhasePrompt(phase.Reviewing, handoffLine("test", test.version)).Message
 	r.note("round 1: the reviewer's shim was prompted: %q", issue.task)
 	return issue.task
 }
@@ -297,11 +297,11 @@ func (r *reviewRangeLive) roundTwo(issue *reviewRangeIssue) string {
 	implementer.endTurn()
 	r.waitPhase(issue.key, phase.Testing)
 	r.note("the implementer completed at %s naming %s; read back: %s is in testing", issue.second, implement.line, issue.key)
-	issue.tester.awaitPhasePrompt(phase.Testing, handoffLine(issue.key, "implement", implement.version))
+	issue.tester.awaitPhasePrompt(phase.Testing, handoffLine("implement", implement.version))
 	test := r.pass(issue, 2)
 	issue.reviewer = r.relaunchClaimant(issue.reviewer)
 	r.note("round 2: %s's reviewer is ready after relaunch at generation %d", issue.key, issue.reviewer.generation)
-	issue.task = issue.reviewer.awaitPhasePrompt(phase.Reviewing, handoffLine(issue.key, "test", test.version)).Message
+	issue.task = issue.reviewer.awaitPhasePrompt(phase.Reviewing, handoffLine("test", test.version)).Message
 	r.note("round 2: the reviewer's shim was prompted: %q", issue.task)
 	return issue.task
 }

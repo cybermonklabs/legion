@@ -272,11 +272,7 @@ func TestApprovedVersionNewsAReviewersNoteGoesBeforeItsRoundsSentences(t *testin
 		t.Fatalf("the noted task reads as a record with fields %v and blocks %v; want the resume record's own, %v and %v:\n%s",
 			fields, blocks, own, ownBlocks, noted)
 	}
-	end := fieldsEnd
-	if len(blocks) > 0 {
-		end = blocks[len(blocks)-1].End
-	}
-	if after, want := noted[end:], "\n\n"+note+"\n"+round; after != want {
+	if after, want := noted[texts.RecordEnd(noted):], "\n\n"+note+"\n"+round; after != want {
 		t.Fatalf("after its record the noted task has %q; want the note after a blank line and the round's two sentences on the last line, %q",
 			after, want)
 	}

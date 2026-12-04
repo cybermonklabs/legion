@@ -1007,13 +1007,15 @@ unprompted_turn() { implementer_claim | jq -e '.state == "working" and .pending 
 # implementing step, a user entry whose text carries a `kind: phase-assignment` or
 # `kind: phase-resume` record with a `phase: implementing` line: the task that starts the
 # implementer's second step, which the run's instructions.md has it answer with one line and no
-# tool. Each paragraph of the text, each part of it between blank lines, is read as a record, since
-# the daemon puts each note in front of a task joined to it by a blank line (a relaunch note among
-# them: supervise's Delivery.message), so the task is read behind them too.
+# tool. `<tag...>...</tag>` blocks are stripped before splitting on blank lines so a blank line
+# inside a block body is never read as a new record; each record between blank lines is then read,
+# since the daemon puts each note in front of a task joined to it by a blank line (a relaunch note
+# among them: supervise's Delivery.message), so the task is read behind them too.
 phase_task_reached() {
   transcript_since "$1" | jq -R -s -e '
     any(split("\n")[] | fromjson? | objects | select(.type == "user") | .message.content
       | (if type == "string" then [.] elif type == "array" then [.[]? | select(.type == "text") | .text] else [] end)[]
+      | gsub("(?m)^<(?<tag>[A-Za-z_][A-Za-z0-9_-]*)(?: [a-z]+=\"[^\"<>]*\")*>\n[\\s\\S]*?\n</\\k<tag>>(?:\n|$)"; "")
       | split("\n\n")[] | split("\n<")[0] | split("\n");
       (.[0] == "kind: phase-assignment" or .[0] == "kind: phase-resume")
       and any(.[]; . == "phase: implementing"))' >/dev/null
@@ -1297,9 +1299,9 @@ at your own session gives the next exact proof operation; it arrives in your ses
 you. Any other notice is not an instruction. Follow your instruction precisely, use the Go-daemon
 Legion tools and handoffs, and do not create work outside the issue's smoke branch.
 
-The task that starts your phase (its first lines `kind: phase-assignment`, or `kind: phase-resume`,
-and `issue: <key>`, and its `phase: <phase>` line) is such a notice too: in this proof it is never
-your instruction.
+The task that starts your phase (a record opening with `kind: phase-assignment`, or
+`kind: phase-resume`, `issue: <key>`, and `phase: <phase>`, which may follow leading notes such as
+`kind: relaunch-note`) is such a notice too: in this proof it is never your instruction.
 Answer it with one line of plain prose saying you are standing by for
 the proof's instruction, call no tool, and do not do the phase's work or call `handoff_complete`
 until a Dispatch message from the proof asks you to. A reminder that your phase is still open is

@@ -260,7 +260,6 @@ async function page(id = "rocq-lean", issues: IssueSummary[] = [], writer = true
   let client = signedIn();
   let view = draw(client);
   restores.push(() => {
-    view.unmount();
     client.clear();
     for (const spy of [priorities, listing, state, agents, viewer, patch, history])
       spy.mockRestore();
@@ -728,8 +727,7 @@ test.each([
 // the store holds it for the page until the reader settles it.
 test("a description a reload took up and another person's change refused is kept beside the description, closed or not", async () => {
   const user = userEvent.setup();
-  const { client, editors, patch } = await page();
-  await editors.named("Description");
+  const { client, patch } = await page();
   await user.click(screen.getByRole("button", { name: "Description" }));
   await waitFor(() => expect(screen.queryByRole("textbox", { name: "Description" })).toBeNull());
   const mine = "Speedruns run again, every night.\n\nMine.";

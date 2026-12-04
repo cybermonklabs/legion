@@ -444,13 +444,7 @@ func (r *handoffRecordsLive) a7DaemonSessionRecord() {
 	r.note("read back: %s is in %s", r.a7, got.Phase)
 
 	reviewer := r.claimant(claim.RoleReviewer, r.a7, "ses_a7_reviewer")
-	task := reviewer.awaitPrompt()
-	lines := strings.Split(task.Message, "\n")
-	for _, want := range []string{"kind: phase-assignment", "handoff_phase: test", fmt.Sprintf("handoff_version: %d", rewritten.version)} {
-		if !slices.Contains(lines, want) {
-			t.Fatalf("the reviewer was prompted %q, want its phase-assignment record to carry the line %q", task.Message, want)
-		}
-	}
+	task := reviewer.awaitPhasePrompt(phase.Reviewing, handoffLine("test", rewritten.version))
 	r.note("the reviewer's shim was prompted: %q", task.Message)
 	meta, _ = r.read(reviewer.session, r.a7, "test", "--version", strconv.Itoa(rewritten.version))
 	if !strings.Contains(meta, fmt.Sprintf("version %d (id %s)", rewritten.version, rewritten.id)) || !strings.Contains(meta, tester.session) {
@@ -1112,8 +1106,8 @@ func holdsAll(text string, parts []string) bool {
 
 // handoffLine is the part of a task that names the handoff of word at version: the two fields of
 // its record (texts.PhaseAssignmentRecord's handoff_phase and handoff_version), each a line of its
-// own. The issue the caller names is the task's issue field, which this part does not hold.
-func handoffLine(_, word string, version int) string {
+// own.
+func handoffLine(word string, version int) string {
 	return fmt.Sprintf("handoff_phase: %s\nhandoff_version: %d", word, version)
 }
 
