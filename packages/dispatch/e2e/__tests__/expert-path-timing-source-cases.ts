@@ -10,6 +10,7 @@ import {
 } from "../../scripts/expert-path/expert-path-inputs";
 import { checkRecord } from "../../scripts/expert-path/expert-path-record";
 import { makeReport } from "../../scripts/expert-path/expert-path-report";
+import { DATABASE_PART } from "../../scripts/expert-path/expert-path-schema";
 import {
   cli,
   cloudFlags,
@@ -114,6 +115,90 @@ test("file-only CLI and Cloud Logging envelope give the same numbers without raw
     dbWait: undefined,
   });
   expect(JSON.stringify(structured)).not.toContain("secret-example");
+});
+
+test("historical journal CLI follows descending cursors past 64 pages", async () => {
+  const directory = dirs();
+  const origin = "http://127.0.0.1:8766";
+  const log = join(directory, "requests.log");
+  const preload = join(directory, "journal-fixture.js");
+  const session = "session-history";
+  const target = `session:${session}`;
+  const message = uuid(1);
+  const sentAt = stamp(window.from + 100);
+  const latest = stamp(window.from + 1000);
+  const delivery = [
+    {
+      id: 2,
+      created_at: stamp(window.from + 110),
+      type: "message.accepted",
+      actor: { kind: "session", id: session },
+      payload: {
+        target,
+        session_id: session,
+        message_id: message,
+        attempt: 1,
+        accepted_as: "user_turn",
+      },
+    },
+    {
+      id: 1,
+      created_at: sentAt,
+      type: "message.created",
+      actor: { kind: "user", id: login },
+      payload: { target, id: message },
+    },
+  ];
+  await Promise.all([
+    Bun.write(log, "[]"),
+    Bun.write(
+      preload,
+      `${NO_EXTERNAL_IO}
+const head = 64_002;
+let next = head;
+globalThis.fetch = async (url, options) => {
+  const before = next === head ? "" : "&before=" + (next + 1);
+  if (next < 2 || url.href !== "${origin}/api/v2/events?sort=-id&limit=1000" + before || options?.method !== "GET") {
+    throw new Error("Unexpected journal request");
+  }
+  if (next === 2) {
+    next = 0;
+    return Response.json({ items: ${JSON.stringify(delivery)} });
+  }
+  const top = next;
+  next -= 1000;
+  return Response.json({ items: Array.from({ length: 1000 }, (_, i) => ({
+    id: top - i,
+    created_at: "${latest}",
+  })) });
+};
+`
+    ),
+  ]);
+  const run = await cli(
+    [...readFlags, "--dispatch-url", origin, "--log-file", log],
+    { DISPATCH_TOKEN: "fixture-journal" },
+    preload
+  );
+  expect(run.status).toBe(0);
+  expect(run.stderr).toBe("");
+  expect(run.stdout).toContain("Read 65 page(s), IDs 1 through 64002. The scan exhausted the journal");
+  expect(run.stdout).toContain(`The scanned timestamps span ${sentAt} to ${latest}.`);
+  expect(timingRow(run.stdout, "Message delivery", DATABASE_PART, "Configured login")).toContain(
+    `| ${stamp(window.from)} to ${stamp(window.to)} | 1 | — | — | — |`
+  );
+  const whole = timingRow(run.stdout, "Message delivery", "Whole step", "Configured login");
+  for (const field of [
+    "dispatch.send",
+    "message_id",
+    "envoy_stored_at",
+    "plugin_receipt_to_accept_ms",
+    "relayedAt",
+    "reply display, not browser-to-accept",
+  ]) {
+    expect(whole).toContain(field);
+  }
+  checkRecord(run.stdout);
 });
 
 test("listener Cloud Logging reads exact envelope batches and refuses a capped result", async () => {

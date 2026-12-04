@@ -82,7 +82,6 @@ export interface ReadOptions {
   logging: Logging | undefined;
   origin: string | undefined;
   withTq: boolean;
-  journalPages: number;
   rum: RumScope | undefined;
   provenance: { server: string; merge: string; since: number; proof: string } | undefined;
   causes: string | undefined;
@@ -452,21 +451,21 @@ async function readAskIssues(
 
 async function readJournal(
   origin: string,
-  opts: ReadOptions,
+  { from, to }: Window,
   request: RequestInit & { proxy?: false },
   queries: string[]
 ) {
   const events: JournalEvent[] = [];
-  const relevantFrom = opts.window.from - OVERLAP;
-  const relevantTo = opts.window.to + ACCEPT_WINDOW + OVERLAP;
+  const relevantFrom = from - OVERLAP;
+  const relevantTo = to + ACCEPT_WINDOW + OVERLAP;
   let before: number | undefined;
   let newest: number | undefined;
-  let latestTime = 0;
+  let latestTime = -Infinity;
   let oldestTime = Infinity;
   let oldPages = 0;
   let pages = 0;
   let exhausted = false;
-  while (pages < opts.journalPages && oldPages < 2) {
+  while (oldPages < 2) {
     ++pages;
     const url = journalURL(origin, PAGE, before);
     const body = record(await readAPI(url, request, "Dispatch event journal"));
@@ -493,12 +492,20 @@ async function readJournal(
     }
     oldPages = pageMax < relevantFrom ? oldPages + 1 : 0;
   }
-  const boundary = exhausted || oldPages === 2;
+  const observedThrough = newest === undefined ? undefined : latestTime;
   const ids = newest === undefined ? "none" : `${before} through ${newest}`;
+  const stop = exhausted
+    ? "The scan exhausted the journal and read the complete retained records for the selected window."
+    : "Two consecutive full pages were older than the requested start minus a ten-minute overlap.";
+  const times =
+    observedThrough === undefined
+      ? "No event timestamps were returned."
+      : `The scanned timestamps span ${stamp(oldestTime)} to ${stamp(observedThrough)}.`;
   queries.push(
-    `- Event log: GET ${journalURL(origin, PAGE, newest === undefined ? undefined : newest + 1).href}. Follow \`before=<smallest ID>\`. Read ${pages} page(s), IDs ${ids}. Event timestamps are not ordered by ID. ${exhausted ? "The scan reached the oldest event." : oldPages === 2 ? "Two full pages were older than the requested start minus a ten-minute overlap." : "The page cap stopped the scan before the older overlap. Counts are lower coverage and no Send is censored from this scan."} ${latestTime > 0 ? `The scanned timestamps span ${stamp(oldestTime)} to ${stamp(latestTime)}.` : "No event timestamps were returned."} The report measures observed rows, not a complete timestamp-ordered extract.`
+    `- Event log: GET ${journalURL(origin, PAGE, newest === undefined ? undefined : newest + 1).href}. Follow \`before=<smallest ID>\`. Read ${pages} page(s), IDs ${ids}. ${stop} ${times} Event timestamps are not ordered by ID.`,
+    "- Journal delivery rows select Sends by creation time in the row window. An accept can fall after the selected end. Censoring uses the latest scanned event timestamp, not the selected end. An eligible Send counts as censored if no first-attempt user-turn accept falls within 60 s and the scan found a timestamp more than 60 s after the Send."
   );
-  return { events, through: boundary ? latestTime : undefined };
+  return { events, observedThrough };
 }
 
 // Freshness diagnostics are not data rows. Keep only host IDs from recognized forms. Any other
@@ -826,7 +833,7 @@ export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs>
   const journal =
     opts.origin === undefined || dispatchRequest === undefined
       ? undefined
-      : await readJournal(opts.origin, opts, dispatchRequest, queries);
+      : await readJournal(opts.origin, opts.window, dispatchRequest, queries);
   const events = journal?.events ?? [];
   const transcript = opts.withTq
     ? await readTranscripts(
@@ -857,7 +864,7 @@ export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs>
       askIssues,
       listeners,
       events,
-      journalObservedThrough: journal?.through,
+      journalObservedThrough: journal?.observedThrough,
       transcript,
       marks,
       sources: evidenceSources(opts),

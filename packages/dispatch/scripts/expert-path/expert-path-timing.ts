@@ -35,7 +35,7 @@ Post-roll: --rum --browser-build /assets/index-*.js --server-build SHA --merge S
 Logs: --log-file FILE (Dispatch request and Envoy listener logs), or
       --logging-project PROJECT --logging-location REGION --logging-bucket BUCKET
       --logging-view VIEW [--logging-namespace NS]
-Events: --dispatch-url ORIGIN [--journal-pages N]
+Events: --dispatch-url ORIGIN
 Transcripts: --tq (requires --dispatch-url)
 
 Read credentials: DISPATCH_TOKEN_FILE or DISPATCH_TOKEN for the event journal and historical issue ask lists.
@@ -57,7 +57,6 @@ const stringFlags = [
   "logging-view",
   "logging-namespace",
   "dispatch-url",
-  "journal-pages",
   "causes",
   "check-record",
   "rum-site",
@@ -159,10 +158,6 @@ function args(
       fail("Set --dispatch-url to an HTTPS origin or a loopback HTTP origin.");
   }
   if (values.tq && origin === undefined) fail("Use --dispatch-url with --tq.");
-  const journalPages =
-    get("journal-pages") === undefined ? 64 : Number(need("journal-pages", /^\d{1,3}$/));
-  if (journalPages < 1 || journalPages > 256)
-    fail("Set --journal-pages to a number from 1 to 256.");
   let rum: RumScope | undefined;
   let provenance: ReadOptions["provenance"];
   let from: number;
@@ -231,7 +226,6 @@ function args(
     logging,
     origin,
     withTq: values.tq === true,
-    journalPages,
     rum,
     provenance,
     causes: get("causes"),
@@ -250,7 +244,7 @@ async function run(argv: string[]): Promise<string> {
   const { input, pairs, queries, requestReadWindow, fleet } = await readSourceInputs(opts);
   const summary = makeReport(input, pairs);
   const context = [
-    `Observed UTC window: ${stamp(opts.window.from)} to ${stamp(opts.window.to)} (end exclusive).`,
+    `Selected UTC window: ${stamp(opts.window.from)} to ${stamp(opts.window.to)} (end exclusive).`,
     `Request-log reading window: ${stamp(requestReadWindow.from)} to ${stamp(requestReadWindow.to)} (end exclusive).`,
     `Configured login: ${md(opts.login)}. The all-people cohort includes this login.`,
     `Issue A: ${opts.issues[0]}. Issue B: ${opts.issues[1]}.`,

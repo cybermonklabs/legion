@@ -971,7 +971,7 @@ Use `--logging-namespace` if the namespace is not `dispatch`.
 bun packages/dispatch/scripts/expert-path/expert-path-timing.ts \
   --login "$EXPERT_LOGIN" --issue-a "$ISSUE_A" --issue-b "$ISSUE_B" \
   --from "$JOURNAL_FROM" --logs-from "$REQUEST_LOG_FROM" --to "$WINDOW_END" \
-  --dispatch-url "$DISPATCH_HTTPS_ORIGIN" --journal-pages 64 --tq >"$RECORD"
+  --dispatch-url "$DISPATCH_HTTPS_ORIGIN" --tq >"$RECORD"
 ```
 
 `--logs-from` can start every request group earlier than the event and transcript window.
@@ -1005,13 +1005,22 @@ The report retains the exact queries and links the ranked listener record.
 The fleet announcement identifies a server commit, not an individual request.
 A request without the browser asset field remains unattributed.
 
-The event journal returns pages of 1,000 IDs with no timestamp filter. The reader stops at the
-end of the journal, after two pages older than ten minutes before the start, or at the page
-limit. The limit is 64 by default and at most 256. The report gives the IDs and times it read.
-It does not claim a complete extract by timestamp. A capped scan cannot certify a 60 s lower
-bound. Normal user-turn elapsed time is a session-and-time estimate, not verified delivery of a
-specific message. The report uses the session's first user row after acceptance if no other
-accept lies between them. Ambiguous, stale and unknown matches give no time.
+The event journal returns pages of 1,000 events, newest ID first, with no timestamp filter.
+Each `before` cursor uses the smallest ID on the previous page.
+A short page means the scan reached the end of the retained journal.
+Otherwise, the reader stops after two consecutive full pages. All timestamps on those pages
+must precede the requested start by more than ten minutes.
+If a page fails or the IDs do not move strictly backward, the reader refuses the report.
+The report lists the page count, ID range, and oldest and latest timestamps found. ID order is not timestamp order.
+
+After either stop, journal delivery rows use the requested start and select Sends by creation time.
+An accept can fall after the selected end.
+The latest scanned timestamp, not `--to`, sets the observation limit for censoring.
+An eligible Send without a first-attempt user-turn accept within 60 seconds counts as censored
+only if the scan found a timestamp more than 60 seconds after the Send.
+Normal user-turn elapsed time is a session-and-time estimate, not verified delivery of a specific message.
+The report uses the session's first user row after acceptance if no other accept lies between them.
+Ambiguous, stale and unknown matches give no time.
 For observed hosts, the reader checks the latest load timestamp in `tq`. A host that stopped
 loading later can still time an earlier row it loaded.
 Historical mode does not use Datadog.
@@ -1068,7 +1077,7 @@ agent-secrets --ttl 900s --reason "Read Dispatch RUM timings for $TRACKING_ISSUE
   --login "$EXPERT_LOGIN" --issue-a "$ISSUE_A" --issue-b "$ISSUE_B" \
   --rum --browser-build "$BROWSER_ASSET" --server-build "$DEPLOYED_SHA" --merge "$MERGE_SHA" \
   --fleet-since "$RUM_ENABLED_POD_STARTED_AT" --release-proof "$RELEASE_PROOF" \
-  --dispatch-url "$DISPATCH_HTTPS_ORIGIN" --journal-pages 128 --tq >"$RECORD"
+  --dispatch-url "$DISPATCH_HTTPS_ORIGIN" --tq >"$RECORD"
 ```
 
 The reader widens each cohort's reading by whole UTC days, up to seven. A row with fewer

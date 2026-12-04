@@ -44,7 +44,7 @@ function missingStep(step: Step, withRum: boolean): string {
   if (step === "delivery")
     return withRum
       ? "No Send-to-turn session-and-time estimate with matching browser, request and event IDs"
-      : "No historical Send press or verified browser-to-request ID link. See the database and transcript parts";
+      : `No historical browser-to-accept measurement. The ${TIMING_MARK.send} mark and the Send request's message_id link the press to the request. The accept log's envoy_stored_at and plugin_receipt_to_accept_ms time parts of delivery. The relayedAt stamp measures a stage of reply display, not browser-to-accept.`;
   if (step === "display")
     return withRum
       ? "No valid publish, relay, round-trip and element draw in a RUM action"
