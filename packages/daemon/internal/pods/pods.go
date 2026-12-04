@@ -221,8 +221,8 @@ type IdlePhase struct {
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits for the
 // issue's live pod: the pod was built without the slot of the start's claim, or before the
 // deployment defined the role of its step (the outbox's roleWaitsForItsPod), or the start gives its
-// claim another role in a slot whose launcher was built before the credential wait or before
-// role-init by the start's role (the outbox's reroleWaitsForCredential). Operators read it there.
+// claim another role in a slot whose launcher is one runtime.DriftCredentialWait names (the
+// outbox's reroleWaitsForCredential). Operators read it there.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 
 // StartWaitsForPodSQL is the predicate of a start that waits for the issue's pod, for one of the
@@ -379,9 +379,8 @@ type IdleView struct {
 	// back only by a start or a resume, the operator's or the controller's, which brings a pod of
 	// its own (store's idleWaitingRow). A start that waits for the pod (StartWaitsForPodSQL: the
 	// pod lacks the slot of its claim or the role of its step, or its claim's slot runs a launcher
-	// from before the credential wait or before role-init by the start's role) is no such delivery
-	// either: the pod cannot run it, so it is
-	// counted in StartsWaitingForPod instead. The rule reads only whether there is one, so the
+	// runtime.DriftCredentialWait names) is no such delivery either: the pod cannot run it, so it
+	// is counted in StartsWaitingForPod instead. The rule reads only whether there is one, so the
 	// store reads only that.
 	Waiting bool
 	// StartsWaitingForPod are the roles of the start rows, distinct and in the order the rows were

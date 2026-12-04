@@ -262,9 +262,8 @@ func (m *Machine) giveBackHeld() {
 //   - refusedPod, podRefusedTold: what this daemon observed of the issue's pod, which the fence of
 //     every launch reads until another pod stands (podStillRefuses), and the hour bound of that
 //     refusal's report, which a rebuild must not tell again.
-//   - unrecordedMu, unrecorded, reporting: the marks and the reports of a refusal's facts, which
-//     the daemon tries on goroutines of its own that report to them (RefusalNotRecorded,
-//     BeginRefusalReport).
+//   - refusalFacts: the marks and the reports of a refusal's facts, which the daemon tries on
+//     goroutines of its own that report to them (RefusalNotRecorded, BeginRefusalReport).
 //   - adoptionBackgroundHold: a daemon start begins with no adoption notice cached. Rebuild
 //     keeps the cache so a refused claim write does not repeat a log or notice already sent.
 //   - sentThrough: the stream's registration sequence goes on rising in this daemon's run.

@@ -101,10 +101,6 @@ func TestAReroleForAStepTheIssueLeftIsRefused(t *testing.T) {
 // and that prompt loses none of it. The control is the same claim suspended, restarted and resumed
 // in the role it held: no prompt of its next generation says anything of an earlier role.
 func TestTheFirstPromptAfterARoleChangeSaysTheEarlierRolesTokensAreNoLongerItsOwn(t *testing.T) {
-	const (
-		void = "Any GitHub token you saw in an earlier role is no longer yours to use, though GitHub may accept it until it expires: do not use it."
-		app  = "Your gh and git now act as the GitHub App of the tester role."
-	)
 	for _, tc := range []struct {
 		name string
 		role claim.Role
@@ -134,7 +130,8 @@ func TestTheFirstPromptAfterARoleChangeSaysTheEarlierRolesTokensAreNoLongerItsOw
 				t.Fatal("the resumed generation was sent no prompt")
 			}
 			first := sent[0].Message
-			if got := strings.Contains(first, void) && strings.Contains(first, app); got != tc.says {
+			told := strings.TrimSuffix(roleChangedTask(h.claim()), "\n\n")
+			if got := strings.Contains(first, told); got != tc.says {
 				t.Fatalf("the resumed generation's first prompt says the earlier role's tokens are void = %v, want %v: %q",
 					got, tc.says, first)
 			}
@@ -166,10 +163,6 @@ func TestTheFirstPromptAfterARoleChangeSaysTheEarlierRolesTokensAreNoLongerItsOw
 // are no longer the agent's to use. The control is the same claim in the role it kept, which is
 // sent nothing.
 func TestARoleChangeIsToldToAGenerationThatHoldsNoTask(t *testing.T) {
-	const (
-		notYours = "Any GitHub token you saw in an earlier role is no longer yours to use"
-		app      = "Your gh and git now act as the GitHub App of the tester role."
-	)
 	for _, tc := range []struct {
 		name string
 		role claim.Role
@@ -205,7 +198,8 @@ func TestARoleChangeIsToldToAGenerationThatHoldsNoTask(t *testing.T) {
 				}
 				return
 			}
-			if len(sent) != 1 || !strings.Contains(sent[0].Message, notYours) || !strings.Contains(sent[0].Message, app) {
+			told := strings.TrimSuffix(roleChangedTask(h.claim()), "\n\n")
+			if len(sent) != 1 || !strings.Contains(sent[0].Message, told) {
 				t.Fatalf("the re-roled generation was sent %+v, want one prompt that says the earlier role's tokens are no longer its to use", sent)
 			}
 		})

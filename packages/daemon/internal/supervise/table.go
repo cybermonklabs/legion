@@ -3418,14 +3418,14 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 // reach it while the claim is idle or working, so it must not rewrite the state to ready.
 //
 // Between the ready's durable report and the send, a claim that holds no delivery while its
-// record of what the last let-go ended is untold is given the daemon's own delivery of that
-// record (queueRelaunch), so the send carries the sentence to the new process at once. The order
-// is the point: the report is the workflow's ready, read in its own transaction while this
-// decision runs (Machine.OnDurableState, the daemon's applyTerminal), and it must find the claim
-// holding nothing, or a phase worker's ready would queue no resume task (workflow's
-// readyWorkerTask). A claim that holds a delivery is sent it with the sentence in front, and one
-// whose held task that send drops instead is given the daemon's own delivery there
-// (sendPending's relaunchAfterDrop).
+// record of what the last let-go ended, or its record of the other role it took (RoleChange), is
+// untold is given the daemon's own delivery of that record (queueRelaunch), so the send carries
+// the sentence to the new process at once. The order is the point: the report is the workflow's
+// ready, read in its own transaction while this decision runs (Machine.OnDurableState, the
+// daemon's applyTerminal), and it must find the claim holding nothing, or a phase worker's ready
+// would queue no resume task (workflow's readyWorkerTask). A claim that holds a delivery is sent
+// it with the sentence in front, and one whose held task that send drops instead is given the
+// daemon's own delivery there (sendPending's relaunchAfterDrop).
 func finishReady(m *Machine, ctx context.Context) error {
 	if err := m.durableWrite(ctx, StateReady, m.persist); err != nil {
 		return err

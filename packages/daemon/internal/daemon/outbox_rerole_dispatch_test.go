@@ -37,7 +37,7 @@ func TestAReroleOfAReleasedClaimReachesDispatchInItsNewRole(t *testing.T) {
 	st := runner.trees.(*store.Store)
 	st.PublishRoleHolders(nil)
 	sup.deps.Store, sup.store = st, st
-	machine := suspendedKeyedClaim(t, sup, keyed, claim.RoleImplementer, "ses-a", "/tmp/a.jsonl", supervise.SuspendedByReleased, "the issue's pod is released")
+	machine := suspendedKeyedClaim(t, sup, keyed, claim.RoleImplementer, "ses-a", supervise.SuspendedByReleased, "the issue's pod is released")
 
 	client := &roleHoldersDispatch{}
 	lane := &outbox{pool: pool, records: runner.records, dispatch: client, dispatchProject: gatePublishProject, now: time.Now, log: quietLogger()}

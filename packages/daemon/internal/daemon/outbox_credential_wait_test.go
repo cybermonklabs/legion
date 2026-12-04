@@ -32,33 +32,11 @@ func reroleRunner(t *testing.T, at phase.Phase, status string) (*outbox, *superv
 	return runner, sup, sup.deps.Runtime.(*fake.Runtime), pool
 }
 
-// readyKeyedClaim creates token on LEGION-208 in role, spawns it exempt from pacing, registers
-// session and sessionFile on that generation, and marks it ready.
-func readyKeyedClaim(t *testing.T, sup *supervisor, token claim.Token, role claim.Role, session, sessionFile string) *supervise.Machine {
+// suspendedKeyedClaim launches token on LEGION-208 in role with its agent ready on session
+// (launchedClaimAs), and suspends the claim with by and reason.
+func suspendedKeyedClaim(t *testing.T, sup *supervisor, token claim.Token, role claim.Role, session string, by supervise.SuspendSource, reason string) *supervise.Machine {
 	t.Helper()
-	ctx := context.Background()
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: role, State: supervise.StateQueued}, "")
-	if err != nil {
-		t.Fatalf("create %s: %v", token, err)
-	}
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil {
-		t.Fatalf("spawn %s: %v", token, err)
-	}
-	launch := machine.Claim().Generation
-	if err := machine.Handle(ctx, supervise.RequestRegister{Claim: token, Generation: launch, Session: session, SessionFile: sessionFile}); err != nil {
-		t.Fatalf("register %s: %v", token, err)
-	}
-	if err := machine.Handle(ctx, supervise.RequestReady{Claim: token, Generation: launch, Session: session}); err != nil {
-		t.Fatalf("ready %s: %v", token, err)
-	}
-	return machine
-}
-
-// suspendedKeyedClaim runs readyKeyedClaim and suspends the claim with by and reason.
-func suspendedKeyedClaim(t *testing.T, sup *supervisor, token claim.Token, role claim.Role, session, sessionFile string, by supervise.SuspendSource, reason string) *supervise.Machine {
-	t.Helper()
-	machine := readyKeyedClaim(t, sup, token, role, session, sessionFile)
+	machine := launchedClaimAs(t, sup, "LEGION-208", "LEGION-208", role, session, token)
 	if err := machine.Handle(context.Background(), supervise.RequestSuspend{Claim: token, By: by, Reason: reason}); err != nil {
 		t.Fatalf("suspend %s: %v", token, err)
 	}
@@ -118,7 +96,7 @@ func TestAReroleInAPodBuiltBeforeTheCredentialWaitWaitsForTheRound(t *testing.T)
 			// The wait reads the issue's claims and the decline of its pod from the store, under an
 			// idle release too (podWaitPrefix, podlessWaitNotice).
 			sup.store = runner.trees.(*store.Store)
-			machine := suspendedKeyedClaim(t, sup, keyed, claim.RoleImplementer, "ses-a", "/tmp/a.jsonl", supervise.SuspendedByDaemon, "its step ended")
+			machine := suspendedKeyedClaim(t, sup, keyed, claim.RoleImplementer, "ses-a", supervise.SuspendedByDaemon, "its step ended")
 			// The idle release is on, so the pod's release ends the wait and the controller is told
 			// nothing of it (TestAReroleWaitForTheCredentialWithNoIdleReleaseIsToldOnce).
 			runner.idleReleases = true
@@ -194,7 +172,7 @@ func TestAReroleBetweenRolesOfOneAppWaitsForTheRoundUntilTheSlotReadiesByTheStar
 			sup.deps.Runtime = podRolesRuntime{Runtime: rt, oldLaunchers: oldLaunchers}
 			st := runner.trees.(*store.Store)
 			sup.deps.Store, sup.store = st, st
-			machine := suspendedKeyedClaim(t, sup, keyed, claim.RoleTester, "ses-b", "/tmp/b.jsonl", supervise.SuspendedByDaemon, "its step ended")
+			machine := suspendedKeyedClaim(t, sup, keyed, claim.RoleTester, "ses-b", supervise.SuspendedByDaemon, "its step ended")
 			architect := mustClaimToken(t, issueKey, claim.RoleArchitect)
 			if err := st.PutClaim(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: issueKey, Issue: issueKey,
 				Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle,
@@ -303,7 +281,7 @@ func TestAReroleWaitForTheCredentialWithNoIdleReleaseIsToldOnce(t *testing.T) {
 			sup.deps.Store, sup.store = st, st
 			// Key a's agent ran its implementer step and was suspended at its end, so its claim
 			// runs nothing, as a claim does when its next step takes another role.
-			machine := suspendedKeyedClaim(t, sup, keyed, claim.RoleImplementer, "ses-a", "/tmp/a.jsonl", supervise.SuspendedByDaemon, "its step ended")
+			machine := suspendedKeyedClaim(t, sup, keyed, claim.RoleImplementer, "ses-a", supervise.SuspendedByDaemon, "its step ended")
 			if tc.recorded {
 				architect := mustClaimToken(t, issueKey, claim.RoleArchitect)
 				if err := st.PutClaim(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: issueKey, Issue: issueKey,
@@ -406,12 +384,10 @@ func TestAStartWhoseLaunchItsPodRefusedWaitsForThePod(t *testing.T) {
 	// The wait reads the issue's claims and the decline of its pod from the store, under an idle
 	// release too (podWaitPrefix, podlessWaitNotice).
 	sup.store = runner.trees.(*store.Store)
-	machine := suspendedKeyedClaim(t, sup, keyed, claim.RoleImplementer, "ses-a", "/tmp/a.jsonl", supervise.SuspendedByDaemon, "its step ended")
+	machine := suspendedKeyedClaim(t, sup, keyed, claim.RoleImplementer, "ses-a", supervise.SuspendedByDaemon, "its step ended")
 	runner.idleReleases = true
 	rt.ScriptIssuePod(issueKey, "pod-1")
-	rt.OnResume = func(context.Context) error {
-		return runtime.PodRefusal{Pod: "pod-1", Reason: "launch " + string(keyed) + ": the pod pod-1 of LEGION-208 was built before its launchers waited for a start's credential"}
-	}
+	refuseResumesOn(rt, keyed, issueKey, "pod-1")
 	named, err := record.SuperviseClaimNamed("legion", issueKey, claim.RoleTester, keyed)
 	if err != nil {
 		t.Fatal(err)

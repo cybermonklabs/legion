@@ -630,25 +630,25 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			loc.Sandbox.Name, loc.Sandbox.PodUID, runtime.ErrSessionLookupUnavailable))
 	}
 	// A launch into a pod it keeps writes its slot's credential, and its start names it, which the
-	// launcher waits for; a launcher of an image before that wait, in a pod the release before
-	// built, starts a child at once, as whatever App the slot's gh files held. A launcher of an image
-	// before role-init by the start's role readies every child's workspace by its slot's name: the
-	// reviewer's own clone in the slot named for the reviewer, the reviews directory covered in
-	// every other slot. So a reviewer's start in another slot gets no clone of its own, and another
-	// role's start in the reviewer's slot leaves the reviews directory uncovered; any other start
-	// gets the workspace its role needs. The outbox's fence before a re-role cannot see such a
-	// launcher right after the daemon restarts, while no launcher is connected, so the launch judges
-	// the launcher of the pod it got. One whose role is the reviewer where its slot is not, or the
-	// other way round, where the launcher did not say role-init by the start's role
-	// (launcherSession.startRoleInit, readiesOtherWorkspace), or that would start the slot as
-	// another App than its files may hold where it does not wait for the credential
-	// (slotAppChanges), ends here, before anything is done in the pod, as a launch into a pod built
-	// without its slot or role does: the pod's update round or its release replaces it. Its
-	// refusal names the pod by uid and by the locator a process of the claim in it would have had
-	// (runtime.PodRefusal), so the supervisor suspends the claim until another pod stands, keeping
-	// that pod as the one its launch waits on, and the daemon queues its start, whose wait opens the
-	// round (internal/daemon's reroleWaitsForCredential). The start goes to a launcher of this same
-	// pod (serveLeakCheck), whose image is the pod's for its life.
+	// launcher waits for. A launcher runtime.DriftCredentialWait names cannot run every such launch:
+	// one that does not wait for the credential starts the child as whatever App the slot's gh
+	// files held, and one whose role-init readies a child by its slot's name gives a reviewer's
+	// start in another slot no clone of its own, and another role's start in the reviewer's slot the
+	// reviews directory uncovered; any other start gets the workspace its role needs. The outbox's
+	// fence before a re-role cannot see such a launcher right after the daemon restarts, while no
+	// launcher is connected, so the launch judges the launcher of the pod it got. One whose role is
+	// the reviewer where its slot is not, or the other way round, where the launcher did not say
+	// role-init by the start's role (launcherSession.startRoleInit, readiesOtherWorkspace), or that
+	// would start the slot as another App than its files may hold where it does not wait for the
+	// credential (slotAppChanges), ends here, before anything is done in the pod, as a launch into a
+	// pod built without its slot or role does: the pod's update round or its release replaces it.
+	// Its refusal names the pod by uid and by the locator a process of the claim in it would have
+	// had (runtime.PodRefusal), so the supervisor suspends the claim until another pod stands,
+	// keeping that pod as the one its launch waits on. The daemon queues the claim's start, and that
+	// start waits on its row for the pod, as the machine answers it runtime.ErrAwaitsPodUpdate
+	// (internal/daemon's outbox start); the waiting start is what opens the pod's round
+	// (internal/daemon's waitingStartDrift, whose startWait reads it). The start goes to a launcher
+	// of this same pod (serveLeakCheck), whose image is the pod's for its life.
 	if !replace {
 		session, err := r.launchers.await(starting, spec.Claim, string(pod.UID))
 		if err != nil {

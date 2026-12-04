@@ -107,8 +107,26 @@ func (r *podRefusalRig) queueTheTestersStart() {
 // before the credential wait (runtime.PodRefusal).
 func (r *podRefusalRig) refuseOnPod1() {
 	r.rt.ScriptIssuePod("LEGION-208", "pod-1")
-	r.rt.OnResume = func(context.Context) error {
-		return runtime.PodRefusal{Pod: "pod-1", Reason: "launch " + string(r.token) + ": the pod pod-1 of LEGION-208 was built before its launchers waited for a start's credential"}
+	refuseResumesOn(r.rt, r.token, "LEGION-208", "pod-1")
+}
+
+// podRefusalOf is the Sandbox runtime's refusal of token's launch at generation into pod, issue's
+// pod, whose launcher of the claim's slot was built before the credential wait
+// (runtime.PodRefusal): it names the pod by uid and by the locator a process of the claim in it
+// would have had, as the runtime's relaunch names it.
+func podRefusalOf(token claim.Token, issue, pod string, generation uint64) runtime.PodRefusal {
+	loc := podUpdateLocator(token, issue, pod)
+	loc.Sandbox.Generation, loc.Incarnation = generation, runtime.SandboxIncarnation(pod, generation)
+	return runtime.PodRefusal{Pod: pod, Locator: *loc,
+		Reason: "launch " + string(token) + ": the pod " + pod + " of " + issue + " was built before its launchers waited for a start's credential"}
+}
+
+// refuseResumesOn makes every later resume rt is asked the refusal of token's launch into pod,
+// issue's pod, at the generation that resume was asked for (podRefusalOf).
+func refuseResumesOn(rt *fake.Runtime, token claim.Token, issue, pod string) {
+	rt.OnResume = func(context.Context) error {
+		resumes := rt.CallsOf("Resume")
+		return podRefusalOf(token, issue, pod, resumes[len(resumes)-1].Spec.Generation)
 	}
 }
 
@@ -308,26 +326,36 @@ func TestARefusalsReportTheStoreDidNotTakeIsTriedAgainUntilApplied(t *testing.T)
 		defer stop()
 		answers.stopped = stopping
 		r.refuseTheTestersResume()
-		if !testwait.Holds(20*time.Second, testwait.Poll, func() bool { return len(loggedLines(t, logs.String(), refusalReportLine)) >= 3 }) {
-			t.Fatalf("20 s after the refusal the log holds %d lines %q, want at least three: the report is tried again on its backoff",
-				len(loggedLines(t, logs.String(), refusalReportLine)), refusalReportLine)
-		}
-		for _, line := range loggedLines(t, logs.String(), refusalReportLine) {
-			if line["level"] != "ERROR" {
-				t.Fatalf("the line %v is not at ERROR", line)
-			}
-		}
+		r.triedForEver(logs, refusalReportLine, failing, stop, "report")
 		notStopped(t, answers)
-		if got := r.starts(); len(got) != 0 {
-			t.Fatalf("with the report never applied the outbox holds the starts %+v, want none", got)
-		}
-		stop()
-		ended := failing.count()
-		time.Sleep(5 * time.Second)
-		if n := failing.count(); n != ended {
-			t.Fatalf("after the daemon's stop the report was tried %d more times, want the tries ended", n-ended)
-		}
 	})
+}
+
+// triedForEver is the end of a test of a refusal's fact, what, that failing refuses at every apply,
+// once the tries of that fact began: logs holds at least three lines line, each at ERROR, as the
+// fact is tried again on its backoff; the outbox holds no start, since the fact was never applied;
+// and once stop ends the context the tries run on, failing is asked to apply it no more.
+func (r *podRefusalRig) triedForEver(logs *syncBuffer, line string, failing *failingKind, stop context.CancelFunc, what string) {
+	t := r.t
+	t.Helper()
+	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool { return len(loggedLines(t, logs.String(), line)) >= 3 }) {
+		t.Fatalf("20 s on the log holds %d lines %q, want at least three: the %s is tried again on its backoff",
+			len(loggedLines(t, logs.String(), line)), line, what)
+	}
+	for _, logged := range loggedLines(t, logs.String(), line) {
+		if logged["level"] != "ERROR" {
+			t.Fatalf("the line %v is not at ERROR", logged)
+		}
+	}
+	if got := r.starts(); len(got) != 0 {
+		t.Fatalf("with the %s never applied the outbox holds the starts %+v, want none", what, got)
+	}
+	stop()
+	ended := failing.count()
+	time.Sleep(5 * time.Second)
+	if n := failing.count(); n != ended {
+		t.Fatalf("after the stop the %s was tried %d more times, want the tries ended", what, n-ended)
+	}
 }
 
 // The turn of a resume the wake pacing held can come, and its launch be refused, while the start
@@ -565,24 +593,7 @@ func TestARefusedStartEndedTheStoreDidNotTakeIsTriedAgainUntilApplied(t *testing
 		ctx, stop := context.WithCancel(context.Background())
 		defer stop()
 		r.runner.settle(ctx, row, nil)
-		if !testwait.Holds(20*time.Second, testwait.Poll, func() bool { return len(loggedLines(t, logs.String(), refusedStartEndedLine)) >= 3 }) {
-			t.Fatalf("20 s after the row's finish the log holds %d lines %q, want at least three: the fact is tried again on its backoff",
-				len(loggedLines(t, logs.String(), refusedStartEndedLine)), refusedStartEndedLine)
-		}
-		for _, line := range loggedLines(t, logs.String(), refusedStartEndedLine) {
-			if line["level"] != "ERROR" {
-				t.Fatalf("the line %v is not at ERROR", line)
-			}
-		}
-		if got := r.starts(); len(got) != 0 {
-			t.Fatalf("with the fact never applied the outbox holds the starts %+v, want none", got)
-		}
-		stop()
-		ended := failing.count()
-		time.Sleep(5 * time.Second)
-		if n := failing.count(); n != ended {
-			t.Fatalf("after the stop the fact was tried %d more times, want the tries ended", n-ended)
-		}
+		r.triedForEver(logs, refusedStartEndedLine, failing, stop, "fact")
 	})
 }
 
@@ -633,16 +644,16 @@ func (r *podRefusalRig) startRow() record.OutboxRow {
 }
 
 // podRefusedSpecs is the spec builder of a test that needs a claim refused by its pod while it
-// holds no name of the session it records. It answers every launch with pod-1's refusal
-// (runtime.PodRefusal), which no real spec builder returns: it stands in for a state that a
-// daemon may not reach in one run, since a real launch holds the session's names before the
+// holds no name of the session it records. It answers every launch with pod-1's refusal as the
+// runtime makes it (podRefusalOf), which no real spec builder returns: it stands in for a state
+// that a daemon may not reach in one run, since a real launch holds the session's names before the
 // runtime can refuse it and the machine keeps the names it holds. A launch builds its spec before
 // it holds those names (supervise's start), so this refusal leaves the claim holding nothing, and
 // another claim can then hold the session the claim records.
 type podRefusedSpecs struct{}
 
 func (podRefusedSpecs) SpawnSpec(_ context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
-	return runtime.SpawnSpec{}, runtime.PodRefusal{Pod: "pod-1", Reason: "launch " + string(c.Token) + ": the pod pod-1 of " + c.Issue + " was built before its launchers waited for a start's credential"}
+	return runtime.SpawnSpec{}, podRefusalOf(c.Token, c.Issue, "pod-1", c.Generation)
 }
 
 // A claim whose launch its issue's pod refused, and which records a session it does not hold —
@@ -809,9 +820,7 @@ func TestAStartAnEarlierRefusalQueuedAsksAgainWhenAnotherPodRefusesItsLaunch(t *
 	row := r.startRow()
 
 	r.rt.ScriptIssuePod("LEGION-208", "pod-2")
-	r.rt.OnResume = func(context.Context) error {
-		return runtime.PodRefusal{Pod: "pod-2", Reason: "launch " + string(r.token) + ": the pod pod-2 of LEGION-208 was built before its launchers waited for a start's credential"}
-	}
+	refuseResumesOn(r.rt, r.token, "LEGION-208", "pod-2")
 	if err := r.runner.execute(ctx, row); err != nil {
 		t.Fatalf("the owed entry's attempt once pod-2 stands: %v", err)
 	}

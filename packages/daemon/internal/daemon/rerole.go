@@ -26,9 +26,8 @@ import (
 // (workflow.RetroAgentRole), whatever role the start names (startRole).
 //
 // A re-role waits first, with nothing of the claim changed, where the claim's slot in the issue's
-// live pod runs a launcher of an image before the credential wait or before role-init by the
-// start's role (reroleWaitsForCredential). It then asks a claim that still runs a process to
-// suspend, and is a wait (wait.ErrWaiting) until it
+// live pod runs a launcher runtime.DriftCredentialWait names (reroleWaitsForCredential). It then
+// asks a claim that still runs a process to suspend, and is a wait (wait.ErrWaiting) until it
 // runs nothing. It judges the start's standing again under the machine's lock, and work the record
 // no longer asks of the claim there is supervise.ErrStepLeft with nothing of the claim's role
 // changed: the outbox's start then finishes the row without acting, since the start of the step
@@ -45,9 +44,8 @@ func (r *outbox) readyClaimForStart(ctx context.Context, machine *supervise.Mach
 	row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest, work supervise.StartWork) error {
 	// The steps of one key are one claim, and its next step, the look of the issue's production
 	// check after its close, or the retro after that close, may be of another role: the start gives
-	// the claim that role (R3 of dispatch://INFRA-4112/spec). A start of no entry, no look and no
-	// retro — a wake, a resume, a role admission brings back — starts the claim with the role it
-	// holds.
+	// the claim that role. A start of no entry, no look and no retro — a wake, a resume, a role
+	// admission brings back — starts the claim with the role it holds.
 	//
 	// A start of the retro's agent is given the retro's role here, the one place every start of it
 	// passes, and not the role it names: a cancelled release's resume of it names the role the claim
@@ -150,7 +148,7 @@ func reroleForStep(ctx context.Context, machine *supervise.Machine, token claim.
 // move or a later entry can commit between the fences' read and that lock.
 func (r *outbox) stepStands(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (bool, error) {
 	return r.standsAgain(ctx, row, "step", func(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-		fence, err := startFenceOf(issue, payload, func() (record.PhaseRow, error) {
+		fence, _, err := startFenceOf(issue, payload, func() (record.PhaseRow, error) {
 			rows, err := r.records.Phases(ctx, tx, row.Issue)
 			return record.PhaseRowOf(rows, payload.Role), err
 		})
@@ -219,26 +217,24 @@ func (r *outbox) standsAgain(ctx context.Context, row record.OutboxRow, what str
 
 // reroleWaitsForCredential is the fence the start of an entry, a look or the retro after a close
 // that re-roles its claim, token, into role carries where the claim's slot in the issue's live pod
-// runs a launcher of an image before the credential wait or before role-init by the start's role
-// (runtime.IssuePodRoles' SlotWaitsForCredential): a launcher before the credential wait starts a
-// child at once, though the re-role has just written the new role's credential into the slot (the
-// sandbox runtime's writeLaunchCredential), so the child would act as the App its gh files held,
-// the earlier role's, until the next refresh and the kubelet's sync; and a launcher before
-// role-init by the start's role readies every child's workspace by its slot, so a reviewer's start
-// in another slot gets no clone of its own and another role's start in the reviewer's slot leaves
-// the reviews directory uncovered. It answers a wait, told as every wait of a start on its pod by
-// the start's own fence is (podWaitPrefix, with the pod made before launchersWaitedForCredential),
-// which is runtime.ErrAwaitsPodUpdate too, as roleWaitsForItsPod's is, and the row tries again on
-// its own backoff with nothing of the claim changed. The wait is what opens the pod's update round:
-// the image of that launcher drains, so the pod is no drift that opens a round until such a start
-// waits here, and the sweep then opens the round over the pod at once (waitingStartDrift,
-// runtime.DriftCredentialWait), whose replacement, or the pod's release, brings launchers that say
-// both. A runtime with no pods answers nothing, and a start that re-roles nothing never asks. A
-// slot with no launcher connected is unread (runtime.ErrSlotLauncherUnread), which is what a daemon
-// that has just restarted reads of every slot: the start goes on, and the launch judges the
-// launcher it reaches (the sandbox runtime's relaunch, runtime.PodRefusal). slot is the slot the
-// claim runs in, which the outbox's start read from its token (claim.Token.Slot). A slot the
-// runtime refuses is refused: no launcher serves it, so no answer that it waits can stand.
+// runs a launcher runtime.DriftCredentialWait names (runtime.IssuePodRoles'
+// SlotWaitsForCredential): the re-role has just written the new role's credential into the slot
+// (the sandbox runtime's writeLaunchCredential), and such a launcher would start the child as the
+// App its gh files held, the earlier role's, until the next refresh and the kubelet's sync, or
+// ready the child's workspace by its slot. It answers a wait, told as every wait of a start on its
+// pod by the start's own fence is (podWaitPrefix, with the pod made before
+// launchersWaitedForCredential), which is runtime.ErrAwaitsPodUpdate too, as roleWaitsForItsPod's
+// is, and the row tries again on its own backoff with nothing of the claim changed. The wait is
+// what opens the pod's update round: the image of that launcher drains, so the pod is no drift that
+// opens a round until such a start waits here, and the sweep then opens the round over the pod at
+// once (waitingStartDrift, runtime.DriftCredentialWait), whose replacement, or the pod's release,
+// brings launchers that kind does not name. A runtime with no pods answers nothing, and a start
+// that re-roles nothing never asks. A slot with no launcher connected is unread
+// (runtime.ErrSlotLauncherUnread), which is what a daemon that has just restarted reads of every
+// slot: the start goes on, and the launch judges the launcher it reaches (the sandbox runtime's
+// relaunch, runtime.PodRefusal). slot is the slot the claim runs in, which the outbox's start read
+// from its token (claim.Token.Slot). A slot the runtime refuses is refused: no launcher serves it,
+// so no answer that it waits can stand.
 func (r *outbox) reroleWaitsForCredential(ctx context.Context, row record.OutboxRow, issue record.Issue, token claim.Token,
 	slot claim.Agent, role claim.Role) error {
 	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)

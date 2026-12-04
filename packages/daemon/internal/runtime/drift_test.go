@@ -26,18 +26,16 @@ var (
 // mounts, the disk, the sandbox class, the role overlays, the leak check digest, a GitHub owner
 // the pod lacks, an exchange identity its roles are still served a credential under, the roles a
 // pod was built without (every role it was built with keeps working in it) and a slot whose
-// launcher was built before the credential wait or before role-init by the start's role (every
-// role in its own slot keeps working as the App and in the workspace it started with) drain; the
-// account, the two gh layouts from before contract 152, the enrollment, the
-// exchange identity a launch into the pod is refused for (R7 of #5285, spec v26), the session
-// store, a recorded shape that cannot be read, the floor and a repository the issue's record has
-// left (R3 of #3712) break. The roles a pod was built without and a launcher without the
-// credential wait or role-init by the start's role are the two kinds a start waits on (a role of
-// the deployment defined since
-// cannot start in the pod, and a start that gives a claim another role cannot start in that
-// claim's slot), so they open a round at once (DriftReasons.OpensRound) though they drain, and that
-// round's read keeps a pod that holds work. A kind no declaration names breaks, and no start waits
-// on it, since nothing shows its roles can keep working under it.
+// launcher DriftCredentialWait names (every role in its own slot keeps working as the App and in
+// the workspace it started with) drain; the account, the two gh layouts from before contract 152,
+// the enrollment, the exchange identity a launch into the pod is refused for, the session store, a
+// recorded shape that cannot be read, the floor and a repository the issue's record has left
+// break. The roles a pod was built without and a launcher DriftCredentialWait names are the two
+// kinds a start waits on (a role of the deployment defined since cannot start in the pod, and a
+// start that gives a claim another role cannot start in that claim's slot), so they open a round
+// at once (DriftReasons.OpensRound) though they drain, and that round's read keeps a pod that holds
+// work. A kind no declaration names breaks, and no start waits on it, since nothing shows its roles
+// can keep working under it.
 func TestTheDriftKindDeclarations(t *testing.T) {
 	seen := map[DriftKind]bool{}
 	for _, d := range DriftDeclarations() {

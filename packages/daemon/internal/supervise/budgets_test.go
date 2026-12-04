@@ -590,28 +590,37 @@ func TestSpawnsTheRuntimeKeepsRefusingEndInFailed(t *testing.T) {
 }
 
 // A launch the runtime refuses because the claim's issue pod cannot run it until the pod's update
-// round or its release replaces it (runtime.ErrAwaitsPodUpdate) is no launch failure: the pod is
-// the daemon's to replace, and nothing of the claim failed. The claim is charged nothing, keeps
-// the refusal as its last start failure, and is suspended by the daemon (podRefused). Resumed while
-// the pod still refuses it — a refusal that names no pod holds no resume back — it is refused
-// again, past what the launch budget allows, and never failed; the resume after the pod is
-// replaced starts it. The control is another refusal of the runtime's, which is charged and fails
-// the claim at the budget, as every refusal of the runtime's did before.
+// round or its release replaces it (runtime.PodRefusal) is no launch failure: the pod is the
+// daemon's to replace, and nothing of the claim failed. The claim is charged nothing, keeps the
+// refusal as its last start failure, and is suspended by the daemon (podRefused). Resumed each time
+// another pod stands that refuses it too, it is refused again, past what the launch budget allows,
+// and never failed; the resume once a pod stands that runs it starts it. The control is another
+// refusal of the runtime's, which is charged and fails the claim at the budget, as every refusal of
+// the runtime's did before.
 func TestALaunchThatWaitsForItsPodsUpdateIsChargedNothing(t *testing.T) {
-	waits := fmt.Errorf("launch %s: the pod pod-1 of LEGION-208 was built before its launchers waited for a start's credential: %w", testToken, runtime.ErrAwaitsPodUpdate)
 	limit := testLimits().LaunchFailures
 
 	t.Run("a launch that waits for its pod's update", func(t *testing.T) {
 		h := newHarness(t)
+		issue := h.claim().Issue
+		// refusedBy is the nth pod's refusal of the launch, naming that pod as the Sandbox runtime
+		// names it (runtime.PodRefusal).
+		refusedBy := func(n int) runtime.PodRefusal {
+			pod := fmt.Sprintf("pod-%d", n)
+			return runtime.PodRefusal{Pod: pod, Locator: podProcess(pod, 1), Reason: fmt.Sprintf(
+				"launch %s: the pod %s of %s was built before its launchers waited for a start's credential", testToken, pod, issue)}
+		}
 		refusals := make([]fake.SpawnResult, limit+2)
 		for i := range refusals {
-			refusals[i] = fake.SpawnResult{Err: waits}
+			refusals[i] = fake.SpawnResult{Err: refusedBy(i + 1)}
 		}
 		h.rt.ScriptSpawn(refusals...)
+		h.rt.ScriptIssuePod(issue, refusedBy(1).Pod)
 		if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 			t.Fatalf("the spawn answered %v, want the runtime's refusal, which is runtime.ErrAwaitsPodUpdate", err)
 		}
-		for range limit + 1 {
+		for i := range limit + 1 {
+			h.rt.ScriptIssuePod(issue, refusedBy(i+2).Pod)
 			if err := h.handle(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's step"}); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 				t.Fatalf("a resume answered %v, want the runtime's refusal, which is runtime.ErrAwaitsPodUpdate", err)
 			}
@@ -619,18 +628,20 @@ func TestALaunchThatWaitsForItsPodsUpdateIsChargedNothing(t *testing.T) {
 		h.wantCalls("Spawn", limit+2)
 		h.wantState(StateSuspended)
 		h.wantBudgets(Budgets{})
-		if got := h.claim(); !strings.Contains(got.LastStartFailure, waits.Error()) || got.Locator != nil {
+		last := refusedBy(limit + 2)
+		if got := h.claim(); !strings.Contains(got.LastStartFailure, last.Error()) || got.Locator != nil {
 			t.Fatalf("after %d refusals the claim records the last start failure %q and locator %+v, want %q and none",
-				limit+2, got.LastStartFailure, got.Locator, waits.Error())
+				limit+2, got.LastStartFailure, got.Locator, last.Error())
 		}
 
+		h.rt.ScriptIssuePod(issue, refusedBy(limit+3).Pod)
 		if err := h.handle(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's step"}); err != nil {
-			t.Fatalf("the resume after the pod's replacement = %v, want the claim started", err)
+			t.Fatalf("the resume once a pod stands that runs it = %v, want the claim started", err)
 		}
 		h.wantCalls("Spawn", limit+3)
 		h.wantBudgets(Budgets{})
 		if h.claim().Locator == nil {
-			t.Fatal("the try after the pod's replacement recorded no process, want the claim started")
+			t.Fatal("the try once a pod stands that runs it recorded no process, want the claim started")
 		}
 	})
 

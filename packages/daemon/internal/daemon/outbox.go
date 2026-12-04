@@ -3501,26 +3501,27 @@ const (
 //     serves every phase of its tree; the claim's own rule keeps one entry to one task for it
 //     (supervise.Claim.GivenEntry).
 //
-// roleRow reads the role's phases row (record.PhaseRowOf), and is called for the entry fence alone,
-// the one that reads it.
-func startFenceOf(issue record.Issue, payload record.SuperviseRequest, roleRow func() (record.PhaseRow, error)) (startFence, error) {
+// readRow reads the role's phases row (record.PhaseRowOf), and is called for the entry fence alone,
+// the one that reads it. The row it read is answered beside the fence, and the zero row where the
+// fence did not read it.
+func startFenceOf(issue record.Issue, payload record.SuperviseRequest, readRow func() (record.PhaseRow, error)) (startFence, record.PhaseRow, error) {
 	if payload.Generation != issue.Generation {
-		return fenceGeneration, nil
+		return fenceGeneration, record.PhaseRow{}, nil
 	}
 	if payload.Phase != "" && !issue.HoldsStart(payload) {
-		return fenceStep, nil
+		return fenceStep, record.PhaseRow{}, nil
 	}
 	if !stepStart(payload) {
-		return fenceHolds, nil
+		return fenceHolds, record.PhaseRow{}, nil
 	}
-	row, err := roleRow()
+	row, err := readRow()
 	if err != nil {
-		return fenceHolds, err
+		return fenceHolds, record.PhaseRow{}, err
 	}
 	if !entryHolds(payload.Entry, row.Entry) {
-		return fenceEntry, nil
+		return fenceEntry, row, nil
 	}
-	return fenceHolds, nil
+	return fenceHolds, row, nil
 }
 
 // startRetry is the retry a start row asks of a failed or retired claim (supervise.RequestRetry):
@@ -3544,6 +3545,14 @@ func (r *outbox) retryRefused(ctx context.Context, row record.OutboxRow, issue r
 		return fmt.Errorf("%s %s: %w", asked, machine.Claim().Token, err)
 	}
 	return r.heldStartRefused(ctx, row, issue, payload, machine.Claim(), err)
+}
+
+// retryAnsweredBelow is whether the machine's refusal of a start row's retry of its claim
+// (startRetry) is one the row answers after the retry rather than as a refused retry
+// (retryRefused): a step the issue left (supervise.ErrStartLeft), which finishes the row, and a
+// refusal by the issue's pod (runtime.ErrAwaitsPodUpdate), which the row waits on.
+func retryAnsweredBelow(err error) bool {
+	return errors.Is(err, supervise.ErrStartLeft) || errors.Is(err, runtime.ErrAwaitsPodUpdate)
 }
 
 // heldStartRefused finishes a start row whose retry the machine refused for a claim held for
@@ -3627,14 +3636,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// be a later run's and its tree may linger, so it is fenced on the open check — the instance the
 	// row names — its look and the look's id (checkLookHolds) where every other row is fenced on the
 	// generation, the phase and the entry (startFenceOf), and logs the fence it failed. So are the
-	// two starts of the retro Legion runs after a close (INFRA-5602): the start of the retro's agent
+	// two starts of the retro Legion runs after a close: the start of the retro's agent
 	// (RetroRun), its task's or the wake of the agent the idle release released, is fenced on the
 	// run's open retro and its agent (retroHolds), and the wake of a tree root's architect for a
 	// finding that retro publishes (RetroWake) on the tree's open retros (retroWakeHolds).
 	var check *record.ProductionCheck
-	// roleRow is the role's phases row of a step's start (stepStart), read once, by the entry fence
-	// (startFenceOf); the design gate's fence of a first phase reads its move from the same row
-	// (firstPhaseStart). A start the fence does not read it for keeps the zero row.
+	// roleRow is the role's phases row of a step's start (stepStart), as startFenceOf answers it,
+	// read once, by the entry fence; the design gate's fence of a first phase reads its move from
+	// the same row (firstPhaseStart). A start the fence does not read it for keeps the zero row.
 	var roleRow record.PhaseRow
 	// A claim no start has run against, of an issue that no longer stands in the workflow, is
 	// retired here, before the fences below finish that start's retry and every later start of the
@@ -3670,10 +3679,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if payload.Op == "retire_task" && payload.Generation == issue.Generation {
 			return r.retireStoppedTask(ctx, row, payload, issue, token)
 		}
-		fence, err := startFenceOf(issue, payload, func() (record.PhaseRow, error) {
-			var err error
-			roleRow, err = r.phaseRow(ctx, row.Issue, payload.Role)
-			return roleRow, err
+		var fence startFence
+		fence, roleRow, err = startFenceOf(issue, payload, func() (record.PhaseRow, error) {
+			return r.phaseRow(ctx, row.Issue, payload.Role)
 		})
 		if err != nil {
 			return err
@@ -4086,9 +4094,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			again := startRetry(token, payload, work)
 			again.OneAttemptLeft = payload.CheckLook > 0
 			if err := machine.Handle(ctx, again); err != nil {
-				// A step the issue left (supervise.ErrStartLeft) and a refusal by the issue's pod
-				// (runtime.ErrAwaitsPodUpdate) are answered below, the refusal as a wait.
-				if !errors.Is(err, supervise.ErrStartLeft) && !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+				if !retryAnsweredBelow(err) {
 					return r.retryRefused(ctx, row, issue, payload, machine, err, "retry claim")
 				}
 				brought = fmt.Errorf("retry claim %s: %w", token, err)
@@ -4110,7 +4116,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 			}
 			if err := machine.Handle(ctx, retry); err != nil {
-				if !errors.Is(err, supervise.ErrStartLeft) && !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+				if !retryAnsweredBelow(err) {
 					return r.retryRefused(ctx, row, issue, payload, machine, err, "launch again the agent of retired claim")
 				}
 				brought = fmt.Errorf("relaunch retired claim %s: %w", token, err)
@@ -4120,14 +4126,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// its release replaces it (runtime.ErrAwaitsPodUpdate) started nothing and charged nothing:
 		// where the pod lacks the claim's slot or its step's role, the claim waits for the pod's
 		// round, tried again every minute (runtime.AwaitsPodUpdate, supervise's
-		// startWaitsForPodRound); where the launcher of its slot was built before the credential
-		// wait or before role-init by the start's role, the claim is left suspended and running
-		// nothing (runtime.PodRefusal, supervise's podRefused), and a try while that pod stands
-		// launches and writes nothing (podStillRefuses). The row waits for the pod as a start the pod
-		// lacks a name of waits (podWaitPrefix), so the idle view counts it as no delivery and the
-		// release rules may take the pod, and it tries again on its backoff until another pod stands.
-		// Why such a start's end queues no other start of the claim without end is startRowEnded's to
-		// say.
+		// startWaitsForPodRound); where it refused the launch with runtime.PodRefusal, the claim is
+		// left suspended and running nothing (supervise's podRefused), and a try while that pod
+		// stands launches and writes nothing (podStillRefuses). The row waits for the pod as a start
+		// the pod lacks a name of waits (podWaitPrefix), so the idle view counts it as no delivery
+		// and the release rules may take the pod, and it tries again on its backoff until another
+		// pod stands. Why such a start's end queues no other start of the claim without end is
+		// startRowEnded's to say.
 		if errors.Is(brought, runtime.ErrAwaitsPodUpdate) {
 			pod := refusingPod(brought)
 			const made = "before this start could run in it"
@@ -6253,9 +6258,8 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 
 // podWait is the wait of a start of role, whose claim runs in slot, on pod, issue's live pod made
 // as made says, by the start's own fence: a slot or role the pod lacks (roleWaitsForItsPod), or a
-// launcher before the credential wait or before role-init by the start's role
-// (reroleWaitsForCredential). It is a wait (wait.ErrWaiting) and runtime.ErrAwaitsPodUpdate, and
-// its text begins as podWaitPrefix tells it.
+// launcher runtime.DriftCredentialWait names (reroleWaitsForCredential). It is a wait
+// (wait.ErrWaiting) and runtime.ErrAwaitsPodUpdate, and its text begins as podWaitPrefix tells it.
 func (r *outbox) podWait(ctx context.Context, row record.OutboxRow, issue string, slot claim.Agent, role claim.Role, pod, made string) error {
 	prefix := r.podWaitPrefix(ctx, row, issue, slot, role, pod, made)
 	return wait.Errorf("%s%s of %s, in the pod %s built %s: %w", prefix, role, issue, pod, made, runtime.ErrAwaitsPodUpdate)
@@ -6266,12 +6270,11 @@ func (r *outbox) podWait(ctx context.Context, row record.OutboxRow, issue string
 // told of the wait, as the row records it was or as this try tells it now, and
 // pods.StartWaitsForPodPrefix otherwise. It is the one telling of every wait of a start on its pod
 // by the start's own fence: the pod lacks the slot or the role the start needs (roleWaitsForItsPod,
-// runtime.DriftRoles), the start gives its claim another role in a slot whose launcher was built
-// before the credential wait or before role-init by the start's role (reroleWaitsForCredential,
-// runtime.DriftCredentialWait), or the pod
-// refused the launch of the start's claim (runtime.ErrAwaitsPodUpdate, the outbox's supervise
-// start). A claim the pod refused keeps that pod as the one its launch waits on
-// (supervise.Claim.AwaitsPod), so for that wait the walk owns the pod while the refusal stands.
+// runtime.DriftRoles), the start gives its claim another role in a slot whose launcher is one
+// runtime.DriftCredentialWait names (reroleWaitsForCredential), or the pod refused the launch of
+// the start's claim (runtime.ErrAwaitsPodUpdate, the outbox's supervise start). A claim the pod
+// refused keeps that pod as the one its launch waits on (supervise.Claim.AwaitsPod), so for that
+// wait the walk owns the pod while the refusal stands.
 //
 // Whether the walk owns the issue's pod is one answer, walkOwnsPod. Where the walk owns the pod,
 // the walk decides what becomes of the wait, so the fence tells nothing: no notice of the fence
@@ -6325,11 +6328,10 @@ func podMade(lack runtime.PodLack, slot claim.Agent, role claim.Role) string {
 
 // podlessWaitNotice is what the controller is told of the wait of a start of role on pod, issue's
 // pod made as made says, by the start's own fence (podWaitPrefix), and nil where nothing is told.
-// The rule is one for each wait a start makes on its pod: a slot or role the pod lacks, a
-// launcher before the credential wait or before role-init by the start's role, and a launch the pod
-// refused. The issue's claims are read as
-// the walk groups them
-// (podUpdateGroups), with the hold a project's pause has on the pod (store.Store.PausePodHoldOf),
+// The rule is one for each wait a start makes on its pod: a slot or role the pod lacks, a launcher
+// runtime.DriftCredentialWait names, and a launch the pod refused. The issue's claims are read as
+// the walk groups them (podUpdateGroups), with the hold a project's pause has on the pod
+// (store.Store.PausePodHoldOf),
 // and whether that hold holds the pod is read by the walk's own rule (podHolds.held, through
 // podHolds.lacked): a hold that stands over a pod that nothing needs any more (the store's
 // unusedPausePod), or that only roles the pod was built without still need (store's
@@ -6410,29 +6412,12 @@ func (r *outbox) podlessDeclineHold(issue, pod string, claims []supervise.Claim,
 // pods.StartWaitsForPodPrefix, so an operator reads the row as every other such wait.
 const startWaitToldPrefix = pods.StartWaitsForPodPrefix + "the controller is told: "
 
-// refusingPod is the uid of the pod that a refusal of a launch by its issue's pod names
-// (runtime.ErrAwaitsPodUpdate): a wait for the pod's round names it by the locator the launch's
-// process in it would have had (runtime.AwaitingPodRound, which runtime.AwaitsPodUpdate is), and a
-// refusal with no such wait by its uid (runtime.PodRefusal); "" for neither.
-func refusingPod(err error) string {
-	var round *runtime.AwaitingPodRound
-	if errors.As(err, &round) {
-		return podOf(&round.Pod)
-	}
-	var refusal runtime.PodRefusal
-	if errors.As(err, &refusal) {
-		return refusal.Pod
-	}
-	return ""
-}
-
 // podWaitWithNoReleaseWords is what the controller is told of a start of role that waits for the
 // pod of issue under a deployment with no idle release: the pod, the waiting role, how it was
 // made (made: what it was built without, runtime.PodLacks' answer in podMade's words, naming the
-// slot of the claim's agent where that is what it lacks, or that it was built before its launchers
-// waited for a new role's credential and readied a child by its start's role), what is true now,
-// and that the pod's disk can hold work a
-// role did not push. It tells nobody to take the pod away.
+// slot of the claim's agent where that is what it lacks, or launchersWaitedForCredential's words),
+// what is true now, and that the pod's disk can hold work a role did not push. It tells nobody to
+// take the pod away.
 func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string) string {
 	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s, and no role runs in that pod now. "+
 		"The idle release of this deployment is off (idle_minutes: 0), so the daemon keeps that pod. The start of %s waits until an operator acts. "+
@@ -6489,7 +6474,7 @@ func (r *outbox) enqueueNotice(ctx context.Context, issue string, notice record.
 // without acting, logged with why (record.WhyLookDoesNotHold, the reason record.LookHolds rejects
 // it for). The judgment is lookEnded's, which the readying of the claim for the start reads again
 // under the machine's lock (lookStands). The line names the look by its number, and never the id or
-// the task (R3 of dispatch://INFRA-3518).
+// the task.
 func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (*record.ProductionCheck, error) {
 	check, err := r.productionCheck(ctx, row.Issue)
 	if err != nil {

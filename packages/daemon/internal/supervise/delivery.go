@@ -465,13 +465,12 @@ type sentences struct{ abandoned, ended, role bool }
 func (d Delivery) message(c Claim) (string, sentences) {
 	text, carried := d.Task, sentences{}
 	relaunch := d.Relaunch()
-	switch {
-	case relaunch && c.EndedWork.Tells():
+	// roleOnly is the daemon's own delivery of a claim whose let-go's record no longer tells and
+	// whose role change does: it says the role change alone, and that sentence, put in front below,
+	// is the whole of the prompt.
+	roleOnly := relaunch && !c.EndedWork.Tells() && c.RoleChange.Tells()
+	if relaunch && c.EndedWork.Tells() {
 		text, carried.ended = RelaunchSentence(c.EndedWork), true
-	case relaunch && c.RoleChange.Tells():
-		// The daemon's own delivery of a claim whose let-go's record no longer tells says the role
-		// change alone: its sentence, put in front below, is the whole of the prompt.
-		text = ""
 	}
 	if !relaunch && !d.RoundNamed && c.Role == claim.RoleReviewer {
 		text += reviewround.Sentences("", 0)
@@ -507,8 +506,7 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	if d.ProviderErrorNote != "" {
 		prefix += d.ProviderErrorNote + "\n\n"
 	}
-	if relaunch && text == "" {
-		// The daemon's own delivery that tells the role change alone ends with its sentence.
+	if roleOnly {
 		return strings.TrimSuffix(prefix, "\n\n"), carried
 	}
 	return prefix + text, carried
@@ -1848,14 +1846,15 @@ func (m *Machine) retireEndedLook(ctx context.Context) (retired bool, err error)
 }
 
 // relaunchAfterDrop gives a claim that one of sendPending's drops left holding nothing the
-// daemon's own delivery of its record of the last let-go (queueRelaunch), when that record still
-// tells, and sends it. The ready queues that delivery only for a claim that holds nothing when it
-// is ready (finishReady), before the send that ready makes; a held task that send then drops —
-// its phase gone, an older daemon's ask of an update round, a task queued for news of the
-// approved design alone with nothing left to say (currentNews), or a root architect's held task
-// left naming nothing (currentRootTask) — leaves the claim holding nothing, and the sentence
-// would wait for whatever task came next. The retirement of the task of a phase the workflow
-// stopped (RetireStoppedTask) leaves the claim the same way, and ends the same way.
+// daemon's own delivery of its record of the last let-go, or of the other role it took
+// (RoleChange), when either record still tells (queueRelaunch), and sends it. The ready queues
+// that delivery only for a claim that holds nothing when it is ready (finishReady), before the
+// send that ready makes; a held task that send then drops — its phase gone, an older daemon's ask
+// of an update round, a task queued for news of the approved design alone with nothing left to say
+// (currentNews), or a root architect's held task left naming nothing (currentRootTask) — leaves
+// the claim holding nothing, and the sentence would wait for whatever task came next. The
+// retirement of the task of a phase the workflow stopped (RetireStoppedTask) leaves the claim the
+// same way, and ends the same way.
 //
 // It runs after the drop's retirement and after the answer to the question a restart armed for
 // the dropped delivery (answerAskFirstAfterDrop), which asks only of a claim holding nothing, so
@@ -1863,8 +1862,8 @@ func (m *Machine) retireEndedLook(ctx context.Context) (retired bool, err error)
 // here recurses without end. queue sends nothing for a claim that holds no delivery, and the send
 // below drops nothing it queues: the delivery has no phase, no round, no run and no news, so
 // neither the phase check, the round's drops nor the read of its news drops it, it asks no root
-// (asksRoot), and it is queued only while its record tells, so it is not spent either. A record
-// that does not tell queues nothing, and the send then finds nothing to send.
+// (asksRoot), and it is queued only while one of its records tells, so it is not spent either.
+// Records that do not tell queue nothing, and the send then finds nothing to send.
 //
 // One order costs a turn and loses nothing. A newer task that queue refuses because the claim
 // holds an untaken task runs sendPending first (queue), and when that send drops the held task

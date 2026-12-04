@@ -13,13 +13,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
+// refusedByPod is the Sandbox runtime's refusal of the harness claim's launch into pod, issue's
+// pod, whose launcher of the claim's slot was built before the credential wait
+// (runtime.PodRefusal): it names the pod by uid and by the locator a process of the claim in it
+// would have had, as the runtime's relaunch names it.
+func refusedByPod(issue, pod string) runtime.PodRefusal {
+	return runtime.PodRefusal{Pod: pod, Locator: podProcess(pod, 1),
+		Reason: "launch " + string(testToken) + ": the pod " + pod + " of " + issue + " was built before its launchers waited for a start's credential"}
+}
+
 // A launch the runtime refuses because the claim's issue pod cannot run it until that pod's update
-// round or its release replaces it, naming the pod alone (runtime.PodRefusal: the launcher of the
-// claim's slot was built before the credential wait or before role-init by the start's role), is
-// charged nothing and leaves the claim suspended by the daemon, running nothing, so no live claim
-// keeps either release rule off the pod. The claim is the only claim of its pod here. The issue
-// and the controller are told at the refusal, naming the pod; whether a start of the claim is
-// queued is the daemon's to read from its outbox (workflow's podRefusedLaunch). While that pod is still the issue's pod, each resume is
+// round or its release replaces it (runtime.PodRefusal) is charged nothing and leaves the claim
+// suspended by the daemon, running nothing, so no live claim keeps either release rule off the
+// pod. The claim is the only claim of its pod here. The issue and the controller are told at the
+// refusal, naming the pod; whether a start of the claim is queued is the daemon's to read from its
+// outbox (workflow's podRefusedLaunch). While that pod is still the issue's pod, each resume is
 // refused again with no launch and no write of the claim, so the pod comes to be quiet, and the
 // telling comes again only after an hour. Once another pod stands, the next resume launches the
 // claim.
@@ -33,7 +41,7 @@ func TestALaunchItsPodRefusesLeavesTheClaimSuspendedUntilAnotherPodStands(t *tes
 	h.restart()
 	issue := h.claim().Issue
 	h.rt.ScriptIssuePod(issue, "pod-1")
-	refusal := runtime.PodRefusal{Pod: "pod-1", Reason: "launch " + string(testToken) + ": the pod pod-1 of " + issue + " was built before its launchers waited for a start's credential"}
+	refusal := refusedByPod(issue, "pod-1")
 	h.rt.ScriptSpawn(fake.SpawnResult{Err: refusal})
 
 	if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
@@ -92,7 +100,7 @@ func TestAResumeWhileTheRuntimeCannotReadTheIssuesPodIsRefusedAsWhileThePodStand
 	h.restart()
 	issue := h.claim().Issue
 	h.rt.ScriptIssuePod(issue, "pod-1")
-	refusal := runtime.PodRefusal{Pod: "pod-1", Reason: "launch " + string(testToken) + ": the pod pod-1 of " + issue + " was built before its launchers waited for a start's credential"}
+	refusal := refusedByPod(issue, "pod-1")
 	h.rt.ScriptSpawn(fake.SpawnResult{Err: refusal})
 	if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 		t.Fatalf("the spawn answered %v, want the runtime's refusal", err)
@@ -138,7 +146,7 @@ func TestEachUnrecordedRefusalFactKeepsItsOwnMarkUntilItsRefusalGoes(t *testing.
 	h := newHarness(t)
 	issue := h.claim().Issue
 	h.rt.ScriptIssuePod(issue, "pod-1")
-	h.rt.ScriptSpawn(fake.SpawnResult{Err: runtime.PodRefusal{Pod: "pod-1", Reason: "launch " + string(testToken) + ": the pod pod-1 of " + issue + " was built before its launchers waited for a start's credential"}})
+	h.rt.ScriptSpawn(fake.SpawnResult{Err: refusedByPod(issue, "pod-1")})
 	if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 		t.Fatalf("the spawn answered %v, want the runtime's refusal", err)
 	}
@@ -242,54 +250,37 @@ func TestARuleResumeOfARefusedClaimWaitsForItsPodWhateverItsSession(t *testing.T
 // project pause's hold that only this claim keeps as unused (internal/daemon's podHolds.awaited);
 // without it, such a hold would keep the pod for a claim the pod refuses, and no round would come.
 // A resume refused while the pod stands keeps the wait, and the launch once another pod stands
-// ends it. A refusal that names the pod by uid alone keeps no wait: there is no locator to
-// replace the pod through.
+// ends it.
 func TestALaunchItsPodRefusedWaitsOnThatPodUntilAnotherPodStands(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		locator runtime.Locator
-	}{
-		{name: "a refusal that names the pod's locator", locator: podProcess("pod-1", 1)},
-		{name: "a refusal that names the pod by uid alone"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t)
-			issue := h.claim().Issue
-			h.rt.ScriptIssuePod(issue, "pod-1")
-			h.rt.ScriptSpawn(fake.SpawnResult{Err: runtime.PodRefusal{Pod: "pod-1", Locator: tc.locator,
-				Reason: "launch " + string(testToken) + ": the pod pod-1 of " + issue + " was built before its launchers waited for a start's credential"}})
-			refusedAt := h.clock.Now()
-			if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
-				t.Fatalf("the spawn answered %v, want the runtime's refusal, which is runtime.ErrAwaitsPodUpdate", err)
-			}
-			pod, since := h.m.AwaitsPod()
-			if tc.locator.Sandbox == nil {
-				if pod != nil {
-					t.Fatalf("after a refusal with no locator the claim waits on %+v, want no wait", pod)
-				}
-				return
-			}
-			if c := h.claim(); c.State != StateSuspended || c.Locator != nil || pod == nil || !reflect.DeepEqual(*pod, tc.locator) || !since.Equal(refusedAt) {
-				t.Fatalf("after the refusal the claim is %s at %+v, published waiting on %+v since %s; want it suspended with no process, waiting on %+v since the refusal at %s",
-					c.State, c.Locator, pod, since, tc.locator, refusedAt)
-			}
+	h := newHarness(t)
+	issue := h.claim().Issue
+	h.rt.ScriptIssuePod(issue, "pod-1")
+	refusal := refusedByPod(issue, "pod-1")
+	h.rt.ScriptSpawn(fake.SpawnResult{Err: refusal})
+	refusedAt := h.clock.Now()
+	if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+		t.Fatalf("the spawn answered %v, want the runtime's refusal, which is runtime.ErrAwaitsPodUpdate", err)
+	}
+	pod, since := h.m.AwaitsPod()
+	if c := h.claim(); c.State != StateSuspended || c.Locator != nil || pod == nil || !reflect.DeepEqual(*pod, refusal.Locator) || !since.Equal(refusedAt) {
+		t.Fatalf("after the refusal the claim is %s at %+v, published waiting on %+v since %s; want it suspended with no process, waiting on %+v since the refusal at %s",
+			c.State, c.Locator, pod, since, refusal.Locator, refusedAt)
+	}
 
-			h.advance(testProbe)
-			if err := h.handle(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's step"}); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
-				t.Fatalf("a resume while pod-1 stands answered %v, want a refusal that is runtime.ErrAwaitsPodUpdate", err)
-			}
-			if pod, kept := h.m.AwaitsPod(); pod == nil || !reflect.DeepEqual(*pod, tc.locator) || !kept.Equal(refusedAt) {
-				t.Fatalf("a resume while pod-1 stands left the claim waiting on %+v since %s, want the same wait", pod, kept)
-			}
+	h.advance(testProbe)
+	if err := h.handle(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's step"}); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+		t.Fatalf("a resume while pod-1 stands answered %v, want a refusal that is runtime.ErrAwaitsPodUpdate", err)
+	}
+	if pod, kept := h.m.AwaitsPod(); pod == nil || !reflect.DeepEqual(*pod, refusal.Locator) || !kept.Equal(refusedAt) {
+		t.Fatalf("a resume while pod-1 stands left the claim waiting on %+v since %s, want the same wait", pod, kept)
+	}
 
-			h.rt.ScriptIssuePod(issue, "pod-2")
-			h.rt.ScriptSpawn(fake.SpawnResult{Locator: podProcess("pod-2", 2)})
-			if err := h.handle(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's step"}); err != nil {
-				t.Fatalf("the resume once pod-2 stands = %v, want the claim launched", err)
-			}
-			if pod, _ := h.m.AwaitsPod(); pod != nil || h.claim().Locator == nil {
-				t.Fatalf("after the launch once pod-2 stands the claim records %+v and waits on %+v, want a process and no wait", h.claim().Locator, pod)
-			}
-		})
+	h.rt.ScriptIssuePod(issue, "pod-2")
+	h.rt.ScriptSpawn(fake.SpawnResult{Locator: podProcess("pod-2", 2)})
+	if err := h.handle(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's step"}); err != nil {
+		t.Fatalf("the resume once pod-2 stands = %v, want the claim launched", err)
+	}
+	if pod, _ := h.m.AwaitsPod(); pod != nil || h.claim().Locator == nil {
+		t.Fatalf("after the launch once pod-2 stands the claim records %+v and waits on %+v, want a process and no wait", h.claim().Locator, pod)
 	}
 }

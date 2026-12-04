@@ -6,8 +6,8 @@
 // Key layout. session.<session_id> holds the entry, and two index keys hold the same entry JSON:
 // issue.<ISSUE>.<session_id> and role.<role_token>.<session_id>, the role token being the claim
 // token of the session's agent, which names the agent and not the role its step is on.
-// project.<legion_project> is the daemon's answering record (Project, INFRA-204), which no agent
-// read reaches: every one is a session key or an issue or role token prefix. A write claims the
+// project.<legion_project> is the daemon's answering record (Project), which no agent read
+// reaches: every one is a session key or an issue or role token prefix. A write claims the
 // session key first, by compare-and-swap, and writes the index keys after it, so a session two
 // writes race for is listed under the winner's issue alone. Nothing is ever deleted, so a closed
 // issue's agents keep their entries and no read replays delete markers.
@@ -162,16 +162,9 @@ func ValidateRoleToken(token string) error {
 	return nil
 }
 
-// RoleToken is the claim token of the agent named agent on issue under the Legion project token
-// project, legion-<legion_project>-<issue lower-cased>-<agent>: the role token every entry of that
-// agent's sessions carries. The agent's name is the role of its first step.
-func RoleToken(project, issue, agent string) string {
-	return "legion-" + project + "-" + strings.ToLower(issue) + "-" + agent
-}
-
 // RoleTokenParts reads a role token, the claim token of an agent of an issue, back to the Legion
-// project token and the issue key RoleToken built it from (legionclaim.CutClaimToken). A token
-// ValidateRoleToken refuses reads as neither.
+// project token and the issue key it names (legionclaim.CutClaimToken). A token ValidateRoleToken
+// refuses reads as neither.
 func RoleTokenParts(token string) (project, issue string) {
 	if ValidateRoleToken(token) != nil {
 		return "", ""

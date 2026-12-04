@@ -286,11 +286,10 @@ func (d *launchers) resumesBySession(token claim.Token, podUID string) bool {
 // whether its hello said both that it starts a child only once the slot's gh files hold the start's
 // credential (launcherSession.credentialWait) and that its role-init readies a child by the start's
 // role (launcherSession.startRoleInit), and whether such a launcher is connected at all. A launcher
-// that lacks either member cannot start the slot's claim in another role, as the App the slot's gh
-// files held or in the workspace of the slot's role. Where none is connected, as for every slot
-// right after a daemon restart, though a pod the release before built may still stand, neither
-// answer can be read: the caller reads it as unread (runtime.ErrSlotLauncherUnread), and the launch
-// itself reaches the launcher and reads its hello.
+// that lacks either member is one runtime.DriftCredentialWait names. Where none is connected, as
+// for every slot right after a daemon restart, though a pod the release before built may still
+// stand, neither answer can be read: the caller reads it as unread (runtime.ErrSlotLauncherUnread),
+// and the launch itself reaches the launcher and reads its hello.
 func (d *launchers) credentialWaits(token claim.Token) (pod string, waits, connected bool) {
 	d.mu.Lock()
 	session := d.sessions[token]

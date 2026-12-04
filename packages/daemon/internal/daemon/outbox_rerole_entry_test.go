@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -38,10 +37,9 @@ func TestAReroledClaimIsOwedTheNewRolesEntryUntilItsStartQueuesTheTask(t *testin
 	putPhaseRow(t, pool, runner.records, record.PhaseRow{Issue: issueKey, Role: claim.RoleTester, Claim: keyed, StepTask: "t", StepPlace: 2, Entry: 1})
 	st := runner.trees.(*store.Store)
 	sup.deps.Store, sup.store = st, st
-	machine := readyKeyedClaim(t, sup, keyed, claim.RoleImplementer, "ses-a", "/tmp/a.jsonl")
-	// The worker's own connection: the implementer's task reaches its agent, a turn of that task
-	// confirms it, and the turn's end retires it served.
-	sup.deps.Conns.(*fake.Conns).Register(keyed, fake.NewConn())
+	// The worker's own connection (launchedClaimAs): the implementer's task reaches its agent, a
+	// turn of that task confirms it, and the turn's end retires it served.
+	machine := launchedClaimAs(t, sup, issueKey, issueKey, claim.RoleImplementer, "ses-a", keyed)
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: keyed, Task: "Implement it.", ID: "outbox:70", Row: 70,
 		Phase: phase.Implementing, Generation: 1, Entry: 1}); err != nil {
 		t.Fatalf("hand the implementer its entry 1: %v", err)

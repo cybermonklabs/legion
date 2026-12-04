@@ -15,8 +15,8 @@ import (
 // A launcher's hello says whether it waits for a start's credential and whether its role-init
 // readies a child by the start's role, and the runtime answers both for the slot by the slot's
 // claim token (SlotWaitsForCredential, launchers.credentialWaits): a launcher that lacks either
-// member, of an image before the credential wait or before that role-init, answers its pod's uid
-// and false, which a re-role into its slot waits out; a launcher that said both answers true; and a
+// member, one runtime.DriftCredentialWait names, answers its pod's uid and false, which a re-role
+// into its slot waits out; a launcher that said both answers true; and a
 // slot with no launcher connected, as every slot is right after a daemon restart, or one whose
 // connection closed, is unread (runtime.ErrSlotLauncherUnread), since what its launcher says cannot
 // be read until one connects. Each member is read on its own: a launcher that said one of them and

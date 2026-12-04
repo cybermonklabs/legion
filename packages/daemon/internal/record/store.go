@@ -5378,9 +5378,9 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 
 // StartsWaitingForPodSince is, for each issue of project, the starts whose row waits because the
 // issue's pod was built without the slot its claim runs in or the role of its step, or because the
-// start gives its claim another role in a slot whose launcher was built before the credential wait
-// or before role-init by the start's role (pods.StartWaitsForPodSQL), one for each role and claim
-// and in the order of its oldest row, each
+// start gives its claim another role in a slot whose launcher is one runtime.DriftCredentialWait
+// names (pods.StartWaitsForPodSQL), one for each role and claim and in the order of its oldest
+// row, each
 // with the claim it acts on (SuperviseRequest.ClaimOf: the claim its row names, else the role's own), the slot that
 // claim runs in (claim.Token.Slot), and when its wait began: the oldest awaits_pod_since of its rows that
 // wait. RetryOutbox writes that column, by the daemon's clock, at the first try of a row that ends in

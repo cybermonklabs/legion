@@ -19,7 +19,7 @@ import (
 func legionAgentEntry(sessionID, issue, role string) legionagents.Entry {
 	return legionagents.Entry{
 		SessionID: sessionID, LegionProject: "infra", Issue: issue, Role: role,
-		RoleToken: legionagents.RoleToken("infra", issue, role), Title: "Legion " + role + " · " + issue,
+		RoleToken: legionRoleToken("infra", issue, role), Title: "Legion " + role + " · " + issue,
 		Harness: "omp", StartedAt: "2026-10-26T03:00:00Z",
 	}
 }

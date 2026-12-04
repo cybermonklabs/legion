@@ -639,9 +639,8 @@ type Claim struct {
 	// launch try was refused because that pod waits for its update round
 	// (runtime.AwaitingPodRound: a pod built before the exchange identity, or before the
 	// deployment defined the claim's role, runtime.AwaitsPodUpdate), or because the pod's launcher
-	// of its slot was built before the credential wait or before role-init by the start's role,
-	// which leaves the claim suspended (runtime.PodRefusal, podRefused), and the claim records no
-	// process (Locator is nil) until a
+	// of its slot is one runtime.DriftCredentialWait names, which leaves the claim suspended
+	// (runtime.PodRefusal, podRefused), and the claim records no process (Locator is nil) until a
 	// later try starts one. It is memory only, as ProcessGone is: Machine.Claim and View report
 	// it, the daemon's pod-update sweep reads it off the machine of each claim that records no
 	// process (Machine.AwaitsPod), and the store never writes or reads it. A daemon restart
@@ -1548,10 +1547,9 @@ type Deps struct {
 	SessionStoreFault func(c Claim, detail string)
 	// PodRefused is told when a launch is refused because the claim's issue pod cannot run it
 	// until that pod's update round or its release replaces it, and the refusal is no wait for the
-	// round (runtime.PodRefusal: the launcher of the claim's slot was built before the credential
-	// wait or before role-init by the start's role), at the first such refusal and hourly while
-	// that pod stands (podRefused): the claim is suspended, charged nothing, and runs nothing until
-	// another pod stands. pod is the refusing pod's uid.
+	// round (runtime.PodRefusal), at the first such refusal and hourly while that pod stands
+	// (podRefused): the claim is suspended, charged nothing, and runs nothing until another pod
+	// stands. pod is the refusing pod's uid.
 	// Whether a start of the claim must be queued so that whatever replaces the pod resumes it is
 	// the daemon's to read from its outbox, not the machine's: the machine cannot tell whether the
 	// outbox start that raised a launch still stands, since a launch the wake pacing held, or a
@@ -2283,22 +2281,14 @@ type Machine struct {
 	// refusedPod is the uid of the issue pod the claim's last launch was refused on because that
 	// pod cannot run it until its update round or its release replaces it (podRefused), and
 	// podRefusedTold when the issue and the controller were last told of it (tellPodRefused).
-	// While that pod is the issue's pod, no launch is tried and nothing of the claim is written
+	// While that pod is the issue's pod, no launch is tried and the claim's state is unchanged
 	// (podStillRefuses). Memory only: a daemon that restarts makes one more refused launch, which
 	// writes the claim once and records the pod again.
 	refusedPod     string
 	podRefusedTold time.Time
-	// unrecorded is each fact of a refused launch of the claim that the store has not taken, by the
-	// fact's event id, with the pod whose refusal it reports (Claim.UnrecordedRefusal shows the
-	// oldest). It is guarded by unrecordedMu and not by mu, so View reads it without waiting on a
-	// decision; but a mark is set under mu too, only while refusedPod names its pod
-	// (RefusalNotRecorded), and each write of refusedPod drops the marks of every other pod under
-	// mu (setRefusedPod), so a mark stands only while the refusal it names does.
-	unrecordedMu sync.Mutex
-	unrecorded   map[string]unrecordedFact
-	// reporting is the pod of each refusal whose report is being tried now
-	// (BeginRefusalReport), under unrecordedMu.
-	reporting map[string]bool
+	// refusalFacts is the record of the daemon's tries of the facts of a refused launch of the
+	// claim, under a lock of its own (refusalFacts says in which order that lock and mu are taken).
+	refusalFacts refusalFacts
 	// podRoundWaiting is whether the retry relaunchLater has armed is one of a start the runtime
 	// refused for want of its pod's update round (startWaitsForPodRound): the wait is logged once,
 	// at the refusal that begins it, and not at each minute's retry of it. letGo clears it, so
@@ -3478,129 +3468,6 @@ func (m *Machine) Claim() Claim {
 	return m.current()
 }
 
-// RefusedPod is the uid of the issue pod the claim's last launch was refused on, for want of that
-// pod's update round or its release (podRefused), and "" where no launch was refused since the one
-// tried last (podStillRefuses drops it once another pod stands). It waits for the decision in
-// flight, as Claim does, so a refusal is read either whole or not yet made: the outbox reads it once
-// a start row of the claim has finished (internal/daemon's startRowEnded), and each try of a fact
-// about the refusal reads it before it applies (internal/daemon's applyRefusalFact). A refusal the
-// row's end does not read is one whose own report reads the outbox after that finish.
-func (m *Machine) RefusedPod() string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.refusedPod
-}
-
-// UnrecordedRefusal is a refused launch's fact the store has not taken (Claim.UnrecordedRefusal):
-// Since is when the first failed try of it failed, Attempts how many tries of it have failed, and
-// Error the last failed try's error, kept as a far side's text is (storetext.FarSideError).
-type UnrecordedRefusal struct {
-	Since    time.Time
-	Attempts int
-	Error    string
-}
-
-// unrecordedFact is one fact of a refused launch the store has not taken (Machine.unrecorded): the
-// pod whose refusal it reports, and the mark the claim shows for it.
-type unrecordedFact struct {
-	pod string
-	UnrecordedRefusal
-}
-
-// RefusalNotRecorded marks the fact id about the refusal of the claim's launch by the issue pod pod
-// as one the store did not take, err being the failed try's error (Claim.UnrecordedRefusal): the
-// fact's first failed try sets when, and each failed try of it counts one more attempt. Each fact
-// has a mark of its own, the refusal's report and each re-check at the end of a start row alike, so
-// a try of one fact that is taken clears that fact's mark alone (RefusalRecorded). Where the
-// machine no longer reports pod's refusal nothing is marked, since that fact will not be applied
-// (internal/daemon's applyRefusalFact). It waits for the decision in flight, as RefusedPod does,
-// so a mark is never set after the refusal it names was dropped (setRefusedPod). It publishes
-// nothing: the claim reads the marks where it is reported (current, View).
-func (m *Machine) RefusalNotRecorded(id, pod string, err error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.refusedPod != pod {
-		return
-	}
-	m.unrecordedMu.Lock()
-	defer m.unrecordedMu.Unlock()
-	mark := unrecordedFact{pod: pod, UnrecordedRefusal: UnrecordedRefusal{Since: m.deps.Clock.Now(), Attempts: 1}}
-	if held, ok := m.unrecorded[id]; ok {
-		mark.Since, mark.Attempts = held.Since, held.Attempts+1
-	}
-	mark.Error = storetext.FarSideError(err.Error())
-	if m.unrecorded == nil {
-		m.unrecorded = map[string]unrecordedFact{}
-	}
-	m.unrecorded[id] = mark
-}
-
-// RefusalRecorded clears the mark of the fact id that RefusalNotRecorded set: a try of that fact
-// was taken, or the fact was dropped because the machine no longer reports the refusal it names.
-// Every other fact keeps its mark.
-func (m *Machine) RefusalRecorded(id string) {
-	m.unrecordedMu.Lock()
-	defer m.unrecordedMu.Unlock()
-	delete(m.unrecorded, id)
-}
-
-// BeginRefusalReport records that a report of pod's refusal of the claim's launch is being tried,
-// and is false where one already is: the daemon then starts no second report of the same refusal,
-// whose tries would each tell the issue and the controller again once the store took them
-// (internal/daemon's podRefused). Its caller ends the record when its tries end (EndRefusalReport).
-func (m *Machine) BeginRefusalReport(pod string) bool {
-	m.unrecordedMu.Lock()
-	defer m.unrecordedMu.Unlock()
-	if m.reporting[pod] {
-		return false
-	}
-	if m.reporting == nil {
-		m.reporting = map[string]bool{}
-	}
-	m.reporting[pod] = true
-	return true
-}
-
-// EndRefusalReport ends the record BeginRefusalReport made: the report of pod's refusal was taken,
-// dropped or stopped, so the next report of it may start.
-func (m *Machine) EndRefusalReport(pod string) {
-	m.unrecordedMu.Lock()
-	defer m.unrecordedMu.Unlock()
-	delete(m.reporting, pod)
-}
-
-// setRefusedPod records pod as the issue pod that refuses the claim's launches, "" for none, and
-// drops the mark of every unrecorded fact about another pod's refusal (Claim.UnrecordedRefusal):
-// such a fact will not be applied, so the claim no longer waits on it. It runs under mu, as every
-// write of refusedPod does.
-func (m *Machine) setRefusedPod(pod string) {
-	m.refusedPod = pod
-	m.unrecordedMu.Lock()
-	defer m.unrecordedMu.Unlock()
-	for id, mark := range m.unrecorded {
-		if mark.pod != pod {
-			delete(m.unrecorded, id)
-		}
-	}
-}
-
-// unrecordedRefusal is a copy of the mark of the oldest fact RefusalNotRecorded marked, the one
-// whose first failed try failed first (the smaller event id between two of one moment), nil while
-// none stands.
-func (m *Machine) unrecordedRefusal() *UnrecordedRefusal {
-	m.unrecordedMu.Lock()
-	defer m.unrecordedMu.Unlock()
-	var oldest *UnrecordedRefusal
-	var oldestID string
-	for id, mark := range m.unrecorded {
-		if oldest == nil || mark.Since.Before(oldest.Since) || (mark.Since.Equal(oldest.Since) && id < oldestID) {
-			held := mark.UnrecordedRefusal
-			oldest, oldestID = &held, id
-		}
-	}
-	return oldest
-}
-
 // View is a copy of the claim as the machine last published it: as its latest decision left it, or
 // as the decision in flight last tried to write it to the store. It never waits, where Claim waits
 // out a decision that holds the machine through its runtime call — a Sandbox relaunch waits minutes
@@ -3612,7 +3479,7 @@ func (m *Machine) View() ClaimView {
 	p := m.view.Load()
 	v := p.ClaimView
 	v.Claim = copyClaim(v.Claim)
-	v.UnrecordedRefusal = m.unrecordedRefusal()
+	v.UnrecordedRefusal = m.refusalFacts.oldest()
 	if p.WakeWaiting != nil {
 		v.WakeWaiting = &WakeWaiting{Kind: p.WakeWaiting.Kind, At: p.due()}
 	}
@@ -3699,7 +3566,7 @@ func (m *Machine) current() Claim {
 	}
 	c.Compacting = m.compacting != nil
 	c.ProcessGone = m.processGone
-	c.UnrecordedRefusal = m.unrecordedRefusal()
+	c.UnrecordedRefusal = m.refusalFacts.oldest()
 	c.AwaitsPod, c.AwaitsPodSince = nil, time.Time{}
 	if awaited := m.awaitsPod; awaited != nil {
 		c.AwaitsPod, c.AwaitsPodSince = cloneLocator(&awaited.pod), awaited.since
@@ -4208,9 +4075,7 @@ func (m *Machine) dropStale(event, fence, got, held string) {
 // (startWaitsForStore), as is one the runtime refused for want of its pod's update round
 // (startWaitsForPodRound): a pod with no exchange identity, or one built without the slot of the
 // claim or the role of its step (runtime.AwaitsPodUpdate). Nor is a launch the runtime refuses
-// because the launcher of the claim's slot was built before the credential wait or before role-init
-// by the start's role (runtime.PodRefusal): it is charged nothing, keeps its refusal as the claim's
-// last start
+// with runtime.PodRefusal: it is charged nothing, keeps its refusal as the claim's last start
 // failure, and leaves the claim suspended for the daemon, no launch of it tried while that pod
 // stands, until a start resumes it once another pod stands (podRefused, podStillRefuses). A
 // launch that fails stops the process it
@@ -4603,15 +4468,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if errors.Is(err, runtime.ErrSessionStore) {
 			return m.startWaitsForStore(starting, err, l.charged, l.exempt)
 		}
-		// A wait for the pod's round is read before the pod's refusal: a pod built without the
-		// claim's slot or its step's role answers both (runtime.AwaitsPodUpdate), and that claim
-		// waits for the round as one refused for the exchange identity does. Only a refusal that
-		// is no such wait (runtime.PodRefusal) suspends the claim.
 		if errors.Is(err, runtime.ErrAwaitingPodRound) {
 			return m.startWaitsForPodRound(starting, err, l.charged, l.exempt, l.waiting)
 		}
-		if errors.Is(err, runtime.ErrAwaitsPodUpdate) {
-			return m.podRefused(starting, err)
+		var refusal runtime.PodRefusal
+		if errors.As(err, &refusal) {
+			return m.podRefused(starting, err, refusal)
 		}
 		var tooLarge *runtime.PromptTooLarge
 		if errors.As(err, &tooLarge) {
@@ -4629,105 +4491,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		// a new one.
 		l.waiting = false
 	}
-}
-
-// podRefusedReport is how often the issue and the controller are told, while the pod a claim's
-// launch was refused on still stands, that the claim cannot start (tellPodRefused).
-const podRefusedReport = time.Hour
-
-// podRefused is a launch the runtime refused because the claim's issue pod cannot run it until
-// that pod's update round or its release replaces it (runtime.ErrAwaitsPodUpdate), with no wait
-// for the round (runtime.ErrAwaitingPodRound): the launcher of the claim's slot was built before
-// the credential wait or before role-init by the start's role (runtime.PodRefusal). Nothing of the
-// claim failed, so nothing is charged. A claim left launching would be live, which keeps both
-// release rules off the pod (workflow's IdleRelease and UnownedPodRelease), and its retries would
-// write it at every try, so the pod would never be quiet. So the process the launch let go is
-// stopped, the claim is suspended as the
-// daemon's, in one write, and the pod the refusal names (runtime.PodRefusal) is remembered: while
-// it stands, no launch is tried and nothing is written (podStillRefuses). The issue and the
-// controller are told at once and hourly after, and the daemon, told, queues a start of the claim
-// wherever its outbox holds none that brings the claim back (workflow's podRefusedLaunch), so that
-// whatever replaces the pod resumes it through the outbox's start. Which way the launch came is no
-// part of that: an outbox start's own launch, whose row then waits for the pod, or one that runs
-// after its start's row has finished — the turn of a launch the wake pacing held, the retry of a
-// launch whose write failed — or one no start raised, the machine's own relaunch or an operator's
-// resume.
-//
-// The refusing pod is also the pod the claim's launch now waits on (Claim.AwaitsPod), from the
-// refusal on, as a launch refused for want of the pod's round keeps its pod
-// (startWaitsForPodRound): the suspension lets go every wait the claim had (letGo), and the
-// refusal's locator (runtime.PodRefusal.Locator) is kept after it, for the end of the decision to
-// publish. The daemon's update round reads it as it reads that other wait: it opens over the pod
-// and replaces it through that locator where no claim records a process there, and it reads a
-// project pause's hold that only such claims keep as unused (internal/daemon's podHolds.awaited).
-// The claim is suspended, so the round passes it over and waits on no answer of it. The wait ends
-// as that other wait does, at a later suspension, retirement or failure, or at a launch's try
-// once another pod stands (launchTries), and also once podStillRefuses finds the pod gone. A
-// refusal with no locator keeps no pod.
-func (m *Machine) podRefused(ctx context.Context, cause error) error {
-	err := errors.Join(cause, m.stopPrevious(ctx))
-	var refusal runtime.PodRefusal
-	if errors.As(cause, &refusal) {
-		m.setRefusedPod(refusal.Pod)
-	}
-	m.logFarSideError(ctx, slog.LevelWarn, "supervise: the claim's pod cannot run this launch until its update round or its release replaces it; the claim is suspended, charged nothing, until another pod stands",
-		err, "generation", m.claim.Generation, "pod", m.refusedPod)
-	m.podRefusedTold = time.Time{}
-	m.tellPodRefused(cause)
-	err = errors.Join(err, m.suspended(ctx, SuspendedByDaemon, nil, stopOwed))
-	if refusal.Locator.Sandbox != nil {
-		m.awaitsPod = &podRoundWait{pod: refusal.Locator, since: m.deps.Clock.Now()}
-	}
-	return err
-}
-
-// podStillRefuses is the fence of every launch and resume of a claim whose last launch was refused
-// on refusedPod (podRefused): while that pod is still the issue's pod (runtime.IssuePodReader), it
-// answers that refusal again (runtime.PodRefusal), before anything of the claim is written,
-// and the issue and the controller are told at most hourly. A runtime that cannot say which pod
-// the issue's Sandbox holds now (read false) has not said that pod is gone, so no answer is read
-// as the pod still standing, as an update round over a pod reads it (runtime.IssuePodReader):
-// forgetting the pod would launch into it at each try, be refused there again, write the claim
-// and tell the issue and the controller every time. Once another pod stands, or none, the record
-// is dropped, with the wait on that pod it kept (Claim.AwaitsPod, podRefused), and the launch goes
-// on, and so it does for a runtime whose processes run in no pod, which reads none.
-func (m *Machine) podStillRefuses() error {
-	if m.refusedPod == "" {
-		return nil
-	}
-	if reader, ok := m.deps.Runtime.(runtime.IssuePodReader); ok {
-		pod, read := reader.IssuePod(m.claim.Issue)
-		if !read {
-			err := runtime.PodRefusal{Pod: m.refusedPod, Reason: fmt.Sprintf("launch %s: the pod %s of %s refused its last launch, and which pod the issue holds now cannot be read",
-				m.claim.Token, m.refusedPod, m.claim.Issue)}
-			m.tellPodRefused(err)
-			return err
-		}
-		if pod == m.refusedPod {
-			err := runtime.PodRefusal{Pod: pod, Reason: fmt.Sprintf("launch %s: the pod %s of %s, which refused its last launch, still stands",
-				m.claim.Token, pod, m.claim.Issue)}
-			m.tellPodRefused(err)
-			return err
-		}
-	}
-	if m.awaitsPod != nil && locatorPod(&m.awaitsPod.pod) == m.refusedPod {
-		m.awaitsPod = nil
-	}
-	m.setRefusedPod("")
-	return nil
-}
-
-// tellPodRefused tells the issue and the controller that the claim cannot start until its pod is
-// replaced (Deps.PodRefused), at the first refusal and at most once an hour after it, as
-// tellStoreFault reports a store fault.
-func (m *Machine) tellPodRefused(cause error) {
-	if m.deps.PodRefused == nil {
-		return
-	}
-	if !m.due(&m.podRefusedTold, podRefusedReport) {
-		return
-	}
-	m.deps.PodRefused(m, m.current(), m.refusedPod, storetext.FarSideError(cause.Error()))
 }
 
 // due is whether a report last told at *last (the zero time for never) is due again now, at most

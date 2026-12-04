@@ -63,7 +63,7 @@ func TestAStartsReroleForAStepTheIssueLeftIsNotMade(t *testing.T) {
 			keyed := mustClaimToken(t, issueKey, claim.RoleImplementer)
 			putPhaseRow(t, pool, runner.records, record.PhaseRow{Issue: issueKey, Role: claim.RoleImplementer, Claim: keyed, StepTask: "t", StepPlace: 1, Entry: 1})
 			putPhaseRow(t, pool, runner.records, record.PhaseRow{Issue: issueKey, Role: claim.RoleTester, Claim: keyed, StepTask: "t", StepPlace: 2, Entry: 2})
-			machine := suspendedKeyedClaim(t, sup, keyed, claim.RoleImplementer, "ses-a", "/tmp/a.jsonl", supervise.SuspendedByDaemon, "its implementer's step ended")
+			machine := suspendedKeyedClaim(t, sup, keyed, claim.RoleImplementer, "ses-a", supervise.SuspendedByDaemon, "its implementer's step ended")
 			if got := machine.Claim().State; got != supervise.StateSuspended {
 				t.Fatalf("key a's claim is %s, want suspended: the case's premise", got)
 			}
@@ -124,7 +124,7 @@ func TestAHeldSuspensionAMoveBackOvertakesCostsOneSuspendAndResume(t *testing.T)
 	keyed := mustClaimToken(t, issueKey, claim.RoleImplementer)
 	putPhaseRow(t, pool, runner.records, record.PhaseRow{Issue: issueKey, Role: claim.RoleImplementer, Claim: keyed, StepTask: "t", StepPlace: 1, Entry: 1})
 	putPhaseRow(t, pool, runner.records, record.PhaseRow{Issue: issueKey, Role: claim.RoleTester, Claim: keyed, StepTask: "t", StepPlace: 2, Entry: 2})
-	machine := readyKeyedClaim(t, sup, keyed, claim.RoleImplementer, "ses-a", "/tmp/a.jsonl")
+	machine := launchedClaimAs(t, sup, issueKey, issueKey, claim.RoleImplementer, "ses-a", keyed)
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: keyed}); err != nil {
 		t.Fatalf("key a's agent's turn: %v", err)
 	}

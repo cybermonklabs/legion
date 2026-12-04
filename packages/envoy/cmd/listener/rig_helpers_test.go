@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -134,4 +135,11 @@ func onStillClock(d *listenerDeps, still *clocktest.Fake) *listenerDeps {
 		d.consumers.clock = still
 	}
 	return d
+}
+
+// legionRoleToken is the claim token of the agent named agent on issue under the Legion project
+// token project, legion-<legion_project>-<issue lower-cased>-<agent>: the role token the daemon
+// writes on every registry entry of that agent's sessions (legionagents.Entry.RoleToken).
+func legionRoleToken(project, issue, agent string) string {
+	return "legion-" + project + "-" + strings.ToLower(issue) + "-" + agent
 }

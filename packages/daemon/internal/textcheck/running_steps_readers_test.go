@@ -83,12 +83,6 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// the refusal of a plan's own hold (record.Issue.WorkerAt).
 	{file: "internal/workflow/engine.go", fn: "Engine.retryOrEscalate"}: {calls: 1, tests: []string{
 		"TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks"}},
-	// The open step of the refused claim's role (OpenRoleSteps: one step of each role, as the
-	// role's one phases row and worker are), whose owed entry is sent again where the claim is
-	// that role's worker.
-	{file: "internal/workflow/engine.go", fn: "Engine.queueRefusedStart"}: {calls: 1, tests: []string{
-		"TestALaunchItsPodRefusedQueuesAStartWhereNoQueuedStartBringsTheClaimBack",
-		"TestARefusedLaunchOfTheRolesWorkerIsSentTheOwedEntryWhateverClaimItsRowNames"}},
 	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}: {calls: 1, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
 	{file: "internal/workflow/engine.go", fn: "Engine.transition"}: {calls: 2, tests: []string{
 		"TestADeploymentRoleOfAnyTypeStartsAndReports", "TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody"}},
@@ -100,6 +94,12 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/workflow/idle.go", fn: "IdleOpenSteps"}:           {calls: 1, tests: []string{"TestTheIdleReleaseTakesNoClaimOfARunningStep"}},
 	{file: "internal/workflow/line.go", fn: "Engine.moveTask"}:         {calls: 2, tests: []string{"TestAMoveOfTheTaskSetsTheRoleOfItsStep"}},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}: {calls: 1, tests: []string{"TestStopTaskHoldsTheIssueAndStopsTheStep"}},
+	// The open step of the refused claim's role (OpenRoleSteps: one step of each role, as the
+	// role's one phases row and worker are), whose owed entry is sent again where the claim is
+	// that role's worker.
+	{file: "internal/workflow/pod_refused.go", fn: "Engine.queueRefusedStart"}: {calls: 1, tests: []string{
+		"TestALaunchItsPodRefusedQueuesAStartWhereNoQueuedStartBringsTheClaimBack",
+		"TestARefusedLaunchOfTheRolesWorkerIsSentTheOwedEntryWhateverClaimItsRowNames"}},
 	{file: "internal/workflow/resume.go", fn: "Engine.suspendedPhaseOwners"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting"}},
 	{file: "internal/workflow/steps.go", fn: "Engine.startAgent"}: {calls: 1, tests: []string{

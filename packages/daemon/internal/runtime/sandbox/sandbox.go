@@ -1058,8 +1058,8 @@ func launcherOf(slot claim.Agent) claim.Role { return claim.Role(slot) }
 func slotOf(role claim.Role) claim.Agent { return claim.Agent(role) }
 
 // readiesOtherWorkspace is whether a role-init that readies a child's workspace by its slot's
-// name, as a launcher of an image before role-init by the start's role does, would ready a start
-// of role in slot with another workspace than that role's, and what the start would then lack.
+// name, as a launcher runtime.DriftCredentialWait names may, would ready a start of role in slot
+// with another workspace than that role's, and what the start would then lack.
 // Such a role-init makes the reviewer's own clone in the slot named for the reviewer and covers
 // the reviews directory in every other slot, so only a reviewer's start in another slot, or
 // another role's start in the reviewer's slot, gets the wrong one.
