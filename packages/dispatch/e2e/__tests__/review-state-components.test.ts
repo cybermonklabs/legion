@@ -1,0 +1,338 @@
+import { describe, expect, test } from "bun:test";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import * as ts from "typescript";
+
+import {
+  type DialogTrigger,
+  dialogTriggers,
+  notReviewedPopups,
+  type ReviewState,
+  scannedRouteStates,
+} from "../review-routes";
+
+/**
+ * R2: each dialog, menu, drawer, picker or disclosure a page draws is a review state of its
+ * entry. The opener rows of the scan read the openers a page draws, but a popup whose opener
+ * carries no mark, or which no seeded page draws, is one they never see. So this reads the class
+ * from the source instead: every file under `web/src` that draws a popup, each of which a state
+ * opens (its `opens`) or `notReviewedPopups` leaves out with a reason, as
+ * `web/src/components/one-definition.test.ts` and `web/src/theme/no-raw-colors.test.ts` hold a
+ * rule over every file of a class.
+ *
+ * A dialog a state opens is held to each of its triggers too (`dialogTriggers`): a button that
+ * opens it carries `aria-haspopup="dialog"`, which the opener rows read, so a second trigger of a
+ * dialog that loses its mark or its state fails here though the first trigger stays covered.
+ */
+
+const WEB_SRC = fileURLToPath(new URL("../../web/src/", import.meta.url));
+
+/** The roles of a popup an attribute `role` names. */
+const POPUP_ROLES: readonly string[] = ["dialog", "alertdialog", "listbox", "menu"];
+
+/** The listbox assistant-ui's composer draws itself, which carries no `role` in our source. */
+const TRIGGER_POPOVER = "ComposerPrimitive.Unstable_TriggerPopover";
+
+/** The marks that make a popup a dialog, which `dialogTriggers` holds to its triggers. */
+const DIALOG_MARKS: readonly string[] = [
+  'role="dialog"',
+  'role="alertdialog"',
+  "aria-modal",
+  "<dialog>",
+  'document.createElement("dialog")',
+];
+
+/** The fewest words a reason takes: one shorter says too little for a reviewer to judge. */
+const REASON_WORDS = 5;
+
+/** Each source file under `dir`, by its path under `web/src`, but tests and their helpers. */
+function sourceFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return entry.name === "__tests__" ? [] : sourceFiles(path);
+    const source = /\.tsx?$/u.test(entry.name) && !/\.test\.tsx?$/u.test(entry.name);
+    return source ? [relative(WEB_SRC, path).split(sep).join("/")] : [];
+  });
+}
+
+/** The syntax tree of `file`, a path under `web/src`; undefined where there is no such file. */
+function parse(file: string): ts.SourceFile | undefined {
+  const path = join(WEB_SRC, file);
+  if (!existsSync(path)) return undefined;
+  const kind = file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  return ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true, kind);
+}
+
+/** The trees of the files the triggers name, each parsed once however many triggers it draws.
+ *  The scan of every file below keeps no tree, so it holds one at a time. */
+const triggerTrees = new Map<string, ts.SourceFile | undefined>();
+
+function syntaxOf(file: string): ts.SourceFile | undefined {
+  if (!triggerTrees.has(file)) triggerTrees.set(file, parse(file));
+  return triggerTrees.get(file);
+}
+
+/** The text of each string literal in `node`, which a `role` whose value is chosen
+ *  (`role={sheet ? "dialog" : undefined}`) holds as well as a plain one. */
+function stringsIn(node: ts.Node | undefined): string[] {
+  if (node === undefined) return [];
+  if (ts.isStringLiteralLike(node)) return [node.text];
+  const found: string[] = [];
+  ts.forEachChild(node, (child) => {
+    found.push(...stringsIn(child));
+  });
+  return found;
+}
+
+/** The popup marks `file` draws: a JSX attribute `role` of a popup role, an `aria-modal`, a
+ *  `<dialog>` element or the composer's trigger popover in a `.tsx` file, and a
+ *  `document.createElement("dialog")` call in a `.ts` file. */
+function popupMarks(file: string, source: ts.SourceFile): ReadonlySet<string> {
+  const jsx = file.endsWith(".tsx");
+  const marks = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    if (jsx && ts.isJsxAttribute(node)) {
+      const name = node.name.getText(source);
+      if (name === "aria-modal") marks.add("aria-modal");
+      if (name === "role") {
+        for (const role of stringsIn(node.initializer)) {
+          if (POPUP_ROLES.includes(role)) marks.add(`role="${role}"`);
+        }
+      }
+    }
+    if (jsx && (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))) {
+      const tag = node.tagName.getText(source);
+      if (tag === "dialog") marks.add("<dialog>");
+      if (tag === TRIGGER_POPOVER) marks.add(TRIGGER_POPOVER);
+    }
+    if (
+      !jsx &&
+      ts.isCallExpression(node) &&
+      node.expression.getText(source) === "document.createElement" &&
+      stringsIn(node.arguments[0]).includes("dialog")
+    ) {
+      marks.add('document.createElement("dialog")');
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return marks;
+}
+
+/** Every file under `web/src` that draws a popup, with what it draws. */
+const popups: ReadonlyMap<string, ReadonlySet<string>> = new Map(
+  sourceFiles(WEB_SRC).flatMap((file) => {
+    const source = parse(file);
+    const marks = source === undefined ? new Set<string>() : popupMarks(file, source);
+    return marks.size === 0 ? [] : [[file, marks] as const];
+  })
+);
+
+/** Each review state, by its `<entry>/<state>` key. */
+const states: ReadonlyMap<string, ReviewState> = new Map(
+  scannedRouteStates.flatMap((item) =>
+    item.state === undefined ? [] : [[item.key, item.state] as const]
+  )
+);
+
+/** Whether `opening` carries the attribute `name` with the literal `value`. */
+function hasLiteralAttribute(
+  opening: ts.JsxOpeningLikeElement,
+  name: string,
+  value: string,
+  source: ts.SourceFile
+): boolean {
+  return opening.attributes.properties.some((property) => {
+    if (!ts.isJsxAttribute(property) || property.name.getText(source) !== name) return false;
+    const { initializer } = property;
+    const literal =
+      initializer !== undefined && ts.isJsxExpression(initializer)
+        ? initializer.expression
+        : initializer;
+    return literal !== undefined && ts.isStringLiteral(literal) && literal.text === value;
+  });
+}
+
+/** The JSX elements of `source` whose opening tag or own text holds `text`: the opening tag of a
+ *  self-closing element, and the opening tag, each text child and each string child of another. */
+function elementsHolding(source: ts.SourceFile, text: string): ts.JsxOpeningLikeElement[] {
+  const holders: ts.JsxOpeningLikeElement[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isJsxSelfClosingElement(node) && node.getText(source).includes(text)) {
+      holders.push(node);
+    }
+    if (ts.isJsxElement(node)) {
+      const own = [
+        node.openingElement.getText(source),
+        ...node.children.flatMap((child) =>
+          ts.isJsxText(child)
+            ? [child.getText(source)]
+            : ts.isJsxExpression(child) &&
+                child.expression !== undefined &&
+                ts.isStringLiteralLike(child.expression)
+              ? [child.expression.text]
+              : []
+        ),
+      ];
+      if (own.some((part) => part.includes(text))) holders.push(node.openingElement);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return holders;
+}
+
+/** What is wrong with the mark of `trigger`, a button or a submit: the one element of its file
+ *  that holds its text carries `aria-haspopup="dialog"`, or is a `PanelTrigger`, whose own button
+ *  carries it. */
+function markComplaints(label: string, trigger: DialogTrigger, source: ts.SourceFile): string[] {
+  const holders = elementsHolding(source, trigger.text);
+  const [element] = holders;
+  if (holders.length !== 1 || element === undefined) {
+    return [
+      `${label}: ${holders.length} JSX elements of ${trigger.file} hold "${trigger.text}" in ` +
+        "their opening tag or text, where one must",
+    ];
+  }
+  const tag = element.tagName.getText(source);
+  if (tag === "PanelTrigger" || hasLiteralAttribute(element, "aria-haspopup", "dialog", source)) {
+    return [];
+  }
+  const line = source.getLineAndCharacterOfPosition(element.getStart(source)).line + 1;
+  return [`${label}: its <${tag}> at line ${line} carries no aria-haspopup="dialog"`];
+}
+
+/** Whether `components/PanelTrigger.tsx` draws its button with `aria-haspopup="dialog"`, which is
+ *  why a `PanelTrigger` element counts as a marked trigger. */
+function panelTriggerMarked(): boolean {
+  const source = syntaxOf("components/PanelTrigger.tsx");
+  if (source === undefined) return false;
+  let marked = false;
+  const visit = (node: ts.Node): void => {
+    const opening = ts.isJsxElement(node)
+      ? node.openingElement
+      : ts.isJsxSelfClosingElement(node)
+        ? node
+        : undefined;
+    if (
+      opening !== undefined &&
+      opening.tagName.getText(source) === "button" &&
+      hasLiteralAttribute(opening, "aria-haspopup", "dialog", source)
+    ) {
+      marked = true;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return marked;
+}
+
+/** What is wrong with the states' `opens` and with `notReviewedPopups`: each popup file is opened
+ *  by a state or left out with a reason, and each name in either is a popup file. */
+function popupComplaints(): string[] {
+  const complaints: string[] = [];
+  const openedBy = new Map<string, string[]>();
+  for (const [key, state] of states) {
+    if (!Array.isArray(state.opens)) {
+      complaints.push(`${key} names no list of the popups it opens (opens)`);
+      continue;
+    }
+    for (const file of state.opens) openedBy.set(file, [...(openedBy.get(file) ?? []), key]);
+  }
+  for (const [file, marks] of popups) {
+    const by = openedBy.get(file);
+    const reason = notReviewedPopups[file];
+    if (by === undefined && reason === undefined) {
+      complaints.push(
+        `${file} draws ${[...marks].join(", ")}, and no state opens it nor does ` +
+          "notReviewedPopups leave it out"
+      );
+    } else if (by !== undefined && reason !== undefined) {
+      complaints.push(`${file} is opened by ${by.join(", ")} and left out by notReviewedPopups`);
+    }
+  }
+  for (const [file, reason] of Object.entries(notReviewedPopups)) {
+    if (!popups.has(file)) {
+      complaints.push(`notReviewedPopups leaves out ${file}, which draws no popup`);
+    } else if (reason.split(/\s+/u).filter((word) => word !== "").length < REASON_WORDS) {
+      complaints.push(`notReviewedPopups leaves out ${file} in under five words: "${reason}"`);
+    }
+  }
+  for (const [file, by] of openedBy) {
+    if (!popups.has(file)) complaints.push(`${by.join(", ")} opens ${file}, which draws no popup`);
+  }
+  return complaints;
+}
+
+/** What is wrong with `dialogTriggers`: each entry's text is in its file, a button or a submit
+ *  carries the mark, each of its states opens its dialog and presses it as its kind allows, an
+ *  entry that is not a pressed button says why, and each dialog a state opens has an entry. */
+function triggerComplaints(): string[] {
+  const complaints = panelTriggerMarked()
+    ? []
+    : [
+        'components/PanelTrigger.tsx draws no button with aria-haspopup="dialog", so a ' +
+          "PanelTrigger is no marked trigger",
+      ];
+  for (const trigger of dialogTriggers) {
+    const label = `the trigger "${trigger.text}" of ${trigger.dialog} in ${trigger.file}`;
+    const pressable = trigger.kind === "button" || trigger.kind === "submit";
+    const source = syntaxOf(trigger.file);
+    if (source === undefined) {
+      complaints.push(`${label}: ${trigger.file} is no file under web/src`);
+    } else if (!source.text.includes(trigger.text)) {
+      complaints.push(`${label}: ${trigger.file} does not hold "${trigger.text}", a stale entry`);
+    } else if (pressable) {
+      complaints.push(...markComplaints(label, trigger, source));
+    }
+    for (const key of trigger.states) {
+      const state = states.get(key);
+      if (state === undefined) {
+        complaints.push(`${label}: names ${key}, which is no state of scannedRouteStates`);
+        continue;
+      }
+      if (!Array.isArray(state.opens) || !state.opens.includes(trigger.dialog)) {
+        complaints.push(`${label}: ${key} does not name ${trigger.dialog} in its opens`);
+      }
+      if (trigger.presses && pressable && state.trigger === undefined) {
+        complaints.push(`${label}: ${key} presses this ${trigger.kind} and names no trigger`);
+      }
+      if (trigger.presses && !pressable && state.trigger !== undefined) {
+        complaints.push(
+          `${label}: ${key} presses this ${trigger.kind}, which carries no mark, and names a trigger`
+        );
+      }
+    }
+    if (!(pressable && trigger.presses) && (trigger.reason ?? "").trim() === "") {
+      complaints.push(`${label}: a ${trigger.kind} that is not a pressed button gives no reason`);
+    }
+  }
+  for (const [dialog, marks] of popups) {
+    if (![...marks].some((mark) => DIALOG_MARKS.includes(mark))) continue;
+    const by = [...states]
+      .filter(([, state]) => Array.isArray(state.opens) && state.opens.includes(dialog))
+      .map(([key]) => key);
+    if (by.length > 0 && !dialogTriggers.some((trigger) => trigger.dialog === dialog)) {
+      complaints.push(
+        `${dialog} is opened by ${by.join(", ")}, and dialogTriggers lists no trigger of it`
+      );
+    }
+  }
+  return complaints;
+}
+
+describe("the popup components the review states open", () => {
+  test("every popup component is opened by a state or left out with a reason", () => {
+    // What decides the read's scope: each of its three reads finds a file, so a read that
+    // matches nothing cannot pass for a source that draws no popup.
+    const marks = new Set([...popups.values()].flatMap((found) => [...found]));
+    expect({
+      createsDialog: marks.has('document.createElement("dialog")'),
+      drawsJsxPopup: [...marks].some((mark) => mark.startsWith("role=") || mark === "aria-modal"),
+      drawsTriggerPopover: marks.has(TRIGGER_POPOVER),
+    }).toEqual({ createsDialog: true, drawsJsxPopup: true, drawsTriggerPopover: true });
+    expect([...popupComplaints(), ...triggerComplaints()]).toEqual([]);
+  });
+});
