@@ -98,6 +98,11 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 
 32. `src/lib-headless.ts`'s markdown writer (`serializeProcessor`) installs `remarkWithoutEmptyTexts` from `./without-empty-texts` after `remarkStringify`, with a comment saying why, so the headless engine writes a link that opens a marked run back as the same words.
 
+33. Markdown table frames (`./table-frame-view`).
+    `src/lib.ts`'s `tableFrame` option (`CreateProofEditorOptions.tableFrame`, typed `TableFrameOptions`) installs `tableFramePlugin(opts.tableFrame)` right after `mermaidCodeBlockPlugin` when given, and `src/lib.ts` re-exports `tableFrameNodeViews` and the types `EditorTableFrame`, `TableFrameHeaderSlot`, `TableFrameNodeViews` and `TableFrameOptions`.
+    `setMarkdown` and `setDocumentJSON` tag their whole-document replacement transactions with `asHostLoad`, and `applyRemoteMarks` runs `applyRemoteMarksMutation` inside `dispatchingHostLoads`, so the frozen-table transaction filter passes host loads and server mark projections.
+    `markOffsets` reads each mark span's top through `shownTop`, so a span in a hidden body row of a frozen table takes the top of its table's frame and returns to its own top once unfrozen.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

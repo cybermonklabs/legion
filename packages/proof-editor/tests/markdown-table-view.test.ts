@@ -1,0 +1,876 @@
+import { expect, test } from "bun:test";
+import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
+import type { EditorView, NodeView } from "@milkdown/kit/prose/view";
+import { comment } from "proof-sdk-upstream/src/editor/plugins/marks";
+import { yUndoPluginKey } from "y-prosemirror";
+import * as Y from "yjs";
+import type { DocumentJSON } from "../src/document-json";
+import { type EditorTableFrame, tableFrameNodeViews } from "../src/lib";
+import { withMarksEditor } from "./marks-editor";
+import { cellPositions, pastePlainText, placeCaret, withDomGlobals } from "./paste";
+
+const TWO_ROW_TABLE = "| Name | Count |\n| :--- | ---: |\n| b | 2 |\n| a | 1 |\n";
+
+const SURROUNDED_TABLE =
+  "Before\n\n| Name | Count |\n| :--- | ---: |\n| alpha | 1 |\n| beta | 2 |\n\nAfter\n";
+
+interface ViewObserver {
+  flush(): void;
+  registerMutation(mutation: MutationRecord, added: Node[]): { from: number; to: number } | null;
+}
+
+interface CustomNodeViewDesc {
+  spec: NodeView;
+}
+
+/** ProseMirror's internal DOMObserver on the view, typed for the boundary assertions. */
+function domObserverOf(view: EditorView): ViewObserver {
+  const observed = view as unknown as { domObserver: ViewObserver };
+  return observed.domObserver;
+}
+
+/** ProseMirror's internal `pmViewDesc` on a node view's outer DOM element. */
+function viewDescOf(element: Element): CustomNodeViewDesc {
+  const described = element as unknown as { pmViewDesc?: CustomNodeViewDesc };
+  if (described.pmViewDesc === undefined) {
+    throw new Error("Expected a ProseMirror ViewDesc on the element");
+  }
+  return described.pmViewDesc;
+}
+
+type TestWindow = Window & {
+  InputEvent: typeof InputEvent;
+  KeyboardEvent: typeof KeyboardEvent;
+  MouseEvent: typeof MouseEvent;
+};
+
+/** The happy-dom window installed by `withDomWindow` / `withMarksEditor`. */
+function testWindow(): TestWindow {
+  const scope = globalThis as unknown as { window: TestWindow };
+  return scope.window;
+}
+
+/** Collects any uncaught error happy-dom reports from a DOM event listener. */
+function captureWindowErrors(): () => unknown[] {
+  const errors: unknown[] = [];
+  const win = testWindow();
+  const onError = (event: Event) => {
+    const errEvent = event as ErrorEvent;
+    errors.push(errEvent.error ?? errEvent.message);
+  };
+  win.addEventListener("error", onError);
+  return () => {
+    win.removeEventListener("error", onError);
+    return errors;
+  };
+}
+
+/** Sends a real keydown from `target` through ProseMirror's own DOM listener on `view.dom`,
+ *  including `eventBelongsToView` (`stopEvent`), `handleDOMEvents` and `handleKeyDown`. */
+function dispatchKeydown(
+  target: EventTarget,
+  init: { key: string; keyCode: number; ctrlKey?: boolean; shiftKey?: boolean }
+): KeyboardEvent {
+  const win = testWindow();
+  const event = new win.KeyboardEvent("keydown", {
+    bubbles: true,
+    cancelable: true,
+    ...init,
+  });
+  withDomGlobals(["KeyboardEvent", "MouseEvent"], () => {
+    target.dispatchEvent(event);
+  });
+  return event;
+}
+
+/** Sends a real pointer/mouse click sequence to a button in a host control slot. */
+function pressControlButton(button: HTMLButtonElement): void {
+  const win = testWindow();
+  withDomGlobals(["KeyboardEvent", "MouseEvent"], () => {
+    button.dispatchEvent(new win.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    button.dispatchEvent(new win.MouseEvent("mouseup", { bubbles: true, cancelable: true }));
+    button.click();
+  });
+}
+
+/** Counts body rows (`table_row`) of the first table in the document. */
+function bodyRowCount(doc: ProseMirrorNode): number {
+  let count = 0;
+  doc.descendants((node) => {
+    if (node.type.name === "table_row") {
+      count += 1;
+      return false;
+    }
+    return true;
+  });
+  return count;
+}
+
+/** Finds the document range `[from, to]` of the first occurrence of `needle`. */
+function findText(doc: ProseMirrorNode, needle: string): { from: number; to: number } {
+  let found: { from: number; to: number } | undefined;
+  doc.descendants((node, pos) => {
+    if (found !== undefined || !node.isText || node.text === undefined) return found === undefined;
+    const at = node.text.indexOf(needle);
+    if (at >= 0) found = { from: pos + at, to: pos + at + needle.length };
+    return found === undefined;
+  });
+  if (found === undefined) throw new Error(`Text ${JSON.stringify(needle)} not found in document`);
+  return found;
+}
+
+/** Builds a projected `<tr>` element holding `cells` for the stand-in host. */
+function projectedRow(doc: Document, cells: readonly string[]): HTMLTableRowElement {
+  const tr = doc.createElement("tr");
+  for (const text of cells) {
+    const td = doc.createElement("td");
+    const p = doc.createElement("p");
+    p.textContent = text;
+    td.append(p);
+    tr.append(td);
+  }
+  return tr;
+}
+
+test("the table frame DOM matches the shared contract", async () => {
+  const markdown = "| Left | Center | Right |\n| :--- | :---: | ---: |\n| a | b | c |\n";
+  let reported: readonly EditorTableFrame[] = [];
+
+  await withMarksEditor(
+    markdown,
+    ({ view }) => {
+      expect(reported).toHaveLength(1);
+      const table = reported[0];
+      expect(table.frame.classList.contains("dispatch-table-frame")).toBe(true);
+      expect(table.frame.hasAttribute("data-markdown-table-frame")).toBe(true);
+      expect(table.frame.getAttribute("data-markdown-table-active")).toBe("false");
+
+      expect(table.bar.classList.contains("dispatch-table-bar")).toBe(true);
+      expect(table.bar.classList.contains("not-prose")).toBe(true);
+      expect(table.bar.hasAttribute("data-markdown-table-bar")).toBe(true);
+      expect(table.bar.getAttribute("contenteditable")).toBe("false");
+
+      expect(table.scrollBox.classList.contains("dispatch-table-scroll")).toBe(true);
+      expect(table.scrollBox.hasAttribute("data-markdown-table-scroll")).toBe(true);
+      expect(table.scrollBox.firstElementChild).toBe(table.table);
+
+      expect(table.table.localName).toBe("table");
+      expect(table.table.classList.contains("dispatch-markdown-table")).toBe(true);
+      const blockId = table.table.getAttribute("data-block-id");
+      expect(blockId).toBeTruthy();
+      expect(table.blockId).toBe(blockId);
+
+      expect(table.colgroup.localName).toBe("colgroup");
+      expect(table.colgroup.hasAttribute("data-markdown-table-colgroup")).toBe(true);
+      expect(table.colgroup.children).toHaveLength(0);
+
+      const content = table.table.querySelector("tbody[data-markdown-table-content]");
+      expect(content).not.toBeNull();
+      expect(content?.children).toHaveLength(2);
+
+      expect(table.projected.localName).toBe("tbody");
+      expect(table.projected.classList.contains("dispatch-table-projected")).toBe(true);
+      expect(table.projected.hasAttribute("data-markdown-table-projected")).toBe(true);
+      expect(table.projected.getAttribute("contenteditable")).toBe("false");
+      expect(table.projected.hidden).toBe(true);
+      expect(table.projected.children).toHaveLength(0);
+
+      expect(table.headers).toHaveLength(3);
+      expect(
+        table.headers.map((header) => header.cell.getAttribute("data-proof-text-align"))
+      ).toEqual(["left", "center", "right"]);
+      for (const header of table.headers) {
+        expect(header.cell.localName).toBe("th");
+        expect(header.cell.hasAttribute("data-markdown-table-header")).toBe(true);
+        const inner = header.cell.querySelector<HTMLElement>(".dispatch-table-header-inner");
+        const text = inner?.querySelector("[data-markdown-table-header-text]");
+        expect(text?.classList.contains("dispatch-table-header-text")).toBe(true);
+        expect(text?.querySelector("p")).not.toBeNull();
+        expect(header.controls.parentElement).toBe(inner);
+        expect(header.controls.getAttribute("contenteditable")).toBe("false");
+        expect(header.controls.hasAttribute("data-markdown-table-header-controls")).toBe(true);
+        expect(header.resize.parentElement).toBe(header.cell);
+        expect(header.resize.getAttribute("contenteditable")).toBe("false");
+        expect(header.resize.hasAttribute("data-markdown-table-header-resize")).toBe(true);
+      }
+
+      // Body cells keep ProseMirror's default view (direct `<p>`, no frame header slots).
+      const bodyCells = content?.querySelectorAll("td") ?? [];
+      expect(bodyCells).toHaveLength(3);
+      for (const cell of bodyCells) {
+        expect(cell.firstElementChild?.localName).toBe("p");
+        expect(cell.querySelector("[data-markdown-table-header-controls]")).toBeNull();
+      }
+      expect(view.dom.contains(table.frame)).toBe(true);
+    },
+    { tableFrame: { onTablesChange: (tables) => (reported = tables) } }
+  );
+
+  // Without `tableFrame`, tables keep ProseMirror's default view and draw no frame.
+  await withMarksEditor(markdown, ({ view }) => {
+    expect(view.dom.querySelector("[data-markdown-table-frame]")).toBeNull();
+    expect(view.dom.querySelector("table")).not.toBeNull();
+  });
+});
+
+test("controls never write to the editor or shared document", async () => {
+  let reported: readonly EditorTableFrame[] = [];
+
+  await withMarksEditor(
+    TWO_ROW_TABLE,
+    ({ handle, view, ydoc }) => {
+      const stopErrors = captureWindowErrors();
+      expect(reported).toHaveLength(1);
+      const table = reported[0];
+      const doc = view.dom.ownerDocument;
+      const initialDoc = view.state.doc;
+      const initialMarkdown = handle.getMarkdown();
+
+      let yUpdates = 0;
+      ydoc.on("update", () => {
+        yUpdates += 1;
+      });
+
+      const makeButton = (label: string, host: HTMLElement, onClick: () => void) => {
+        const button = doc.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        button.addEventListener("click", onClick);
+        host.append(button);
+        return button;
+      };
+
+      const sortButton = makeButton("Sort", table.headers[0].controls, () => {
+        table.projected.replaceChildren(
+          projectedRow(doc, ["a", "1"]),
+          projectedRow(doc, ["b", "2"])
+        );
+        table.setActive(true);
+      });
+      const filterButton = makeButton("Filter", table.headers[0].controls, () => {
+        table.projected.replaceChildren(projectedRow(doc, ["a", "1"]));
+        table.setActive(true);
+      });
+      const resizeButton = makeButton("Resize", table.headers[0].resize, () => {
+        const first = doc.createElement("col");
+        first.style.width = "140px";
+        const second = doc.createElement("col");
+        second.style.width = "100px";
+        table.colgroup.replaceChildren(first, second);
+        table.table.setAttribute("data-markdown-table-resized", "true");
+        table.table.style.width = "240px";
+      });
+      const columnsButton = makeButton("Columns", table.bar, () => {
+        const menu = doc.createElement("div");
+        menu.textContent = "Narrower / Wider / Default";
+        table.bar.append(menu);
+      });
+      const clearButton = makeButton("Clear", table.bar, () => {
+        table.projected.replaceChildren();
+        table.setActive(false);
+      });
+      const closeButton = makeButton("Close", table.bar, () => {
+        table.projected.replaceChildren();
+        table.setActive(false);
+        table.bar.replaceChildren();
+      });
+
+      const steps: readonly {
+        name: string;
+        button: HTMLButtonElement;
+        active: boolean;
+        projectedText: string;
+      }[] = [
+        { active: true, button: sortButton, name: "Sort", projectedText: "a1b2" },
+        { active: true, button: filterButton, name: "Filter", projectedText: "a1" },
+        { active: true, button: resizeButton, name: "Resize", projectedText: "a1" },
+        { active: true, button: columnsButton, name: "Columns", projectedText: "a1" },
+        { active: false, button: clearButton, name: "Clear", projectedText: "" },
+        { active: false, button: closeButton, name: "Close", projectedText: "" },
+      ];
+
+      for (const step of steps) {
+        pressControlButton(step.button);
+        domObserverOf(view).flush();
+        expect(table.projected.textContent, step.name).toBe(step.projectedText);
+        expect(table.projected.hidden, step.name).toBe(!step.active);
+        expect(table.frame.getAttribute("data-markdown-table-active"), step.name).toBe(
+          String(step.active)
+        );
+        expect(view.state.doc.eq(initialDoc), step.name).toBe(true);
+        expect(handle.getMarkdown(), step.name).toBe(initialMarkdown);
+        expect(yUpdates, step.name).toBe(0);
+      }
+
+      expect(stopErrors()).toEqual([]);
+    },
+    { tableFrame: { onTablesChange: (tables) => (reported = tables) } }
+  );
+});
+
+test("search input keys do not delete the row", async () => {
+  let reported: readonly EditorTableFrame[] = [];
+
+  await withMarksEditor(
+    SURROUNDED_TABLE,
+    ({ view }) => {
+      const stopErrors = captureWindowErrors();
+      expect(reported).toHaveLength(1);
+      const table = reported[0];
+      const input = view.dom.ownerDocument.createElement("input");
+      input.type = "search";
+      table.bar.append(input);
+
+      const firstBodyCell = cellPositions(view).find((cell) => cell.text === "alpha");
+      if (firstBodyCell === undefined) throw new Error("Missing first body cell");
+      // Caret at the start of the first body cell's text: tableKeyboardPlugin selects the row on
+      // the first Backspace and deletes it on the second.
+      const caretPos = firstBodyCell.pos + 2;
+      placeCaret(view, caretPos);
+      table.setActive(true);
+      const initialDoc = view.state.doc;
+
+      dispatchKeydown(input, { key: "Backspace", keyCode: 8 });
+      dispatchKeydown(input, { key: "Backspace", keyCode: 8 });
+      expect(bodyRowCount(view.state.doc)).toBe(2);
+      expect(view.state.doc.eq(initialDoc)).toBe(true);
+      expect(view.state.selection.from).toBe(caretPos);
+      expect(view.state.selection.to).toBe(caretPos);
+
+      // Even after unfreezing, stopEvent still keeps the search input's Backspaces from reaching
+      // tableKeyboardPlugin.
+      table.setActive(false);
+      dispatchKeydown(input, { key: "Backspace", keyCode: 8 });
+      dispatchKeydown(input, { key: "Backspace", keyCode: 8 });
+      expect(bodyRowCount(view.state.doc)).toBe(2);
+      expect(view.state.doc.eq(initialDoc)).toBe(true);
+      expect(view.state.selection.from).toBe(caretPos);
+      expect(view.state.selection.to).toBe(caretPos);
+
+      // Negative control: with stopEvent answering false, the same two Backspaces from the search
+      // input enter tableKeyboardPlugin and delete the row.
+      const desc = viewDescOf(table.frame);
+      desc.spec.stopEvent = () => false;
+      dispatchKeydown(input, { key: "Backspace", keyCode: 8 });
+      dispatchKeydown(input, { key: "Backspace", keyCode: 8 });
+      expect(bodyRowCount(view.state.doc)).toBe(1);
+      expect(view.state.doc.textContent).not.toContain("alpha");
+      expect(stopErrors()).toEqual([]);
+    },
+    { tableFrame: { onTablesChange: (tables) => (reported = tables) } }
+  );
+});
+
+test("frame and cell mutations enter different observer paths", async () => {
+  let reported: readonly EditorTableFrame[] = [];
+
+  await withMarksEditor(
+    TWO_ROW_TABLE,
+    ({ view }) => {
+      expect(reported).toHaveLength(1);
+      const table = reported[0];
+      const doc = view.dom.ownerDocument;
+      const observer = domObserverOf(view);
+
+      const childListRecord = (target: Node, added: Node): MutationRecord =>
+        ({
+          addedNodes: [added],
+          attributeName: null,
+          attributeNamespace: null,
+          nextSibling: null,
+          oldValue: null,
+          previousSibling: null,
+          removedNodes: [],
+          target,
+          type: "childList",
+        }) as unknown as MutationRecord;
+
+      const attrRecord = (target: Node, attributeName: string): MutationRecord =>
+        ({
+          addedNodes: [],
+          attributeName,
+          attributeNamespace: null,
+          nextSibling: null,
+          oldValue: null,
+          previousSibling: null,
+          removedNodes: [],
+          target,
+          type: "attributes",
+        }) as unknown as MutationRecord;
+
+      const charRecord = (target: Text, oldValue: string): MutationRecord =>
+        ({
+          addedNodes: [],
+          attributeName: null,
+          attributeNamespace: null,
+          nextSibling: null,
+          oldValue,
+          previousSibling: null,
+          removedNodes: [],
+          target,
+          type: "characterData",
+        }) as unknown as MutationRecord;
+
+      // Host mutations in the bar, projected tbody, frame/table attributes and header slots are
+      // all ignored by the DOM observer.
+      const barChip = doc.createElement("span");
+      table.bar.append(barChip);
+      expect(observer.registerMutation(childListRecord(table.bar, barChip), [])).toBeNull();
+
+      const row = projectedRow(doc, ["a", "1"]);
+      table.projected.append(row);
+      expect(observer.registerMutation(childListRecord(table.projected, row), [])).toBeNull();
+
+      expect(
+        observer.registerMutation(attrRecord(table.frame, "data-markdown-table-active"), [])
+      ).toBeNull();
+      expect(
+        observer.registerMutation(attrRecord(table.table, "data-markdown-table-resized"), [])
+      ).toBeNull();
+
+      const sortIcon = doc.createElement("button");
+      table.headers[0].controls.append(sortIcon);
+      expect(
+        observer.registerMutation(childListRecord(table.headers[0].controls, sortIcon), [])
+      ).toBeNull();
+
+      const grip = doc.createElement("span");
+      table.headers[0].resize.append(grip);
+      expect(
+        observer.registerMutation(childListRecord(table.headers[0].resize, grip), [])
+      ).toBeNull();
+
+      // Text mutations inside a body cell and inside a header cell's text slot ARE read.
+      const bodyText = table.table.querySelector("tbody[data-markdown-table-content] td p")
+        ?.firstChild as Text | null;
+      if (bodyText === null) throw new Error("Expected a text node in the first body cell");
+      const bodyChange = observer.registerMutation(charRecord(bodyText, "old"), []);
+      expect(bodyChange).not.toBeNull();
+
+      const headerText = table.headers[0].cell.querySelector("[data-markdown-table-header-text] p")
+        ?.firstChild as Text | null;
+      if (headerText === null) throw new Error("Expected a text node in the first header cell");
+      const headerChange = observer.registerMutation(charRecord(headerText, "old"), []);
+      expect(headerChange).not.toBeNull();
+
+      // Negative control: without ignoreMutation on the table view, the bar mutation enters
+      // ProseMirror's DOM-change read path instead of returning null.
+      const desc = viewDescOf(table.frame);
+      desc.spec.ignoreMutation = () => false;
+      const unguarded = doc.createElement("span");
+      table.bar.append(unguarded);
+      expect(observer.registerMutation(childListRecord(table.bar, unguarded), [])).not.toBeNull();
+    },
+    { tableFrame: { onTablesChange: (tables) => (reported = tables) } }
+  );
+});
+
+test("frozen table refuses local undo but accepts sync", async () => {
+  let reported: readonly EditorTableFrame[] = [];
+
+  await withMarksEditor(
+    SURROUNDED_TABLE,
+    ({ depths, handle, press, view, ydoc }) => {
+      const stopErrors = captureWindowErrors();
+      expect(reported).toHaveLength(1);
+      const table = reported[0];
+      const initialKey = table.key;
+
+      // Make a real edit in a body cell while unfrozen so both prosemirror-history and Yjs
+      // UndoManager record it, then undo the prosemirror-history entry after sealing Yjs's capture
+      // window: prosemirror-history is now empty while Yjs holds a real undo item (the fallback
+      // path).
+      const alphaRange = findText(view.state.doc, "alpha");
+      view.dispatch(view.state.tr.insertText("!", alphaRange.to, alphaRange.to));
+      expect(view.state.doc.textContent).toContain("alpha!");
+      expect(depths().history).toBe(1);
+      expect(depths().yjs).toBe(1);
+
+      const undoManager = yUndoPluginKey.getState(view.state)?.undoManager;
+      if (undoManager === undefined) throw new Error("Expected yUndoPlugin's UndoManager");
+      undoManager.stopCapturing();
+      press("Mod-z");
+      expect(view.state.doc.textContent).not.toContain("alpha!");
+      expect(depths().history).toBe(0);
+      expect(depths().yjs).toBeGreaterThanOrEqual(1);
+
+      // Freeze the table and count every local Yjs update (ignoring our remote peer below).
+      table.setActive(true);
+      const frozenDoc = view.state.doc;
+      const frozenMarkdown = handle.getMarkdown();
+      const revisionBeforePeer = table.revision;
+
+      let localYUpdates = 0;
+      ydoc.on("update", (_update: Uint8Array, origin: unknown) => {
+        if (origin !== "remote-peer") localYUpdates += 1;
+      });
+
+      // 1. Local insert inside a cell is refused.
+      const cellRange = findText(view.state.doc, "alpha");
+      view.dispatch(view.state.tr.insertText("X", cellRange.to, cellRange.to));
+      expect(view.state.doc.eq(frozenDoc)).toBe(true);
+      expect(localYUpdates).toBe(0);
+
+      // 2. Local attribute change on a header cell is refused.
+      let headerPos: number | undefined;
+      view.state.doc.descendants((node, pos) => {
+        if (headerPos === undefined && node.type.name === "table_header") headerPos = pos;
+        return headerPos === undefined;
+      });
+      if (headerPos === undefined) throw new Error("Expected a table_header node");
+      const headerNode = view.state.doc.nodeAt(headerPos);
+      view.dispatch(
+        view.state.tr.setNodeMarkup(headerPos, undefined, {
+          ...headerNode?.attrs,
+          alignment: "right",
+        })
+      );
+      expect(view.state.doc.eq(frozenDoc)).toBe(true);
+      expect(localYUpdates).toBe(0);
+
+      // 3. Paste into a body cell is refused.
+      placeCaret(view, cellRange.to);
+      pastePlainText(view, "pasted");
+      expect(view.state.doc.eq(frozenDoc)).toBe(true);
+      expect(localYUpdates).toBe(0);
+
+      // 4. Deletion crossing the table's edges is refused.
+      const beforeRange = findText(view.state.doc, "Before");
+      const afterRange = findText(view.state.doc, "After");
+      view.dispatch(
+        view.state.tr
+          .setSelection(TextSelection.create(view.state.doc, beforeRange.from, afterRange.to))
+          .deleteSelection()
+      );
+      expect(view.state.doc.eq(frozenDoc)).toBe(true);
+      expect(localYUpdates).toBe(0);
+
+      // 5. Mod-z, Mod-Shift-z, Mod-y with empty prosemirror-history and a real Yjs undo item
+      //    must not fall through to y-prosemirror's UndoManager and must send no Yjs update.
+      press("Mod-z");
+      expect(view.state.doc.eq(frozenDoc)).toBe(true);
+      expect(localYUpdates).toBe(0);
+
+      press("Mod-Shift-z");
+      expect(view.state.doc.eq(frozenDoc)).toBe(true);
+      expect(localYUpdates).toBe(0);
+
+      dispatchKeydown(view.dom, { ctrlKey: true, key: "y", keyCode: 89 });
+      expect(view.state.doc.eq(frozenDoc)).toBe(true);
+      expect(localYUpdates).toBe(0);
+
+      // 6. Native `beforeinput` historyUndo / historyRedo inside the editor are also consumed.
+      const win = testWindow();
+      const firstCellP = table.table.querySelector("tbody[data-markdown-table-content] td p");
+      if (firstCellP === null) throw new Error("Expected first body cell paragraph");
+      firstCellP.dispatchEvent(
+        new win.InputEvent("beforeinput", {
+          bubbles: true,
+          cancelable: true,
+          inputType: "historyUndo",
+        })
+      );
+      firstCellP.dispatchEvent(
+        new win.InputEvent("beforeinput", {
+          bubbles: true,
+          cancelable: true,
+          inputType: "historyRedo",
+        })
+      );
+      expect(view.state.doc.eq(frozenDoc)).toBe(true);
+      expect(handle.getMarkdown()).toBe(frozenMarkdown);
+      expect(localYUpdates).toBe(0);
+      // Undo in a text field outside the editor (and in the bar's search input) is not intercepted.
+      const outsideInput = view.dom.ownerDocument.createElement("input");
+      view.dom.ownerDocument.body.append(outsideInput);
+      const outsideUndoKey = dispatchKeydown(outsideInput, {
+        ctrlKey: true,
+        key: "z",
+        keyCode: 90,
+      });
+      const outsideUndoInput = new win.InputEvent("beforeinput", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "historyUndo",
+      });
+      outsideInput.dispatchEvent(outsideUndoInput);
+      expect(outsideUndoKey.defaultPrevented).toBe(false);
+      expect(outsideUndoInput.defaultPrevented).toBe(false);
+      const barInput = view.dom.ownerDocument.createElement("input");
+      table.bar.append(barInput);
+      const barUndoKey = dispatchKeydown(barInput, { ctrlKey: true, key: "z", keyCode: 90 });
+      const barUndoInput = new win.InputEvent("beforeinput", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "historyUndo",
+      });
+      barInput.dispatchEvent(barUndoInput);
+      expect(barUndoKey.defaultPrevented).toBe(false);
+      expect(barUndoInput.defaultPrevented).toBe(false);
+
+      // 7. An unrelated edit outside the frozen table still works and is undoable via
+      //    prosemirror-history while the table remains frozen.
+      const beforeNow = findText(view.state.doc, "Before");
+      view.dispatch(view.state.tr.insertText("!", beforeNow.to, beforeNow.to));
+      expect(view.state.doc.textContent).toContain("Before!");
+      press("Mod-z");
+      expect(view.state.doc.textContent).not.toContain("Before!");
+      expect(view.state.doc.eq(frozenDoc)).toBe(true);
+      // Reset counter after the allowed outside-table edit so the peer check below starts at 0.
+      localYUpdates = 0;
+
+      // 8. A second Y.Doc peer's edit of a cell in the frozen table arrives through sync, updates
+      //    the table node, bumps `revision`, and keeps the same mounted frame key.
+      const peer = new Y.Doc();
+      Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+      let peerUpdate: Uint8Array | undefined;
+      peer.on("update", (update: Uint8Array) => {
+        peerUpdate = update;
+      });
+      const fragment = peer.getXmlFragment("prosemirror");
+      const yTable = fragment
+        .toArray()
+        .find(
+          (child): child is Y.XmlElement =>
+            child instanceof Y.XmlElement && child.nodeName === "table"
+        );
+      if (yTable === undefined) throw new Error("Expected a table XmlElement in peer Y.Doc");
+      const yBodyRow = yTable.get(1) as Y.XmlElement;
+      const yCell = yBodyRow.get(0) as Y.XmlElement;
+      const yParagraph = yCell.get(0) as Y.XmlElement;
+      const yText = yParagraph.get(0) as Y.XmlText;
+      peer.transact(() => {
+        yText.insert(yText.length, "-peer");
+      });
+      if (peerUpdate === undefined) throw new Error("Expected an update from peer Y.Doc");
+      Y.applyUpdate(ydoc, peerUpdate, "remote-peer");
+
+      expect(view.state.doc.textContent).toContain("alpha-peer");
+      expect(reported).toHaveLength(1);
+      expect(reported[0].key).toBe(initialKey);
+      expect(reported[0].node.textContent).toContain("alpha-peer");
+      expect(reported[0].revision).toBeGreaterThan(revisionBeforePeer);
+      expect(localYUpdates).toBe(0);
+
+      // 9. After unfreezing, local edits and undo work again.
+      table.setActive(false);
+      const peerRange = findText(view.state.doc, "alpha-peer");
+      view.dispatch(view.state.tr.insertText("+", peerRange.to, peerRange.to));
+      expect(view.state.doc.textContent).toContain("alpha-peer+");
+      expect(localYUpdates).toBeGreaterThan(0);
+
+      press("Mod-z");
+      expect(view.state.doc.textContent).not.toContain("alpha-peer+");
+      expect(view.state.doc.textContent).toContain("alpha-peer");
+      // And a prosemirror-history undo step that touches a frozen table is refused by the filter
+      // when refrozen with a non-empty history stack.
+      view.dispatch(view.state.tr.insertText("?", peerRange.to, peerRange.to));
+      expect(view.state.doc.textContent).toContain("alpha-peer?");
+      expect(depths().history).toBeGreaterThan(0);
+      table.setActive(true);
+      const refrozenDoc = view.state.doc;
+      localYUpdates = 0;
+      press("Mod-z");
+      expect(view.state.doc.eq(refrozenDoc)).toBe(true);
+      expect(localYUpdates).toBe(0);
+
+      // Positive control for step 5: once unfrozen and prosemirror-history is empty again, Mod-z
+      // DOES fall through to y-prosemirror's UndoManager and pops the earlier Yjs item.
+      table.setActive(false);
+      press("Mod-z");
+      expect(depths().history).toBe(0);
+      expect(depths().yjs).toBeGreaterThanOrEqual(1);
+      const beforeFallback = view.state.doc;
+      press("Mod-z");
+      expect(view.state.doc.eq(beforeFallback)).toBe(false);
+      expect(stopErrors()).toEqual([]);
+    },
+    { tableFrame: { onTablesChange: (tables) => (reported = tables) } }
+  );
+});
+
+test("the table views survive a host's own nodeViews map", async () => {
+  let reported: readonly EditorTableFrame[] = [];
+
+  await withMarksEditor(
+    SURROUNDED_TABLE,
+    ({ view }) => {
+      // Installed in `beforeBuild` (as Dispatch's `installTypedBlocks` does before the document
+      // builds): both the host's custom paragraph view and the table frame views are active.
+      expect(view.dom.querySelectorAll('p[data-custom-paragraph="true"]').length).toBeGreaterThan(
+        0
+      );
+      expect(view.dom.querySelector("[data-markdown-table-frame]")).not.toBeNull();
+      expect(view.dom.querySelector("[data-markdown-table-bar]")).not.toBeNull();
+      expect(view.dom.querySelectorAll("[data-markdown-table-header-controls]")).toHaveLength(2);
+      expect(view.dom.querySelectorAll("[data-markdown-table-header-resize]")).toHaveLength(2);
+      expect(reported).toHaveLength(1);
+      expect(reported[0].headers).toHaveLength(2);
+
+      // Direct `setProps` after mount with the exported constructors keeps the frame and slots too.
+      const customParagraph = (node: ProseMirrorNode): NodeView => {
+        const p = view.dom.ownerDocument.createElement("p");
+        p.dataset.customParagraph = "after";
+        if (typeof node.attrs.blockId === "string") p.dataset.blockId = node.attrs.blockId;
+        return { contentDOM: p, dom: p };
+      };
+      const constructors = tableFrameNodeViews(view);
+      view.setProps({
+        nodeViews: {
+          paragraph: customParagraph,
+          table: constructors.table,
+          table_header: constructors.table_header,
+        },
+      });
+      expect(view.dom.querySelectorAll('p[data-custom-paragraph="after"]').length).toBeGreaterThan(
+        0
+      );
+      expect(view.dom.querySelector("[data-markdown-table-frame]")).not.toBeNull();
+      expect(view.dom.querySelectorAll("[data-markdown-table-header-controls]")).toHaveLength(2);
+
+      // Without `tableFrameNodeViews` in a direct map that binds `table` (as Dispatch's
+      // `installTypedBlocks` binds every plain block type to `AnchoredBlockView`), the direct
+      // `table` entry outranks the plugin's and draws ProseMirror's own bare table instead.
+      const plainSpecTable = (node: ProseMirrorNode): NodeView => {
+        const toDOM = node.type.spec.toDOM;
+        if (toDOM === undefined) throw new Error("Expected table toDOM");
+        const rendered = DOMSerializer.renderSpec(view.dom.ownerDocument, toDOM(node));
+        return { contentDOM: rendered.contentDOM, dom: rendered.dom as HTMLElement };
+      };
+      view.setProps({
+        nodeViews: {
+          paragraph: customParagraph,
+          table: plainSpecTable,
+        },
+      });
+      expect(view.dom.querySelector("[data-markdown-table-frame]")).toBeNull();
+      expect(view.dom.querySelector("table")).not.toBeNull();
+    },
+    {
+      beforeBuild: (view) => {
+        const constructors = tableFrameNodeViews(view);
+        view.setProps({
+          nodeViews: {
+            paragraph: (node: ProseMirrorNode): NodeView => {
+              const p = view.dom.ownerDocument.createElement("p");
+              p.dataset.customParagraph = "true";
+              if (typeof node.attrs.blockId === "string") p.dataset.blockId = node.attrs.blockId;
+              return { contentDOM: p, dom: p };
+            },
+            table: constructors.table,
+            table_header: constructors.table_header,
+          },
+        });
+      },
+      tableFrame: { onTablesChange: (tables) => (reported = tables) },
+    }
+  );
+
+  // Calling `tableFrameNodeViews` on an editor created without `tableFrame` throws.
+  await withMarksEditor(TWO_ROW_TABLE, ({ view }) => {
+    expect(() => tableFrameNodeViews(view)).toThrow(/tableFrame/);
+  });
+});
+
+test("host loads, remote marks, appended transactions and markOffsets while frozen", async () => {
+  let reported: readonly EditorTableFrame[] = [];
+
+  await withMarksEditor(
+    SURROUNDED_TABLE,
+    ({ handle, view }) => {
+      expect(reported).toHaveLength(1);
+      const table = reported[0];
+
+      // Anchor a comment mark inside the first body cell ("alpha").
+      const alphaRange = findText(view.state.doc, "alpha");
+      const mark = comment(view, "alpha", "alice", "", alphaRange);
+      const span = view.dom.querySelector<HTMLElement>(`[data-id="${mark.id}"]`);
+      if (span === null) throw new Error("Expected comment mark span in the body cell");
+
+      // Stub geometry: root at 100, frame at 220, body cell span at 340 when visible and 0 rects
+      // (with a collapsed 0 rect) when hidden inside a frozen table.
+      const root = view.dom.parentElement?.parentElement;
+      if (root === null || root === undefined) throw new Error("Expected editor root");
+      const rectAt = (top: number): DOMRect =>
+        ({
+          bottom: top + 20,
+          height: 20,
+          left: 0,
+          right: 100,
+          toJSON: () => ({}),
+          top,
+          width: 100,
+          x: 0,
+          y: top,
+        }) as DOMRect;
+      root.getBoundingClientRect = () => rectAt(100);
+      table.frame.getBoundingClientRect = () => rectAt(220);
+      let spanHidden = false;
+      span.getBoundingClientRect = () => rectAt(spanHidden ? 0 : 340);
+      span.getClientRects = () => (spanHidden ? [] : [rectAt(340)]) as unknown as DOMRectList;
+
+      // Unfrozen: markOffsets returns the span's own top relative to root (340 - 100 = 240).
+      expect(handle.markOffsets().get(mark.id)).toBe(240);
+
+      // Frozen with hidden body row (no client rects): markOffsets falls back to frame top (120).
+      table.setActive(true);
+      spanHidden = true;
+      expect(handle.markOffsets().get(mark.id)).toBe(120);
+
+      // Unfrozen again: markOffsets returns to the span's own top (240).
+      table.setActive(false);
+      spanHidden = false;
+      expect(handle.markOffsets().get(mark.id)).toBe(240);
+
+      // An appended transaction that tries to mutate a frozen table is refused like any other.
+      table.setActive(true);
+      const appender = new Plugin({
+        appendTransaction(transactions, _oldState, newState) {
+          if (!transactions.some((tr) => tr.getMeta("triggerAppend") === true)) return null;
+          const range = findText(newState.doc, "alpha");
+          return newState.tr.insertText("!", range.to, range.to);
+        },
+      });
+      view.updateState(view.state.reconfigure({ plugins: [...view.state.plugins, appender] }));
+      const beforeNow = findText(view.state.doc, "Before");
+      view.dispatch(
+        view.state.tr.insertText("~", beforeNow.to, beforeNow.to).setMeta("triggerAppend", true)
+      );
+      expect(view.state.doc.textContent).toContain("Before~");
+      expect(view.state.doc.textContent).not.toContain("alpha!");
+
+      // Host server mark projections (`applyRemoteMarks`, including anchor hydration that adds a
+      // mark inside the frozen table) pass while frozen.
+      handle.applyRemoteMarks(
+        {
+          "remote-frozen-comment": {
+            by: "bob",
+            content: "note",
+            createdAt: "2026-01-01T00:00:00.000Z",
+            kind: "comment",
+            quote: "beta",
+            resolved: false,
+          },
+        },
+        { hydrateAnchors: true }
+      );
+      expect(view.dom.querySelector('[data-id="remote-frozen-comment"]')).not.toBeNull();
+
+      // Host whole loads (`setDocumentJSON` and `setMarkdown`) pass while frozen, and removing
+      // the table reports an empty table list on destroy.
+      const replacement = JSON.parse(
+        JSON.stringify(view.state.doc.toJSON()).replace("alpha", "gamma")
+      ) as DocumentJSON;
+      handle.setDocumentJSON(replacement);
+      expect(view.state.doc.textContent).toContain("gamma");
+      expect(reported).toHaveLength(1);
+
+      reported[0].setActive(true);
+      handle.setMarkdown("Only prose now\n");
+      expect(view.state.doc.textContent).toBe("Only prose now");
+      expect(reported).toHaveLength(0);
+    },
+    { tableFrame: { onTablesChange: (tables) => (reported = tables) } }
+  );
+});
