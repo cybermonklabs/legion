@@ -24,7 +24,7 @@ Read, against the goal, every check and every requirement:
 
 - Stacked work, a pull request based on another issue's `legion/<KEY>`: accept it only once that issue has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the default branch.
   A `base-merged` notice tells you of that merge, and your prompt's acceptance part gives the whole rule.
-  After a change of base only a conflict the conflict read finds sends it back, as your prompt says, not one `CONFLICTING` read.
+  On a new base a conflict sends it back only if the conflict read finds it, as your prompt says, not on one `CONFLICTING` read.
 
 - `sign_off` works only in `accepting`, where the Dispatch status reads `needs_review`; your `handoff_complete` there is refused (`ACCEPTANCE_IS_SIGN_OFF`).
 
