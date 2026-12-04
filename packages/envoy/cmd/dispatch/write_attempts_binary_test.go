@@ -326,6 +326,63 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 			})
 		}
 
+		for _, edit := range []struct {
+			name, requestKey string
+		}{
+			{"unkeyed_edit_closed_before_conflict", ""},
+			{"keyed_edit_closed_before_conflict", "edit-closed-before-conflict"},
+		} {
+			t.Run(edit.name, func(t *testing.T) {
+				key, artifact := issue(t, "Edit from a client that half-closes before the conflict")
+				path := "/api/v1/artifacts/" + artifact + "/edits"
+				// Let the initial document settle so only the edit can wait on this issue's lock.
+				waitForSettlementOwed(t, database, artifact, false)
+				before := readAttemptDocument(t, database, artifact)
+				holder := lockIssue(t, database, key)
+				fault := armBinaryConflict(t, process, http.MethodPost, path, "40001", 1, 1, "commit")
+				headers := asUser(dispatchTestLogin)
+				if edit.requestKey != "" {
+					headers = asKeyed(dispatchTestLogin, edit.requestKey)
+					// If COMMIT fails before the server reads EOF, the retry waits for room
+					// recovery outside the transaction, where it still watches for EOF.
+					setRecoveryHold(t, artifact, roomRecoveryHold)
+					defer setRecoveryHold(t, artifact, 0)
+				}
+				userAgent := "write-attempts-half-close-" + edit.name
+				conn := sendBinaryHalfCloseRequest(t, process, http.MethodPost, path, editBody, userAgent, headers)
+				// The edit takes the issue's owner lock before writing, so it cannot reach COMMIT yet.
+				storetest.WaitForStatementBehind(t, database, holder, store.OwnerLockStatement)
+				closeBinaryRequestWrite(t, conn)
+				if edit.requestKey != "" {
+					// The detached handler has no close signal of its own and must reach COMMIT to answer.
+					if err := holder.Rollback(t.Context()); err != nil {
+						t.Fatalf("release the issue's owner lock: %v", err)
+					}
+				}
+				answer := readBinaryHalfCloseAnswer(t, conn)
+				attempts := readBinaryWriteAttempts(t, process, http.MethodPost, path)
+				requireBinaryAttemptRequest(t, attempts, "", 1)
+				if edit.requestKey == "" {
+					// The lock is still held. Cancellation of the owner-lock read takes the
+					// handler's ordinary 500 INTERNAL path without reaching COMMIT.
+					if answer.status != http.StatusInternalServerError || answer.code() != "INTERNAL" {
+						t.Fatalf("answered %s, want the handler's 500 INTERNAL", answer)
+					}
+					if attempt := attempts[0]; attempt.Status != http.StatusInternalServerError || attempt.SQLState != "" {
+						t.Fatalf("attempt %+v, want 500 with no SQLSTATE", attempt)
+					}
+				} else {
+					requireBinaryWriteConflict(t, answer, edit.requestKey)
+					attempts[0].requireConflict(t, "40001", "commit", fault)
+					if row := readBinaryKey(t, database, edit.requestKey); row.rows != 0 {
+						t.Fatalf("the half-closed edit left %+v under the key, want no row", row)
+					}
+				}
+				requireBinaryClosedRequestLog(t, process, userAgent)
+				requireAttemptDocument(t, readAttemptDocument(t, database, artifact), before.versions, before.markdown)
+			})
+		}
+
 		t.Run("status_change", func(t *testing.T) {
 			parent, _ := issue(t, "Start a parent from a client that half-closes")
 			process.call(t, http.MethodPost, "/api/v1/issues", encodedBody(t, map[string]any{
@@ -357,7 +414,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 			name               string
 			retries, conflicts int64
 		}{
-			{"POST /api/v1/artifacts/{id}/edits", 2, 2},
+			{"POST /api/v1/artifacts/{id}/edits", 2, 3},
 			{daemonStatusRoute, 1, 0},
 			{"DELETE /api/v1/issues/{key}/claim", 1, 0},
 			{"PATCH /api/v2/issues/{key}", 1, 0},
@@ -400,9 +457,19 @@ func sendBinaryHalfCloseRequest(t *testing.T, process *dispatchProcess, method, 
 // closeWriteAndReadBinaryAnswer signals EOF to Dispatch while leaving the client able to read the answer.
 func closeWriteAndReadBinaryAnswer(t *testing.T, conn *net.TCPConn) httpAnswer {
 	t.Helper()
+	closeBinaryRequestWrite(t, conn)
+	return readBinaryHalfCloseAnswer(t, conn)
+}
+
+func closeBinaryRequestWrite(t *testing.T, conn *net.TCPConn) {
+	t.Helper()
 	if err := conn.CloseWrite(); err != nil {
 		t.Fatalf("close the sending half of the request: %v", err)
 	}
+}
+
+func readBinaryHalfCloseAnswer(t *testing.T, conn *net.TCPConn) httpAnswer {
+	t.Helper()
 	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err != nil {
 		t.Fatalf("read the half-closed request's response: %v", err)
