@@ -736,9 +736,7 @@ export class BrokerTokenClient {
    * would land with less than the window and be renewed at its half life ({@link renewalAt}),
    * with less of its subject left each time. A device login caps that ask
    * (`DeviceLoginIdentity.spend` says at what, and why).
-   *
-   * A refresh this ask brings on can end other processes' read tokens before they renew them;
-   * `.dispatch/architecture/broker-client.md` says by how much and how they recover.
+   * A refresh this ask brings on can end other processes' read tokens before they renew them.
    */
   async #trade(signal: AbortSignal | undefined): Promise<BrokerToken> {
     const source = this.#subject;
