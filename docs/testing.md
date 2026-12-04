@@ -559,6 +559,11 @@ printed an act message, naming each message with its component and the frames th
 - Wrap a state update the row causes in `act`, and one that a promise settles in
   `await act(async () => …)`.
 
+- A row that mounts the priority description editor waits for its named textbox before the row ends
+  or leaves that page (`recordedEditors().named("Description")` in `PriorityPage.test.tsx`).
+  The editor gets that name after its asynchronous mount sets React state.
+  A heading or work-table row can appear before the editor is ready.
+
 - Under a held clock (`jest.useFakeTimers()`), hold the answer to the request a press sends, and
   give it inside `act` once the press is out. A press's own wait ends a few turns after its last
   event, so an answer given at once lands after that wait and updates the page outside `act`.
