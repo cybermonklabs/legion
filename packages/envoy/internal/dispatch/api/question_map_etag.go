@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // QuestionMapETagKeyInfo is the HKDF info string used to derive the AES-256-GCM keys that seal
@@ -26,10 +25,6 @@ const (
 	questionMapETagPrefix  = "qm3."
 	questionMapETagMaxList = 8
 	questionMapRoute       = "/api/v1/references/questions"
-	// questionMapOwnerIssuePrefix and questionMapOwnerArtifactPrefix open a sealed owner key: an
-	// issue's key, or the id of a document that no issue owns (questionMapOwnerKey).
-	questionMapOwnerIssuePrefix    = "i."
-	questionMapOwnerArtifactPrefix = "a."
 )
 
 type questionMapCopyDoc struct {
@@ -40,15 +35,17 @@ type questionMapCopyDoc struct {
 // questionMapTagState is the plaintext sealed inside a question-map ETag: every key the map
 // depends on together with its kept revision from the three question-map revision tables
 // (question_document_revisions, question_owner_revisions, question_project_revisions), written
-// whole and never a sum.
+// whole and never a sum. The owner is an issue (OwnerIssueKey) or a document no issue owns
+// (OwnerArtifactID), at most one of the two; a tag that names both opens to nothing.
 type questionMapTagState struct {
-	DocID      string               `json:"d"`
-	DocRev     int64                `json:"dr"`
-	OwnerKey   string               `json:"o,omitempty"`
-	OwnerRev   int64                `json:"or,omitempty"`
-	ProjectKey string               `json:"p,omitempty"`
-	ProjectRev int64                `json:"pr,omitempty"`
-	CopyDocs   []questionMapCopyDoc `json:"c,omitempty"`
+	DocID           string               `json:"d"`
+	DocRev          int64                `json:"dr"`
+	OwnerIssueKey   string               `json:"oi,omitempty"`
+	OwnerArtifactID string               `json:"oa,omitempty"`
+	OwnerRev        int64                `json:"or,omitempty"`
+	ProjectKey      string               `json:"p,omitempty"`
+	ProjectRev      int64                `json:"pr,omitempty"`
+	CopyDocs        []questionMapCopyDoc `json:"c,omitempty"`
 }
 
 // questionMapETagSeal seals question-map validators under the first derived AES-256 key and opens
@@ -110,6 +107,9 @@ func (s questionMapETagSeal) openOpaque(aad []byte, opaque string) (questionMapT
 		if err := json.Unmarshal(plain, &state); err != nil {
 			return questionMapTagState{}, errors.New("question-map ETag payload is malformed")
 		}
+		if state.OwnerIssueKey != "" && state.OwnerArtifactID != "" {
+			return questionMapTagState{}, errors.New("question-map ETag names two owners")
+		}
 		return state, nil
 	}
 	return questionMapTagState{}, errors.New("question-map ETag does not open under any key for this request")
@@ -119,18 +119,12 @@ func (s questionMapETagSeal) openOpaque(aad []byte, opaque string) (questionMapT
 // validator with (trees variant, display parser version, build commit), the route, the source's
 // kind and canonical id, and the acting credential that the map's visibility rule reads.
 func (s *server) questionMapAAD(trees bool, kind, canonicalID string, who model.Actor) []byte {
-	var cred string
-	if raw := graphstore.ActingCredential(who); raw != nil {
-		if encoded, ok := raw.([]byte); ok {
-			cred = string(encoded)
-		} else {
-			cred = fmt.Sprint(raw)
-		}
-	}
+	// ActingCredential answers nil or the proved author's JSON, which binds as it is written.
+	cred, _ := graphstore.ActingCredential(who).([]byte)
 	return fmt.Appendf(nil,
 		"trees=%t\nparser=%d\nbuild=%q\nroute=%q\nkind=%q\nid=%q\ncred=%q\n",
 		trees, pmdoc.DisplayTreeVersionNow(), s.deps.BuildCommit,
-		questionMapRoute, kind, canonicalID, cred,
+		questionMapRoute, kind, canonicalID, string(cred),
 	)
 }
 
@@ -240,30 +234,29 @@ func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, if
 				docSet[cd.ID] = struct{}{}
 			}
 		}
-		if issueKey, ok := strings.CutPrefix(c.state.OwnerKey, questionMapOwnerIssuePrefix); ok && issueKey != "" {
-			ownerIssueSet[issueKey] = struct{}{}
-		} else if artID, ok := strings.CutPrefix(c.state.OwnerKey, questionMapOwnerArtifactPrefix); ok && artID != "" {
-			ownerArtifactSet[artID] = struct{}{}
+		if c.state.OwnerIssueKey != "" {
+			ownerIssueSet[c.state.OwnerIssueKey] = struct{}{}
+		}
+		if c.state.OwnerArtifactID != "" {
+			ownerArtifactSet[c.state.OwnerArtifactID] = struct{}{}
 		}
 		if c.state.ProjectKey != "" {
 			projectSet[c.state.ProjectKey] = struct{}{}
 		}
 	}
 
-	docIDs := sortedMapKeys(docSet)
-	ownerIssues := sortedMapKeys(ownerIssueSet)
-	ownerArtifacts := sortedMapKeys(ownerArtifactSet)
-	projectKeys := sortedMapKeys(projectSet)
-
-	docRevs, ownerIssueRevs, ownerArtifactRevs, projectRevs, err := readQuestionMapRevisions(
-		ctx, s.deps.Store.Pool, docIDs, ownerIssues, ownerArtifacts, projectKeys,
-	)
+	revisions, err := refs.ReadQuestionMapRevisions(ctx, s.deps.Store.Pool, refs.QuestionMapRevisionKeys{
+		Documents:      sortedMapKeys(docSet),
+		OwnerIssues:    sortedMapKeys(ownerIssueSet),
+		OwnerArtifacts: sortedMapKeys(ownerArtifactSet),
+		Projects:       sortedMapKeys(projectSet),
+	})
 	if err != nil {
 		return "", false, err
 	}
 
 	for _, c := range candidates {
-		if candidateMatchesRevisions(c.state, docRevs, ownerIssueRevs, ownerArtifactRevs, projectRevs) {
+		if candidateMatchesRevisions(c.state, revisions) {
 			return c.quoted, true, nil
 		}
 	}
@@ -279,100 +272,27 @@ func sortedMapKeys(set map[string]struct{}) []string {
 	return keys
 }
 
-func readQuestionMapRevisions(
-	ctx context.Context,
-	pool *store.Pool,
-	docIDs, ownerIssues, ownerArtifacts, projectKeys []string,
-) (docRevs, ownerIssueRevs, ownerArtifactRevs, projectRevs map[string]int64, err error) {
-	rows, err := pool.Query(ctx, `
-		select 'd'::text as kind, r.artifact_id::text as key, coalesce(sum(r.weight), 0)::bigint as rev
-		from question_document_revisions r
-		where r.artifact_id = any($1::uuid[])
-		group by r.artifact_id
-		union all
-		select 'oi'::text, r.issue_key, coalesce(sum(r.weight), 0)::bigint
-		from question_owner_revisions r
-		where r.issue_key = any($2::text[]) and r.issue_key is not null
-		group by r.issue_key
-		union all
-		select 'oa'::text, r.artifact_id::text, coalesce(sum(r.weight), 0)::bigint
-		from question_owner_revisions r
-		where r.artifact_id = any($3::uuid[]) and r.artifact_id is not null
-		group by r.artifact_id
-		union all
-		select 'p'::text, r.project_key, coalesce(sum(r.weight), 0)::bigint
-		from question_project_revisions r
-		where r.project_key = any($4::text[])
-		group by r.project_key
-	`, docIDs, ownerIssues, ownerArtifacts, projectKeys)
-	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("read question-map revisions: %w", err)
-	}
-	defer rows.Close()
-
-	docRevs = map[string]int64{}
-	ownerIssueRevs = map[string]int64{}
-	ownerArtifactRevs = map[string]int64{}
-	projectRevs = map[string]int64{}
-	for rows.Next() {
-		var kind, key string
-		var rev int64
-		if err := rows.Scan(&kind, &key, &rev); err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("scan question-map revision: %w", err)
-		}
-		switch kind {
-		case "d":
-			docRevs[key] = rev
-		case "oi":
-			ownerIssueRevs[key] = rev
-		case "oa":
-			ownerArtifactRevs[key] = rev
-		case "p":
-			projectRevs[key] = rev
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("read question-map revisions: %w", err)
-	}
-	return docRevs, ownerIssueRevs, ownerArtifactRevs, projectRevs, nil
-}
-
-func candidateMatchesRevisions(state questionMapTagState, docRevs, ownerIssueRevs, ownerArtifactRevs, projectRevs map[string]int64) bool {
-	if docRevs[state.DocID] != state.DocRev {
+// candidateMatchesRevisions is whether every revision state sealed is the one revisions holds of
+// its key, a key revisions does not hold being at revision 0.
+func candidateMatchesRevisions(state questionMapTagState, revisions refs.QuestionMapRevisions) bool {
+	if revisions.Documents[state.DocID] != state.DocRev {
 		return false
 	}
-	if state.OwnerKey != "" {
-		if issueKey, ok := strings.CutPrefix(state.OwnerKey, questionMapOwnerIssuePrefix); ok {
-			if ownerIssueRevs[issueKey] != state.OwnerRev {
-				return false
-			}
-		} else if artID, ok := strings.CutPrefix(state.OwnerKey, questionMapOwnerArtifactPrefix); ok {
-			if ownerArtifactRevs[artID] != state.OwnerRev {
-				return false
-			}
-		} else {
-			return false
-		}
+	if state.OwnerIssueKey != "" && revisions.OwnerIssues[state.OwnerIssueKey] != state.OwnerRev {
+		return false
 	}
-	if state.ProjectKey != "" && projectRevs[state.ProjectKey] != state.ProjectRev {
+	if state.OwnerArtifactID != "" && revisions.OwnerArtifacts[state.OwnerArtifactID] != state.OwnerRev {
+		return false
+	}
+	if state.ProjectKey != "" && revisions.Projects[state.ProjectKey] != state.ProjectRev {
 		return false
 	}
 	for _, cd := range state.CopyDocs {
-		if docRevs[cd.ID] != cd.Rev {
+		if revisions.Documents[cd.ID] != cd.Rev {
 			return false
 		}
 	}
 	return true
-}
-
-func questionMapOwnerKey(issueKey, artifactID string) string {
-	if issueKey != "" {
-		return questionMapOwnerIssuePrefix + issueKey
-	}
-	if artifactID != "" {
-		return questionMapOwnerArtifactPrefix + artifactID
-	}
-	return ""
 }
 
 func copySourceDocsToTag(docs []refs.CopySourceDoc) []questionMapCopyDoc {
@@ -386,7 +306,7 @@ func copySourceDocsToTag(docs []refs.CopySourceDoc) []questionMapCopyDoc {
 	return out
 }
 
-// questionMapReadHooks holds test-only synchronization callbacks inside readQuestionMapWithTag.
+// questionMapReadHooks holds test-only synchronization callbacks inside readSourceQuestionMap.
 type questionMapReadHooks struct {
 	afterScope         func()
 	beforeCopy         func()

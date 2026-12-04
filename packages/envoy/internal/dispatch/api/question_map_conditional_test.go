@@ -1554,7 +1554,7 @@ func TestACopyBetweenTwoProjectDocumentsMovesItsTag(t *testing.T) {
 	`, askA, docA.ID)
 	qmSeedBlockAndCopyTuple(t, db, docB.ID, "pb1", "ask", qmArtifactRefKey(t, db, docB.ID)+"#pb1", askA, true)
 
-	// Open B's tag with the test key -> contains document A and owner a.<docB.ID>.
+	// Open B's tag with the test key -> contains document A and owner docB, the document no issue owns.
 	bobTagB, bobMapBefore := requireFreshTag(t, srv, "bob", "artifact", docB.ID, "bob reads B before reservation")
 	if len(bobMapBefore.Questions) != 1 || bobMapBefore.Questions[0].Ask != askA {
 		t.Fatalf("bob before reservation should see copy of askA, got %+v", bobMapBefore)
@@ -1564,8 +1564,8 @@ func TestACopyBetweenTwoProjectDocumentsMovesItsTag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open B's tag: %v", err)
 	}
-	if opened.OwnerKey != "a."+docB.ID {
-		t.Errorf("B's tag OwnerKey=%q, want %q", opened.OwnerKey, "a."+docB.ID)
+	if opened.OwnerArtifactID != docB.ID || opened.OwnerIssueKey != "" {
+		t.Errorf("B's tag owner=(issue %q, document %q), want document %q alone", opened.OwnerIssueKey, opened.OwnerArtifactID, docB.ID)
 	}
 	hasDocA := false
 	for _, cd := range opened.CopyDocs {
@@ -1773,6 +1773,95 @@ func TestADocumentsRenameAndVisibilityInvalidateItsTag(t *testing.T) {
 				requireInvalidatedMatchesNoTag(t, srv, "bob", "artifact", doc, tag2, "after rename")
 			}
 		})
+	}
+}
+
+// TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes holds the map route to its rule for a
+// document the reader may not see, here one reserved for its author: it answers as a document no
+// row holds does, 200 with its id, no question and no ETag, so no validator tells the two apart.
+// Writes that move the hidden document's revision leave that answer as it was; a tag the reader
+// took while it could see the document answers no 304 once the document is hidden, nor after
+// those writes; the author reads the document with a tag all along; and once the reader may see
+// it again, the map answers with its questions and a tag that answers 304, where the tag from
+// before it was hidden still answers none.
+func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
+	t.Parallel()
+	srv := newConditionalQuestionMapServer(t, testServerOptions{})
+	db := srv.database
+	handler := srv.handler
+
+	// answer is what bob's read of the map of id answers, with the tags given, as he sees it: the
+	// status, the body with id written as <id>, and the validator and cache headers. A document no
+	// row holds answers emptyUntagged and then the headers every answer of the route carries.
+	answer := func(id string, tags ...string) string {
+		t.Helper()
+		res, _ := srv.poll(t, "bob", "artifact", id, tags...)
+		body := strings.ReplaceAll(strings.TrimSpace(res.Body.String()), id, "<id>")
+		return fmt.Sprintf("%d %s etag=%q cache-control=%q vary=%q",
+			res.Code, body, res.Header().Get("ETag"), res.Header().Get("Cache-Control"), res.Header().Values("Vary"))
+	}
+	const emptyUntagged = `200 {"document":"<id>","questions":[]} etag="" cache-control="" `
+	askOn := func(issueKey, doc, blockID string) string {
+		t.Helper()
+		id := uuid.NewString()
+		seedExec(t, db, "the ask of "+blockID, `
+			insert into asks (id, issue_key, author, question, block_artifact_id, block_id)
+			values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Hidden?', $3::uuid, $4)
+		`, id, issueKey, doc, blockID)
+		return id
+	}
+
+	issue := qmCreateIssue(t, handler, db, "HIDE", "Hidden map", "# Spec")
+	doc := qmNewDocument(t, handler, db, issue.Key, "hidden")
+	qmInsertVersion(t, db, doc, "# Hidden\n\n"+questionBlockText("hq1", "Hidden?"))
+	firstAsk := askOn(issue.Key, doc, "hq1")
+	refKey := qmArtifactRefKey(t, db, doc)
+	missing := uuid.NewString()
+
+	missingAnswer := answer(missing)
+	if !strings.HasPrefix(missingAnswer, emptyUntagged) {
+		t.Fatalf("bob's read of a document no row holds answers %s, want %s and the route's headers", missingAnswer, emptyUntagged)
+	}
+	visibleTag, visible := requireFreshTag(t, srv, "bob", "artifact", doc, "bob while he may see the document")
+	if len(visible.Questions) != 1 || visible.Questions[0].Ask != firstAsk {
+		t.Fatalf("control: bob reads %+v while he may see the document, want hq1's ask %s", visible, firstAsk)
+	}
+
+	qmSetNodeVisibility(t, db, graphstore.KindArtifact, refKey, graphstore.VisibilityAuthor, `{"kind":"user","id":"alice"}`)
+	if got := answer(doc); got != missingAnswer {
+		t.Errorf("bob's read of the hidden document answers %s, want %s, as a document no row holds answers", got, missingAnswer)
+	}
+	if got := answer(doc, visibleTag); got != missingAnswer {
+		t.Errorf("bob's read of the hidden document with the tag he took while he could see it answers %s, want %s", got, missingAnswer)
+	}
+	if _, own := requireFreshTag(t, srv, "alice", "artifact", doc, "alice reads the document hidden from bob"); len(own.Questions) != 1 {
+		t.Errorf("control: alice reads %+v of the document hidden from bob, want hq1's ask", own)
+	}
+
+	before := qmDocRevision(t, db, doc)
+	qmInsertVersion(t, db, doc, "# Hidden v2\n\n"+questionBlockText("hq1", "Hidden?")+"\n"+questionBlockText("hq2", "Hidden?"))
+	askOn(issue.Key, doc, "hq2")
+	if after := qmDocRevision(t, db, doc); after <= before {
+		t.Fatalf("control: a new version and an ask block left the hidden document's revision at %d, want above %d", after, before)
+	}
+	if got := answer(doc); got != missingAnswer {
+		t.Errorf("bob's read of the hidden document after it changed answers %s, want %s, as a document no row holds answers", got, missingAnswer)
+	}
+	if got := answer(doc, visibleTag); got != missingAnswer {
+		t.Errorf("bob's read of the changed hidden document with his old tag answers %s, want %s", got, missingAnswer)
+	}
+	if got := answer(missing); got != missingAnswer {
+		t.Errorf("bob's read of a document no row holds answers %s after the hidden one changed, want %s", got, missingAnswer)
+	}
+
+	qmSetNodeVisibility(t, db, graphstore.KindArtifact, refKey, graphstore.VisibilityProject, `{"kind":"user","id":"alice"}`)
+	shownTag, shown := requireFreshTag(t, srv, "bob", "artifact", doc, "bob once he may see the document again")
+	if len(shown.Questions) != 2 {
+		t.Fatalf("bob reads %+v once he may see the document again, want hq1 and hq2", shown)
+	}
+	require304(t, srv, "bob", "artifact", doc, shownTag, "bob's tag once he may see the document again")
+	if res, _ := srv.poll(t, "bob", "artifact", doc, visibleTag); res.Code != http.StatusOK || res.Header().Get("ETag") == "" {
+		t.Errorf("bob's tag from before the document was hidden: status=%d ETag=%q, want 200 with a fresh ETag", res.Code, res.Header().Get("ETag"))
 	}
 }
 

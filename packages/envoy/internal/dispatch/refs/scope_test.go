@@ -169,8 +169,8 @@ func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 		if err != nil {
 			t.Fatalf("scope of %s: %v", shape.name, err)
 		}
-		if got != shape.scope {
-			t.Errorf("scope of %s = %q; want %q", shape.name, got, shape.scope)
+		if got.Document != shape.scope {
+			t.Errorf("scope of %s = %q; want %q", shape.name, got.Document, shape.scope)
 		}
 		if shape.scope != "" {
 			want[shape.scope] = append(want[shape.scope], shape.Target)
@@ -188,8 +188,8 @@ func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 			t.Errorf("scope sources of %s = %v; want %v", doc, got, sources)
 		}
 	}
-	if got, err := ScopeOf(ctx, tx, model.Actor{}, "comment", "c1"); err != nil || got != "" {
-		t.Fatalf("scope of a source that is not a uuid = %q, %v; want none", got, err)
+	if got, err := ScopeOf(ctx, tx, model.Actor{}, "comment", "c1"); err != nil || got.Document != "" {
+		t.Fatalf("scope of a source that is not a uuid = %q, %v; want none", got.Document, err)
 	}
 }
 
@@ -287,11 +287,11 @@ func TestPendingScopeAgreesWithScopeOf(t *testing.T) {
 		if err != nil {
 			t.Fatalf("scope of the stored %s: %v", shape.name, err)
 		}
-		if stored != shape.scope {
-			t.Errorf("scope of the stored %s = %q; want %q", shape.name, stored, shape.scope)
+		if stored.Document != shape.scope {
+			t.Errorf("scope of the stored %s = %q; want %q", shape.name, stored.Document, shape.scope)
 		}
-		if pending != stored {
-			t.Errorf("pending scope of %s = %q; the stored row's is %q", shape.name, pending, stored)
+		if pending != stored.Document {
+			t.Errorf("pending scope of %s = %q; the stored row's is %q", shape.name, pending, stored.Document)
 		}
 	}
 	// A document version is no pending source: every writer of one holds its id already, and
@@ -326,6 +326,21 @@ func replyToOf(t *testing.T, tx pgx.Tx, parent string) string {
 		insert into comments (issue_key, author, body, reply_to) values ('ACME-1', '{"kind":"user","id":"alice"}', 'reply', $1)
 		returning id::text
 	`, parent)
+}
+
+// readQuestionMap is the whole question map of doc as who reads it: QuestionMap's statement, then
+// QuestionMapCopies' where that map holds a pending copy, on the same q, as GET
+// /api/v1/references/questions reads it.
+func readQuestionMap(t *testing.T, ctx context.Context, q Queryer, who model.Actor, doc string) map[string]text.Ref {
+	t.Helper()
+	meta, err := QuestionMap(ctx, q, who, doc, NewQuestionBlocksCache())
+	if err == nil && meta.HasPendingCopies() {
+		meta, err = QuestionMapCopies(ctx, q, who, meta)
+	}
+	if err != nil {
+		t.Fatalf("question map of %s: %v", doc, err)
+	}
+	return meta.Questions
 }
 
 // A document's question map is the question blocks its latest version declares: a block settlement
@@ -405,10 +420,7 @@ func TestQuestionMapReadsTheLatestVersionsQuestionBlocks(t *testing.T) {
 		record:   nil,
 		handbook: {"rule": text.Extract("dispatch://ACME/artifact/handbook/ask/"+projectQuestion, text.Origins{})[0]},
 	} {
-		got, err := QuestionMap(ctx, tx, model.Actor{}, doc)
-		if err != nil {
-			t.Fatalf("question map of %s: %v", doc, err)
-		}
+		got := readQuestionMap(t, ctx, tx, model.Actor{}, doc)
 		if len(got) != len(want) || (len(want) > 0 && !reflect.DeepEqual(got, want)) {
 			t.Errorf("question map of %s = %#v; want %#v", doc, got, want)
 		}
@@ -436,10 +448,7 @@ func TestQuestionMapReadsABlockIDWrittenQuoted(t *testing.T) {
 	insertScopeVersion(t, tx, spec, 1, ":::ask{#q1}\nWhich?\n:::\n\n"+
 		`:::ask{id="q 2" state="open"}`+"\nWhich?\n:::\n")
 
-	got, err := QuestionMap(ctx, tx, model.Actor{}, spec)
-	if err != nil {
-		t.Fatalf("question map of the spec: %v", err)
-	}
+	got := readQuestionMap(t, ctx, tx, model.Actor{}, spec)
 	want := map[string]text.Ref{
 		"q1":  text.Extract("dispatch://ACME-1/ask/"+shortcut, text.Origins{})[0],
 		"q 2": text.Extract("dispatch://ACME-1/ask/"+quoted, text.Origins{})[0],
@@ -555,7 +564,7 @@ func TestAQueuedVersionsQuestionMapSendsOnlyWhatItNeeds(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			recorder := &statementRecorder{Queryer: tx}
-			got, err := questionMap(WithPending(ctx, row.queued), recorder, nil, row.queued.id)
+			got, err := questionMap(WithPending(ctx, row.queued), recorder, nil, row.queued.id, NewQuestionBlocksCache())
 			if err != nil {
 				t.Fatalf("question map of %s: %v", row.queued.id, err)
 			}
@@ -566,8 +575,8 @@ func TestAQueuedVersionsQuestionMapSendsOnlyWhatItNeeds(t *testing.T) {
 				}
 				t.Errorf("the read sent %d statements, want %d:\n%s", len(recorder.statements), row.statements, sent)
 			}
-			if len(got) != len(row.want) || len(row.want) > 0 && !reflect.DeepEqual(got, row.want) {
-				t.Errorf("question map of %s = %#v; want %#v", row.queued.id, got, row.want)
+			if len(got.Questions) != len(row.want) || len(row.want) > 0 && !reflect.DeepEqual(got.Questions, row.want) {
+				t.Errorf("question map of %s = %#v; want %#v", row.queued.id, got.Questions, row.want)
 			}
 		})
 	}
@@ -809,32 +818,21 @@ func TestTheCommentScopeStatementAgreesWithTheWalk(t *testing.T) {
 					t.Fatalf("control: oracle answered %q, want %q", oracle, wantDoc)
 				}
 				recorder := &statementRecorder{Queryer: tx}
-				meta, err := ScopeOfWithMeta(ctx, recorder, reader.actor, "comment", s.id)
-				if err != nil {
-					t.Fatalf("ScopeOfWithMeta: %v", err)
-				}
-				if len(recorder.statements) != 1 {
-					t.Errorf("ScopeOfWithMeta sent %d statements, want 1", len(recorder.statements))
-				}
-				if meta.Document != oracle {
-					t.Errorf("ScopeOfWithMeta document = %q, walk oracle = %q", meta.Document, oracle)
-				}
-				if meta.OwnerIssueKey != s.ownerIssue {
-					t.Errorf("ScopeOfWithMeta OwnerIssueKey = %q, want %q", meta.OwnerIssueKey, s.ownerIssue)
-				}
-				if meta.CrossedOwner != s.crossedOwner {
-					t.Errorf("ScopeOfWithMeta CrossedOwner = %v, want %v", meta.CrossedOwner, s.crossedOwner)
-				}
-				recorder2 := &statementRecorder{Queryer: tx}
-				plain, err := ScopeOf(ctx, recorder2, reader.actor, "comment", s.id)
+				meta, err := ScopeOf(ctx, recorder, reader.actor, "comment", s.id)
 				if err != nil {
 					t.Fatalf("ScopeOf: %v", err)
 				}
-				if len(recorder2.statements) != 1 {
-					t.Errorf("ScopeOf sent %d statements, want 1", len(recorder2.statements))
+				if len(recorder.statements) != 1 {
+					t.Errorf("ScopeOf sent %d statements, want 1", len(recorder.statements))
 				}
-				if plain != oracle {
-					t.Errorf("ScopeOf = %q, walk oracle = %q", plain, oracle)
+				if meta.Document != oracle {
+					t.Errorf("ScopeOf document = %q, walk oracle = %q", meta.Document, oracle)
+				}
+				if meta.OwnerIssueKey != s.ownerIssue {
+					t.Errorf("ScopeOf OwnerIssueKey = %q, want %q", meta.OwnerIssueKey, s.ownerIssue)
+				}
+				if meta.CrossedOwner != s.crossedOwner {
+					t.Errorf("ScopeOf CrossedOwner = %v, want %v", meta.CrossedOwner, s.crossedOwner)
 				}
 			})
 		}

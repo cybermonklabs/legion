@@ -1018,20 +1018,27 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 		{"comment", replyCommentID},
 		{"message", msgID},
 	} {
-		doc, err := refs.ScopeOf(ctx, watched.Pool, who, tc.kind, tc.id)
+		scope, err := refs.ScopeOf(ctx, watched.Pool, who, tc.kind, tc.id)
 		if err != nil {
 			t.Fatalf("ScopeOf(%s): %v", tc.kind, err)
 		}
-		if doc != specID {
-			t.Fatalf("ScopeOf(%s) = %q, want %q", tc.kind, doc, specID)
+		if scope.Document != specID {
+			t.Fatalf("ScopeOf(%s) = %q, want %q", tc.kind, scope.Document, specID)
 		}
 	}
-	qmap, err := refs.QuestionMap(ctx, watched.Pool, who, specID)
+	// The map's own statement, then the one that reads its copy's ask, as the map route reads them.
+	qmap, err := refs.QuestionMap(ctx, watched.Pool, who, specID, refs.NewQuestionBlocksCache())
 	if err != nil {
 		t.Fatalf("QuestionMap: %v", err)
 	}
-	if len(qmap) != 2 {
-		t.Fatalf("QuestionMap returned %d entries (%v), want 2 (own + copied)", len(qmap), qmap)
+	if !qmap.HasPendingCopies() {
+		t.Fatalf("QuestionMap left no copy to read (%v), want the copied block's ask", qmap.Questions)
+	}
+	if qmap, err = refs.QuestionMapCopies(ctx, watched.Pool, who, qmap); err != nil {
+		t.Fatalf("QuestionMapCopies: %v", err)
+	}
+	if len(qmap.Questions) != 2 {
+		t.Fatalf("QuestionMap returned %d entries (%v), want 2 (own + copied)", len(qmap.Questions), qmap.Questions)
 	}
 	if blind := sent.Blind(); len(blind) != 0 {
 		t.Fatalf("SentStatements was blind to: %v", blind)

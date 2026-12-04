@@ -1,7 +1,9 @@
 package refs
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -46,8 +48,8 @@ type QuestionBlocksCache struct {
 
 var defaultQuestionBlocksCache = NewQuestionBlocksCache()
 
-// DefaultQuestionBlocksCache is the process-wide parsed-blocks cache used by QuestionMap and by
-// QuestionMapWithMeta when given a nil cache.
+// DefaultQuestionBlocksCache is the process-wide parsed-blocks cache: the one the index-time
+// resolver's question-map reads use, and the one a server's QuestionMap reads hand over.
 func DefaultQuestionBlocksCache() *QuestionBlocksCache {
 	return defaultQuestionBlocksCache
 }
@@ -58,13 +60,6 @@ func NewQuestionBlocksCache() *QuestionBlocksCache {
 	return &QuestionBlocksCache{
 		docs: map[string]map[int32]cachedVersionBlocks{},
 	}
-}
-
-func effectiveQuestionBlocksCache(cache *QuestionBlocksCache) *QuestionBlocksCache {
-	if cache != nil {
-		return cache
-	}
-	return defaultQuestionBlocksCache
 }
 
 // MarkdownReads is the number of non-null markdown values returned by question-map statements
@@ -121,8 +116,34 @@ func (c *QuestionBlocksCache) snapshot(doc string) ([]int32, []int64, map[int32]
 	return numbers, stamps, held
 }
 
+// versionBlocks is the question blocks of version number of doc at stamp, as the question-map
+// statement that bound held's pairs (snapshot) answered it. Where the statement sent the version's
+// markdown, the version's (number, stamp) was not among held, and the markdown is parsed and, where
+// keep holds, offered to the cache (keep) - keep is false for a version this transaction wrote and
+// for a document no stored row holds. Where it sent none, held holds that very pair, and its blocks
+// are answered without a parse.
+func (c *QuestionBlocksCache) versionBlocks(doc string, number int32, stamp int64, markdown *string, keep bool, held map[int32]cachedVersionBlocks) ([]pmdoc.QuestionBlock, error) {
+	if markdown != nil {
+		c.recordMarkdownRead()
+		c.recordParse()
+		blocks := pmdoc.QuestionBlocks(*markdown)
+		if keep {
+			c.keep(doc, number, stamp, blocks)
+		}
+		return blocks, nil
+	}
+	entry, ok := held[number]
+	if !ok || entry.stamp != stamp {
+		return nil, fmt.Errorf("question map cache missed bound version (%d, %d) for document %s", number, stamp, doc)
+	}
+	return entry.blocks, nil
+}
+
 // keep stores blocks for (doc, number) at stamp if no entry is held yet or if stamp is strictly
-// higher than the kept entry's stamp.
+// higher than the kept entry's stamp. It keeps a copy of blocks whose strings are detached from
+// the markdown they were parsed from (detachedQuestionBlocks): pmdoc.QuestionBlocks answers ids
+// that slice that markdown, and an entry holding them would hold the whole text in memory, where
+// the cache counts only the ids (estimateQuestionBlocksBytes).
 func (c *QuestionBlocksCache) keep(doc string, number int32, stamp int64, blocks []pmdoc.QuestionBlock) {
 	size := estimateQuestionBlocksBytes(blocks)
 	c.mu.Lock()
@@ -142,10 +163,20 @@ func (c *QuestionBlocksCache) keep(doc string, number int32, stamp int64, blocks
 	}
 	vers[number] = cachedVersionBlocks{
 		stamp:  stamp,
-		blocks: blocks,
+		blocks: detachedQuestionBlocks(blocks),
 		bytes:  size,
 	}
 	c.approxBytes += size
+}
+
+// detachedQuestionBlocks is a copy of blocks whose every string is a copy of its own
+// (strings.Clone), sharing no memory with the text the blocks were parsed from.
+func detachedQuestionBlocks(blocks []pmdoc.QuestionBlock) []pmdoc.QuestionBlock {
+	detached := make([]pmdoc.QuestionBlock, len(blocks))
+	for index, block := range blocks {
+		detached[index] = pmdoc.QuestionBlock{ID: strings.Clone(block.ID), CopiedFrom: strings.Clone(block.CopiedFrom)}
+	}
+	return detached
 }
 
 // dropDocument removes every cached version entry for doc.

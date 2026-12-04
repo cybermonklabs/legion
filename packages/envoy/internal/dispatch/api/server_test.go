@@ -347,10 +347,11 @@ type testServerOptions struct {
 	// questionMapETagKeys overrides the derived AES-256 keys for question-map ETags. Nil uses
 	// testSigningKey.Derive(QuestionMapETagKeyInfo).
 	questionMapETagKeys [][]byte
-	// questionBlocksCache overrides the server's parsed-blocks cache for tests that isolate
-	// per-server cache counters. Nil uses refs.DefaultQuestionBlocksCache().
+	// questionBlocksCache replaces the server's parsed-blocks cache for tests that isolate
+	// per-server cache counters. Nil keeps the one register gives every server,
+	// refs.DefaultQuestionBlocksCache().
 	questionBlocksCache *refs.QuestionBlocksCache
-	// questionMapHooks installs synchronization hooks inside readQuestionMapWithTag for snapshot tests.
+	// questionMapHooks installs synchronization hooks inside readSourceQuestionMap for snapshot tests.
 	questionMapHooks *questionMapReadHooks
 }
 
@@ -568,7 +569,9 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	served.mentionLookupBound = options.mentionLookupBound
 	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
-	served.questionBlocksCache = options.questionBlocksCache
+	if options.questionBlocksCache != nil {
+		served.questionBlocksCache = options.questionBlocksCache
+	}
 	served.questionMapHooks = options.questionMapHooks
 	served.withRelatedBound(options.relatedBound)
 	// waitBackground, as production's shutdown calls it: every keyed handler and every delivery a

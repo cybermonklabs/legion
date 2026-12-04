@@ -353,11 +353,11 @@ func TestScopeOfAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T) 
 
 	scope := func(who model.Actor, comment string) string {
 		t.Helper()
-		document, err := ScopeOf(ctx, tx, who, "comment", comment)
+		scope, err := ScopeOf(ctx, tx, who, "comment", comment)
 		if err != nil {
 			t.Fatalf("read the scope of %s as %s: %v", comment, who.ID, err)
 		}
-		return document
+		return scope.Document
 	}
 	if got := scope(privateReader, publicComment); got != spec {
 		t.Fatalf("another person's scope of the public comment = %q; want the spec %s, or the fixture decides nothing", got, spec)
@@ -391,11 +391,7 @@ func TestQuestionMapAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing
 
 	questions := func(who model.Actor) []string {
 		t.Helper()
-		answered, err := QuestionMap(ctx, tx, who, spec)
-		if err != nil {
-			t.Fatalf("read the question map as %s: %v", who.ID, err)
-		}
-		return slices.Sorted(maps.Keys(answered))
+		return slices.Sorted(maps.Keys(readQuestionMap(t, ctx, tx, who, spec)))
 	}
 	if got := questions(privateReader); !reflect.DeepEqual(got, []string{"q1"}) {
 		t.Errorf("another person's question map = %v; want q1 alone", got)
