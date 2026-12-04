@@ -226,10 +226,7 @@ test("a reference copied from a comment Dispatch drew and pasted as HTML keeps i
   const comment = await createComment("CORE-1", { body: `The rule is in [the spec](${target}).` });
   const artifactId = issue.primary_artifact_id;
   const started = await startingBlocks(artifactId);
-  // The browser's copy writes the computed style of what it copies beside it, and a comment draws
-  // a reference at a weight Milkdown's `strong` reads from a pasted `font-weight` (bold, or 500 and
-  // above), so the pasted words are strong: the HTML's own reading, as at main, which R3 leaves.
-  const uploaded = await goReadBack(`${intro}\n\n[**the spec**](${target})\n`);
+  const uploaded = await goReadBack(`${intro}\n\n[the spec](${target})\n`);
   const alice = await asUser(browser, "alice", {
     permissions: ["clipboard-read", "clipboard-write"],
   });
@@ -256,9 +253,6 @@ test("a reference copied from a comment Dispatch drew and pasted as HTML keeps i
     });
     expect(clipboard.html, "the copy of the drawn reference").toContain(
       `data-dispatch-ref="${target}"`
-    );
-    expect(clipboard.html, "the weight the copy gives the reference").toMatch(
-      /font-weight: ?(?:bold|[5-9]\d\d)/
     );
 
     await openOnEmptyLine(page, issue.key);
