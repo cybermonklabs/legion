@@ -217,6 +217,45 @@ test("Enter at the end of an option in an ask holding two option lists keeps eve
   );
 });
 
+test("A19: menu keys take precedence in a two-list ask, then Enter splits a list item once", async () => {
+  await withMarksEditor(
+    ASK_DOC,
+    ({ handle, press, view, ydoc }) => {
+      peerAppendsList(ydoc, true);
+      const optionEnd = textblockStart(view.state.doc, "Option A") + "Option A".length;
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, optionEnd)));
+      press("Enter");
+      expect(view.state.selection.$head.parent.content.size).toBe(0);
+      view.focus();
+      handle.setInsertHost({ receiveFiles() {} });
+      typeText(view, "/");
+      const box = view.dom.parentElement;
+      const menu = box?.querySelector('[role="menu"]:not([hidden])');
+      expect(menu?.textContent).toBe("Image");
+      const picker = box?.querySelector<HTMLInputElement>('input[type="file"]');
+      if (!picker) throw new Error("missing Image picker");
+      let picks = 0;
+      picker.click = () => { picks += 1; };
+      const at = view.state.selection.from;
+      const down = new window.KeyboardEvent("keydown", {
+        key: "ArrowDown",
+        cancelable: true,
+      });
+      expect(view.someProp("handleKeyDown", (handle) => handle(view, down))).toBe(true);
+      expect(view.state.selection.from).toBe(at);
+      press("Enter");
+      expect(picks).toBe(1);
+      expect(box?.querySelector('[role="menu"]:not([hidden])')).toBeNull();
+      expect(requireAsk(view.state.doc).child(1).childCount).toBe(3);
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, optionEnd)));
+      press("Enter");
+      expect(requireAsk(view.state.doc).child(1).childCount).toBe(4);
+      expectEveryWord(view, ydoc);
+    },
+    { blockSchema }
+  );
+});
+
 test("an ask a collaborator empties of every block is still deleted", async () => {
   await withMarksEditor(
     ASK_DOC,

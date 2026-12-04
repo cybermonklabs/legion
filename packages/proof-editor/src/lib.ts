@@ -149,6 +149,10 @@ import {
 import type { EditorReferencePicker, ReferenceInsertion } from './reference-picker';
 import { removeRecordMark, remarkRecordMark, retypeMark as retypeRecordMark } from './record-mark-retype';
 import type { RemarkOutcome, RetypeOutcome } from './record-mark-retype';
+import { menuKeyDown } from './editor-menu';
+import { type EditorInsertHost, setEditorInsertHost } from './file-insertion';
+import { insertMenuPlugin } from './insert-menu';
+import { tableMenuPlugin } from './table-menu';
 
 export type { MarkAction, RecordMarkPlacement, SelectionBarActionKind, PopoverActionKind } from './dispatch-marks';
 export type { ProofEditorAccess } from './dispatch-action-bar';
@@ -156,6 +160,7 @@ export type { RemarkOutcome, RemarkRefusal, RetypedMark, RetypeRefusal, RetypeOu
 export type { BlockWidget, ChangeDecorations, TextDecoration } from './editor-change-decorations';
 export type { EditorReferences, OfferedReference, ReferenceCandidate, ReferenceTarget } from './reference-decorations';
 export type { EditorReferencePicker, ReferenceInsertion, ReferencePickerCaret } from './reference-picker';
+export type { EditorInsertHost, PendingPicture } from './file-insertion';
 export type { BlockMark } from './editor-highlights';
 export type { DocumentJSON, DocumentMarkJSON } from './document-json';
 export type {
@@ -374,6 +379,8 @@ export interface ProofEditorHandle extends TypedBlockCommands {
    *  transaction, and answers whether it did: an insertion the document has moved under is
    *  refused and changes nothing. See ./reference-picker.ts. */
   insertReference(insertion: ReferenceInsertion): boolean;
+  /** Enables the document menus with this file host. Null removes the host. */
+  setInsertHost(host: EditorInsertHost | null): void;
   /** The stable id of the block containing the selection head, if any. */
   blockIdAtSelection(): string | null;
   /**
@@ -719,6 +726,8 @@ async function theConstruction(
     .use(placeholderPlugin)
     .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content.ts)
     .use(tableRepairPlugin)
+    .use(tableMenuPlugin)
+    .use(insertMenuPlugin)
     .use(sharedUndo ? sharedUndoBatchPlugin : [])
     .config((ctx) => {
       ctx.update(remarkStringifyOptionsCtx, (prev) => ({
@@ -745,6 +754,7 @@ async function theConstruction(
   view.setProps({
     ...brokenAskInputGuards,
     handleKeyDown(view, event) {
+      if (menuKeyDown(view, event)) return true;
       if (sharedUndo && sharedUndoKeyDown(view, event)) return true;
       return brokenAskInputGuards.handleKeyDown?.(view, event) ?? false;
     },
@@ -931,6 +941,9 @@ async function theConstruction(
     },
     insertReference(insertion: ReferenceInsertion): boolean {
       return applyReferenceInsertion(view.state, (transaction) => view.dispatch(transaction), insertion);
+    },
+    setInsertHost(host: EditorInsertHost | null): void {
+      if (alive) setEditorInsertHost(view, host);
     },
     blockIdAtSelection(): string | null {
       const $head = view.state.selection.$head;

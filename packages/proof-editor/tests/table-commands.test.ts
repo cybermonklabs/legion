@@ -262,9 +262,11 @@ for (const [parent, fits] of [
         expect(at).toBeGreaterThan(0);
         const state = EditorState.create({ doc, selection: TextSelection.create(doc, at) });
         expect(tableFitsAt(state)).toBe(fits);
+        const slash = state.apply(state.tr.insertText("/ta"));
+        expect(tableFitsAt(slash)).toBe(fits);
         if (fits) {
-          const slash = state.apply(state.tr.insertText("/ta"));
-          expect(tableFitsAt(slash)).toBe(false);
+          const ordinary = state.apply(state.tr.insertText("text"));
+          expect(tableFitsAt(ordinary)).toBe(false);
           const inserted = insertTable(tableContext(view), slash);
           expect(inserted?.doc.textContent).toBe("");
           expect(inserted?.selection.$head.node(-1).type.name).toBe("table_header");

@@ -35,6 +35,11 @@ function paragraphForTable(state: EditorState) {
   const { $head, empty } = state.selection;
   const table = state.schema.nodes.table;
   if (!empty || $head.parent.type !== state.schema.nodes.paragraph || !table) return;
+  const size = $head.parent.content.size;
+  if (size !== 0) {
+    const text = $head.parent.textContent;
+    if ($head.parentOffset !== size || text.length !== size || !text.startsWith("/")) return;
+  }
   const depth = $head.depth - 1;
   const index = $head.index(depth);
   try {
@@ -45,13 +50,12 @@ function paragraphForTable(state: EditorState) {
 }
 
 export function tableFitsAt(state: EditorState): boolean {
-  return state.selection.$head.parent.content.size === 0 && paragraphForTable(state) !== undefined;
+  return paragraphForTable(state) !== undefined;
 }
 
 export function insertTable(ctx: Ctx, state: EditorState): Transaction | undefined {
   const $head = paragraphForTable(state);
-  if (!$head || ($head.parent.content.size !== 0 && !$head.parent.textContent.startsWith("/")))
-    return;
+  if (!$head) return;
   const table = createTable(ctx, 3, 3);
   const unaligned = table.copy(
     Fragment.from(

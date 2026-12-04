@@ -100,6 +100,10 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 
 33. The insert menu, the table menu, the table repair and the pending picture.
     `src/lib.ts` calls `relaxTableContentCheck(schema)` from `./table-repair` after `relaxAskContentCheck` and before binding the shared document, and installs `.use(tableRepairPlugin)`.
+    It installs `.use(tableMenuPlugin)` and `.use(insertMenuPlugin)`.
+    The direct `handleKeyDown` asks `menuKeyDown` before shared Undo and the ask guard.
+    The handle adds `setInsertHost`, and `src/lib.ts` re-exports `EditorInsertHost` and `PendingPicture`.
+    `src/lib.css` positions and styles the editor menu and its gutter buttons.
 
 34. Shared Undo in `src/lib.ts`, through `./shared-undo`.
     `CreateProofEditorOptions.undo` defaults to `'local'`; `'shared'` installs `sharedUndoBatchPlugin` and composes the direct `handleKeyDown` and `handleDOMEvents.beforeinput` props to give shared Undo priority over the ask guards.
