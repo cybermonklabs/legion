@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,48 +21,76 @@ import (
 // lift (supervise.Claim.RuleMayResume). Every other claim the start meets, it finishes without
 // acting: the executor passes over a wake start of a claim the daemon itself suspended, and an
 // exit's wake start of a claim no longer suspended by its exit. So the same start for a root the
-// operator suspended resumes nothing, since the operator's hold waits for its own resume, and one
-// for a root another resume already brought back, as a delivery's exitWake does when this start is
-// queued after its read, resumes nothing, records no start and hands the running session no task
-// that says its own exit stopped it.
+// operator or the controller suspended resumes nothing, since each of their holds waits for its own
+// resume, and one for a root another resume already brought back, as a delivery's exitWake does
+// when this start is queued after its read, resumes nothing, records no start and hands the running
+// session no task that says its own exit stopped it.
+//
+// A phase task's start, which no wake queued and which carries a task of the phase the root stands
+// in, resumes the root its own exit suspended once too, by the same rule. For a root the operator
+// or the controller suspended it resumes nothing either, records no start and gives no task: it
+// waits on its row's backoff, its error the hold's (supervise.Claim.RuleHoldError), until a resume
+// lifts that hold.
 func TestAStartForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		state  supervise.ClaimState
 		source supervise.SuspendSource
+		// phaseTask is whether the start is a phase task's start rather than the wake of the
+		// architect's own exit.
+		phaseTask bool
 		// resumed is whether the start resumes the architect's session.
 		resumed bool
+		// held is the hold a start that resumes nothing waits on (supervise.Claim.RuleHoldError),
+		// nil for a start that finishes without acting.
+		held error
 	}{
 		{name: "its own exit", state: supervise.StateSuspended, source: supervise.SuspendedByExit, resumed: true},
 		{name: "the operator", state: supervise.StateSuspended, source: supervise.SuspendedByOperator},
+		{name: "the controller", state: supervise.StateSuspended, source: supervise.SuspendedByController},
 		{name: "the daemon", state: supervise.StateSuspended, source: supervise.SuspendedByDaemon},
 		{name: "a resume that came first", state: supervise.StateIdle},
+		{name: "a phase task's start, its own exit", state: supervise.StateSuspended, source: supervise.SuspendedByExit, phaseTask: true, resumed: true},
+		{name: "a phase task's start, the operator", state: supervise.StateSuspended, source: supervise.SuspendedByOperator, phaseTask: true,
+			held: supervise.ErrHeldByOperator},
+		{name: "a phase task's start, the controller", state: supervise.StateSuspended, source: supervise.SuspendedByController, phaseTask: true,
+			held: supervise.ErrHeldByController},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newNewsReconcileRig(t)
 			r.member(reconcileRoot, "", phase.Implementing)
 			token := r.holder(reconcileRoot, claim.RoleArchitect, tc.state, tc.source, 0)
 			machine := r.machine(reconcileRoot, claim.RoleArchitect, tc.state, tc.source, 0)
-			row := leasedOutboxRow(t, r.pool, r.records, mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{
+			start := record.SuperviseRequest{
 				Op: "start", Tree: reconcileRoot, Role: claim.RoleArchitect, Generation: 1, WakeKind: pods.WakeRoleMessage, WakeDetail: string(token),
 				Task: workflow.WakeTask(pods.WakeRoleMessage, string(token), workflow.StoppedByExit), ExitWake: true,
-			}, time.Now()))
+			}
+			if tc.phaseTask {
+				start = record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleArchitect, Generation: 1, Phase: phase.Implementing,
+					Task: "review the issue"}
+			}
+			row := leasedOutboxRow(t, r.pool, r.records, mustOutboxRow(t, reconcileRoot, start, time.Now()))
 
 			err := r.runner.execute(r.ctx, row)
 			resumes := resumesOf(r.rt, token)
 			if tc.resumed {
 				if err != nil || len(resumes) != 1 {
-					t.Fatalf("the wake start: error %v, %d resumes of the architect's session; want it resumed once", err, len(resumes))
+					t.Fatalf("the start: error %v, %d resumes of the architect's session; want it resumed once", err, len(resumes))
 				}
 				return
 			}
 			machine.Wait()
 			held := machine.Claim()
-			if err != nil || len(resumes) != 0 || held.State != tc.state || held.LastStartRow != 0 || held.Pending != nil {
-				t.Fatalf("the wake start of an architect %s by %q: error %v, %d resumes, claim %s, start row %d, task %+v; "+
-					"want it finished without acting: no resume, no start and no task", tc.state, tc.source, err, len(resumes), held.State,
-					held.LastStartRow, held.Pending)
+			if tc.held != nil && (!errors.Is(err, tc.held) || !strings.HasSuffix(err.Error(), held.RuleHoldError().Error())) {
+				t.Fatalf("the start of an architect %s by %q: error %v; want it waiting on the hold: %v", tc.state, tc.source, err, held.RuleHoldError())
+			}
+			if tc.held == nil && err != nil {
+				t.Fatalf("the start of an architect %s by %q: error %v; want it finished without acting", tc.state, tc.source, err)
+			}
+			if len(resumes) != 0 || held.State != tc.state || held.LastStartRow != 0 || held.Pending != nil {
+				t.Fatalf("the start of an architect %s by %q: %d resumes, claim %s, start row %d, task %+v; "+
+					"want no resume, no start and no task", tc.state, tc.source, len(resumes), held.State, held.LastStartRow, held.Pending)
 			}
 		})
 	}

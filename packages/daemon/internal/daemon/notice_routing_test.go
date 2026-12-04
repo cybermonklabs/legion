@@ -684,8 +684,12 @@ func architectClaimSuspendedBy(t *testing.T, sup *supervisor, issue string, sour
 // it, as a notice for a released one wakes it: the row's attempt resumes the claim by rule, waits
 // on its backoff, and is delivered once the woken session holds its role. A root the operator or
 // the controller suspended stays suspended, and its notice is held for it. While a project's pause
-// stands, the exit-suspended root is not resumed either, and its notice is held. With exitWake
-// taken away, the notice of an exit-suspended root is held and the claim stays suspended.
+// stands, the exit-suspended root is not resumed either, and its notice is held. Nor is an
+// exit-suspended root whose issue has left the workflow while its tree does not linger
+// (record.OutOfWorkflow): its claim is a close's to stop, not a wake's to bring back
+// (wakeableIssue), so it stays suspended by its exit, and its notice is held for it, since the claim
+// can hold its role again (architectEnded). With exitWake taken away, the notice of an
+// exit-suspended root is held and the claim stays suspended.
 //
 // While a start that brings the architect back is queued, as the wake of a role message queues one
 // (workflow's listenerWakeExited), the attempt resumes nothing and the row waits 30 seconds for
@@ -702,6 +706,9 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 		name            string
 		source          supervise.SuspendSource
 		paused, lingers bool
+		// leftWorkflow is whether the root has left the workflow by its status while its tree does
+		// not linger.
+		leftWorkflow bool
 		// startQueued is whether a start that brings the architect back is queued when the notice's
 		// first attempt runs, and has finished without acting by its next.
 		startQueued bool
@@ -713,12 +720,17 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 		{name: "the controller", source: supervise.SuspendedByController},
 		{name: "its own exit while the project is paused", source: supervise.SuspendedByExit, paused: true},
 		{name: "its own exit in a lingering tree", source: supervise.SuspendedByExit, lingers: true},
+		{name: "its own exit after the issue left the workflow", source: supervise.SuspendedByExit, leftWorkflow: true},
 		{name: "its own exit while a start of the architect is queued", source: supervise.SuspendedByExit, startQueued: true, resumed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			noticeTree(t, pool, records, tc.lingers)
+			if tc.leftWorkflow {
+				putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+					Tree: "LEGION-1", Title: "Root", Phase: phase.Held, Generation: 1, Status: "backlog"})
+			}
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			if tc.paused {
 				sup.deps.Paused = func() (int64, bool) { return 7, true }
@@ -770,8 +782,9 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 				t.Fatalf("run the notice: %v", err)
 			}
 			held := machine.View()
-			if suspended := held.State == supervise.StateSuspended; suspended == tc.resumed {
-				t.Fatalf("after the notice's attempt the claim is %s by %q; want resumed %t", held.State, held.SuspendedBy, tc.resumed)
+			if suspended := held.State == supervise.StateSuspended; suspended == tc.resumed || (!tc.resumed && held.SuspendedBy != tc.source) {
+				t.Fatalf("after the notice's attempt the claim is %s by %q; want resumed %t, and a claim not resumed still suspended by %q",
+					held.State, held.SuspendedBy, tc.resumed, tc.source)
 			}
 			// A lingering tree's notice ends undelivered; every other row is held for the root.
 			wantRows := 1
