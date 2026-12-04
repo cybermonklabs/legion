@@ -6,36 +6,45 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// validateOutboxPayload takes a supervise row that names a claim of its own issue (the claim it
-// acts on, SuperviseRequest.Claim), a start's and a close's alike, and refuses one that names a
-// claim of another issue: a row of issue A that acted on a claim of issue B would find B's claim, or
-// create one whose token names B.
+// validateOutboxPayload takes a supervise row that names a claim of the issue it acts on (the
+// claim SuperviseRequest.Claim, on SuperviseRequest.ClaimIssue: its payload's Issue on a pause_stop
+// row keyed by the project, else the row's own key), a start's, a close's and a pause's stop alike,
+// and refuses one that names a claim of another issue: a row of issue A that acted on a claim of
+// issue B would find B's claim, or create one whose token names B.
 func TestASuperviseClaimIsAClaimOfItsOwnIssue(t *testing.T) {
 	t.Parallel()
-	own, err := claim.AgentToken("legion", "LEGION-208", "implementer-2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	other, err := claim.AgentToken("legion", "LEGION-999", "implementer-2")
-	if err != nil {
-		t.Fatal(err)
+	tok := func(issue, agent string) claim.Token {
+		t.Helper()
+		token, err := claim.AgentToken("legion", issue, claim.Agent(agent))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
 	}
 	row := func(op SuperviseOp, token claim.Token) SuperviseRequest {
 		return SuperviseRequest{Op: op, Tree: "LEGION-208", Role: claim.RoleImplementer, Claim: token, Generation: 1}
 	}
+	pauseStop := func(issue string, token claim.Token) SuperviseRequest {
+		return SuperviseRequest{Op: "pause_stop", Role: claim.RoleImplementer, Claim: token, Issue: issue, Pause: 1}
+	}
 	for _, tc := range []struct {
 		name string
+		key  string
 		row  SuperviseRequest
 		ok   bool
 	}{
-		{name: "a start naming a claim of its own issue", row: row("start", own), ok: true},
-		{name: "a start naming a claim of another issue", row: row("start", other)},
-		{name: "an issue close naming a claim of its own issue", row: row("issue_close", own), ok: true},
-		{name: "a suspend naming a claim of another issue", row: row("suspend", other)},
+		{name: "a start naming a claim of its own issue", key: "LEGION-208", row: row("start", tok("LEGION-208", "implementer-2")), ok: true},
+		{name: "a start naming a claim of another issue", key: "LEGION-208", row: row("start", tok("LEGION-999", "implementer-2"))},
+		{name: "an issue close naming a claim of its own issue", key: "LEGION-208", row: row("issue_close", tok("LEGION-208", "implementer-2")), ok: true},
+		{name: "a suspend naming a claim of another issue", key: "LEGION-208", row: row("suspend", tok("LEGION-999", "implementer-2"))},
+		// A pause_stop of a claim of another project's issue is keyed by the project (pause.StopKey)
+		// and names that issue in its payload, so the claim is read on INFRA-5, not the key LEGION.
+		{name: "a project-keyed pause_stop naming a claim of its payload's issue", key: "LEGION", row: pauseStop("INFRA-5", tok("INFRA-5", "implementer-2")), ok: true},
+		{name: "a project-keyed pause_stop naming a claim of another issue", key: "LEGION", row: pauseStop("INFRA-5", tok("INFRA-6", "implementer-2"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			err := validateOutboxPayload("LEGION-208", tc.row)
+			err := validateOutboxPayload(tc.key, tc.row)
 			if tc.ok && err != nil {
 				t.Errorf("validateOutboxPayload of %s = %v, want it taken", tc.name, err)
 			}
@@ -43,23 +52,5 @@ func TestASuperviseClaimIsAClaimOfItsOwnIssue(t *testing.T) {
 				t.Errorf("validateOutboxPayload of %s = nil, want it refused", tc.name)
 			}
 		})
-	}
-}
-
-// A `pause_stop` row keyed by the project names the claim's issue in its payload
-// (SuperviseRequest.Issue, pause.StopKey), and the executor reads the claim from that issue
-// (SuperviseRequest.ClaimOf over cmp.Or(Issue, row key)). So namedClaim checks a named claim
-// against value.Issue where it is set, not the row's project key: a project-keyed stop that names
-// a claim of its own issue passes. The control is namedClaim checked against the row's key alone,
-// which refuses the claim as not of the key "LEGION".
-func TestAProjectKeyedPauseStopNamesAClaimOfItsIssue(t *testing.T) {
-	t.Parallel()
-	named, err := claim.AgentToken("legion", "LEGION-208", "implementer-2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	row := SuperviseRequest{Op: "pause_stop", Tree: "LEGION-208", Role: claim.RoleImplementer, Claim: named, Issue: "LEGION-208", Pause: 1}
-	if err := validateOutboxPayload("LEGION", row); err != nil {
-		t.Errorf("validateOutboxPayload of a project-keyed pause_stop naming %s = %v, want it taken", named, err)
 	}
 }

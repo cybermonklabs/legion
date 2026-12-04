@@ -510,7 +510,10 @@ func (s *Service) tellsController(ctx context.Context, by store.PauseActor) (boo
 // shape. A row keyed by the project names the claim's issue in its payload
 // (record.SuperviseRequest.Issue), which the executor reads its claim from.
 func StopRow(pause store.Pause, stop store.PauseStopClaim) (store.PauseRow, error) {
-	project, _ := stop.Claim.Project()
+	project, err := claim.ProjectToken(pause.Project)
+	if err != nil {
+		return store.PauseRow{}, err
+	}
 	named, err := record.SuperviseClaimNamed(project, stop.Issue, stop.Role, stop.Claim)
 	if err != nil {
 		return store.PauseRow{}, err
