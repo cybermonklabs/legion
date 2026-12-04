@@ -1045,6 +1045,80 @@ func TestARelaunchRecordsNoTurnAtAParkedWakesTurnAfterACompactionLostItsProcess(
 	h.wantNoEnded()
 }
 
+// A real death of a process that a false death during a compaction had been taken for records
+// whether a turn ran after the read that found the process running. The claim is idle, its
+// process's own report names a subagent, and its session is being compacted when the process is
+// reported gone: the gone verdict drops the compaction with the process and keeps it for the
+// record of that end (judge, compactionLostProcess, Machine.lostCompaction), so the death records
+// no turn. The pacing parks its relaunch, whose turn the lifecycle recheck refuses, and the
+// compaction's end finds no compaction and answers ErrCompactProcessGone, so the claim stands
+// working over the process with no turn running. A read then finds the process running, which
+// ends the death (reportedProcess). Where a turn starts after the read, the process's real death
+// cuts it off: the record says so (endState) and the relaunched process is told the turn it was in
+// was interrupted. Where none starts, the record names no turn and the process is told it was in
+// none.
+//
+// The negative controls: reportedProcess leaving Machine.lostCompaction standing at the running
+// verdict, as on main, fails the first row, endState reading the turn as the idle the dropped
+// compaction took the claim from, so the death is recorded as no turn and the relaunched process
+// is told it was in none; and a clear of lostCompaction in reportedProcess's running branch fails
+// the second row, the working the compaction left read as a turn, so the death is recorded as a
+// cut turn though no turn ran.
+func TestARealDeathAfterAFalseDeathDuringACompactionRecordsWhetherATurnRan(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		turn bool
+		says string
+	}{
+		{name: "a turn started after the running read", turn: true, says: saysTurnCut},
+		{name: "no turn after the running read", says: saysNoTurn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := pacedHarness(t, wakeRate)
+			h.reach(StateIdle)
+			h.reportActivity("subagent")
+			release, compacted := h.compactHeld()
+			kept := h.locator()
+			store := &unansweredCheckLaunchStore{memStore: h.store}
+			h.m.deps.Store = store
+
+			h.observe(runtime.Gone)
+			waiting := h.wantWaitingWake(WakeLaunch)
+			if e := h.claim().EndedWork; !e.Died || e.Turn || e.Generation != h.generation() {
+				t.Fatalf("premise: the false death recorded %+v, want a death of launch %d that cut off no turn", e, h.generation())
+			}
+			release()
+			if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+				t.Fatalf("the compaction whose process was taken for dead answered %v, want ErrCompactProcessGone", err)
+			}
+			h.m.Wait()
+			store.failing = true
+			h.advance(waiting.At.Sub(h.clock.Now()))
+			store.failing = false
+			readRunning(t, h)
+			if c := h.claim(); c.State != StateWorking || c.Locator == nil || *c.Locator != kept || c.ProcessGone {
+				t.Fatalf("premise: after the read the claim is %s over %+v with ProcessGone %v, want it working over the process the read found running, %+v",
+					c.State, c.Locator, c.ProcessGone, kept)
+			}
+
+			if tc.turn {
+				h.must(StreamTurnStart{Claim: h.token})
+			}
+			died := h.generation()
+			h.observe(runtime.Gone)
+			h.advanceToTurn(h.m)
+
+			h.wantState(StateLaunching)
+			for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
+				if e := c.EndedWork; !e.Died || e.Generation != died || e.Turn != tc.turn {
+					t.Errorf("%s records the real death as %+v, want the death of launch %d with Turn %t", whose, e, died, tc.turn)
+				}
+			}
+			h.wantRelaunchTold(tc.says)
+		})
+	}
+}
+
 // A suspension held for a turn runs at that turn's end (turnEnded), and its stop cuts off no turn:
 // the turn is over, so the record reads the claim as the idle that end gives it
 // (suspendHeldAtEnd, endState), and the task that turn confirmed is no task cut off in its turn.
