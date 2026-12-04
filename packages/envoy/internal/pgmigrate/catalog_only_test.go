@@ -28,6 +28,7 @@ import (
 // row type, for the row that renames foo to mood under a search_path that lists early before
 // public; foo_of is plpgsql for the same reason, and names no type in its body, which still runs
 // after the rename. proc_view is a view over pg_proc, for the row that writes pg_proc through it.
+// proc_view_nested reaches pg_proc only through proc_view.
 // The schema late holds evt_shadow, a view over pg_event_trigger, under the name of the table
 // public.evt_shadow, for the row that drops that table under a search_path that lists public
 // before late. The schema sp_1792 holds mood, a domain with a constraint under the name of the
@@ -76,6 +77,7 @@ create function big_noop() returns trigger language plpgsql as $$ begin return n
 create trigger big_noop after insert on big for each row execute function big_noop();
 create view big_view as select id, kind from big;
 create view proc_view as select * from pg_proc;
+create view proc_view_nested as select * from proc_view;
 create schema late;
 create view late.evt_shadow as select * from pg_event_trigger;
 create table public.evt_shadow (id int);
@@ -521,6 +523,8 @@ var refusedRows = []refusedRow{
 	// REFERENCES are, and the census reads it there too.
 	{name: "after a select from pg_catalog.pg_proc", migrations: []string{"select count(*) from pg_catalog.pg_proc", addColumn}},
 	{name: "after an update through a view over pg_proc", migrations: []string{"update proc_view set provolatile = 'v' where false", addColumn}},
+	// Unlike proc_view, proc_view_nested names no catalog relation in its own rule.
+	{name: "after a select through two views over pg_proc", migrations: []string{"select count(*) from proc_view_nested", addColumn}},
 	{name: "after a select from an information_schema view", migrations: []string{"select count(*) from information_schema.columns", addColumn}},
 	{name: "after a create index on a pg_catalog relation", migrations: []string{"create index on pg_catalog.pg_class (oid)", addColumn}},
 	{name: "after a reference to a pg_catalog relation", migrations: []string{"alter table big2 add column r oid references pg_catalog.pg_class (oid)", addColumn}},
@@ -741,6 +745,39 @@ func TestCensusStillRefusesEveryFormThatReadsOrRewritesRows(t *testing.T) {
 				t.Fatalf("%s: exemption %q, concurrent index %v, refusals %q; want no exemption and a refusal on size that says %q", entry.Migration.Name, entry.TableSizeExemption, entry.ConcurrentIndex, entry.Refusals, row.says)
 			}
 		})
+	}
+}
+
+// TestCensusReadsTheCatalogOfEachRelationNameByItself checks that the census's one catalog read
+// of every relation name of the pending migrations (Catalog read 7) gives each name its own
+// answers. The first two added columns are exempt on a table above the limit, so neither true
+// answer is given to big. The insert into sp_ruled turns off catalog reads through its rule's
+// set_config call, so the next added column is refused on size. The read of proc_view_nested,
+// which reaches pg_proc through proc_view, takes the exemption from the final DROP DEFAULT.
+// That form needs no catalog read, and its size refusal names proc_view_nested.
+func TestCensusReadsTheCatalogOfEachRelationNameByItself(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := catalogOnlyDatabase(t, ctx, 1)
+	pending := censusOf(t, ctx, conn, []string{
+		addColumn,
+		"alter table big add column d mood",
+		"insert into sp_ruled values (1)",
+		"alter table big add column e bigint",
+		"select count(*) from proc_view_nested",
+		"alter table big alter column flag drop default",
+	})
+	for _, entry := range pending[:2] {
+		if entry.TableSizeExemption != "alter table" || len(entry.Refusals) != 0 || !sizesATableAboveTheLimit(entry) {
+			t.Errorf("%s: exemption %q, refusals %q, tables %+v; want exempt as %q, no refusal and a table sized above the limit", entry.Migration.Name, entry.TableSizeExemption, entry.Refusals, entry.Tables, "alter table")
+		}
+	}
+	if afterRule := pending[3]; afterRule.TableSizeExemption != "" || !refusalSays(afterRule, aboveTheLimit) {
+		t.Errorf("%s: exemption %q, refusals %q; want no exemption and a size refusal after the set_config rule", afterRule.Migration.Name, afterRule.TableSizeExemption, afterRule.Refusals)
+	}
+	const catalogReason = `names "proc_view_nested", which can resolve to a relation of pg_catalog or to a relation whose rules read one`
+	if afterView := pending[5]; afterView.TableSizeExemption != "" || !refusalSays(afterView, aboveTheLimit, catalogReason) {
+		t.Errorf("%s: exemption %q, refusals %q; want no exemption and a size refusal that says %q", afterView.Migration.Name, afterView.TableSizeExemption, afterView.Refusals, catalogReason)
 	}
 }
 
