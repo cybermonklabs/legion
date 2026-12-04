@@ -17,7 +17,11 @@ export type PaintOutlets = ReadonlyMap<HTMLElement, PaintOutlet>;
 // Element Timing instrumentation can mark a node after the Markdown paint.
 const PAINT_TIMING = "elementtiming";
 
-/** Keep only authored values, never live attribute edits by portals or row focus management. */
+// Scoring every old shell that holds a common child against every new shell is quadratic.
+// Search those index lists instead once the number of candidates exceeds this cap.
+const MAX_SCORED_SHELLS = 8;
+
+/** Keep only authored values, never live attribute edits by portals. */
 const authoredAttributes = new WeakMap<Element, ReadonlyMap<string, string>>();
 
 function rememberAttributes(node: Element): void {
@@ -42,7 +46,7 @@ function* identify(
   ids: Map<Node, number>,
   interned: Map<string, number>,
   ignoreGeneratedBlockIds: boolean,
-  timings?: Set<Node>
+  prepareElement?: (source: Element, node: Node) => void
 ): Generator<SliceYield, number> {
   const source = drawnMermaidSource(node) ?? node;
   const outlet = outletOf(source, outlets);
@@ -52,21 +56,13 @@ function* identify(
     for (let child = source.firstChild; child !== null; child = child.nextSibling) {
       children ??= [];
       children.push(
-        yield* identify(child, outlets, ids, interned, ignoreGeneratedBlockIds, timings)
+        yield* identify(child, outlets, ids, interned, ignoreGeneratedBlockIds, prepareElement)
       );
     }
   }
   let attributes: [string, string][] | undefined;
   if (source instanceof Element) {
-    if (timings !== undefined) {
-      rememberAttributes(source);
-      if (source.hasAttribute(PAINT_TIMING)) {
-        // Visit equal subtrees too when the new paint explicitly supplies a timing marker.
-        for (let at: Node | null = node; at !== null && !timings.has(at); at = at.parentNode) {
-          timings.add(at);
-        }
-      }
-    }
+    prepareElement?.(source, node);
     const authored = authoredAttributes.get(source);
     if (authored !== undefined) {
       // Parsing plain Markdown mints fresh IDs. Stored and typed block IDs can be link targets.
@@ -107,9 +103,322 @@ function nodeCount(node: Node, limit: number): number {
   return count;
 }
 
-/** Put the detached paint into the page. Match equal siblings before pairing compatible shells.
- * Move retained nodes into their new order in place. Undo only actual page writes, so cancelling
- * a batch never removes and restores an untouched node. */
+function kind(node: Node, outlets: PaintOutlets | undefined): string {
+  const source = drawnMermaidSource(node) ?? node;
+  const outlet = outletOf(source, outlets);
+  if (outlet?.opaque !== true && outlet?.reference === undefined) return source.nodeName;
+  return `${source.nodeName}:${outlet.opaque === true}:${outlet.reference?.address ?? ""}`;
+}
+
+/** Claim exact matches first, then choose compatible shells by their authored descendants. */
+function* pairSiblings(
+  old: readonly ChildNode[],
+  incoming: readonly ChildNode[],
+  ids: ReadonlyMap<Node, number>,
+  previous: PaintOutlets | undefined,
+  next: PaintOutlets
+): Generator<SliceYield, { pairs: Int32Array; used: Uint8Array }> {
+  // Each new position points back to its old position, or -1 if it needs a new node.
+  const pairs = new Int32Array(incoming.length).fill(-1);
+  const used = new Uint8Array(old.length);
+  let matched = 0;
+  const exactMatch = 2;
+  function claim(fresh: number, live: number, exact = false): void {
+    pairs[fresh] = live;
+    used[live] = exact ? exactMatch : 1;
+    matched += 1;
+  }
+
+  function* pairKeys<Key>(
+    keyOf: (node: Node, paint: PaintOutlets | undefined) => Key,
+    exact = false
+  ): Generator<SliceYield> {
+    const available = new Map<Key, number[]>();
+    // Index backwards so duplicate keys can be popped in their original order.
+    for (let at = old.length - 1; at >= 0; at -= 1) {
+      if (!used[at]) {
+        const key = keyOf(old[at], previous);
+        const matches = available.get(key);
+        if (matches === undefined) available.set(key, [at]);
+        else matches.push(at);
+      }
+      yield;
+    }
+    for (let at = 0; at < incoming.length; at += 1) {
+      if (pairs[at] === -1) {
+        const match = available.get(keyOf(incoming[at], next))?.pop();
+        if (match !== undefined) claim(at, match, exact);
+      }
+      yield;
+    }
+  }
+
+  function* visitUnpaired(
+    visit: (at: number, preceding: number, following: number) => Generator<SliceYield>
+  ): Generator<SliceYield> {
+    let preceding = -1;
+    let following = 0;
+    for (let at = 0; at < incoming.length; at += 1) {
+      const live = pairs[at];
+      if (live !== -1) {
+        if (used[live] === exactMatch) preceding = live;
+      } else {
+        while (following < incoming.length) {
+          const candidate = pairs[following];
+          if (following > at && candidate !== -1 && used[candidate] === exactMatch) break;
+          following += 1;
+          yield;
+        }
+        const after = following === incoming.length ? old.length : pairs[following];
+        yield* visit(at, preceding, after);
+      }
+      yield;
+    }
+  }
+
+  /** Find the first available index after a left anchor. Compress skips over claimed entries
+   * so another shell querying the same range does not have to walk them again. */
+  function* firstAvailable(
+    matches: readonly number[],
+    skip: Uint32Array,
+    preceding: number
+  ): Generator<SliceYield, number | undefined> {
+    let at = 0;
+    if (preceding !== -1) {
+      let end = matches.length;
+      while (at < end) {
+        const mid = (at + end) >>> 1;
+        if (matches[mid] <= preceding) at = mid + 1;
+        else end = mid;
+      }
+    }
+    while (at < matches.length && used[matches[at]]) {
+      const successor = skip[at] || at + 1;
+      skip[at] = skip[successor] || successor;
+      at = skip[at];
+      yield;
+    }
+    return matches[at];
+  }
+
+  function* pairByEvidence(): Generator<SliceYield> {
+    type Evidence = number | string; // Direct child ID, or compatible path and descendant ID.
+    type Candidate = {
+      fresh: number;
+      live: number;
+      children: number;
+      deeper: number;
+      inGap: boolean;
+    };
+    const paths = new Map<string, number>();
+    function* evidence(
+      shell: Node,
+      paint: PaintOutlets | undefined,
+      path?: number
+    ): Generator<Evidence | undefined> {
+      for (let child = shell.firstChild; child !== null; child = child.nextSibling) {
+        const outlet = outletOf(child, paint);
+        const id = ids.get(child);
+        // Empty header, footer and picture hosts all look alike. Reference outlets carry words
+        // and an address in their identity, but no opaque outlet's live children are authored.
+        if (id === undefined || (outlet?.opaque === true && outlet.reference === undefined)) {
+          yield undefined;
+          continue;
+        }
+        yield path === undefined ? id : `${path}:${id}`;
+        if (outlet?.opaque === true || child.firstChild === null || !ids.has(child.firstChild)) {
+          continue;
+        }
+        // Intern one step at a time so a path key stays small even in a deep tree.
+        const key = `${path ?? ""}:${kind(child, paint)}`;
+        let childPath = paths.get(key);
+        if (childPath === undefined) {
+          childPath = paths.size;
+          paths.set(key, childPath);
+        }
+        yield* evidence(child, paint, childPath);
+      }
+    }
+
+    const byKind = new Map<string, Map<Evidence, number[]>>();
+    let hasCommonEvidence = false;
+    for (let at = 0; at < old.length; at += 1) {
+      if (used[at] || outletOf(old[at], previous)?.opaque === true) continue;
+      const shell = kind(old[at], previous);
+      let index = byKind.get(shell);
+      for (const key of evidence(old[at], previous)) {
+        if (key !== undefined) {
+          if (index === undefined) {
+            index = new Map();
+            byKind.set(shell, index);
+          }
+          const matches = index.get(key);
+          if (matches === undefined) index.set(key, [at]);
+          else if (matches.at(-1) !== at) {
+            matches.push(at);
+            hasCommonEvidence ||= matches.length > MAX_SCORED_SHELLS;
+          }
+        }
+        yield;
+      }
+      yield;
+    }
+
+    const candidates: Candidate[] = [];
+    yield* visitUnpaired(function* (at, preceding, after) {
+      const index = byKind.get(kind(incoming[at], next));
+      if (index !== undefined) {
+        let seen: Set<Evidence> | undefined;
+        let scores: Map<number, Candidate> | undefined;
+        for (const key of evidence(incoming[at], next)) {
+          const matches = key === undefined ? undefined : index.get(key);
+          if (
+            key !== undefined &&
+            matches !== undefined &&
+            matches.length <= MAX_SCORED_SHELLS &&
+            !seen?.has(key)
+          ) {
+            seen ??= new Set();
+            seen.add(key);
+            scores ??= new Map();
+            for (const live of matches) {
+              let score = scores.get(live);
+              if (score === undefined) {
+                // Exact siblings give a relative position, not a fence: an edited shell can
+                // cross them. Crossing exact matches do not define a gap.
+                score = {
+                  fresh: at,
+                  live,
+                  children: 0,
+                  deeper: 0,
+                  inGap: preceding < live && live < after,
+                };
+                scores.set(live, score);
+                candidates.push(score);
+              }
+              if (typeof key === "number") score.children += 1;
+              else score.deeper += 1;
+            }
+          }
+          yield;
+        }
+      }
+    });
+    candidates.sort(
+      (a, b) =>
+        b.children - a.children ||
+        b.deeper - a.deeper ||
+        Number(b.inGap) - Number(a.inGap) ||
+        a.fresh - b.fresh ||
+        a.live - b.live
+    );
+    for (const { fresh, live } of candidates) {
+      if (pairs[fresh] === -1 && !used[live]) claim(fresh, live);
+      yield;
+    }
+
+    if (!hasCommonEvidence) return;
+    const skips = new Map<number[], Uint32Array>();
+    yield* visitUnpaired(function* (at, preceding, after) {
+      const index = byKind.get(kind(incoming[at], next));
+      if (index === undefined) return;
+      let fallback: number | undefined;
+      for (const key of evidence(incoming[at], next)) {
+        const matches = key === undefined ? undefined : index.get(key);
+        if (matches !== undefined && matches.length > MAX_SCORED_SHELLS) {
+          let skip = skips.get(matches);
+          if (skip === undefined) {
+            skip = new Uint32Array(matches.length + 1);
+            skips.set(matches, skip);
+          }
+          if (preceding < after) {
+            const inGap = yield* firstAvailable(matches, skip, preceding);
+            if (inGap !== undefined && inGap < after) {
+              claim(at, inGap);
+              return;
+            }
+            // A gap with no left anchor already searched from the first old position.
+            if (preceding === -1) fallback ??= inGap;
+          }
+          if (fallback === undefined && preceding !== -1) {
+            fallback = yield* firstAvailable(matches, skip, -1);
+          }
+          if (fallback !== undefined && preceding >= after) break;
+        }
+        yield;
+      }
+      if (fallback !== undefined) claim(at, fallback);
+    });
+  }
+
+  yield* pairKeys((node) => ids.get(node), true);
+  const pairLimit = Math.min(old.length, incoming.length);
+  // If only one shell remains on each side, compatibility decides.
+  if (matched < pairLimit && (old.length - matched > 1 || incoming.length - matched > 1)) {
+    yield* pairByEvidence();
+  }
+  if (matched < pairLimit) yield* pairKeys(kind);
+  return { pairs, used };
+}
+
+/** Leave a longest increasing subsequence of old positions in place. When all matches are
+ * already in order, leave every one in place without allocating the subsequence. */
+function* stationarySiblings(pairs: Int32Array): Generator<SliceYield, Set<number> | undefined> {
+  let last = -1;
+  let reordered = false;
+  for (let at = 0; at < pairs.length; at += 1) {
+    const live = pairs[at];
+    if (live !== -1) {
+      if (live < last) {
+        reordered = true;
+        break;
+      }
+      last = live;
+    }
+    yield;
+  }
+  if (!reordered) return undefined;
+
+  // tails[n] is the new position ending the best increasing sequence of length n + 1:
+  // the one whose final old position is lowest and therefore easiest to extend.
+  const tails: number[] = [];
+  const predecessor: number[] = [];
+  for (let at = 0; at < pairs.length; at += 1) {
+    const live = pairs[at];
+    if (live !== -1) {
+      let lo = 0;
+      let hi = tails.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (pairs[tails[mid]] < live) lo = mid + 1;
+        else hi = mid;
+      }
+      predecessor[at] = tails[lo - 1] ?? -1;
+      tails[lo] = at;
+    }
+    yield;
+  }
+  const keep = new Set<number>();
+  for (let at = tails[tails.length - 1]; at !== -1; at = predecessor[at]) {
+    keep.add(at);
+    yield;
+  }
+  return keep;
+}
+
+function* siblingRange(
+  start: ChildNode | null,
+  end: ChildNode | null
+): Generator<SliceYield, ChildNode[]> {
+  const siblings: ChildNode[] = [];
+  for (let node = start; node !== null && node !== end; node = node.nextSibling) {
+    siblings.push(node);
+    yield;
+  }
+  return siblings;
+}
+
+/** Put the detached paint into the page, keeping matching nodes and moving as few as possible. */
 export function* reconcileMarkdown(
   root: HTMLElement,
   draft: HTMLElement,
@@ -120,9 +429,8 @@ export function* reconcileMarkdown(
   ignoreGeneratedBlockIds: boolean
 ): Generator<SliceYield, ReadonlyMap<HTMLElement, HTMLElement>> {
   const outlets = new Map<HTMLElement, HTMLElement>();
-  const ids = new Map<Node, number>();
-  const timings = new Set<Node>();
-  const undo: (() => void)[] = [];
+  let ids: Map<Node, number>;
+  let timings: Set<Node> | undefined;
   let left = batchLimit;
 
   function* spent(count: number): Generator<SliceYield> {
@@ -141,12 +449,21 @@ export function* reconcileMarkdown(
     }
   }
 
+  function prepareDraftElement(source: Element, node: Node): void {
+    rememberAttributes(source);
+    if (!source.hasAttribute(PAINT_TIMING)) return;
+    // Visit equal subtrees too when the new paint explicitly supplies a timing marker.
+    timings ??= new Set();
+    for (let at: Node | null = node; at !== null && !timings.has(at); at = at.parentNode) {
+      timings.add(at);
+    }
+  }
+
   function* attach(parent: Node, node: ChildNode, before: Node | null): Generator<SliceYield> {
     const size = batchLimit === Infinity ? 1 : nodeCount(node, batchLimit + 1);
     if (size <= batchLimit) {
       if (previous === undefined) rememberSubtree(node);
       parent.insertBefore(node, before);
-      undo.push(() => node.remove());
       yield* spent(size);
       return;
     }
@@ -155,12 +472,11 @@ export function* reconcileMarkdown(
     while (node.firstChild !== null) waiting.appendChild(node.firstChild);
     if (previous === undefined && node instanceof Element) rememberAttributes(node);
     parent.insertBefore(node, before);
-    undo.push(() => node.remove());
     yield* spent(1);
     while (waiting.firstChild !== null) yield* attach(node, waiting.firstChild, null);
   }
 
-  function* remove(parent: Node, node: ChildNode): Generator<SliceYield> {
+  function* remove(node: ChildNode): Generator<SliceYield> {
     let size = batchLimit === Infinity ? 1 : nodeCount(node, batchLimit + 1);
     // Never take apart a portal or a drawn figure, even when the whole thing is being removed.
     if (
@@ -168,12 +484,10 @@ export function* reconcileMarkdown(
       outletOf(node, previous)?.opaque !== true &&
       drawnMermaidSource(node) === undefined
     ) {
-      while (node.firstChild !== null) yield* remove(node, node.firstChild);
+      while (node.firstChild !== null) yield* remove(node.firstChild);
       size = 1;
     }
-    const after = node.nextSibling;
     node.remove();
-    undo.push(() => parent.insertBefore(node, after));
     yield* spent(size);
   }
 
@@ -184,29 +498,15 @@ export function* reconcileMarkdown(
       left = batchLimit;
       yield "page";
     }
-    const after = node.nextSibling;
     parent.insertBefore(node, before);
-    undo.push(() => parent.insertBefore(node, after));
     yield* spent(size);
   }
 
   function setAttribute(node: Element, name: string, value: string | null): number {
-    const write = (nextValue: string | null): void => {
-      if (nextValue === null) node.removeAttribute(name);
-      else node.setAttribute(name, nextValue);
-    };
-    const held = node.getAttribute(name);
-    if (held === value) return 0;
-    write(value);
-    undo.push(() => write(held));
+    if (node.getAttribute(name) === value) return 0;
+    if (value === null) node.removeAttribute(name);
+    else node.setAttribute(name, value);
     return 1;
-  }
-
-  function kind(node: Node, outlets: PaintOutlets | undefined): string {
-    const source = drawnMermaidSource(node) ?? node;
-    const outlet = outletOf(source, outlets);
-    if (outlet?.opaque !== true && outlet?.reference === undefined) return source.nodeName;
-    return `${source.nodeName}:${outlet.opaque === true}:${outlet.reference?.address ?? ""}`;
   }
 
   function* patch(parent: Node, live: ChildNode, fresh: ChildNode): Generator<SliceYield> {
@@ -215,7 +515,7 @@ export function* reconcileMarkdown(
     if (diagram !== undefined && equal && fresh !== openMermaid) return;
     if (diagram !== undefined) {
       const following = live.nextSibling;
-      yield* remove(parent, live);
+      yield* remove(live);
       yield* attach(parent, fresh, following);
       return;
     }
@@ -228,7 +528,7 @@ export function* reconcileMarkdown(
     }
     if (live instanceof Element && fresh instanceof Element) {
       let writes = 0;
-      const hasTiming = timings.has(fresh);
+      const hasTiming = timings?.has(fresh) === true;
       if (hasTiming) {
         const value = fresh.getAttribute(PAINT_TIMING);
         if (value !== null) writes += setAttribute(live, PAINT_TIMING, value);
@@ -256,10 +556,6 @@ export function* reconcileMarkdown(
         if (changed) {
           if (incoming === undefined) authoredAttributes.delete(live);
           else authoredAttributes.set(live, incoming);
-          undo.push(() => {
-            if (painted === undefined) authoredAttributes.delete(live);
-            else authoredAttributes.set(live, painted);
-          });
         }
       }
       if (writes > 0) yield* spent(writes);
@@ -270,264 +566,107 @@ export function* reconcileMarkdown(
         yield* patchChildren(live, fresh);
       }
     } else if (live.nodeValue !== fresh.nodeValue) {
-      const held = live.nodeValue;
       live.nodeValue = fresh.nodeValue;
-      undo.push(() => {
-        live.nodeValue = held;
-      });
       yield* spent(1);
     }
     yield;
   }
 
   function* patchChildren(parent: Node, fresh: Node): Generator<SliceYield> {
-    const old = Array.from(parent.childNodes);
-    const incoming = Array.from(fresh.childNodes);
-    let start = 0;
-    let oldEnd = old.length;
-    let newEnd = incoming.length;
-    while (start < oldEnd && start < newEnd && ids.get(old[start]) === ids.get(incoming[start])) {
-      yield* patch(parent, old[start], incoming[start]);
-      start += 1;
-    }
-    while (
-      start < oldEnd &&
-      start < newEnd &&
-      ids.get(old[oldEnd - 1]) === ids.get(incoming[newEnd - 1])
-    ) {
-      oldEnd -= 1;
-      newEnd -= 1;
-      yield;
+    let live = parent.firstChild;
+    let incoming = fresh.firstChild;
+    while (live !== null && incoming !== null && ids.get(live) === ids.get(incoming)) {
+      const nextLive = live.nextSibling;
+      const nextIncoming = incoming.nextSibling;
+      yield* patch(parent, live, incoming);
+      live = nextLive;
+      incoming = nextIncoming;
     }
 
-    let before: ChildNode | null = old[oldEnd] ?? null;
-    if (start === oldEnd) {
+    let oldAfter: ChildNode | null = null;
+    let newAfter: ChildNode | null = null;
+    if (live !== null && incoming !== null) {
+      let oldTail = parent.lastChild;
+      let newTail = fresh.lastChild;
+      while (oldTail !== null && newTail !== null && ids.get(oldTail) === ids.get(newTail)) {
+        oldAfter = oldTail;
+        newAfter = newTail;
+        if (oldTail === live || newTail === incoming) break;
+        oldTail = oldTail.previousSibling;
+        newTail = newTail.previousSibling;
+        yield;
+      }
+    }
+
+    if (live === oldAfter) {
       // No change, or only insertions. Do not build a sibling index.
-      for (let at = start; at < newEnd; at += 1) yield* attach(parent, incoming[at], before);
-    } else if (start === newEnd) {
-      for (let at = start; at < oldEnd; at += 1) yield* remove(parent, old[at]);
+      while (incoming !== null && incoming !== newAfter) {
+        const node = incoming;
+        incoming = node.nextSibling;
+        yield* attach(parent, node, oldAfter);
+      }
+    } else if (incoming === newAfter) {
+      while (live !== null && live !== oldAfter) {
+        const node = live;
+        live = node.nextSibling;
+        yield* remove(node);
+      }
     } else {
-      const kept = new Map<ChildNode, ChildNode>();
-      const used = new Set<ChildNode>();
-
-      function* pair<Key>(
-        keyOf: (node: Node, paint: PaintOutlets | undefined) => Key
-      ): Generator<SliceYield> {
-        const available = new Map<Key, ChildNode[]>();
-        // Index backwards so duplicate keys pair in their original order.
-        for (let at = oldEnd - 1; at >= start; at -= 1) {
-          const node = old[at];
-          if (!used.has(node)) {
-            const key = keyOf(node, previous);
-            const matches = available.get(key);
-            if (matches === undefined) available.set(key, [node]);
-            else matches.push(node);
-          }
-          yield;
-        }
-        for (let at = start; at < newEnd; at += 1) {
-          const node = incoming[at];
-          if (!kept.has(node)) {
-            const match = available.get(keyOf(node, next))?.pop();
-            if (match !== undefined) {
-              kept.set(node, match);
-              used.add(match);
-            }
-          }
-          yield;
-        }
+      const old = yield* siblingRange(live, oldAfter);
+      const nodes = yield* siblingRange(incoming, newAfter);
+      const { pairs, used } = yield* pairSiblings(old, nodes, ids, previous, next);
+      const stationary = yield* stationarySiblings(pairs);
+      for (let at = 0; at < old.length; at += 1) {
+        if (!used[at]) yield* remove(old[at]);
+        else yield;
       }
 
-      function* pairSharedChildren<Key extends number | string>(
-        evidence: (shell: Node, paint: PaintOutlets | undefined) => Generator<Key | undefined>
-      ): Generator<SliceYield> {
-        const maxScoredShells = 8;
-        const byKind = new Map<string, Map<Key, ChildNode[]>>();
-        let common: Set<ChildNode[]> | undefined;
-        // Rare evidence scores each candidate. Common evidence keeps an ordered queue instead.
-        for (let at = oldEnd - 1; at >= start; at -= 1) {
-          const live = old[at];
-          if (used.has(live)) continue;
-          const shell = kind(live, previous);
-          for (const id of evidence(live, previous)) {
-            if (id !== undefined) {
-              let index = byKind.get(shell);
-              if (index === undefined) {
-                index = new Map();
-                byKind.set(shell, index);
-              }
-              const matches = index.get(id);
-              if (matches === undefined) index.set(id, [live]);
-              else if (matches.at(-1) !== live) {
-                matches.push(live);
-                if (matches.length === maxScoredShells + 1) {
-                  common ??= new Set();
-                  common.add(matches);
-                }
-              }
-            }
-            yield;
-          }
+      // Work forward so new content appears in reading order, inserting before the next
+      // stationary node. A kept node that is not stationary moves at most once.
+      let anchor = 0;
+      for (let at = 0; at < nodes.length; at += 1) {
+        if (anchor < at) anchor = at;
+        while (
+          anchor < nodes.length &&
+          (pairs[anchor] === -1 || (stationary !== undefined && !stationary.has(anchor)))
+        ) {
+          anchor += 1;
           yield;
         }
-
-        const byScore = new Map<number, [ChildNode, ChildNode][]>();
-        for (let at = start; at < newEnd; at += 1) {
-          const fresh = incoming[at];
-          if (kept.has(fresh)) continue;
-          const index = byKind.get(kind(fresh, next));
-          if (index !== undefined) {
-            const seen = new Set<Key>();
-            const scores = new Map<ChildNode, number>();
-            for (const id of evidence(fresh, next)) {
-              const matches = id === undefined ? undefined : index.get(id);
-              if (
-                id !== undefined &&
-                matches !== undefined &&
-                matches.length <= maxScoredShells &&
-                !seen.has(id)
-              ) {
-                seen.add(id);
-                // Score in old order, the same order in which the queues are drained.
-                for (let i = matches.length - 1; i >= 0; i -= 1) {
-                  const live = matches[i];
-                  scores.set(live, (scores.get(live) ?? 0) + 1);
-                }
-              }
-              yield;
-            }
-            for (const [live, score] of scores) {
-              const pairs = byScore.get(score);
-              if (pairs === undefined) byScore.set(score, [[fresh, live]]);
-              else pairs.push([fresh, live]);
-              yield;
-            }
-          }
-          yield;
-        }
-        for (const [, pairs] of [...byScore].sort(([a], [b]) => b - a)) {
-          for (const [fresh, live] of pairs) {
-            if (!kept.has(fresh) && !used.has(live)) {
-              kept.set(fresh, live);
-              used.add(live);
-            }
-            yield;
-          }
-        }
-
-        if (common === undefined) return;
-        for (let at = start; at < newEnd; at += 1) {
-          const fresh = incoming[at];
-          const index = kept.has(fresh) ? undefined : byKind.get(kind(fresh, next));
-          if (index !== undefined) {
-            for (const id of evidence(fresh, next)) {
-              const matches = id === undefined ? undefined : index.get(id);
-              if (matches !== undefined && common.has(matches)) {
-                let live = matches.pop();
-                while (live !== undefined && used.has(live)) {
-                  yield;
-                  live = matches.pop();
-                }
-                if (live !== undefined) {
-                  kept.set(fresh, live);
-                  used.add(live);
-                  break;
-                }
-              }
-              yield;
-            }
-          }
-          yield;
-        }
-      }
-
-      function* childIds(shell: Node): Generator<number | undefined> {
-        for (let child = shell.firstChild; child !== null; child = child.nextSibling) {
-          yield ids.get(child);
-        }
-      }
-
-      function* pairSharedDescendants(): Generator<SliceYield> {
-        const paths = new Map<string, number>();
-        // A descendant is useful only down the same chain of compatible shells. Intern each
-        // path one step at a time so its key does not grow with the depth of the tree.
-        function* descendantIds(
-          shell: Node,
-          paint: PaintOutlets | undefined,
-          path?: number
-        ): Generator<string | undefined> {
-          for (let child = shell.firstChild; child !== null; child = child.nextSibling) {
-            const id = ids.get(child);
-            yield path === undefined || id === undefined ? undefined : `${path}:${id}`;
-            const first = child.firstChild;
-            if (first === null || !ids.has(first)) continue;
-            const key = JSON.stringify([path, kind(child, paint)]);
-            let childPath = paths.get(key);
-            if (childPath === undefined) {
-              childPath = paths.size;
-              paths.set(key, childPath);
-            }
-            yield* descendantIds(child, paint, childPath);
-          }
-        }
-        yield* pairSharedChildren(descendantIds);
-      }
-
-      yield* pair((node) => ids.get(node));
-      const pairLimit = Math.min(oldEnd, newEnd) - start;
-      const choiceLimit = Math.min(pairLimit, Math.max(oldEnd, newEnd) - start - 1);
-      // Give unchanged children first choice, then look inside changed wrappers before pairing
-      // by kind alone. If only one old and one new shell remain, kind already decides.
-      if (kept.size < choiceLimit) yield* pairSharedChildren(childIds);
-      if (kept.size < choiceLimit) yield* pairSharedDescendants();
-      if (kept.size < pairLimit) yield* pair(kind);
-
-      let firstKept: ChildNode | undefined;
-      for (let at = start; at < oldEnd; at += 1) {
-        const node = old[at];
-        if (!used.has(node)) yield* remove(parent, node);
+        const before = anchor < nodes.length ? old[pairs[anchor]] : oldAfter;
+        const index = pairs[at];
+        if (index === -1) yield* attach(parent, nodes[at], before);
         else {
-          firstKept ??= node;
-          yield;
-        }
-      }
-      before = firstKept ?? before;
-      for (let at = start; at < newEnd; at += 1) {
-        const node = incoming[at];
-        const live = kept.get(node);
-        if (live === undefined) yield* attach(parent, node, before);
-        else {
-          if (live !== before) yield* move(parent, live, before);
-          before = live.nextSibling;
-          yield* patch(parent, live, node);
+          const node = old[index];
+          if (at !== anchor && node.nextSibling !== before) yield* move(parent, node, before);
+          yield* patch(parent, node, nodes[at]);
         }
       }
     }
-    while (oldEnd < old.length) yield* patch(parent, old[oldEnd++], incoming[newEnd++]);
+
+    while (oldAfter !== null && newAfter !== null) {
+      const nextLive = oldAfter.nextSibling;
+      const nextIncoming = newAfter.nextSibling;
+      yield* patch(parent, oldAfter, newAfter);
+      oldAfter = nextLive;
+      newAfter = nextIncoming;
+    }
   }
 
-  let complete = false;
-  try {
-    if (previous === undefined) {
-      // Pending/fallback text is not a settled Markdown paint. It must not stand beside the
-      // first formatted batch, but it does come back if that first paint is cancelled.
-      while (root.firstChild !== null) yield* remove(root, root.firstChild);
-      while (draft.firstChild !== null) yield* attach(root, draft.firstChild, null);
-    } else {
-      const interned = new Map<string, number>();
-      for (let node = root.firstChild; node !== null; node = node.nextSibling) {
-        yield* identify(node, previous, ids, interned, ignoreGeneratedBlockIds);
-      }
-      for (let node = draft.firstChild; node !== null; node = node.nextSibling) {
-        yield* identify(node, next, ids, interned, ignoreGeneratedBlockIds, timings);
-      }
-      yield* patchChildren(root, draft);
+  if (previous === undefined) {
+    // Pending/fallback text must not stand beside the first formatted batch.
+    while (root.firstChild !== null) yield* remove(root.firstChild);
+    while (draft.firstChild !== null) yield* attach(root, draft.firstChild, null);
+  } else {
+    ids = new Map();
+    const interned = new Map<string, number>();
+    for (let node = root.firstChild; node !== null; node = node.nextSibling) {
+      yield* identify(node, previous, ids, interned, ignoreGeneratedBlockIds);
     }
-    complete = true;
-    return outlets;
-  } finally {
-    if (!complete) {
-      for (let index = undo.length - 1; index >= 0; index -= 1) undo[index]();
+    for (let node = draft.firstChild; node !== null; node = node.nextSibling) {
+      yield* identify(node, next, ids, interned, ignoreGeneratedBlockIds, prepareDraftElement);
     }
+    yield* patchChildren(root, draft);
   }
+  return outlets;
 }

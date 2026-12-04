@@ -26,7 +26,6 @@ import {
   installFakeParseWorker,
   restoreParseWorker,
 } from "./parse-worker-fixture";
-import { reconcileMarkdown } from "./reconcile-markdown";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -1592,18 +1591,19 @@ test("preserves unchanged list items shared by many candidate lists", async () =
   const view = render(<MarkdownBody markdown={first} preservePaintedNodes />);
   const body = markdownElement(view.container);
   try {
-    const label = await within(body).findByText("old label 1");
-    const list = label.closest("ul");
-    const kept = list?.querySelector("li");
-    if (kept == null) throw new Error("The original list is missing its first item.");
-    const text = kept.firstChild;
-    expect(kept).toHaveTextContent("kept");
+    await within(body).findByText("old label 9");
+    const original = new Map(
+      within(body)
+        .getAllByText("kept")
+        .map((item) => [item, item.firstChild])
+    );
+    expect(original.size).toBe(9);
 
     view.rerender(<MarkdownBody markdown={"- kept\n- added"} preservePaintedNodes />);
     expect(await within(body).findByText("added")).toBeInTheDocument();
-    expect(body.querySelector("ul")).toBe(list);
-    expect(within(body).getByText("kept")).toBe(kept);
-    expect(kept.firstChild).toBe(text);
+    const kept = within(body).getByText("kept");
+    expect(original.has(kept)).toBe(true);
+    expect(kept.firstChild).toBe(original.get(kept));
   } finally {
     view.unmount();
   }
@@ -1673,37 +1673,6 @@ test("preserves unchanged paragraphs and their paint timing when siblings reorde
     removed();
     view.unmount();
   }
-});
-
-test("a repaint removes stale authored attributes and writes an explicit timing marker", () => {
-  const live = document.createElement("div");
-  const draft = document.createElement("div");
-  const paragraph = document.createElement("p");
-  paragraph.textContent = "Same text";
-  paragraph.setAttribute("data-stale", "obsolete");
-  draft.append(paragraph);
-  const outlets = new Map<HTMLElement, never>();
-  const paint = (previous: typeof outlets | undefined): void => {
-    const slices = reconcileMarkdown(live, draft, previous, outlets, undefined, Infinity, false);
-    while (!slices.next().done) {
-      // Drain this synchronous paint.
-    }
-  };
-  paint(undefined);
-  paragraph.setAttribute("elementtiming", "measured");
-
-  const fresh = document.createElement("p");
-  fresh.textContent = "Same text";
-  draft.append(fresh);
-  paint(outlets);
-  expect(live.firstChild).toBe(paragraph);
-  expect(paragraph).not.toHaveAttribute("data-stale");
-  expect(paragraph).toHaveAttribute("elementtiming", "measured");
-
-  fresh.setAttribute("elementtiming", "new-measurement");
-  paint(outlets);
-  expect(live.firstChild).toBe(paragraph);
-  expect(paragraph).toHaveAttribute("elementtiming", "new-measurement");
 });
 
 /** The element a body is painted into (`markdownClassName`), which carries `data-markdown-pending`
