@@ -301,7 +301,8 @@ const registries = new WeakMap<EditorView, TableFrames>();
  * Everything else is the host's: the bar, the scroll box, the `<colgroup>`, the projected body,
  * an attribute or a style on the frame, the box or the table. ProseMirror reads none of it
  * (`ignoreMutation`), and no event in it reaches the editor's keymaps or input handlers
- * (`stopEvent`).
+ * (`stopEvent`). While the table is frozen, a press on its copied rows or its bar first collapses
+ * a range the page holds there (`pressed`).
  */
 class TableFrameView implements NodeView {
   readonly dom: HTMLDivElement;
@@ -344,6 +345,8 @@ class TableFrameView implements NodeView {
     this.bar = bar;
     this.scrollBox = scrollBox;
     this.dom = frame;
+    // In the capture phase, so the host's own handlers in the frame cannot keep it from running.
+    frame.addEventListener("mousedown", (event) => this.pressed(event), true);
     this.frame = new TableFrameHandle(this);
     frames.mounted.add(this);
     frames.changed();
@@ -388,6 +391,27 @@ class TableFrameView implements NodeView {
 
   stopEvent(event: Event): boolean {
     return !inside(this.contentDOM, event.target);
+  }
+
+  /**
+   * A press on the copied rows or the bar of a frozen table while the page's selection is a range,
+   * as a refused Delete of a selection that spans the table leaves it. Chromium takes a press
+   * inside the selection as the start of a drag of it, and on release collapses the selection to
+   * the press only where the press is editable: on these parts, which are not, it drops the
+   * selection, and the next key puts a caret at the start of the editor - the words before a
+   * first table - which ProseMirror reads as the reader's and where the browser writes the keys.
+   * So the selection is collapsed in the part pressed before the browser reads the press, which
+   * then places the caret as it does from any caret: there, where the browser writes nothing. A
+   * press that extends the selection (Shift) or opens a menu (another button) keeps it.
+   */
+  private pressed(event: MouseEvent): void {
+    if (!this.frames.frozen.has(this) || event.button !== 0 || event.shiftKey) return;
+    // A mouse event's target is an element, or null.
+    const target = event.target as Element | null;
+    if (!inside(this.projected, target) && !inside(this.bar, target)) return;
+    const selection = this.dom.ownerDocument.getSelection();
+    if (selection === null || selection.isCollapsed) return;
+    selection.collapse(target, 0);
   }
 
   /**

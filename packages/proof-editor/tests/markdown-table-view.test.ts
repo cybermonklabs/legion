@@ -750,6 +750,74 @@ test("frozen table refuses local undo but accepts sync", async () => {
   );
 });
 
+// The cause is Chromium's: on the release of a press inside the page's selection it collapses the
+// selection to the press only where the press is editable, and on the frozen frame's copied rows
+// or its bar it drops the selection, so the next key puts a caret at the editor's start. happy-dom
+// has no selection controller (a press never moves the selection), so it cannot show that; this
+// row holds what the frame does about it before the browser reads the press.
+test("a press on a frozen table's copied rows or bar collapses a range of the page there", async () => {
+  let reported: readonly EditorTableFrame[] = [];
+
+  await withMarksEditor(
+    SURROUNDED_TABLE,
+    ({ view }) => {
+      expect(reported).toHaveLength(1);
+      const table = reported[0];
+      const doc = view.dom.ownerDocument;
+      const selection = doc.getSelection();
+      if (selection === null) throw new Error("Expected the page's selection");
+      const words = (text: string): Text => {
+        const paragraph = [...view.dom.querySelectorAll("p")].find(
+          (candidate) => candidate.textContent === text
+        );
+        const node = paragraph?.firstChild;
+        if (node === null || node === undefined || node.nodeType !== 3) {
+          throw new Error(`Expected the words ${JSON.stringify(text)}`);
+        }
+        return node as Text;
+      };
+      table.projected.replaceChildren(
+        projectedRow(doc, ["beta", "2"]),
+        projectedRow(doc, ["alpha", "1"])
+      );
+      const copiedCell = table.projected.querySelector("td p");
+      const bodyCell = table.table.querySelector("tbody[data-markdown-table-content] td p");
+      if (copiedCell === null || bodyCell === null) throw new Error("Expected the table's cells");
+      const barText = doc.createElement("span");
+      barText.textContent = "2 of 2 rows";
+      table.bar.append(barText);
+
+      /** Selects from the words before the table to the words after it, as a refused Delete of
+       *  that selection leaves it, then presses `target`. Answers whether the range is kept. */
+      const pressInRange = (target: Element, init: MouseEventInit = {}): boolean => {
+        selection.setBaseAndExtent(words("Before"), 0, words("After"), 5);
+        const win = testWindow();
+        withDomGlobals(["KeyboardEvent", "MouseEvent"], () => {
+          target.dispatchEvent(
+            new win.MouseEvent("mousedown", { bubbles: true, cancelable: true, ...init })
+          );
+        });
+        return !selection.isCollapsed;
+      };
+
+      // Not frozen: the bar's press is the browser's alone.
+      expect(pressInRange(barText)).toBe(true);
+
+      table.setActive(true);
+      expect(pressInRange(copiedCell)).toBe(false);
+      expect(selection.anchorNode).toBe(copiedCell);
+      expect(pressInRange(barText)).toBe(false);
+      expect(selection.anchorNode).toBe(barText);
+      // A press that extends the selection, a press of another button, and a press in the rows
+      // that take edits keep it.
+      expect(pressInRange(copiedCell, { shiftKey: true })).toBe(true);
+      expect(pressInRange(copiedCell, { button: 2 })).toBe(true);
+      expect(pressInRange(bodyCell)).toBe(true);
+    },
+    { tableFrame: { onTablesChange: (tables) => (reported = tables) } }
+  );
+});
+
 test("the table views survive a host's own nodeViews map", async () => {
   let reported: readonly EditorTableFrame[] = [];
 
