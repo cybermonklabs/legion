@@ -101,9 +101,28 @@ type liveOperation struct {
 	// applyLiveOperation's upload): the one write whose live state, refused at the decode cap, is
 	// stored as a fresh history instead (rebuildUpload).
 	upload bool
+	// form is the form the operation writes the document in (pmdoc.Form): this build's own, or
+	// the base's, in which applyLiveOperation runs again a write a bound refused in this build's
+	// own (baseFormRetry). retries says such a refusal runs the operation's write again: it is an
+	// applyLive operation in this build's own form, never a margin write (applyMargin), which
+	// leaves the tree as it was.
+	form    pmdoc.Form
+	retries bool
+	// loss is the write's record of what its latest batch of operations inserted
+	// (liveWrite.loss) as the operation found it, which abandon puts back: an operation that never
+	// reaches its record (recordLiveOperation) inserted nothing the transaction stores, so the
+	// record its batch made (recordInsertedText) goes with its fork.
+	loss *lossCheck
 	// logger is the logger of the service that opened the operation (Service.logger), which a
 	// panic of its change is logged to (recoverMutation).
 	logger *slog.Logger
+}
+
+// retriesInBaseForm reports whether a refusal of op's write of tree by a bound the base's form may
+// pass runs the write again in that form (baseFormRetry): op retries, and tree holds what that form
+// writes otherwise (pmdoc.BaseFormDiffers).
+func (op *liveOperation) retriesInBaseForm(tree *pmdoc.Node) bool {
+	return op.retries && pmdoc.BaseFormDiffers(tree)
 }
 
 // openLiveOperation opens an operation on artifactID's document inside the transaction the
@@ -128,7 +147,7 @@ func (s *Service) openLiveOperation(ctx context.Context, artifactID string) (liv
 	if err != nil {
 		return liveOperation{}, err
 	}
-	return liveOperation{tx: tx, write: write, fork: fork, read: write.forkRead, logger: s.logger}, nil
+	return liveOperation{tx: tx, write: write, fork: fork, read: write.forkRead, loss: write.loss, logger: s.logger}, nil
 }
 
 // abandon, deferred once the operation is open, undoes what an operation that changed the fork but
@@ -151,8 +170,11 @@ func (op *liveOperation) abandon() {
 	op.write.releaseFork()
 	// A stamp this failed operation ran (stampAskBlockIDs, registerStampedAskBlocks) staged its
 	// renamed ids and any carried-forward authors on these before refusal - a later operation of
-	// the same transaction must not inherit them as its own.
+	// the same transaction must not inherit them as its own - and its batch recorded what it
+	// inserted in the fork that goes (liveOperation.loss), which a run of the same write again in
+	// the base's form (baseFormRetry) records afresh.
 	op.write.addedAskBlockIDs, op.write.renamedAskBlockIDs, op.write.carriedAskAuthors = nil, nil, nil
+	op.write.loss = op.loss
 }
 
 // change runs mutate, which writes the operation's fork, and captures every update it makes, for
@@ -180,25 +202,31 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 // write's read point holds ahead of its own (Ledger.flushThrough), appends the update, refuses a
 // write whose room failed before that append, keeps the rendering on the transaction's write for a
 // version it writes later, and refreshes the document's anchors against the tree in the same
-// transaction (writeVersionTx). An upload (liveOperation.upload) whose live state
-// refuseUndecodable refuses is stored as a fresh history in place of the append, unless a room of
-// the document is open (rebuildUpload). Only once all of that is done is op recorded, so a refusal
-// anywhere in it leaves abandon to drop the fork and the rendering. rendering and marginRoom are
-// recorded beside the update, index for index (liveWrite.renderings, liveWrite.marginRooms), so
-// none of the three can fall out of step with the others: rendering is what the room's update
-// observer may take in place of rendering the room after the update (publishedRendering), the
-// zero value for a fork read cold; marginRoom is the room a margin write's fork was warm-built
-// from, which its publish tags the update against, and the zero pointer for every other write.
+// transaction (writeVersionTx). A live state refuseUndecodable refuses of a write the base's form
+// writes otherwise is a baseFormRetry. An upload (liveOperation.upload) whose live state
+// refuseUndecodable refuses otherwise is stored as a fresh history in place of the append, unless
+// a room of the document is open (rebuildUpload). Only once all of that is done is op recorded, so
+// a refusal anywhere in it leaves abandon to drop the fork and the rendering. rendering and
+// marginRoom are recorded beside the update, index for index (liveWrite.renderings,
+// liveWrite.marginRooms), so none of the three can fall out of step with the others: rendering is
+// what the room's update observer may take in place of rendering the room after the update
+// (publishedRendering), the zero value for a fork read cold; marginRoom is the room a margin
+// write's fork was warm-built from, which its publish tags the update against, and the zero
+// pointer for every other write.
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered renderedTree, contentChanged bool, rendering publishedRendering, marginRoom weak.Pointer[crdt.Doc]) error {
 	// Every write is refused when the live state it leaves could not be decoded, the one check
-	// that decodes a whole second copy of the document, except an upload, which then rebuilds the
-	// document's history where nothing holds its room (rebuildUpload) and is refused otherwise.
-	// The caller has let go of whatever tree it held from before the change, so the decode runs
-	// beside the fork and the tree the change left, not a third tree (LEGION-504).
+	// that decodes a whole second copy of the document, but one the base's form may bring within
+	// the cap, which runs again in that form (baseFormRetry), and an upload, which then rebuilds
+	// the document's history where nothing holds its room (rebuildUpload) and is refused
+	// otherwise. The caller has let go of whatever tree it held from before the change, so the
+	// decode runs beside the fork and the tree the change left, not a third tree (LEGION-504).
 	var update []byte
 	var version persistence.Version
 	if refusal := refuseUndecodable(op.fork); refusal != nil {
-		if !op.upload {
+		switch {
+		case op.retriesInBaseForm(rendered.tree):
+			return &baseFormRetry{refusal: refusal}
+		case !op.upload:
 			return refusal
 		}
 		var err error
@@ -264,11 +292,13 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 //     do: an unjoined write would reach no transaction to be weighed and appended in.
 //   - It weighs what the write leaves, and refuses one that would grow the document past what one
 //     upload may hold (refuseGrowth) or that leaves a live state ygo could not decode
-//     (refuseUndecodable), before anything is appended. An upload past the decode cap is the one
-//     exception: it is stored as a rebuilt history where no room of the document may be open
-//     (applyLiveOperation's upload, rebuildUpload). applyLive takes every measure of the growth
-//     weigh; a margin record, which leaves the rendering and the anchor marks as they were, is
-//     weighed by the margin bound alone (applyMargin).
+//     (refuseUndecodable), before anything is appended. A write so refused that the base's form
+//     of it may bring within the bound runs again in that form (baseFormRetry), refused only by
+//     that form's own refusal. An upload past the decode cap is the one exception: it is stored
+//     as a rebuilt history where no room of the document may be open (applyLiveOperation's
+//     upload, rebuildUpload). applyLive takes every measure of the growth weigh; a margin record,
+//     which leaves the rendering and the anchor marks as they were, is weighed by the margin
+//     bound alone (applyMargin).
 //   - applyLive refuses a write introducing a check block that breaks a rule of a check CI proves
 //     (refuseCICheckText, then refuseCICheckBlocks for the recorded result) or a block pointer at
 //     a block the attribute may not name — one no document holds, one of a type its targets do
@@ -289,7 +319,11 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 // than reading the fork again, and so holds no third copy of a heavy document beside the fork and
 // the tree it writes (LEGION-504). current is applyLive's to compare with what the write leaves, so
 // a mutate never changes it: every pmdoc edit returns a copy. It is nil when the fork's tree is
-// outside the schema, where startTree reads the fork again for the refusal.
+// outside the schema, where startTree reads the fork again for the refusal. mutate is handed the
+// form it writes the document in as well (pmdoc.Form): this build's own, or the base's where it
+// runs again (baseFormRetry). A mutate writes its tree through that form (Form.Update), and takes
+// whatever it answers its caller from that form's tree (Form.Tree), so the answer holds what is
+// stored.
 //
 // The rendering of the fork before the operation, which only a write that changed the fork, or a
 // failure to classify, needs, is often known without rendering the fork again, and is then taken
@@ -303,7 +337,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 // is deterministic over one state - pmdoc.Read and ReadForRendering differ only in copying
 // attributes, and both trees render through pmdoc.RenderWithBlockOffsets - so either is the very
 // string the render would make. A fork no rendering is known for is rendered here.
-func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.Actor, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
+func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.Actor, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error) error {
 	return s.applyLiveOperation(ctx, artifactID, actor, nil, mutate)
 }
 
@@ -319,13 +353,28 @@ func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.
 // write does. Passing upload also lets the write rebuild the document's stored history, with no
 // person, when its live state would pass the decode cap (liveOperation.upload, rebuildUpload): only
 // a whole replacement of the document may.
-func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, upload *renderedTree, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
+//
+// The write runs in this build's own form, and where a bound refuses it there and the base's form
+// may bring it within the bound (baseFormRetry), once more in the base's form, from a fork built
+// again (abandon, forkLive): its first run appended nothing and left the write nothing of its own.
+func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, upload *renderedTree, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error) error {
+	err := s.applyLiveOperationIn(ctx, artifactID, actor, pmdoc.Form{}, upload, mutate)
+	var retry *baseFormRetry
+	if errors.As(err, &retry) {
+		return s.applyLiveOperationIn(ctx, artifactID, actor, pmdoc.BaseForm, upload, mutate)
+	}
+	return err
+}
+
+// applyLiveOperationIn is one run of applyLiveOperation's write, in form.
+func (s *Service) applyLiveOperationIn(ctx context.Context, artifactID string, actor model.Actor, form pmdoc.Form, upload *renderedTree, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error) error {
 	op, err := s.openLiveOperation(ctx, artifactID)
 	if err != nil {
 		return err
 	}
 	defer op.abandon()
 	op.upload = upload != nil
+	op.form, op.retries = form, form != pmdoc.BaseForm
 	fork, write := op.fork, op.write
 	// The tree the operation starts from. One outside the Proof schema - the reader refuses it, or
 	// only the renderer does - is the document's own refusal (OutsideSchemaError), which every
@@ -372,7 +421,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	// What says the write changed the fork is its updates: ygo emits one only for a transaction
 	// that adds or deletes something.
 	margin, mutateErr := op.change(func() error {
-		return mutate(fork, before, func(inner func(*crdt.Transaction)) { fork.Transact(inner) })
+		return mutate(fork, before, func(inner func(*crdt.Transaction)) { fork.Transact(inner) }, form)
 	})
 	if mutateErr != nil {
 		return joinedSchemaError(mutateErr, start)
@@ -424,6 +473,8 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	}
 	if err := refuseGrowth(growth{before: beforeMarkdown, after: markdown, unchanged: unchanged, margin: margin, anchors: anchorWatch{before: weighedFrom, after: tree.Node()}, serverState: func() bool {
 		return weighedFrom != nil && tree.Node().EqualOutsideServerState(weighedFrom)
+	}, retriesInBaseForm: func() bool {
+		return op.retriesInBaseForm(tree.Node())
 	}}); err != nil {
 		return err
 	}
@@ -680,42 +731,73 @@ func mergeUpdates(updates [][]byte) ([]byte, error) {
 // SeedRendering is the markdown a new document's seed of markdown stores, or the refusal that seed
 // makes of the text before it writes anything (SeedText): the steps of the seed that read nothing
 // but the text - its parse, its asks' content rule, its render, the weigh of that rendering
-// against the limits one document holds (weighRendering), and the three rules of a check CI proves
+// against the limits one document holds (seedInForm), and the three rules of a check CI proves
 // that read its attributes alone (refuseCICheckText). It reads and writes nothing. The markdown
 // round trip asked for a new document's refusals answers from it, so every refusal the seed makes
 // of a text alone is the round trip's too, in the same words, and the seed makes these before any
 // check that reads the database.
 func SeedRendering(markdown string) (string, error) {
-	seeded, _, err := seedRendering(markdown)
+	seeded, _, _, err := seedRendering(markdown)
 	return seeded.markdown, err
 }
 
 // seedRendering is the part of SeedText that reads the text alone: its parse over no live
 // document, as an upload is taken, with the read-back that parse made (parseWrittenReplacing), its
 // asks held to their content rule, its render with each block's offsets, that rendering weighed
-// against the limits one document holds, against no rendering before it, and its check blocks held
-// to the three rules of a check CI proves that read the block alone. SeedText and SeedRendering
-// share it, so the two refuse a text alike and store the same rendering of it, and the text is
-// parsed once and rendered once.
-func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error) {
+// against the limits one document holds, against no rendering before it, in the form the seed
+// stores it in (seedInForm), and its check blocks held to the three rules of a check CI proves
+// that read the block alone. SeedText and SeedRendering share it, so the two refuse a text alike
+// and store the same rendering of it, and the text is parsed once and rendered once in each form
+// it is weighed in. A seed in the base's form answers no read-back: the parse read back another
+// rendering.
+func seedRendering(markdown string) (renderedTree, pmdoc.Form, pmdoc.WrittenReadBack, error) {
 	tree, read, err := parseWrittenReplacing(nil, markdown)
 	if err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, err
 	}
 	if err := validateWrittenAskBlocks(tree); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, &ErrInvalidAskBlock{Reason: err}
+		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, &ErrInvalidAskBlock{Reason: err}
 	}
+	seeded, form, err := seedInForm(tree)
+	if err != nil {
+		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, err
+	}
+	if seeded.tree != tree {
+		read = pmdoc.WrittenReadBack{}
+	}
+	if err := refuseCICheckText(introducedCIChecks(seeded.tree, nil)); err != nil {
+		return renderedTree{}, pmdoc.Form{}, pmdoc.WrittenReadBack{}, err
+	}
+	return seeded, form, read, nil
+}
+
+// seedInForm is tree, the whole of a document a write seeds, rendered with each block's offsets
+// and weighed as a new document's rendering, against none before it (weighRendering), with the
+// form its seed is written in: this build's own where that rendering fits, and otherwise, for a
+// tree the base's form writes otherwise (pmdoc.BaseFormDiffers), the base's, whose tree and
+// rendering it then answers, as a write applyLive refuses runs again in that form
+// (baseFormRetry). Where the base's form does not fit either, its refusal is the seed's, as the
+// release before refuses it. SeedText and a rebuild from a caller's markdown (RebuildDocument)
+// weigh a seed so.
+func seedInForm(tree *pmdoc.Node) (renderedTree, pmdoc.Form, error) {
+	form := pmdoc.Form{}
 	canonical, offsets, err := renderTreeWithOffsets(tree)
 	if err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, form, err
 	}
-	if err := weighRendering("", canonical); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+	if refusal := weighRendering("", canonical); refusal != nil {
+		if !pmdoc.BaseFormDiffers(tree) {
+			return renderedTree{}, form, refusal
+		}
+		form, tree = pmdoc.BaseForm, pmdoc.BaseForm.Tree(tree)
+		if canonical, offsets, err = renderTreeWithOffsets(tree); err != nil {
+			return renderedTree{}, form, err
+		}
+		if err := weighRendering("", canonical); err != nil {
+			return renderedTree{}, form, err
+		}
 	}
-	if err := refuseCICheckText(introducedCIChecks(tree, nil)); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
-	}
-	return renderedTree{tree: tree, markdown: canonical, offsets: offsets}, read, nil
+	return renderedTree{tree: tree, markdown: canonical, offsets: offsets}, form, nil
 }
 
 // ReplacementRendering is the markdown the most permissive replacement of a whole document stores
@@ -756,7 +838,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	}
 	// Every check of the text alone runs first (seedRendering), so a text that breaks one of them
 	// and a rule below as well is refused for the text, as the markdown round trip refuses it.
-	seeded, read, err := seedRendering(markdown)
+	seeded, form, read, err := seedRendering(markdown)
 	if err != nil {
 		return "", err
 	}
@@ -769,7 +851,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	if err := refuseCICheckBlocks(ctx, tx, artifactID, introducedCIChecks(seeded.tree, nil)); err != nil {
 		return "", err
 	}
-	update, err := encodeDocumentTree(seeded.tree)
+	update, err := encodeDocumentTreeHolding(form, seeded.tree, nil, nil)
 	if err != nil {
 		return "", fmt.Errorf("seed live document tree: %w", err)
 	}
@@ -842,7 +924,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	// its layout, which a warm operation hands the room's update observer with it
 	// (replicaRendering), so taking it costs the observer no render either.
 	var written renderedTree
-	err = s.applyLiveOperation(ctx, artifactID, actor, &written, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err = s.applyLiveOperation(ctx, artifactID, actor, &written, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(start, doc)
 		current := valid.Node()
@@ -889,6 +971,13 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		target, read, err = parseWrittenReplacing(current, markdown)
 		if err != nil {
 			return &textRefusalError{err}
+		}
+		// The replacement is written in the write's form: in the base's (baseFormRetry), the tree
+		// the release before parses of the same markdown, every image without its link. The
+		// parse's read-back is then of another rendering, which the rest of the request may not
+		// take for this one's.
+		if based := form.Tree(target); based != target {
+			target, read = based, pmdoc.WrittenReadBack{}
 		}
 		// A repair is a whole new document, held to every ask's content rule and to the bound
 		// an ask's wording shares, as RebuildDocument holds supplied markdown, and it keeps
@@ -948,7 +1037,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			scratch := newDocumentCopy()
 			scratchFragment := scratch.GetXmlFragment(fragmentName)
 			if err := scratch.TransactE(func(txn *crdt.Transaction) error {
-				if err := pmdoc.Update(txn, scratchFragment, target); err != nil {
+				if err := form.Update(txn, scratchFragment, target); err != nil {
 					return err
 				}
 				// One finder over target and one writer over the scratch fragment serve every row, so
@@ -1009,7 +1098,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			if length := fragment.Len(); repairing && length > 0 {
 				fragment.Delete(transaction, 0, length)
 			}
-			updateErr = pmdoc.Update(transaction, fragment, write)
+			updateErr = form.Update(transaction, fragment, write)
 		})
 		return updateErr
 	})
@@ -1964,7 +2053,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 	if err := checkTableAnchorRows(ctx, tx, artifactID, snapshots); err != nil {
 		return EditOutcome{}, err
 	}
-	err = s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err = s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		// Read before the Yjs transaction opens: the state vector takes the document lock.
 		since := authoredClock(ctx, artifactID, doc)
@@ -2004,11 +2093,11 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 				return
 			}
 			var written pmdoc.ValidDocument
-			if outcome, written, mutationErr = s.finishBatch(ctx, artifactID, tree, batch, len(ops)); mutationErr != nil {
+			if outcome, written, mutationErr = s.finishBatch(ctx, artifactID, tree, batch, len(ops), form); mutationErr != nil {
 				return
 			}
 			mutationErr = recordInsertedText(ctx, artifactID, "", fragment, since, batch.writes, func() error {
-				if err := pmdoc.UpdateDocument(transaction, fragment, written); err != nil {
+				if err := form.UpdateDocument(transaction, fragment, written); err != nil {
 					return err
 				}
 				s.registerStampedAskBlocks(ctx, artifactID, stamped)
@@ -2039,8 +2128,10 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 // applyOpsUnconditional): the block ids the result still lacks, the two ask rules it is held to,
 // and the outcome the route answers with, read back where the batch changed the document. tree is
 // the document the batch started from, the one this edit stamped the missing ask block ids on, and
-// the document returned is the one the route stores.
-func (s *Service) finishBatch(ctx context.Context, artifactID string, tree *pmdoc.Node, batch editBatch, ops int) (EditOutcome, pmdoc.ValidDocument, error) {
+// the document returned is the one the route stores: the batch's tree in form, the form the write
+// stores it in (baseFormRetry), whose token and read-back the outcome then answers.
+func (s *Service) finishBatch(ctx context.Context, artifactID string, tree *pmdoc.Node, batch editBatch, ops int, form pmdoc.Form) (EditOutcome, pmdoc.ValidDocument, error) {
+	batch.tree = form.Tree(batch.tree)
 	next := batch.tree
 	pmdoc.EnsureBlockIDs(next)
 	if err := validateEditedAskBlocks(tree, next); err != nil {
@@ -2080,7 +2171,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		return EditOutcome{Token: token}, nil
 	}
 	var outcome EditOutcome
-	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
 		start, err := editTree(current, func() (*pmdoc.Node, error) { return treeOf(doc) })
@@ -2094,13 +2185,13 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 			return err
 		}
 		var written pmdoc.ValidDocument
-		if outcome, written, err = s.finishBatch(ctx, artifactID, tree, batch, len(ops)); err != nil {
+		if outcome, written, err = s.finishBatch(ctx, artifactID, tree, batch, len(ops), form); err != nil {
 			return err
 		}
 		return recordInsertedText(ctx, artifactID, "", fragment, since, batch.writes, func() error {
 			var updateErr error
 			transact(func(transaction *crdt.Transaction) {
-				if updateErr = pmdoc.UpdateDocument(transaction, fragment, written); updateErr != nil {
+				if updateErr = form.UpdateDocument(transaction, fragment, written); updateErr != nil {
 					return
 				}
 				s.registerStampedAskBlocks(ctx, artifactID, stamped)
@@ -2186,12 +2277,13 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 	// transaction, its writes queued behind this one, so the block is written from the node as the
 	// commit leaves it.
 	keep := fleetAskAttributes(twoBuilds, ask, "")
-	err = s.applyLive(ctx, *ask.BlockArtifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err = s.applyLive(ctx, *ask.BlockArtifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction)), form pmdoc.Form) error {
 		valid, err := startTree(current, doc)
 		if err != nil {
 			return err
 		}
-		tree := valid.Node()
+		// The block is written, and its room weighed, in the write's form (baseFormRetry).
+		tree := form.Tree(valid.Node())
 		var block *pmdoc.Node
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 			if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id == *ask.BlockID {
@@ -2232,7 +2324,7 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 		fragment := doc.GetXmlFragment(fragmentName)
 		var updateErr error
 		transact(func(transaction *crdt.Transaction) {
-			updateErr = pmdoc.Update(transaction, fragment, next)
+			updateErr = form.Update(transaction, fragment, next)
 		})
 		return updateErr
 	})

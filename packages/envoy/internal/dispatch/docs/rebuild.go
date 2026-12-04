@@ -199,14 +199,23 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			closedStates = nil
 		}
 	}
-	canonical, offsets, err := renderTreeWithOffsets(tree)
+	// Supplied markdown is a caller's write, weighed as a new document's seed is, in the form its
+	// seed is written in (seedInForm); the latest version's own markdown is the server's text, which
+	// the rebuild restores whatever it weighs.
+	form := pmdoc.Form{}
+	var canonical string
+	var offsets []pmdoc.BlockOffset
+	if markdown == nil {
+		canonical, offsets, err = renderTreeWithOffsets(tree)
+	} else {
+		var seeded renderedTree
+		seeded, form, err = seedInForm(tree)
+		tree, canonical, offsets = seeded.tree, seeded.markdown, seeded.offsets
+	}
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
 	if markdown != nil {
-		if err := weighRendering("", canonical); err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
 		// Supplied markdown is a caller's write, so a block pointer, a check block or a reading it
 		// introduces over the latest version is checked: the rules that read a check block alone
 		// first, then those that read the database. That version is read back as the tree before
@@ -227,7 +236,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			return RebuildReport{}, VersionResult{}, err
 		}
 	}
-	seed, err := encodeDocumentTreeHolding(tree, stored, nil)
+	seed, err := encodeDocumentTreeHolding(form, tree, stored, nil)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("seed rebuilt document tree: %w", err)
 	}

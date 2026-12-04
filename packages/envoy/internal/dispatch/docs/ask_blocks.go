@@ -460,7 +460,7 @@ func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 
 // writeLive writes the reconciliation's repairs into doc as it stands (rewriteLive, repairLive).
 func (r *settlementReconciliation) writeLive(doc *crdt.Doc, origin any) error {
-	_, err := rewriteLive(doc, origin, r.repairLive)
+	_, err := rewriteLive(doc, origin, pmdoc.Form{}, r.repairLive)
 	return err
 }
 

@@ -35,7 +35,10 @@ import (
 //
 // A write that leaves the document no bigger and no heavier than it was passes, so a document
 // already past the bound - stored before it, or grown by browser edits, which no server write
-// carries - can still be trimmed or split. Each refusal is ErrDocumentTooLarge, served as 413
+// carries - can still be trimmed or split. A write that what this build adds to it - a linked
+// image's link, and the live document's "" for an image's link and link title - takes past the
+// rendering's bound or the decode cap, where the same write in the base's form fits, is taken in
+// that form (baseFormRetry). Each refusal is ErrDocumentTooLarge, served as 413
 // CAP_EXCEEDED. An answer is no text of the document's: it is held on its ask's node alone, and
 // while another build serves the server keeps a copy of it in the
 // block for that build's pages (rollWindowAskAttributes), whose words the answer route and
@@ -72,14 +75,18 @@ type growth struct {
 	// still be answered, resolved or retracted while another build serves and its block is kept in
 	// step with the answer.
 	serverState func() bool
+	// retriesInBaseForm reports whether a refusal of the write's rendering runs the write again in
+	// the base's form (baseFormRetry, liveOperation.retriesInBaseForm), asked only of a refusal.
+	retriesInBaseForm func() bool
 }
 
 // refuseGrowth is the refusal of the write g describes, or nil: applyLive's weigh. Its rendering
 // is weighed by weighRendering. A rendering the write left as it was - an anchor mark, an
 // attribute no rendering carries - is not measured again, and one that changed only the server's
-// state of a typed block (serverState) is taken whatever the measures say of it. Every write is
-// then still refused when the live state it leaves could not be decoded (refuseUndecodable, the
-// first step of the operation's record, recordLiveOperation).
+// state of a typed block (serverState) is taken whatever the measures say of it. A rendering
+// refused that the base's form of the write may bring within the bound is a baseFormRetry. Every
+// write is then still refused when the live state it leaves could not be decoded
+// (refuseUndecodable, the first step of the operation's record, recordLiveOperation).
 func refuseGrowth(g growth) error {
 	if err := g.margin.refusal(); err != nil {
 		return err
@@ -89,11 +96,34 @@ func refuseGrowth(g growth) error {
 	}
 	if !g.unchanged && !g.serverState() {
 		if err := weighRendering(g.before, g.after); err != nil {
+			if g.retriesInBaseForm() {
+				return &baseFormRetry{refusal: err}
+			}
 			return err
 		}
 	}
 	return nil
 }
+
+// baseFormRetry is the refusal of a write in this build's own form by a bound the same write in the
+// base's form (pmdoc.BaseForm) may pass where this build's does not - the rendering's bytes or
+// elements (weigh) or the live state's decode cap (refuseUndecodable) - of a write whose tree the
+// base's form writes otherwise (pmdoc.BaseFormDiffers). This build adds to each: a linked image's
+// link lengthens the rendering, and that link, or the "" the live document holds for either key of
+// an image with none, adds items to the live history. No write the release before takes may be
+// refused for them (INFRA-7437 decision 17), so applyLiveOperation runs such a write again in the
+// base's form, the tree and the live update that release writes for the same input: every image
+// without its link and link title, and no live value for either. Where that passes it is stored
+// as any write is, and the room and the answer hold it; where it does not, its own refusal is the
+// write's, as that release refuses it, and an upload rebuilds its history where that release's
+// would (rebuildUpload). A write that writes no tree of its own - an anchor mark, an unmark - is the
+// same write in both forms, and so is refused again. It reaches no caller: a refusal of a write
+// with no image is the refusal itself, and a write that fits runs once.
+type baseFormRetry struct{ refusal error }
+
+func (r *baseFormRetry) Error() string { return r.refusal.Error() }
+
+func (r *baseFormRetry) Unwrap() error { return r.refusal }
 
 func weighRendering(before, after string) error {
 	return weigh(renderingOf(before), renderingOf(after))
@@ -310,9 +340,11 @@ func elements(size pmdoc.DocumentSize) string {
 // document, a state ygo could not decode as one update, or nil. ygo decodes at most maxUpdateItems
 // structs in one update, and each struct takes at least one clock tick, so a state whose clocks sum
 // to no more than that is not decoded. A state past the cap is refused whether or not the write
-// grew the document: storing it would leave every read unable to load it. An upload's state past
-// the cap is stored as a fresh history instead, unless a room of the document may be open in a
-// case holdRoomForRebuild names (recordLiveOperation, rebuildUpload).
+// grew the document: storing it would leave every read unable to load it. A write whose tree the
+// base's form writes otherwise first runs again in that form (baseFormRetry). An upload's state
+// past the cap in the form it is then written in is stored as a fresh history instead, unless a
+// room of the document may be open in a case holdRoomForRebuild names (recordLiveOperation,
+// rebuildUpload).
 func refuseUndecodable(fork *crdt.Doc) error {
 	var clocks uint64
 	for _, clock := range fork.StateVector() {
