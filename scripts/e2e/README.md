@@ -218,6 +218,11 @@ Each item below names a script, then what it proves.
   build hold one clone of `tmux/tmux`, with no legacy repository directory or mount, narrow refs,
   no tags and a default-branch-only repository cache
 
+- `sandbox-patch-answers-kind.sh`
+
+  on a throwaway kind cluster with Agent Sandbox v1.0.3 and no gVisor, run as a GitHub-hosted capture on a dispatch alone, the API server's answers to the writes of the daemon's gateway-class mark on a Suspended Sandbox
+  — its stored form, three failed `test`s of a JSON patch, an admission denial, an RBAC refusal, a missing and a held name, and API Priority and Fairness's 429 — which the daemon's tests read from `packages/daemon/internal/runtime/sandbox/testdata/patch-answers/`
+
 - `cache-remake-kind.sh`
 
   on two throwaway kind clusters under gVisor, the restarted daemon updates two issue pods' boot Secrets after their shared cache is remade.
@@ -801,6 +806,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `REVIEW_RANGE_EVIDENCE_DIR`
 
 - `ROLE_PROMPT_RULE_EVIDENCE_DIR`
+
+- `SANDBOX_PATCH_ANSWERS_EVIDENCE_DIR`
 
 - `SHARED_CLONE_EVIDENCE_DIR`
 
@@ -1688,6 +1695,38 @@ What the proof stands in for lies outside the clone, as `burstable-kind.sh`'s do
 the agent is a sleep stub, the store answers for an issue's first launch, the repository is public, and the roles' gh files hold a placeholder token.
 The loader, the runtime, Agent Sandbox's pod, the repository cache, the init containers, git, jj and gVisor are the real ones.
 `SHARED_CLONE_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript, the `legion.yaml` and both issue pods' manifests.
+
+## sandbox-patch-answers-kind.sh
+
+```sh
+SANDBOX_PATCH_ANSWERS_EVIDENCE_DIR=<dir> bash scripts/e2e/sandbox-patch-answers-kind.sh     # → "sandbox patch answers kind e2e: PASS in <n>s", exit 0
+gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=sandbox-patch-answers-kind     # the same, on a GitHub-hosted runner
+```
+
+A capture rather than a proof: Kubernetes' answers to the writes of the daemon's gateway-class mark, which the daemon's mark-write tests read from `packages/daemon/internal/runtime/sandbox/testdata/patch-answers/`, whose `README.md` names each file, the answers' shape and the run that captured them.
+Runs on an amd64 (x86_64) Linux host only, with `docker`, `kubectl`, `jq` and `curl` 7.68 or later;
+it always installs kind v0.33.0 by sha256 and makes the cluster on that release's node image as `.github/ci-images.yaml` copies it by digest ([`lib/kind-sandbox.sh`](#libkind-sandboxsh)'s `kind_sandbox_install_kind`), with Agent Sandbox v1.0.3 and no gVisor, since its one Sandbox stays Suspended and no pod runs.
+Its cluster is the lib's, `legion-patch-answers-<pid>`, deleted on any exit with every `kubectl proxy` the run starts.
+`.github/e2e-scripts.json` lists it as a hosted proof, `dispatch_only`: a person runs it when the answers must be refreshed, and the `e2e` label and the nightly would gain nothing from it.
+
+Each request goes with curl through a `kubectl proxy` on a port the kernel picks.
+`forbidden` and `too-many-requests` send theirs through a proxy that impersonates their ServiceAccount (`kubectl --as`), so RBAC and API Priority and Fairness judge that account, with a ServiceAccount's groups, as they would its own token.
+
+| check | what it holds |
+| :--- | :--- |
+| `prerequisites`, `cluster`, `agent-sandbox` | the tools, kind and its node image, the lib's cluster, and Agent Sandbox, whose versions and the kubelet's go to `versions.txt` |
+| `create` | the ServiceAccounts `legion/no-grant` and `legion/apf-limited`, and a POST of `root-marked-sandbox.json`, answered 201 |
+| `stored-template` | a GET of the Sandbox, answered 200, Suspended and marked `high` at counter `"1"` |
+| `test-failed-seq`, `test-failed-uid`, `test-failed-resourceversion` | a JSON patch whose first op tests the counter at `"0"`, the uid at another, or the resourceVersion at the one read before a write of the Sandbox's own metadata, answered 422 |
+| `admission-denied` | the removal of the label and the counter, whose tests of the uid and the counter hold, answered 422 with a message naming a `ValidatingAdmissionPolicy` that, with its binding, refuses any change of the label; a dry run of the removal, refused, shows the policy in force first, and the policy and its binding are deleted after |
+| `forbidden` | that removal as `legion/no-grant`, which `kubectl auth can-i` says may not patch a Sandbox, answered 403 |
+| `not-found` | that removal of a Sandbox name a GET answers 404, answered 404 |
+| `already-exists` | the POST again, answered 409 `AlreadyExists` |
+| `too-many-requests` | a GET as `legion/apf-limited`, which may read Sandboxes, answered 429 with a `Retry-After` and naming the priority level a FlowSchema of precedence 50 sends the account to (Limited, rejecting, with zero nominal shares and none lent or borrowed); the GETs go in bursts of 100 at once, since a lone one may be seated, the level takes one share where ten bursts at zero meet no 429, and its objects are deleted after |
+| `suspended` | the Sandbox is still Suspended and marked, and the `legion` namespace holds no pod |
+
+Before each refused write the check reads the Sandbox and fails unless it is the run's, marked `high` at counter `"1"`, and after it fails unless the Sandbox's uid, generation and spec are as they were.
+`SANDBOX_PATCH_ANSWERS_EVIDENCE_DIR`, which must be set, keeps each answer as `<check>.json`, `root-marked-sandbox.json`, `versions.txt`, the transcript and, on a failure, what the cluster held.
 
 ## cache-remake-kind.sh
 
@@ -5335,7 +5374,7 @@ Every form exits 2 on an argument refusal (a `--record` in a directory that does
 ## lib/transcript.sh
 
 The stage proof's transcript.
-`claude-backend-tmux.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` use it for their transcripts.
+`claude-backend-tmux.sh`, `shared-clone-kind.sh`, `sandbox-patch-answers-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` use it for their transcripts.
 
 ```sh
 . "$root/scripts/e2e/lib/transcript.sh"     # sourced, never run
@@ -5369,7 +5408,7 @@ a file it can open takes both, which still reach the reader, and a file whose di
 A proof's last line, and the mark it rests on: the one rule for every script here whose `EXIT` trap prints PASS.
 Sourced by each of them, never run.
 Every other `EXIT` trap here that prints a verdict prints FAIL only, from a mark of its own, and its script does not source the lib.
-[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) and [`lib/two-builds.sh`](#libtwo-buildssh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `dispatch-claimant-delivery.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `refusal-fallback-omp.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh` and `hook-prompt-two-builds.sh` source it themselves.
+[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) and [`lib/two-builds.sh`](#libtwo-buildssh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `sandbox-patch-answers-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `dispatch-claimant-delivery.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `refusal-fallback-omp.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh` and `hook-prompt-two-builds.sh` source it themselves.
 
 ```sh
 . "$root/scripts/e2e/lib/run-verdict.sh"     # sourced, never run
@@ -6200,7 +6239,7 @@ The file sets `stall_reminder_needle`, a sentence of `owedReminder` in `packages
 ## lib/kind-sandbox.sh
 
 A throwaway kind cluster running Agent Sandbox's controller under gVisor, for a live proof of the Sandbox runtime on an amd64 Linux host.
-`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` source it.
+`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `sandbox-patch-answers-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` source it.
 
 ```sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"     # sourced, never run
@@ -6214,7 +6253,7 @@ Each item below names a function, then what it does.
 - `kind_sandbox_install_kind WORK`
 
   downloads kind v0.33.0 into `WORK`, checks it against its sha256 and makes it the kind the lib runs (`kind_bin`), with that release's default node image, `kindest/node:v1.37.0`, as `.github/ci-images.yaml` copies it by digest (`kind_node_image`), which `kind_sandbox_create` then names;
-  `shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh`, which e2e.yaml runs on a GitHub-hosted runner, call it, and the other kind proofs use the kind on `PATH` and its default node image
+  `shared-clone-kind.sh`, `sandbox-patch-answers-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh`, which e2e.yaml runs on a GitHub-hosted runner, call it, and the other kind proofs use the kind on `PATH` and its default node image
 
 - `kind_sandbox_create NAME WORK [VOLUMES]`
 
