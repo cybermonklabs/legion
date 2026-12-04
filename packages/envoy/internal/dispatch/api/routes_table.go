@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"golang.org/x/text/language"
+	"golang.org/x/text/message"
 )
 
 // routeAuth names who may call a route. It describes the check the handler performs; the
@@ -381,6 +383,20 @@ var routeRegistry []routeDecl
 func declareRoute(route routeDecl) routeDecl {
 	routeRegistry = append(routeRegistry, route)
 	return route
+}
+
+var routeDescriptionNumbers = message.NewPrinter(language.English)
+
+// countInWords spells out a small count and pluralizes a regular unit.
+func countInWords(n int, unit string) string {
+	words := [...]string{"zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"}
+	if n != 1 {
+		unit += "s"
+	}
+	if n >= 0 && n < len(words) {
+		return words[n] + " " + unit
+	}
+	return strconv.Itoa(n) + " " + unit
 }
 
 // rowRegistry is the constructor of every routeRow a /api/v2 row file declares, in the order the

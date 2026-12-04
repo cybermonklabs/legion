@@ -1,10 +1,12 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
 
 var _ = declareRoute(routeDecl{
@@ -22,7 +24,8 @@ var _ = declareRoute(routeDecl{
 		"named plan.md is not an issue plan. The question is Approve <name> (version <N>)? for one document " +
 		"or Approve <name> (version <N>) and <name> (version <N>)? for two. Dispatch appends summary when " +
 		"supplied. A blank summary returns 400 SUMMARY_INPUT. Dispatch counts ask text against the cap using " +
-		"the longest version numbers the question can name, each ten digits. An oversized summary returns 400 " +
+		"the longest version numbers the question can name, each " +
+		countInWords(len(strconv.FormatInt(maxApprovalVersion, 10)), "digit") + ". An oversized summary returns 400 " +
 		"CAP_EXCEEDED and names summary. The first request omits ask.approval.approved when there is no prior " +
 		"approval. Dispatch updates an open approval ask in place when a named document gets a later version. " +
 		"It rewrites the question and emits ask.edited. The open request waits on the agent while any " +
@@ -55,8 +58,9 @@ var _ = declareRoute(routeDecl{
 		"descendants. Dispatch checks each covered document at the version the request presents to the human. " +
 		"With no open request, it checks the documents and versions this call names. With an open request, " +
 		"Dispatch checks its recorded documents and versions and any documents this call adds. A statement " +
-		"must have one or two sentences. A prose sentence must have at most 25 words. A procedure sentence " +
-		"can give only one instruction. An instruction can have at most 20 words. Two instructions produce an " +
+		fmt.Sprintf("must have %s. A prose sentence must have at most %d words. A procedure sentence "+
+			"can give only one instruction. An instruction can have at most %d words. Two instructions produce an ",
+			statementSentenceLimitText(specform.MaxSentences()), specform.MaxWords(), specform.MaxProcedureWords()) +
 		"instructions finding. Each hard finding from ste-lint also breaks the form. Its rule is ste100- " +
 		"followed by the linter rule name. The R25 reviewer checks what the R49 rules do not check.\n\n" +
 		"The rules read requirement blocks and entry lines as statements. For a check block, they read the " +
@@ -139,8 +143,9 @@ var _ = declareRoute(routeDecl{
 		"The reviewer checks other languages.\n\n" +
 		"A person reviews changes to internal/dispatch/specform/instruction-verbs.txt as changes to the " +
 		"instruction rule. No test derives this list from skills or procedures.\n\n" +
-		"A procedure sentence may give one instruction of at most 20 words. A descriptive sentence may have " +
-		"at most 25 words. The rule recognizes a verb from the reviewed instruction-verbs.txt list with no " +
+		fmt.Sprintf("A procedure sentence may give one instruction of at most %d words. A descriptive sentence may have "+
+			"at most %d words. The rule recognizes a verb from the reviewed instruction-verbs.txt list with no ",
+			specform.MaxProcedureWords(), specform.MaxWords()) +
 		"comma after the verb. Its object must start with the, a, an, each, every, all, any, both, no, its, " +
 		"their, this, these, those, it, them, or inline code. Inline code can be the object but contributes " +
 		"no words to the instruction limit. If a sentence begins with a recognized condition, the rule starts " +
@@ -286,7 +291,8 @@ var _ = declareRoute(routeDecl{
 		"separate lines. The refusal uses the finding's detail for each listed finding. Clients with their " +
 		"own next step can show refusal alone. The response holds at most " + strconv.Itoa(specFormFindingsHeld) +
 		" findings and findings_total " +
-		"counts them all. The error starts with the number of affected texts, then lists the first 20 " +
+		"counts them all. The error starts with the number of affected texts, then lists the first " +
+		strconv.Itoa(specform.ListedFindings()) + " " +
 		"findings, one line per finding. It names a dispatch spec-form command that lists at most the first " +
 		strconv.Itoa(specFormFindingsHeld) + " findings when more are available. A person's Approve action runs the same form check. Its " +
 		"refusal also carries changes_reason for a request for changes. The form gate does not refuse a " +
@@ -317,3 +323,14 @@ var _ = declareRoute(routeDecl{
 		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
 	},
 })
+
+func statementSentenceLimitText(limit int) string {
+	switch limit {
+	case 1:
+		return countInWords(limit, "sentence")
+	case 2:
+		return "one or " + countInWords(limit, "sentence")
+	default:
+		return "one to " + countInWords(limit, "sentence")
+	}
+}

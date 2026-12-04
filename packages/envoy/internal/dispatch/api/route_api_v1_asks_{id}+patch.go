@@ -31,8 +31,8 @@ var _ = declareRoute(routeDecl{
 		"and after parsing. The pre-parse check counts each backslash, asterisk, underscore, tilde, backtick, " +
 		"square bracket and less-than sign once. It counts each line feed twice. Text above the weighted " +
 		"element limit returns 413 CAP_EXCEEDED. A block edit returns 413 CAP_EXCEEDED if it makes the stored " +
-		fmt.Sprintf("Markdown larger than before and larger than %d MiB, or heavier than before and heavier than 65,536 ",
-			pmdoc.MaxDocumentBytes>>20) +
+		fmt.Sprintf("Markdown larger than before and larger than %d MiB, or heavier than before and heavier than %s ",
+			pmdoc.MaxDocumentBytes>>20, routeDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements)) +
 		"weighted elements. The ask text stays unchanged.",
 	Handler:    (*server).editAsk,
 	Successor:  successorIs(http.MethodPatch, "/asks/{id}"),

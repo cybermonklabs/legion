@@ -3,7 +3,9 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -25,8 +27,8 @@ var _ = declareRoute(routeDecl{
 		"answer on the ask. The form check does not judge a request for changes. " +
 		"While an older build still needs answer words on the block, a replacement without " +
 		"text clears the old answer attribute. Dispatch omits words and selected labels if they would grow " +
-		fmt.Sprintf("the stored Markdown past %d MiB or 65,536 weighted elements. The state, answerer and time remain and ",
-			pmdoc.MaxDocumentBytes>>20) +
+		fmt.Sprintf("the stored Markdown past %d MiB or %s weighted elements. The state, answerer and time remain and ",
+			pmdoc.MaxDocumentBytes>>20, routeDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements)) +
 		"do not count toward that check. A single-build fleet stores no answer words on the block. If a block " +
 		"returns, settlement can restore its answer. During the mixed-version rollout, settlement tests the " +
 		"returned answers in document order. It keeps words and labels only on the ask when adding them to " +
@@ -37,8 +39,9 @@ var _ = declareRoute(routeDecl{
 		"The outbox sends the event to each named session’s topic and forwards role copies to the role " +
 		"holder. A session that also asked or follows receives one copy. The outbox records publication in " +
 		"published_destinations and retries failed sends with backoff. The outbox can keep a role copy for " +
-		"the next session to claim an unheld role. It can keep it for one hour at a time, at most three " +
-		"times, before recording role.undelivered. If the role holder is unresponsive, delivery stays pending " +
+		fmt.Sprintf("the next session to claim an unheld role. It can keep it for %s at a time, at most %s, ",
+			keptRoleWindowText(bus.KeptRoleWindow), countInWords(bus.MaxRoleKeeps, "time")) +
+		"before recording role.undelivered. If the role holder is unresponsive, delivery stays pending " +
 		"until the holder responds. A replacement answer notifies the parties its new text names. An " +
 		"approve-only answer, an approval from the review route, a settlement restore or a carried approval " +
 		"does not record named_targets.",
@@ -58,3 +61,10 @@ var _ = declareRoute(routeDecl{
 		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
 	},
 })
+
+func keptRoleWindowText(window time.Duration) string {
+	if window%time.Hour == 0 {
+		return countInWords(int(window/time.Hour), "hour")
+	}
+	return window.String()
+}

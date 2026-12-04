@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -24,7 +25,7 @@ import (
 // - and a role nobody will hold again, such as one whose work was abandoned, costs three copies of
 // each event and no more: the expiry of the last one is recorded undelivered and nothing keeps the
 // event again (recordExpiry).
-const maxRoleKeeps = 3
+const maxRoleKeeps = bus.MaxRoleKeeps
 
 // keptExpiryReadEvery is how often the publisher hold's holder reads the expiry notices when
 // nothing else wakes it (Outbox.serve): the notices come from the listeners over NATS, which wakes

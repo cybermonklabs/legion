@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
@@ -25,7 +26,8 @@ var _ = declareRoute(routeDecl{
 		"could not read while it made the term list. This can include a version of the document this route " +
 		"checks. An unreadable latest approved version supplies no terms. An unreadable older approved " +
 		"version affects only the order of competing definitions from readable latest versions. " +
-		"The version parameter must be an integer from 1 to 9999999999. An invalid version " +
+		"The version parameter must be an integer from 1 to " + strconv.FormatInt(maxApprovalVersion, 10) +
+		". An invalid version " +
 		"parameter returns 400 INVALID_QUERY. Without a version parameter, a document with no settled version " +
 		"returns 409 NO_VERSION.",
 	Handler: (*server).getArtifactSpecForm,

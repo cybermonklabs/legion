@@ -1,7 +1,10 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 var _ = declareRoute(routeDecl{
@@ -18,11 +21,12 @@ var _ = declareRoute(routeDecl{
 		"and POST /api/v1/artifacts/{id}/comments. A block quote ambiguity does not include candidate ranges. " +
 		"A reply to a deleted comment returns 409 POST_DELETED. The handler checks the target under the owner " +
 		"lock before looking for the named block. A reply that predates the deletion keeps its body and " +
-		"place. A document margin holds at most 256 KiB per record and 1 MiB overall. A record contains " +
+		fmt.Sprintf("place. A document margin holds at most %s per record and %s overall. A record contains ",
+			docs.MaxMarginRecordSizeText(), docs.MaxMarginSizeText()) +
 		"the comment and its replies or the " +
 		"suggestion and its replacement. A write that exceeds either limit and increases its size returns 413 " +
 		"CAP_EXCEEDED with the bound and both sizes. A quote mark returns 413 CAP_EXCEEDED if it increases " +
-		"mark IDs and authors past the document’s 1 MiB mark limit.",
+		fmt.Sprintf("mark IDs and authors past the document’s %s mark limit.", docs.MaxAnchorSizeText()),
 	Handler:    (*server).createComment,
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/comments"),
 	WriteClass: scopeProject,
