@@ -4,9 +4,11 @@ class: backfill
 lifecycle: one-time
 retire: >-
   document_search_backfill's loop left the server in dispatch://INFRA-7373. The first legion-envoy
-  release whose tag holds INFRA-7373's merge commit reads document_search_backfill nowhere;
-  dispatch://INFRA-7378's move that empties store then drops document_search_backfill under a contract
-  line naming that release.
+  release whose tag holds INFRA-7373's merge commit reads document_search_backfill only in
+  store.SettleSeedDocumentSearchFill, which cmd/dispatch-seed alone calls to mark the fill done on
+  a database it seeded; dispatch://INFRA-7378's move that empties store then drops
+  document_search_backfill under a contract line naming that release, and deletes
+  store.SettleSeedDocumentSearchFill with it.
 lifecycle_reason: >-
   `store.FillDocumentSearch` ran at boot until dispatch://INFRA-7373 removed it after
   confirming its cursor was done in production
