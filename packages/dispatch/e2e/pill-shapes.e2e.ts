@@ -645,7 +645,10 @@ const VIEWS: readonly View[] = [
           await expect(
             details.getByRole("button", { exact: true, name: "Subscribers: 0" })
           ).toBeVisible();
-          await expect(details.getByRole("button", { name: /^Referenced by: \d+$/ })).toBeVisible();
+          // The reach waits for the button by its words alone: this change names it
+          // `Referenced by: N`, where the base named it `Referenced by (N)`, and the run at the
+          // base reads the same page (`c-pill-page`). The control table holds its new name.
+          await expect(details.getByRole("button", { name: /^Referenced by\b/ })).toBeVisible();
           await expect(
             details.getByRole("button", { exact: true, name: "Messages default to no route" })
           ).toBeVisible();
