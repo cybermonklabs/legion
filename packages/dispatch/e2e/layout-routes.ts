@@ -641,11 +641,14 @@ const createIssueOpen: LayoutState = {
   name: "create-issue-dialog",
 };
 
+// The Inbox's View panel: the shared display menu (`components/DisplayMenu.tsx`), whose trigger is
+// found by its `data-control` and whose panel is a dialog portalled to the body. On a phone the
+// trigger stands under Inbox options.
 const inboxViewOpen: LayoutState = {
   act: async (page) => {
     await showPhoneOptions(page);
-    await page.locator("[data-inbox-view]").click(STATE_WAIT);
-    await page.getByRole("menu", { exact: true, name: "View" }).waitFor(STATE_WAIT);
+    await page.locator('[data-control="display-menu"]').filter({ visible: true }).click(STATE_WAIT);
+    await page.getByRole("dialog", { exact: true, name: "View" }).waitFor(STATE_WAIT);
   },
   name: "view-menu",
 };
