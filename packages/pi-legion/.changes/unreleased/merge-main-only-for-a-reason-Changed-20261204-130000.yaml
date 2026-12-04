@@ -6,8 +6,11 @@ body: |-
   onto the base's tip, read by its exit status) and *The unpushed merge tree* (`git commit-tree` of
   that tree, checked out in a scratch worktree), and the forward-merge comment, posted before the
   push, names the conflict's files or the check, why an unpushed merge tree cannot run it, and the
-  base SHA. A retarget, a `BEHIND` state, one `DIRTY` read, the branch's age and a time window for
-  merging the default branch are no reason to merge it.
+  base SHA. A retarget, one `DIRTY` read, the branch's age and a time window for merging the
+  default branch are no reason to merge it, and a `BEHIND` state is one only on a base whose
+  required checks are strict and that has no merge queue. `results.md`, `ci-checks.md` and
+  `merge-gate.md` of `legion-worker`, and `acceptance.md` of `legion-architect`, merge for a
+  missing check's or a parent's conflict only once the conflict is confirmed.
 time: 2026-12-04T13:00:00Z
 custom:
     Issue: merge-main-only-for-a-reason
