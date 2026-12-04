@@ -232,8 +232,10 @@ type exclusiveReader struct {
 	// CONSTRAINT refuses it. An unnamed NOT VALID check with unread calls is refused where it is
 	// added, because the census cannot know Postgres's generated name.
 	pendingChecks map[string][]string
-	// searchPathOff reports that a pending migration changed a non-timeout session setting or
-	// called set_config, so unqualified function calls fail closed for it and later migrations.
+	// searchPathOff reports that a pending migration changed a non-timeout session setting,
+	// called set_config or holds a statement whose relations and calls the census cannot read
+	// (statement.namesOK false), so unqualified function calls fail closed for it and later
+	// migrations.
 	searchPathOff bool
 	// localSearchPathOff reports that this migration ran SET/RESET LOCAL of a non-timeout setting,
 	// so later unqualified function calls in this migration fail closed.
@@ -337,6 +339,13 @@ func (r *exclusiveReader) relationFamily(rel rangeVar) ([]uint32, error) {
 // relation v, as onTable holds it.
 func tableObject(kind string, v rangeVar, name string) string {
 	return kind + " " + name + " on " + v.sanitized()
+}
+
+// createsOnTable adds the name of kind on table to onTable (tableObject), where table is not nil.
+func (r *exclusiveReader) createsOnTable(kind string, table *pg_query.RangeVar, name string) {
+	if table != nil {
+		r.onTable = append(r.onTable, tableObject(kind, rangeVarOf(table), name))
+	}
 }
 
 // hasUnknown reports whether m or any message under it carries unknown bytes, which happens when
@@ -495,16 +504,16 @@ func (r *exclusiveReader) statement(s statement, keys []foreignKey) (locks []exc
 	case "RuleStmt":
 		rule := s.tree.GetRuleStmt()
 		ok := rule != nil && readable(s.tree)
-		if ok && rule.GetRelation() != nil {
-			r.onTable = append(r.onTable, tableObject("OBJECT_RULE", rangeVarOf(rule.GetRelation()), rule.GetRulename()))
+		if ok {
+			r.createsOnTable("OBJECT_RULE", rule.GetRelation(), rule.GetRulename())
 		}
 		l, u, err := r.onRelation(ok, rule.GetRelation(), "create rule")
 		return l, singleUnread(u), err
 	case "CreatePolicyStmt":
 		policy := s.tree.GetCreatePolicyStmt()
 		ok := policy != nil && readable(s.tree)
-		if ok && policy.GetTable() != nil {
-			r.onTable = append(r.onTable, tableObject("OBJECT_POLICY", rangeVarOf(policy.GetTable()), policy.GetPolicyName()))
+		if ok {
+			r.createsOnTable("OBJECT_POLICY", policy.GetTable(), policy.GetPolicyName())
 		}
 		l, u, err := r.onRelation(ok, policy.GetTable(), "create policy")
 		return l, singleUnread(u), err
@@ -645,9 +654,7 @@ func (r *exclusiveReader) recordTrigger(node *pg_query.Node) (string, error) {
 		return "a create trigger that the census cannot read", nil
 	}
 	rel := rangeVarOf(trig.GetRelation())
-	if trig.GetRelation() != nil {
-		r.onTable = append(r.onTable, tableObject("OBJECT_TRIGGER", rel, trig.GetTrigname()))
-	}
+	r.createsOnTable("OBJECT_TRIGGER", trig.GetRelation(), trig.GetTrigname())
 	if rel.Relname == "" {
 		return "a create trigger that the census cannot read", nil
 	}
@@ -842,14 +849,21 @@ func (r *exclusiveReader) checkCalls(node *pg_query.Node) ([]string, error) {
 
 // walkInKeyOrder visits m and then each message under it, as walk does, but in a fixed order: a
 // message's set message fields by FieldDescriptor.JSONName() in byte order, each list's elements
-// in the list's order, a parent before what is under it. walk meets a message's fields in an order
-// the reflection does not fix, so a refusal that names several calls or writes would list them in
-// an order that could change from one build to the next.
+// in the list's order, a parent before what is under it; a Node, which sets at most its one
+// member, goes straight to that member. walk meets a message's fields in an order the reflection
+// does not fix, so a refusal that names several calls or writes would list them in an order that
+// could change from one build to the next.
 func walkInKeyOrder(m protoreflect.Message, visit func(protoreflect.Message)) {
 	if m == nil || !m.IsValid() {
 		return
 	}
 	visit(m)
+	if n, ok := m.Interface().(*pg_query.Node); ok {
+		if _, inner, ok := nodeOf(n); ok {
+			walkInKeyOrder(inner, visit)
+		}
+		return
+	}
 	var fields []protoreflect.FieldDescriptor
 	m.Range(func(fd protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
 		if fd.Kind() == protoreflect.MessageKind {
@@ -1142,17 +1156,15 @@ func alterCmdLighter(cmd *pg_query.AlterTableCmd) bool {
 		pg_query.AlterTableType_AT_DisableTrigUser:
 		return true
 	case pg_query.AlterTableType_AT_AddConstraint:
-		constraint := cmd.GetDef().GetConstraint()
-		return constraint != nil && constraint.GetContype() == pg_query.ConstrType_CONSTR_FOREIGN
+		return cmd.GetDef().GetConstraint().GetContype() == pg_query.ConstrType_CONSTR_FOREIGN
 	case pg_query.AlterTableType_AT_DetachPartition:
-		part := cmd.GetDef().GetPartitionCmd()
-		return part != nil && part.GetConcurrent()
+		return cmd.GetDef().GetPartitionCmd().GetConcurrent()
 	case pg_query.AlterTableType_AT_SetRelOptions, pg_query.AlterTableType_AT_ResetRelOptions:
-		list := cmd.GetDef().GetList()
-		if list == nil || len(list.GetItems()) == 0 {
+		items := cmd.GetDef().GetList().GetItems()
+		if len(items) == 0 {
 			return false
 		}
-		for _, item := range list.GetItems() {
+		for _, item := range items {
 			option := item.GetDefElem()
 			if option == nil || !slices.Contains(shareUpdateExclusiveOptions, option.GetDefname()) {
 				return false
@@ -1231,10 +1243,8 @@ func alterCmdWords(cmd *pg_query.AlterTableCmd) string {
 			return "alter column … drop default"
 		}
 	case pg_query.AlterTableType_AT_AddConstraint:
-		if constraint := cmd.GetDef().GetConstraint(); constraint != nil {
-			if kind := constraintWords[constraint.GetContype().String()]; kind != "" {
-				return words + " … " + kind
-			}
+		if kind := constraintWords[cmd.GetDef().GetConstraint().GetContype().String()]; kind != "" {
+			return words + " … " + kind
 		}
 	}
 	return words
@@ -1691,8 +1701,10 @@ func (r *exclusiveReader) lockTable(node *pg_query.Node) ([]exclusiveLock, strin
 	return locks, "", nil
 }
 
-// onRelation answers the locks of a statement that takes ACCESS EXCLUSIVE on the one relation its
-// field names, of kind.
+// onRelation answers the locks of a statement of kind that takes ACCESS EXCLUSIVE on the one
+// relation rel names; ok is false where the census cannot read the statement, and rel is nil where
+// the statement names no relation, which it answers with no lock and, as unread, a statement of
+// kind of every relation it has run on before.
 func (r *exclusiveReader) onRelation(ok bool, rel *pg_query.RangeVar, kind string) ([]exclusiveLock, string, error) {
 	if !ok {
 		return nil, "a " + kind + " that the census cannot read", nil
@@ -2027,13 +2039,8 @@ func rangeVarOfRegclass(s string) rangeVar {
 		}
 	}
 	parts = append(parts, part.String())
-	switch len(parts) {
-	case 1:
-		return rangeVar{Relname: parts[0]}
-	case 2:
-		return rangeVar{Schemaname: parts[0], Relname: parts[1]}
-	case 3:
-		return rangeVar{Catalogname: parts[0], Schemaname: parts[1], Relname: parts[2]}
+	if v, ok := rangeVarFromParts(parts); ok {
+		return v
 	}
 	return rangeVar{Relname: s}
 }

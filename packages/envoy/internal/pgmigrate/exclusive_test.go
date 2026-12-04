@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 	"google.golang.org/protobuf/encoding/protowire"
-	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -835,33 +834,30 @@ func TestAStatementWhoseNodeTheCensusCannotReadIsUnread(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		kind    string
-		message func() protoreflect.Message
-		wrap    func(protoreflect.Message) *pg_query.Node
+		node    func() *pg_query.Node
 		unread  string
 		control bool
 	}{
 		{
-			kind:    "RefreshMatViewStmt",
-			message: func() protoreflect.Message { return (&pg_query.RefreshMatViewStmt{Concurrent: true}).ProtoReflect() },
-			wrap: func(m protoreflect.Message) *pg_query.Node {
-				return &pg_query.Node{Node: &pg_query.Node_RefreshMatViewStmt{RefreshMatViewStmt: m.Interface().(*pg_query.RefreshMatViewStmt)}}
+			kind: "RefreshMatViewStmt",
+			node: func() *pg_query.Node {
+				return &pg_query.Node{Node: &pg_query.Node_RefreshMatViewStmt{RefreshMatViewStmt: &pg_query.RefreshMatViewStmt{Concurrent: true}}}
 			},
-			unread: "a refresh materialized view that the census cannot read",
+			unread:  "a refresh materialized view that the census cannot read",
+			control: true,
 		},
 		{
-			kind:    "CommentStmt",
-			message: func() protoreflect.Message { return (&pg_query.CommentStmt{Comment: "x"}).ProtoReflect() },
-			wrap: func(m protoreflect.Message) *pg_query.Node {
-				return &pg_query.Node{Node: &pg_query.Node_CommentStmt{CommentStmt: m.Interface().(*pg_query.CommentStmt)}}
+			kind: "CommentStmt",
+			node: func() *pg_query.Node {
+				return &pg_query.Node{Node: &pg_query.Node_CommentStmt{CommentStmt: &pg_query.CommentStmt{Comment: "x"}}}
 			},
 			unread:  "a statement that the census cannot read (CommentStmt)",
 			control: true,
 		},
 		{
-			kind:    "CreateSchemaStmt",
-			message: func() protoreflect.Message { return (&pg_query.CreateSchemaStmt{Schemaname: "s"}).ProtoReflect() },
-			wrap: func(m protoreflect.Message) *pg_query.Node {
-				return &pg_query.Node{Node: &pg_query.Node_CreateSchemaStmt{CreateSchemaStmt: m.Interface().(*pg_query.CreateSchemaStmt)}}
+			kind: "CreateSchemaStmt",
+			node: func() *pg_query.Node {
+				return &pg_query.Node{Node: &pg_query.Node_CreateSchemaStmt{CreateSchemaStmt: &pg_query.CreateSchemaStmt{Schemaname: "s"}}}
 			},
 			unread:  "a create schema that the census cannot read",
 			control: true,
@@ -870,10 +866,11 @@ func TestAStatementWhoseNodeTheCensusCannotReadIsUnread(t *testing.T) {
 		t.Run(row.kind, func(t *testing.T) {
 			t.Parallel()
 			reader := &exclusiveReader{indexes: map[string]rangeVar{}}
-			m := row.message()
+			tree := row.node()
+			_, m, _ := nodeOf(tree)
 			raw := protowire.AppendTag(nil, maxFieldNumber(m.Descriptor())+1, protowire.VarintType)
 			m.SetUnknown(protowire.AppendVarint(raw, 1))
-			locks, unread, err := reader.statement(statement{node: row.kind, tree: row.wrap(m)}, nil)
+			locks, unread, err := reader.statement(statement{node: row.kind, tree: tree}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -883,7 +880,7 @@ func TestAStatementWhoseNodeTheCensusCannotReadIsUnread(t *testing.T) {
 			if !row.control {
 				return
 			}
-			locks, unread, err = reader.statement(statement{node: row.kind, tree: row.wrap(row.message())}, nil)
+			locks, unread, err = reader.statement(statement{node: row.kind, tree: row.node()}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
