@@ -154,6 +154,109 @@ class AnchoredBlockView implements NodeView {
   }
 }
 
+/** A requirement block's two slots, which React portals the coverage marks into and which
+ *  ProseMirror never reads back (`ignoreMutation`): `marks`, the last child of the block's header,
+ *  and `references`, after its content hole. */
+export interface RequirementBlockHost {
+  readonly blockId: string;
+  /** Stable per mounted view in the editor, for React keys. */
+  readonly key: number;
+  readonly marks: HTMLElement;
+  readonly references: HTMLElement;
+}
+
+/** Who to tell when the requirement blocks' slots come and go. */
+export interface RequirementSlots {
+  /** Every live host, in document order, once a requirement's view has mounted or gone. */
+  onHostsChange(hosts: readonly RequirementBlockHost[]): void;
+}
+
+/** One slot of a requirement block: a `not-prose` box ProseMirror does not edit, named for what
+ *  it holds. */
+function requirementSlot(document: Document, name: "marks" | "references"): HTMLElement {
+  const slot = document.createElement("div");
+  // `not-prose` keeps the editor's Typography off everything React renders into the slot, as the
+  // decision shell's own slots do.
+  slot.className = "not-prose";
+  slot.contentEditable = "false";
+  slot.dataset.requirementSlot = name;
+  return slot;
+}
+
+/**
+ * The node view of a requirement on the live spec, whose block carries the coverage read's marks
+ * of it: `typedBlockView`'s drawing, the same DOM under the same `data-block-id`, with two slots a
+ * React portal fills, the gaps in `marks`, the last child of the block's header, and the
+ * Referenced-by toggle in `references`, after its content hole. Its hosts go to a registry, which
+ * tells `RequirementSlots` of every live one. `AskBlockView` below says why a slot needs a node
+ * view: ProseMirror reads a DOM change inside a spec-rendered node as a suspect edit and redraws
+ * the node from its state, which would wipe the portals, so `ignoreMutation` excludes the slots,
+ * and `stopEvent` keeps the toggle's keystrokes and clicks out of the editor's keymaps.
+ */
+class RequirementBlockView implements NodeView {
+  readonly dom: HTMLElement;
+  readonly contentDOM: HTMLElement | undefined;
+  private readonly key = nextHostKey++;
+  private readonly marks: HTMLElement;
+  private readonly references: HTMLElement;
+  private node: ProseMirrorNode;
+
+  constructor(
+    node: ProseMirrorNode,
+    document: Document,
+    type: BlockTypeSchema,
+    private readonly registry: Map<number, RequirementBlockHost>,
+    private readonly publish: () => void
+  ) {
+    this.node = node;
+    const drawn = typedBlockView(node, document, type);
+    this.dom = drawn.dom as HTMLElement;
+    this.contentDOM = drawn.contentDOM ?? undefined;
+    this.marks = requirementSlot(document, "marks");
+    this.references = requirementSlot(document, "references");
+    this.dom.querySelector(":scope > [data-proof-block-summary]")?.append(this.marks);
+    this.contentDOM?.after(this.references);
+    const blockId = node.attrs.blockId;
+    this.registry.set(this.key, {
+      blockId: typeof blockId === "string" ? blockId : "",
+      key: this.key,
+      marks: this.marks,
+      references: this.references,
+    });
+    this.publish();
+  }
+
+  update(node: ProseMirrorNode): boolean {
+    // The slots stay mounted, and the portals in them with them, while the block's own text
+    // changes; a changed id or attribute is another block, which ProseMirror redraws.
+    if (!node.sameMarkup(this.node)) {
+      return false;
+    }
+    this.node = node;
+    return true;
+  }
+
+  ignoreMutation(mutation: ViewMutationRecord): boolean {
+    if (this.marks.contains(mutation.target) || this.references.contains(mutation.target)) {
+      return true;
+    }
+    // ProseMirror's own rule for everything else (`NodeViewDesc.ignoreMutation`).
+    return this.contentDOM === undefined && mutation.type !== "selection";
+  }
+
+  stopEvent(event: Event): boolean {
+    return (
+      event.target instanceof Node &&
+      (this.marks.contains(event.target) || this.references.contains(event.target))
+    );
+  }
+
+  destroy(): void {
+    this.registry.delete(this.key);
+    this.publish();
+  }
+}
+
 /** The decision block's ProseMirror node view. It owns only the shell — `renderAskBlockShell`'s
  * drawing, the same spec the text engine draws: the card frame with its urgency accent and tint,
  * a header slot, the content hole, and a footer slot — and hands the slots to React through the
@@ -339,14 +442,20 @@ export function readingsInOpenAsksPlugin(askStateOf: AskStateOf): Plugin {
  * a paragraph, a heading, a quote, a list - takes `AnchoredBlockView`, which gives the one block
  * that `anchoredBlock` names a slot for a thread and draws every other block of those types by
  * its own spec, exactly as the default view does. Without it nothing changes: the document's own
- * page installs no such view at all. */
+ * page installs no such view at all.
+ *
+ * With `requirementSlots`, a `requirement` takes `RequirementBlockView`, which draws it as the
+ * typed block's own view does and gives it the two slots the live spec's coverage marks are drawn
+ * in, and `requirementSlots` is told of every live slot. Without it a requirement draws as every
+ * other typed block does: only the Spec panel's document asks for the slots. */
 export function installTypedBlocks(
   view: EditorView,
   blockSchema: BlockSchema,
   onHostsChange: (hosts: readonly AskBlockHost[]) => void,
   watchPicture: WatchPicture,
   anchoredBlock?: AnchoredBlock,
-  askStateOf?: AskStateOf
+  askStateOf?: AskStateOf,
+  requirementSlots?: RequirementSlots
 ): void {
   const registry = new Map<number, AskBlockHost>();
   const publish = () => {
@@ -372,6 +481,39 @@ export function installTypedBlocks(
       new AskBlockView(node, view.dom.ownerDocument, registry, publish),
     image: pictureNodeView(view, watchPicture),
   };
+  const requirementType = blockSchema.types.find((type) => type.name === "requirement");
+  if (requirementSlots !== undefined && requirementType !== undefined) {
+    const requirements = new Map<number, RequirementBlockHost>();
+    // A view publishes as it is made, before ProseMirror puts its DOM into the editor, where alone
+    // its block's place in the document can be read. So the hosts are told on the next turn, once
+    // the editor's update has placed every view it made, at once for every view that mounted or
+    // went in this one.
+    let told = true;
+    const publishRequirements = () => {
+      if (!told) {
+        return;
+      }
+      told = false;
+      queueMicrotask(() => {
+        told = true;
+        requirementSlots.onHostsChange(
+          [...requirements.values()].sort((left, right) =>
+            left.marks.compareDocumentPosition(right.marks) & Node.DOCUMENT_POSITION_FOLLOWING
+              ? -1
+              : 1
+          )
+        );
+      });
+    };
+    nodeViews.requirement = (node: ProseMirrorNode) =>
+      new RequirementBlockView(
+        node,
+        view.dom.ownerDocument,
+        requirementType,
+        requirements,
+        publishRequirements
+      );
+  }
   if (anchoredBlock !== undefined) {
     const anchored = new Map<number, AnchoredBlockHost>();
     // One block of the document carries the slot, so the newest published host is the only live

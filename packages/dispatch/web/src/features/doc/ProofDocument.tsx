@@ -21,7 +21,13 @@ import {
 } from "../../api/client";
 import { artifactBlocksQuery, issueAsksQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { Artifact, AskWithTrees, AuthenticatedUser, Version } from "../../api/types";
+import type {
+  Artifact,
+  AskWithTrees,
+  AuthenticatedUser,
+  RequirementCoverage,
+  Version,
+} from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { copyText } from "../../lib/clipboard";
@@ -60,7 +66,7 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskBlockCard } from "./AskBlockCard";
-import type { AnchoredBlockHost } from "./ask-block";
+import type { AnchoredBlockHost, RequirementBlockHost } from "./ask-block";
 import { ChangeView } from "./ChangeView";
 import type { ConnectionState, DocumentConnection } from "./connection";
 import { colorForLogin } from "./connection";
@@ -81,6 +87,7 @@ import type { PendingState } from "./pending-sync";
 import { createPendingWaiter } from "./pending-waiter";
 import { quoteAnchor } from "./quote-anchor";
 import { refocusWhenSettled } from "./refocus-when-settled";
+import { RequirementMarks } from "./requirement-marks";
 import { FRAGMENT_NAME } from "./roots";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
@@ -245,6 +252,15 @@ export interface ProofDocumentProps {
    *  tells its host, which shows the question's card instead. */
   onUnavailable?(reason: string): void;
   onVersionChange(version: number | null): void;
+  /** The live spec's coverage read, whose marks each requirement block carries in the slots of
+   *  its own node view (`requirement-marks.tsx`): `requirements` is `undefined` while the read is
+   *  out and after it failed, and then no block draws a mark. The Spec panel alone passes it.
+   *  Passing it at all is what gives the editor's requirement blocks their slots, so it is fixed
+   *  for the life of a mount: a new read redraws the marks and builds no new editor. Nothing is
+   *  drawn while a `version` is shown. */
+  requirementCoverage?: {
+    readonly requirements: readonly RequirementCoverage[] | undefined;
+  };
   /** Where this document is drawn. `page` (default) is the document's own page, which claims the
    *  page-level singletons: the margin's document registration, the `document` keymap scope, the
    *  `dispatch-search` highlight registry, the Open-decisions navigator, the version toolbar and
@@ -302,6 +318,7 @@ export function ProofDocument({
   onToolbarChange,
   onUnavailable,
   onVersionChange,
+  requirementCoverage,
   showDiff,
   surface = "page",
   user,
@@ -329,6 +346,11 @@ export function ProofDocument({
   // The thread the host draws below one block, and the mark it highlights: both are read through
   // refs by the editor's own effects, so a host that re-renders rebuilds nothing.
   const [anchoredHost, setAnchoredHost] = useState<AnchoredBlockHost | undefined>(undefined);
+  // The requirement blocks' slots the coverage marks are drawn in, as the editor's node views
+  // publish them. Whether its blocks have slots is the one thing the editor's effect reads of the
+  // coverage, so a new read redraws the marks and rebuilds nothing.
+  const [requirementHosts, setRequirementHosts] = useState<readonly RequirementBlockHost[]>([]);
+  const hasRequirementSlots = requirementCoverage !== undefined;
   const anchoredBlockId = anchoredThread?.blockId;
   const activeMarkId = anchoredThread?.markId ?? undefined;
   const activeMarkIdRef = useRef(activeMarkId);
@@ -1103,6 +1125,11 @@ export function ProofDocument({
                   anchoredBlockId === undefined
                     ? undefined
                     : { blockId: anchoredBlockId, onHostChange: setAnchoredHost },
+                // The requirement blocks' slots, which the Spec panel's live spec draws the
+                // coverage marks in. Every other document passes none.
+                requirementSlots: hasRequirementSlots
+                  ? { onHostsChange: setRequirementHosts }
+                  : undefined,
                 // The open document's own reference, never a version's: a pointer names a block
                 // of the document by it, so the editor refuses one to a block of a type the
                 // pointer's attribute does not allow.
@@ -1172,6 +1199,7 @@ export function ProofDocument({
     documentRef,
     focusInEditor,
     followBlockHash,
+    hasRequirementSlots,
     loadTransport,
     page,
     pendingWaiter,
@@ -1392,6 +1420,12 @@ export function ProofDocument({
         {anchoredThread === undefined || anchoredHost === undefined
           ? null
           : createPortal(anchoredThread.children, anchoredHost.slot, String(anchoredHost.key))}
+        {version === undefined && requirementCoverage !== undefined ? (
+          <RequirementMarks
+            hosts={requirementHosts}
+            requirements={requirementCoverage.requirements}
+          />
+        ) : null}
         {/* The editor paints the body itself and draws its references as decorations: why the
             renderer has no mount here is the reading list's `document-body`
             (`DISPATCH_READING_SURFACES`). */}
