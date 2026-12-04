@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"iter"
+	"math"
 	"math/big"
 	"os"
 	"os/exec"
@@ -285,6 +286,9 @@ func (v validator) quintMain(entry QuintEntry, field, dir string) (map[string]st
 	return defs, nil
 }
 
+// quintDefinitions maps each name the module declares at its top level to the keyword that declared
+// it: a property's val, def, invariant, observation or temporal, and an action, which only a Quint
+// call's init and step name.
 func quintDefinitions(source []byte, module string) map[string]string {
 	// This is an offline declaration read, not a substitute for Quint's parser or typechecker.
 	tokens := quintTokens.FindAllString(quintComments.ReplaceAllString(string(source), " "), -1)
@@ -303,7 +307,7 @@ func quintDefinitions(source []byte, module string) map[string]string {
 			}
 		case defs != nil && scope == 1 && i+1 < len(tokens):
 			switch token {
-			case "val", "def", "invariant", "observation", "temporal":
+			case "val", "def", "invariant", "observation", "temporal", "action":
 				if name := tokens[i+1]; name != "{" && name != "}" {
 					defs[name] = token
 				}
@@ -311,6 +315,15 @@ func quintDefinitions(source []byte, module string) map[string]string {
 		}
 	}
 	return defs
+}
+
+// declared is the keyword that declared name as a property, or "" where the module declares no
+// property of that name: an action is no property.
+func declared(defs map[string]string, name string) string {
+	if kind := defs[name]; kind != "action" {
+		return kind
+	}
+	return ""
 }
 
 func (v validator) model(ctx context.Context, m object) error {
@@ -355,7 +368,7 @@ func (v validator) model(ctx context.Context, m object) error {
 	if err != nil {
 		return err
 	}
-	props, err := v.properties(m, kind, defs, goNames)
+	props, err := v.properties(m, kind, config, dir, defs, goNames)
 	if err != nil {
 		return err
 	}
@@ -553,18 +566,83 @@ type property struct {
 	name, kind, stage, timeout string
 	temporal, goTest           bool
 	depths                     []string
+	call                       Invocation
 }
-type fault struct{ name, violates, stage, timeout string }
+type fault struct {
+	name, violates, stage, timeout string
+	checks                         []Check
+}
 
 func (p property) routing() Property {
 	goTest := ""
 	if p.goTest {
 		goTest = "go"
 	}
-	return Property{Name: p.name, Kind: p.kind, Temporal: p.temporal, GoTest: goTest, Stage: p.stage, Depths: p.depths}
+	return Property{Name: p.name, Kind: p.kind, Temporal: p.temporal, GoTest: goTest, Stage: p.stage, Depths: p.depths, Quint: p.call}
 }
 
-func (v validator) properties(m object, kind string, defs map[string]string, goNames set) ([]property, error) {
+// ownEntry reports a property whose Quint call names its own main file or module, so that file
+// and module declare it, not the model's main module.
+func (p property) ownEntry() bool { return p.call.Main != "" || p.call.Module != "" }
+
+// rawProperty reads a validated property's routing from the manifest.
+func rawProperty(p object) property {
+	return property{name: p.text("name"), kind: p.text("kind"), temporal: p.get("temporal") == true, goTest: p.has("go_test"),
+		stage: p.text("stage"), timeout: p.text("timeout"), depths: texts(p, "depths"), call: invocation(p.obj("quint"))}
+}
+
+var stepsPattern = fullMatch(`0|[1-9][0-9]*`)
+
+// invocation checks a property's own Quint call (properties[].quint), apart from what its entry
+// declares, which each depth's exhaustive stage checks (calls): a Quint definition bound to
+// exhaustive names it, its names are Quint names, and an Apalache check has an explicit bound.
+func (v validator) invocation(value any, field, kind string, prop property) (Invocation, error) {
+	o, err := v.fields(value, field, "", "main module init step backend steps")
+	if err != nil {
+		return Invocation{}, err
+	}
+	switch {
+	case kind != "quint" || prop.goTest:
+		return Invocation{}, v.error(field, "only a Quint definition has a Quint call")
+	case prop.stage != "exhaustive":
+		return Invocation{}, v.error(field, "a Quint call runs in exhaustive alone, so its property needs stage exhaustive")
+	case len(o.keys) == 0:
+		return Invocation{}, v.error(field, "expected main, module, init, step or backend")
+	}
+	if o.has("main") && !relative(o.get("main")) {
+		return Invocation{}, v.error(field+".main", "expected a relative path without ..")
+	}
+	for _, key := range []string{"module", "init", "step"} {
+		if o.has(key) && !identPattern.matches(o.get(key)) {
+			return Invocation{}, v.error(field+"."+key, "expected a Quint name")
+		}
+	}
+	call := invocation(o)
+	if o.has("backend") && call.Backend != "tlc" && call.Backend != "apalache" {
+		return Invocation{}, v.error(field+".backend", "expected tlc or apalache")
+	}
+	if !call.Bounded() {
+		if o.has("steps") {
+			return Invocation{}, v.error(field+".steps", "only backend apalache takes a step bound; TLC checks every reachable state")
+		}
+		return call, nil
+	}
+	switch {
+	case !o.has("steps"):
+		return Invocation{}, v.error(field+".steps", "required with backend apalache: the bound of its one check, which may be 0")
+	case !stepsPattern.matches(string(number(o, "steps"))):
+		return Invocation{}, v.error(field+".steps", "expected a nonnegative integer")
+	}
+	if n, err := strconv.Atoi(call.Steps.String()); err != nil || n > math.MaxInt32 {
+		return Invocation{}, v.error(field+".steps", fmt.Sprintf("must be at most %d", math.MaxInt32))
+	}
+	if prop.temporal || prop.kind == "witness" {
+		return Invocation{}, v.error(field+".backend", "apalache checks a hold or violate invariant; a temporal property or a witness runs in TLC")
+	}
+	return call, nil
+}
+
+func (v validator) properties(m object, kind string, config object, dir string, defs map[string]string, goNames set) ([]property, error) {
 	items, err := v.array(m, "properties", "properties")
 	if err != nil {
 		return nil, err
@@ -573,7 +651,7 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 	var props []property
 	for i, item := range items {
 		field := fmt.Sprintf("properties[%d]", i)
-		p, err := v.fields(item, field, "name kind", "go_test theorem temporal stage depths timeout")
+		p, err := v.fields(item, field, "name kind", "go_test theorem temporal stage depths timeout quint")
 		if err != nil {
 			return nil, err
 		}
@@ -624,9 +702,6 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 			if p.has("theorem") {
 				return nil, v.error(field+".theorem", "a Quint property does not name a theorem")
 			}
-			if defs[prop.name] == "" {
-				return nil, v.error(field+".name", "no such definition in the main module")
-			}
 		}
 		if p.has("temporal") {
 			var ok bool
@@ -644,13 +719,38 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 				return nil, v.error(field+".stage", "expected simulate or exhaustive on a Quint definition, exhaustive for a temporal one")
 			}
 		}
+		if p.has("quint") {
+			call, err := v.invocation(p.get("quint"), field+".quint", kind, prop)
+			if err != nil {
+				return nil, err
+			}
+			prop.call = call
+		}
 		if kind == "quint" && !prop.goTest {
-			declared := defs[prop.name] == "temporal"
-			if declared && !prop.temporal {
+			entry := (Search{}).Entry(entryConfig(config), "exhaustive", prop.routing())
+			entryDefs, where := defs, "the main module"
+			if prop.ownEntry() {
+				entryDefs, err = v.quintMain(entry, field+".quint", dir)
+				if err != nil {
+					return nil, err
+				}
+				where = filepath.Base(entry.Main) + " module " + entry.Module
+			}
+			if declared(entryDefs, prop.name) == "" {
+				return nil, v.error(field+".name", "no such definition in "+where)
+			}
+			temporalDef := entryDefs[prop.name] == "temporal"
+			if temporalDef && !prop.temporal {
 				return nil, v.error(field+".temporal", "must be true for a temporal declaration")
 			}
-			if !declared && prop.temporal {
+			if !temporalDef && prop.temporal {
 				return nil, v.error(field+".temporal", "must not be true for a non-temporal declaration")
+			}
+			if prop.call.Init != "" && entryDefs[prop.call.Init] != "action" {
+				return nil, v.error(field+".quint.init", "expected an action of "+where)
+			}
+			if prop.call.Step != "" && entryDefs[prop.call.Step] != "action" {
+				return nil, v.error(field+".quint.step", "expected an action of "+where)
 			}
 		}
 		if p.has("timeout") {
@@ -659,7 +759,7 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 				return nil, v.error(field+".timeout", "a Go or Lean property has no TLC run")
 			case prop.stage == "simulate":
 				return nil, v.error(field+".timeout", "a property checked only in simulate has no TLC run")
-			case prop.kind == "hold" && !prop.temporal:
+			case prop.kind == "hold" && !prop.temporal && !prop.call.Bounded():
 				return nil, v.error(field+".timeout", "the hold properties share one run, whose bound is depths.<depth>.exhaustive.timeouts.hold")
 			}
 			prop.timeout = p.text("timeout")
@@ -692,7 +792,7 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 	var faults []fault
 	for i, item := range items {
 		field := fmt.Sprintf("faults[%d]", i)
-		f, err := v.fields(item, field, "name patch violates", "stage timeout")
+		f, err := v.fields(item, field, "name patch violates", "stage timeout checks")
 		if err != nil {
 			return nil, err
 		}
@@ -734,6 +834,10 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 				return nil, v.error(field+".timeout", "expected a positive Go duration")
 			}
 		}
+		checks, err := v.faultChecks(m, f, field, props, name)
+		if err != nil {
+			return nil, err
+		}
 		path, err := v.path(f.get("patch"), field+".patch", "", "file")
 		if err != nil {
 			return nil, err
@@ -753,9 +857,73 @@ func (v validator) faults(ctx context.Context, m object, props []property) ([]fa
 		if err := v.checkPatch(ctx, path); err != nil {
 			return nil, v.error(field+".patch", err.Error())
 		}
-		faults = append(faults, fault{name: f.text("name"), violates: name, stage: f.text("stage"), timeout: f.text("timeout")})
+		faults = append(faults, fault{name: f.text("name"), violates: name, stage: f.text("stage"), timeout: f.text("timeout"), checks: checks})
 	}
 	return faults, nil
+}
+
+// faultChecks validates a fault's additional observations (faults[].checks): the closed set of hold
+// properties it observes beyond its primary Violates detection. Each names an existing Quint hold
+// property (not a Go, witness or violate property), a stage that property runs, and, where the fault
+// is allowed to violate it, a non-empty reason; a reason's absence means the observation must hold.
+// The primary property is never relisted, and no property-and-stage pair repeats.
+func (v validator) faultChecks(m, f object, field string, props []property, primary string) ([]Check, error) {
+	if !f.has("checks") {
+		return nil, nil
+	}
+	if m.text("kind") != "quint" {
+		return nil, v.error(field+".checks", "only a Quint fault records additional observations")
+	}
+	items, err := v.array(f, "checks", field+".checks")
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, v.error(field+".checks", "expected a non-empty array of observations")
+	}
+	seen := make(set)
+	var checks []Check
+	for i, item := range items {
+		cf := fmt.Sprintf("%s.checks[%d]", field, i)
+		c, err := v.fields(item, cf, "property stage", "co_violation")
+		if err != nil {
+			return nil, err
+		}
+		name := c.text("property")
+		idx := slices.IndexFunc(props, func(p property) bool { return p.name == name })
+		if idx < 0 {
+			return nil, v.error(cf+".property", "must name a property of this model")
+		}
+		p := props[idx]
+		if p.goTest || p.kind != "hold" {
+			return nil, v.error(cf+".property", "must name a Quint hold property, not a Go, witness or violate property")
+		}
+		if name == primary {
+			return nil, v.error(cf+".property", name+" is the fault's primary detection named by violates, not an additional observation")
+		}
+		stage := c.text("stage")
+		if !slices.Contains(searchStages, stage) {
+			return nil, v.error(cf+".stage", "expected simulate or exhaustive")
+		}
+		supported := p.stage
+		if p.temporal {
+			supported = "exhaustive"
+		}
+		if supported != "" && supported != stage {
+			return nil, v.error(cf+".stage", name+" is checked only in the "+supported+" stage")
+		}
+		key := name + "\x00" + stage
+		if seen[key] {
+			return nil, v.error(cf, "duplicate observation of "+name+" in the "+stage+" stage")
+		}
+		seen[key] = true
+		reason := c.text("co_violation")
+		if c.has("co_violation") && strings.TrimSpace(reason) == "" {
+			return nil, v.error(cf+".co_violation", "expected a non-empty reason; omit it for a must-hold observation")
+		}
+		checks = append(checks, Check{Property: name, Stage: stage, CoViolation: reason})
+	}
+	return checks, nil
 }
 
 func (v validator) checkPatch(ctx context.Context, path string) error {

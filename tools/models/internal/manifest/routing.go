@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"cmp"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -40,12 +41,14 @@ func (p Property) DecidingStages() []string {
 	}
 }
 
-// QuintEntry identifies a check's effective source and the field that chose its module.
-type QuintEntry struct{ Main, Module, ModuleField string }
+// QuintEntry identifies a check's effective source and the field that chose its module, and the
+// initializer and step action the check starts from and takes.
+type QuintEntry struct{ Main, Module, ModuleField, Init, Step string }
 
-// Entry resolves the hold, searched-trace or temporal entry point of a property.
+// Entry resolves the hold, searched-trace or temporal entry point of a property. In exhaustive, a
+// property's own Quint call replaces what it names.
 func (s Search) Entry(config Quint, stage string, p Property) QuintEntry {
-	e := QuintEntry{Main: config.Main, Module: config.Module, ModuleField: "module"}
+	e := QuintEntry{Main: config.Main, Module: config.Module, ModuleField: "module", Init: DefaultInit, Step: DefaultStep}
 	if s.Main != "" {
 		e.Main = s.Main
 	}
@@ -58,10 +61,26 @@ func (s Search) Entry(config Quint, stage string, p Property) QuintEntry {
 	if stage == "exhaustive" && p.Temporal && s.TemporalModule != "" {
 		e.Module, e.ModuleField = s.TemporalModule, "temporal_module"
 	}
+	if stage == "exhaustive" {
+		call := p.Quint
+		if call.Main != "" {
+			e.Main = call.Main
+		}
+		if call.Module != "" {
+			e.Module, e.ModuleField = call.Module, "quint.module"
+		}
+		e.Init, e.Step = cmp.Or(call.Init, DefaultInit), cmp.Or(call.Step, DefaultStep)
+	}
 	if e.Main != "" {
 		e.Main = filepath.Clean(e.Main)
 	}
 	return e
+}
+
+// Same reports whether two entries are one translation: the same main file, module, initializer
+// and step.
+func (e QuintEntry) Same(o QuintEntry) bool {
+	return SameQuintEntry(e.Main, e.Module, o.Main, o.Module) && e.Init == o.Init && e.Step == o.Step
 }
 
 func entryBounds(bounds object) Search {
