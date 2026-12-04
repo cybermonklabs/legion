@@ -118,7 +118,6 @@ async function observeSend(page: Page, text: string) {
         remember(observer.takeRecords());
         if (original === undefined) throw new Error("Capture the pending row before measuring it");
         const { row, paragraph, text, neighbors, focus } = original;
-        const scrollTolerance = 2;
         const current = rows();
         const matches = current.filter(
           (candidate) => !previous.has(candidate) && textElements(candidate).length === 1
@@ -143,21 +142,12 @@ async function observeSend(page: Page, text: string) {
               Boolean(candidate.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING) ===
                 wasBefore
           ),
-          stillFollowing: bottomGap() <= scrollTolerance,
         };
-        if (!shouldBeHeld && !sample.stillFollowing) {
-          // An assistant row can arrive after afterPaint and before ResizeObserver scrolls.
-          // Give only the live-end gap a chance to settle; keep the rest of the sample.
-          const deadline = performance.now() + 500;
-          do {
-            const { promise, resolve } = Promise.withResolvers<void>();
-            setTimeout(resolve, 16);
-            await promise;
-            if (performance.now() >= deadline) break;
-            sample.stillFollowing = bottomGap() <= scrollTolerance;
-          } while (!sample.stillFollowing);
-        }
-        return sample;
+        // Give ResizeObserver one paint to follow transcript growth, then read the gap once.
+        const { promise, resolve } = Promise.withResolvers<void>();
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        await promise;
+        return { ...sample, stillFollowing: bottomGap() <= 2 };
       },
       stop() {
         observer.disconnect();
@@ -292,7 +282,6 @@ test("a live Send keeps its original row and text from the press to the stored m
         }
         await expect(stored.getByText(body, { exact: true })).toHaveCount(before + 1);
         await expect(held.getByText(body, { exact: true })).toHaveCount(0);
-        await afterPaint(page);
         expect(
           await probe.evaluate((watch) => watch.check(false)),
           `${label} Send ${n + 1}`
@@ -387,7 +376,6 @@ test("a live Send keeps its original row and text from the press to the stored m
       .getByTestId("agent-message-user")
       .and(page.locator(`[data-dispatch-turn="${turn}"]`));
     await expect(storedRetry.getByText(retryText, { exact: true })).toBeVisible();
-    await afterPaint(page);
     expect(
       await retried.evaluate((watch, dispatchTurn) => watch.check(false, dispatchTurn), turn),
       "the original row shows the message stored by the Retry"
