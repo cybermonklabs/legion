@@ -17,4 +17,5 @@ large_file_skip_byte_limit = 0
 exclude_rules = layout,AL03,AM05,RF04,ST09
 
 [sqruff:rules:aliasing.table]
+# This repository aliases a table without AS (`from issues i`).
 aliasing = implicit

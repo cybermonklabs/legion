@@ -60,6 +60,11 @@ const JITTER = 0.4;
 
 const LONGEST_WAIT_MS = 60_000;
 
+/**
+ * How long one try has before it is given up on, where the caller bounds none. It bounds the
+ * try and not the call: `send` makes up to five tries, so a call that retries to the end takes
+ * five of these and the waits between them.
+ */
 const DEFAULT_TIME_MS = 180_000;
 
 /**

@@ -321,6 +321,10 @@ match_line_of() {
   printf '%s: %s: matched "%s" on line %s: "%s"' "$record" "$rule_class" "$refusable_host" "$n" "$line"
 }
 
+# failure_of <variant> is what a setup failure must say it met: the shared check's two failures in
+# the guard's words for them (packages/daemon/internal/leakguard/check.go), and the rule file's two
+# naming the file, the variable that named it and why it cannot be used (Guard.rules,
+# packages/daemon/internal/leakguard/leakguard.go).
 failure_of() {
   case "$1" in
     no-check) printf 'the shared public leak check could not be found' ;;
@@ -494,6 +498,8 @@ run_case() { # run_case <shape> <case> <variant>
     git)
       git_base "$workspace"
       git_case_commit "$workspace" "$kase"
+      # git pushes to the URL itself. The local-path case's repository has origin at the bare
+      # repository's path as well, so it has a remote and every remote it has is a local path.
       if [ "$variant" = local-path ]; then
         must "$real_git" -C "$workspace" remote add origin "$bare"
       fi

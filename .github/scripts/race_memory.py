@@ -400,6 +400,7 @@ def run(argv: list[str], limit_kb: int, source: str, events: Events) -> int:
                 peak_hwm_kb = max(peak_hwm_kb, walk_kb)
             else:
                 peak_rss_kb = max(peak_rss_kb, walk_kb)
+            # Strictly greater, so the first of equally high samples is the one kept.
             if highest is None or sample.rss_kb > highest.rss_kb:
                 highest = sample
             log.line(sample.line())

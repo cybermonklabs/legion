@@ -1673,6 +1673,7 @@ function confidenceArmOf(arms: readonly ArmReading[], named: string | null): Arm
     }
     return found;
   }
+  // The arms arrive sorted by name, so a tie in agreement keeps the first of them by name.
   let best: { arm: ArmReading; agreement: number } | null = null;
   for (const arm of generative) {
     const { share } = reportAgreementOf(arm);
@@ -1804,6 +1805,7 @@ export function confidenceTableOf(
     const changes = report
       .filter((one) => one.row.verdict === "request_changes")
       .map((one) => one.caseId);
+    // Both halves are drawn from the one stream of that seed, in this order.
     const next = randomStream(drawnUnder);
     const picked = new Set([...pickSome(approve, half, next), ...pickSome(changes, half, next)]);
     chosen = report.filter((one) => picked.has(one.caseId));

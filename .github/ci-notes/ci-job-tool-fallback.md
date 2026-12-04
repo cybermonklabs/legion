@@ -501,6 +501,13 @@ digest before install-helm takes anything out of it.
 Case 18 is case 2's shape on this row: get.helm.sh is faulted, so the primary serves
 nothing and the copy serves the changed byte.
 
+## Cases 19 and 20: the two gotestsum sources
+
+Case 19 serves a corrupted gotestsum tarball from the primary. The install must refuse
+the tarball without asking the copy for bytes. Case 20 faults the primary and serves
+the corrupted tarball from the copy. Both cases check the digest before extraction,
+so neither can replace the gotestsum the faulted install put on PATH.
+
 ## What this runner holds after the twenty refusals
 
 What this runner holds after the twenty refusals, said plainly: no corrupted byte was

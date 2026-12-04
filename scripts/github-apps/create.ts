@@ -150,6 +150,7 @@ function html(body: string, status = 200): Response {
   return new Response(body, { status, headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
 
+/** The value `text` holds, or the text itself when it is not JSON, for the schema to refuse. */
 function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);

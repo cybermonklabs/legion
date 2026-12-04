@@ -220,6 +220,8 @@ describe("the bootstrap interval", () => {
 
 describe("the t interval beside it", () => {
   test("is the mean and the standard error of the same differences, on Student t", () => {
+    // Four zeroes and a one: mean 0.2, standard deviation 0.4472136, standard error 0.2, and
+    // t on 4 degrees of freedom is 2.1318468 at 90 per cent and 2.7764451 at 95.
     const [ninety, ninetyFive] = tIntervals([0, 0, 0, 0, 1]);
     expect((ninety.lower + ninety.upper) / 2).toBeCloseTo(0.2, 12);
     expect((ninety.upper - ninety.lower) / 2).toBeCloseTo(2.1318468 * 0.2, 6);

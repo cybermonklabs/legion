@@ -1,5 +1,8 @@
 name: CI caches
 
+# why: .github/ci-notes/ci-caches.md#why-a-workflow-of-its-own-fills-the-caches-on-a-push-to-main
+# why: .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners
+
 # A push to main writes the default branch's cache scope; a dispatch fills by hand, or, with
 # `only: dispatch-builds`, the Dispatch builds alone after a release. No `paths:`.
 # why: .github/ci-notes/ci-caches.md#when-the-workflow-runs-and-why-it-has-no-paths

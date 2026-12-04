@@ -323,6 +323,8 @@ run() {
   local base=$1 minutes=$2 queued started frac start_ms ended status=0 inner=0 cpu bound stamper turn
   shift 2
   queued=$(date +%s.%N)
+  # This entry's turn, which the entry queued after it waits on (next_in_line): held from here
+  # until this entry's start is written below, or until this recorder is gone.
   exec {turn}> "$base.turn"
   flock "$turn"
   export GITHUB_STEP_SUMMARY="$base.step-summary" GITHUB_OUTPUT="$base.github-output" \
@@ -358,6 +360,7 @@ run() {
   fi
   started=$(date +%s.%N)
   echo "$started" > "$base.started"
+  # Started: the entry queued after this one is next in line now.
   exec {turn}>&-
   if [[ -n $minutes ]]; then
     bound=$((minutes * seconds_per_minute))

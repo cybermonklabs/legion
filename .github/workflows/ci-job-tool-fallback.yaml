@@ -1,5 +1,6 @@
 name: CI job tool-fallback
 
+# why: .github/ci-notes/ci-job-tool-fallback.md#the-steps-of-ciyamls-tool-fallback-job-in-a-file-of-their-own
 on:
   workflow_call:
     inputs:

@@ -134,6 +134,7 @@ export interface BuildChain {
   treesSha256: string;
 }
 
+/** What each field of a `BuildChain` is called where a refusal names it, in the order compared. */
 export const BUILD_CHAIN_NAMES: Readonly<Record<keyof BuildChain, string>> = {
   id: "claim run",
   snapshotSha256: "snapshot.json",

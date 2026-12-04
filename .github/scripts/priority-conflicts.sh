@@ -218,6 +218,9 @@ if [ "${#candidates[@]}" -eq 0 ]; then
   exit 0
 fi
 
+# A bare repository whose only refs are the three the merges below name: no automatic gc runs in
+# it between the fetch and the merges, and the commits this script writes (the squash of a pull
+# request, a priority pull request merged into the base) carry an identity of its own.
 repo="$work/repo.git"
 git init -q --bare "$repo"
 git -C "$repo" config gc.auto 0

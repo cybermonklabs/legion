@@ -315,6 +315,12 @@ in even though .gitignore names them. The pack runs the package's prepack and po
 repository's skills/, which bun packs as nothing at all, so the prepack replaces each
 link with the skill's files and the postpack puts the links back.
 
+## What the Codex plugin's build and pack step builds
+
+The Codex plugin's package, built from the checked dist/ the "Pack plugin" step packed rather than
+bundled again, with the manifests and skills of this tree (scripts/build.ts --codex-out).
+It is written outside the checkout, as every build here is.
+
 ## What claude_envoy_names checks, and why it is a job of its own
 
 The private-name checks of what claude_envoy_build hands publish: the plugin it packed, over
@@ -487,6 +493,16 @@ another commit) leaves no attestation for archives no release carries.
 `.github/scripts/release-push.sh#release)`: creates the release, reuses a published one, or publishes a draft an
 earlier attempt left, with the files the "legion: Check build's archives and write SHA256SUMS" step listed. Its
 version and tag are the job's outputs, which worker_image_release names the worker image on.
+
+## What the worker image build is given and what it pushes
+
+The worker image, built from this run's commit with the plugin pair legion_build decided (empty
+off main, where legion_build skips and the Dockerfile links none) and labelled with the legion
+version legion_build decided (`legion_version`; empty when legion_build skips or has nothing to
+release, which leaves the label `sha-<short>`). This first call of worker-image.yaml builds and
+pushes the image's sha- tag only (`skip_attest`): worker_image_attest attests it and
+worker_image_release tags it with that version and names it on the legion release once publish
+released it.
 
 ## Why the worker image call declares every scope worker-image.yaml names
 

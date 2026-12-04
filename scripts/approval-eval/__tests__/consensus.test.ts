@@ -23,6 +23,35 @@ import type { RecipeName } from "../recipes";
 import { type Endpoint, type JudgementRow, rowOf } from "../round-io";
 import { MINIMUM_DECIDED } from "../stats";
 
+/**
+ * The consensus reading over hand-written rows: nothing here reads a corpus directory, a round
+ * directory or Dispatch, and nothing makes a call. What it holds the reading to is the rules it
+ * claims - a subset of the cases every arm of a group answered the same way, its coverage of the
+ * slice, its disagreement rate with the person and the exact bound on it, the two kinds of error
+ * apart, the floor of 45 cases under which no bound is printed, the majority rule beside
+ * unanimity, and the always-approve baseline restricted to the same subset.
+ *
+ * The bounds below were computed a second way, by the exact binomial sum the Clopper-Pearson
+ * bound inverts, in pure Python:
+ *
+ * ```
+ * python3 -c "
+ * from math import comb
+ * def cp_upper(f, n, c=0.9):
+ *     lo, hi = 0.0, 1.0
+ *     for _ in range(200):
+ *         mid = (lo + hi) / 2
+ *         s = sum(comb(n, k) * mid ** k * (1 - mid) ** (n - k) for k in range(f + 1))
+ *         lo, hi = (mid, hi) if s > 1 - c else (lo, mid)
+ *     return (lo + hi) / 2
+ * for f, n in [(3, 60), (0, 50), (12, 60)]:
+ *     print(f, n, '%.6f' % cp_upper(f, n))
+ * "
+ * ```
+ *
+ * which prints 0.107965 for 3 of 60, 0.045007 for none of 50 and 0.281867 for 12 of 60.
+ */
+
 const APPROVE = "Approve";
 const CHANGES = "Request changes";
 
