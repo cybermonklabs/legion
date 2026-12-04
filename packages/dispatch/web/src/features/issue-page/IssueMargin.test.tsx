@@ -46,6 +46,7 @@ import type {
 import { pageFailedText, pageHeaderControl } from "../../theme/classes";
 import { linkText, pageInkText } from "../../theme/shell-classes";
 import { assigneeControlName } from "../issue/AssigneeControl";
+import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateControl";
 import { COMPONENT_CHIP, componentsControlName } from "../issue/IssueComponentsLine";
 import { labelsControlName } from "../issue/IssueLabels";
 import { conversationItemId, eventItemId, pinnedItemMarker, stateForIssue } from "../issue/pins";
@@ -56,6 +57,7 @@ import {
   addPriorityControlName,
   IssuePriorityLine,
   priorityTriggerName,
+  savingPriorityTriggerName,
 } from "../priorities/IssuePriorityLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
@@ -99,6 +101,7 @@ import {
   ANSWER_LINES,
   BLOCKED_BY_REFUSALS,
   CONTROL_LABELS,
+  DUE_DATE_REFUSALS,
   issueStatusWord,
   NODE_TYPE_NAMES,
   STATE_LINES,
@@ -3369,9 +3372,9 @@ test("in Details, Referenced by's Retry pressed at a count of 0 hands its focus 
 });
 
 // Outside the new issue page Referenced by is as on every other page: a read that fails after the
-// list answered draws its line over that list, and Retry is disabled while the read it sent is
-// out.
-test("outside Details, Referenced by draws its line over the list it holds, and its Retry is disabled while the read it sent is out", async () => {
+// list answered draws its line over that list, and Retry is held while the read it sent is out,
+// never disabled, as it is in Details.
+test("outside Details, Referenced by draws its line over the list it holds, and its Retry is held while the read it sent is out", async () => {
   const user = userEvent.setup();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
@@ -3396,9 +3399,12 @@ test("outside Details, Referenced by draws its line over the list it holds, and 
     getReferences.mockImplementationOnce(() => new Promise(() => undefined));
     await user.click(retry);
     await waitFor(() =>
-      expect(retry, "Retry outside Details is not disabled while its read is out").toBeDisabled()
+      expect(retry, "Retry outside Details is not held while its read is out").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      )
     );
-    expect(retry, "Retry outside Details reads aria-disabled").not.toHaveAttribute("aria-disabled");
+    expect(retry, "Retry outside Details is disabled while its read is out").not.toBeDisabled();
   } finally {
     view.unmount();
     queryClient.clear();
@@ -3660,7 +3666,7 @@ test("the add control is not drawn on a closed issue, nor when every property ha
     ).not.toBeInTheDocument();
     view.unmount();
 
-    // A value for each of the eight properties the menu lists: the components are the parent's.
+    // A value for each of the nine properties the menu lists: the components are the parent's.
     getIssue.mockResolvedValue({
       ...issue,
       advances: [{ id: "PRI-7", inherited: false }],
@@ -3673,6 +3679,7 @@ test("the add control is not drawn on a closed issue, nor when every property ha
         reason: null,
         inherited_from: "CORE-2",
       },
+      due_date: "2026-12-03",
       labels: ["bug"],
       parent: "CORE-2",
       repo: "acme/widgets",
@@ -3765,6 +3772,7 @@ const orphan: IssueDetails = {
     reason: null,
     inherited_from: "CORE-2",
   },
+  due_date: "2026-12-03",
   labels: ["bug"],
   parent: null,
   repo: "acme/widgets",
@@ -3822,6 +3830,7 @@ test("removing the last label draws Add, whose Labels the row's control now answ
       reason: null,
       inherited_from: "CORE-2",
     },
+    due_date: "2026-12-03",
     labels: ["bug"],
     parent: "CORE-2",
     repo: "acme/widgets",
@@ -3898,6 +3907,7 @@ test("Advances opens the priorities' picker with the focus in its search box, an
       reason: null,
       inherited_from: "CORE-2",
     },
+    due_date: "2026-12-03",
     labels: ["bug"],
     parent: "CORE-2",
     repo: "acme/widgets",
@@ -3985,6 +3995,7 @@ test("Add lists no entry whose control is disabled, and lists it again once it i
       reason: null,
       inherited_from: "CORE-2",
     },
+    due_date: "2026-12-03",
     labels: ["bug"],
     parent: "CORE-2",
     repo: "acme/widgets",
@@ -4003,7 +4014,11 @@ test("Add lists no entry whose control is disabled, and lists it again once it i
     await user.click(await evalsOption());
     await user.keyboard("{Escape}");
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    const control = await screen.findByRole("button", { name: addPriorityControlName("CORE-1") });
+    // While its write is out the control says so, and is named for it
+    // (`savingPriorityTriggerName`).
+    const control = await screen.findByRole("button", {
+      name: savingPriorityTriggerName("CORE-1", CONTROL_NAME_WORDS),
+    });
     // Refused while its write is out, by the rule Add reads (`usableControl`): `disabled`, or
     // `aria-disabled` where the shared control stays focusable while it is busy.
     await waitFor(() =>
@@ -4051,6 +4066,7 @@ const advancesOnly: IssueDetails = {
     reason: null,
     inherited_from: "CORE-2",
   },
+  due_date: "2026-12-03",
   labels: ["bug"],
   parent: "CORE-2",
   repo: "acme/widgets",
@@ -4232,7 +4248,12 @@ test.each(FIRST_ADDED)(
         expect(
           document.activeElement,
           "the add landed, and the line gave the focus back to no add control beside Add"
-        ).toBe(screen.queryByRole("button", { name: addPriorityControlName("CORE-1") }))
+        ).toBe(
+          // Held until the read after its write is drawn, the control is named for its save.
+          screen.queryByRole("button", {
+            name: savingPriorityTriggerName("CORE-1", CONTROL_NAME_WORDS),
+          })
+        )
       );
       await act(async () => reread.resolve(readBack));
       const row = await waitFor(() => detailsRow(PROPERTY_LABELS.advances));
@@ -4639,7 +4660,12 @@ test("a refused first priority whose read draws another session's priority leave
       expect(
         document.activeElement,
         "the line gave the focus back to no add control beside Add"
-      ).toBe(screen.queryByRole("button", { name: addPriorityControlName("CORE-1") }))
+      ).toBe(
+        // Held until the read after its write is drawn, the control is named for its save.
+        screen.queryByRole("button", {
+          name: savingPriorityTriggerName("CORE-1", CONTROL_NAME_WORDS),
+        })
+      )
     );
     await act(async () =>
       reread.resolve({ ...advancesOnly, advances: [{ id: "PRI-9", inherited: false }] })
@@ -4672,7 +4698,11 @@ test("an event's read of another session's first priority while the reader's is 
   try {
     await addFirstPriority(user);
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    const control = screen.getByRole("button", { name: addPriorityControlName("CORE-1") });
+    // Held while the write is out, the control is named for its save
+    // (`savingPriorityTriggerName`).
+    const control = await screen.findByRole("button", {
+      name: savingPriorityTriggerName("CORE-1", CONTROL_NAME_WORDS),
+    });
     await waitFor(() => expect(document.activeElement).toBe(control));
     expect(
       control,
@@ -4710,7 +4740,9 @@ test("a refused first priority whose set an event's read draws after the write e
   try {
     await addFirstPriority(user);
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    const control = screen.getByRole("button", { name: addPriorityControlName("CORE-1") });
+    // Named for its save until the write and the reads after it have ended
+    // (`savingPriorityTriggerName`), so it is found by its own name once they have.
+    const control = await screen.findByRole("button", { name: addPriorityControlName("CORE-1") });
     await waitFor(() =>
       expect(
         control,
@@ -5102,6 +5134,7 @@ test("Add lists Repository on an empty repository row and presses None, which op
       reason: null,
       inherited_from: "CORE-2",
     },
+    due_date: "2026-12-03",
     labels: ["bug"],
     parent: "CORE-2",
     route: "role:legion-controller-core",
@@ -5207,6 +5240,191 @@ test("Add lists Repository on a row that inherits its repository and presses its
     unmount();
     getReferences.mockRestore();
     priorities.mockRestore();
+    restore();
+  }
+});
+
+/** The name of the text the Due date row draws in its box's place for `day`, or for none. */
+function dueDateTextName(day: string | null): string {
+  return dueDateTextControlName("CORE-1", { dueDate: day, words: CONTROL_NAME_WORDS });
+}
+
+// The due date is a row of Development beside the issues this one waits on: directly before
+// Blocked by, so that Blocked by and Blocks stay together, with a shape for its name as every
+// row of Details has, and the issue's day as its value.
+test("Development draws Due date directly before Blocked by", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...issue, due_date: "2026-12-03" });
+  const { unmount } = renderDetails();
+
+  try {
+    await screen.findByText(PROPERTY_LABELS.due_date, { selector: "[data-page-chrome]" });
+    const row = detailsRow(PROPERTY_LABELS.due_date);
+    expect(row.nextElementSibling, "Due date is not drawn directly before Blocked by").toBe(
+      detailsRow(PROPERTY_LABELS.blocked_by)
+    );
+    expect(
+      row.firstElementChild?.querySelector("svg"),
+      "the Due date row draws no shape beside its name"
+    ).not.toBeNull();
+    expect(
+      within(row).getByRole("button", { name: dueDateTextName("2026-12-03") })
+    ).toHaveTextContent("2026-12-03");
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+// An issue with no due date has no value for it, so Add lists it; its row reads "None", a button
+// whose press draws the date box in its place. Add presses that "None", which opens the box with
+// the focus in it, rather than drawing a second box.
+test("Add lists Due date on an issue without one and presses None, which opens the box", async () => {
+  const user = userEvent.setup();
+  const { getIssue, restore } = stubIssueApi();
+  const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
+  // Open, Details reads what waits on the issue.
+  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+    edges: [],
+    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
+  });
+  // A value for every property Add lists but the due date.
+  getIssue.mockResolvedValue({
+    ...advancesOnly,
+    advances: [{ id: "PRI-7", inherited: false }],
+    due_date: null,
+  });
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
+
+  try {
+    await screen.findByRole("link", { name: "CORE-3" });
+    await waitFor(() => expect(priorities).toHaveBeenCalled());
+    const none = within(detailsRow(PROPERTY_LABELS.due_date)).getByRole("button", {
+      name: dueDateTextName(null),
+    });
+    expect(none, "the empty Due date row does not read None").toHaveTextContent(
+      CONTROL_LABELS.none
+    );
+    expect(
+      screen.queryByLabelText(dueDateControlName("CORE-1")),
+      "the empty Due date row draws its box before None is pressed"
+    ).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.add }));
+    expect(
+      screen.getAllByRole("menuitem").map((entry) => entry.textContent),
+      "Add lists other than Due date for an issue with a value for every other property"
+    ).toEqual([PROPERTY_LABELS.due_date]);
+    await user.click(screen.getByRole("menuitem", { name: PROPERTY_LABELS.due_date }));
+    const box = await screen.findByLabelText(dueDateControlName("CORE-1"));
+    await waitFor(() =>
+      expect(box, "the menu's Due date put no focus in the date box").toHaveFocus()
+    );
+    expect(none, "the menu's Due date left None drawn beside the box").not.toBeInTheDocument();
+  } finally {
+    unmount();
+    getReferences.mockRestore();
+    priorities.mockRestore();
+    restore();
+  }
+});
+
+// A day Dispatch takes for no day of the calendar (`DUE_DATE_INPUT`) is said in the row in the
+// page's own sentence, not in Dispatch's message, which names the field by its wire token, and
+// with no Retry, since the same day sent again would be refused again. The row draws the day
+// Dispatch last confirmed, none, again.
+test("a due date Dispatch refuses with DUE_DATE_INPUT is said in the page's words, without Retry", async () => {
+  const user = userEvent.setup();
+  const { patchIssue, restore } = stubIssueApi();
+  const reason = 'due_date must be a day written YYYY-MM-DD (got "2026-12-10")';
+  patchIssue.mockImplementationOnce(() =>
+    Promise.reject(new ApiError(400, { code: "DUE_DATE_INPUT", error: reason }))
+  );
+  const { unmount } = renderDetails();
+
+  try {
+    await user.click(await screen.findByRole("button", { name: dueDateTextName(null) }));
+    expect(await screen.findByLabelText(dueDateControlName("CORE-1"))).toHaveFocus();
+    await user.paste("2026-12-10");
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { due_date: "2026-12-10" }, keyedAttempt)
+    );
+    const row = detailsRow(PROPERTY_LABELS.due_date);
+    const alert = await within(row).findByRole("alert");
+    expect(alert.textContent, "the row does not say the page's sentence for the refusal").toBe(
+      DUE_DATE_REFUSALS.input
+    );
+    expect(alert, "the refusal is not in the page's colour for what failed").toHaveClass(
+      pageFailedText
+    );
+    expect(
+      within(row).queryByRole("button", { name: CONTROL_LABELS.retry }),
+      "the refusal offers a Retry Dispatch would refuse again"
+    ).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(within(row).getByRole("button", { name: dueDateTextName(null) })).toHaveTextContent(
+        CONTROL_LABELS.none
+      )
+    );
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+// Dispatch refuses the due date of a closed issue (`ISSUE_CLOSED`), so a closed issue's row draws
+// its day as text, with no box and nothing that would open one; and a day still out as the issue
+// closes is refused with no Retry, which Dispatch would refuse again.
+test("a closed issue's due date row offers no box and no Retry", async () => {
+  const user = userEvent.setup();
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...closedIssue, due_date: "2026-12-03" });
+  let view = renderDetails();
+
+  try {
+    await screen.findByText(PROPERTY_LABELS.due_date, { selector: "[data-page-chrome]" });
+    const closedRow = detailsRow(PROPERTY_LABELS.due_date);
+    expect(closedRow).toHaveTextContent("2026-12-03");
+    expect(within(closedRow).queryByLabelText(dueDateControlName("CORE-1"))).toBeNull();
+    expect(
+      within(closedRow).queryByRole("button"),
+      "a closed issue's Due date row draws a control"
+    ).toBeNull();
+    view.unmount();
+
+    const reason = "CORE-1 is closed; reopen it first";
+    const saving = Promise.withResolvers<Issue>();
+    patchIssue.mockImplementationOnce(() => saving.promise);
+    getIssue.mockResolvedValue(issue);
+    view = renderDetails();
+    await user.click(await screen.findByRole("button", { name: dueDateTextName(null) }));
+    await screen.findByLabelText(dueDateControlName("CORE-1"));
+    await user.paste("2026-12-10");
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { due_date: "2026-12-10" }, keyedAttempt)
+    );
+
+    // The issue closes while the write is out, and Dispatch refuses the write for it.
+    drawIssue(getIssue, view.queryClient, closedIssue);
+    saving.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: reason }));
+
+    const row = detailsRow(PROPERTY_LABELS.due_date);
+    await waitFor(() =>
+      expect(
+        within(row).queryByRole("alert")?.textContent,
+        "the Due date row does not say why Dispatch refused the day"
+      ).toBe(reason)
+    );
+    expect(
+      within(row).queryByRole("button", { name: CONTROL_LABELS.retry }),
+      "the refusal of a due date on a closed issue offers a Retry Dispatch would refuse again"
+    ).not.toBeInTheDocument();
+    expect(within(row).queryByLabelText(dueDateControlName("CORE-1"))).toBeNull();
+  } finally {
+    view.unmount();
     restore();
   }
 });
@@ -7288,10 +7506,10 @@ test("a pinned comment written in markdown is drawn by its words, without the ma
 });
 
 // R5 and R8 over a pin: its line is its record's one line as the outline draws a node's
-// (`useNodeLine`), so a bare address in the record reads as its target's name - the name the
-// page published for it, an issue's key and then its title - and never as the address. Drawn
-// from the words of the record's reading alone, the line spelled the address out.
-test("a pin's line reads a reference as its target's name", async () => {
+// (`useNodeLine`), so a bare address in the record reads, once the page has named it, as plain
+// text writes an issue reference - its key alone, with no status and no title - and never as the
+// address. Drawn from the words of the record's reading alone, the line spelled the address out.
+test("a pin's line reads an issue reference as its key alone", async () => {
   await warmMarkdownRenderer();
   const id = "7a1c3e5f-9b2d-4e6a-8c0f-1d3b5a7c9e20";
   const address = buildDispatchReference({ key: "CORE-2", kind: "issue" });
@@ -7307,8 +7525,8 @@ test("a pin's line reads a reference as its target's name", async () => {
     await waitFor(() =>
       expect(
         within(pins).getByRole("link").textContent,
-        "the pin does not read its reference as its target's name"
-      ).toBe("Wait on CORE-2 Ship the release first.")
+        "the pin does not read its issue reference as its key alone"
+      ).toBe("Wait on CORE-2 first.")
     );
     expect(within(pins).getByRole("link").textContent).not.toContain("dispatch://");
   } finally {

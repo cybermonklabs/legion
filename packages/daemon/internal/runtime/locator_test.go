@@ -51,7 +51,8 @@ func sandboxLocator() Locator {
 }
 
 // controllerLocator is the project controller's process: the one launcher of its own Sandbox,
-// whose container is the controller role its token names (claim.Token.Role).
+// whose container is the controller's, as its token is the controller's
+// (claim.Token.IsController).
 func controllerLocator() Locator {
 	return Locator{
 		Runtime:     RuntimeSandbox,

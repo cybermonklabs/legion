@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/volumestat"
 )
 
@@ -114,7 +115,7 @@ func testPGLog(rolesDir string) string { return filepath.Join(testPGDir(rolesDir
 // where to read why.
 func testPGEnv(env []string, serves bool) []string {
 	if !serves {
-		return withoutEnv(env, TestPGVariable, TestPGLogVariable)
+		return shimwire.WithoutEnv(env, TestPGVariable, TestPGLogVariable)
 	}
 	return mergeEnv(env, []string{
 		TestPGVariable + "=" + TestPGDSN,

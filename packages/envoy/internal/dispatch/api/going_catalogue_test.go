@@ -27,7 +27,8 @@ import (
 // goingMutatingRoutesWithNoTool is every write of the served table no action of the catalogue
 // performs. Nearly all of them are the catalogue's gap and this tree's follow-up work: an
 // operation the bar cannot yet propose. The writes of the tools goingToolsLeftOut names are not,
-// nor is the document header's review route, and their rows say why.
+// nor are the document header's review route and the command bar's own report of an opened hit,
+// and their rows say why.
 // TestTheMutatingRoutesNoToolSpecNames holds the list to the table, so a write added later is
 // named here or in goingToolRoutes and never silently missing.
 var goingMutatingRoutesWithNoTool = []string{
@@ -64,6 +65,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/artifacts/{id}/versions",
 	// dispatch_review's review, kept here for the reason the document header's above is.
 	"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
+	// dispatch_answer's answer, kept here for the reason the reviews above are: an answer records
+	// a person's answer in their name, and an approval request's answer is a review of its
+	// document. goingToolRoutes gives it no row on purpose; never give it one.
 	"POST /api/v1/asks/{id}/answer",
 	"POST /api/v1/asks/{id}/decline",
 	"POST /api/v1/broadcasts",
@@ -98,12 +102,16 @@ var goingMutatingRoutesWithNoTool = []string{
 	// Only a CI job's results token writes this row, and the going loop acts as an agent session,
 	// so no tool of the catalogue performs it.
 	"POST /api/v1/projects/{key}/results",
+	// The command bar's own report of a hit a person opened from a search's answer: no agent tool
+	// opens a hit, so no tool of the catalogue performs it.
+	"POST /api/v1/search-records/{id}/opened-hits",
 	"POST /api/v1/signins/{id}/revoke",
 	"PUT /api/v1/asks/{id}/asked-of",
 	"PUT /api/v1/issues/{key}/design-gates",
 	"PUT /api/v1/issues/{key}/plans/{id}",
 	"PUT /api/v1/issues/{key}/role-holders",
 	"PUT /api/v1/issues/{key}/steps/{id}",
+	"PUT /api/v1/issues/{key}/steps/{id}/commit-set",
 	"PUT /api/v1/issues/{key}/steps/{id}/experiment",
 	"PUT /api/v1/issues/{key}/steps/{id}/rating",
 	"PUT /api/v1/me/agents/{session_id}/state",
@@ -112,6 +120,8 @@ var goingMutatingRoutesWithNoTool = []string{
 	"PUT /api/v1/me/issues/{key}/state",
 	"PUT /api/v1/me/threads/{id}/read",
 	"PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+	// Publishing requires the project's proven daemon. The bar must not propose a clear either.
+	"PUT /api/v1/projects/{key}/controller",
 	"PUT /api/v1/projects/{key}/default-assignee",
 	"PUT /api/v1/projects/{key}/default-repository",
 	"PUT /api/v1/projects/{key}/gated-steps",

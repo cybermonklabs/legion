@@ -10,7 +10,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 ## Every phase
 
 1. Read the issue, then your task, then each earlier phase's handoff (`dispatch handoff-read --issue <issue> --phase <plan|implement|test|review>`).
-   Your architect's decisions for you come in your task, and in a reply in the thread of the plan task they concern, which its message links.
+   Your architect's decisions for you come in your task and in what its message links: a reply in the plan task's thread, else a comment on the issue.
    Read no list for your work, even one naming you.
    A record beats your memory.
 
@@ -52,7 +52,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 - No surface reaches the changed path: report it to the architect, never complete (`skill://legion-worker/references/results.md`).
 
 - A released pod is not a stop.
-  Your session, phase and task are kept, and the next pod restores your unpushed tracked work; nothing else of the disk survives but a volume the deployment keeps.
+  Your session, phase and task are kept, but only what you pushed, or a volume the deployment keeps, is sure to reach the next pod.
 
 - When another role's topic answers 404, read its handoff with `dispatch handoff-read`.
 
@@ -64,6 +64,8 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
   A merge, revert, cherry-pick or rebase that git makes gets none.
   Cure an unpushed commit that lacks a line by describing it again in the pane's shell;
   where that adds no issue line and `LEGION_ISSUE_TRAILER` is set, add the line `Dispatch: $LEGION_ISSUE_TRAILER` yourself.
+
+- A role or a subagent never goes around the pod's `git` or `jj` wrapper, by a symlink, a `PATH` change or a direct `/usr/bin/git`: a push the hook refuses is a finding for its architect.
 
 - A repository you clone under `$LEGION_WORKSPACE` is stamped with this issue's key: clone one you will push elsewhere outside it.
 
@@ -87,12 +89,6 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 
 - End every pull-request comment you post with `<!-- legion: {"session":"<session-id>","phase":"<phase>"} -->`, and no Dispatch comment or message:
   Dispatch records the session that wrote it.
-
-- A comment on a pull request in a repository the implement App is installed on and your App is not takes the broker's implement App token, narrowed to that repository (`skill://legion-architect/references/operations.md#the-token-the-secrets-broker-lends`).
-  It is the one write the token is lent to you for.
-  A branch that your App cannot create is the implementer's work: send it to the architect as a cross-phase decision.
-  Any other write your `gh` cannot make is a finding.
-  A denial is final: ask no other session to make the write.
 
 ## Deployment instructions
 
@@ -121,7 +117,7 @@ and the production check after the close.
 - Builds, tests, tools or a database in the pod:
   `skill://legion-worker/references/tools.md`; before you unpack or install what the image lacks: `skill://legion-worker/references/withheld-capability.md`.
 
-- gh's variables, a credential, a resource that looks unreachable: `skill://legion-worker/references/gh-and-credentials.md`.
+- gh's variables, a credential, a comment on a pull request in another repository, a resource that looks unreachable: `skill://legion-worker/references/gh-and-credentials.md`.
 
 - Reading CI, many pull requests or a repository's files, and a subagent's task that reads GitHub: `skill://legion-worker/references/github-reads.md`.
 

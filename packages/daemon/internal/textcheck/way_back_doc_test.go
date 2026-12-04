@@ -5,12 +5,16 @@ package textcheck
 // upgrade_architect_entry_way_back_extract.txt stand in its own directory, and this row is what
 // holds those copies to the guide, in the text-check job (dispatch://INFRA-1413).
 //ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for wayBackBlockOfTheGuide
+//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for wayBackBlockOfTheGuide
 //ci:reads packages/daemon/internal/daemon/upgrade_way_back_extract.txt `packages/daemon/internal/textcheck/waiting_line_texts_test.go#readExtract` reads it as ../daemon/upgrade_way_back_extract.txt for assertTheExtractIsTheGuidesBlock, the committed copy it holds the guide's block to (quotedBody)
 //ci:reads packages/daemon/internal/daemon/upgrade_architect_entry_way_back_extract.txt `packages/daemon/internal/textcheck/waiting_line_texts_test.go#readExtract` reads it as ../daemon/upgrade_architect_entry_way_back_extract.txt for assertTheExtractIsTheGuidesBlock, the committed copy it holds the guide's contract 146 block to (quotedBody)
 
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -40,13 +44,20 @@ import (
 // Each block is found under the heading of its section by the one line only that rollback's block
 // holds, rather than by its place in the document, which every edit above it moves: the guide
 // carries a psql heredoc for several contracts' rollbacks, and the block of any other would pass
-// for the one meant if the first fence were taken (wayBackBlockIn).
+// for the one meant if the first fence were taken (wayBackBlockIn). The section stands on the one
+// page that holds its heading (sectionPage): the guide, or the rollback file of the first migration
+// of a release recorded after the guide list's last entry (phase_entry_migrations_doc_test.go).
 const (
 	// The committed copies, each read from the package it is about, and the guide, read under
 	// ../../../.. by shippedText.
 	wayBackExtract               = "../daemon/upgrade_way_back_extract.txt"
 	architectEntryWayBackExtract = "../daemon/upgrade_architect_entry_way_back_extract.txt"
 	wayBackGuide                 = "docs/kubernetes.md"
+	// rollbackDir is the directory of the rollback files, each the entry of a migration recorded
+	// after the guide list's last guide entry and its release's rollback section where it has one
+	// (readRollbackFile), and rollbackReadme the one page of it that is neither.
+	rollbackDir    = "docs/rollbacks"
+	rollbackReadme = rollbackDir + "/README.md"
 	// wayBackMark is the line that deletes the migration's version row, which no other rollback's
 	// block carries. The version is internal/daemon's phaseEntryMigration, written out because
 	// importing internal/daemon would put the daemon, and every file that package's own tests
@@ -167,37 +178,74 @@ type heldBlock struct {
 	Text, Name, Label, Why string
 }
 
-// assertIsTheGuidesBlock holds held to the fenced block of the guide holding mark under heading,
-// and names each line the two disagree on.
+// assertIsTheGuidesBlock holds held to the fenced block of the guide or a rollback file holding mark
+// under heading, and names each line the two disagree on and the page the block stands on.
 func assertIsTheGuidesBlock(t *testing.T, held heldBlock, heading, mark string) {
 	t.Helper()
-	guide := wayBackBlockOfTheGuide(t, heading, mark, held.Name)
+	guide, page := wayBackBlockOfTheGuide(t, heading, mark, held.Name)
 	if held.Text == guide {
 		return
 	}
 	t.Errorf("%s and %s's way back disagree:\n%s%s; change them in one commit",
-		held.Name, wayBackGuide, wayBackBlockDifference(held.Label, held.Text, guide), held.Why)
+		held.Name, page, wayBackBlockDifference(held.Label, held.Text, guide), held.Why)
 }
 
-// wayBackBlockOfTheGuide is a way back as docs/kubernetes.md carries it (wayBackBlockIn): the
-// content of the one fenced block a reader sees holding mark, in the section heading opens. name
-// names, in a failure, where the text the check holds that block to was read from: a committed
-// extract, or a migration's header. A guide with no such block stops the test rather than
-// skipping it: an absence here would read exactly like a pass, and what this check guards is the
-// copy an operator runs at a rollback.
-func wayBackBlockOfTheGuide(t *testing.T, heading, mark, name string) string {
+// wayBackBlockOfTheGuide is a way back as the pages the repository ships carry it (shippedPages,
+// wayBackBlockAmong): the content of the one fenced block a reader sees holding mark, in the
+// section heading opens, on the one page that holds that heading, the guide or a rollback file,
+// and that page. name names, in a failure, where the text the check holds that block to was read
+// from: a committed extract, or a migration's header. Pages with no such block stop the test
+// rather than skipping it: an absence here would read exactly like a pass, and what this check
+// guards is the copy an operator runs at a rollback.
+func wayBackBlockOfTheGuide(t *testing.T, heading, mark, name string) (block, page string) {
 	t.Helper()
-	block, err := wayBackBlockIn(wayBackGuide, shippedText(t, wayBackGuide), heading, mark)
+	block, page, err := wayBackBlockAmong(shippedPages(t), heading, mark)
 	if err != nil {
 		t.Fatalf("%v; that block is the way back an operator runs, and the check holds it to %s", err, name)
 	}
-	return block
+	return block, page
 }
+
+// wayBackBlockAmong is the way back that pages, a map of page name to text, carry
+// (wayBackBlockIn), read from the one page that holds heading (sectionPage), and that page. A
+// heading no page holds, or two pages, and each page wayBackBlockIn refuses are refused, naming
+// each page.
+func wayBackBlockAmong(pages map[string]string, heading, mark string) (block, page string, err error) {
+	if page, err = sectionPage(pages, heading); err != nil {
+		return "", "", err
+	}
+	block, err = wayBackBlockIn(page, pages[page], heading, mark)
+	return block, page, err
+}
+
+// shippedPages is each page of the repository that an entry of the list of the migrations recorded
+// above the phase entry, or a rollback section, stands on, by its path from the repository root,
+// each read by shippedText: the guide, and every `.md` file of rollbackDir but its README, which
+// holds neither. The README always stands there, so a directory it cannot read, missing or not,
+// stops the test.
+func shippedPages(t *testing.T) map[string]string {
+	t.Helper()
+	files, err := os.ReadDir(filepath.Join("..", "..", "..", "..", filepath.FromSlash(rollbackDir)))
+	if err != nil {
+		t.Fatalf("read %s: %v", rollbackDir, err)
+	}
+	pages := map[string]string{wayBackGuide: shippedText(t, wayBackGuide)}
+	for _, file := range files {
+		name := path.Join(rollbackDir, file.Name())
+		if !file.IsDir() && strings.HasSuffix(name, ".md") && name != rollbackReadme {
+			pages[name] = shippedText(t, name)
+		}
+	}
+	return pages
+}
+
+// rollbackFile is the page of migration's rollback file, by its path from the repository root.
+func rollbackFile(migration string) string { return path.Join(rollbackDir, migration+".md") }
 
 // errNoWayBack is why a check refuses a text with no fenced block holding the mark it looks for.
 var errNoWayBack = errors.New("no fenced block holds it")
 
-// wayBackBlockIn is the way back that text, the guide called name, carries where a reader sees it
+// wayBackBlockIn is the way back that text, the page called name, carries where a reader sees it
 // (visibleMarkdown): the content of the fenced block holding mark, without its fence lines. That
 // block must be the only one a reader sees that holds mark, and stand in the section heading
 // opens: from that heading's line to the next heading of its level or above, where a line inside
@@ -327,6 +375,102 @@ func TestTheWayBackReaderTakesTheOneBlockOfItsSection(t *testing.T) {
 				guide.refusal)
 		}
 	}
+}
+
+// A way back is read from the one page that holds its section's heading, the guide or a rollback
+// file (wayBackBlockAmong): a block in the section of a rollback file is that file's, and a block
+// in the guide's is the guide's, and the refusal of a page names it. A heading no page holds, and
+// one that the guide and a rollback file both hold, are refused, the second naming both.
+func TestAWayBackIsReadFromThePageThatHoldsItsSection(t *testing.T) {
+	const (
+		heading = "Rolling back the release that records each step"
+		mark    = "delete from schema_version where version = 20990101000001;"
+		block   = "select 1;\n" + mark
+		section = "#### " + heading + "\n\nRun this:\n\n```sql\n" + block + "\n```\n"
+		other   = "#### Rolling back a release\n\nNothing to run.\n"
+		entry   = "20990101000001_recorded touches none of the six, so the block holds over it.\n\n"
+	)
+	file := rollbackFile("20990101000001_recorded")
+	for _, tc := range []struct {
+		shape, block, page, refusal string
+		pages                       map[string]string
+	}{
+		{"the section in a rollback file", block, file, "",
+			map[string]string{wayBackGuide: other, file: entry + section}},
+		{"the section in the guide", block, wayBackGuide, "",
+			map[string]string{wayBackGuide: section, file: entry}},
+		{"the section in a rollback file without its block", "", "", file + "'s way back",
+			map[string]string{wayBackGuide: other, file: entry + "#### " + heading + "\n\nNothing to run.\n"}},
+		{"the section in no page", "", "", "none of " + wayBackGuide + ", " + file + " holds it",
+			map[string]string{wayBackGuide: other, file: entry}},
+		{"the section in the guide and a rollback file", "", "", wayBackGuide + " at lines [1] and " + file,
+			map[string]string{wayBackGuide: section, file: entry + section}},
+	} {
+		got, page, err := wayBackBlockAmong(tc.pages, heading, mark)
+		switch {
+		case tc.refusal == "" && (err != nil || got != tc.block || page != tc.page):
+			t.Errorf("%s: the reader answers %q from %q and %v, want %q from %q", tc.shape, got, page, err, tc.block,
+				tc.page)
+		case tc.refusal != "" && (err == nil || !strings.Contains(err.Error(), tc.refusal)):
+			t.Errorf("%s: the reader answers %q from %q and %v, want a refusal saying %q", tc.shape, got, page, err,
+				tc.refusal)
+		}
+	}
+}
+
+// The guide's readers read the pages the repository ships (shippedPages): the guide and each
+// rollback file beside it, but the README. Over a repository of its own (shipPages), the way back
+// of a section that stands in a rollback file is read from that file (wayBackBlockOfTheGuide), and
+// the file's entry is read as its link and as its migration's description (entryLinkIn,
+// phaseEntryList), while a README that holds the same section is left out: read, it would hold the
+// heading a second time.
+func TestTheShippedPagesAreTheGuideAndEachRollbackFileButTheREADME(t *testing.T) {
+	const (
+		listed  = "20990101000001_listed"
+		filed   = "20990101000002_filed"
+		heading = "Rolling back the release that records each step"
+		mark    = "delete from schema_version where version = 20990101000002;"
+		section = "#### " + heading + "\n\nRun this:\n\n```sql\n" + mark + "\n```\n"
+	)
+	shipPages(t, map[string]string{
+		wayBackGuide: phaseEntryListText("", listed+" adds a column and touches none of the six, so the block "+
+			"holds over it.\n"+phaseEntryListRestOpening+listed+phaseEntryListRestEnd),
+		rollbackReadme: "Each rollback file holds the entry of one migration.\n\n" + section,
+		rollbackFile(filed): filed + " adds a table and touches none of the six; a rollback past it runs [" + heading +
+			"](#rolling-back-the-release-that-records-each-step) first.\n\n" + section,
+	})
+	if block, _ := wayBackBlockOfTheGuide(t, heading, mark, "the case"); block != mark {
+		t.Errorf("the way back of the shipped pages reads %q, want %q", block, mark)
+	}
+	pages := shippedPages(t)
+	if err := entryLinkIn(pages, filed, heading); err != nil {
+		t.Errorf("the entry of %s in the shipped pages: %v", filed, err)
+	}
+	if faults := phaseEntryList(t, pages).forwardCheck([]string{listed, filed}); len(faults) > 0 {
+		t.Errorf("the list of the shipped pages: %s", strings.Join(faults, "; "))
+	}
+}
+
+// shipPages writes pages, a map of page name to text, into a repository of its own, each at its
+// path from the root, and makes this package's directory in it the test's working directory, so
+// that shippedText, and every reader over it, reads those pages in place of the repository's.
+func shipPages(t *testing.T, pages map[string]string) {
+	t.Helper()
+	root := t.TempDir()
+	for name, text := range pages {
+		file := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	here := filepath.Join(root, "packages", "daemon", "internal", "textcheck")
+	if err := os.MkdirAll(here, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(here)
 }
 
 // wayBackBlockDifference renders the lines other, the text label names, and the guide's block

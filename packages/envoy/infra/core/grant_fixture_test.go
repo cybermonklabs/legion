@@ -14,7 +14,6 @@ import (
 
 var updateGrantFixtures = flag.Bool("update", false, "rewrite the grant fixtures in packages/envoy/internal/testnats/testdata")
 
-// grantFixtureDir is where Envoy's tests read the grant fixtures, from this package's directory.
 var grantFixtureDir = filepath.Join("..", "..", "internal", "testnats", "testdata")
 
 // Envoy's tests can run a process under the grants this module renders by reading them from

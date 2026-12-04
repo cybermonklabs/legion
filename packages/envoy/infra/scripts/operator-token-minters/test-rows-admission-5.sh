@@ -45,9 +45,6 @@ pin_one_cpu() {
   taskset -cp "$cpu" "$BASHPID" >/dev/null || fail "$1: taskset could not pin the item to CPU $cpu of $cpus"
   : >"$world/clusters/operator-cluster/review-record-cpus"
 }
-# want_one_cpu_calls WHAT: each review call the fake recorded on the operator's cluster
-# (review-call-<n>.json) has its Cpus_allowed_list beside it (review-call-<n>.cpus), and it is one
-# CPU; fails naming WHAT, each call that has none or more than one CPU, and its list.
 want_one_cpu_calls() {
   local call cpus wrong=""
   for call in "$world/clusters/operator-cluster"/review-call-*.json; do

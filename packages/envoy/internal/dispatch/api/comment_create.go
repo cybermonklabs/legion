@@ -1213,7 +1213,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	s.publish(r.Context(), appendedEvents(events...)...)
-	s.storeDisplayTrees(r.Context(), comment.ID, input.Body)
+	s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	// On a context the client's going away does not cancel: a send this sender refuses gives its
 	// attempt's claim back, which must not be left undone because the caller hung up.
 	//

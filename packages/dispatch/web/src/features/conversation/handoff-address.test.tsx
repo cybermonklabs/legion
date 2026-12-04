@@ -1,10 +1,3 @@
-/**
- * A handoff's page address on today's issue page, the page a reader with the new issue page off
- * reads: `/issues/<KEY>/handoffs/<id>` opens the Conversation tab with that handoff's card marked,
- * its fields open and brought into view. The tab's own landing marks and scrolls the card a link
- * names (`focusItemId`), as it does for every other card; the card opens its fields itself once it
- * is the one the link names (`HandoffTurn`).
- */
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
@@ -15,6 +8,7 @@ import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import type { Handoff, HandoffSummary } from "../../api/types";
+import * as readersPlace from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
 import { IssuePage } from "../issue-page/IssuePage";
 import { MarginProvider } from "../margin/margin-context";
@@ -33,7 +27,6 @@ beforeAll(async () => {
 const ADDRESSED = "0195f3a4-7b2c-7d10-9a3e-5c1d2e3f4a5b";
 const NEWER = "0195f3a4-7b2c-7d10-9a3e-5c1d2e3f4a5c";
 
-/** A handoff of the issue, written by the implementer at `at`, whose summary is `summary`. */
 function handoff(id: string, version: number, summary: string, at: string): Handoff {
   return {
     author: { id: "fedcba9876543210", kind: "session", origin: { session_title: "Implementer" } },
@@ -76,12 +69,17 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
   answerRequests(
     http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([]))
   );
-  // Each element the page brings into view, as the browser would scroll to it.
+  // Each element the page brings into view: through the call that records it as the page's own
+  // move (`placeInView`, `readers-place.ts`), or as the browser would scroll to it; happy-dom lays
+  // nothing out, so each is only noted.
   const landed: Element[] = [];
   const intoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
     this: Element
   ) {
     landed.push(this);
+  });
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation((element) => {
+    landed.push(element);
   });
   const restoreViewport = stubViewport(DESKTOP_WIDTH);
   const queryClient = new QueryClient({
@@ -130,7 +128,6 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
     await waitFor(() =>
       expect(landed, "the address did not bring the handoff's card into view").toContain(card)
     );
-    // The other handoff's card is no part of the address, and stays as a reader finds it.
     const other = document.querySelector<HTMLElement>(`[data-turn="handoff:${NEWER}"]`);
     if (other === null) throw new Error("the Conversation tab draws no card of the newer handoff");
     expect(other.getAttribute("aria-current")).toBe(null);
@@ -145,6 +142,7 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
     view.unmount();
     restoreViewport();
     intoView.mockRestore();
+    placed.mockRestore();
     getHandoff.mockRestore();
     for (const read of reads) read.mockRestore();
   }

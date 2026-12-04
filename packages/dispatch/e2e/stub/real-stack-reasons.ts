@@ -76,8 +76,7 @@ export const realStackReasons: Record<string, string> = {
   "artifact-dry-run.e2e.ts":
     "runs the real `dispatch artifact` with `--dry-run` and without against the server over every text an upload refuses for the text alone, and compares the two answers with what the server stored",
   "artifacts.e2e.ts": "uploads, version compare, document sockets and a 503 refetch",
-  "ask-blocks.e2e.ts":
-    "decision answers the server records, and pastes in the live document editor",
+  "ask-blocks.e2e.ts": "decision answers the server records",
   "ask-concurrent-edit.e2e.ts": "two editors crossing in one `/ws/doc` room",
   "ask-part-references.e2e.ts": "the reference and backlink index the server builds from the write",
   "asked-of-cli.e2e.ts":
@@ -95,6 +94,8 @@ export const realStackReasons: Record<string, string> = {
   "broker-approval.e2e.ts":
     "decisions made on the real broker, with sign-in and cross-origin refusals",
   "btw.e2e.ts": "delivery modes and sends asserted against the fake Envoy",
+  "build-typing.e2e.ts":
+    "its row types into the live document editor and reads back the markdown the server stored",
   "claim-refilling.e2e.ts": "the claim's lapse is the server's judgement against the agent list",
   "claim-unresponsive.e2e.ts":
     "unresponsive, takeable and a second agent's refusal are server decisions",
@@ -339,6 +340,10 @@ export const realStackReasons: Record<string, string> = {
     "the attempt is the server's count of the daemon's writes, and a start written twice keeps the server's first",
   "stored-text-reading.e2e.ts":
     "each row reads a body the live server stored and drew as its own tree, and the server's reading is what the row compares against the browser's: a recording would answer a tree recorded elsewhere rather than the one this server sends for those bytes",
+  "table-controls-interactions.e2e.ts":
+    "seeds enough live rows to fill and scroll the lists and their pickers, then checks focus and layout as writes, held reads, and live updates change the rows and controls the reader can reach",
+  "table-controls.e2e.ts":
+    "the Agents page folds a session by its last_seen against the clock and the Delivery page reads a window of dates, both of which a recording freezes; the rest count seeded rows against each other - a filter's count beside each of its values, the number waiting on the reader, the pager's total - and write before they read: a column resize, a reorder and a visibility kept for the reader, a Board disclosure and an Artifacts narrowing read back after a reload, and Mark all read",
   "task-items.e2e.ts": "asserts inside the live document editor",
   "text-typed-blocks.e2e.ts": "the live document editor, including typing a new option",
   "threads-order.e2e.ts":

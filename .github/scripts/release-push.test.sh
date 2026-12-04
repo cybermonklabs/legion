@@ -146,9 +146,10 @@ source "$script_dir/test-lib.sh"
 # The leak guard's engine seam. .github/scripts/release-push.sh runs this
 # repository's private-name rules over what each write to GitHub publishes,
 # through the gitleaks it fetches unless $RELEASE_PUSH_LEAK_ENGINE names an
-# engine to run instead. Every case fills that seam with this stand-in, so no
-# case fetches anything: it reads the flags the lane passes, exits 1 when the
-# rule file is missing or holds no `title =` line, as gitleaks exits 1 when it
+# engine to run instead. The archive-reuse cases package this stand-in in a
+# fixture archive. The other cases run it directly. It reads the flags the
+# lane passes and exits 1 when the rule file is missing or holds no `title =`
+# line, as gitleaks exits 1 when it
 # cannot load its configuration, and otherwise exits the --exit-code value when
 # standard input holds $LEAK_REFUSE and 0 when it does not. It writes a line of
 # its own on stderr when it refuses, which no refusal of the lane's may repeat.
@@ -1569,6 +1570,49 @@ leak_refuse=''
 section_run '## Changelog' "$work/leaky-entries.md"
 check "the release-section write, a passing engine: viewed the body and edited it once" \
   "$(is "$rc|$(one_edit)" '0|true')"
+
+# The network fails after the first write. Change only the archive pin in a
+# fixture copy so the test can use the packaged stand-in without the network.
+mkdir -p "$work/runner" "$work/cold-runner" "$work/scanner-checkout/.github/scripts"
+leak_rules_into "$work/scanner-checkout"
+cp "$script_dir/gh-read.sh" "$work/scanner-checkout/.github/scripts/gh-read.sh"
+cp "$work/bin/leak-engine" "$work/gitleaks"
+tar -czf "$work/scanner.tar.gz" -C "$work" gitleaks
+scanner_digest=$(sha256sum "$work/scanner.tar.gz")
+scanner_digest=${scanner_digest%% *}
+scanner_script="$work/scanner-checkout/.github/scripts/release-push.sh"
+while IFS= read -r line; do
+  case $line in
+    leak_engine_sha256=*) printf 'leak_engine_sha256=%s\n' "$scanner_digest" ;;
+    *) printf '%s\n' "$line" ;;
+  esac
+done < "$release_push" > "$scanner_script"
+chmod +x "$scanner_script"
+cat > "$work/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+set -euo pipefail
+while [[ $1 != --output ]]; do shift; done
+[[ ! -e "$GH_TEST_DIR/downloaded-scanner" ]] || exit 22
+touch "$GH_TEST_DIR/downloaded-scanner"
+cp "$GH_TEST_DIR/scanner.tar.gz" "$2"
+CURL
+chmod +x "$work/bin/curl"
+cached_scan() {
+  GITHUB_ACTIONS=true RUNNER_TEMP="$1" RELEASE_PUSH_LEAK_ENGINE='' release_push="$scanner_script" \
+    section_run '## Changelog' "$2"
+}
+cached_scan "$work/runner" "$entries"
+check "the first job write downloads and uses a pinned scanner" "$(is "$rc|$(one_edit)" '0|true')"
+cached_scan "$work/runner" "$entries"
+check "another write in that job succeeds when the download is down" "$(is "$rc|$(one_edit)" '0|true')"
+cached_scan "$work/cold-runner" "$entries"
+check "a separate job still refuses to publish during the outage" "$(is "$rc|$calls|$edited" "1|$body_view|")"
+printf 'not the pinned archive\n' > "$work/runner/release-push-gitleaks-$scanner_digest.tar.gz"
+cached_scan "$work/runner" "$entries"
+check "the cached bytes are checked again before publishing" \
+  "$(is "$rc|$calls|$(contains "$out" 'archive is not the pinned bytes')" "1|$body_view|true")"
+rm -f "$work/bin/curl"
+
 printf 'Pkg v1.0.1, built from the tag.\n' > "$work/body.md"
 # 6. The tag push: the tag name, the only ref it writes.
 leak_tag="pkg-v1.0.3-$leak_host"
@@ -2910,10 +2954,14 @@ orphans_run() {
   err=$(<"$work/fold-orphans.err")
 }
 orphans_run packages/envoy
+before_orphans_checks=$FAIL
 check "fold-orphans: the daemon's fragment is refused, with one error naming it and nothing on stdout" \
   "$(is "$rc|$out|$(grep -c "^::error::release-push\.sh fold-orphans: packages/daemon/$u/pr-1-daemon\.yaml at HEAD: " <<<"$err")" "1||1")"
 check "fold-orphans: that refusal names the directories it was given and says what to do about the file" \
   "$(is "$(contains "$err" 'here packages/envoy,')|$(contains "$err" 'remove it, or give its package a \.changie\.yaml and a CHANGELOG\.md and add it to \.github/changelog-packages$')" "true|true")"
+if [ "$FAIL" -gt "$before_orphans_checks" ]; then
+  printf '    rc=%s\n    stdout=%q\n    stderr=%q\n' "$rc" "$out" "$err"
+fi
 git -C "$ot" rm -q "packages/daemon/$u/pr-1-daemon.yaml"
 GIT_COMMITTER_DATE=2026-07-02T12:00:00+00:00 git -C "$ot" commit -q -m "chore: remove the daemon fragment"
 orphans_run packages/envoy

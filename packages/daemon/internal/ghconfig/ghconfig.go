@@ -126,6 +126,22 @@ func TokenFromHosts(data []byte) (string, error) {
 	return hosts.GitHub.OAuthToken, nil
 }
 
+// DirToken is the github.com token of the gh directory dir: its hosts.yml read as a regular file
+// and never through a link (ReadRegular), and the token read out of it (TokenFromHosts). A
+// hosts.yml that names no token is an error that names dir. `legion git-credential` answers with
+// it, and a launcher's start waits until it is the token the start names.
+func DirToken(dir string) (string, error) {
+	hosts, err := ReadRegular(filepath.Join(dir, HostsFile))
+	if err != nil {
+		return "", err
+	}
+	token, err := TokenFromHosts(hosts)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", dir, err)
+	}
+	return token, nil
+}
+
 // Rendered is one role's two gh files, ready to write under its GH_CONFIG_DIR, with the label of
 // the App the token belongs to ("implement" or "review") and the lease's expiry, so the daemon's
 // log line can say whose token it wrote and how long it lasts.
