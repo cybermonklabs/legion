@@ -16,7 +16,7 @@ import (
 )
 
 // twoTaskAgents records the rig's root at step with two running tasks of one plan, written as plan
-// rows since register_plan refuses a plan of two tasks in this release: task a at its step 1, the
+// rows (agentPlan): task a at its step 1, the
 // checker's, worked by agent p, and task b at its step 1, the critic's, worked by agent q. Each
 // role's phases row names its agent's claim at entry 1, and each agent's claim is idle and was given
 // that entry. It answers each agent's claim token.

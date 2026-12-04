@@ -32,7 +32,7 @@ type agentStep struct {
 }
 
 // agentPlan records the rig's root at step with a plan of tasks, each the steps tasks gives it in
-// order, written as plan rows since register_plan refuses a plan of two tasks in this release,
+// order, written as plan rows, so the rig needs no plan document,
 // every task waiting. Each agent the steps name has an idle claim of the root (stepToken), in
 // session "ses-<agent>", given entry 1. It answers each agent's claim token.
 func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Agent]claim.Token {

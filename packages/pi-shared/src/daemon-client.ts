@@ -337,8 +337,10 @@ export interface LegionDaemonClient {
     input: z.input<typeof LegionChildRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   /** The owner's `register_plan` (contract 219): the plan in one version of a document of the
-   * issue, which the daemon reads from Dispatch at that version. The answer is the plan it took;
-   * a plan whose content it does not take is refused `PLAN_REFUSED`, every reason it names in the
+   * issue, which the daemon reads from Dispatch at that version. The answer is the plan it took,
+   * each task with the tasks it needs and the plan with the tasks its version added (the contract
+   * entry 20261204223640, several-tasks); a plan whose content it does not take is refused
+   * `PLAN_REFUSED`, every reason it names in the
    * sentence (the first reasons of each kind of cause and a count of the rest of that kind), and
    * every other plan of an issue whose experiment's group runs the project's default steps
    * `PLAN_NOT_TAKEN`: such an issue takes only a version that changes nothing but the text of its

@@ -320,15 +320,20 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
 	case AnswerPlanRegister:
-		// The running-step entry's row. Every numbered contract reads this answer whole, so it
-		// stands among the numbered entries' identity answers (frozenIdentityAnswers), and this
-		// case, which shapeAnswer reads first, takes `running` off a caller below the entry.
+		// The rows of the running-step and several-tasks entries. Every numbered contract reads
+		// this answer whole, so it stands among the numbered entries' identity answers
+		// (frozenIdentityAnswers), and this case, which shapeAnswer reads first, takes `needs` and
+		// `added` off a caller below the several-tasks entry, and `running` off a caller below the
+		// running-step entry.
 		taken, isTaken := body.(PlanRegisterResponse)
 		if !isTaken {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
+		if strip < entryNumber(severalTasksContract) {
+			taken = withoutNeedsOrAdded(taken)
+		}
 		if strip < entryNumber(runningStepContract) {
-			return withoutRunningSteps(taken), took
+			taken = withoutRunningSteps(taken)
 		}
 		return taken, took
 	case AnswerRegister:
@@ -2438,6 +2443,27 @@ func withoutRunningSteps(taken PlanRegisterResponse) PlanRegisterResponse {
 	tasks := make([]RegisteredTask, len(taken.Plan.Tasks))
 	for i, task := range taken.Plan.Tasks {
 		task.Running = nil
+		tasks[i] = task
+	}
+	taken.Plan.Tasks = tasks
+	return taken
+}
+
+// withoutNeedsOrAdded is taken with no `added` on the plan and no `needs` on any task, the two keys
+// severalTasksContract added to register_plan's answer. The reader of OwnerPlanContract parses the
+// plan and each task as zod objects, which drop a key they do not name, so it would read the body
+// either way; the band serves each contract below the entry the body its record describes. The
+// tasks are copied before one is written, so the body the route built keeps its own, and the list
+// stays non-nil, as register_plan writes it (RegisteredPlan); an answer whose tasks carry no
+// `needs` is not copied.
+func withoutNeedsOrAdded(taken PlanRegisterResponse) PlanRegisterResponse {
+	taken.Plan.Added = nil
+	if !slices.ContainsFunc(taken.Plan.Tasks, func(task RegisteredTask) bool { return task.Needs != nil }) {
+		return taken
+	}
+	tasks := make([]RegisteredTask, len(taken.Plan.Tasks))
+	for i, task := range taken.Plan.Tasks {
+		task.Needs = nil
 		tasks[i] = task
 	}
 	taken.Plan.Tasks = tasks

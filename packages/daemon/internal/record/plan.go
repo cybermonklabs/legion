@@ -113,6 +113,14 @@ const (
 // version's givers are a set, and an owner's give of a version in force that names another giver
 // adds that owner (AddPlanGiver). A version is its owners' while one of its givers is an architect
 // of the issue's tree (GivenByOwner).
+//
+// Added is the ids of the tasks an owner's version added over the version in force when the
+// workflow took it, in the plan's order (workflow's addedTasks): every task of a generation's first
+// version, [] for a version that adds none. PutPlan records it (store migration
+// 20261204223521_plan_added) and CarryPlan copies it; register_plan reads it back once the fact of
+// a give is taken (PlanAdded) and answers it (`plan.added`). The plan reads (Plan, PlansOf,
+// PlansInForce, and OwnersNewestPlan, PlansOfEarlierOwners and PlansOfOwners over it) leave it
+// nil, since nothing but that answer reads it.
 type PlanVersion struct {
 	Issue         string
 	Generation    uint64
@@ -122,6 +130,7 @@ type PlanVersion struct {
 	GivenBy       claim.Token
 	GivenAt       time.Time
 	EarlierGivers []claim.Token
+	Added         []string
 }
 
 // Givers is every owner that gave v, the giver the store added last (GivenBy) first, and none for a
@@ -366,11 +375,12 @@ type StoredPlan struct {
 	Steps   map[string][]PlanStep
 }
 
-// Task is the plan's one task, the task its run is on whatever that task's state: this release's
-// plans hold one (plan.Supported). A plan that holds none, or more than one, is an error.
+// Task is the plan's one task, the task its run is on whatever that task's state, for a reader of
+// a plan of one task; a reader of a plan of several reads each of its Tasks. A plan that holds
+// none, or more than one, is an error.
 func (p *StoredPlan) Task() (PlanTask, error) {
 	if len(p.Tasks) != 1 {
-		return PlanTask{}, fmt.Errorf("the plan of %s at generation %d holds %d tasks, and this release walks one", p.Version.Issue, p.Version.Generation, len(p.Tasks))
+		return PlanTask{}, fmt.Errorf("the plan of %s at generation %d holds %d tasks, not one", p.Version.Issue, p.Version.Generation, len(p.Tasks))
 	}
 	return p.Tasks[0], nil
 }
@@ -659,13 +669,14 @@ func (p *StoredPlan) Running() ([]RunningStep, error) {
 }
 
 // PutPlan stores version v of the plan of v.Issue at v.Generation, with the tasks it gives and the
-// steps of those tasks. The same version given twice is refused, and so is a task or a step of
-// another issue or generation, or a step of a task v does not give, whose step the write would
-// leave beside a task that keeps its own; each refusal is made before anything is written, so the
-// transaction stays usable. A task the generation holds already takes v's text and attributes and
-// keeps where it stands, which the walk writes; a new task is written as given. The steps of each
-// task v gives are replaced by the steps v gives it, each with the name of its agent as it is given
-// (NameAgents names them before this write; PutPlan has no rule of its own).
+// steps of those tasks, and the tasks v records it added (PlanVersion.Added, none for nil). The
+// same version given twice is refused, and so is a task or a step of another issue or generation,
+// or a step of a task v does not give, whose step the write would leave beside a task that keeps
+// its own; each refusal is made before anything is written, so the transaction stays usable. A
+// task the generation holds already takes v's text and attributes and keeps where it stands, which
+// the walk writes; a new task is written as given. The steps of each task v gives are replaced by
+// the steps v gives it, each with the name of its agent as it is given (NameAgents names them
+// before this write; PutPlan has no rule of its own).
 func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) error {
 	describe := fmt.Sprintf("put version %d of the plan of %s at generation %d", v.Version, v.Issue, v.Generation)
 	given := make([]string, 0, len(tasks))
@@ -683,9 +694,13 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 			return fmt.Errorf("%s: step %d names task %s, which the version does not give", describe, step.Position, step.Task)
 		}
 	}
-	tag, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-		values ($1, $2, $3, $4, $5, $6, $7) on conflict (issue, generation, version) do nothing`,
-		v.Issue, int64(v.Generation), v.Version, v.Source, v.ArtifactID, string(v.GivenBy), v.GivenAt)
+	added := v.Added
+	if added == nil {
+		added = []string{}
+	}
+	tag, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, added)
+		values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (issue, generation, version) do nothing`,
+		v.Issue, int64(v.Generation), v.Version, v.Source, v.ArtifactID, string(v.GivenBy), v.GivenAt, added)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -746,6 +761,22 @@ func (s *Postgres) AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, ge
 	}
 	noteRowsWritten(ctx, tag)
 	return tag.RowsAffected() > 0, nil
+}
+
+// PlanAdded is the tasks version of the document artifactID of the plan of issue at generation
+// recorded it added (PlanVersion.Added), in the plan's order: what register_plan answered when the
+// workflow took that version, read back after any give of it, the version in force given again
+// among them. It is [] where the version added none, where it was taken before its write recorded
+// what it added (store migration 20261204223521_plan_added), and where the store holds no such
+// version: one a first step passed over since (workflow's passOverEarlierOwners deletes it).
+func (s *Postgres) PlanAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64, artifactID string, version int) ([]string, error) {
+	added := []string{}
+	err := tx.QueryRow(ctx, `select added from issue_plans where issue = $1 and generation = $2 and version = $3 and artifact_id = $4`,
+		issue, int64(generation), version, artifactID).Scan(&added)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("read the tasks version %d of the plan of %s at generation %d added: %w", version, issue, generation, err)
+	}
+	return added, nil
 }
 
 // Plan is the plan of issue at generation, or nil where that generation has no plan rows.
@@ -972,11 +1003,12 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 }
 
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its
-// givers, every task and every step. carried is a hand-over that carries its run, whose tasks go
-// on where they stood, so each task keeps its state, its hold's reason, its place, its counts, its
-// branch, the needs whose join conflicted, whether its join branch merged into its branch and the
-// attempt of its join (JoinConflicts, JoinUnmerged, JoinAttempt), the start a wait on children
-// holds of it (HeldStart), since the carried run keeps its phase and its wait (Issue.ChildrenWait),
+// givers and the tasks it recorded it added, every task and every step. carried is a hand-over
+// that carries its run, whose tasks go on where they stood, so each task keeps its state, its
+// hold's reason, its place, its counts, its branch, the needs whose join conflicted, whether its
+// join branch merged into its branch and the attempt of its join (JoinConflicts, JoinUnmerged,
+// JoinAttempt), the start a wait on children holds of it (HeldStart), since the carried run keeps
+// its phase and its wait (Issue.ChildrenWait),
 // whose return sends each task's held start, and the wait of its step for its join or its agent
 // since when (StepWait, StepWaitSince) with what the start that found it waiting kept for the start
 // after the wait (WaitedStart), since a step that waits goes on waiting for an agent that still
@@ -1023,8 +1055,8 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			select issue, $3, branch, one_task from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}
 	}
 	for _, statement := range append([]string{
-		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers)
-			select issue, $3, version, source, artifact_id, given_by, given_at, earlier_givers from issue_plans where issue = $1 and generation = $2`,
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers, added)
+			select issue, $3, version, source, artifact_id, given_by, given_at, earlier_givers, added from issue_plans where issue = $1 and generation = $2`,
 		tasks,
 		`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
 			select issue, $3, task, position, role, type, agent_key, agent

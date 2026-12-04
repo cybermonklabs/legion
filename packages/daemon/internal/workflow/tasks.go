@@ -76,11 +76,12 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // (ReturnFromChildren).
 //
 // At the gate's opening the run's plan node is written once, after the first task's status and
-// before its start (writePlanOn), and the architect is told the gate's opening once, after that
-// start (noticeFor), so the rows read status, node, start, notice for every plan; a gate that
-// starts no task writes neither. Each task's scope is read on stored as the writes before it left
-// it (TaskScope.plan), so a ready start reads the plan twice: where the start gives the task its
-// branch (startTaskCopy) and where it writes the issue and its status (arrive's tasksStanding).
+// before its start (writePlanOn), holding each task of the plan as that start left it (walksOf),
+// and the architect is told the gate's opening once, after that start (noticeFor), so the rows
+// read status, node, start, notice for every plan; a gate that starts no task writes neither.
+// Each task's scope is read on stored as the writes before it left it (TaskScope.plan), so a ready
+// start reads the plan twice: where the start gives the task its branch (startTaskCopy) and where
+// it writes the issue and its status (arrive's tasksStanding).
 func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, trigger TriggerKind, cause string) error {
 	if stored == nil {
 		return nil
@@ -158,7 +159,11 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 		if opening {
-			if err := e.writePlanOn(ctx, tx, s.issue, s.walk); err != nil {
+			walks, err := walksOf(s.issue.Key, stored)
+			if err != nil {
+				return err
+			}
+			if err := e.writePlanOn(ctx, tx, s.issue, walks); err != nil {
 				return err
 			}
 		}

@@ -3916,8 +3916,13 @@ type Store interface {
 	// (PlanVersion.EarlierGivers), and answers whether it changed the row: it changes nothing where
 	// the version names that giver already.
 	AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, giver claim.Token, at time.Time) (bool, error)
-	// CarryPlan copies the plan of issue at from to to, each version with its givers: with
-	// carried, each task where it stands, with its branch, the needs whose join conflicted, its
+	// PlanAdded is the tasks version of the document artifactID of the plan of issue at
+	// generation recorded it added (PlanVersion.Added), [] where it added none or the store holds
+	// no such version: what register_plan answers once the fact of a give of it is taken.
+	PlanAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64, artifactID string, version int) ([]string, error)
+	// CarryPlan copies the plan of issue at from to to, each version with its givers and the tasks
+	// it recorded it added: with carried, each task where it stands, with its branch, the needs
+	// whose join conflicted, its
 	// held start, its step's wait and what its start kept for after that wait, and every name from
 	// gave a task; without, each task waiting at no act with its counts at 0, no branch, no held
 	// start, no step wait and no kept start. It writes nothing where from has no plan rows.

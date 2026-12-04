@@ -45,9 +45,9 @@ func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 // Each task that starts takes its branch (startTaskCopy), and each that does not hold the issue's
 // own branch, or that needs other tasks, waits for its join (moveTask) and queues one task_branch
 // row that names it (start): the row makes its branch on GitHub, at the work of its needs.
-// register_plan takes no plan of several tasks (plan.Supported), so each case writes the plan's
-// rows through the record and starts each task on its scope itself, as startReady does; the third
-// is a state no start writes (see the case).
+// Each case writes the plan's rows through the record and starts each task on its scope itself, as
+// startReady does, so each task starts where the case puts it; the third is a state no start writes
+// (see the case).
 func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

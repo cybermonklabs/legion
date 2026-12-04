@@ -71,8 +71,7 @@ func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.
 // attempt 1), and stands up the executor, which applies the end of each join through the real
 // workflow engine, and the fake GitHub. Any request the fake does not serve fails the test. Each
 // rig is the store as the start of tasks leaves it with a plan of several tasks that register_plan
-// took, which this release does not take yet (plan.Supported). No step is named an agent, so no
-// step waits for one.
+// took. No step is named an agent, so no step waits for one.
 func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 	t.Helper()
 	ctx := context.Background()

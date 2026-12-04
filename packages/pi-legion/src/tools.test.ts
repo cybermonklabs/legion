@@ -1775,20 +1775,25 @@ test("register_gate on a basis waits for a copy whose source's answer changed on
 
 // The owner's plan (contract 219): register_plan names its document as register_gate does, for any
 // issue of the architect's tree, and answers the plan Legion took, a running task with the act it
-// stands at (the contract entry 20261125174555, running-step); each refusal of the call itself comes before any lookup, grant
-// or request, and the daemon's refusal reaches the agent with its code. stop_task names the task to
-// stop by its block's id.
+// stands at (the contract entry 20261125174555, running-step), each task with the tasks it needs
+// and the plan with the tasks its version added (the contract entry 20261204223640,
+// several-tasks), all of which the real client keeps for the agent; each refusal of the call itself
+// comes before any lookup, grant or request, and the daemon's refusal reaches the agent with its
+// code. stop_task names the task to stop by its block's id.
 test("register_plan takes the document reference the Dispatch tools take and answers the plan Legion took", async () => {
   const plan = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
   const taken = {
     plan: {
       version: 3,
+      added: ["b"],
       tasks: [
         {
           id: "a",
           steps: ["implementer", "reviewer"],
+          needs: [],
           running: [{ kind: "step", place: 2, role: "reviewer" }],
         },
+        { id: "b", steps: ["implementer", "reviewer"], needs: ["a"] },
       ],
     },
   };
@@ -1811,10 +1816,10 @@ test("register_plan takes the document reference the Dispatch tools take and ans
     },
   });
   const { calls, daemon } = recordingDaemon({ answers: { planRegister: taken } });
-  const run = (parameters: Record<string, unknown>, sessionIssue = "LEGION-208") =>
+  const run = (parameters: Record<string, unknown>, sessionIssue = "LEGION-208", client = daemon) =>
     createLegionTool({
       pi,
-      daemon,
+      daemon: client,
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
@@ -1845,6 +1850,16 @@ test("register_plan takes the document reference the Dispatch tools take and ans
     ["planRegister", registration],
     ["planRegister", registration],
   ]);
+
+  // Through the real client and its schema, the agent reads each task's needs and the tasks the
+  // version added, as the daemon wrote them.
+  const real = goldenDaemon({
+    "/legion/v1/grants": "grant.json",
+    "/legion/v1/plans/register": { status: 200, body: taken },
+  });
+  await expect(
+    run({ issue: "LEGION-209", artifactId: plan, version: 3 }, "LEGION-209", real.daemon)
+  ).resolves.toEqual({ content: [{ type: "text", text: JSON.stringify(taken) }], details: taken });
 
   const before = calls.length;
   for (const [parameters, text] of [

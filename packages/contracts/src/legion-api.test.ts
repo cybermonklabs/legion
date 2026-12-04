@@ -1972,9 +1972,13 @@ test("a failed step's completion names the step its task returns to", () => {
 // the version is taken, with the role whose agent works it; a task that does not run carries none.
 // No plugin code reads a field of the answer, so the reader takes each as optional and refuses
 // only a value of the wrong type; the `legion` tool hands the agent what this schema keeps, so
-// `running` must be kept whole.
-test("register_plan answers each task of the plan it took with its steps and the act it runs", () => {
-  expect(LegionPlanRegisterResponse.parse(fixture("plan-register.json"))).toEqual({
+// `running` must be kept whole. The contract entry 20261204223640 (several-tasks): each task
+// carries `needs`, the tasks it needs by id, and the plan `added`, the tasks the version added by
+// id, each an empty list for none and never null, and both are kept whole for the same reason. The
+// golden is matched as far as it names fields, so it reads the same before and after the daemon's
+// golden gains `needs` and `added`; the inline answers hold both.
+test("register_plan answers what its version added and each task with its steps, its needs and the act it runs", () => {
+  expect(LegionPlanRegisterResponse.parse(fixture("plan-register.json"))).toMatchObject({
     plan: {
       version: 4,
       tasks: [
@@ -1988,6 +1992,19 @@ test("register_plan answers each task of the plan it took with its steps and the
   });
   const none = { plan: { version: 1, tasks: [{ id: "a", steps: [] }] } };
   expect(LegionPlanRegisterResponse.parse(none)).toEqual(none);
+  const several = {
+    plan: {
+      version: 2,
+      added: ["b"],
+      tasks: [
+        { id: "a", steps: ["implementer"], needs: [] },
+        { id: "b", steps: ["implementer", "reviewer"], needs: ["a"] },
+      ],
+    },
+  };
+  expect(LegionPlanRegisterResponse.parse(several)).toEqual(several);
+  const addsNone = { plan: { version: 3, added: [], tasks: several.plan.tasks } };
+  expect(LegionPlanRegisterResponse.parse(addsNone)).toEqual(addsNone);
   const atRetro = {
     plan: {
       version: 2,
@@ -2007,9 +2024,18 @@ test("register_plan answers each task of the plan it took with its steps and the
     { id: "a", steps: [], running: [{ kind: "step", place: -1, role: "implementer" }] },
     { id: "a", steps: [], running: [{ kind: "", place: 1, role: "implementer" }] },
     { id: "a", steps: [], running: { kind: "step", place: 1, role: "implementer" } },
+    { id: "a", steps: [], needs: null },
+    { id: "a", steps: [], needs: [""] },
+    { id: "a", steps: [], needs: "a" },
   ]) {
     expect(
       LegionPlanRegisterResponse.safeParse({ plan: { version: 1, tasks: [task] } }).success
+    ).toBeFalse();
+  }
+  for (const added of [null, [""], "a"]) {
+    expect(
+      LegionPlanRegisterResponse.safeParse({ plan: { version: 1, added, tasks: none.plan.tasks } })
+        .success
     ).toBeFalse();
   }
   expect(

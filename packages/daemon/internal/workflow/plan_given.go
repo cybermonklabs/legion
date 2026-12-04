@@ -27,6 +27,11 @@ import (
 // but adds its giver to the givers of that version where the version names another
 // (record.Store.AddPlanGiver). So a second delivery of a give taken writes nothing.
 //
+// A version written records the tasks it adds over the version in force that versionRefusal read
+// (givenRows, record.PlanVersion.Added), which no later write of the version changes. register_plan
+// reads them back once the fact is taken (record.Store.PlanAdded), for a give of the version in
+// force as for its first, so a give again is answered what the first was.
+//
 // Apply judged the plan already on the record as the fact reads it, since the route read the
 // record, or Dispatch, before the fact lock (requestRefusal): a giver that owns the issue no
 // longer is refused ISSUE_OUTSIDE_TREE there, and a plan of a run the issue has left
@@ -489,16 +494,17 @@ func (e *Engine) removeTaskCopies(ctx context.Context, tx pgx.Tx, fact intake.Pl
 }
 
 // afterVersion is what a version written on a recorded issue starts, whatever the plan's count of
-// tasks. A version taken after the work started writes the run's plan node again, whole (planNode),
-// before any task of it starts: the start wrote it at the version then in force, and the node names
-// the plan the run walks now. A version taken before the work starts writes none, since the start
-// writes the version in force. Each stop the version ends (stopsEnded) ends on the task read for
-// it: where the work started, which the place of a task of the version before says
-// (record.TaskPlace.Started), the task starts again at its first step where its needs are done, or
-// waits for them (startAtFirstStep), and its worker is told which version did it; before the work
-// starts it waits for its first step, as a task never stopped does (waitForFirstStep). Then, once
-// the work started, each task whose needs are done starts (startReady), in the version's
-// transaction: a task the version adds, and a task left waiting whose needs the version made done.
+// tasks. A version taken after the work started writes the run's plan node again, whole, with each
+// task the version holds (planNode), before any task of it starts: the start wrote it at the
+// version then in force, and the node names the plan the run walks now. A version taken before the
+// work starts writes none, since the start writes the version in force. Each stop the version ends
+// (stopsEnded) ends on the task read for it: where the work started, which the place of a task of
+// the version before says (record.TaskPlace.Started), the task starts again at its first step where
+// its needs are done, or waits for them (startAtFirstStep), and its worker is told which version
+// did it; before the work starts it waits for its first step, as a task never stopped does
+// (waitForFirstStep). Then, once the work started, each task whose needs are done starts
+// (startReady), in the version's transaction: a task the version adds, and a task left waiting
+// whose needs the version made done.
 // Before the work starts nothing starts: the gate's opening starts each task whose needs are done
 // (gateOpened). A running task whose text alone the version changes goes on where it stands, and
 // nothing is written or sent for it: every start of it composed after the version reads the text
@@ -520,12 +526,11 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			return err
 		}
 		if recordsSteps(issue) {
-			// The node is read on the plan's first task, on its scope (scopesOn).
-			scopes, err := scopesOn(issue, stored)
+			walks, err := walksOf(issue.Key, stored)
 			if err != nil {
 				return err
 			}
-			if err := e.writePlanOn(ctx, tx, issue, scopes[0].walk); err != nil {
+			if err := e.writePlanOn(ctx, tx, issue, walks); err != nil {
 				return err
 			}
 		}
@@ -694,14 +699,15 @@ func heldPlan(stored *record.StoredPlan) plan.Plan {
 
 // givenRows is the rows of fact's version, given at now, as versionRefusal read it (given): stored
 // with given.source, over given.stored, the plan in force (nil for none), of which given.changed
-// are the tasks it changes, adds or removes. Each task takes the version's block, and a task new
+// are the tasks it changes, adds or removes. The version records the tasks it adds over that plan
+// (addedTasks), which register_plan answers. Each task takes the version's block, and a task new
 // to the generation waits at no act (PutPlan keeps where a task the generation holds stands). A
 // task the version leaves as it was keeps its stored steps; any other task takes the steps its
 // block names (StepsOf), or, for a block that names none, defaults, the project's default steps
 // (Config.DefaultSteps), each with the type of its role (planSteps).
 func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, now time.Time) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: fact.Issue, Generation: fact.Generation, Version: fact.Plan.Version, ArtifactID: fact.Plan.ArtifactID,
-		Source: given.source, GivenBy: fact.GivenBy, GivenAt: now}
+		Source: given.source, GivenBy: fact.GivenBy, GivenAt: now, Added: addedTasks(given.stored, fact.Plan)}
 	var tasks []record.PlanTask
 	var steps []record.PlanStep
 	for _, task := range fact.Plan.Tasks {
@@ -715,4 +721,18 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 		steps = append(steps, planSteps(fact.Issue, fact.Generation, task.ID, plan.StepsOf(task, defaults))...)
 	}
 	return version, tasks, steps
+}
+
+// addedTasks is the id of each task of next that stored, the plan in force, does not hold, in
+// next's order: every task of next where stored is nil, a generation's first version, and [] for a
+// version that adds none, never nil. A task next changes or keeps is not added, and a task it
+// removes is in no list.
+func addedTasks(stored *record.StoredPlan, next plan.Plan) []string {
+	added := []string{}
+	for _, task := range next.Tasks {
+		if _, held := stored.TaskOf(task.ID); !held {
+			added = append(added, task.ID)
+		}
+	}
+	return added
 }

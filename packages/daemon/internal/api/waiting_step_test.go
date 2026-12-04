@@ -21,7 +21,7 @@ import (
 // which needs x and comes before m in task id order, stands at its step, which waits for the agent
 // tester and never started; task m, `implementer tester`, stands at its tester's step, which the
 // agent tester runs; x, `implementer`, is done; and z, `reviewer`, needs a and m and waits. The
-// store writes the plan directly, since register_plan refuses a plan of several tasks.
+// store writes the plan directly, so each task stands where the case puts it.
 func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 	t.Helper()
 	seedIssueAt(t, h, key, phase.Testing)

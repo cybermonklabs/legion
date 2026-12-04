@@ -82,15 +82,12 @@ const notYet = " This release of Legion does not carry it out yet."
 // reasons bounds each kind apart, so no kind of cause pushes another out of the answer.
 type cause int
 
-// The kinds, in the order the checks find them. Some give one reason in a plan at most (the plan's
-// tasks, its tasks that no task needs, its tasks that merge, no task block); the others give one
-// for each item.
+// The kinds, in the order the checks find them. Some give one reason in a plan at most (its tasks
+// that no task needs, its tasks that merge, no task block); the others give one for each item.
 const (
-	manyTasks cause = iota
-	manySinks
+	manySinks cause = iota
 	manyMerges
 	roleBlock
-	taskNeeds
 	taskOwner
 	taskPartOf
 	acceptanceNoKey
@@ -113,11 +110,9 @@ const (
 
 // causeWords is each kind as the reason that counts the rest of it names it.
 var causeWords = [causes]string{
-	manyTasks:              "plans of more than one task",
 	manySinks:              "plans of more than one task that no task needs",
 	manyMerges:             "plans in which more than one task merges",
 	roleBlock:              "roles the plan defines",
-	taskNeeds:              "tasks that need other tasks",
 	taskOwner:              "tasks that name owner",
 	taskPartOf:             "tasks that are a part of another task",
 	acceptanceNoKey:        "steps that name acceptance with no key",
@@ -508,32 +503,22 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 	panic(fmt.Sprintf("plan: task %d leads back to itself by no need inside its component", task))
 }
 
-// Supported is what this release does not carry out yet: more than one task, more than one
-// task that no task needs (Sinks), more than one task that merges (Merging), a role block, and,
-// for each task, `needs`, `owner`, a task that is a part of another (Places), each key but the
-// owner's on acceptance, acceptance with no key, a role named at two steps, no implementer, each
-// step of a role that reads the implementer's pull request with no implementer step before it,
-// and each step after the implementer's whose role d gives the type implementation, since
-// Legion's retro is done by the implementer. Its steps stand in any other order: the planner at
-// any place, the tester, the reviewer and the acceptance in any order after the implementer, a
-// role of the deployment of the type implementation before the implementer, and a role of the
-// deployment of another type at any place. A task that names no steps runs the project's default
-// steps, which the configuration loader holds to these same checks, so none of its step causes
-// apply. Its reasons are bounded as reasons bounds each kind. The role each write of an issue
-// records of its task's step (pods.StepRoleSQL) reads a run's one task, so a release that takes
-// more than one changes that read too; the read of an issue's running steps (pods.RunningColumn)
-// reads each of its tasks.
+// Supported is what this release does not carry out yet: more than one task that no task needs
+// (Sinks), more than one task that merges (Merging), a role block, and, for each task, `owner`, a
+// task that is a part of another (Places), each key but the owner's on acceptance, acceptance with
+// no key, a role named at two steps, no implementer, each step of a role that reads the
+// implementer's pull request with no implementer step before it, and each step after the
+// implementer's whose role d gives the type implementation, since Legion's retro is done by the
+// implementer. A plan of several tasks, and a task's `needs`, are taken: each task starts once
+// the tasks it needs are done, tasks that do not need each other run at one time, and the work of
+// the one task that no task needs merges as the issue's. Its steps stand in any other order: the
+// planner at any place, the tester, the reviewer and the acceptance in any order after the
+// implementer, a role of the deployment of the type implementation before the implementer, and a
+// role of the deployment of another type at any place. A task that names no steps runs the
+// project's default steps, which the configuration loader holds to these same checks, so none of
+// its step causes apply. Its reasons are bounded as reasons bounds each kind.
 func Supported(p Plan, d Deployment) []Refusal {
 	var found reasons
-	if len(p.Tasks) > 1 {
-		found.yet(manyTasks, "", func() string {
-			ids := make([]string, len(p.Tasks))
-			for i, task := range p.Tasks {
-				ids[i] = task.ID
-			}
-			return fmt.Sprintf("the plan has %d tasks (%s), and this release runs one task for each issue.", len(p.Tasks), listed(ids))
-		})
-	}
 	if sinks := Sinks(p.Tasks); len(sinks) > 1 {
 		found.yet(manySinks, "", func() string {
 			return fmt.Sprintf("the plan has %d tasks that no task needs (%s), and this release allows only one such task.", len(sinks), listed(sinks))
@@ -556,9 +541,6 @@ func Supported(p Plan, d Deployment) []Refusal {
 // taskReasons adds Supported's causes in one task to found: its attributes first, then its steps
 // (stepReasons).
 func taskReasons(t Task, d Deployment, found *reasons) {
-	if len(t.Needs) > 0 {
-		found.yet(taskNeeds, t.ID, func() string { return fmt.Sprintf("task %s needs %s.", t.ID, listed(t.Needs)) })
-	}
 	if t.Owner != "" {
 		found.yet(taskOwner, t.ID, func() string { return fmt.Sprintf("task %s names owner.", t.ID) })
 	}
