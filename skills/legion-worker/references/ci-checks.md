@@ -28,7 +28,7 @@ checks:
 
 - A file with another member, or an old name that maps to itself or is mapped to, is refused and logged, and the version Dispatch holds stays.
 
-- Dispatch reads the file from the branch a project imports its architecture from, at each push and every five minutes; elsewhere each name resolves exactly, by GitHub Actions.
+- Dispatch reads the file from the branch a project imports its architecture from, at each push and every five minutes, and the version its newest read found applies; elsewhere each name resolves exactly, by GitHub Actions.
 
 ## No role runs it
 
