@@ -48,18 +48,17 @@ const MaxProcessesAtOnce = 8
 // budget never lowers MaxProcessesAtOnce (storetest.RunProcesses, testdb.TakeSlots's fewest). It
 // counts the slots the tests paused at t.Parallel hold together plus the most any other test holds
 // at once, because a test that runs while the paused tests still hold theirs gets only the rest
-// (slotPool.take). The paused tests hold two:
-// TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnceTheClaimLapses and
-// TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce each keep one process running
+// (slotPool.take). The paused tests hold one:
+// TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce keeps its successor running
 // across the pause (dispatchSlots.parallelHoldingItsProcesses), so the claim lapse and sweep
-// interval they wait out pass while the serial tests run. Any other test holds three at most: two
+// interval it waits out pass while the serial tests run. Any other test holds three at most: two
 // tests of the multiprocess build reserve three (dispatchSlots.reserve(t, 3)),
 // TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables (the peer, the process waiting
 // for admission and the standby) and TestAProcessWhoseKeySetALivePeerDoesNotShareRefusesToStart
 // (the pair, and each refused process beside it), and every other test, in the plain build and
 // under the multiprocess, twobuild, basebuild and memory tags, reserves or holds two at most. A
 // reservation the lowered pool cannot give is refused by name, naming this constant.
-const FewestProcesses = 5
+const FewestProcesses = 4
 
 // RequiredConnections is what MaxProcessesAtOnce Dispatch processes may open together.
 const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess

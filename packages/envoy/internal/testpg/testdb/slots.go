@@ -211,7 +211,7 @@ func slotsOverride() (int, error) {
 // serverSlots reads the slot count of server and its system identifier, which names its slot
 // directory, in one statement on one connection to its postgres database, closed before any wait.
 // The count is max_connections less superuser_reserved_connections, reserved_connections and
-// OtherClients, over SlotConnections, and at least 1: 49 for CI's max_connections 1000.
+// OtherClients, over SlotConnections, and at least 1: 50 for CI's max_connections 1015.
 // reserved_connections is PostgreSQL 16's; current_setting's missing_ok answers null for it on a
 // server before 16, which reserves none. pg_control_system() needs no superuser. The connect is
 // bounded as a TestMain's are (WithConnectEnd with testwait.MainGiveUpAt), and the read by the

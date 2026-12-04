@@ -1385,7 +1385,7 @@ A binary asks for one slot for each test it runs at once (its `-test.parallel`),
 Where the command line names no `-parallel`, a binary counts at most `testdb.TestsAtWork` (8) tests and sets its `-test.parallel` to that, because go test's default, GOMAXPROCS, would make each binary on a many-core machine take every slot.
 
 The slot count is the server's `max_connections`, less `superuser_reserved_connections`, `reserved_connections` and `testdb.OtherClients` (2: CI's connection sampler and its health check), over `SlotConnections`.
-That is 49 slots on CI's Postgres services (`max_connections=1000`) and 48 on a pod's `legion-testpg` (983).
+That is 50 slots on CI's Postgres services and on a pod's `legion-testpg`, both at `max_connections=1015`.
 `DISPATCH_TEST_SLOTS=<n>` sets the count in place of the server's, and a value that is not a positive integer fails the binary.
 The slots are files in `<os.TempDir()>/dispatch-test-slots/<system_identifier>`, where `system_identifier` is the server's (`pg_control_system()`).
 So there is one budget for each Postgres server: two URLs of one server share it, and two servers on one machine have one each.
