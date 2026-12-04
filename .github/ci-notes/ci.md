@@ -2459,12 +2459,15 @@ job's notices step.
 
 The checks whose subject is text: each module's `internal/textcheck` package, the Dispatch API's
 static source checks, which read the module's own source, and the two pure pins of
-`packages/daemon`'s supervise table. None of them opens a database or starts a container, so the
-job carries no service and no `bun install`, and the three Go lanes (`daemon-go`, `envoy-go` and
-`envoy-infra-build`) exclude those targets from their units
-(`.github/scripts/go_name_lists.py` holds the split targets in step). Because those targets depend
-on the trees they walk, Bazel selects this job whenever a checked text changes, which is why the
-job is kept this cheap (`.github/workflows/ci-job-text-checks.yaml`'s header).
+`packages/daemon`'s supervise table. The job also runs each test whose data is the whole tree
+(`//:tree`) and that lint does not run itself, in a target apart from its package's other tests,
+so a change anywhere runs those tests and not the rest of their package. None of them opens a
+database or starts a container, so the job carries no service and no `bun install`, and the
+three Go lanes (`daemon-go`, `envoy-go` and `envoy-infra-build`) exclude those targets from their
+units (`.github/scripts/go_name_lists.py` holds the split targets in step). Because those targets
+depend on the trees they walk, Bazel selects this job whenever a checked text changes, and on
+every change for the whole-tree tests, which is why the job is kept this cheap
+(`.github/workflows/ci-job-text-checks.yaml`'s header).
 
 ## The race lane: what it runs, why it is three jobs, and what is not in it
 

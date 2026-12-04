@@ -54,14 +54,15 @@ go_test(
         "without_jit_test.go",
     ],
     # The tests that run the host's go (`go list -deps ./cmd/legion`, packages.Load) are
-    # textcheck_go_list_test's (below).
+    # textcheck_go_list_test's, and the credential check, which reads every text file of the
+    # repository, is textcheck_repository_walk_test's (both below).
     args = [
         "-test.skip",
-        "^(TestEveryReaderAndWriterOfTheNewsLedgerNamesItsAgent|TestEveryReaderOfTheRunningStepsNamesItsTest|TestNoTransactionOrStatementBypassesTheBoundary|TestTheBoundaryGuardRefusesALoadOfNoPackage)$$",
+        "^(TestEveryReaderAndWriterOfTheNewsLedgerNamesItsAgent|TestEveryReaderOfTheRunningStepsNamesItsTest|TestNoTransactionOrStatementBypassesTheBoundary|TestTheBoundaryGuardRefusesALoadOfNoPackage|TestNoTextGivesACredentialAsACommandArgument)$$",
     ],  # keep
     data = [
         "//:docs/kubernetes.md",  # keep
-        "//:tree",  # keep
+        "//:reads_daemon_textcheck",  # keep
         "//docs/site:src/content/docs/legion/concepts.md",  # keep
         "//docs/site:src/content/docs/legion/running-legion.md",  # keep
         "//docs/site:src/content/docs/legion/troubleshooting.md",  # keep
@@ -127,6 +128,20 @@ go_test_part(
         "no-sandbox",
         "requires-network",
     ],
+)
+
+# The credential check (credential_argument_test.go), which reads every text file of the
+# repository: under Bazel it walks its runfiles, so its data is the whole tree. text-checks' unit
+# runs it on every change; the package's other tests read only textcheck_test's data.
+# keep
+go_test_part(
+    name = "textcheck_repository_walk_test",
+    of = "textcheck_test",
+    args = [
+        "-test.run",
+        "^TestNoTextGivesACredentialAsACommandArgument$$",
+    ],
+    data = ["//:tree"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

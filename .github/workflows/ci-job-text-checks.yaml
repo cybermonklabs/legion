@@ -16,37 +16,27 @@ name: CI job text-checks
 # server, a container or a database, so none of them belongs in a Postgres-backed product
 # suite, where it waited behind that suite's fixtures and ran again on every change to the
 # module. Each module keeps its own package of them, internal/textcheck, and this job runs those
-# three packages, those checks' tests, those two pins, the daemon plan-route code census
-# (`api_census_test`), and — in a second sub-job beside it that starts Postgres — the Dispatch
-# API's repository-walk tests (`api_repository_walk_test`), so the whole-tree (`//:tree`) tests
-# start cheap runners here rather than the multi-leg daemon-go and envoy-go-race-api jobs; the
-# product lanes leave those out of their own runs, so each test runs once per run of the router.
+# three packages, those checks' tests, those two pins, and every test that reads the whole tree
+# (`//:tree` in its data) that lint does not run itself: the daemon's credential check
+# (`textcheck_repository_walk_test`), the daemon plan-route code census (`api_census_test`), the
+# Dispatch API's repository walks (`api_repository_walk_test`) and the models runner's nested
+# command (`runner_nested_command_test`). Bazel reaches those on every change, so they start this
+# one cheap runner, with no database, rather than the multi-leg daemon-go and envoy-go-race-api
+# jobs; the product lanes leave them out of their own runs, so each test runs once per run of the
+# router.
 #
 # packages/envoy/infra is bound in the root go.work beside packages/daemon, packages/envoy and
 # tools, so all three modules' text checks run from the root workspace.
 #
-# -count=1 on every call: these tests read files outside their own modules - a guide under
-# docs/, a skill under skills/, the committed extract beside the code it pins - and Go's test
-# cache keys on neither, so a cached pass would say nothing about the text as it now stands.
+# Every test runs on every call: these tests read files outside their own modules - a guide under
+# docs/, a skill under skills/, the committed extract beside the code it pins - and each one's
+# target names those files in its data, so Bazel reaches the test when one of them changes; the ci
+# configuration also sets --nocache_test_results (.bazelrc), so a reached test is run, never read
+# from a cache.
 #
-# The job restores no Actions cache. Each Go cache family
-# .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs lists is
-# filled for another job's builds, and this job builds
-# five packages: measured here, the four calls this job ran before the supervise pins joined it
-# take 4 minutes 4 seconds with an empty build cache and 34 seconds with a warm one, which is
-# less than the download and extraction of any of those families would cost it. The fifth call
-# is the slowest of them: on the pod where those four take 6 minutes 23 seconds cold the five
-# take 8 minutes 3 seconds, a quarter more, and 86 s of that is the run itself, where
-# TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState type-checks internal/supervise from
-# source and, with it, its whole import closure - the module's internal/claim, phase, runtime,
-# wait, treelifecycle and backoff, what those import, the module cache's pgx/v5 (supervise's own
-# owed.go imports pgconn, and treelifecycle imports the driver), pgpassfile and pgservicefile,
-# which pgconn imports for the password and service files it reads, golang.org/x/text, which
-# pgconn imports for its secure/precis, gopkg.in/yaml.v3, which internal/ghconfig imports, and
-# the standard library - because its checker's importer reads source rather than export data
-# (`packages/daemon/internal/supervise/table_test.go#importer.ForCompiler`). The timeout below still leaves the job about three times its cold run.
-# setup-go caches nothing either
-# (`cache: false`), as in every job of ci.yaml.
+# setup-bazel restores the repository and disk caches that ci-caches.yaml's bazel job fills for
+# this job's units (bazel/cache-fill.sh), and setup-go caches nothing (`cache: false`), as in
+# every job of ci.yaml.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -83,9 +73,9 @@ jobs:
   text-checks:
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null
     runs-on: ubuntu-24.04-arm
-    # About three times the cold measurement in the header, which is what a runner that restores
-    # no build cache does on every run - the supervise pins' call, a quarter more cold time on
-    # the pod that measured the five against the four, left that nearly as it was.
+    # At #6877's head 70026666 (run 47258062058), this job took 377 s (job 144799999960) and the
+    # repository walks, a sub-job of their own then, 264 s (job 144799999731, under --config=race,
+    # which this job does not use); one runner of both stays well inside 15 minutes.
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -95,8 +85,10 @@ jobs:
         //packages/envoy/infra/internal/textcheck:textcheck_test
         //packages/daemon/internal/textcheck:textcheck_test
         //packages/daemon/internal/textcheck:textcheck_go_list_test
+        //packages/daemon/internal/textcheck:textcheck_repository_walk_test
         //tools/...
         //packages/envoy/internal/dispatch/api:api_source_guards_test
+        //packages/envoy/internal/dispatch/api:api_repository_walk_test
         //packages/daemon/internal/supervise:supervise_table_pins_test
         //packages/daemon/internal/api:api_census_test
         //.github/ci/jobs:text-checks_steps
@@ -138,81 +130,14 @@ jobs:
           base=$(.github/scripts/edited-migrations-base.sh --require-ancestor)
           git update-ref refs/remotes/origin/main "$base"
       # Runs the reached targets of internal/textcheck (envoy, envoy/infra, daemon), tools/...,
-      # the Dispatch API's static source guards, and the supervise table's two pure pins.
+      # the Dispatch API's static source guards, the supervise table's two pure pins, and the
+      # whole-tree tests the header names.
       - name: Run the reached text checks with Bazel
         uses: ./.github/actions/bazel-test
         with:
           job: text-checks
           unit: text-checks
           flags: --test_timeout=900
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: text-checks
-          changes: ${{ inputs.ci-ok-changes }}
-          job-status: ${{ job.status }}
-
-  # The Dispatch API's repository-walk tests (`REPOSITORY_WALKS`, `data = ["//:tree"]`):
-  # TestEveryGateNameACommentNamesExists scans every tracked .go/.ts/.tsx file, while
-  # TestNoProjectionRowIsWrittenWithoutTheStore and TestTheStoreAddsNoReachAndNoReadChangesShape
-  # also drive Postgres under the race detector. Running them on one arm64 runner here keeps a
-  # change outside packages/envoy from starting envoy-go-race-api's three legs and skip counter.
-  text-checks-repository-walks:
-    name: text-checks (repository walks)
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['repository-walks'] != null
-    runs-on: ubuntu-24.04-arm
-    # Single-target race build and three tests (well under the 45-minute R3 cap for added jobs).
-    timeout-minutes: 15
-    services:
-      postgres:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
-        env:
-          POSTGRES_PASSWORD: ci
-        ports: ["5432:5432"]
-        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
-        options: >-
-          --shm-size=1g
-          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
-          --health-start-period 60s
-          --health-start-interval 1s
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    env:
-      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: text-checks/repository-walks
-      BAZEL_TARGETS: //packages/envoy/internal/dispatch/api:api_repository_walk_test
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # The settings the service's command: line asks for, read back from the server; why each one
-      # is .github/scripts/postgres-service-settings.sh's header.
-      - name: Read the service's settings back
-        timeout-minutes: 2
-        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: text-checks
-          export-go-env: 'true'
-      - name: Race-test the Dispatch API repository walks with Bazel
-        uses: ./.github/actions/bazel-test
-        with:
-          job: text-checks
-          unit: repository-walks
-          startup-flags: --host_jvm_args=-Xmx1g
-          flags: --config=race --test_timeout=900
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
