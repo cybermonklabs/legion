@@ -412,7 +412,7 @@ func (p *Pool) HealthyOnBy(ctx context.Context, c clock.Clock, d clock.Deadline)
 // bound, on a connection of a pool nothing else uses, and an error means the database did not
 // answer. healthProbeTimeout is argued for a warm process - /healthz runs every few seconds on a
 // connection this pool already holds open - and it must stay tight, because the probers that
-// read a slow answer as a dead process are tighter still. The boot's one probe
+// read a slow answer as a dead process are tighter still. The boot's first probe
 // (cmd/dispatch/registry.go) is the opposite case: the health pool opens on its first read
 // (healthPool), so that read always pays a fresh dial, and two seconds bounds the query where it
 // has to bound the dial as well. A caller that is always cold names a bound that covers one.

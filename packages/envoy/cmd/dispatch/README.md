@@ -6618,6 +6618,9 @@ Each item below names a path with its method and identity, then its purpose.
   During step-on startup it answers `503` with `{"ready":false,"missing":[...]}`.
   `missing` names each unrecorded embedded migration (`migration <version>_<name>`), unfinished required pass (`pass <name>`, including `pass decisions-phase-1` for this build's missing receipt), missing dashboard build or links (`assets`), or unreadable database (`database`).
   Once the release prerequisites pass, it reports `registry` while this process waits to register, plus `assets` if its assets disappear during that wait and `database` if its last read failed.
+  A connection error during registration, or a boot probe that reaches its 30-second bound, keeps the gate closed and adds `database` beside `registry` until a readiness read succeeds.
+  The step-on server waits two seconds before each retry, then attempts registration on a new connection.
+  Other registration errors end the boot in step-on mode, and the step-off server exits on a connection error without retrying.
   After the gate opens, or once a step-off server is serving, it answers `200` with `{"ready":true,"missing":[]}` when Postgres answers a ping on the health pool within one second, or `503` with `missing: ["database"]` otherwise.
   It does not recheck release prerequisites or probe the file store or NATS after startup.
 

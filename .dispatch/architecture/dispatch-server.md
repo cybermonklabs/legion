@@ -14,7 +14,10 @@ With the step on, it listens before opening the database and waits for those pre
 `readiness.Check` reads every embedded migration version and every required release pass in one read-only snapshot, including the decisions receipt for this executable and the dashboard build and links for its web dist.
 `migrate wait` polls those database prerequisites without starting or registering a server.
 The step-on server's `/livez` answers `204` from the start; `/readyz` answers `503` with `ready: false` and the `missing` list, including `registry` while admission waits after the release prerequisites pass.
-If the last prerequisite or asset read failed, the `missing` list includes `database`, even while it also includes `registry`.
+If the last prerequisite or asset read failed, the `missing` list includes `database`.
+In step-on mode a connection error during registration, or a boot probe that reaches its 30-second bound, keeps the gate closed, and `/readyz` reports `database` beside `registry` until a readiness read succeeds.
+The process waits two seconds before each retry, then attempts registration on a new connection.
+Other registration errors end the boot in step-on mode, and step-off mode exits on a connection error without retrying.
 Before the gate opens, `/healthz` and application requests answer `503 NOT_READY`.
 Once serving, `/readyz` checks a one-second Postgres ping on the health pool, rereading no release prerequisites; `/healthz` resumes its dependency and build diagnostics.
 

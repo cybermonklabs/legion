@@ -135,6 +135,13 @@ func (g *readinessGate) noteMissingAssets() {
 	g.mu.Unlock()
 }
 
+// noteFailedRead records a connection failure during registration until the poller's next read.
+func (g *readinessGate) noteFailedRead() {
+	g.mu.Lock()
+	g.readFailed = true
+	g.mu.Unlock()
+}
+
 // openAfterRegistration hands the poller the full handler. It makes a final asset read before it
 // opens the gate; if the assets disappeared while registration waited, it keeps polling for them.
 func (g *readinessGate) openAfterRegistration(ctx context.Context, handler http.Handler) bool {
