@@ -260,8 +260,7 @@ func TestTheHoldOfATaskThatDoesNotMergeReachesTheAgentOfItsOwnStep(t *testing.T)
 	assertHeld(t, tasksOf(t, pool, engine, "LEGION-208"), "b", stepPlace(2), "")
 	mustTake(t, "the owner's retry of b", apply("retry-b", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}))
 
-	want := []record.MergeForwardMessage{{Role: claim.RoleTester, Claim: agentClaim(t, "LEGION-208", "test-c"), Step: record.MergeForwardHold,
-		Head: ownTaskHeadB, Base: "main", Phase: phase.Testing, PullRequest: 45, Why: record.ConflictCheckNotGreen}}
+	want := []record.MergeForwardMessage{ownTaskMessage(t, claim.RoleTester, "test-c", record.MergeForwardHold)}
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the retry of b the merge-forward messages are %+v, want %+v: the hold of b's tester test-c", got, want)
 	}

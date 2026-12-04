@@ -423,13 +423,13 @@ func seedAgentWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.
 // agent implementer, whose task did not complete last, is given a's resume task under its own
 // claim, and the ready of b's agent implementer-2 is given b's under implementer-2: one start each,
 // of its own task's step. More cases give a's agent's ready the same one resume start: where b's
-// step's row stands on entry 3, which is no entry owed to a's agent (P5's per-step phaseRowIn);
-// where a start of b's step under implementer-2 is still queued, which covers nothing of a's step;
-// and where a stop of b's agent implementer-2 is still queued (a step stop, a suspend, a release or
-// an issue close), which stops nothing of a's agent (#6843's claim-keyed record.Store.RoleRuns).
+// step's row stands on entry 3, which is no entry owed to a's agent (phaseRowIn, the row where a's
+// task stands); where a start of b's step under implementer-2 is still queued, which covers nothing
+// of a's step; and where a stop of b's agent implementer-2 is still queued (a step stop, a suspend,
+// a release or an issue close), which stops nothing of a's agent (record.Store.RoleRuns, by claim).
 //
 // The fault it catches is a ready read against the role's whole record rather than its own task's
-// (its controls: the base's comparison of the ready's claim with the role's row now,
+// (its controls: the comparison of the ready's claim with the role's row now,
 // stepWorkers.of, in readyWorks and readyStepOf, under which the ready of implementer starts
 // nothing and the ready of implementer-2 is given a's step; readyWorkerTask reading the role's row
 // now rather than phaseRowIn, under which a's agent is sent b's entry 3; and RoleRuns reading

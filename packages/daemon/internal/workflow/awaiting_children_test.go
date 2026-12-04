@@ -960,9 +960,9 @@ func TestEachTaskOfAWaitingParentStandsAtTheStartItHolds(t *testing.T) {
 // a's on the claim of a's reviewer and b's on the claim of b's reviewer-2. Neither task holds a
 // start after it, and LEGION-208 stands in reviewing, where both tasks stand, with no wait.
 //
-// The fault it catches is the issue's one wait holding the start of one task (its control,
-// p4-children-two-starts.patch: the issue's wait alone, under which a's hold writes its start over
-// b's and the return starts a's reviewer alone, so b's reviewer-2 never starts).
+// The fault it catches is the issue's one wait holding the start of one task (its control: the
+// issue's wait alone, under which a's hold writes its start over b's and the return starts a's
+// reviewer alone, so b's reviewer-2 never starts).
 func TestEachTaskOfAParentGetsTheStartItsChildrenHeld(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1019,8 +1019,8 @@ func TestEachTaskOfAParentGetsTheStartItsChildrenHeld(t *testing.T) {
 // and LEGION-208 stands in implementing, a's phase coming first in today's order, with no wait.
 //
 // The fault it catches is a return that guesses the held starts from where each running task
-// stands (its control, p4-children-no-guess.patch: the return starts every running task at its
-// place, under which a's implementer, already at work, is started again).
+// stands (its control: the return starts every running task at its place, under which a's
+// implementer, already at work, is started again).
 func TestTheReturnFromChildrenStartsNoTaskThatHoldsNoStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1031,26 +1031,16 @@ func TestTheReturnFromChildrenStartsNoTaskThatHoldsNoStart(t *testing.T) {
 		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-	startsOfA := func() int {
-		t.Helper()
-		n := 0
-		for _, start := range roleStartsOf(t, pool, root.Key, claim.RoleImplementer) {
-			if start.PlanTask == "a" {
-				n++
-			}
-		}
-		return n
-	}
 
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 	if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil || waiting.ChildrenWait.Start != phase.Reviewing {
 		t.Fatalf("%s after b's implementation stands in %s holding %+v, want awaiting_children holding reviewing", root.Key, waiting.Phase, waiting.ChildrenWait)
 	}
-	before := startsOfA()
+	before := len(startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a"))
 
 	returnsFromChildren(t, pool, engine, root.Key)
 
-	if after := startsOfA(); after != before {
+	if after := len(startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a")); after != before {
 		t.Fatalf("the starts of a's implementer after the return = %d, want the %d it had: a held no start, and its implementer works on", after, before)
 	}
 	starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)

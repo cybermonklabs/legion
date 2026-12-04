@@ -1625,10 +1625,11 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	// The failure is of the step the failed claim runs (scopeOfAgent), whatever the plan's count of
 	// tasks: the copy of the issue read for that step's task, which stands in that task's own phase
 	// and hold. For a plan of several tasks that is the task whose step the claim's agent runs, so
-	// the failure of one task's agent holds that task; for a plan of one task, a run with no plan
-	// rows and a claim no task's step is, the task of the step the role runs (scopeOfRoleOn). A role
-	// that runs no step of the plan and stands at no held or stopped one is read on the task that
-	// stands where the issue stands (standingScopeOn), whose phase the role works or not.
+	// the failure of one task's agent holds that task; for a plan of one task, and a claim no task's
+	// step is, the task of the step the role runs (scopeOfRoleOn). A role that runs no step of the
+	// plan and stands at no held or stopped one is read on the task that stands where the issue
+	// stands (standingScopeOn), whose phase the role works or not. A run with no plan rows is read on
+	// its issue.
 	s, err := e.scopeOfAgent(ctx, tx, *issue, fact.Role, fact.Claim)
 	if err != nil {
 		return intake.Result{}, err

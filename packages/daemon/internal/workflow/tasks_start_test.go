@@ -313,17 +313,6 @@ func startClaims(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) 
 	return claims
 }
 
-// planReads is a store that counts its reads of a plan (record.Store.Plan).
-type planReads struct {
-	record.Store
-	reads int
-}
-
-func (s *planReads) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*record.StoredPlan, error) {
-	s.reads++
-	return s.Store.Plan(ctx, tx, issue, generation)
-}
-
 // A ready start reads the plan twice: where the start gives the task its branch (startTaskCopy,
 // after record.Store.AssignTaskBranch) and where it writes the issue where its tasks put it
 // (putScope, over the plan read after the task's move). Its scope, its start and the next task's
@@ -338,7 +327,7 @@ func TestAReadyStartReadsThePlanTwice(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
-	counting := &planReads{Store: engine.store}
+	counting := &planReadCount{Store: engine.store}
 	engine.store = counting
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})

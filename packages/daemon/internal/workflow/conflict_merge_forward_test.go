@@ -594,7 +594,7 @@ func TestAClaimThatAlsoWorksTheAskedRolesStepIsNeverHeldForItsOwnMerge(t *testin
 				}
 				// The failure notice names the hold decision every start makes (holdOf), which it is
 				// built from: the planner's step reached, and held only where its claim is another.
-				hold, _, err := engine.holdOf(ctx, tx, s, pr, nil)
+				hold, err := engine.holdOf(ctx, tx, s, pr, nil)
 				if err != nil {
 					return err
 				}

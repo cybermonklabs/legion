@@ -461,8 +461,8 @@ func scopeOfRoleOn(issue record.Issue, stored *record.StoredPlan, role claim.Rol
 
 // heldOrStoppedOf is the scope of the held or stopped task of stored, the plan of issue's run, whose
 // step at its place is role's (Walk.endingRole), first in task id order: a stopped task's step is no
-// running step, so a fact of role reaches it here (scopeOfRole, completionScope). ok is false where
-// no such task stands; an error where a task of stored is no walk of this release (scopesOn).
+// running step, so a fact of role reaches it here (scopeOfRoleOn, completionScope). ok is false
+// where no such task stands; an error where a task of stored is no walk of this release (scopesOn).
 func heldOrStoppedOf(issue record.Issue, stored *record.StoredPlan, role claim.Role) (TaskScope, bool, error) {
 	scopes, err := scopesOn(issue, stored)
 	if err != nil {

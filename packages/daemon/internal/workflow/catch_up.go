@@ -47,8 +47,9 @@ import (
 // a row of the ask was last delivered at (askAgainAtLaunch), the worker another role's open merge
 // holds is held again (holdSentWorker), and it is given its phase's task again when it holds that
 // phase with no work pending (supervise.HoldsWork, readyWorkerTask). The ask and the task are the
-// work of the claim that works the role's step (record.WorkerClaim), read once here for both, so
-// the worker on a step is asked and given its task by the claim its row names.
+// work of the claim that works a step of the role (readyWorks: for a plan of several tasks the
+// agent the plan names for its task's step, else the claim the role's phases row names), read once
+// here for both, so the worker on a step is asked and given its task by that claim.
 //
 // The catch-up a start writes in place of a launch (intake.ClaimReady.Paced) is a wake of the
 // architect — it reads its whole context when the catch-up arrives, which is what the per-minute
@@ -422,7 +423,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 // row), in task id order, since the role's one phases row names the claim of the last completion
 // on it, which can be another task's agent. For a plan of one task, a run with no plan rows and an
 // issue whose key names no claim it is the claim of the worker on the role's step as the role's
-// phases row names it (workers, stepWorkers.of), as the base reads it.
+// phases row names it (workers, stepWorkers.of).
 func (e *Engine) readyWorks(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token,
 	workers *stepWorkers) (bool, error) {
 	if !claimsByTask(stored) || !recordsSteps(issue) {

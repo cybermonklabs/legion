@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"maps"
 	"strings"
 	"testing"
 
@@ -165,7 +166,7 @@ func TestTwoTasksOfOneIssueKeepTheirOwnCounts(t *testing.T) {
 		claim.RoleImplementer: agentClaim(t, root.Key, "impl-a"),
 		claim.RoleReviewer:    agentClaim(t, root.Key, "rev-x"),
 	}
-	if len(prompted) != len(want) || prompted[claim.RoleImplementer] != want[claim.RoleImplementer] || prompted[claim.RoleReviewer] != want[claim.RoleReviewer] {
+	if !maps.Equal(prompted, want) {
 		t.Fatalf("the hook prompted %v at a's fifth return, want a's implementer and a's reviewer alone: %v", prompted, want)
 	}
 	if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 {
