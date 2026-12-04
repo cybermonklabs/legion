@@ -1,19 +1,17 @@
-import {
-  DISPATCH_TIMING_GET_ROUTES,
-  DISPATCH_TIMING_POST_ROUTES,
-} from "@legion/contracts/dispatch-api-limits";
+import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { AGENT_LIVE_PATH, ISSUE_PATH } from "../../web/src/app-route-paths";
 import {
   type DisplayMissingReason,
   isDisplayMissingReason,
   isInboxRumView,
+  isWritePressName,
   NAMED_PRESS_NAMES,
   PRESS_LIMIT_MS,
   type RawTimingContext,
   RENDER_SOURCE,
   type RenderSource,
   RUM_MARKS,
-  TIMED_WRITE_ROUTE_KEY,
+  TIMED_WRITE_ROUTES,
   TIMING_MARK,
   type TimingMarkName,
 } from "../../web/src/lib/timing-contract";
@@ -32,7 +30,7 @@ export const ROUTES = {
   replies: "/api/v1/me/replies",
   issue: "/api/v1/issues/{key}",
   ...DISPATCH_TIMING_GET_ROUTES,
-  askAnswer: DISPATCH_TIMING_POST_ROUTES.askAnswer,
+  askAnswer: TIMED_WRITE_ROUTES[TIMING_MARK.askAnswer].route,
   sendV2: "/api/v2/agents/{session_id}/messages",
   accept: "/api/v1/messages/{id}/deliveries/{attempt}/accept",
   acceptV2: "/api/v2/messages/{id}/deliveries/{attempt}/state",
@@ -659,15 +657,11 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
   const render = context.render_source;
   const reason = context.reason;
   const requestRoute = context.request_route;
+  const write = isWritePressName(name) ? TIMED_WRITE_ROUTES[name] : undefined;
   const namedRequest =
     name === TIMING_MARK.inboxOpen
       ? isInboxRumView(view) && isInboxPressRoute(requestRoute)
-      : name === TIMING_MARK.liveSend
-        ? view === AGENT_LIVE_PATH &&
-          requestRoute === DISPATCH_TIMING_POST_ROUTES[TIMED_WRITE_ROUTE_KEY[name]]
-        : (name === TIMING_MARK.askAnswer || name === TIMING_MARK.issueComment) &&
-          view === ISSUE_PATH &&
-          requestRoute === DISPATCH_TIMING_POST_ROUTES[TIMED_WRITE_ROUTE_KEY[name]];
+      : write !== undefined && view === write.view && requestRoute === write.route;
   return {
     id,
     at,

@@ -1075,10 +1075,9 @@ export class DispatchApiClient {
     const attempt = async (): Promise<Response> => {
       let answer: Response;
       try {
-        const header = timing?.headers();
+        const header = timing?.attempt();
         const outgoing: RequestInit =
           header === undefined ? sent : { ...sent, headers: [...sent.headers, header] };
-        timing?.sent();
         answer =
           outgoing.body instanceof FormData && this.upload !== undefined
             ? await this.upload(path, outgoing, progress)

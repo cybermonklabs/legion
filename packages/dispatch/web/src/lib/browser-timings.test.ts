@@ -13,14 +13,11 @@ import { buildIssuePath } from "../features/refs/page-routes";
 import type * as BrowserTimings from "./browser-timings";
 import {
   beginNamedPress,
-  finishNamedRequest,
   identifyBrowserUser,
-  prepareNamedRequest,
-  recordNamedWriteAnswer,
   recordSendPress,
   registerNamedWrite,
   startBrowserVisit,
-  startNamedRequest,
+  timeNamedWrite,
 } from "./browser-timings";
 import * as rum from "./rum";
 import { readRumConfig, scrubRumEvent } from "./rum";
@@ -250,7 +247,7 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
   };
   const saved = (id: string, headers: HeadersInit = timingHeaders) =>
     Response.json({ id }, { headers, status: 201 });
-  const draw = (turn: string, role = "user") => {
+  const draw = (turn: string, role = "user", host = front) => {
     const row = document.createElement("div");
     row.dataset.messageId = turn;
     if (role !== "held") row.dataset.agentTurn = role;
@@ -259,7 +256,7 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
     text.textContent = "Result";
     text.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
     row.append(text);
-    front.append(row);
+    host.append(row);
   };
   try {
     history.replaceState(null, "", path);
@@ -358,6 +355,30 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
     draw(`dispatch:${afterLeaving}`);
     await nextFrame();
     await nextFrame();
+    expect(mark).toHaveBeenCalledTimes(2);
+
+    history.replaceState(null, "", path);
+    startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined, session);
+    front.dataset.sessionId = "another-session";
+    const wrongSession = "00000000-0000-4000-8000-000000000013";
+    await send("wrong-front-session", Promise.resolve(saved(wrongSession)));
+    draw(`dispatch:${wrongSession}`);
+    for (let frame = 0; frame < 4; frame++) await nextFrame();
+    expect(mark).toHaveBeenCalledTimes(2);
+
+    front.dataset.sessionId = session;
+    const otherView = document.createElement("div");
+    otherView.dataset.front = "false";
+    main.append(otherView);
+    const old = "00000000-0000-4000-8000-000000000014";
+    draw(`dispatch:${old}`, "assistant", otherView);
+    const remount = Promise.withResolvers<Response>();
+    const pendingRemount = send("prior-draw-in-another-view", remount.promise);
+    otherView.remove();
+    draw(`dispatch:${old}`);
+    for (let frame = 0; frame < 4; frame++) await nextFrame();
+    remount.resolve(saved(old));
+    await pendingRemount;
     expect(mark).toHaveBeenCalledTimes(2);
   } finally {
     identifyBrowserUser(undefined);
@@ -484,9 +505,10 @@ test.each(["unique", "ambiguous", "identity change"] as const)(
         issueKey
       );
       expect(press).toBeDefined();
-      if (press === undefined) return;
-      expect(timings.prepareNamedRequest(press)).toBe(true);
-      const startedAt = timings.startNamedRequest(press);
+      timings.registerNamedWrite("comment", press);
+      const timing = timings.timeNamedWrite("comment", route);
+      if (timing === undefined) throw new Error("Comment request was not tracked");
+      expect(timing.attempt()).toEqual([DISPATCH_TIMING_HEADER, "1"]);
       const row = document.createElement("div");
       row.dataset.issueCommentResult = id;
       row.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
@@ -508,8 +530,9 @@ test.each(["unique", "ambiguous", "identity change"] as const)(
         timings.startBrowserVisit(nextPath, nextPath, undefined, undefined, null);
       }
       if (outcome === "identity change") timings.identifyBrowserUser(undefined);
-      timings.finishNamedRequest(press, route, startedAt, timingId);
-      timings.recordNamedWriteAnswer(press, { id });
+      const response = new Response(null, { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId } });
+      timing.received(response);
+      timing.answered(response, { id });
       if (outcome === "identity change") {
         expect(mark).not.toHaveBeenCalled();
         return;
@@ -587,8 +610,10 @@ test("only an issue Conversation answer marks its own visible completion", async
     const press = pressIn(conversation);
     if (press === undefined) throw new Error("Conversation answer was not tracked");
     const at = "2026-09-10T00:01:00Z";
-    expect(prepareNamedRequest(press)).toBe(true);
-    const startedAt = startNamedRequest(press);
+    registerNamedWrite("answer", press);
+    const timing = timeNamedWrite("answer", "/api/v1/asks/{id}/answer");
+    if (timing === undefined) throw new Error("Answer request was not tracked");
+    expect(timing.attempt()).toEqual([DISPATCH_TIMING_HEADER, "1"]);
 
     // A live update draws the completion before the POST can confirm it.
     const result = document.createElement("p");
@@ -600,8 +625,9 @@ test("only an issue Conversation answer marks its own visible completion", async
     for (const _ of [0, 1, 2, 3]) await nextFrame();
     expect(mark).not.toHaveBeenCalled();
 
-    finishNamedRequest(press, "/api/v1/asks/{id}/answer", startedAt, timingId);
-    recordNamedWriteAnswer(press, { answer: { at }, id, state: "answered" });
+    const response = new Response(null, { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId } });
+    timing.received(response);
+    timing.answered(response, { answer: { at }, id, state: "answered" });
     expect(mark).toHaveBeenCalledTimes(1);
     expect(mark).toHaveBeenCalledWith(
       "dispatch.issue.answer",
