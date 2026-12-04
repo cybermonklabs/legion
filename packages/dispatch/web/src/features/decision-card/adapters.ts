@@ -83,18 +83,6 @@ export function blockWords(name: string): string {
   return lines.join("\n").trim();
 }
 
-/** The blocks of a decision's text below its heading, as the browser splits a text whose answer
- *  carried no reading of it - a pod of the build before this one serves none during a rolling
- *  deploy: by its blank lines, each block trimmed, an empty one and a heading left out. The
- *  heading is the decision's own, which the card draws above the text, or one written inside
- *  it. */
-export function markdownBodyBlocks(text: string): string[] {
-  return text
-    .split(/\n\s*\n/)
-    .map((block) => block.trim())
-    .filter((block) => block !== "" && !block.startsWith("#"));
-}
-
 /** The path that opens the issue's spec at `blockId`: through the spec's own document route when
  *  the issue's documents are loaded (`spec`), as every in-app block link is built, and else by
  *  the block's fragment on the issue's spec. */

@@ -5,6 +5,7 @@ import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { Decision, IssueDecisions } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
+import { useStoredTextReader } from "../refs/display-reading";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import {
   anchorQuote,
@@ -50,8 +51,11 @@ export function useDecisionWrites({
 }): { change: CardChangeAct | undefined; keep: CardKeepAct } {
   const queryClient = useQueryClient();
   const decisionsKey = issueDecisionsQuery(issueKey, true).queryKey;
-  // Read once per answer of the decisions read, which is when the decision is a new object.
-  const quote = useMemo(() => anchorQuote(decision), [decision]);
+  // Read once per answer of the decisions read, which is when the decision is a new object, and
+  // again once the stored-text reader lands or fails, where the read sent no reading of its words.
+  const textReader = useStoredTextReader();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `textReader` is the trigger: `anchorQuote` reads through the stored-text reader it names.
+  const quote = useMemo(() => anchorQuote(decision), [decision, textReader]);
   const keep = useKeyedWrite({
     inline: true,
     issue: issueKey,

@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -7,6 +7,7 @@ import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
 import { api } from "../../../api/client";
 import type { Actor, ArtifactBlock, Comment, Decision, IssueDecisions } from "../../../api/types";
 import { decision, KEY } from "../../decision-card/decision-fixture";
+import { forgetStoredTextReader, loadStoredTextReader } from "../../refs/display-reading";
 import type { TreeNode } from "../issue-tree";
 import { presetView } from "../presets";
 import { useDecisionsEntries } from "./decisions-entries";
@@ -34,6 +35,13 @@ import type { DecisionsAsk, DecisionsParts } from "./decisions-parts";
  * seam made would be one of its own. The view is the one the slot passes: the tree as the
  * Decisions view leaves it (`presetView`).
  */
+
+// A decision the read sent no reading of is read by the stored-text reader, which loads lazily,
+// and the decisions here carry none; the rows run in random order, so the file loads the reader
+// before its first row, whichever row that is.
+beforeAll(async () => {
+  await loadStoredTextReader();
+});
 
 const BOB: Actor = { id: "bob", kind: "user" };
 
@@ -243,6 +251,85 @@ test("the seam gives four parts from today's reads and makes no request", async 
     listIssueAsks.mockRestore();
     listComments.mockRestore();
     request.mockRestore();
+  }
+});
+
+// R7, R8 and R35: a decision the read sent no reading of is read by the stored-text reader, which
+// loads lazily, and a Change is matched to the decision whose words hold its quote. Until the
+// reader settles, the decision is in no part, since whether it waits for review or the reader's
+// Change answered it is not known. Once it has loaded, the reader's Change places it with her
+// decisions, so it stays out of the review list; after its load failed no Change is placed on
+// it, and it waits for review.
+test("an unread decision is out of the review list until the stored-text reader settles", async () => {
+  const words = "The rail stays 56 px wide.";
+  const children = [statement("s1"), decisionNode("asked", { text: words })];
+  const made = [decision("asked", { links: [shaped(specRef("s1"))], text: words })];
+  const change: Comment = {
+    ...commentDeliveryFields(),
+    anchor: {
+      artifact_id: DECISIONS_DOCUMENT.id,
+      block_id: "asked-1",
+      mark_id: "mark-asked",
+      orphaned: false,
+      quote: words,
+      version: 1,
+    },
+    ask_id: null,
+    author: READER_ACTOR,
+    body: "Draw it under the body on a phone.",
+    created_at: "2026-11-15T09:00:00Z",
+    edited_at: null,
+    id: "change-asked",
+    issue_key: KEY,
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+  };
+  // The seam over the reads while the reader's load is held, then once the load answers: with
+  // the reader itself, or with a refusal.
+  const settled = async (answer: "loaded" | "failed") => {
+    forgetStoredTextReader();
+    const held = Promise.withResolvers<void>();
+    const loading = loadStoredTextReader(async () => {
+      await held.promise;
+      if (answer === "failed") throw new Error("the reader's chunk failed");
+      return import("../../decision-card/stored-reading");
+    });
+    const { hook } = await mountEntries(
+      children,
+      decisionsRead(made),
+      [],
+      [change],
+      documentBlocks(made)
+    );
+    try {
+      const before = idsOf(hook.result.current.parts);
+      await act(async () => {
+        held.resolve();
+        await loading;
+      });
+      return { after: idsOf(hook.result.current.parts), before };
+    } finally {
+      hook.unmount();
+    }
+  };
+  try {
+    const loaded = await settled("loaded");
+    expect(loaded.before.review, "a decision its words were not read for is to review").toEqual([]);
+    expect(loaded.before.yours).toEqual([]);
+    expect(loaded.after.review).toEqual([]);
+    expect(loaded.after.yours).toEqual([D("asked")]);
+
+    const failed = await settled("failed");
+    expect(failed.before.review).toEqual([]);
+    expect(failed.after.review).toEqual([D("asked")]);
+    expect(failed.after.yours).toEqual([]);
+  } finally {
+    forgetStoredTextReader();
+    await loadStoredTextReader();
   }
 });
 

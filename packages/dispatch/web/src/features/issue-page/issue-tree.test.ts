@@ -1,6 +1,6 @@
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactElement, type ReactNode } from "react";
 
 import { countEngineParses } from "../../__tests__/display-trees";
@@ -28,7 +28,13 @@ import type {
 } from "../../api/types";
 import { storedReading } from "../decision-card/stored-reading";
 import { askResolutionBadge } from "../refs/actor";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import {
+  forgetStoredTextReader,
+  loadStoredTextReader,
+  storedTextParses,
+} from "../refs/display-reading";
+import * as markdownEngine from "../refs/markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { usePlainHeadline } from "../refs/plain-text";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { parseNodeReference } from "../refs/routes";
@@ -76,8 +82,12 @@ import {
  * change and this module does not.
  */
 
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and read a
+// node's stored text where it carries no reading of it by the stored-text reader, which loads
+// lazily too; the rows run in random order, so the file loads both before its first row.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadStoredTextReader();
 });
 
 /** A chip as a row reads it: its fields, with the name it draws (`nameOf`) in place of the
@@ -741,10 +751,11 @@ test("a typed block's row and a chip naming it carry its words, not its directiv
 });
 
 // R1, R21: a chip names a block by the first line a row draws for it, read from the server's
-// reading of the block's words and never from its stored source, whose directive and markdown
-// are markup: where the read sent no reading, the chip draws no words of it, only the page's
-// word for its kind (R22). A chip naming a whole document names it by the page's word for it,
-// never by its file name.
+// reading of the block's words and never from its directive or its markdown, which are markup.
+// Where the read sent no reading, the stored-text reader reads the words from the excerpt the
+// read sent, its directive left out, once it has loaded (warmed above): the missing-tree fallback
+// draws the words the tree would have. A chip naming a whole document names it by the page's
+// word for it, never by its file name.
 test("a chip of a block draws the first line of its reading, and a document's chip its role word", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const plan = artifact("artifact-plan", "plan-md", "plan.md");
@@ -825,7 +836,7 @@ test("a chip of a block draws the first line of its reading, and a document's ch
   expect(line).not.toContain("**");
   expect(line).not.toContain(":::");
   expect(line).toBe("R2. The second statement.");
-  expect(otherPlacement(build(statement()))).toBe(NODE_TYPE_NAMES.requirement);
+  expect(otherPlacement(build(statement()))).toBe("R2. The second statement.");
   expect(
     nodeOf(root, blockNodeId("decisions-md", "d1"))?.chips.map((chip) => ({
       name: nameOf(chip),
@@ -835,11 +846,13 @@ test("a chip of a block draws the first line of its reading, and a document's ch
 });
 
 // R22: an id is no name a reader reads, and a chip that draws nothing names nothing. A block of
-// this issue the batched read answered for with no reading, or with one that holds no words, is
-// named by the page's word for its kind, which the blocks the tree read give. Another issue's
-// block is of no kind this page read, and a block the read has not answered for yet has no name
+// this issue the batched read answered for with a reading that holds no words is named by the
+// page's word for its kind, which the blocks the tree read give. A block the read sent words and
+// no reading for is named by those words, which the stored-text reader reads from its excerpt
+// once it has loaded (warmed above): the missing-tree fallback draws the words the tree would
+// have, another issue's block among them. A block the read has not answered for yet has no name
 // until it does (`answered: false`).
-test("a needs chip of a block the read sent no words for is named by its kind's word", () => {
+test("a needs chip of a block is named by its words, from the read's reading or its stored excerpt, and by its kind's word where they hold none", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const plan = artifact("artifact-plan", "plan-md", "plan.md");
   const bare = `dispatch://${KEY}/artifact/plan-md#b-t0`;
@@ -880,9 +893,9 @@ test("a needs chip of a block the read sent no words for is named by its kind's 
   });
 
   expect(nodeOf(root, blockNodeId("plan-md", "t1"))?.chips.map(drawnChip)).toEqual([
-    { answered: true, gone: false, label: "needs", name: NODE_TYPE_NAMES.plan_task, ref: bare },
+    { answered: true, gone: false, label: "needs", name: "Add the routes.", ref: bare },
     { answered: true, gone: false, label: "needs", name: NODE_TYPE_NAMES.plan_task, ref: ruled },
-    { answered: true, gone: false, label: "needs", name: "", ref: foreign },
+    { answered: true, gone: false, label: "needs", name: "Ship it.", ref: foreign },
     { answered: false, gone: false, label: "needs", name: "", ref: unread },
   ]);
 });
@@ -1083,8 +1096,12 @@ test("a first line ends where every row of the sentence table ends its first sen
 // same rule for an item that holds a nested list or a later paragraph; this case pins items with
 // no end mark.
 test("a node that opens with a list draws its first item's words, never the whole list's", () => {
-  expect(lineWordsRaw({ text: "- Keep the old page\n- Then drop it" })).toBe("Keep the old page");
-  expect(lineWordsRaw({ text: "1. Keep the old page\n2. Then drop it" })).toBe("Keep the old page");
+  expect(lineWordsRaw({ text: "- Keep the old page\n- Then drop it" }, "issue-contents")).toBe(
+    "Keep the old page"
+  );
+  expect(lineWordsRaw({ text: "1. Keep the old page\n2. Then drop it" }, "issue-contents")).toBe(
+    "Keep the old page"
+  );
 });
 
 // R1: a cut at the limit falls between two characters, never inside one. A character outside the
@@ -2698,6 +2715,69 @@ test("every Change newer than a decision's words is drawn under it", () => {
   expect(nodeOf(root, id)).toMatchObject({ state: "change_requested", waiting: false });
 });
 
+// R7, R13 and R35: a decision the read sent no reading of is read by the stored-text reader, which
+// loads lazily, and a Change is matched to the decision whose words hold its quote. Until that
+// reader settles, whether such a decision waits on the reader is not known, so its node does not
+// wait and the Decisions filter counts nothing to review for it; once it has loaded, each waits by
+// the rule, and after its load failed each waits, as a decision none of whose Changes is placed
+// does.
+test("an unread decision's node is not waiting until the stored-text reader settles", async () => {
+  const spec = artifact("artifact-spec", SPEC, "spec.md", true);
+  const made = artifact("artifact-decisions", "decisions-md", "decisions.md");
+  const waiting = (id: string, text: string): Decision => ({
+    ...decision(id, text, ["r1"]),
+    changed_at: "2026-11-05T00:00:00Z",
+    waiting_review: true,
+  });
+  const asked = waiting("d1", "## Keep it\n\nKeep the model pure.");
+  const open = waiting("d2", "## Draw it\n\nDraw it once.");
+  const change: Comment = {
+    ...comment("c-change", "2026-11-06T00:00:00Z"),
+    anchor: {
+      artifact_id: made.id,
+      block_id: null,
+      mark_id: "c-change",
+      orphaned: false,
+      quote: "Keep the model pure.",
+      version: 1,
+    },
+  };
+  const reads = {
+    comments: [change],
+    coverage: coverage([requirement("r1", "The first.")]),
+    decisions: decisions([asked, open]),
+    documents: [{ artifactId: spec.id, blocks: [block("r1", "requirement")] }],
+    issue: issueDetails([spec, made]),
+    viewer: "alice",
+  };
+  const waits = (root: TreeNode): string[] =>
+    [asked, open]
+      .filter((row) => nodeOf(root, blockNodeId("decisions-md", row.block_id))?.waiting === true)
+      .map((row) => row.block_id);
+  const toReview = (root: TreeNode): number | undefined =>
+    filterSignals(root, "").decisions.flag?.count;
+  try {
+    forgetStoredTextReader();
+    const unread = buildIssueTree(reads);
+    expect(waits(unread), "a decision its words were not read for waits").toEqual([]);
+    expect(toReview(unread)).toBeUndefined();
+
+    await loadStoredTextReader();
+    const loaded = buildIssueTree(reads);
+    expect(waits(loaded)).toEqual(["d2"]);
+    expect(toReview(loaded)).toBe(1);
+
+    forgetStoredTextReader();
+    await loadStoredTextReader(() => Promise.reject(new Error("the reader's chunk failed")));
+    const failed = buildIssueTree(reads);
+    expect(waits(failed)).toEqual(["d1", "d2"]);
+    expect(toReview(failed)).toBe(2);
+  } finally {
+    forgetStoredTextReader();
+    await loadStoredTextReader();
+  }
+});
+
 // R3 and R7: a Change sits under the decision it was written in. The anchor names the block the
 // person wrote it in (`Anchor.block_id`), here the second decision's paragraph, and its quote is
 // words that decision holds; the first decision holds the same words too. So the quote alone
@@ -3670,7 +3750,9 @@ function planTasks(words: readonly string[], read: boolean): TreeNode {
 // once it is, an issue's address as its key alone, from the reading and, where the read sent none,
 // from the stored text; the punctuation that trails it stays where it stood. A chip naming the
 // block is a name, a title over one record, inside which an address reads as its short form, since
-// a name reads no other name; where the read sent no reading it draws the kind's word, as before.
+// a name reads no other name; where the read sent no reading, the stored-text reader reads the
+// task's words from its excerpt once it has loaded (warmed above), so the missing-tree fallback
+// draws the words the tree would have.
 test("a bare address in a node's line reads as written until it is named, from a reading and from stored text", async () => {
   const lines = [
     ["Do it as dispatch://CORE-2 says. Then more.", "Do it as dispatch://CORE-2 says."],
@@ -3694,7 +3776,7 @@ test("a bare address in a node's line reads as written until it is named, from a
       expect(task === undefined ? "" : nodeLineOf(task), sent).toBe(line);
     }
     expect(nodeOf(root, blockNodeId("plan-md", "t0"))?.chips.map(nameOf), sent).toEqual([
-      read ? "Do it as CORE-2 says." : NODE_TYPE_NAMES.plan_task,
+      "Do it as CORE-2 says.",
     ]);
   }
   // Named, the issue's address reads as its key alone, by the projection a row's line is drawn
@@ -3988,4 +4070,89 @@ test("a result node holds the server's reading of its observed text where the re
   const stored = nodeOf(root, "res-stored");
   expect(stored?.tree).toBeUndefined();
   expect(stored === undefined ? "" : nodeLineOf(stored)).toBe("Stored words only.");
+});
+// S4: a tree with no `content` array (`{ type: "doc" }`) routes through `storedTextChoice` to the
+// Markdown fallback (`useDrawnStoredText` in `"line"` mode), projecting the first line and
+// counting one parse under `"node-line"`.
+test("a node whose tree holds no content array falls back through the reading module to its stored text's first line", () => {
+  const before = storedTextParses("node-line");
+  const line = nodeLineOf({
+    id: "c-empty-tree",
+    text: "**Bold** first line\nsecond line",
+    tree: { type: "doc" },
+    type: "comment",
+  });
+  expect(line).toBe("Bold first line");
+  expect(storedTextParses("node-line") - before).toBe(1);
+});
+
+// S21: when the Markdown engine fails to load, `useNodeLine` keeps `line` undefined (distinct from
+// `""`, which `lineOrKindWord` draws as the kind's word) with zero parses counted.
+test("useNodeLine keeps line undefined when the engine load fails", async () => {
+  const before = storedTextParses("node-line");
+  const load = Promise.withResolvers<void>();
+  const loaded = spyOn(markdownEngine, "loadedEngine").mockReturnValue(undefined);
+  const warm = spyOn(markdownEngine, "warmMarkdownRenderer").mockReturnValue(load.promise);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const node = {
+    id: "c-failed-engine",
+    text: "**Bold** first line\nsecond line",
+    type: "comment" as const,
+  };
+  try {
+    const hook = renderHook(() => useNodeLine(node, { surface: "node-row-first-line" }), {
+      wrapper,
+    });
+    try {
+      expect(hook.result.current.line).toBeUndefined();
+      await act(async () => {
+        load.reject(new Error("the engine's chunk did not load"));
+        await load.promise.catch(() => undefined);
+      });
+      expect(hook.result.current.line).toBeUndefined();
+      expect(storedTextParses("node-line") - before).toBe(0);
+    } finally {
+      hook.unmount();
+    }
+  } finally {
+    loaded.mockRestore();
+    warm.mockRestore();
+  }
+});
+
+// S21b: when a loaded engine refuses the text (`parse` answers `undefined`), `useDrawnStoredText`
+// answers `{ status: "refused" }` with the parse counted under `"node-line"`, and `useNodeLine`
+// keeps `line` undefined rather than `""`.
+test("useNodeLine keeps line undefined when the loaded engine refuses the text", () => {
+  const engine = loadedEngine();
+  if (engine === undefined) throw new Error("the markdown engine has not loaded");
+  const text = "Unparseable **first** line\nsecond line";
+  const ownParse = engine.parse.bind(engine);
+  const parse = spyOn(engine, "parse").mockImplementation((markdown, softBreaks, rawHtml) =>
+    markdown === text ? undefined : ownParse(markdown, softBreaks, rawHtml)
+  );
+  const before = storedTextParses("node-line");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const node = {
+    id: "c-refused-engine",
+    text,
+    type: "comment" as const,
+  };
+  try {
+    const hook = renderHook(() => useNodeLine(node, { surface: "node-row-first-line" }), {
+      wrapper,
+    });
+    try {
+      expect(hook.result.current.line).toBeUndefined();
+      expect(storedTextParses("node-line") - before).toBe(1);
+    } finally {
+      hook.unmount();
+    }
+  } finally {
+    parse.mockRestore();
+  }
 });

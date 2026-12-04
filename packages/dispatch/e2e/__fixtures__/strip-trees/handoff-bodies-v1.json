@@ -1,0 +1,45 @@
+{
+  "bodies": [
+    {
+      "id": "5b661d45-807a-445b-a832-a0fb2e1f98cf",
+      "body": "{\"note\":\"Check **order**.\",\"summary\":\"A **plan** summary.\"}",
+      "field_trees": {
+        "/note": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                { "type": "text", "text": "Check " },
+                {
+                  "type": "text",
+                  "text": "order",
+                  "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+                },
+                { "type": "text", "text": "." }
+              ]
+            }
+          ]
+        },
+        "/summary": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                { "type": "text", "text": "A " },
+                {
+                  "type": "text",
+                  "text": "plan",
+                  "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+                },
+                { "type": "text", "text": " summary." }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "left": []
+}

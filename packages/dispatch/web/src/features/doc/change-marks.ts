@@ -2,7 +2,7 @@ import type { BlockWidget, TextDecoration } from "@legion/proof-editor";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
 
 import type { DisplayTree } from "../../api/types";
-import { loadedEngine } from "../refs/markdown-engine";
+import { storedTextDocument } from "../refs/display-reading";
 import { changedWords, pairBlocks } from "./change-set";
 
 /** The whole block a change touched. It marks the block without hiding any of its text. */
@@ -23,13 +23,9 @@ export interface ChangeMarks {
 }
 
 /** The version a change is marked against: its stored text, and the reading Go made of that text
- *  where the answer carried one. A pod of the build before this one answers a version with no
- *  reading for the length of a rollout, and the server builds no tree for an empty text, so the
- *  markdown travels beside the reading all the way here: a baseline with no tree is parsed, as
- *  every other view of a stored text does, rather than leaving the approver's change marks
- *  undrawn. That parse runs on the page's own thread rather than the parse worker, whatever the
- *  baseline's length, and only while the baseline's own answer carries no tree, which a rollout
- *  makes brief. */
+ *  where the answer carried one. `features/refs/display-reading.ts` (`storedTextDocument`) chooses
+ *  between the display tree and parsing the markdown when no tree is present, and an empty
+ *  baseline marks nothing. */
 export interface ChangeBaseline {
   markdown: string;
   tree: DisplayTree | undefined;
@@ -81,10 +77,7 @@ export function changeMarksAgainst(
   // empty text as one empty paragraph, which would otherwise pair with the version's first
   // block and tell the reader that block changed.
   if (baseline === undefined || baseline.markdown === "") return noMarks();
-  const engine = loadedEngine();
-  // The reading where the answer carried one, and the stored text itself where it carried none.
-  const baselineDoc =
-    baseline.tree === undefined ? engine?.parse(baseline.markdown) : engine?.draw(baseline.tree);
+  const baselineDoc = storedTextDocument(baseline.markdown, baseline.tree, "change-marks");
   if (baselineDoc === undefined) return noMarks();
 
   const before = blockTexts(baselineDoc);

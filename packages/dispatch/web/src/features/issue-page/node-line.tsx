@@ -1,11 +1,10 @@
 import { type ReactNode, useMemo } from "react";
 import { Link } from "react-router-dom";
 
-import type { DisplayTree } from "../../api/types";
 import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
+import { useDrawnStoredText } from "../refs/display-reading";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import { useLoadedEngine } from "../refs/parsed-references";
 import { usePlainHeadline } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { parseNodeReference, referenceHref } from "../refs/routes";
@@ -51,21 +50,13 @@ export function useNodeLine(
     [id, stored, tree, type]
   );
   const markdown = "markdown" in reading ? reading.markdown : undefined;
-  // A stored text with no reading is parsed here, once for as long as the line draws it, as the
-  // row's own words are (`RowText.tsx`'s `ParsedText`), and its parse is drawn as a reading is:
-  // the projection runs again on every name the page publishes, and handed the text alone it
-  // would parse it again each time. The parse keeps soft breaks as line breaks, as the
-  // projection's parse of a first line does, and the text goes beside it, so the line names only
-  // what the text cites. Until the engine loads, and for a text it refuses, the line is
-  // `undefined`, as the projection answers for either.
-  const { engine } = useLoadedEngine();
-  const parsed = useMemo(
-    () =>
-      markdown === undefined || engine === undefined
-        ? undefined
-        : (engine.parse(markdown, "line")?.toJSON() as DisplayTree | undefined),
-    [engine, markdown]
-  );
+  // A stored text with no reading is parsed once through `features/refs/display-reading.ts`
+  // (`useDrawnStoredText`) in `"line"` mode so soft breaks stay line breaks and name updates do
+  // not re-parse it; the text goes beside it so the line names only what the text cites. Until
+  // the engine loads, where it refuses the text, and after a failed load, `parsed` is undefined
+  // and `line` stays undefined.
+  const drawn = useDrawnStoredText(markdown, undefined, "node-line", "line");
+  const parsed = drawn.status === "ready" ? drawn.tree : undefined;
   const { reads, text } = usePlainHeadline(
     "tree" in reading ? reading.tree : parsed,
     parsed === undefined ? undefined : markdown,

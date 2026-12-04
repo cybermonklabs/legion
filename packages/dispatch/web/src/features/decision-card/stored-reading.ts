@@ -12,6 +12,7 @@ import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 
 import type { DisplayTree } from "../../api/types";
+import { LINE_FEED } from "../../lib/line-feed";
 
 // A stored text is parsed here on the page's own thread, often before the lazy markdown engine
 // has loaded, so the bound that engine holds micromark's lists and quotes to is put in place
@@ -80,38 +81,8 @@ const STORED_TEXT_PARSE: Options = {
   ],
 };
 
-/** One remembered reading (`readings`): the reading, and how many registrations (`releases`) of
- *  the holders that asked for its text still hold it. */
-interface HeldReading {
-  readonly reading: DisplayTree;
-  holders: number;
-}
-
-/** The readings some living holder asked for (`storedReading`), by the text each was read from.
- *  An entry goes when the last registration that holds it is released (`releases`). */
-const readings = new Map<string, HeldReading>();
-
-/** The text each holder last asked for and that text's reading, so a holder asking again for the
- *  same text finds its own answer and is registered no second time (`storedReading`). It holds
- *  no holder alive. */
-const held = new WeakMap<object, { readonly markdown: string; readonly reading: DisplayTree }>();
-
-/** Releases one holder's hold on a text once that holder is collected: the held value is the
- *  text, whose count of holders goes down by one, and its reading goes with the last of them. */
-const releases = new FinalizationRegistry<string>((markdown) => {
-  const entry = readings.get(markdown);
-  if (entry === undefined) return;
-  entry.holders -= 1;
-  if (entry.holders === 0) readings.delete(markdown);
-});
-
 /** The marks of a run that stands in no mark. */
 const NO_MARKS: readonly DisplayTree[] = [];
-
-/** A line ending, in any of the three forms markdown reads as one: inside a text run, where the
- *  parse leaves it, between the lines of a plain text (`plainReading`), and between the lines of
- *  a code block's code (`issue-page/node-references/references-list.ts`'s `blockLine`). */
-export const LINE_FEED = /\r\n?|\n/gu;
 
 /**
  * Whatever in a stored text the parse could read as markup (`isPlainText`). Each alternative errs
@@ -192,39 +163,9 @@ function withoutEdgeSpace(line: string): string {
  * run holds each line feed as a space, as the server writes a soft line break (`parseTextValue`,
  * `pmdoc/parse.go`); code - a code span and a code block - holds its text as the parse gives it,
  * and so does front matter, which reads between its two fences as the server writes it.
- *
- * The page reads a node's line on every draw. A plain text's reading costs a split, so it is
- * built each time and remembered nowhere. Any other text's reading is remembered while any
- * `holder` that asked for it lives - a tree node, a read's answer, another caller's object - and
- * goes once the last of them is collected. The memo has no bound on how many readings it holds:
- * a memo bounded by count drops every reading on a redraw once an issue holds more texts than the
- * bound, while this one holds each reading exactly as long as a tree node, a read's answer or
- * another caller that asked for it still lives, and a FinalizationRegistry's cleanup never runs
- * inside the synchronous code that drew, so one draw's readings are all there for the next. A
- * caller that names no holder is answered the reading a holder holds where there is one, and
- * otherwise a reading parsed for it alone and remembered nowhere, since nothing would ever
- * release it. A reading is shared by every caller that reads its text, so nothing may change
- * one.
  */
-export function storedReading(markdown: string, holder?: object): DisplayTree {
-  // A holder asking again for the text it last asked for is answered first, before even the
-  // plain path's test: that is every redraw of a node whose text holds markup. A plain text is
-  // never held, so it passes this and takes the plain path.
-  const own = holder === undefined ? undefined : held.get(holder);
-  if (own?.markdown === markdown) return own.reading;
-  if (isPlainText(markdown)) return plainReading(markdown);
-  if (holder === undefined) return readings.get(markdown)?.reading ?? parsedReading(markdown);
-  let entry = readings.get(markdown);
-  if (entry === undefined) {
-    entry = { holders: 0, reading: parsedReading(markdown) };
-    readings.set(markdown, entry);
-  }
-  // A holder new to this text holds it until the holder is collected, even where it asks for
-  // another text after: this registration releases this text then, and the other's its own.
-  entry.holders += 1;
-  releases.register(holder, markdown);
-  held.set(holder, { markdown, reading: entry.reading });
-  return entry.reading;
+export function storedReading(markdown: string): DisplayTree {
+  return isPlainText(markdown) ? plainReading(markdown) : parsedReading(markdown);
 }
 
 /** Whether `markdown` holds nothing the parse could read as markup (`MARKUP`), so that its
@@ -263,22 +204,11 @@ function paragraphOf(lines: readonly string[]): DisplayTree {
   return { content: [{ text: lines.join(" "), type: "text" }], type: "paragraph" };
 }
 
-/** How many stored texts the parse has read (`parsedReading`) in this process: the work the
- *  memo saves a redraw, counted, so a test reads what a draw parsed rather than how long it took
- *  (`storedTextParses`). */
-let parses = 0;
-
-/** The count of `parsedReading`'s parses so far in this process. */
-export function storedTextParses(): number {
-  return parses;
-}
-
 /** The reading of a stored text by the parse alone (`STORED_TEXT_PARSE`), with no plain path and
- *  nothing remembered: what `storedReading` reads a text by where it holds no reading of it, and
- *  what a test holds the plain path (`plainReading`) equal to. The text's link reference
- *  definitions are read only once a reference link asks for one (`definedLinks`). */
+ *  nothing remembered: what `storedReading` reads a text by where the text holds markup
+ *  (`isPlainText`), and what a test holds the plain path (`plainReading`) equal to. The text's
+ *  link reference definitions are read only once a reference link asks for one (`definedLinks`). */
 export function parsedReading(markdown: string): DisplayTree {
-  parses += 1;
   const root = fromMarkdown(markdown, STORED_TEXT_PARSE);
   let defined: ReadonlyMap<string, DisplayTree> | undefined;
   const links: DefinedLinks = (identifier) => {

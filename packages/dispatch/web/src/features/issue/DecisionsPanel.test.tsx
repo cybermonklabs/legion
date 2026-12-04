@@ -24,6 +24,7 @@ import type {
   IssueDecisions,
   ReferenceTarget,
 } from "../../api/types";
+import { loadStoredTextReader } from "../refs/display-reading";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { DecisionsPanel } from "./DecisionsPanel";
@@ -127,8 +128,12 @@ function issueView(): IssueDecisions {
   };
 }
 
+// A decision's body draws through the shared engine, and a Change of a decision the read sent no
+// reading of reads its words through the stored-text reader; both load lazily and the rows run
+// in random order, so the file loads both before its first row.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadStoredTextReader();
 });
 
 afterEach(cleanup);

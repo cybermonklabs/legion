@@ -11,9 +11,10 @@ import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import type { AskRead, DisplayTree, IssueReferenceSummary } from "../../api/types";
 import fixtures from "./__fixtures__/display-trees.json";
+import { useMarkdownHeadline } from "./display-reading";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
-import { loadedEngine, useMarkdownHeadline, warmMarkdownRenderer } from "./markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "./markdown-engine";
 import { ReferenceHostIs } from "./reference-host";
 import { Unfurl } from "./Unfurl";
 

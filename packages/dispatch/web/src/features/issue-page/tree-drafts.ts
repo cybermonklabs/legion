@@ -12,6 +12,7 @@ import { historyIds } from "./agents-only";
 import { checkFacts, resultFacts } from "./check-node-facts";
 import {
   type ChangeComment,
+  type DecisionChanges,
   decisionChangeComments,
   decisionChanges,
   inReviewList,
@@ -53,9 +54,9 @@ import { ACTOR, documentReading, type TreeContext } from "./target-naming";
  * conversation for an ask, a comment and a message, and the one batched reference read for every
  * other block, whose `name` for a block is that block's stored excerpt. No document's text is
  * read, and no request is made per node. Where the read sends the server's reading of those
- * words beside them - every one of these reads does, a result's (`observed_tree`) included,
- * though a server of the build before sends none for a result - the draft keeps it with the
- * record the words are, which is what the row draws (`TreeNode.tree`).
+ * words beside them - every one of these reads does, a result's (`observed_tree`) included -
+ * the draft keeps it with the record the words are, which is what the row draws
+ * (`TreeNode.tree`); `features/refs/display-reading.ts` handles any missing-tree fallback.
  *
  * The tree is the issue's conversation and what it revealed: a document, an artifact and a
  * handoff are nodes of the issue and not of its conversation, so no builder here drafts one. A
@@ -153,7 +154,7 @@ export function treeDrafts(reads: IssueTreeReads, context: TreeContext): Map<str
   addDocumentBlocks(drafts, reads, context);
   addChildren(drafts, reads);
   const asks = addAsks(drafts, reads, context);
-  const placed = decisionChangeComments(
+  const placement = decisionChangeComments(
     reads.decisions,
     reads.comments,
     reads.issue.artifacts,
@@ -164,9 +165,9 @@ export function treeDrafts(reads: IssueTreeReads, context: TreeContext): Map<str
     reads.comments,
     reads.issue.artifacts,
     reads.documents,
-    placed
+    placement
   );
-  addTurns(drafts, reads, context, asks, placed);
+  addTurns(drafts, reads, context, asks, placement.placed);
   orderConversation(drafts);
   addDecisions(drafts, reads, context, asks, changes);
   addRequirements(drafts, reads, context);
@@ -631,7 +632,7 @@ function addDecisions(
   reads: IssueTreeReads,
   context: TreeContext,
   asks: ReadonlyMap<string, string>,
-  changes: ReadonlyMap<string, ChangeComment>
+  { changes, unread }: DecisionChanges<ChangeComment>
 ): void {
   // The words are a block of the decisions document, which is what their references resolve
   // against (`TreeNode.source`). The read names that document by its address, and a source
@@ -684,16 +685,19 @@ function addDecisions(
     draft.source = source;
     draft.text = decision.text;
     draft.tree = decision.text_tree;
+    // A decision whose words the stored-text reader has not read yet stands in no state and
+    // waits on nobody until the tree is read again (`decision-review.ts`'s `unread`).
+    const read = !unread.has(decision.ref);
+    const changed = changes.has(decision.ref);
     // How the decision stands with the reader, drawn as this node's own state word and shape
     // the way every other state is (R21).
-    draft.state = decisionState(decision, changes.has(decision.ref));
+    if (read) draft.state = decisionState(decision, changed);
     // The tie to a statement decides whether it waits on the reader, and a decision the reader
     // asked to change waits on its agent, not on the reader (`decision-review.ts`). Nothing
     // waits on a reader whose login has not resolved, as `dashboard/useWaitingItems.ts`'s
     // `waitingItems` counts it.
     draft.waiting =
-      context.viewer !== undefined &&
-      inReviewList(decision, isCoverageStatement, changes.has(decision.ref));
+      read && context.viewer !== undefined && inReviewList(decision, isCoverageStatement, changed);
     if (decision.kept !== null && !decision.waiting_review) {
       draft.keptBy = { id: decision.kept.kept_by, kind: "user" };
     }
@@ -809,10 +813,10 @@ function requirementGaps(
  * (`CheckBlock` carries none), so its placement is the block's own pointer, below.
  *
  * A result is drawn from the server's reading of its observed text (`observed_tree`) where the
- * read carries one, so the page parses no result's text; only from a server that sends none, a
- * build before it, is that text parsed from its stored markdown (`storedReading`). Its node names
- * no `source`: a result is no record the reference graph indexes a text under (`TextSource`), so
- * a `#id` in its observed text declares nothing.
+ * read carries one, so the page parses no result's text; `features/refs/display-reading.ts`
+ * handles any missing-tree fallback. Its node names no `source`: a result is no record the
+ * reference graph indexes a text under (`TextSource`), so a `#id` in its observed text declares
+ * nothing.
  */
 function addChecks(drafts: Map<string, Draft>, reads: IssueTreeReads, context: TreeContext): void {
   for (const check of reads.results?.checks ?? []) {

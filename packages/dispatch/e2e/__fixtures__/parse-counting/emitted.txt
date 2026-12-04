@@ -1,0 +1,91 @@
+":a,"data-type":Ls},["dt",a],["dd",0]]},parseMarkdown:{match:({type:e})=>e===El,runner:(e,a,t
+":e,"data-type":lc},["dt",e],["dd",0]]},parseMarkdown:{match:({type:t})=>t===Ff,runner:(t,e,a
+"hr"}],toDOM:a=>["hr",e.get(D0.key)(a)],parseMarkdown:{match:({type:a})=>a==="thematicBreak",
+"hr"}],toDOM:e=>["hr",t.get(iu.key)(e)],parseMarkdown:{match:({type:e})=>e==="thematicBreak",
+"img",{...e.get(T0.key)(a),...a.attrs}],parseMarkdown:{match:({type:a})=>a==="image",runner:(
+"img",{...t.get(ru.key)(e),...e.attrs}],parseMarkdown:{match:({type:e})=>e==="image",runner:(
+"p"}],toDOM:a=>["p",e.get(b0.key)(a),0],parseMarkdown:{match:a=>a.type==="paragraph",runner:(
+"p"}],toDOM:e=>["p",t.get(eu.key)(e),0],parseMarkdown:{match:e=>e.type==="paragraph",runner:(
+({...Cr.table_cell,disableDropCursor:!0,parseMarkdown:{match:e=>e.type==="tableCell"&&!e.isHe
+({...vo.table_cell,disableDropCursor:!0,parseMarkdown:{match:t=>t.type==="tableCell"&&!t.isHe
+)(a),...a.attrs,href:a9(a.attrs.href)}],parseMarkdown:{match:a=>a.type==="link",runner:(a,t,n
+)(e),...e.attrs,href:nx(e.attrs.href)}],parseMarkdown:{match:e=>e.type==="link",runner:(e,a,n
+);var Wm=K0("text",()=>({group:"inline",parseMarkdown:{match:({type:t})=>t==="text",runner:(t
+);var nh=c0("text",()=>({group:"inline",parseMarkdown:{match:({type:e})=>e==="text",runner:(e
+){return["tr",{"data-is-header":!0},0]},parseMarkdown:{match:e=>!!(e.type==="tableRow"&&e.isH
+){return["tr",{"data-is-header":!0},0]},parseMarkdown:{match:t=>!!(t.type==="tableRow"&&t.isH
+-by"]=String(a.attrs.by)),["span",n,0]},parseMarkdown:{match:a=>a.type==="dispatchMark"&&a.di
+-by"]=String(e.attrs.by)),["span",n,0]},parseMarkdown:{match:e=>e.type==="dispatchMark"&&e.di
+...Cr.table_header,disableDropCursor:!0,parseMarkdown:{match:e=>e.type==="tableCell"&&!!e.isH
+...n)=>a(...n)}function zh(t){const e=t.parseMarkdown;if(e===void 0)return t;const{runner:a}=
+...vo.table_header,disableDropCursor:!0,parseMarkdown:{match:t=>t.type==="tableCell"&&!!t.isH
+.get(tu.key)(a),id:a.attrs.id||e(a)},0],parseMarkdown:{match:({type:a})=>a==="heading",runner
+.get(v0.key)(t),id:t.attrs.id||a(t)},0],parseMarkdown:{match:({type:t})=>t==="heading",runner
+;var Ku=c0("doc",()=>({content:"block+",parseMarkdown:{match:({type:e})=>e==="root",runner:(e
+;var _m=K0("doc",()=>({content:"block+",parseMarkdown:{match:({type:t})=>t==="root",runner:(t
+="ready"&&ob!==void 0){ER(n);const o=ob.storedReading(r.markdown);return s!==void 0&&kM.set(s
+=>(y++,r(...o))}function w(e){const a=e.parseMarkdown;if(a===void 0)return e;const{runner:r}=
+OM:a=>["blockquote",e.get(E0.key)(a),0],parseMarkdown:{match:({type:a})=>a==="blockquote",run
+OM:e=>["blockquote",t.get(au.key)(e),0],parseMarkdown:{match:({type:e})=>e==="blockquote",run
+_s.key)(e)," "]:["br",t.get(_s.key)(e)],parseMarkdown:{match:({type:e})=>e==="break",runner:(
+a-proof-block-type":e.name},0],a6(e,s)),parseMarkdown:{match:s=>s.type==="containerDirective"
+a-proof-block-type":t.name},0],QA(t,o)),parseMarkdown:{match:o=>o.type==="containerDirective"
+a;return{...e,parseMarkdown:{...a,runner(...o){return de(o[0]),r.ap
+anguage":n||void 0},["code",a.code,0]]},parseMarkdown:{match:({type:e})=>e==="code",runner:(e
+anguage":n||void 0},["code",t.code,0]]},parseMarkdown:{match:({type:a})=>a==="code",runner:(a
+as parsedReading,A as plainReading,X as storedReading};
+ata-proof":"comment",...Jo(a),...t},0]},parseMarkdown:{match:a=>a.type==="proofMark"&&a.proof
+ata-proof":"comment",...yl(e),...a},0]},parseMarkdown:{match:e=>e.type==="proofMark"&&e.proof
+ata-proof":"flagged",...Jo(a),...t},0]},parseMarkdown:{match:a=>a.type==="proofMark"&&a.proof
+ata-proof":"flagged",...yl(e),...a},0]},parseMarkdown:{match:e=>e.type==="proofMark"&&e.proof
+awHtml:a,softBreaks:n},r){let i;try{i=r.parseMarkdown(e,n,a)}catch{return{id:t}}return{doc:i.
+e"}],toDOM:a=>["code",e.get(m0.key)(a)],parseMarkdown:{match:a=>a.type==="inlineCode",runner:
+e"}],toDOM:e=>["code",t.get(Q0.key)(e)],parseMarkdown:{match:e=>e.type==="inlineCode",runner:
+e;return{...t,parseMarkdown:{...e,runner(...n){return ZT(n[0]),a.ap
+ee"in Z?Z.tree:void 0;"markdown"in Z&&F.setMarkdown(Z.markdown);const ce=L===void 0?void 0:
+er_row table_row+",disableDropCursor:!0,parseMarkdown:{match:e=>e.type==="table",runner:(e,a,
+er_row table_row+",disableDropCursor:!0,parseMarkdown:{match:t=>t.type==="table",runner:(t,e,
+ey)(a),"data-spread":a.attrs.spread},0],parseMarkdown:{match:({type:a,ordered:t})=>a==="list"
+ey)(e),"data-spread":e.attrs.spread},0],parseMarkdown:{match:({type:e,ordered:a})=>e==="list"
+gh"}],toDOM:a=>["del",e.get(nc.key)(a)],parseMarkdown:{match:a=>a.type==="delete",runner:(a,t
+gh"}],toDOM:e=>["del",t.get(pu.key)(e)],parseMarkdown:{match:e=>e.type==="delete",runner:(e,a
+leDropCursor:!0,content:"(table_cell)*",parseMarkdown:{match:e=>e.type==="tableRow",runner:(e
+leDropCursor:!0,content:"(table_cell)*",parseMarkdown:{match:t=>t.type==="tableRow",runner:(t
+lic"}],toDOM:a=>["em",e.get(l0.key)(a)],parseMarkdown:{match:a=>a.type==="emphasis",runner:(a
+lic"}],toDOM:e=>["em",t.get(G0.key)(e)],parseMarkdown:{match:e=>e.type==="emphasis",runner:(e
+lo.key)(a)," "]:["br",e.get(lo.key)(a)],parseMarkdown:{match:({type:a})=>a==="break",runner:(
+onst i=a.find(o=>{var s;return(s=o.spec.parseMarkdown)==null?void 0:s.match(r)});if(i instanc
+onst o=t.find(s=>{var i;return(i=s.spec.parseMarkdown)==null?void 0:i.match(r)});if(o instanc
+order},"data-spread":a.attrs.spread},0],parseMarkdown:{match:({type:a,ordered:t})=>a==="list"
+order},"data-spread":e.attrs.spread},0],parseMarkdown:{match:({type:e,ordered:a})=>e==="list"
+penMermaidFence:eM(i,e,o=>{try{return r.parseMarkdown(o,n,a)}catch{return}})}}if("WorkerGloba
+r:(n,r,i)=>{if(r.checked==null){a.parseMarkdown.runner(n,r,i);return}const o=r.label!=n
+r:(n,r,o)=>{if(r.checked==null){t.parseMarkdown.runner(n,r,o);return}const s=r.label!=n
+re",{...a.pre,...r},["code",a.code,0]]},parseMarkdown:{match:({type:e})=>e==="code",runner:(e
+re",{...t.pre,...r},["code",t.code,0]]},parseMarkdown:{match:({type:a})=>a==="code",runner:(a
+read,"data-checked":n.attrs.checked},0],parseMarkdown:{match:({type:n})=>n==="listItem",runne
+s,...this.schema.marks}).find(i=>i.spec.parseMarkdown.match(n));if(!r)throw Ey(n);return r}),
+s,...this.schema.marks}).find(o=>o.spec.parseMarkdown.match(n));if(!r)throw L1(n);return r}),
+se(WN),h=x1.create(s,f);return{schema:s,parseMarkdown:d,serializeMarkdown:g=>(n=g,h(g))}}cons
+se(a,t="space",n="refuse"){try{return e.parseMarkdown(a,t,n)}catch{return}}}}export{I as buil
+stType,"data-spread":a.attrs.spread},0],parseMarkdown:{match:({type:a})=>a==="listItem",runne
+stType,"data-spread":e.attrs.spread},0],parseMarkdown:{match:({type:e})=>e==="listItem",runne
+ta-proof":"approved",...Jo(a),...t},0]},parseMarkdown:{match:a=>a.type==="proofMark"&&a.proof
+ta-proof":"approved",...yl(e),...a},0]},parseMarkdown:{match:e=>e.type==="proofMark"&&e.proof
+ta-proof-id":a.attrs.id??null,...t},0]},parseMarkdown:{match:a=>a.type==="proofMark"&&a.proof
+ta-proof-id":e.attrs.id??null,...a},0]},parseMarkdown:{match:e=>e.type==="proofMark"&&e.proof
+ttrs:a=>({value:a.dataset.value??""})}],parseMarkdown:{match:({type:a})=>a==="html",runner:(a
+ttrs:e=>({value:e.dataset.value??""})}],parseMarkdown:{match:({type:e})=>e==="html",runner:(e
+ugAutoFixedQuotesReason)),["span",n,0]},parseMarkdown:{match:a=>a.type==="proofMark"&&a.proof
+ugAutoFixedQuotesReason)),["span",n,0]},parseMarkdown:{match:e=>e.type==="proofMark"&&e.proof
+up",{"data-label":a,"data-type":Fs},a]},parseMarkdown:{match:({type:e})=>e==="footnoteReferen
+up",{"data-label":e,"data-type":cc},e]},parseMarkdown:{match:({type:t})=>t==="footnoteReferen
+use(pe),E=U.create(i,O);return{schema:i,parseMarkdown:C,serializeMarkdown:s=>(o=s,E(s))}}expo
+wn(){return c.ctx.get(gn)(l.state.doc)},setMarkdown(g){if(l.isDestroyed)return;const w=Sr.c
+{"data-frontmatter":"true"},["code",0]],parseMarkdown:{match:e=>e.type==="yaml",runner:(e,a,t
+{"data-frontmatter":"true"},["code",0]],parseMarkdown:{match:t=>t.type==="yaml",runner:(t,e,a
+{const r=C(this,Qi).call(this,n);r.spec.parseMarkdown.runner(this,n,r)}),this.injectRoot=(n,r
+{const r=w(this,nr).call(this,n);r.spec.parseMarkdown.runner(this,n,r)}),this.injectRoot=(n,r
+}],toDOM:a=>["strong",e.get(h0.key)(a)],parseMarkdown:{match:a=>a.type==="strong",runner:(a,t
+}],toDOM:e=>["strong",t.get(Y0.key)(e)],parseMarkdown:{match:e=>e.type==="strong",runner:(e,a
+}function ne(e,i,n){n===void 0?e.handle.setMarkdown(i):e.handle.setDocumentJSON(n),e.fromTr

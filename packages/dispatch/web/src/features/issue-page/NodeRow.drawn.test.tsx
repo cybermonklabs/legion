@@ -23,6 +23,7 @@ import { heldSends } from "../conversation/held-sends";
 import type { SentRequest } from "../conversation/send-request";
 import { decision, KEY } from "../decision-card/decision-fixture";
 import { actorLabelText } from "../refs/AgentName";
+import { storedTextParses } from "../refs/display-reading";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import * as markdownEngine from "../refs/markdown-engine";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -1693,6 +1694,78 @@ test("a node whose read sends no reading of its text draws nothing while the eng
   } finally {
     loaded.mockRestore();
     warm.mockRestore();
+  }
+});
+// S4: a tree carrying no `content` array (such as `{ type: "doc" }`) holds no blocks and falls
+// through the reading module (`useDrawnStoredText`) to one parse of its Markdown under "row-text".
+test("a row whose tree holds no content array is parsed by the reading module once and drawn from that parse", () => {
+  const before = storedTextParses("row-text");
+  const view = renderRow(
+    node({ id: "spec#b-r1", text: "A **bold** row.", tree: { type: "doc" }, type: "requirement" })
+  );
+  try {
+    const words = view.container.querySelector("[data-node-words]");
+    expect(words?.querySelector("strong")?.textContent).toBe("bold");
+    expect(words?.textContent).toBe("A bold row.");
+    expect(storedTextParses("row-text") - before).toBe(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+// S21: when the Markdown engine fails to load, RowText draws the stored text's literal characters
+// through the reading module's `{ status: "failed" }` fallback, with zero parses counted.
+test("a row whose engine load fails draws its characters through the reading module with zero parses", async () => {
+  const before = storedTextParses("row-text");
+  const load = Promise.withResolvers<void>();
+  const loaded = spyOn(markdownEngine, "loadedEngine").mockReturnValue(undefined);
+  const warm = spyOn(markdownEngine, "warmMarkdownRenderer").mockReturnValue(load.promise);
+  try {
+    const text = "Keep the **raw** characters.";
+    const view = renderRow(
+      node({ id: "spec#b-r1", text, tree: { type: "doc" }, type: "requirement" })
+    );
+    try {
+      const words = () => view.container.querySelector("[data-node-words]")?.textContent;
+      expect(words(), "the row drew its words while the engine was loading").toBe("");
+      await act(async () => {
+        load.reject(new Error("the engine's chunk did not load"));
+      });
+      await waitFor(() => expect(words()).toBe(text));
+      expect(storedTextParses("row-text") - before).toBe(0);
+    } finally {
+      view.unmount();
+    }
+  } finally {
+    loaded.mockRestore();
+    warm.mockRestore();
+  }
+});
+
+// S21b: when a loaded Markdown engine refuses the text (`parse` answers `undefined`),
+// `useDrawnStoredText` answers `{ status: "refused" }` with the parse counted, and RowText draws
+// the text's literal characters.
+test("a row whose text the loaded engine refuses draws its characters with the parse counted", () => {
+  const engine = loadedEngine();
+  if (engine === undefined) throw new Error("the markdown engine has not loaded");
+  const text = "Unparseable **row** text.";
+  const ownParse = engine.parse.bind(engine);
+  const parse = spyOn(engine, "parse").mockImplementation((markdown, softBreaks, rawHtml) =>
+    markdown === text ? undefined : ownParse(markdown, softBreaks, rawHtml)
+  );
+  const before = storedTextParses("row-text");
+  try {
+    const view = renderRow(node({ id: "spec#b-r1", text, type: "requirement" }));
+    try {
+      const words = view.container.querySelector("[data-node-words]");
+      expect(words?.textContent).toBe(text);
+      expect(words?.querySelector("strong")).toBeNull();
+      expect(storedTextParses("row-text") - before).toBe(1);
+    } finally {
+      view.unmount();
+    }
+  } finally {
+    parse.mockRestore();
   }
 });
 

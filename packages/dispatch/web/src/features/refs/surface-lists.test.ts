@@ -45,7 +45,7 @@ import { stripComments } from "../../__tests__/strip-comments";
  * argument of the hook - and so does every mount of a component that hands one a text and its
  * tree from its own props (`ReplyQuote`'s `excerpt` and `excerptTree`, `ReplyTurn`'s `quote`),
  * however many components hand it on. The one excuse is a row whose text reaches the page with
- * no tree (`UNTREED_ROWS`), named by its id: a live turn and its reasoning, a write the server
+ * no tree (`UNTREED_ROWS`), named by its id: a live turn's reasoning, a write the server
  * has not stored (a held message, and the draft a broadcast's send row draws until Dispatch has
  * made the broadcast), a GitHub body, and a suggestion's two sides, which
  * `margin/ThreadCard.tsx` - main's own mounts - draws inside a diff, where the renderer writes
@@ -2393,12 +2393,8 @@ interface UntreedRow {
  */
 const UNTREED_ROWS: readonly UntreedRow[] = [
   {
-    surface: "agent-turn-text",
-    why: "A session's live transcript, which Dispatch stores nothing of, so the server has no text to read a tree of.",
-  },
-  {
     surface: "agent-turn-reasoning",
-    why: "The reasoning beside a live turn, which is that same transcript.",
+    why: "The reasoning beside a live turn: the session's transcript, which Dispatch stores nothing of, so the server has no text to read a tree of.",
   },
   {
     surface: "agent-held-send",
@@ -2419,7 +2415,7 @@ const UNTREED_ROWS: readonly UntreedRow[] = [
   },
   {
     surface: "person-node-title",
-    why: "A node's line on a person's page reaches the page with no tree: the person nodes read (`api/person_nodes.go`) sends the first line of the node's text, cut to 240 runes, and no reading of it, so the preview parses that line on the page. A tree for it is carried to cybermonklabs/legion#4105.",
+    why: "A node's line on a person's page reaches the page with no tree: the person nodes read (`api/person_nodes.go`) sends the first line of the node's text, cut to 240 runes, and no reading of it, so the preview parses that line on the page. cybermonklabs/legion#6887 adds the tree.",
   },
 ];
 
@@ -3021,7 +3017,7 @@ describe("the walk reads the dashboard's source", () => {
     const holders: Readonly<Record<string, readonly string[]>> = {
       description: ["options", "priorities"],
       label: ["options"],
-      name: ["linked_from", "links"],
+      name: ["linked_from", "links", "targets"],
     };
     const read: Readonly<Record<string, readonly string[]>> = Object.fromEntries(
       UI_WORD_FIELDS.map((field) => [field, [...(CONTRACT_TEXTS.holders.get(field) ?? [])].sort()])
@@ -4208,7 +4204,7 @@ describe("a mount's tree is read from its own attributes and followed through a 
         [
           "export const Row = ({ x }: Props) => (",
           "  <>",
-          '    <MarkdownBody markdown={x.text} surface="agent-turn-text" />',
+          '    <MarkdownBody markdown={x.text} surface="agent-turn-reasoning" />',
           '    <MarkdownBody markdown={x.text} surface="reply-quote" />',
           "  </>",
           ");",

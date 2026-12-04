@@ -1403,11 +1403,12 @@ function markedNamesRead(
 }
 
 /** `target`, a member naming a post or a block of it, as the reference-targets read answers it
- *  once the post is deleted: the post's member named `""`, the body the delete cleared, and a
- *  block's gone, since the delete takes every block out of the post, with no words and no tree;
- *  either carries the delete's mark, and the time of an edit before it as it stood. */
+ *  once the post is deleted: the post's member named `""`, the body the delete cleared, with no
+ *  tree of that name, and a block's gone, since the delete takes every block out of the post,
+ *  with no words and no tree; either carries the delete's mark, and the time of an edit before
+ *  it as it stood. */
 function deletedTarget(target: ReferenceTarget, deleted: PostDeletion): ReferenceTarget {
-  const { deleted_by: _by, text_tree: _tree, ...kept } = target;
+  const { deleted_by: _by, name_tree: _name, text_tree: _tree, ...kept } = target;
   return {
     ...kept,
     ...deletionMarks(deleted),

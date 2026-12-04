@@ -107,14 +107,18 @@ function member(ref: string, fields: Partial<ReferenceTarget> = {}): ReferenceTa
 }
 
 const tree = { content: [], type: "doc" };
+const nameTree = {
+  content: [{ content: [{ text: "Hold the deploy.", type: "text" }], type: "paragraph" }],
+  type: "doc",
+};
 const ANSWER = [
-  member(`dispatch://CORE-2/comment/${POST}`),
+  member(`dispatch://CORE-2/comment/${POST}`, { name_tree: nameTree }),
   member(`dispatch://CORE-2/comment/${POST}#b-b1`, {
     kind: "block",
     name: "The first block.",
     text_tree: tree,
   }),
-  member(`dispatch://CORE-1/comment/${POST.slice(0, 8)}`),
+  member(`dispatch://CORE-1/comment/${POST.slice(0, 8)}`, { name_tree: nameTree }),
   member(`dispatch://CORE-2/comment/${POST.slice(0, 8)}`, { name: "Another CORE-2 comment." }),
   member(`dispatch://CORE-1/comment/${POST.slice(0, 9)}`, {
     ambiguous: true,
@@ -122,7 +126,11 @@ const ANSWER = [
     name: "",
   }),
   member(`dispatch://CORE-12/comment/${OTHER}`, { name: "Another post." }),
-  member(`dispatch://CORE-2/message/${POST}`, { kind: "message", name: "A message." }),
+  member(`dispatch://CORE-2/message/${POST}`, {
+    kind: "message",
+    name: "A message.",
+    name_tree: nameTree,
+  }),
 ];
 const KEY = referenceTargetsQuery(ANSWER.map((target) => target.ref)).queryKey;
 const UNRELATED = referenceTargetsQuery([`dispatch://CORE-12/comment/${OTHER}`]).queryKey;
@@ -145,26 +153,38 @@ function marked(event: DispatchEvent) {
   };
 }
 
-// A delete's member names the post with no words beside the delete's mark, and a block of the
-// post is gone, with no words and no tree, as the server answers a deleted post; an id written
-// short under the post's own issue is the post. What names no post - a short id under another
-// owner, an ambiguous one, another post, the other kind - is left as it was, and so is a read
-// naming none of them, its stale mark included.
+/** `target` without the tree of its name, as a delete leaves a post's member. */
+function unnamed(target: ReferenceTarget): Omit<ReferenceTarget, "name_tree"> {
+  const { name_tree: _name, ...kept } = target;
+  return kept;
+}
+
+// A delete's member names the post with no words beside the delete's mark and no tree of the
+// name it cleared, and a block of the post is gone, with no words and no tree, as the server
+// answers a deleted post; an id written short under the post's own issue is the post. What names
+// no post - a short id under another owner, an ambiguous one, another post, the other kind - is
+// left as it was, its name's tree included, and so is a read naming none of them, its stale mark
+// included.
 test("a delete writes its mark into each kept member naming the post, and no other", () => {
   const deletion = { deleted_at: "2026-11-19T00:00:00Z", deleted_by: ALICE };
   const [whole, block, own, ...untouched] = ANSWER;
+  expect([whole.name_tree, own.name_tree]).toEqual([nameTree, nameTree]);
   expect(marked(correction("comment.deleted", deletion))).toEqual({
     targets: [
-      { ...whole, ...deletion, name: "" },
+      { ...unnamed(whole), ...deletion, name: "" },
       { gone: true, kind: "block", name: "", ref: block?.ref ?? "", ...deletion },
-      { ...own, ...deletion, name: "" },
+      { ...unnamed(own), ...deletion, name: "" },
       ...untouched,
     ],
     unrelated: { same: true, stale: true },
   });
   // A delete whose actor the row does not record carries the time alone, as its read does.
   const anonymous = marked(correction("comment.deleted", { ...deletion, deleted_by: null }));
-  expect(anonymous.targets?.[0]).toEqual({ ...whole, deleted_at: deletion.deleted_at, name: "" });
+  expect(anonymous.targets?.[0]).toEqual({
+    ...unnamed(whole),
+    deleted_at: deletion.deleted_at,
+    name: "",
+  });
 });
 
 // An edit's member, and its block's, carry the edit's time, and keep their words until a read

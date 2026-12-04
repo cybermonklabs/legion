@@ -1,0 +1,128 @@
+{
+  "rows": [
+    {
+      "kind": "reply",
+      "at": "2026-12-04T10:34:27.490607Z",
+      "ask_id": "5647b427-8727-4ce7-be7f-b6086dcd7188",
+      "ref": "/issues/CORE-1/asks/5647b427-8727-4ce7-be7f-b6086dcd7188",
+      "question": "Which **instrument** takes the altitude?",
+      "question_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "Which " },
+              {
+                "type": "text",
+                "text": "instrument",
+                "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+              },
+              { "type": "text", "text": " takes the altitude?" }
+            ]
+          }
+        ]
+      },
+      "ask_kind": "question",
+      "ask_state": "answered",
+      "edited_at": null,
+      "owner": { "issue": { "key": "CORE-1", "title": "Stored texts" } },
+      "current": false,
+      "reply": {
+        "id": "e595afc6-f2f9-49c7-b583-b721011a6b2b",
+        "body": "Which **mount** does it take?",
+        "body_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                { "type": "text", "text": "Which " },
+                {
+                  "type": "text",
+                  "text": "mount",
+                  "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+                },
+                { "type": "text", "text": " does it take?" }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "kind": "answer",
+      "at": "2026-12-04T10:34:27.467676Z",
+      "ask_id": "5647b427-8727-4ce7-be7f-b6086dcd7188",
+      "ref": "/issues/CORE-1/asks/5647b427-8727-4ce7-be7f-b6086dcd7188",
+      "question": "Which **instrument** takes the altitude?",
+      "question_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "Which " },
+              {
+                "type": "text",
+                "text": "instrument",
+                "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+              },
+              { "type": "text", "text": " takes the altitude?" }
+            ]
+          }
+        ]
+      },
+      "ask_kind": "question",
+      "ask_state": "answered",
+      "edited_at": null,
+      "owner": { "issue": { "key": "CORE-1", "title": "Stored texts" } },
+      "answer": {
+        "user": "alice",
+        "selected": ["The **brass** sextant"],
+        "text": "Whichever is **nearest**, for now.",
+        "at": "2026-12-04T10:34:27.467676Z",
+        "text_tree": {
+          "type": "doc",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                { "type": "text", "text": "Whichever is " },
+                {
+                  "type": "text",
+                  "text": "nearest",
+                  "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+                },
+                { "type": "text", "text": ", for now." }
+              ]
+            }
+          ]
+        },
+        "selected_trees": [
+          {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  { "type": "text", "text": "The " },
+                  {
+                    "type": "text",
+                    "text": "brass",
+                    "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+                  },
+                  { "type": "text", "text": " sextant" }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "current": true
+    }
+  ],
+  "total": 2,
+  "limit": 50,
+  "offset": 0
+}

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 
 import type {
   Artifact,
@@ -12,6 +12,7 @@ import type {
 } from "../../api/types";
 import { waitingItems } from "../dashboard/useWaitingItems";
 import { anchorQuote, changeAnchor } from "../decision-card/change-anchor";
+import { forgetStoredTextReader, loadStoredTextReader } from "../refs/display-reading";
 import { wordsOf } from "../refs/tree-fragment";
 import { decisionChangeComments } from "./decision-review";
 import { buildIssueTree, type DocumentBlocks, isStatement, type TreeNode } from "./issue-tree";
@@ -28,6 +29,13 @@ import { nodesInOrder } from "./tree-keys";
  * Dashboard's other kinds - a stale approval and a thread - are no node the tree marks, and
  * `features/dashboard/waiting-items.test.ts` reads them.
  */
+
+// A decision the read sent no reading of is read by the stored-text reader, which loads lazily,
+// and most decisions here carry none; the rows run in random order, so the file loads the reader
+// before its first row, whichever row that is.
+beforeAll(async () => {
+  await loadStoredTextReader();
+});
 
 const KEY = "CORE-1";
 
@@ -502,12 +510,12 @@ test("a Change goes under the decision whose block holds its anchor, and the cou
 
   expect(waitingDecisions).toEqual([]);
   expect(parentsOf(root, moved.id)).toEqual(["decisions-md#b-d2"]);
-  expect(decisionChangeComments(both, [moved], issue.artifacts, documents)).toEqual(
+  expect(decisionChangeComments(both, [moved], issue.artifacts, documents).placed).toEqual(
     new Map([["c-change", second.ref]])
   );
 
   const unplaced: Comment = { ...moved, anchor: { ...anchor, block_id: null } };
-  expect(decisionChangeComments(both, [unplaced], issue.artifacts, documents)).toEqual(
+  expect(decisionChangeComments(both, [unplaced], issue.artifacts, documents).placed).toEqual(
     new Map([["c-change", first.ref]])
   );
 
@@ -522,6 +530,31 @@ test("a Change goes under the decision whose block holds its anchor, and the cou
     "decisions-md#b-d2",
   ]);
   expect(counted).toEqual(["decision:d2"]);
+});
+
+// R3, R7 and R13: a decision the read sent no reading of is read by the stored-text reader, which
+// loads lazily, and a Change is matched to the decision whose words hold its quote. Until the
+// reader has loaded, the decision a Change asks to change is not known, so the Change is placed
+// under no decision and is drawn where any other comment of the issue is; once it has loaded, the
+// Change goes under the decision it changes.
+test("a Change of a decision with no reading is placed under no decision until the stored-text reader has loaded", async () => {
+  forgetStoredTextReader();
+  const changed = waitingDecision("changed", ["r1"]);
+  const read: IssueDecisions = { ...decisions, decisions: [changed] };
+  const reads = { comments: [change], coverage, decisions: read, issue, viewer: "alice" };
+  try {
+    expect(decisionChangeComments(read, [change], issue.artifacts, undefined).placed).toEqual(
+      new Map()
+    );
+    expect(parentsOf(buildIssueTree(reads), change.id)).toEqual([KEY]);
+    await loadStoredTextReader();
+    expect(decisionChangeComments(read, [change], issue.artifacts, undefined).placed).toEqual(
+      new Map([[change.id, changed.ref]])
+    );
+    expect(parentsOf(buildIssueTree(reads), change.id)).toEqual(["decisions-md#b-changed"]);
+  } finally {
+    await loadStoredTextReader();
+  }
 });
 
 // R7, R13 and R35: a statement is a requirement the coverage read holds, as the header's count is
@@ -981,5 +1014,6 @@ test("a decision whose reading holds no blocks is read by its stored markdown", 
   };
   expect(
     decisionChangeComments({ ...decisions, decisions: rows }, [quoted], issue.artifacts, undefined)
+      .placed
   ).toEqual(new Map([["c-quoted", first.ref]]));
 });

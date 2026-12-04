@@ -131,6 +131,24 @@ interface TreePair {
   field: string;
 }
 
+/** What the other properties of a pair's schema must hold for the pair to demand a tree. */
+interface PairCondition {
+  properties: Record<string, unknown>;
+  required: string[];
+}
+
+/** The pairs whose text has a tree only where its schema's other properties say so, by
+ *  `${schema}.${field}`, each added to the `if` of its pair's demand. A reference target's name
+ *  has a tree for a member naming an ask, a comment or a message that is not gone alone
+ *  (`model.ReferenceTarget`'s `NameTree`): an issue's title and a document's name are drawn as
+ *  the characters they are, and a block draws its `text_tree`, so none of them is given one. */
+const conditionalPairs: Record<string, PairCondition> = {
+  "ReferenceTarget.name": {
+    properties: { gone: { const: false }, kind: { enum: ["ask", "comment", "message"] } },
+    required: ["gone", "kind"],
+  },
+};
+
 /** The document again, with one demand added at every schema that declares such a pair - a
  *  property whose name is another property's with `_tree` on the end: a body that answers the
  *  text must answer its tree beside it, and that tree must hold content. A text the server
@@ -149,7 +167,8 @@ interface TreePair {
  *  Every pair demanded is appended to `demanded`, named by the node that declared it, which for
  *  every pair this contract holds today is a schema of `components.schemas`. The canary below
  *  asserts that list, so what the rows validate against and what a reader is told they cover are
- *  the one derivation and cannot drift apart.
+ *  the one derivation and cannot drift apart. A pair that `conditionalPairs` names is demanded
+ *  only where the schema's other properties hold what it says.
  *
  *  The demand is an `allOf` branch and never a rewritten `required`, so everything else the
  *  schema says is left as the generator wrote it and every `$ref` still resolves: ajv reads this
@@ -173,12 +192,14 @@ function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unkn
     if (!one && !Object.hasOwn(properties, `${field}_trees`)) continue;
     demanded.push({ schema: name, field });
     const trees = one ? `${field}_tree` : `${field}_trees`;
+    const condition = conditionalPairs[`${name}.${field}`];
     demands.push({
       if: {
         properties: {
           [field]: one ? { type: "string", minLength: 1 } : { type: "array", minItems: 1 },
+          ...condition?.properties,
         },
-        required: [field],
+        required: [field, ...(condition?.required ?? [])],
       },
       // `then` here is JSON Schema's own keyword beside `if`, and this object is handed to ajv
       // rather than awaited: the rule guards against an object a `await` would mistake for a
@@ -726,6 +747,7 @@ describe("every committed recording answers the display tree of every stored tex
       "Priority.description",
       "PriorityRow.description",
       "ReferenceLink.name",
+      "ReferenceTarget.name",
       "ReplyBlockWithTrees.text",
       "RequirementCoverage.text",
       "SearchResult.snippet",

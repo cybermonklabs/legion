@@ -1,0 +1,587 @@
+[
+  {
+    "id": 4,
+    "issue_key": "CORE-1",
+    "artifact_id": null,
+    "project": "CORE",
+    "seq": 1,
+    "type": "issue.created",
+    "actor": { "kind": "user", "id": "alice", "proven": true },
+    "notify": true,
+    "created_at": "2026-12-04T10:34:27.242452Z",
+    "payload": {
+      "key": "CORE-1",
+      "rank": "U",
+      "repo": null,
+      "claim": null,
+      "route": null,
+      "title": "Stored texts",
+      "labels": [],
+      "number": 1,
+      "parent": null,
+      "status": "triage",
+      "changed": ["title", "status", "rank", "assignee"],
+      "project": "CORE",
+      "advances": [],
+      "assignee": "alice",
+      "due_date": null,
+      "last_seq": 1,
+      "priority": null,
+      "ancestors": [],
+      "closed_at": null,
+      "blocked_by": [],
+      "components": {
+        "ids": [],
+        "mode": "inherit",
+        "reason": null,
+        "unknown": [],
+        "inherited_from": null
+      },
+      "created_at": "2026-12-04T10:34:27.242452Z",
+      "created_by": { "id": "alice", "kind": "user", "proven": true },
+      "updated_at": "2026-12-04T10:34:27.242452Z",
+      "priority_from": null,
+      "resolved_repo": null,
+      "external_links": [],
+      "plan_artifact_id": "",
+      "advances_revision": 0,
+      "resolved_priority": null,
+      "primary_artifact_id": "c04b4d1b-3559-4a68-94b0-4c4671071c46",
+      "decisions_artifact_id": "",
+      "verification_artifact_id": ""
+    }
+  },
+  {
+    "id": 6,
+    "issue_key": "CORE-1",
+    "artifact_id": null,
+    "project": "CORE",
+    "seq": 2,
+    "type": "artifact.changes_requested",
+    "actor": { "kind": "user", "id": "alice", "proven": true },
+    "notify": true,
+    "created_at": "2026-12-04T10:34:27.331652Z",
+    "payload": {
+      "kind": "person",
+      "name": "spec.md",
+      "actor": { "id": "alice", "kind": "user", "proven": true },
+      "ask_id": null,
+      "reason": "Name the **rollback** path before this gate opens.",
+      "version": 1,
+      "artifact_id": "c04b4d1b-3559-4a68-94b0-4c4671071c46",
+      "content_sha256": "05a4ec15591bb84b8b696d636f3aea7014792af22214e75fa4f601984cb94d1a",
+      "content_sha256_source": "insert"
+    }
+  },
+  {
+    "id": 7,
+    "issue_key": "CORE-1",
+    "artifact_id": null,
+    "project": "CORE",
+    "seq": 3,
+    "type": "issue.updated",
+    "actor": { "kind": "user", "id": "alice", "proven": true },
+    "notify": true,
+    "created_at": "2026-12-04T10:34:27.349827Z",
+    "payload": {
+      "key": "CORE-1",
+      "rank": "U",
+      "repo": null,
+      "claim": null,
+      "route": null,
+      "title": "Stored texts",
+      "labels": [],
+      "number": 1,
+      "parent": null,
+      "status": "triage",
+      "changed": ["components"],
+      "project": "CORE",
+      "advances": [],
+      "assignee": "alice",
+      "due_date": null,
+      "last_seq": 3,
+      "priority": null,
+      "ancestors": [],
+      "closed_at": null,
+      "blocked_by": [],
+      "components": {
+        "ids": [],
+        "mode": "none",
+        "reason": "**Hiring**, not code.",
+        "unknown": [],
+        "inherited_from": null
+      },
+      "created_at": "2026-12-04T10:34:27.242452Z",
+      "created_by": { "id": "alice", "kind": "user", "proven": true },
+      "updated_at": "2026-12-04T10:34:27.355896Z",
+      "priority_from": null,
+      "resolved_repo": null,
+      "external_links": [],
+      "plan_artifact_id": "",
+      "advances_revision": 0,
+      "resolved_priority": null,
+      "primary_artifact_id": "c04b4d1b-3559-4a68-94b0-4c4671071c46",
+      "decisions_artifact_id": "",
+      "verification_artifact_id": ""
+    }
+  },
+  {
+    "id": 8,
+    "issue_key": "CORE-1",
+    "artifact_id": null,
+    "project": "CORE",
+    "seq": 4,
+    "type": "comment.created",
+    "actor": { "kind": "session", "id": "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01" },
+    "notify": false,
+    "created_at": "2026-12-04T10:34:27.367969Z",
+    "payload": {
+      "id": "803a20f3-b524-4492-bb1b-aa9103dc922c",
+      "body": "A **comment** body, beside the target.",
+      "turn": null,
+      "anchor": null,
+      "ask_id": null,
+      "author": { "id": "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01", "kind": "session" },
+      "answers": null,
+      "mentions": [],
+      "reply_to": null,
+      "resolved": false,
+      "edited_at": null,
+      "issue_key": "CORE-1",
+      "created_at": "2026-12-04T10:34:27.375927Z",
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "suggestion": null,
+      "artifact_id": null,
+      "reply_block": null,
+      "resolved_at": null,
+      "resolved_by": null,
+      "artifact_name": "",
+      "thread_logins": [],
+      "suppress_route": false
+    },
+    "trees": {
+      "payload.body": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "A " },
+              {
+                "type": "text",
+                "text": "comment",
+                "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+              },
+              { "type": "text", "text": " body, beside the target." }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": 9,
+    "issue_key": "CORE-1",
+    "artifact_id": null,
+    "project": "CORE",
+    "seq": 5,
+    "type": "message.created",
+    "actor": { "kind": "session", "id": "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01" },
+    "notify": false,
+    "created_at": "2026-12-04T10:34:27.411061Z",
+    "payload": {
+      "id": "e053c356-8298-4262-af4e-87f35e1f1c76",
+      "body": "A **message** body.",
+      "author": { "id": "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01", "kind": "session" },
+      "target": null,
+      "edited_at": null,
+      "issue_key": "CORE-1",
+      "created_at": "2026-12-04T10:34:27.411061Z",
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "in_reply_to": null,
+      "reply_block": null,
+      "broadcast_id": null,
+      "thread_logins": []
+    },
+    "trees": {
+      "payload.body": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "A " },
+              {
+                "type": "text",
+                "text": "message",
+                "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+              },
+              { "type": "text", "text": " body." }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": 10,
+    "issue_key": "CORE-1",
+    "artifact_id": null,
+    "project": "CORE",
+    "seq": 6,
+    "type": "ask.opened",
+    "actor": { "kind": "session", "id": "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01" },
+    "notify": false,
+    "created_at": "2026-12-04T10:34:27.429457Z",
+    "payload": {
+      "anchor": null,
+      "answer": null,
+      "artifact_id": null,
+      "asked_of": null,
+      "asked_of_at": null,
+      "asked_of_by": null,
+      "author": { "id": "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01", "kind": "session" },
+      "block_id": null,
+      "created_at": "2026-12-04T10:34:27.429457Z",
+      "edited_at": null,
+      "id": "5647b427-8727-4ce7-be7f-b6086dcd7188",
+      "issue_key": "CORE-1",
+      "kind": "question",
+      "multiple": false,
+      "opened_event_id": 10,
+      "options": [
+        { "id": "b2", "label": "The **brass** sextant" },
+        { "id": "b3", "label": "The *steel* astrolabe" }
+      ],
+      "question": "Which **instrument** takes the altitude?",
+      "referenced_by_count": 0,
+      "revision": 2,
+      "state": "open",
+      "thread_logins": [],
+      "urgency": "med"
+    },
+    "trees": {
+      "payload.options.0.label": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "The " },
+              {
+                "type": "text",
+                "text": "brass",
+                "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+              },
+              { "type": "text", "text": " sextant" }
+            ]
+          }
+        ]
+      },
+      "payload.options.1.label": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "The " },
+              {
+                "type": "text",
+                "text": "steel",
+                "marks": [{ "type": "emphasis", "attrs": { "marker": "*" } }]
+              },
+              { "type": "text", "text": " astrolabe" }
+            ]
+          }
+        ]
+      },
+      "payload.question": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "Which " },
+              {
+                "type": "text",
+                "text": "instrument",
+                "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+              },
+              { "type": "text", "text": " takes the altitude?" }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": 11,
+    "issue_key": "CORE-1",
+    "artifact_id": null,
+    "project": "CORE",
+    "seq": 7,
+    "type": "ask.answered",
+    "actor": { "kind": "user", "id": "alice", "proven": true },
+    "notify": true,
+    "created_at": "2026-12-04T10:34:27.467676Z",
+    "payload": {
+      "anchor": null,
+      "answer": {
+        "at": "2026-12-04T10:34:27.467676Z",
+        "id": "b4",
+        "selected": ["The **brass** sextant"],
+        "text": "Whichever is **nearest**, for now.",
+        "user": "alice"
+      },
+      "artifact_id": null,
+      "asked_of": null,
+      "asked_of_at": null,
+      "asked_of_by": null,
+      "author": { "id": "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01", "kind": "session" },
+      "block_id": null,
+      "created_at": "2026-12-04T10:34:27.429457Z",
+      "edited_at": null,
+      "id": "5647b427-8727-4ce7-be7f-b6086dcd7188",
+      "issue_key": "CORE-1",
+      "kind": "question",
+      "multiple": false,
+      "opened_event_id": 10,
+      "options": [
+        { "id": "b2", "label": "The **brass** sextant" },
+        { "id": "b3", "label": "The *steel* astrolabe" }
+      ],
+      "question": "Which **instrument** takes the altitude?",
+      "referenced_by_count": 0,
+      "revision": 2,
+      "state": "answered",
+      "thread_logins": ["alice"],
+      "urgency": "med"
+    },
+    "trees": {
+      "payload.answer.text": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "Whichever is " },
+              {
+                "type": "text",
+                "text": "nearest",
+                "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+              },
+              { "type": "text", "text": ", for now." }
+            ]
+          }
+        ]
+      },
+      "payload.options.0.label": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "The " },
+              {
+                "type": "text",
+                "text": "brass",
+                "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+              },
+              { "type": "text", "text": " sextant" }
+            ]
+          }
+        ]
+      },
+      "payload.options.1.label": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "The " },
+              {
+                "type": "text",
+                "text": "steel",
+                "marks": [{ "type": "emphasis", "attrs": { "marker": "*" } }]
+              },
+              { "type": "text", "text": " astrolabe" }
+            ]
+          }
+        ]
+      },
+      "payload.question": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "Which " },
+              {
+                "type": "text",
+                "text": "instrument",
+                "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+              },
+              { "type": "text", "text": " takes the altitude?" }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": 12,
+    "issue_key": "CORE-1",
+    "artifact_id": null,
+    "project": "CORE",
+    "seq": 8,
+    "type": "comment.created",
+    "actor": { "kind": "user", "id": "alice", "proven": true },
+    "notify": true,
+    "created_at": "2026-12-04T10:34:27.488015Z",
+    "payload": {
+      "id": "e595afc6-f2f9-49c7-b583-b721011a6b2b",
+      "body": "Which **mount** does it take?",
+      "turn": null,
+      "anchor": null,
+      "ask_id": "5647b427-8727-4ce7-be7f-b6086dcd7188",
+      "author": { "id": "alice", "kind": "user", "proven": true },
+      "answers": null,
+      "mentions": [],
+      "reply_to": null,
+      "resolved": false,
+      "ask_state": "answered",
+      "edited_at": null,
+      "issue_key": "CORE-1",
+      "created_at": "2026-12-04T10:34:27.490607Z",
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "suggestion": null,
+      "artifact_id": null,
+      "reply_block": null,
+      "resolved_at": null,
+      "resolved_by": null,
+      "ask_question": "Which **instrument** takes the altitude?",
+      "ask_sessions": ["019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01"],
+      "artifact_name": "",
+      "thread_logins": ["alice"],
+      "suppress_route": false
+    },
+    "trees": {
+      "payload.ask_question": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "Which " },
+              {
+                "type": "text",
+                "text": "instrument",
+                "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+              },
+              { "type": "text", "text": " takes the altitude?" }
+            ]
+          }
+        ]
+      },
+      "payload.body": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "Which " },
+              {
+                "type": "text",
+                "text": "mount",
+                "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+              },
+              { "type": "text", "text": " does it take?" }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": 13,
+    "issue_key": "CORE-1",
+    "artifact_id": null,
+    "project": "CORE",
+    "seq": 9,
+    "type": "comment.created",
+    "actor": { "kind": "session", "id": "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01" },
+    "notify": false,
+    "created_at": "2026-12-04T10:34:27.503712Z",
+    "payload": {
+      "id": "a444e2d9-e1e0-4e33-8ed9-f0031fc3652d",
+      "body": "First, a line of its own.\n\nA **quoted** paragraph of its own.",
+      "turn": null,
+      "anchor": null,
+      "ask_id": null,
+      "author": { "id": "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01", "kind": "session" },
+      "answers": null,
+      "mentions": [],
+      "reply_to": null,
+      "resolved": false,
+      "edited_at": null,
+      "issue_key": "CORE-1",
+      "created_at": "2026-12-04T10:34:27.508618Z",
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "suggestion": null,
+      "artifact_id": null,
+      "reply_block": null,
+      "resolved_at": null,
+      "resolved_by": null,
+      "artifact_name": "",
+      "thread_logins": [],
+      "suppress_route": false
+    },
+    "trees": {
+      "payload.body": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [{ "type": "text", "text": "First, a line of its own." }]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "A " },
+              {
+                "type": "text",
+                "text": "quoted",
+                "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+              },
+              { "type": "text", "text": " paragraph of its own." }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": 14,
+    "issue_key": "CORE-1",
+    "artifact_id": null,
+    "project": "CORE",
+    "seq": 10,
+    "type": "handoff.recorded",
+    "actor": { "kind": "session", "id": "e2e-seed" },
+    "notify": false,
+    "created_at": "2026-12-04T10:34:27.523048Z",
+    "payload": {
+      "phase": "plan",
+      "version": 1,
+      "handoff_id": "5b661d45-807a-445b-a832-a0fb2e1f98cf"
+    }
+  }
+]

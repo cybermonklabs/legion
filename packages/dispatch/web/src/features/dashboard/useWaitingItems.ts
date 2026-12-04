@@ -20,6 +20,7 @@ import { issueDecisionsQuery } from "../doc/spec-marks";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { type ChangeComment, decisionChanges, inReviewList } from "../issue-page/decision-review";
 import { coverageStatements } from "../issue-page/statement-rules";
+import { useStoredTextReader } from "../refs/display-reading";
 import { EVENT_FRESH } from "../refs/reference-target";
 
 /**
@@ -32,7 +33,9 @@ import { EVENT_FRESH } from "../refs/reference-target";
  *   (`waitingOnHuman`) and that person (`waiting_on_person`) is the reader.
  * - The decisions: each decision of the review list (`inReviewList`, over the statements of the
  *   coverage read, `coverageStatements`), less one a person asked to change since it last changed
- *   (`decisionChanges`, a Change matched to its decision by its anchor, with no blocks read).
+ *   (`decisionChanges`, a Change matched to its decision by its anchor, with no blocks read), and
+ *   less one whose words the stored-text reader has not read yet, which waits on nothing until
+ *   the items are read again (`decisionChanges`'s `unread`).
  * - The approval requests: one item for each open approval request whose turn is the reader's,
  *   naming each document it covers with its version, so one request on the spec and the
  *   Verification document together is one item.
@@ -218,12 +221,18 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
 
   const decisionsDocument = decisionsDocumentId(documents, reads.decisions);
   const changesRead = decisionsDocument === undefined || reads.changes !== undefined;
-  const changed = decisionChanges(reads.decisions, reads.changes, documents, undefined);
+  const { changes: changed, unread } = decisionChanges(
+    reads.decisions,
+    reads.changes,
+    documents,
+    undefined
+  );
   const isStatement = issue === undefined ? () => false : coverageStatements(issue, reads.coverage);
   const decisions: WaitingItem[] = changesRead
     ? (reads.decisions?.decisions ?? [])
         .filter(
           (decision) =>
+            !unread.has(decision.ref) &&
             inReviewList(decision, isStatement, changed.has(decision.ref)) &&
             !overtaken.has(decision.block_id)
         )
@@ -318,12 +327,16 @@ export function useWaitingItems(issueKey: string): WaitingView {
     decisions !== undefined &&
     coverage !== undefined &&
     replies !== undefined;
+  // The stored-text reader's state, which a decision the read sent no reading of waits on: the
+  // items are read again once it lands or fails (`waitingItems`).
+  const textReader = useStoredTextReader();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `textReader` is the trigger: `waitingItems` reads each decision's words through the stored-text reader it names.
   return useMemo(
     () => ({
       items: waitingItems({ asks, changes, coverage, decisions, issue, replies, viewer }),
       loaded,
     }),
-    [asks, changes, coverage, decisions, issue, loaded, replies, viewer]
+    [asks, changes, coverage, decisions, issue, loaded, replies, textReader, viewer]
   );
 }
 

@@ -7,7 +7,7 @@ import type {
   MessageWithTrees,
   ReferenceTarget,
 } from "../../../api/types";
-import { LINE_FEED } from "../../decision-card/stored-reading";
+import { LINE_FEED } from "../../../lib/line-feed";
 import { isBlockItemKind } from "../../refs/block-reference";
 import { listItemNumber } from "../../refs/markdown-engine";
 import { isPartyRoute } from "../../refs/party-references";

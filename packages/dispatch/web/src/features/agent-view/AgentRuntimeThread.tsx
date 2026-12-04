@@ -204,12 +204,13 @@ export function AgentRuntimeThread({
           ...(deleted === null ? {} : { deleted }),
           ...(message.edited_at === null ? {} : { edited: message.edited_at }),
         };
+        const tree = message.body_tree === undefined ? {} : { tree: message.body_tree };
         if (message.author.kind === "session" && message.author.id === sessionId) {
           return {
             content,
             createdAt,
             id,
-            metadata: dispatchMetadata({ ...corrected, dispatch: true }),
+            metadata: dispatchMetadata({ ...corrected, ...tree, dispatch: true }),
             role: "assistant" as const,
             status: { reason: "stop", type: "complete" } as const,
           };
@@ -218,7 +219,11 @@ export function AgentRuntimeThread({
           content,
           createdAt,
           id,
-          metadata: dispatchMetadata({ ...corrected, author: otherAuthor(message, viewer) }),
+          metadata: dispatchMetadata({
+            ...corrected,
+            ...tree,
+            author: otherAuthor(message, viewer),
+          }),
           role: "user" as const,
         };
       });

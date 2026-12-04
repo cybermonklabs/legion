@@ -62,6 +62,9 @@ export const lazyPieces = {
   mermaid:
     "the Mermaid renderer's Web Worker (features/refs/mermaid-render.worker.ts), which a body " +
     "holding a fenced `mermaid` block starts (features/refs/mermaid-diagrams.ts)",
+  "stored-reader":
+    "the stored-text reader, features/decision-card/stored-reading.ts, which a words-only view " +
+    "loads for a stored text whose answer carries no tree (features/refs/display-reading.ts)",
 } as const;
 
 export type LazyPiece = keyof typeof lazyPieces;

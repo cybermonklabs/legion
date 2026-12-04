@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `GET /api/v1/reference-targets` and `GET /api/v2/reference-targets` give a caller that sends
+  `Dispatch-Trees: 1` a `name_tree` on each member naming an ask, a comment or a message that is
+  not gone: the display tree of the member's `name`, read in the mode its item is read in, an
+  ask's question in the latest mode and a comment's or a message's body in the body mode, so the
+  dashboard draws a post's name from the server's tree rather than parsing it. A member of any
+  other kind, a gone member and a deleted post's member, named `""`, carry none. The ETag of
+  either read hashes the tree, so a read with the header and one without it never share a tag.
+time: 2026-12-04T07:35:39Z
+custom:
+    Issue: INFRA-7678

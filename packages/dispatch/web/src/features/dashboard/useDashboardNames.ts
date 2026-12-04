@@ -2,9 +2,10 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
 
 import { referenceTargetsQuery } from "../../api/queries";
-import type { IssueDetails } from "../../api/types";
+import type { DisplayTree, IssueDetails } from "../../api/types";
 import { addAskedReference, citedReferences } from "../issue-page/row-references";
 import { chipNaming, NO_TARGET_NAMING, treeContext } from "../issue-page/target-naming";
+import { useStoredTextReader } from "../refs/display-reading";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
 
@@ -29,6 +30,9 @@ export interface DashboardNames {
    *  (`PublishedReferenceNames`), so a text drawn in the commit that publishes a reference waits
    *  on this read for it and reads it no other way. */
   readonly published: PublishedReferences;
+  /** The server's display tree of `reference`'s block excerpt (`treeContext`'s `treeOf`), or
+   *  undefined until the read answers with one. */
+  readonly treeOf: (reference: string) => DisplayTree | undefined;
 }
 
 const NO_REFERENCES: readonly string[] = [];
@@ -72,12 +76,16 @@ export function useDashboardNames(
     placeholderData: keepPreviousData,
   }).data?.targets;
   // Each answered target named by its chip, as the page names it (`targetNaming`), with the
-  // status the read answered for each issue, from the one context the excerpts are read from too.
+  // status the read answered for each issue, from the one context the excerpts are read from too;
+  // read again once the stored-text reader lands or fails, which reads the question of an ask the
+  // read sent no tree of (`treeContext`'s `chipOf`).
+  const textReader = useStoredTextReader();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `textReader` is the trigger: `chipOf` reads through the stored-text reader it names.
   const naming = useMemo(() => {
     if (issue === undefined || targets === undefined) return undefined;
     const context = treeContext({ issue, targets });
     return { context, names: chipNaming(targets.map((target) => context.chipOf(target.ref))) };
-  }, [issue, targets]);
+  }, [issue, targets, textReader]);
   const published = useMemo(
     (): PublishedReferences => ({ ...(naming?.names ?? NO_TARGET_NAMING), asked: new Set(cited) }),
     [cited, naming]
@@ -87,6 +95,7 @@ export function useDashboardNames(
     () => ({
       excerptOf: (reference: string) => naming?.context.excerptOf(reference) ?? "",
       published,
+      treeOf: (reference: string) => naming?.context.treeOf(reference),
     }),
     [naming, published]
   );

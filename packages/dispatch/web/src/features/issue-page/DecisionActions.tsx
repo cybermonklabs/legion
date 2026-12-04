@@ -41,6 +41,7 @@ import {
 } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
+import { useStoredTextReader } from "../refs/display-reading";
 import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { type TextSource, textSourceOf } from "../refs/text-references";
@@ -203,9 +204,13 @@ function DecisionControls({
     else drafts?.delete(decision.ref);
   };
   // Read once per answer of the decisions read, which is when the decision is a new object: the
-  // block a Change is anchored to, and its words, which the write anchors to.
-  const block = useMemo(() => anchorBlock(decision), [decision]);
-  const quote = useMemo(() => anchorQuote(decision), [decision]);
+  // block a Change is anchored to, and its words, which the write anchors to; and read again once
+  // the stored-text reader lands or fails, where the read sent no reading of the decision's words.
+  const textReader = useStoredTextReader();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `textReader` is the trigger: `anchorBlock` reads through the stored-text reader it names.
+  const block = useMemo(() => anchorBlock(decision), [decision, textReader]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `textReader` is the trigger: `anchorQuote` reads through the stored-text reader it names.
+  const quote = useMemo(() => anchorQuote(decision), [decision, textReader]);
   const source = useMemo(
     () => textSourceOf("artifact", documentId, issueKey),
     [documentId, issueKey]

@@ -41,6 +41,7 @@ import { pageFocusedRow } from "../../../theme/classes";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
+import { loadStoredTextReader } from "../../refs/display-reading";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
   type PublishedReferences,
@@ -183,8 +184,13 @@ function resultsOf(checks: readonly CheckBlock[]): IssueCheckResults {
   return { checks: [...checks], issue: KEY, verification_artifact_id: "" };
 }
 
+// The body draws through the shared renderer, whose Markdown engine loads lazily, and reads a
+// quote, a question and a group's heading where a node carries no reading of them by the
+// stored-text reader, which loads lazily too; the rows run in random order, so the file loads
+// both before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadStoredTextReader();
 });
 
 /** The body over `tree`, as the Spec view's slot draws it, under the reads the page's tree fills

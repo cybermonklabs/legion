@@ -1,0 +1,61 @@
+{
+  "type": "event",
+  "sub": "events-1",
+  "id": "16",
+  "event": {
+    "id": 16,
+    "issue_key": "CORE-1",
+    "artifact_id": null,
+    "project": "CORE",
+    "seq": 11,
+    "type": "comment.created",
+    "actor": { "kind": "user", "id": "alice", "proven": true },
+    "notify": true,
+    "created_at": "2026-12-04T10:34:27.660225Z",
+    "payload": {
+      "id": "fb3673c9-bbe2-4450-82b5-268e9f6ce969",
+      "body": "A **live** comment.",
+      "turn": null,
+      "anchor": null,
+      "ask_id": null,
+      "author": { "id": "alice", "kind": "user", "proven": true },
+      "answers": null,
+      "mentions": [],
+      "reply_to": null,
+      "resolved": false,
+      "edited_at": null,
+      "issue_key": "CORE-1",
+      "created_at": "2026-12-04T10:34:27.661064Z",
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "suggestion": null,
+      "artifact_id": null,
+      "reply_block": null,
+      "resolved_at": null,
+      "resolved_by": null,
+      "artifact_name": "",
+      "thread_logins": ["alice"],
+      "suppress_route": false
+    },
+    "trees": {
+      "payload.body": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "A " },
+              {
+                "type": "text",
+                "text": "live",
+                "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+              },
+              { "type": "text", "text": " comment." }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

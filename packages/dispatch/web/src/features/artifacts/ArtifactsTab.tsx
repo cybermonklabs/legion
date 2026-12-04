@@ -208,8 +208,8 @@ function NodeName({
  *  (`nameSource`) - is drawn as its plain-text projection, the reading list's
  *  `artifacts-reference-name`: a link's words hold no markup, so the formatting goes and a
  *  reference in the name reads as its target's name, never its address. It is read from the tree
- *  the server sent of it, and from a parse of the name where a Dispatch from before `name_tree`
- *  sent none. The words are the whole name, as the server cut it, and none until the projection
+ *  the server sent of it, with `features/refs/display-reading.ts` handling any missing-tree
+ *  fallback. The words are the whole name, as the server cut it, and none until the projection
  *  has answered, which is one pre-paint commit on a page whose engine is loaded. Any other name -
  *  a document's name, an issue's title, a component's - is drawn as the characters it is, as the
  *  reference graph's excerpts draw those (`api/display_trees.go`'s `graphExcerptRead`), so a

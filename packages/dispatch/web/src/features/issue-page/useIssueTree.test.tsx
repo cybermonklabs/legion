@@ -22,6 +22,7 @@ import type {
   IssueDetails,
   ReferenceTarget,
 } from "../../api/types";
+import { loadStoredTextReader } from "../refs/display-reading";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { CitedPost } from "../refs/post-citation";
 import type { PostDeletion } from "../refs/post-marks";
@@ -45,10 +46,12 @@ function useKnownReferenceName(reference: string): string | undefined {
   return useKnownReferences().names.get(reference);
 }
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and read a
+// node's stored text where it carries no reading of it by the stored-text reader, which loads
+// lazily too; the rows run in random order, so the file loads both before its first row.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadStoredTextReader();
 });
 
 // A row that pins the clock (`setSystemTime`) and is ended by the command's guard never reaches
@@ -512,9 +515,9 @@ test("The names are read in one batched request, after every other read has answ
         out.resolve();
         await out.promise;
       });
-      // The read sends no reading of the task, so the name the page publishes for it is the
-      // page's word for its kind, as a chip naming it draws (`targetNaming`).
-      await waitFor(() => expect(view.result.current.name).toBe(NODE_TYPE_NAMES.plan_task));
+      // The read sends no tree of the task, so the missing-tree fallback reads the block's own
+      // words from its stored excerpt, as the tree would draw them (`targetNaming`).
+      await waitFor(() => expect(view.result.current.name).toBe(TASK_WORDS));
       expect(asked, `one names read after the ${read} read answers`).toHaveLength(1);
       expect(asked[0]).toContain(TASK_REF);
       expect(asked[0]).toContain(cited);
@@ -611,9 +614,10 @@ test("the page publishes an ambiguous reference a comment cites as ambiguous, a 
       { wrapper }
     );
     await waitFor(() => expect([...view.result.current.ambiguous]).toEqual([ambiguous]));
-    // The read has answered and its names are published with the set: the task's among them,
-    // and none for the ambiguous reference or the gone one.
-    expect(view.result.current.task).toBe(NODE_TYPE_NAMES.plan_task);
+    // The read has answered and its names are published with the set: the task's words among them
+    // (the missing-tree fallback reads the block's own words from its stored excerpt, as the tree
+    // would draw them), and none for the ambiguous reference or the gone one.
+    expect(view.result.current.task).toBe(TASK_WORDS);
     expect(view.result.current.names).toEqual([undefined, undefined]);
     view.unmount();
   } finally {
@@ -663,8 +667,10 @@ test("the page publishes an edited post a comment cites by its words, among the 
     );
     await waitFor(() => expect([...view.result.current.edited]).toEqual([cited]));
     expect(view.result.current.name).toBe(`${KEY} · comment by alice`);
-    // A target nobody edited is published by its name and left out of the set.
-    expect(view.result.current.task).toBe(NODE_TYPE_NAMES.plan_task);
+    // A target nobody edited is published by its name - the missing-tree fallback reads the
+    // block's own words from its stored excerpt, as the tree would draw them - and left out of the
+    // set.
+    expect(view.result.current.task).toBe(TASK_WORDS);
     view.unmount();
   } finally {
     for (const stub of stubs) stub.mockRestore();
@@ -715,8 +721,10 @@ test("the page publishes a deleted post a comment cites by its deleted line, amo
     );
     await waitFor(() => expect([...view.result.current.deleted]).toEqual([[cited, deletion]]));
     expect(view.result.current.name).toBe(`${KEY} · comment by bob · Deleted by alice`);
-    // A target nobody deleted is published by its name and left out of the map.
-    expect(view.result.current.task).toBe(NODE_TYPE_NAMES.plan_task);
+    // A target nobody deleted is published by its name - the missing-tree fallback reads the
+    // block's own words from its stored excerpt, as the tree would draw them - and left out of the
+    // map.
+    expect(view.result.current.task).toBe(TASK_WORDS);
     view.unmount();
   } finally {
     for (const stub of stubs) stub.mockRestore();
@@ -1596,8 +1604,9 @@ test("what a declined ask's note cites is asked for in the one names read", asyn
 // The batched read names a typed block by its stored excerpt, which opens on the block's
 // directive line. Every surface that reads the page's published names draws the name as it is,
 // so the page publishes the name a chip naming the block is cut from (`targetNaming`): the first
-// block of the server's reading where the read sends one, whole, and the page's word for the
-// block's kind where it sends none - never the directive line.
+// block of the server's reading where the read sends one, whole, and where it sends none the
+// missing-tree fallback reads the block's own words from its stored excerpt with its directive
+// left out, as the tree would draw them - never the directive line.
 test("A published name of a typed block is never its directive line", async () => {
   const opener = `:::plan_task{#t1 serves="dispatch://${KEY}/spec#b-r1"}`;
   const reading: DisplayTree = {
@@ -1611,7 +1620,7 @@ test("A published name of a typed block is never its directive line", async () =
   };
   for (const [sent, answer, published] of [
     ["a reading", { name: `${opener}\n**${TASK_WORDS}**\n:::`, text_tree: reading }, TASK_WORDS],
-    ["no reading", { name: `${opener}\n${TASK_WORDS}\n:::` }, NODE_TYPE_NAMES.plan_task],
+    ["no reading", { name: `${opener}\n${TASK_WORDS}\n:::` }, TASK_WORDS],
   ] as const) {
     const stubs = stubTreeReads(async (refs) => ({
       targets: namedTargets(refs).targets.map((target) =>

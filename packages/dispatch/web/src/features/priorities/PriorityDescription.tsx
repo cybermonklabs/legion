@@ -13,6 +13,7 @@ import { DocumentReferences, useReferenceClick } from "../doc/document-reference
 import { createDoc, type EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { compiledBlockSchema } from "../doc/schema";
+import { storedTextChoice } from "../refs/display-reading";
 import { watchPicturePath } from "../refs/reference-target";
 import {
   answered,
@@ -126,11 +127,12 @@ function save(held: Held, send: Latest["send"]): void {
   if (markdown !== held.base) write(held, send, markdown);
 }
 
-/** Draws a text in the editor: from the tree the server read it into where one is given
- *  (`tree`), which the editor builds with no parser of its own, and from its markdown where none
- *  is. Throws as `setMarkdown` does, in an editor that takes edits, for a text holding what this
- *  editor may not create yet, and as `setDocumentJSON` does for a tree holding a node or a mark
- *  type this editor has no schema for: a tree is never held to what the editor may create. */
+/** Draws a text in the editor: from the tree chosen for it (`tree`, decided in the read case by
+ *  `features/refs/display-reading.ts`'s `storedTextChoice`), which the editor builds with no
+ *  parser of its own, and from its markdown where none is. Throws as `setMarkdown` does, in an
+ *  editor that takes edits, for a text holding what this editor may not create yet, and as
+ *  `setDocumentJSON` does for a tree holding a node or a mark type this editor has no schema for:
+ *  a tree is never held to what the editor may create. */
 function draw(held: Held, markdown: string, tree: DisplayTree | undefined): void {
   if (tree === undefined) held.handle.setMarkdown(markdown);
   else held.handle.setDocumentJSON(tree as DocumentJSON);
@@ -257,22 +259,21 @@ function rest(held: Held, latest: Latest, fail: (failure: Failure) => void): voi
  * every attribute the server owns its default, and a block Dispatch's parser refuses is no block
  * of the text in it. So it does where the server says its parser takes the description whole
  * (`descriptionTreeExact`), which says nothing more of the tree, and where the answer carries no
- * word on that: the answer of a pod of the build before this one during a rolling deploy, whose
- * tree a writer's editor took in as markdown before, as it does still, while a reader who may not
+ * word on that: a writer's editor takes the description in as markdown while a reader who may not
  * write keeps the tree. Where the server says its parser does not take the description whole - a
  * block it refuses, or a description past its bounds, read as text no write stores - everyone,
  * a writer too, reads the tree read-only, with a line under it that says Dispatch cannot read the
  * description as markdown, so no browser parses it and nothing is ever written from that reading.
- * An answer that carries no tree at all is taken in as its markdown, by every reader, and so is a
- * text of the reader's own the server has not stored (one put back from beside the editor,
- * `putBack`).
+ * In the read case, `features/refs/display-reading.ts` (`storedTextChoice`) decides between the
+ * tree and the markdown when no valid tree is present; a text of the reader's own the server has
+ * not stored (one put back from beside the editor, `putBack`) is always taken in as its markdown.
  *
  * An editor already drawn moves between the markdown and the reading as the server's word on its
- * text changes - pods of two builds answer in turn during a rolling deploy - and as the reader
- * comes to write it or stops: to the markdown once the reader writes in it, so no keystroke
- * reaches a reading, and to the reading once they do not, so every reader of a text the server's
- * parser does not take whole is shown the server's reading. A writer's editor moves once they are
- * settled (`follow`): with a write of theirs out, its answer would come back to a reading drawn
+ * text changes and as the reader comes to write it or stops: to the markdown once the reader
+ * writes in it, so no keystroke reaches a reading, and to the reading once they do not, so every
+ * reader of a text the server's parser does not take whole is shown the server's reading. A
+ * writer's editor moves once they are settled (`follow`): with a write of theirs out, its answer
+ * would come back to a reading drawn
  * over the markdown it was written from, and a reading would draw over typing not yet written.
  * So the typing is written, as typed, and the editor moves once the answer is in, or once the page
  * says the write ended without landing (`onSave`'s answer), when no answer is coming. An editor
@@ -302,8 +303,8 @@ export function PriorityDescription({
   /** Whether the server's parser takes `description` whole (the priority's
    *  `description_tree_exact`), so a writer's editor may take its markdown in. It says nothing
    *  more of `descriptionTree`, which gives every attribute the server owns its default either
-   *  way. It stands exactly where the tree does, except in the answer of a pod of the build
-   *  before this one, which sends a tree and no word on it. */
+   *  way. When absent beside a tree, a writer still edits the markdown while a read-only view
+   *  draws the tree through `features/refs/display-reading.ts`. */
   descriptionTreeExact: boolean | undefined;
   /** The reader's texts kept beside the editor, where the page holds them rather than the
    *  editor - in the write store (`usePriorityWrites`): `onKeptChange` hears each change of
@@ -343,7 +344,9 @@ export function PriorityDescription({
   const writes = canWrite && !unreadable;
   // The tree the editor draws the server's text from (`draw`): none for an editor the reader
   // writes in, which takes its markdown in, and the server's reading for every other.
-  const reading = writes ? undefined : descriptionTree;
+  const readingChoice = writes ? undefined : storedTextChoice(description, descriptionTree);
+  const reading =
+    readingChoice !== undefined && "tree" in readingChoice ? readingChoice.tree : undefined;
   // Whether the editor takes the text in as its markdown rather than as a reading, which an
   // editor drawn already comes to follow (the effects below).
   const fromMarkdown = reading === undefined;

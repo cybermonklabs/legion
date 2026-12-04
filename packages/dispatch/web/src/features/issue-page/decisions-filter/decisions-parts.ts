@@ -10,7 +10,7 @@ import { blockFragment } from "../../refs/block-reference";
 import { buildIssuePath } from "../../refs/page-routes";
 import { parseNodeReference } from "../../refs/routes";
 import type { TextSource } from "../../refs/text-references";
-import { type ChangeComment, inReviewList } from "../decision-review";
+import { type ChangeComment, type DecisionChanges, inReviewList } from "../decision-review";
 import { presetPath } from "../issue-address";
 import { type ParentLine, parentLineOf, type TreeAsk, type TreeNode } from "../issue-tree";
 import { type DecisionState, isReader } from "../page-words";
@@ -224,8 +224,9 @@ export function conversationPath(node: Pick<TreeNode, "reference">): string | un
  * names. `nodeIdOf` is how this issue addresses a node (`tree-drafts.ts`'s `treeContext`), so
  * a tie resolves to the node it names however its address is written. `changes` is the change
  * a person asked of each decision, by the decision's address (`decisionChanges`), with the
- * server's reading of its body where the comments read sent one, and `reader` who is reading,
- * which is what tells their own decisions from other people's.
+ * server's reading of its body where the comments read sent one, beside the decisions whose
+ * changes cannot be told yet, and `reader` who is reading, which is what tells their own
+ * decisions from other people's.
  */
 export function decisionsParts({
   asks,
@@ -239,7 +240,7 @@ export function decisionsParts({
 }: {
   /** The issue's asks, for how each closed one was closed. */
   readonly asks: readonly DecisionsAsk[] | undefined;
-  readonly changes?: ReadonlyMap<string, ChangeComment & Pick<CommentWithTrees, "body_tree">>;
+  readonly changes?: DecisionChanges<ChangeComment & Pick<CommentWithTrees, "body_tree">>;
   readonly decisions: IssueDecisions | undefined;
   /** The issue's key, which a change's address in the conversation is built with. */
   readonly issueKey: string;
@@ -340,8 +341,11 @@ export function decisionsParts({
       continue;
     }
     if (isReading(row, answered)) continue;
+    // A decision whose words the stored-text reader has not read yet is in no part until the
+    // parts are read again: whether it waits for review or a Change answered it is not known.
+    if (changes?.unread.has(row.ref) === true) continue;
     const shapes = shapesOf(row, nodeIdOf, placed);
-    const asked = row.replaced ? undefined : changes?.get(row.ref);
+    const asked = row.replaced ? undefined : changes?.changes.get(row.ref);
     const standing = standingOf(row, asked !== undefined);
     const keptBy: Actor | undefined =
       standing !== "kept" || row.kept === null ? undefined : { id: row.kept.kept_by, kind: "user" };

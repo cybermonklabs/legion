@@ -7,6 +7,7 @@ import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
+import { storedTextChoice } from "../refs/display-reading";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { watchPicturePath } from "../refs/reference-target";
 import type { DocumentOwner } from "../refs/routes";
@@ -85,16 +86,10 @@ export function VersionView({
   const login = useQuery(whoAmIQuery()).data?.login;
   const queryClient = useQueryClient();
   // The server's reading of this version's text, in its version mode: what the editor draws,
-  // with no parse of its own. `DisplayTree` is the same JSON `DocumentJSON` describes - one
-  // ProseMirror node - typed openly because a response carries whatever the server's schema
-  // wrote.
-  const tree = (isText(versionQuery.data) ? versionQuery.data.markdown_tree : undefined) as
-    | DocumentJSON
-    | undefined;
-  // The version's own markdown, which draws it where no reading arrived: a pod of the build
-  // before this one answers a version without one for the length of a rollout, and a stored
-  // text with no tree is parsed rather than refused, as every other view of this change does
-  // (`MarkdownBody`, `DecisionsPanel`). Telling a reader the version could not be loaded, where
+  // with no parse of its own.
+  const tree = isText(versionQuery.data) ? versionQuery.data.markdown_tree : undefined;
+  // The version's own markdown, which draws it where no reading arrived: a stored text with no
+  // tree is parsed rather than refused. Telling a reader the version could not be loaded, where
   // the document is right there in the answer, is the one reading this view must not make.
   const markdown = isText(versionQuery.data) ? versionQuery.data.markdown : undefined;
   // Where a `#id` in this version's text resolves: the document it is a version of, whose
@@ -177,17 +172,24 @@ export function VersionView({
       // way, and is told the range is gone only where the text really no longer holds it. That
       // reading is read back for a highlight alone: a version nobody deep-linked into is drawn
       // already, and serializing the whole document again would buy nothing.
-      if (tree === undefined) {
-        editor.setMarkdown(markdown);
+      const choice = storedTextChoice(markdown, tree);
+      // `DisplayTree` is the same JSON `DocumentJSON` describes - one ProseMirror node - typed
+      // openly because a response carries whatever the server's schema wrote.
+      const chosenTree = "tree" in choice ? (choice.tree as DocumentJSON) : undefined;
+      if ("markdown" in choice) {
+        editor.setMarkdown(choice.markdown);
       }
       const embedded =
         highlighted === undefined
           ? undefined
-          : embedHighlight(tree ?? (editor.view.state.doc.toJSON() as DocumentJSON), highlighted);
+          : embedHighlight(
+              chosenTree ?? (editor.view.state.doc.toJSON() as DocumentJSON),
+              highlighted
+            );
       if (embedded !== undefined) {
         editor.setDocumentJSON(embedded);
-      } else if (tree !== undefined) {
-        editor.setDocumentJSON(tree);
+      } else if (chosenTree !== undefined) {
+        editor.setDocumentJSON(chosenTree);
       }
       // The editor's root is hidden from the moment it is created until this
       // (`@legion/proof-editor`'s `reveal`), so a version is drawn once, with its text in it,

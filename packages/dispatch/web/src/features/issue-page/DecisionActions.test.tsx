@@ -23,6 +23,8 @@ import {
   pageMutedText,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { anchorBlock, anchorQuote } from "../decision-card/change-anchor";
+import { forgetStoredTextReader, loadStoredTextReader } from "../refs/display-reading";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { writesOf } from "../writes/write-store";
@@ -563,8 +565,12 @@ test("a Change whose document read fails names no place, and its refusal keeps t
   }
 });
 
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and a decision
+// the read sent no reading of is read by the stored-text reader, which loads lazily too; the rows
+// run in random order, so the file loads both before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadStoredTextReader();
 });
 
 /** The quote the Change form offers for the one decision `fields` describe, which waits for
@@ -605,6 +611,49 @@ test("the quote of a first block with a hard break holds one space between its l
 test("a decision whose answer carried no reading quotes its first paragraph's markdown", async () => {
   const text = "## Keep a log\n\nA log is enough.\n\nUnsure: the index may be slow.";
   expect(await quoteOf({ text, text_tree: undefined })).toBe("A log is enough.");
+});
+
+// R7: a decision the read sent no reading of is read by the stored-text reader, which loads
+// lazily, and the Change is anchored to the words of its first block below its heading. Until
+// the reader has loaded those words are not read yet, so the node offers no Change, which would
+// send a quote nobody read; Keep, which sends none, stands meanwhile.
+test("a decision with no reading shows no Change until the stored-text reader has loaded", async () => {
+  forgetStoredTextReader();
+  const { unmount } = renderActions();
+  try {
+    expect(screen.getByRole("button", { name: CONTROL_LABELS.keep_decision })).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: CONTROL_LABELS.change_decision }),
+      "a Change was offered before the decision's words were read"
+    ).toBeNull();
+    expect(
+      await screen.findByRole("button", { name: CONTROL_LABELS.change_decision })
+    ).toBeTruthy();
+  } finally {
+    unmount();
+    await loadStoredTextReader();
+  }
+});
+
+// S14c: after the stored-text reader's load failed, a decision the read sent no reading of has
+// no words to anchor a Change on, and is never read from its characters: a text that is all
+// heading would read as one paragraph of `## Heading`, and a Change would quote markdown the
+// document's own text holds nowhere.
+test("a decision with no reading offers no Change after the stored-text reader failed to load", async () => {
+  forgetStoredTextReader();
+  await loadStoredTextReader(() => Promise.reject(new Error("the reader's chunk failed")));
+  const heading: Decision = { ...decision, text: "## Heading" };
+  const { unmount } = renderActions({ ...read, decisions: [heading] });
+  try {
+    expect(anchorQuote(heading)).toBeUndefined();
+    expect(anchorBlock(heading)).toBeUndefined();
+    expect(screen.getByRole("button", { name: CONTROL_LABELS.keep_decision })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: CONTROL_LABELS.change_decision })).toBeNull();
+  } finally {
+    unmount();
+    forgetStoredTextReader();
+    await loadStoredTextReader();
+  }
 });
 
 // R6, R8 and the reading list's `decision-change-quote`: the Change quotes the words it is

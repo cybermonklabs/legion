@@ -32,6 +32,7 @@ import {
 } from "./harness-processes";
 import { withIssuePage } from "./issue-page-option";
 import { sql } from "./psql";
+import { serveWithoutDisplayTrees } from "./strip-trees";
 import { type Browser, expect, type Locator, type Page, type Request, test } from "./test";
 import { type LazyPiece, lazyPieces, type WalkRoutePath, walkRoutes } from "./two-builds-routes";
 import { signIn } from "./users";
@@ -545,8 +546,9 @@ function visits(seed: Seeded): readonly Visit[] {
     { route: "*", shows: (page) => [heading(page, "Page not found")], url: "/no-such-page" },
     {
       // Only a reader with the new issue page turned on loads its chunk (`IssueOutlinePage`), so
-      // no visit above loads it. This visit is last because the init script stays on the walk's
-      // one context: an issue visit after it would draw the new page rather than today's.
+      // no visit above loads it. This visit and the next are last because what each prepares
+      // stays for the rest of the walk: this init script stays on the walk's one context, and an
+      // issue visit after it would draw the new page rather than today's.
       prepare: (page) => withIssuePage(page.context(), "alice"),
       route: "/issues/:key/*",
       shows: (page) => [
@@ -555,6 +557,25 @@ function visits(seed: Seeded): readonly Visit[] {
           .getByRole("heading", { exact: true, level: 1, name: shown.issue }),
       ],
       url: issue,
+    },
+    {
+      // The stored-text reader's chunk loads only for a stored text whose answer carries no tree
+      // (features/refs/display-reading.ts), and the server sends every tree, so this visit's
+      // reads are served as a pod of a build that sends none answers them, every tree taken out
+      // (`serveWithoutDisplayTrees`), live socket included. The comment's line in Contents is the
+      // reader's: its words are drawn only once that chunk, from the build that did not serve
+      // this page, has read the comment. The line is cut to the pane's width, so the landmark
+      // waits for its first words. The routes stay on the page, so this visit is the last.
+      loads: ["stored-reader"],
+      prepare: (page) => serveWithoutDisplayTrees(page),
+      route: "/issues/:key/*",
+      shows: (page) => [
+        page
+          .getByTestId("issue-contents")
+          .locator("[data-contents-line]")
+          .filter({ hasText: shown.comment.split(" ").slice(0, 3).join(" ") }),
+      ],
+      url: `${issue}/conversation?issue_page=new`,
     },
   ];
 }

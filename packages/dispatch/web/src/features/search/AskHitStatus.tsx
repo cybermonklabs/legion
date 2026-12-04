@@ -70,10 +70,8 @@ export function AskHitStatus({
                 {(answer.selected ?? []).map((label, index) => (
                   <Fragment key={label}>
                     {index === 0 ? null : ", "}
-                    {/* Each label is drawn from its own tree, beside it at the same index. Only
-                        a server older than `selected_trees` answers a label with no tree, and
-                        the renderer then parses it, as it parses every stored text of that
-                        server's answers. */}
+                    {/* Each label is drawn from its own tree, beside it at the same index;
+                        `features/refs/display-reading.ts` handles any missing-tree fallback. */}
                     <MarkdownBody
                       markdown={label}
                       source={source}
