@@ -21,7 +21,9 @@ body: |-
     `waits_for` and `waiting` carry it; a move back carries the failing checks in `failing`. With no
     state events, every tested issue stays in `testing`. The setting `TestingLeavesCI` (wired off)
     would leave out the checks a CI job runs. The reviewer's task no longer names `Tester's
-    verdict:`, and a `phase-finished` notice no longer carries `verdict`. A restart of the tester
+    verdict:`, and a `phase-finished` notice no longer carries `verdict`. A step of a role that the
+    deployment defines keeps its pass or fail on its phases row, and its `phase-finished` notice
+    names it as `step_verdict`. A restart of the tester
     clears its earlier completion. A `check.state_changed` whose `ci_case` this release does not know
     is held with that case, and a state of it with no result waits as one whose CI job has not ended;
     one whose state word this release does not know is refused, its serial counts toward no fence,

@@ -2035,3 +2035,36 @@ func TestDecodeNoticeDropsTheVerdictAndRefusesAnUnknownKey(t *testing.T) {
 		t.Fatalf("DecodeNotice of a notice with a key no release wrote = %+v, %v; want it refused naming the key", got, err)
 	}
 }
+
+// A step_verdict belongs to the phase-finished notice of a step of a role the deployment defines,
+// and names pass or fail there. The outbox takes it on such a notice, queued or read back, and
+// refuses it on any other notice, the tester's included, so a tester's verdict cannot come back
+// under the new key.
+func TestOnlyADeploymentStepsNoticeCarriesAStepVerdict(t *testing.T) {
+	at := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	taken := Notice{Kind: "phase-finished", Role: "checker", Phase: phase.Step, Summary: "All clear.", StepVerdict: "pass"}
+	row, err := NewOutboxRow("LEG-1", taken, at)
+	must(t, err)
+	if decoded, err := DecodeOutboxPayload(OutboxRow{ID: 90, Kind: OutboxKindNotice, Payload: row.Payload}); err != nil || !reflect.DeepEqual(decoded, taken) {
+		t.Fatalf("DecodeOutboxPayload of a deployment step's notice = %+v, %v; want %+v", decoded, err, taken)
+	}
+	const reason = "only a deployment role's phase-finished notice of step carries step_verdict pass or fail"
+	for _, tc := range []struct {
+		name   string
+		notice Notice
+	}{
+		{name: "the tester's notice", notice: Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, StepVerdict: "pass"}},
+		{name: "a built-in role's notice of step", notice: Notice{Kind: "phase-finished", Role: claim.RoleReviewer, Phase: phase.Step, StepVerdict: "pass"}},
+		{name: "a deployment role's notice of another kind", notice: Notice{Kind: "held", Role: "checker", Phase: phase.Step, StepVerdict: "fail"}},
+		{name: "a word that is neither pass nor fail", notice: Notice{Kind: "phase-finished", Role: "checker", Phase: phase.Step, StepVerdict: "pending"}},
+	} {
+		if _, err := NewOutboxRow("LEG-1", tc.notice, at); err == nil || !strings.Contains(err.Error(), reason) {
+			t.Errorf("NewOutboxRow of %s with step_verdict %q = %v, want a refusal naming %q", tc.name, tc.notice.StepVerdict, err, reason)
+		}
+		payload, err := json.Marshal(tc.notice)
+		must(t, err)
+		if _, err := DecodeOutboxPayload(OutboxRow{ID: 91, Kind: OutboxKindNotice, Payload: payload}); err == nil || !strings.Contains(err.Error(), reason) {
+			t.Errorf("DecodeOutboxPayload of %s with step_verdict %q = %v, want a refusal naming %q", tc.name, tc.notice.StepVerdict, err, reason)
+		}
+	}
+}
