@@ -6,7 +6,6 @@ import {
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 
-import { realClock } from "../__tests__/fake-clock";
 import { mockFirstScreen } from "../__tests__/first-screen-timing";
 import { nextFrame } from "../__tests__/frames";
 import { createApiClient } from "../api/client";
