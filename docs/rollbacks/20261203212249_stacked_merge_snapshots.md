@@ -11,6 +11,7 @@ Where a clear already deleted the base issue's `pull_requests` row, the store no
 Run the way back below at the rollback, with every project's daemon on that database stopped.
 On a database that recorded a migration above this one, first run the way back of each such migration, newest first, as that migration's own rollback section gives it.
 Run this one after them, before the way back of [the release that reads the tree's run](20261203194037_tree_run.md#rolling-back-the-release-that-reads-the-trees-run) and before the way back of every migration below it, since the ways back of a rollback run newest first.
+A rollback to a release that holds `20261201223437_done_by_checks`, such as legion-v26.92.0, runs after this one the way back of the release that reads the tree's run and then only block A of [the release that closes an issue when its checks pass](../kubernetes.md#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass), for each project, and no other way back, as that section says.
 Run it with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
 It is one transaction, and each of its statements runs again with no error.
 
