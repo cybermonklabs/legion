@@ -283,9 +283,9 @@ const checkedBucket = "seed-issue-shape"
 
 // checkTheCounts seeds the checked list and the one-object shape into a database of the test's
 // own, with a file store of its own, and holds each count the seed reads back to what the shapes
-// imply (wantCounts, artifactMismatches, checkTheArtifactReadBack). Then it reads the checked list
-// back through Dispatch's own routes, on a server over the same database and file store
-// (checkTheReads).
+// imply (wantCounts, artifactMismatches, checkTheArtifactReadBack), checks that the seed left no
+// block index owed but the text targets' (checkTheBlockIndex), and reads the checked list back
+// through Dispatch's own routes, on a server over the same database and file store (checkTheReads).
 func checkTheCounts(t *testing.T) {
 	database := storetest.Open(t)
 	filestest.ServeS3(t, checkedBucket)
@@ -326,6 +326,7 @@ func checkTheCounts(t *testing.T) {
 		t.Errorf("PRJA-1/doc-2 holds %d versions over %d s, want 3 over 2 s", versions, spread)
 	}
 	t.Logf("the seed of the checked shapes reads back %+v", report)
+	checkTheBlockIndex(t, database, shapes, report.Written.Indexed)
 	checkTheArtifactReadBack(t, database, shapes)
 	checkTheReads(t, newReadServer(t, database, fileStore), database)
 }

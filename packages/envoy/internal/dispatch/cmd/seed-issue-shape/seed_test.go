@@ -25,8 +25,10 @@
 // The SQL seed writes each version of a document a shape marks as a text target but its newest:
 // the run writes that newest through the stack's API (loadgen issue-reads-writes), which stores the
 // document's live state as an upload stores it, since the SQL seed writes no live state and a
-// text read of a document with none answers empty text. It writes no block index either; a
-// server started over the database indexes what it owes.
+// text read of a document with none answers empty text. It writes the block index of every other
+// document at its newest Markdown version (indexDocuments), as the server's block-index duty
+// would, so a server started over the database owes an index only for the text targets' documents,
+// whose upload indexes them.
 //
 // To seed a database, name it and the shape file:
 //
@@ -201,11 +203,12 @@ func servedObjects(shapes []Shape) int {
 // served objects, how long it took, each count read back of the issues of a file of at most
 // reportedIssues issue shapes, and every count read back that differs from the shapes.
 type Report struct {
-	Shapes     int           `json:"shapes"`
-	Written    written       `json:"written"`
-	Seconds    float64       `json:"seconds"`
-	Issues     []IssueCounts `json:"issues,omitempty"`
-	Mismatches []string      `json:"mismatches"`
+	Shapes       int           `json:"shapes"`
+	Written      written       `json:"written"`
+	Seconds      float64       `json:"seconds"`
+	IndexSeconds float64       `json:"index_seconds,omitempty"`
+	Issues       []IssueCounts `json:"issues,omitempty"`
+	Mismatches   []string      `json:"mismatches"`
 }
 
 // reportedIssues is the most issue shapes whose every count the report prints.
@@ -224,7 +227,7 @@ func seed(ctx context.Context, database *store.Store, fileStore files.Store, sha
 	if err := seeder.seed(ctx, shapes); err != nil {
 		return Report{}, err
 	}
-	report := Report{Shapes: len(shapes), Written: seeder.written, Mismatches: []string{}}
+	report := Report{Shapes: len(shapes), Written: seeder.written, IndexSeconds: seeder.indexTime.Seconds(), Mismatches: []string{}}
 	owned := newOwnedCounts(shapes)
 	issueShapes := 0
 	for _, shape := range shapes {

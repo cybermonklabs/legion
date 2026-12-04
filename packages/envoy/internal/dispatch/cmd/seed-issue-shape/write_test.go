@@ -37,6 +37,7 @@ type seeder struct {
 	broker        *events.Broker
 	now           time.Time
 	written       written
+	indexTime     time.Duration
 	issues        map[string]*seedIssue
 	placeholders  map[string]int
 	architectures map[string][2]int64
@@ -47,6 +48,7 @@ type written struct {
 	Issues      int   `json:"issues"`
 	Artifacts   int   `json:"artifacts"`
 	Versions    int   `json:"versions"`
+	Indexed     int   `json:"indexed_documents"`
 	Objects     int   `json:"served_objects"`
 	ObjectBytes int64 `json:"served_object_bytes"`
 	// UnmeasuredJSON counts the served JSON file versions the shapes give no gzip size for, whose
@@ -680,7 +682,8 @@ type writtenArtifact struct {
 // latest review names in reviewAsks), and the approval requests of the projects' documents
 // (writeApprovalRequests); then each one's versions (writeVersions) between its reviews, those
 // whose latest review the insert trigger must find no Markdown for first, the rest after
-// (writeReviews).
+// (writeReviews); then the block index of each document whose newest version the seed wrote
+// (indexDocuments).
 func (s *seeder) writeArtifacts(ctx context.Context, tx pgx.Tx, artifacts []Artifact, ownerKind, owner string, at time.Time,
 	asks func(written []writtenArtifact, reviewAsks map[string]string) error) error {
 	written, err := s.writeArtifactRows(ctx, tx, artifacts, ownerKind, owner, at)
@@ -702,7 +705,10 @@ func (s *seeder) writeArtifacts(ctx context.Context, tx pgx.Tx, artifacts []Arti
 	if err := s.writeVersions(ctx, tx, written); err != nil {
 		return err
 	}
-	return s.writeReviews(ctx, tx, written, reviewAsks, true)
+	if err := s.writeReviews(ctx, tx, written, reviewAsks, true); err != nil {
+		return err
+	}
+	return s.indexDocuments(ctx, tx, written)
 }
 
 // writeArtifactRows writes the row of each of artifacts, created at its created_at (at where it
