@@ -9,6 +9,7 @@ import type {
   PassStandsSubject,
 } from "@legion/contracts";
 import { actorText } from "../actor-text";
+import { ESCAPED, hex } from "../runner-log";
 import { leftOutAt, orLeftOut } from "./as-of";
 
 /** How many characters of a reading `--brief` keeps. R2 of the spec sets the number: a reader
@@ -16,21 +17,17 @@ import { leftOutAt, orLeftOut } from "./as-of";
  *  that stands at none of the compared commits, and the whole of every other one. */
 const BRIEF_READING_CHARACTERS = 200;
 
-/** Escapes, in one printed line, each control character (Cc: C0, DEL and C1), each format
- *  character (Cf: among them the bidirectional marks, embeddings, overrides and isolates, the
- *  zero-width characters, U+FEFF and the tag characters), the line and paragraph separators (Zl,
- *  Zp) and each lone surrogate (Cs), the class `runner-log.ts` escapes: `\n` as `\n`, a point of
- *  the basic plane as `\uXXXX` and one past it as `\u{X…}`. `formatCheckResults` runs it over each
- *  line it assembles and the issue key it names, `formatNoVerificationDocument` over the issue key
- *  it names, and the fixed wording holds no such character, so no stored field can start a line,
- *  emit terminal escapes, or hide or reorder how the rest of its line shows. */
+/** Escapes, in one printed line, each character `printable` escapes (`ESCAPED`: the control,
+ *  format and separator characters and each lone surrogate): `\n` as `\n`, a point of the basic
+ *  plane as `\uXXXX` and one past it as `\u{X…}`. `formatCheckResults` runs it over each line it
+ *  assembles and the issue key it names, and `formatNoVerificationDocument` over the issue key it
+ *  names, so no stored field starts a line, emits terminal escapes, reorders how its line shows,
+ *  or holds a control, format or separator character a reader cannot see. */
 function escapeLineText(text: string): string {
-  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, (character) => {
+  return text.replace(ESCAPED, (character) => {
     if (character === "\n") return "\\n";
     const point = character.codePointAt(0) ?? 0;
-    return point > 0xffff
-      ? `\\u{${point.toString(16)}}`
-      : `\\u${point.toString(16).padStart(4, "0")}`;
+    return point > 0xffff ? `\\u{${point.toString(16)}}` : `\\u${hex(point, 4)}`;
   });
 }
 
@@ -256,9 +253,11 @@ function readingLines(result: CheckResult, brief: boolean, indent = "    "): str
   const observed = result.observed;
   if (observed === "") return [`${indent}The role recorded no reading.`];
   const cut = brief && result.commit_stands?.answer !== "at_basis";
-  if (cut && observed.length > BRIEF_READING_CHARACTERS) {
+  // A cut by code point, so no character is cut in two and printed as a lone surrogate.
+  const points = Array.from(observed);
+  if (cut && points.length > BRIEF_READING_CHARACTERS) {
     return [
-      `${indent}Reading: ${observed.slice(0, BRIEF_READING_CHARACTERS)}… (result ${result.id})`,
+      `${indent}Reading: ${points.slice(0, BRIEF_READING_CHARACTERS).join("")}… (result ${result.id})`,
     ];
   }
   return [`${indent}Reading: ${observed}`];

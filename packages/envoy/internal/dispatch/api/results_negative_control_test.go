@@ -324,8 +324,9 @@ func (route negativeControlRoute) requireAccepted(t *testing.T, response *httpte
 // with an absent, empty or whitespace negative_control with 400 NEGATIVE_CONTROL_REQUIRED naming
 // the field and the check, storing nothing, and takes the same pass stating a negative control. It
 // takes, with the field absent, empty or whitespace alone, a pass of an after_merge or
-// default_branch check and a fail of any check. The record appends an event for each result it
-// stores, and the dry run stores no row and appends no event.
+// default_branch check and a fail of any check. Of the passes of the two before_merge checks, the
+// record stores and appends an event for the one stating its negative control, and the dry run
+// stores no row and appends no event for any call.
 func requireTheRouteJudgesTheNegativeControl(t *testing.T, handler http.Handler, database *store.Store, issueKey string, route negativeControlRoute) {
 	t.Helper()
 	eventsBefore := resultEventsOn(t, database, issueKey)
@@ -354,11 +355,17 @@ func requireTheRouteJudgesTheNegativeControl(t *testing.T, handler http.Handler,
 		control := negativeControlInput{sent: true, value: statedNegativeControl}
 		route.requireAccepted(t, route.send(t, negativeControlBody(check, "pass", control, nil)),
 			route.prefix+"a pass of before_merge check "+check+" stating its negative control", "pass", control)
+		want := rowsBefore
 		if route.stores {
+			want++
 			stored++
 		}
+		if rows := checkResultRowsOf(t, database, check); rows != want {
+			t.Fatalf("the %spass of %s stating its negative control took its rows from %d to %d, want %d",
+				route.prefix, check, rowsBefore, rows, want)
+		}
 	}
-	// Only the passes the record took appended an event.
+	// The passes of the before_merge checks append an event only where the record stored one.
 	if events := resultEventsOn(t, database, issueKey); events != eventsBefore+stored {
 		t.Fatalf("%s holds %d result.recorded events after the %spasses of the before_merge checks, want %d",
 			issueKey, events, route.prefix, eventsBefore+stored)

@@ -57,13 +57,11 @@ func recordAs(t *testing.T, handler http.Handler, issue, session string, body ma
 	return decodeBody[roleAnswer](t, response)
 }
 
-// unnamed is a result body that names no role. It states a negative control, since a pass of a
-// before_merge check, such as twoChecks' k1, that states none is refused (recordCheckResult).
+// unnamed is resultBody with no role.
 func unnamed(check, verdict, commit string) map[string]any {
-	return map[string]any{
-		"check": check, "verdict": verdict, "commit": commit,
-		"negative_control": "Broke what the check proves and the run failed.",
-	}
+	body := resultBody(check, verdict, commit, nil)
+	delete(body, "role")
+	return body
 }
 
 // named is a result body that names role.
