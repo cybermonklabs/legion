@@ -28,9 +28,11 @@ import {
 import { hostname, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import {
+  AGENT_STREAM_LIMITS,
   type AgentStreamFrame,
   type AgentStreamReplay,
   canonicalTopic,
+  capAgentStreamText,
   type Envelope,
   EnvelopeSchema,
   githubDefaultBranchWorkflowSubject,
@@ -116,6 +118,7 @@ import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.
 import { version as packageVersion } from "../package.json" with { type: "json" };
 import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
+import { RUNTIME_CONTEXT_ENTRY, transcriptEntryId } from "../src/transcript-messages";
 import { SHELL_OUTPUT_MAX } from "../src/typed-shell";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -412,6 +415,7 @@ async function bootDirectSession(
     readonly accept?: (count: number) => AcceptAnswer | Promise<AcceptAnswer>;
     readonly entries?: readonly unknown[];
     readonly branch?: readonly unknown[];
+    readonly appendEntry?: TestPi["appendEntry"];
     /** Answers a Dispatch request the fixture has no answer of its own for: the pictures a
      *  delivery reads, or the read of a message the event carried in part (`wholeCarriedBody`),
      *  which the fixture otherwise refuses. A row whose host moves inside such a read answers it
@@ -544,6 +548,7 @@ async function bootDirectSession(
   const run = options.sendUserInput;
   await envoyExtension({
     ...fixture.pi,
+    appendEntry: options.appendEntry ?? fixture.pi.appendEntry,
     sendMessage: (message: Parameters<TestPi["sendMessage"]>[0], sendOptions: unknown) => {
       options.beforeSend?.(message.content);
       recordedWhenDelivered.push(handledRecords());
@@ -586,6 +591,9 @@ async function bootDirectSession(
     sessionManager: {
       ...base.sessionManager,
       getBranch: () => options.branch ?? [...prior, ...fixture.entries],
+      ...(options.appendEntry !== undefined && {
+        getLeafId: () => transcriptEntryId(options.branch?.at(-1)) ?? null,
+      }),
       getEntries: () => [...prior, ...fixture.entries],
       ...(options.hostSessionID !== undefined && { getSessionId: options.hostSessionID }),
     },
@@ -18300,6 +18308,166 @@ console.log(JSON.stringify(args));
         .filter((item) => item.subject === framesSubject)
         .map((item) => JSON.parse(new TextDecoder().decode(item.data)) as AgentStreamFrame);
     const liveOriginRows = () => originRows(liveOriginFrames());
+
+    test("journals prewalk and Vibe admissions once in native order live and after restart", async () => {
+      const trunk = { id: "runtime-root", type: "custom", customType: "host-marker" };
+      const branch: unknown[] = [trunk];
+      const entries = [...branch];
+      const append = (entry: unknown) => {
+        branch.push(entry);
+        entries.push(entry);
+      };
+      let listener: ((event: { type: string; message: unknown }) => void) | undefined;
+      const native = {
+        sessionManager: { getSessionId: () => "ses_delivery" },
+        subscribe(next: typeof listener) {
+          listener = next;
+          return () => {
+            listener = undefined;
+          };
+        },
+      };
+      testAgentRoster().push({ id: "Main", kind: "main", session: native, sessionFile: null });
+      const boot = (suffix: string) =>
+        bootDirectSession(`runtime-context-${suffix}`, {
+          appendEntry: (customType, data) =>
+            append({
+              type: "custom",
+              customType,
+              data: structuredClone(data),
+              id: `runtime-custom-${entries.length}`,
+              parentId: transcriptEntryId(branch.at(-1)),
+              timestamp: new Date(40).toISOString(),
+            }),
+          branch,
+          entries,
+          mode: "rpc",
+        });
+      const { context, fixture } = await boot("live");
+      await attachViewer();
+      const nativeEnd = (message: unknown) => listener?.({ type: "message_end", message });
+      const notifyEnd = (message: unknown) =>
+        fixture.handlers.get("message_end")?.({ message: structuredClone(message) }, context);
+      const vibe = "Vibe context. ".repeat(45);
+      const oversizedPrewalk = "Prewalk plan. ".repeat(1_300);
+      const prewalk = capAgentStreamText(oversizedPrewalk, AGENT_STREAM_LIMITS.partChars);
+      const expected: unknown[] = [];
+      const expectedRecords: unknown[] = [];
+      for (const step of [1, 2]) {
+        // These timestamps decrease across turns and the notes have identical Vibe text.
+        const timestamp = 20 - step;
+        const v = {
+          role: "custom",
+          customType: "vibe-mode-context",
+          content: vibe,
+          timestamp,
+          attribution: "agent",
+          display: false,
+          details: { example: "private Vibe details" },
+          systemPrompt: "private system prompt",
+        };
+        const p = {
+          ...v,
+          customType: "prewalk-plan",
+          content: oversizedPrewalk,
+        };
+        const user = { role: "user", content: `Question ${step}`, timestamp: timestamp + 5 };
+        const answer = { role: "assistant", content: `Answer ${step}`, timestamp };
+        const userEntry = journalUser(`runtime-user-${step}`, user);
+        nativeEnd(v);
+        const vibeId = transcriptEntryId(branch.at(-1));
+        const vibeRow = [`e:omp:${vibeId}`, ["Oh My Pi runtime:", vibe], null];
+        nativeEnd(user);
+        if (step === 1) append(userEntry);
+        nativeEnd(p);
+        const prewalkId = transcriptEntryId(branch.at(-1));
+        const notification = notifyEnd(v);
+        if (step === 2) {
+          // This extension notification sees the runtime record but not the user write ahead of
+          // prewalk in native order. Vibe can appear; the prewalk row has to wait for that write.
+          expect(liveOriginRows()).toEqual([...expected, vibeRow]);
+          append(userEntry);
+        }
+        await notification;
+        await notifyEnd(user);
+        await notifyEnd(p);
+        nativeEnd(answer);
+        append(journalUser(`runtime-answer-${step}`, answer));
+        await notifyEnd(answer);
+        expected.push(
+          vibeRow,
+          [`u${user.timestamp}`, [user.content], null],
+          [`e:omp:${prewalkId}`, ["Oh My Pi runtime:", prewalk], null],
+          [`a${timestamp}`, [answer.content], null]
+        );
+        expectedRecords.push(
+          { kind: "vibe-mode-context", text: vibe },
+          {
+            kind: "prewalk-plan",
+            text: prewalk,
+            ...(step === 2 && { after: expect.any(String) }),
+          }
+        );
+      }
+
+      const hidden = {
+        role: "custom",
+        customType: "instruction-section-notice",
+        attribution: "agent",
+        display: false,
+        content: "private copied system prompt",
+        timestamp: 5,
+      };
+      nativeEnd(hidden);
+      const journalTime = new Date(hidden.timestamp).toISOString();
+      append({
+        type: "custom_message",
+        customType: hidden.customType,
+        content: hidden.content,
+        id: "runtime-hidden",
+        timestamp: journalTime,
+      });
+      // The host's idle Vibe send can append a regular hidden record without emitting an event.
+      append({
+        type: "custom_message",
+        customType: "vibe-mode-context",
+        content: "An idle Vibe notice.",
+        display: false,
+        id: "runtime-idle",
+        timestamp: journalTime,
+      });
+      await notifyEnd(hidden);
+      expected.push(["e:omp:runtime-idle", ["Oh My Pi runtime:", "An idle Vibe notice."], null]);
+
+      const records = entries.filter(
+        (entry): entry is BranchEntry =>
+          entry !== null &&
+          typeof entry === "object" &&
+          "type" in entry &&
+          "customType" in entry &&
+          entry.type === "custom" &&
+          entry.customType === RUNTIME_CONTEXT_ENTRY
+      );
+      expect(records.map((entry) => entry.data)).toEqual(expectedRecords);
+      expect(JSON.stringify(records)).not.toContain("private ");
+      expect(liveOriginRows()).toEqual(expected);
+      const replay = await replayedFrames("inbox-runtime-context-live");
+      expect(originRows(replay)).toEqual(expected);
+      expect(JSON.stringify(replay)).not.toContain("private ");
+
+      const original = structuredClone(branch);
+      branch.splice(0, branch.length, trunk);
+      await fixture.handlers.get("session_tree")?.({}, context);
+      expect(originRows(await replayedFrames("inbox-runtime-context-other-branch"))).toEqual([]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+
+      branch.splice(0, branch.length, ...original);
+      await boot("resumed");
+      await attachViewer();
+      const resumed = await replayedFrames("inbox-runtime-context-resumed");
+      expect(originRows(resumed)).toEqual(expected);
+      expect(JSON.stringify(resumed)).not.toContain("private ");
+    });
 
     test("controller start origin replays the committed event beside terminal input and a verified Dispatch Send", async () => {
       const branch: unknown[] = [];

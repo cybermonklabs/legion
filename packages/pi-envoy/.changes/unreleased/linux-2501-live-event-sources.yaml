@@ -9,3 +9,6 @@ body: |-
   Legion-managed RPC prompts name the daemon, and a controller start names the controller.
   A terminal prompt or verified Dispatch Send keeps the person's attribution. Notices that quote
   the system prompt stay out of the live view and replay.
+  Oh My Pi's prewalk plan and Vibe mode context appear when each turn takes them, and replay in
+  that same order after a restart. Their display records do not put those instructions back into
+  model requests.

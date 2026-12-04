@@ -270,11 +270,16 @@ import { stepWasRefused, taskWasAbandoned } from "../src/task-queue";
 import {
   DISPATCH_FIRST_ENTRY,
   isControllerStartTurn,
+  journalMessageFingerprint,
   journalUserTurn,
   type LegionTurnOrigin,
   type NativeUserTurn,
+  nativeMessageFingerprint,
+  nativeRuntimeContext,
   nativeUserTurn,
   ordinaryStreamMessage,
+  RUNTIME_CONTEXT_ENTRY,
+  runtimeTranscriptOrder,
   transcriptEntryId,
   transcriptMessage,
   transcriptMessages,
@@ -320,6 +325,9 @@ void import("@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-
 
 /** The host's live `AgentSession`, as far as this extension reads it. */
 type LiveAgentSession = NonNullable<host.AgentRef["session"]>;
+type NativeSessionEvents = {
+  subscribe(listener: (event: { type: string; message?: unknown }) => void): () => void;
+};
 
 // The live `AgentSession` under `session`, its live id, found in the host's roster
 // (`AgentRegistry`) at every call, since the host keeps one `AgentSession` across `/new`, `/resume`
@@ -1227,6 +1235,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // the cut is read (`liveContext`).
     const live = liveContext(branch);
     restoreAgentStream(sessionID, context, branch, live, entries);
+    bindStreamRuntimeContext(context);
     // The delivery ledger, from every entry of the session file as handled attempts are: what
     // this session was shown, on any branch, with the cards the host wrote, and the topics it
     // follows. The notices it records held and not handed, which a
@@ -3295,7 +3304,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const recordStreamBranchEvents = (
     session: string,
     context: SessionContext,
-    readBranch = () => context.sessionManager.getBranch?.() ?? []
+    readBranch = () => context.sessionManager.getBranch?.() ?? [],
+    settled = false
   ): void => {
     if (sessionID === "" || session === "" || context.sessionManager.getSessionId() !== session) {
       return;
@@ -3321,6 +3331,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           entry.type === "reset_boundary";
       }
       const subject = agentStreamFramesSubject(session);
+      const order = replace ? undefined : runtimeTranscriptOrder(branch, from + 1, settled);
+      const end = order?.end ?? branch.length;
       const managed = managedStreamSession(session, () => branch);
       const daemonRpc = managed && context.mode === "rpc";
       let handled: ReadonlySet<string> | undefined;
@@ -3337,10 +3349,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         return recordedDispatchTurn(handled, message);
       };
       if (replace || from === -1) {
+        const inspectedBranch = end === branch.length ? branch : branch.slice(0, end);
         const messages = projectStreamBranch(
           stream,
-          branch,
-          liveContext(branch),
+          inspectedBranch,
+          liveContext(inspectedBranch),
           context,
           session,
           dispatchIdOf
@@ -3352,8 +3365,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           }
         }
       } else {
-        for (let index = from + 1; index < branch.length; index += 1) {
-          const entry = branch[index];
+        for (let index = from + 1; index < end; index += 1) {
+          const entry = order === undefined ? branch[index] : order.entries[index - from - 1];
           const turn = journalUserTurn(entry);
           const dispatch = turn === undefined ? undefined : dispatchIdOf(turn);
           const origin =
@@ -3379,8 +3392,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           );
         }
       }
-      if (tip === undefined) agentStreamTip.delete(stream);
-      else agentStreamTip.set(stream, tip);
+      const inspected = end === branch.length ? tip : transcriptEntryId(branch[end - 1]);
+      if (inspected === undefined) agentStreamTip.delete(stream);
+      else agentStreamTip.set(stream, inspected);
     } catch (error) {
       // A live-view failure must not change the context the hook returns to the host.
       logger.warn("envoy: could not stream agent conversation events", {
@@ -3388,6 +3402,63 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         sessionID: session,
       });
     }
+  };
+
+  // The session listener runs before detached extension delivery, while this event still belongs
+  // to the branch that admitted it. A later message can already be in the journal by the time
+  // Envoy's extension callback runs. Earlier message ends can still be on the host's commit queue.
+  let runtimeSession: LiveAgentSession | undefined;
+  let unsubscribeRuntime: (() => void) | undefined;
+  const bindStreamRuntimeContext = (context: SessionContext): void => {
+    const live = liveAgentSession(context.sessionManager.getSessionId());
+    if (live === runtimeSession) return;
+    unsubscribeRuntime?.();
+    unsubscribeRuntime = undefined;
+    runtimeSession = live;
+    if (live === undefined || !("subscribe" in live) || typeof live.subscribe !== "function") {
+      return;
+    }
+    let prior: { session: string; leaf: string | undefined; message: unknown } | undefined;
+    unsubscribeRuntime = (live as LiveAgentSession & NativeSessionEvents).subscribe((event) => {
+      if (event.type !== "message_end" || shuttingDown) return;
+      const current = activeSessionContext ?? context;
+      const manager = current.sessionManager;
+      const session = live.sessionManager.getSessionId();
+      if (session === "" || session !== manager.getSessionId()) return;
+      const note = nativeRuntimeContext(event.message);
+      if (note === undefined) {
+        prior = { session, leaf: manager.getLeafId?.() ?? undefined, message: event.message };
+        return;
+      }
+      try {
+        const branch = manager.getBranch?.() ?? [];
+        let after: string | undefined;
+        if (prior?.session === session) {
+          const preceding = nativeMessageFingerprint(prior.message);
+          if (preceding !== undefined) {
+            const boundary = prior.leaf;
+            const index =
+              boundary === undefined
+                ? 0
+                : branch.findLastIndex((entry) => transcriptEntryId(entry) === boundary);
+            if (index !== -1) {
+              after = preceding;
+              for (let position = branch.length - 1; position >= index; position -= 1) {
+                if (journalMessageFingerprint(branch[position]) !== preceding) continue;
+                after = undefined;
+                break;
+              }
+            }
+          }
+        }
+        pi.appendEntry(RUNTIME_CONTEXT_ENTRY, after === undefined ? note : { ...note, after });
+      } catch (error) {
+        logger.warn("envoy: could not record a runtime context event", {
+          error: messageFor(error),
+          sessionID: session,
+        });
+      }
+    });
   };
 
   const recordStreamDispatchFirst = (session: string, context: SessionContext): void => {
@@ -3840,6 +3911,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
       origins.finish(userTurn);
     } else if (!recorded) {
+      // Runtime notes were already saved by the synchronous listener, even if the host has not
+      // finished committing the inputs around them. The cursor holds any unresolved placement.
+      if (nativeRuntimeContext(message) !== undefined) recordStreamBranchEvents(host, context);
       // Let the host's queued writes settle, even for an idle batch with no next request.
       await setImmediate();
       recordStreamBranchEvents(host, context);
@@ -5702,6 +5776,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const shutDownSession = async (context: SessionContext): Promise<void> => {
     cancelStopAtExit?.();
     cancelStopAtExit = undefined;
+    unsubscribeRuntime?.();
+    unsubscribeRuntime = undefined;
     shuttingDown = true;
     // A reading still away answers nobody from here on: the DELETE below is what the session
     // leaves behind, and a place written after it would be a registration the heartbeat has
@@ -6074,6 +6150,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   pi.on("agent_end", async (event, context) => {
     cardWake.agentEnd(context);
     const id = context.sessionManager.getSessionId();
+    recordStreamBranchEvents(id, context, undefined, true);
     const lastReply = event.messages?.findLast((message) => message.role === "assistant");
     // An interrupted run may have taken back the cards it held (`UnwrittenFrames`): those handed
     // before its end are looked at by the next heartbeat.

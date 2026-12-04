@@ -1,9 +1,22 @@
+import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
 import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import { ANSWERS_SENT_ENTRY, isAnswersSent } from "./session-answers-context";
 
 /** The branch record of the Dispatch instructions inserted in the main conversation. */
 export const DISPATCH_FIRST_ENTRY = "envoy-dispatch-first";
+
+/** Transcript-only metadata for the two inputs that Oh My Pi does not journal as messages. */
+export const RUNTIME_CONTEXT_ENTRY = "envoy-runtime-context";
+
+type RuntimeContextKind = "prewalk-plan" | "vibe-mode-context";
+
+interface RuntimeContextRecord {
+  readonly kind: RuntimeContextKind;
+  readonly text: string;
+  /** The preceding host message's fingerprint, only when its journal write is still pending. */
+  readonly after?: string;
+}
 
 export const USER_TURN_ORIGIN_ENTRY = "envoy-user-turn-origin";
 export type LegionTurnOrigin = "legion-controller" | "legion-daemon";
@@ -84,6 +97,140 @@ export function transcriptEntryId(entry: unknown): string | undefined {
 
 function entryTime(entry: Record<string, unknown>): number {
   return typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : Number.NaN;
+}
+
+function runtimeContextKind(kind: unknown): kind is RuntimeContextKind {
+  return kind === "prewalk-plan" || kind === "vibe-mode-context";
+}
+
+export function nativeRuntimeContext(raw: unknown): RuntimeContextRecord | undefined {
+  const message = fields(raw);
+  if (
+    message?.role !== "custom" ||
+    !runtimeContextKind(message.customType) ||
+    message.attribution !== "agent" ||
+    message.display !== false ||
+    typeof message.content !== "string" ||
+    message.content === ""
+  ) {
+    return undefined;
+  }
+  return {
+    kind: message.customType,
+    text: capAgentStreamText(message.content, AGENT_STREAM_LIMITS.partChars),
+  };
+}
+
+function runtimeContextRecord(entry: Record<string, unknown>): RuntimeContextRecord | undefined {
+  if (entry.type !== "custom" || entry.customType !== RUNTIME_CONTEXT_ENTRY) return undefined;
+  const data = fields(entry.data);
+  if (
+    data === undefined ||
+    !runtimeContextKind(data.kind) ||
+    typeof data.text !== "string" ||
+    data.text === ""
+  ) {
+    return undefined;
+  }
+  const { after, kind, text } = data;
+  return { kind, text, ...(typeof after === "string" && { after }) };
+}
+
+/** Join a native notification to its host journal entry without recording the message's data.
+ * Use the host's timestamp as identity, not as order. Custom entries store that same timestamp
+ * in ISO form. Assistant content can differ on the display and persistence paths. */
+export function nativeMessageFingerprint(raw: unknown): string | undefined {
+  const message = fields(raw);
+  if (message === undefined || !Number.isFinite(message.timestamp)) return undefined;
+  let identity: unknown[];
+  switch (message.role) {
+    case "assistant":
+      identity = [message.provider, message.model, message.responseId, message.stopReason];
+      break;
+    case "toolResult":
+      identity = [message.toolCallId, message.toolName];
+      break;
+    case "custom":
+    case "hookMessage":
+      identity = [message.customType, message.content, message.tag];
+      break;
+    case "user":
+    case "developer":
+      identity = [message.attribution ?? "user", message.content, message.tag];
+      break;
+    case "fileMention":
+      identity = [];
+      break;
+    default:
+      return undefined;
+  }
+  const role = message.role === "hookMessage" ? "custom" : message.role;
+  return Bun.hash(JSON.stringify([role, message.timestamp, ...identity])).toString(16);
+}
+
+export function journalMessageFingerprint(raw: unknown): string | undefined {
+  const entry = fields(raw);
+  if (entry?.type === "message") return nativeMessageFingerprint(entry.message);
+  if (entry?.type !== "custom_message") return undefined;
+  return nativeMessageFingerprint({
+    role: "custom",
+    timestamp: entryTime(entry),
+    customType: entry.customType,
+    content: entry.content,
+    tag: entry.tag,
+  });
+}
+
+/** The host commits ordinary message ends on its own queue. If a runtime note was appended before
+ * its predecessor committed, project it just after that predecessor. For a growing branch, do not
+ * expose the unsettled suffix before its predecessor arrives. Replay uses the physical position if
+ * the host never wrote the predecessor, for example a dropped error response. The returned end
+ * is the first uninspected physical index, regardless of the visible order. */
+export function runtimeTranscriptOrder(
+  branch: readonly unknown[],
+  start: number,
+  settled: boolean
+): { readonly entries: readonly unknown[]; readonly end: number } | undefined {
+  let first = -1;
+  let waiting: Map<string, number[]> | undefined;
+  let placements: Map<number, number[]> | undefined;
+  let moved: Set<number> | undefined;
+  for (let index = start; index < branch.length; index += 1) {
+    const raw = branch[index];
+    const entry = fields(raw);
+    const after = entry === undefined ? undefined : runtimeContextRecord(entry)?.after;
+    if (after !== undefined) {
+      if (first === -1) first = index;
+      waiting ??= new Map();
+      const notes = waiting.get(after);
+      if (notes === undefined) waiting.set(after, [index]);
+      else notes.push(index);
+    } else if (waiting !== undefined && waiting.size > 0) {
+      const key = journalMessageFingerprint(raw);
+      if (key === undefined) continue;
+      const notes = waiting.get(key);
+      if (notes === undefined) continue;
+      waiting.delete(key);
+      placements ??= new Map();
+      placements.set(index, notes);
+      moved ??= new Set();
+      for (const note of notes) moved.add(note);
+    }
+  }
+  if (first === -1) return undefined;
+  if (!settled && waiting !== undefined && waiting.size > 0) {
+    return { entries: branch.slice(start, first), end: first };
+  }
+  if (placements === undefined) return undefined;
+  const entries = branch.slice(start, first);
+  for (let index = first; index < branch.length; index += 1) {
+    if (!moved?.has(index)) entries.push(branch[index]);
+    const notes = placements.get(index);
+    if (notes !== undefined) {
+      for (const note of notes) entries.push(branch[note]);
+    }
+  }
+  return { entries, end: branch.length };
 }
 
 /** Visible Envoy cards use their existing sender and Dispatch message deduplication path. */
@@ -502,6 +649,13 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
           readContent = () => data.blocks.join("\n\n");
           break;
         }
+        case RUNTIME_CONTEXT_ENTRY: {
+          const data = runtimeContextRecord(entry);
+          if (data === undefined) return undefined;
+          origin = "Oh My Pi runtime";
+          readContent = () => capAgentStreamText(data.text, AGENT_STREAM_LIMITS.partChars);
+          break;
+        }
         case "date-cwd-reminder":
           origin = "Oh My Pi date and directory reminder";
           readContent = () => text(fields(entry.data)?.reminder);
@@ -603,7 +757,8 @@ export function transcriptMessages(
     hasDispatchFirst = true;
     break;
   }
-  for (const entry of live) {
+  const ordered = runtimeTranscriptOrder(live, 0, true);
+  for (const entry of ordered?.entries ?? live) {
     const message = transcriptMessage(entry, legionOriginOf?.(entry));
     if (message !== undefined) messages.push(message);
   }
