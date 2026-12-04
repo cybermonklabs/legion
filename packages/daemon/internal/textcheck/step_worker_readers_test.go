@@ -58,8 +58,8 @@ var stepWorkerReaders = map[readerSite]stepWorkerReader{
 		how: "the production check's role, which works the issue after its merge and no task's step", test: "TestProductionCheckLookIDLive"},
 	{file: "internal/daemon/outbox.go", fn: "outbox.lookBoundAfterPause"}: {calls: 1,
 		how: "the production check's role, which works the issue after its merge and no task's step", test: "TestACheckLookBoundAfterAPauseCountsFromTheCheckRolesReady"},
-	{file: "internal/workflow/pullrequest.go", fn: "Engine.pullRequestMissing"}: {calls: 1,
-		how: "the implementer's row of the completing task's own step (phaseRowOn), whose claim that task's completion wrote", test: "TestAMissingPullRequestIsToldAtTheImplementersRowNow"},
+	{file: "internal/workflow/pullrequest.go", fn: "implementerWorker"}: {calls: 1,
+		how: "the implementer's row its caller read on the task's own step (pullRequestMissing's phaseRowOn, and the row tellPullRequestAtAnotherHead is handed on the task's walk), whose claim that task's completion wrote", test: "TestAMissingPullRequestIsToldAtTheImplementersRowNow"},
 	// Readers of running steps, idle views, held starts and projections: each resolves the step's
 	// own agent on a plan of several tasks and falls back to the role's phases row otherwise.
 	{file: "internal/workflow/idle.go", fn: "idlePhaseOpen"}: {calls: 1,
