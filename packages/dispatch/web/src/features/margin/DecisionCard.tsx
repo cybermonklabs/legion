@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useMemo } from "react";
+import { memo, type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import { issueQuery } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
@@ -71,7 +71,7 @@ function MarginDecisionText({
  *  The heading names the card and words a link, neither of which holds markup, so there it is
  *  read as its plain words; with no page to link to it is drawn by the renderer, as the passage
  *  is. Both are the record the issue's `decisions.md` is. */
-export function DecisionCard({
+export const DecisionCard = memo(function DecisionCard({
   decisionsDocument,
   hovered = false,
   issueKey,
@@ -86,7 +86,7 @@ export function DecisionCard({
   hovered?: boolean;
   issueKey: string;
   item: DecisionMarginItem;
-  onSelect(id: string): void;
+  onSelect(id: string, blockId: string): void;
   selected: boolean;
   /** The words of a statement the decision shaped, by its reference, from the list's one read
    *  of the statements' names (`useStatementExcerpts`). */
@@ -147,14 +147,14 @@ export function DecisionCard({
           return;
         }
         event.stopPropagation();
-        onSelect(item.id);
+        onSelect(item.id, item.blockId);
       }}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) {
           return;
         }
         event.preventDefault();
-        onSelect(item.id);
+        onSelect(item.id, item.blockId);
       }}
     >
       {reads}
@@ -170,7 +170,7 @@ export function DecisionCard({
       )}
     </article>
   );
-}
+});
 
 /** A decision card's key in its region's stack (`useCardStack`). */
 const decisionKey = (item: DecisionMarginItem): string => item.id;
@@ -223,6 +223,11 @@ export function DecisionList({
     [blockPlacements]
   );
   const { cardRef, height, region, topOf } = useCardStack(decisions, decisionKey, wantedTop);
+  const select = useRef(onSelect);
+  useLayoutEffect(() => {
+    select.current = onSelect;
+  }, [onSelect]);
+  const selectCard = useCallback((id: string, blockId: string) => select.current(id, blockId), []);
   if (decisions.length === 0) {
     return null;
   }
@@ -245,7 +250,7 @@ export function DecisionList({
               hovered={hoveredItemId === item.id}
               issueKey={issueKey}
               item={item}
-              onSelect={(id) => onSelect(id, item.blockId)}
+              onSelect={selectCard}
               selected={selectedItemId === item.id}
               statementExcerpt={statementExcerpt}
             />

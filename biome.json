@@ -101,6 +101,7 @@
         "!packages/proof-editor/src/html-blocks.ts",
         "!packages/proof-editor/src/collab-cursor-plugin.ts",
         "!packages/proof-editor/src/editor-highlights.ts",
+        "!packages/proof-editor/src/heading-ids.ts",
         "!packages/proof-editor/src/changed-document-range.ts",
         "!packages/proof-editor/src/editor-placements.ts",
         "!packages/proof-editor/src/indexed-mark-decorations.ts",

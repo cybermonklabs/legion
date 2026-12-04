@@ -1,4 +1,5 @@
-import { type ReactNode, useCallback, useMemo } from "react";
+import type { MutationKey } from "@tanstack/react-query";
+import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { useCardStack } from "./card-stack";
@@ -51,6 +52,8 @@ function isAnchoredThread(thread: Thread): boolean {
 
 /** A thread's key in the anchored region's stack (`useCardStack`). */
 const threadKey = (thread: Thread): string => thread.key;
+
+const replyKeys = new WeakMap<Thread, MutationKey>();
 
 export function ThreadList({
   actionFailure,
@@ -105,32 +108,52 @@ export function ThreadList({
     [blockPlacements, markPlacements]
   );
   const { cardRef, height, region, topOf } = useCardStack(anchored, threadKey, wantedTop);
-
-  const card = (thread: Thread, composerClassName?: string) => (
-    <ThreadCard
-      actionFailure={actionFailure?.id === thread.key ? actionFailure : undefined}
-      artifactSlug={artifactSlug}
-      composerClassName={composerClassName}
-      expanded={expandedThreadKey === thread.key}
-      editingCommentId={editingCommentId}
-      savingCommentEditId={savingCommentEditId}
-      onEditingChange={onEditingChange}
-      hovered={hoveredItemId === thread.key || hoveredMarkId === threadMarkId(thread)}
-      isClosed={isClosed}
-      key={thread.key}
-      onAction={onAction}
-      onEdit={onEdit}
-      onRetryAction={onRetryAction}
-      onSelect={() => onSelect(thread.key, thread.anchor?.block_id ?? undefined)}
-      onToggle={() => onToggle(thread.key)}
-      owner={owner}
-      selected={selectedItemId === thread.key}
-      pendingAction={pendingActionIds.has(thread.key)}
-      replyMutationKey={marginReplySendKey(thread.key)}
-      thread={thread}
-      viewerLogin={viewerLogin}
-    />
+  // Placement can change which item a handler should act on, not what a card draws.
+  // Keep the card's callbacks stable while dispatching to the list's committed handlers.
+  const actions = useRef({ onAction, onEdit, onRetryAction, onSelect, onToggle });
+  useLayoutEffect(() => {
+    actions.current = { onAction, onEdit, onRetryAction, onSelect, onToggle };
+  }, [onAction, onEdit, onRetryAction, onSelect, onToggle]);
+  const cardActions = useMemo(
+    () => ({
+      onAction: (...args: Parameters<ThreadListProps["onAction"]>) =>
+        actions.current.onAction(...args),
+      onEdit: (...args: Parameters<SaveCommentEdit>) => actions.current.onEdit(...args),
+      onRetryAction: () => actions.current.onRetryAction(),
+      onSelect: (...args: Parameters<ThreadListProps["onSelect"]>) =>
+        actions.current.onSelect(...args),
+      onToggle: (key: string) => actions.current.onToggle(key),
+    }),
+    []
   );
+
+  const card = (thread: Thread) => {
+    let replyMutationKey = replyKeys.get(thread);
+    if (replyMutationKey === undefined) {
+      replyMutationKey = marginReplySendKey(thread.key);
+      replyKeys.set(thread, replyMutationKey);
+    }
+    return (
+      <ThreadCard
+        {...cardActions}
+        actionFailure={actionFailure?.id === thread.key ? actionFailure : undefined}
+        artifactSlug={artifactSlug}
+        expanded={expandedThreadKey === thread.key}
+        editingCommentId={editingCommentId}
+        savingCommentEditId={savingCommentEditId}
+        onEditingChange={onEditingChange}
+        hovered={hoveredItemId === thread.key || hoveredMarkId === threadMarkId(thread)}
+        isClosed={isClosed}
+        key={thread.key}
+        owner={owner}
+        selected={selectedItemId === thread.key}
+        pendingAction={pendingActionIds.has(thread.key)}
+        replyMutationKey={replyMutationKey}
+        thread={thread}
+        viewerLogin={viewerLogin}
+      />
+    );
+  };
 
   return (
     <div className="space-y-3">

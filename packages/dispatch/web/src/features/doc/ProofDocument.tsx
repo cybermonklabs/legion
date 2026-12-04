@@ -185,7 +185,21 @@ export function ProofDocument({
     queryKey: ["artifact", artifact.id],
     queryFn: () => api.getArtifact(artifact.id),
   });
-  const liveTextQuery = useQuery(liveTextQueryOptions(artifact.id));
+  const roomSuppliesText = version === undefined && liveState?.roomSuppliesText === true;
+  const liveTextOptions = liveTextQueryOptions(artifact.id);
+  const liveTextQuery = useQuery({
+    ...liveTextOptions,
+    meta: { roomSuppliesText },
+    refetchOnWindowFocus: roomSuppliesText ? false : undefined,
+  });
+  // A diff or a newly rendered ask can need the text after a version left the cache stale.
+  useEffect(() => {
+    if (roomSuppliesText) return;
+    const queryKey = ["artifact", artifact.id, "text"];
+    if (queryClient.getQueryState(queryKey)?.isInvalidated) {
+      void queryClient.refetchQueries({ exact: true, queryKey }, { cancelRefetch: false });
+    }
+  }, [artifact.id, queryClient, roomSuppliesText]);
   /** The document's own page, as against the Inbox's reading column: the page claims the
    *  page-level singletons (the keymap scope, the margin, the search highlights and the
    *  toolbar), takes edits, and offers the repair and rebuild prompts. `surface` is fixed for

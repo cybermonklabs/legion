@@ -67,13 +67,31 @@ function forEachInSpans(
   f: (node: ProseMirrorNode, pos: number) => void
 ): void {
   const seen = new Set<number>();
+  const visit = (node: ProseMirrorNode, pos: number) => {
+    visits.read += 1;
+    if (seen.has(pos)) return;
+    seen.add(pos);
+    f(node, pos);
+  };
   for (const { from, to } of spans) {
-    doc.nodesBetween(from, to, (node, pos) => {
-      visits.read += 1;
-      if (seen.has(pos)) return;
-      seen.add(pos);
-      f(node, pos);
-    });
+    // Start at the resolved child instead of making Fragment.nodesBetween walk the prefix
+    // from zero for each count and stamp pass. The same edit's positions are normally cached.
+    const start = doc.resolve(from);
+    let pos = start.depth === 0 ? from : start.before(1);
+    for (let index = start.index(0); pos < to && index < doc.childCount; index++) {
+      const child = doc.child(index);
+      visit(child, pos);
+      if (child.content.size > 0) {
+        const content = pos + 1;
+        child.nodesBetween(
+          Math.max(0, from - content),
+          Math.min(child.content.size, to - content),
+          visit,
+          content
+        );
+      }
+      pos += child.nodeSize;
+    }
   }
 }
 

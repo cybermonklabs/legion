@@ -115,6 +115,9 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
     The SDK still stores metadata and provides commands; the local decoration prop reads a mark-range index that walks only the changed blocks.
     Untouched decorations map through the edit instead of being built again.
 
+37. `src/lib.ts` replaces the CommonMark preset's `syncHeadingIdPlugin` with `./heading-ids`.
+    The replacement indexes headings by top-level block and renumbers only the affected duplicate names in document order.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

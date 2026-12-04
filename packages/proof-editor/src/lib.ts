@@ -46,7 +46,7 @@ import {
   prosePluginsCtx,
 } from '@milkdown/core';
 import { ParserState } from '@milkdown/transformer';
-import { commonmark, linkSchema } from '@milkdown/preset-commonmark';
+import { commonmark, linkSchema, syncHeadingIdPlugin } from '@milkdown/preset-commonmark';
 import { gfm } from '@milkdown/preset-gfm';
 import { history } from '@milkdown/plugin-history';
 import { collab, collabServiceCtx, type CollabService, type YSyncOpts } from '@milkdown/plugin-collab';
@@ -55,6 +55,7 @@ import { cursor } from '@milkdown/plugin-cursor';
 import { clipboard } from '@milkdown/plugin-clipboard';
 import { nord } from '@milkdown/theme-nord';
 import { yCursorPluginKey, ySyncPluginKey } from 'y-prosemirror';
+import { indexedHeadingIds } from './heading-ids';
 import { collabCursorPlugin } from './collab-cursor-plugin';
 import {
   afterTheComposition,
@@ -647,7 +648,7 @@ async function theConstruction(
     // `link` 0 too (`renderMarkRank` in packages/envoy/internal/dispatch/pmdoc/marks.go), and
     // ProseMirror's own basic schema defines `link` first.
     .use(linkSchema)
-    .use(commonmark)
+    .use(commonmark.map((plugin) => plugin === syncHeadingIdPlugin ? indexedHeadingIds : plugin))
     .use(gfm)
     // After remark-gfm, whose two readers of bare addresses may start an email or a URL inside a
     // `dispatch://` address: each such link is text again, so a paste and `setMarkdown` keep the

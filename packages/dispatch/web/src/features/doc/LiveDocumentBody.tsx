@@ -65,6 +65,8 @@ export interface LiveDocumentStatus {
   readonly admission: AdmissionBlock | undefined;
   readonly loadError: string | undefined;
   readonly schemaReadOnly: boolean;
+  /** The room is drawing the current body and there is no ask card waiting for served text. */
+  readonly roomSuppliesText: boolean;
 }
 
 interface LiveDocumentBodyProps {
@@ -332,9 +334,11 @@ export function LiveDocumentBody({
       },
       root,
     });
+  const roomSuppliesText =
+    editor !== undefined && connection === "connected" && askBlockHosts.length === 0;
   useEffect(() => {
-    onLiveState({ admission, connection, loadError, pending, schemaReadOnly });
-  }, [admission, connection, loadError, onLiveState, pending, schemaReadOnly]);
+    onLiveState({ admission, connection, loadError, pending, roomSuppliesText, schemaReadOnly });
+  }, [admission, connection, loadError, onLiveState, pending, roomSuppliesText, schemaReadOnly]);
   // The pane offers no repair or rebuild. Its host falls back to the question's own card.
   useEffect(() => {
     if (!page && admission !== undefined) latest.current.onUnavailable?.(admission.message);

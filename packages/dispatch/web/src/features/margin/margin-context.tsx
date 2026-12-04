@@ -316,6 +316,9 @@ const MarginContext = createContext<MarginContextValue>({
   withdrawPlacements: unavailableMargin,
 });
 
+// A thread card needs the focus command, not the document's frequently changing placements.
+const FocusMarginBlock = createContext<(blockId: string) => void>(unavailableMargin);
+
 /** Where a composer registers the draft it holds, apart from the margin's own value: the margin's
  *  changes with every hover, selection and placement report, while this never does. Every
  *  `MentionComposer` on the page registers - the conversation tab's and `AgentMessageComposer`'s
@@ -807,13 +810,19 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
 
   return (
     <ComposerRegistry.Provider value={registerComposer}>
-      <MarginContext.Provider value={value}>{children}</MarginContext.Provider>
+      <FocusMarginBlock.Provider value={focusBlock}>
+        <MarginContext.Provider value={value}>{children}</MarginContext.Provider>
+      </FocusMarginBlock.Provider>
     </ComposerRegistry.Provider>
   );
 }
 
 export function useMargin(): MarginContextValue {
   return useContext(MarginContext);
+}
+
+export function useFocusMarginBlock(): (blockId: string) => void {
+  return useContext(FocusMarginBlock);
 }
 
 /** Takes the composer that holds the draft of a held send, for as long as it is mounted, and

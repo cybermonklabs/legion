@@ -1,11 +1,12 @@
 import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { deletePendingEdits, openPendingEdits } from "@legion/proof-editor/transport";
+import { QueryObserver } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock } from "../../__tests__/fake-clock";
+import { jump, realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -19,7 +20,9 @@ import {
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { ArtifactText } from "../../api/types";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
+import type { ArtifactText, DispatchEvent } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { compiledSchemaCreatable } from "./schema";
@@ -183,6 +186,62 @@ test("ProofDocument waits for a fresh text read before reconnecting from cached 
     view.unmount();
   } finally {
     getArtifactText.mockRestore();
+  }
+});
+
+test("a settled character in 10,000 live blocks does not fetch text until a reader needs it", async () => {
+  const markdown = Array.from({ length: 10_000 }, (_, i) => `Paragraph ${i}`).join("\n\n");
+  const queryClient = createQueryClient();
+  const text = { markdown, token: "sha256:initial", unsettled: false, version: 1 };
+  const read = spyOn(api, "getArtifactText").mockResolvedValue(text);
+  const fake = fakeDocumentRuntime({ text: markdown });
+  const { editors, sync, toolbar, view } = renderProofDocument({ fake, queryClient });
+  try {
+    await sync();
+    act(() => fake.status("connected"));
+    await waitFor(() => expect(toolbar.current?.connection).toBe("connected"));
+    expect(editors).toHaveLength(1);
+    const firstReads = read.mock.calls.length;
+    expect(firstReads).toBeGreaterThan(0);
+    const edited = { ...text, markdown: `${markdown}x`, token: "sha256:edited", version: 2 };
+    read.mockResolvedValue(edited);
+    const event = {
+      actor: { id: "alice", kind: "user" },
+      artifact_id: null,
+      created_at: "2026-11-16T00:00:00Z",
+      id: 1,
+      issue_key: "CORE-1",
+      notify: false,
+      payload: { artifact_id: artifact.id, name: "Spec", version: { number: 2 } },
+      project: "CORE",
+      seq: 1,
+      type: "artifact.version",
+    } as DispatchEvent;
+    jest.useFakeTimers();
+    try {
+      act(() => refreshQueries(queryClient, eventRefreshTargets(event, "alice")));
+      await jump(MIN_REFETCH_INTERVAL_MS);
+      expect(read.mock.calls).toHaveLength(firstReads);
+    } finally {
+      realClock();
+    }
+
+    const preview = new QueryObserver(queryClient, {
+      queryKey: ["artifact", artifact.id, "text"],
+      queryFn: () => api.getArtifactText(artifact.id),
+    });
+    const unsubscribe = preview.subscribe(() => {});
+    try {
+      await waitFor(() =>
+        expect(preview.getCurrentResult().data?.markdown.endsWith("x")).toBe(true)
+      );
+      expect(read.mock.calls).toHaveLength(firstReads + 1);
+    } finally {
+      unsubscribe();
+    }
+  } finally {
+    view.unmount();
+    read.mockRestore();
   }
 });
 
@@ -502,12 +561,14 @@ test("ProofDocument shows content this build cannot show yet without a replace d
       version: 1,
       unsettled: false,
     });
-    await waitFor(() => expect(connections).toHaveLength(1));
-    expect(
-      within(view.container).queryByText(
-        "This document holds content this version of Dispatch cannot show yet. It reloads in a minute."
-      )
-    ).toBeNull();
+    await waitFor(() => {
+      expect(connections).toHaveLength(1);
+      expect(
+        within(view.container).queryByText(
+          "This document holds content this version of Dispatch cannot show yet. It reloads in a minute."
+        )
+      ).toBeNull();
+    });
   } finally {
     view.unmount();
     getArtifactText.mockRestore();

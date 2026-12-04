@@ -528,9 +528,9 @@ export function useMarginItems(
     ...issueDecisionsQuery(issueKey ?? "", showsDecisions),
     ...freshness,
   });
-  const decisions = useMemo<DecisionMarginItem[]>(() => {
+  const unsortedDecisions = useMemo<DecisionMarginItem[]>(() => {
     if (!showsDecisions) return [];
-    const decisionItems = (decisionsView.data?.decisions ?? []).flatMap((decision) => {
+    return (decisionsView.data?.decisions ?? []).flatMap((decision) => {
       if (decision.replaced) return [];
       const blockIds = new Set(
         (decision.links ?? []).flatMap((link) =>
@@ -547,20 +547,17 @@ export function useMarginItems(
           kind: "decision" as const,
         }));
     });
-    return decisionItems.sort((left, right) =>
-      byPlacementThenNewest(
-        placedItem(left, markPlacements, blockPlacements),
-        placedItem(right, markPlacements, blockPlacements)
-      )
-    );
-  }, [
-    blockFilterId,
-    blockPlacements,
-    decisionsDocumentId,
-    decisionsView.data,
-    markPlacements,
-    showsDecisions,
-  ]);
+  }, [blockFilterId, decisionsDocumentId, decisionsView.data, showsDecisions]);
+  const decisions = useMemo(
+    () =>
+      [...unsortedDecisions].sort((left, right) =>
+        byPlacementThenNewest(
+          placedItem(left, markPlacements, blockPlacements),
+          placedItem(right, markPlacements, blockPlacements)
+        )
+      ),
+    [blockPlacements, markPlacements, unsortedDecisions]
+  );
   const items = useMemo<MarginItem[]>(() => {
     const commentItems = sortedThreads.map(({ root }) => ({
       comment: root.comment,

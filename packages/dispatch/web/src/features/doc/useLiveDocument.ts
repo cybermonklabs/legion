@@ -78,7 +78,6 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
     }),
     [artifactId]
   );
-  const liveTextQuery = useQuery(textQueryOptions);
   const latest = useRef(options);
   latest.current = options;
   const [phase, setPhase] = useState<Phase>("admitting");
@@ -88,6 +87,12 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
   const [loadError, setLoadError] = useState<string>();
   const [schemaReadOnly, setSchemaReadOnly] = useState(false);
   const [editor, setEditor] = useState<EditorHandle>();
+  const roomSuppliesText = editor !== undefined && connection === "connected";
+  const liveTextQuery = useQuery({
+    ...textQueryOptions,
+    meta: { roomSuppliesText },
+    refetchOnWindowFocus: roomSuppliesText ? false : undefined,
+  });
   const schemaReadOnlyRef = useRef(false);
   const construction = useRef<EditorConstruction | undefined>(undefined);
   const connectionRef = useRef<DocumentConnection | undefined>(undefined);

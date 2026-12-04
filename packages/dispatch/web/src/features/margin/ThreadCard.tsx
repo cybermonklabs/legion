@@ -1,5 +1,5 @@
 import { hashKey, type MutationKey } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { memo, type ReactNode, useCallback } from "react";
 import { Link } from "react-router-dom";
 
 import type { Suggestion } from "../../api/types";
@@ -54,7 +54,7 @@ import { textSourceOf } from "../refs/text-references";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
-import { useMargin } from "./margin-context";
+import { useFocusMarginBlock } from "./margin-context";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import {
   composerOwner,
@@ -133,8 +133,8 @@ export interface ThreadCardProps {
   onAction(id: string, action: MarginItemAction): void;
   onEdit: SaveCommentEdit;
   onRetryAction(): void;
-  onSelect?(): void;
-  onToggle(): void;
+  onSelect?(key: string, blockId: string | undefined): void;
+  onToggle(key: string): void;
   owner: MarginOwner;
   /** This thread's action is saving, or waiting its turn behind another thread's save. The
    *  buttons stay enabled meanwhile - a disabled button drops the focus it holds and turns a
@@ -356,7 +356,7 @@ function DeletedCommentEdit({ commentId }: { commentId: string }): ReactNode {
   );
 }
 
-export function ThreadCard({
+export const ThreadCard = memo(function ThreadCard({
   actionFailure,
   artifactSlug,
   className,
@@ -385,7 +385,8 @@ export function ThreadCard({
   savingCommentEditId,
   onEditingChange: setEditingId,
 }: ThreadCardProps): ReactNode {
-  const { focusBlock } = useMargin();
+  const focusBlock = useFocusMarginBlock();
+  const toggle = useCallback(() => onToggle(thread.key), [onToggle, thread.key]);
   const active = expanded || selected;
   const root = thread.root.comment;
   const rootDeleted = postDeletion(root);
@@ -487,8 +488,8 @@ export function ThreadCard({
           inline
           kind="comment"
           mutationKey={replyMutationKey}
-          onCancelReply={onToggle}
-          onClose={onToggle}
+          onCancelReply={toggle}
+          onClose={toggle}
           onSent={() => {}}
           owner={composerOwner(owner)}
           replyParent={root}
@@ -516,7 +517,7 @@ export function ThreadCard({
         {reopenControl === undefined ? (
           <button
             className={`font-medium ${linkText} ${linkHoverText}`}
-            onClick={onToggle}
+            onClick={toggle}
             type="button"
           >
             Reply
@@ -558,7 +559,7 @@ export function ThreadCard({
             return;
           }
           event.preventDefault();
-          onSelect?.();
+          onSelect?.(thread.key, thread.anchor?.block_id ?? undefined);
         }}
         onClick={(event) => {
           if (
@@ -575,7 +576,7 @@ export function ThreadCard({
             focusBlock(thread.anchor.block_id);
           }
           event.stopPropagation();
-          onSelect?.();
+          onSelect?.(thread.key, thread.anchor?.block_id ?? undefined);
         }}
         data-margin-item={thread.key}
         data-testid={`margin-comment-${thread.key}`}
@@ -731,7 +732,7 @@ export function ThreadCard({
               ) {
                 focusBlock(thread.anchor.block_id);
               }
-              onToggle();
+              toggle();
             }}
             type="button"
           >
@@ -794,4 +795,4 @@ export function ThreadCard({
       </article>
     </>
   );
-}
+});

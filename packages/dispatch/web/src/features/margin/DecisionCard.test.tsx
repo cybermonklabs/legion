@@ -349,6 +349,57 @@ test("the decisions' region follows its card's height when the card resizes, wit
   }
 });
 
+test("moving decision cards alongside 10,000 blocks does not render their bodies", () => {
+  const cardReads = new Set<string>();
+  const decisions = Array.from({ length: 100 }, (_, index) => {
+    const id = `d-${index}`;
+    const entry = item({ block_id: id, heading: `Decision ${index}` });
+    return {
+      ...entry,
+      blockId: `p-${index * 100}`,
+      decision: {
+        ...entry.decision,
+        get waiting_review() {
+          cardReads.add(id);
+          return false;
+        },
+      },
+    };
+  });
+  const placements = (shift: number) =>
+    new Map(
+      Array.from({ length: 10_000 }, (_, i) => [
+        `p-${i}`,
+        { pos: 6 * i + shift, top: 24 * i + shift },
+      ])
+    );
+  const draw = (shift: number) => (
+    <MemoryRouter>
+      <DecisionList
+        blockPlacements={placements(shift)}
+        decisions={decisions}
+        hoveredItemId={undefined}
+        isClosed={false}
+        issueKey="CORE-1"
+        onSelect={() => {}}
+        selectedItemId={undefined}
+      />
+    </MemoryRouter>
+  );
+  const view = render(draw(0));
+  try {
+    expect(cardReads.size).toBe(100);
+    const region = screen.getByRole("region", { name: "Decisions" });
+    expect(region.lastElementChild).toHaveStyle({ top: "237600px" });
+    cardReads.clear();
+    view.rerender(draw(1));
+    expect(region.lastElementChild).toHaveStyle({ top: "237601px" });
+    expect(cardReads.size).toBe(0);
+  } finally {
+    view.unmount();
+  }
+});
+
 /** The two statements the cards below shaped: the address each tie names, where the card links
  *  it, and the words the names read answers for it. */
 const SHAPED = [
