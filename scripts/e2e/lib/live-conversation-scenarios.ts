@@ -777,6 +777,11 @@ export async function scenarios(
       return false;
     }
     const completed = `Background job ${backgroundJob} (${piBgCommand}) has completed. Resume your work using the result below.`;
+    // The pinned Bash tool reports wall time in the body only at one second or more.
+    const notice = text(row.content).replace(
+      /\n\nWall time: \d+\.\d{2} seconds(?=\n<\/system-notice>$)/u,
+      ""
+    );
     return (
       blocks(fields(row.details).jobs).some(
         (job) =>
@@ -784,8 +789,7 @@ export async function scenarios(
           job.type === "bash" &&
           job.status === "completed" &&
           job.label === piBgCommand
-      ) &&
-      text(row.content).startsWith(`<system-notice>\n${completed}\n${piBgOutput}\n\nWall time: `)
+      ) && notice === `<system-notice>\n${completed}\n${piBgOutput}\n</system-notice>`
     );
   };
   await attempt(piBg, async () => {
