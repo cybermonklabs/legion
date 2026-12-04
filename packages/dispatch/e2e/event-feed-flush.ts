@@ -22,7 +22,11 @@ export const EVENT_FEED_FLUSH_TIMEOUT_MS = 5_000;
  *  an in-flight read to finish. */
 export const EVENT_FEED_FLUSH_POLL_MS = 15;
 
-/** One completed 100 ms event-feed batch observed by the browser watcher. */
+/** One completed 100 ms event-feed batch observed by the browser watcher. `pendingTimers` is how
+ *  many of the refresh scheduler's deferred drives the flush owes still wait to fire: a query the
+ *  flush names that fetched less than `MIN_REFETCH_INTERVAL_MS` ago is fetched at that start plus
+ *  the interval (`web/src/api/query-refresh.ts`, `driveAfter`), and that later read is still one
+ *  the flush sent. `deferredDrives` counts every such drive the flush scheduled. */
 export interface CompletedFlushBatch {
   readonly id: number;
   readonly maxEventId: string;
@@ -31,6 +35,8 @@ export interface CompletedFlushBatch {
   readonly flushDoneAt: number;
   readonly readsStarted: number;
   readonly lastAnswerAt: number | null;
+  readonly pendingTimers?: number;
+  readonly deferredDrives?: number;
 }
 
 /** One `/ws/live` event that arrived when neither an existing batch nor a newly scheduled 100 ms
@@ -57,8 +63,10 @@ interface MutableCompletedBatch {
   readonly scheduledAt: number;
   readonly flushedAt: number;
   readonly flushDoneAt: number;
-  readonly readsStarted: number;
+  readsStarted: number;
   lastAnswerAt: number | null;
+  pendingTimers: number;
+  deferredDrives: number;
 }
 
 /** Internal mutable state kept on `window.__dispatchEventFeedFlush` inside the page. */
@@ -75,6 +83,8 @@ interface FlushWatcherState {
     flushDoneAt: number | null;
     readsStarted: number;
     lastAnswerAt: number | null;
+    pendingTimers: Set<number>;
+    deferredDrives: number;
   } | null;
   lastDeliveredEventId: bigint | null;
 }
@@ -88,6 +98,9 @@ export interface RequestWindowRecord {
   readonly act_last_event_id: string;
   readonly before_event_id: string;
   readonly flush_at_ms: number | null;
+  /** The refresh scheduler's deferred drives the flush scheduled, whose reads the window waited
+   *  for too. */
+  readonly flush_deferred_drives?: number;
   readonly flush_reads: number;
   readonly found: boolean;
   readonly last_answer_at_ms: number | null;
@@ -218,6 +231,10 @@ export function describeFlushTimeout(params: {
     return `event-feed flush watcher is not installed on the page (lastDeliveredEventId=${lastDelivered})${pendingSummary}`;
   }
   if (params.matchedBatch !== null) {
+    const pendingDrives = params.matchedBatch.pendingTimers ?? 0;
+    if (pendingDrives > 0) {
+      return `batch flushed but ${pendingDrives} deferred drive(s) never fired (lastDeliveredEventId=${lastDelivered})${pendingSummary}`;
+    }
     return `in-flight read never answered after batch flush (lastDeliveredEventId=${lastDelivered})${pendingSummary}`;
   }
   const delivered =
@@ -255,6 +272,21 @@ export async function installEventFeedFlushWatcher(page: Page): Promise<void> {
     let seq = 0;
     let inLiveEventDispatch: bigint | null = null;
     let activeFlushBatch: MutableBatch | null = null;
+    // The batch whose flush handler, or one of whose deferred drives, is running synchronously
+    // now: a timer of at most the scheduler's interval scheduled then is a drive the flush owes.
+    let inFlushSync: MutableBatch | null = null;
+    const ownedTimers = new Map<number, MutableBatch>();
+    const FLUSH_DRIVE_MAX_DELAY_MS = 1_000;
+
+    // Copies a batch's live counters onto its completed entry, once the flush has pushed one.
+    const syncCompleted = (batch: MutableBatch): void => {
+      const completed = state.completedBatches.find((entry) => entry.id === batch.id);
+      if (completed === undefined) return;
+      completed.readsStarted = batch.readsStarted;
+      completed.lastAnswerAt = batch.lastAnswerAt;
+      completed.pendingTimers = batch.pendingTimers.size;
+      completed.deferredDrives = batch.deferredDrives;
+    };
 
     const DECIMAL = /^\d+$/;
 
@@ -378,11 +410,13 @@ export async function installEventFeedFlushWatcher(page: Page): Promise<void> {
         typeof handler === "function"
       ) {
         const batch: MutableBatch = {
+          deferredDrives: 0,
           flushDoneAt: null,
           flushedAt: null,
           id: ++seq,
           lastAnswerAt: null,
           maxEventId: inLiveEventDispatch,
+          pendingTimers: new Set(),
           readsStarted: 0,
           scheduledAt: performance.now(),
           timerId: 0,
@@ -394,21 +428,26 @@ export async function installEventFeedFlushWatcher(page: Page): Promise<void> {
           }
           batch.flushedAt = performance.now();
           const prevActive = activeFlushBatch;
+          const prevSync = inFlushSync;
           activeFlushBatch = batch;
+          inFlushSync = batch;
           try {
             handler(...cbArgs);
           } finally {
+            inFlushSync = prevSync;
             batch.flushDoneAt = performance.now();
             void Promise.resolve().then(() => {
               if (activeFlushBatch === batch) {
                 activeFlushBatch = prevActive;
               }
               state.completedBatches.push({
+                deferredDrives: batch.deferredDrives,
                 flushDoneAt: batch.flushDoneAt ?? performance.now(),
                 flushedAt: batch.flushedAt ?? performance.now(),
                 id: batch.id,
                 lastAnswerAt: batch.lastAnswerAt,
                 maxEventId: batch.maxEventId.toString(),
+                pendingTimers: batch.pendingTimers.size,
                 readsStarted: batch.readsStarted,
                 scheduledAt: batch.scheduledAt,
               });
@@ -419,12 +458,56 @@ export async function installEventFeedFlushWatcher(page: Page): Promise<void> {
         batch.timerId = Number(timerId);
         return batch.timerId;
       }
+      // A drive the flush defers by the scheduler's interval (`driveAfter`): the read it starts
+      // when it fires is one the flush sent, so the batch waits for it, and that read, and any
+      // drive it defers again, are the batch's too.
+      const owner = inFlushSync;
+      const wait = Number(delay ?? 0);
+      if (
+        owner !== null &&
+        typeof handler === "function" &&
+        wait > 0 &&
+        wait <= FLUSH_DRIVE_MAX_DELAY_MS
+      ) {
+        let ownedId = 0;
+        const drive = (...cbArgs: unknown[]) => {
+          owner.pendingTimers.delete(ownedId);
+          ownedTimers.delete(ownedId);
+          const prevActive = activeFlushBatch;
+          const prevSync = inFlushSync;
+          activeFlushBatch = owner;
+          inFlushSync = owner;
+          try {
+            handler(...cbArgs);
+          } finally {
+            inFlushSync = prevSync;
+            syncCompleted(owner);
+            void Promise.resolve().then(() => {
+              if (activeFlushBatch === owner) {
+                activeFlushBatch = prevActive;
+              }
+            });
+          }
+        };
+        ownedId = Number(rawSetTimeout(drive, delay, ...args));
+        owner.pendingTimers.add(ownedId);
+        owner.deferredDrives += 1;
+        ownedTimers.set(ownedId, owner);
+        syncCompleted(owner);
+        return ownedId;
+      }
       return Number(rawSetTimeout(handler, delay, ...args));
     }) as typeof window.setTimeout;
 
     window.clearTimeout = ((id?: number): void => {
       if (id !== undefined && state.pendingBatch?.timerId === Number(id)) {
         state.pendingBatch = null;
+      }
+      const owner = id === undefined ? undefined : ownedTimers.get(Number(id));
+      if (owner !== undefined) {
+        owner.pendingTimers.delete(Number(id));
+        ownedTimers.delete(Number(id));
+        syncCompleted(owner);
       }
       rawClearTimeout(id);
     }) as typeof window.clearTimeout;
@@ -450,17 +533,13 @@ export async function installEventFeedFlushWatcher(page: Page): Promise<void> {
       const owner = activeFlushBatch;
       if (owner !== null) {
         owner.readsStarted += 1;
+        syncCompleted(owner);
       }
       const settle = () => {
         state.inFlightApi = Math.max(0, state.inFlightApi - 1);
         if (owner !== null) {
-          const settledAt = performance.now();
-          owner.lastAnswerAt = settledAt;
-          // Also update the completed snapshot if the batch microtask already pushed it.
-          const completed = state.completedBatches.find((entry) => entry.id === owner.id);
-          if (completed !== undefined) {
-            completed.lastAnswerAt = settledAt;
-          }
+          owner.lastAnswerAt = performance.now();
+          syncCompleted(owner);
         }
       };
       try {
@@ -628,7 +707,13 @@ export async function awaitEventFeedFlush({
     currentBatch =
       lastSnapshot.completedBatches.find((entry) => entry.id === matchedId) ?? currentBatch;
     const newRequestStarted = sent.length > sentBeforeDrain;
-    if (!newRequestStarted && lastSnapshot.inFlightApi === 0 && inFlight.size === 0) {
+    const drivesPending = (currentBatch.pendingTimers ?? 0) > 0;
+    if (
+      !newRequestStarted &&
+      !drivesPending &&
+      lastSnapshot.inFlightApi === 0 &&
+      inFlight.size === 0
+    ) {
       drainedQuiet = true;
       break;
     }
@@ -636,8 +721,9 @@ export async function awaitEventFeedFlush({
       break;
     }
     // When a follow-up request started during the drain, loop immediately if it already settled,
-    // otherwise wait briefly before polling in-flight reads again.
-    if (lastSnapshot.inFlightApi > 0 || inFlight.size > 0) {
+    // otherwise wait briefly before polling again: for in-flight reads, and for a drive the flush
+    // deferred by the scheduler's interval, which fires within a second of the flush.
+    if (drivesPending || lastSnapshot.inFlightApi > 0 || inFlight.size > 0) {
       // Nothing emits a single Playwright event for browser-side fetch counter and Node-side
       // in-flight set settling together, so poll at short intervals until both reach zero.
       await sleep(pollMs);
@@ -650,6 +736,7 @@ export async function awaitEventFeedFlush({
       act_last_event_id: actLastEventId.toString(),
       before_event_id: beforeEventId.toString(),
       flush_at_ms: flushAtMs,
+      flush_deferred_drives: currentBatch.deferredDrives ?? 0,
       flush_reads: currentBatch.readsStarted,
       found: false,
       last_answer_at_ms: null,
@@ -675,6 +762,7 @@ export async function awaitEventFeedFlush({
     act_last_event_id: actLastEventId.toString(),
     before_event_id: beforeEventId.toString(),
     flush_at_ms: flushAtMs,
+    flush_deferred_drives: currentBatch.deferredDrives ?? 0,
     flush_reads: currentBatch.readsStarted,
     found: true,
     last_answer_at_ms: hundredths(lastAnswerAtMs),

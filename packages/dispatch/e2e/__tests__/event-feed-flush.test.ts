@@ -509,6 +509,44 @@ describe("browser watcher init script", () => {
     expect(snap.completedBatches[0]?.lastAnswerAt).toBeNull();
   });
 
+  test("holds a drive the flush defers by the scheduler's interval, and counts the read it starts", async () => {
+    const h = await createBrowserWatcherHarness();
+    let flushTimer = 0;
+    let driveTimer = 0;
+    const socket = h.withGlobals(() => new h.FakeWebSocket("ws://dispatch.test/ws/live"));
+    h.withGlobals(() => {
+      socket.addEventListener("message", () => {
+        flushTimer = h.setTimeout(() => {
+          // A query that fetched less than a second ago: the scheduler drives it later.
+          driveTimer = h.setTimeout(() => {
+            void h.fetch("/api/v1/issues/SHAPEA-3/comments");
+          }, 600);
+          // A timer longer than the scheduler's interval is no drive of the flush.
+          h.setTimeout(() => undefined, 30_000);
+        }, 100);
+      });
+    });
+
+    h.withGlobals(() => socket.emitMessage(JSON.stringify({ id: "400", type: "event" })));
+    h.advanceNow(100);
+    await h.fireTimer(flushTimer);
+    const flushed = h.snapshot().completedBatches[0];
+    expect(flushed?.pendingTimers).toBe(1);
+    expect(flushed?.deferredDrives).toBe(1);
+    expect(flushed?.readsStarted).toBe(0);
+
+    h.advanceNow(600);
+    await h.fireTimer(driveTimer);
+    const driven = h.snapshot();
+    expect(driven.completedBatches[0]?.pendingTimers).toBe(0);
+    expect(driven.completedBatches[0]?.readsStarted).toBe(1);
+    expect(driven.inFlightApi).toBe(1);
+
+    h.advanceNow(5);
+    await h.settleFetch(0);
+    expect(h.snapshot().completedBatches[0]?.lastAnswerAt).toBe(h.now());
+  });
+
   test("records missedEvent when a /ws/live event arrives without scheduling a 100 ms timer", async () => {
     const h = await createBrowserWatcherHarness();
     const socket = h.withGlobals(() => new h.FakeWebSocket("ws://dispatch.test/ws/live"));
