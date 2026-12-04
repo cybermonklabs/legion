@@ -3,7 +3,6 @@ package routes
 import (
 	"net/http"
 	"slices"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 )
@@ -18,7 +17,7 @@ import (
 func ServiceDescLink(next http.Handler) http.Handler {
 	const link = "<" + api.OpenAPIV2Path + `>; rel="service-desc"`
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if path := r.URL.Path; path == "/api/v2" || strings.HasPrefix(path, "/api/v2/") {
+		if isReservedPath(r.URL.Path, apiV2Roots) {
 			header := w.Header()
 			if !slices.Contains(header.Values("Link"), link) {
 				header.Add("Link", link)

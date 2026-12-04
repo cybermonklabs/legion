@@ -221,7 +221,7 @@ func openAPIDocuments() (map[apiVersion]openAPIEmit, error) {
 // each hook's operation x-test-hook so a reader of the document can tell them apart
 // (openAPIHookRoutes).
 func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, error) {
-	return openAPIDocumentFor(version, openAPIRoutes(version), openAPIHookRoutes(version))
+	return openAPIDocumentFor(version, openAPIRoutes(version))
 }
 
 // renderV2OpenAPIDocument is the /api/v2 document of routes, the /api/v2 routes one server mounts,
@@ -229,7 +229,7 @@ func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, erro
 // on the emitter's own failures. The checks over both documents of the tables (openAPIDocuments)
 // stay with RenderOpenAPI: they hold the tables, not one server's mounts.
 func renderV2OpenAPIDocument(routes []apiRoute) ([]byte, error) {
-	emitter, spec, err := openAPIDocumentFor(apiV2, routes, openAPIHookRoutes(apiV2))
+	emitter, spec, err := openAPIDocumentFor(apiV2, routes)
 	if err != nil {
 		return nil, fmt.Errorf("emit the /api/v2 OpenAPI document: %w", err)
 	}
@@ -240,9 +240,9 @@ func renderV2OpenAPIDocument(routes []apiRoute) ([]byte, error) {
 	return encodeOpenAPISpec(apiV2, spec)
 }
 
-// openAPIDocumentFor builds the document of version from routes, marking each route hooks names
-// x-test-hook: openAPIDocument's tables for the committed files, a server's mounts for the served one.
-func openAPIDocumentFor(version apiVersion, routes []apiRoute, hooks map[string]bool) (*openAPIEmitter, *openapi31.Spec, error) {
+// openAPIDocumentFor builds the document of version from routes: the table for a committed file
+// or a server's mounts for the served one. It marks the test hooks among them x-test-hook.
+func openAPIDocumentFor(version apiVersion, routes []apiRoute) (*openAPIEmitter, *openapi31.Spec, error) {
 	emitter, bothDirections := newOpenAPIEmitter(version, routes)
 	for _, body := range bothDirections {
 		emitter.fail("%s is reflected both as a request body and as a response, and one schema "+
@@ -288,6 +288,7 @@ func openAPIDocumentFor(version apiVersion, routes []apiRoute, hooks map[string]
 		return nil, nil, err
 	}
 
+	hooks := openAPIHookRoutes(version)
 	paths := map[string]*openapi31.PathItem{}
 	operationIDs := map[string]string{}
 	for _, route := range routes {

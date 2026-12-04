@@ -5,11 +5,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"unicode"
 )
-
-// partPath is a wildcard in the operation's mounted path.
-const partPath requestPart = "path"
 
 // cliInput names an input as an operation reads it on the wire, not by its Go field name.
 type cliInput struct {
@@ -170,10 +166,8 @@ func validateCLIMetadata(routes []apiRoute) []string {
 
 // validCLIPath holds a path to one to three words separated by one ASCII space each.
 func validCLIPath(path string) bool {
-	return path != "" && strings.TrimSpace(path) == path && !strings.Contains(path, "  ") &&
-		strings.Count(path, " ") <= 2 && strings.IndexFunc(path, func(r rune) bool {
-		return r != ' ' && unicode.IsSpace(r)
-	}) == -1
+	fields := strings.Fields(path)
+	return len(fields) >= 1 && len(fields) <= 3 && strings.Join(fields, " ") == path
 }
 
 // emptyCLIText treats blank metadata the same as metadata with no text at all.

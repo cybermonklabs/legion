@@ -311,12 +311,12 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []apiRoute) {
 				}
 				got := decodeBody[meV2](t, me)
 				want := credential.want
-				if got.Kind != want.Kind || !equalIntrospectionIdentity(got.Person, want.Person) ||
-					!equalIntrospectionIdentity(got.Service, want.Service) || !equalIntrospectionIdentity(got.Session, want.Session) ||
-					!equalIntrospectionIdentity(got.Cut, want.Cut) || got.SignInRequired != want.SignInRequired ||
+				if got.Kind != want.Kind || !stringPointersEqual(got.Person, want.Person) ||
+					!stringPointersEqual(got.Service, want.Service) || !stringPointersEqual(got.Session, want.Session) ||
+					!stringPointersEqual(got.Cut, want.Cut) || got.SignInRequired != want.SignInRequired ||
 					(want.Scopes != nil && !slices.Equal(got.Scopes, want.Scopes)) {
 					t.Fatalf("GET /api/v2/me = %s, want kind=%s person=%v service=%v session=%v cut=%v scopes=%v sign_in_required=%t",
-						me.Body, want.Kind, pointerText(want.Person), pointerText(want.Service), pointerText(want.Session), pointerText(want.Cut), want.Scopes, want.SignInRequired)
+						me.Body, want.Kind, ptrText(want.Person), ptrText(want.Service), ptrText(want.Session), ptrText(want.Cut), want.Scopes, want.SignInRequired)
 				}
 			}
 			switch credential.name {
@@ -340,20 +340,6 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []apiRoute) {
 		route := routes[0]
 		assertIntrospectionAdmits(t, rig.served, route, brokerRequest(t, route.Method, route.Pattern, nil, "", ""))
 	})
-}
-
-func pointerText(value *string) string {
-	if value == nil {
-		return "<null>"
-	}
-	return *value
-}
-
-func equalIntrospectionIdentity(got, want *string) bool {
-	if got == nil || want == nil {
-		return got == want
-	}
-	return *got == *want
 }
 
 func assertIntrospectionAdmits(t *testing.T, served *server, route apiRoute, request *http.Request) {

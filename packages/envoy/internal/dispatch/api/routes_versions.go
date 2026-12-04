@@ -299,6 +299,8 @@ type requestPart string
 const (
 	// partBody is a member of the request body.
 	partBody requestPart = "body"
+	// partPath is a wildcard in the operation's mounted path.
+	partPath requestPart = "path"
 	// partQuery is a key of the request query.
 	partQuery requestPart = "query"
 )

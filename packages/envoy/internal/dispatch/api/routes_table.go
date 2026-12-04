@@ -624,9 +624,8 @@ func patternThenMethod(leftPattern, leftMethod, rightPattern, rightMethod string
 	return cmp.Or(strings.Compare(leftPattern, rightPattern), strings.Compare(leftMethod, rightMethod))
 }
 
-// byPatternThenMethod is the one order (patternThenMethod) for the declarations. routes() sorts
-// what it mounts with it, and so does the results refusal, whose message promises the order
-// routes() mounts them in (resultsOnlyRefusal).
+// byPatternThenMethod is the order routes() sorts the declarations in (patternThenMethod).
+// The results refusal walks the mounted rows in routes() order (resultsOnlyRefusal).
 func byPatternThenMethod(left, right routeDecl) int {
 	return patternThenMethod(left.Pattern, left.Method, right.Pattern, right.Method)
 }

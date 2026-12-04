@@ -1221,9 +1221,8 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		panic("api.Register: the route table's read class does not class every GET route exactly once with its as_of kind: " + strings.Join(refused, "; "))
 	}
 	// The route table carries both lists and the introspection routes the server will mount.
-	introspectionSuffix := callerIntrospectionRefusalSuffix(routes)
-	s.resultsRefusal = resultsOnlyRefusal(routes, introspectionSuffix)
-	s.approveRefusal = approveOnlyRefusalFor(routes, introspectionSuffix)
+	s.resultsRefusal = resultsOnlyRefusal(routes)
+	s.approveRefusal = approveOnlyRefusalFor(routes)
 	for _, version := range []apiVersion{apiV1, apiV2} {
 		going, err := buildGoingCatalogue(routes, version)
 		if err != nil {
@@ -2200,11 +2199,10 @@ func resultsOnlyRequest(r *http.Request) bool {
 }
 
 // resultsOnlyRefusal is the message of every 403 RESULTS_ONLY_TOKEN refuseLimitedToken answers:
-// the routes that state ResultsScope, in words, in the order routes() mounts them (by pattern and
-// then method), and then introspectionSuffix (callerIntrospectionRefusalSuffix), which names the
-// caller-introspection routes the server mounts and ends the message. Only a route file states
+// the routes that state ResultsScope, in the order routes() mounts them, followed by the mounted
+// caller-introspection routes (callerIntrospectionRefusalSuffix). Only a route file states
 // ResultsScope, so every route of the list is a /api/v1 route.
-func resultsOnlyRefusal(routes []apiRoute, introspectionSuffix string) string {
+func resultsOnlyRefusal(routes []apiRoute) string {
 	var listed []string
 	for _, route := range routes {
 		if route.ResultsScope {
@@ -2212,7 +2210,7 @@ func resultsOnlyRefusal(routes []apiRoute, introspectionSuffix string) string {
 		}
 	}
 	return "this request's credential is a results token, which may call only the routes Dispatch's results list names (" +
-		strings.Join(listed, ", ") + ")" + introspectionSuffix
+		strings.Join(listed, ", ") + ")" + callerIntrospectionRefusalSuffix(routes)
 }
 
 // callerIntrospectionRefusalSuffix is the end of both limited-token messages: the

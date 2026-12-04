@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -33,8 +34,6 @@ import (
 
 const (
 	liveOpenAPIPath      = "/api/v2/openapi"
-	liveOpenAPIHeadEnv   = "OPENAPI_DOCUMENT_E2E_DISPATCH_BIN"
-	liveOpenAPIBaseEnv   = "OPENAPI_DOCUMENT_E2E_BASE_BIN"
 	liveOpenAPIRenderLog = "dispatch: rendered the /api/v2 OpenAPI document"
 	liveOpenAPIAudience  = "dispatch-openapi-document-e2e"
 	liveOpenAPISubject   = "system:serviceaccount:openapi-proof:reader"
@@ -47,8 +46,8 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 	if strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv)) == "" {
 		t.Fatalf("%s is required", storetest.DatabaseURLEnv)
 	}
-	head := openAPILiveBinary(t, liveOpenAPIHeadEnv)
-	base := openAPILiveBinary(t, liveOpenAPIBaseEnv)
+	head := openAPILiveBinary(t, e2eDispatchBinEnv)
+	base := openAPILiveBinary(t, e2eBaseBinEnv)
 	t.Setenv(e2eIssuerBinEnv, openAPILiveBinary(t, e2eIssuerBinEnv))
 	t.Setenv(e2eDispatchBinEnv, head)
 	t.Run("document", func(t *testing.T) { proveOpenAPIDocument(t, head) })
@@ -203,7 +202,11 @@ func proveOpenAPIDocument(t *testing.T, head string) {
 			compareOpenAPILiveInventory(t, index, plain.body, mount.hooks)
 
 			if mount.hooks {
-				committed, err := os.ReadFile("../../../contracts/schemas/dispatch-openapi-v2.json")
+				path, err := committedOpenAPIPath(api.OpenAPIV2DocumentPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				committed, err := os.ReadFile(path)
 				if err != nil {
 					t.Fatal(err)
 				}

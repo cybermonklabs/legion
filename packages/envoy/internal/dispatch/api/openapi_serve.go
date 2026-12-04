@@ -68,7 +68,6 @@ func gzipOpenAPIDocument(plain []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Leave the header's name, comment, extra field and time unset for reproducible bytes.
 	if _, err := writer.Write(plain); err != nil {
 		return nil, err
 	}
@@ -119,8 +118,8 @@ func (s *server) getOpenAPIV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	representation := &s.openAPI.plain
-	gzip := AcceptsEncoding(r.Header.Get("Accept-Encoding"), compressedEncoding)
-	if gzip {
+	gzipped := AcceptsEncoding(r.Header.Get("Accept-Encoding"), compressedEncoding)
+	if gzipped {
 		representation = &s.openAPI.gzip
 	}
 	header := w.Header()
@@ -131,7 +130,7 @@ func (s *server) getOpenAPIV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	header.Set("Content-Type", "application/json")
-	if gzip {
+	if gzipped {
 		header.Set("Content-Encoding", compressedEncoding)
 	}
 	_, _ = w.Write(representation.body)

@@ -18,13 +18,15 @@ import (
 // TestRouteCLIMetadataValidationAndEmission holds the mounted rows to the command binding
 // contract and the OpenAPI document to the exact extensions a command generator reads.
 func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
+	t.Parallel()
+
 	t.Run("composed-table", func(t *testing.T) {
 		routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
 		for _, fault := range validateCLIMetadata(routes) {
 			t.Error(fault)
 		}
 		routes = servedAt(apiV2, routes)
-		operations := cliMemberOperations(t, apiV2, routes)
+		operations := readCLIMemberOperations(t, apiV2, renderOpenAPI(t, apiV2), len(routes))
 		for _, route := range routes {
 			name := route.Method + " " + route.Pattern
 			want := map[string]any{}
@@ -302,11 +304,9 @@ func assertCLIFault(t *testing.T, routes []apiRoute, want string) {
 	}
 }
 
-// cliMemberOperations reads only the command extensions from the emitted wire document and
-// keeps even the operations with neither extension, so absence is distinguishable from null.
 func cliMemberOperations(t *testing.T, version apiVersion, routes []apiRoute) map[string]map[string]json.RawMessage {
 	t.Helper()
-	emitter, spec, err := openAPIDocumentFor(version, routes, openAPIHookRoutes(version))
+	emitter, spec, err := openAPIDocumentFor(version, routes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,6 +317,13 @@ func cliMemberOperations(t *testing.T, version apiVersion, routes []apiRoute) ma
 	if err != nil {
 		t.Fatal(err)
 	}
+	return readCLIMemberOperations(t, version, raw, len(routes))
+}
+
+// readCLIMemberOperations keeps even operations with neither command extension, so absence is
+// distinguishable from null.
+func readCLIMemberOperations(t *testing.T, version apiVersion, raw []byte, routeCount int) map[string]map[string]json.RawMessage {
+	t.Helper()
 	var document struct {
 		// Paths holds each operation's wire fields, so the test can inspect arbitrary extensions.
 		Paths map[string]map[string]map[string]json.RawMessage `json:"paths"`
@@ -324,7 +331,7 @@ func cliMemberOperations(t *testing.T, version apiVersion, routes []apiRoute) ma
 	if err := json.Unmarshal(raw, &document); err != nil {
 		t.Fatalf("read the emitted /api/v%d document: %v", version, err)
 	}
-	operations := make(map[string]map[string]json.RawMessage, len(routes))
+	operations := make(map[string]map[string]json.RawMessage, routeCount)
 	for pattern, item := range document.Paths {
 		for method, operation := range item {
 			members := map[string]json.RawMessage{}
