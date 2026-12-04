@@ -13,11 +13,11 @@ type body struct {
 	writes   map[string]struct{}
 	calls    map[sqltree.FunctionName]struct{}
 	notifies map[string]struct{}
-	objects  map[sqltree.FunctionName][]string
+	objects  map[sqltree.FunctionName][]*pg.RangeVar
 }
 
 func readBody(definition string) (body, error) {
-	b := body{writes: map[string]struct{}{}, calls: map[sqltree.FunctionName]struct{}{}, notifies: map[string]struct{}{}}
+	var b body
 	tree, err := pgquery.Parse(definition)
 	if err != nil {
 		return b, err
@@ -25,8 +25,38 @@ func readBody(definition string) (body, error) {
 	if len(tree.Stmts) != 1 || tree.Stmts[0].Stmt.GetCreateFunctionStmt() == nil {
 		return b, fmt.Errorf("expected one CREATE FUNCTION with a SQL body")
 	}
-	err = WalkBody(tree.Stmts[0].Stmt, definition, b.readSQL, b.walkSQL)
+	return readBodyFrom(tree.Stmts[0].Stmt, definition)
+}
+
+func readBodyFrom(stmt *pg.Node, source string) (body, error) {
+	b := body{writes: map[string]struct{}{}, calls: map[sqltree.FunctionName]struct{}{}, notifies: map[string]struct{}{}}
+	err := WalkBody(stmt, source, b.readSQL, b.walkSQL)
 	return b, err
+}
+
+// SequenceCall is a direct nextval or setval call. A nil target cannot be attributed.
+type SequenceCall struct {
+	Function string
+	Target   *pg.RangeVar
+}
+
+// ReadStoredSequenceCalls reads a migration's function definition with the same body walker
+// as the catalog. The caller follows schema calls and resolves sequence ownership in its history.
+func ReadStoredSequenceCalls(stmt *pg.Node, source string) ([]sqltree.FunctionName, []SequenceCall, error) {
+	b, err := readBodyFrom(stmt, source)
+	if err != nil {
+		return nil, nil, err
+	}
+	calls := sortedCalls(b.calls)
+	var sequences []SequenceCall
+	for _, call := range calls {
+		if sqltree.ObjectCall(call) == pg.ObjectType_OBJECT_SEQUENCE {
+			for _, target := range b.objects[call] {
+				sequences = append(sequences, SequenceCall{Function: call.Name, Target: target})
+			}
+		}
+	}
+	return calls, sequences, nil
 }
 
 func (b *body) readSQL(sql string) error {
@@ -75,14 +105,9 @@ func (b *body) call(fn *pg.FuncCall) error {
 	b.calls[call] = struct{}{}
 	if sqltree.ObjectCall(call) != pg.ObjectType_OBJECT_TYPE_UNDEFINED {
 		if b.objects == nil {
-			b.objects = make(map[sqltree.FunctionName][]string)
+			b.objects = make(map[sqltree.FunctionName][]*pg.RangeVar)
 		}
-		target := RelationArgument(fn)
-		var name string
-		if target != nil {
-			name = sqltree.RelationName(target)
-		}
-		b.objects[call] = append(b.objects[call], name)
+		b.objects[call] = append(b.objects[call], RelationArgument(fn))
 	}
 	if call.Name == "pg_notify" && (call.Schema == "" || call.Schema == "pg_catalog") {
 		for i, arg := range fn.Args {

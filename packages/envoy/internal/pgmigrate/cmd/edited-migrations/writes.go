@@ -36,9 +36,10 @@ type ownership struct {
 	owner                        string
 	base, head                   map[string]tables.Record
 	baseFunctions, headFunctions map[string]string
+	baseObjects, headObjects     *tables.Set
 	created                      map[relation]bool
 	createdFunctions             map[relation]bool
-	createdTypes                 map[relation]bool
+	localObjects                 map[tableObjectName]bool
 	history                      objectHistories
 	triggers                     map[triggerKey]relation
 }
@@ -46,6 +47,8 @@ type ownership struct {
 type ownerJudge interface {
 	check(relation, map[string]tables.Record, bool) error
 	checkOwner(action, kind string, object relation, owner string) error
+	checkListed(action string, kind pg.ObjectType, name relation, unlistedOK bool) error
+	checkRoutineSequences(sqltree.FunctionName) error
 	objectChange(string, pg.ObjectType, relation) error
 	liveObject(pg.ObjectType, relation) bool
 	checkChildren(action, kind string, object, parent relation, partitionsOnly bool) error
@@ -98,6 +101,9 @@ func (w migrationJudge) checkOwner(action, kind string, object relation, owner s
 }
 
 func (w *writeReader) tableChange(action, kind string, object, table relation) error {
+	if w.isView(table) {
+		return w.changeListed(action, pg.ObjectType_OBJECT_VIEW, table, false)
+	}
 	return w.checkTableOwner(action, kind, object, table, w.tableOwner(table, w.head))
 }
 
@@ -127,8 +133,16 @@ func objectKind(kind pg.ObjectType) string {
 
 func (w migrationJudge) objectChange(action string, kind pg.ObjectType, object relation) error {
 	key := tableObjectName{kind, object}
-	before := w.history.base.tables[w.history.base.objects[key].table]
-	after := w.history.head.tables[w.history.head.objects[key].table]
+	bindingBefore := w.history.base.objects[key]
+	bindingAfter := w.history.head.objects[key]
+	if kind == sequenceObject && (bindingBefore.free || bindingAfter.free) {
+		if bindingBefore.free != bindingAfter.free {
+			return fmt.Errorf("cannot attribute %s sequence %q to one owner: the base and head histories disagree on its OWNED BY binding", action, object)
+		}
+		return w.checkListed(action, kind, object, false)
+	}
+	before := w.history.base.tables[bindingBefore.table]
+	after := w.history.head.tables[bindingAfter.table]
 	oldOwner := w.historyOwner(before, w.base, w.head)
 	newOwner := w.historyOwner(after, w.head, w.base)
 	kindName := objectKind(kind)
@@ -144,6 +158,22 @@ func (w migrationJudge) objectChange(action string, kind pg.ObjectType, object r
 }
 
 func (w migrationJudge) historyOwner(table historyTable, first, second map[string]tables.Record) string {
+	if table.view {
+		before, after := w.listedOwners(pg.ObjectType_OBJECT_VIEW, table.publicName)
+		if before != "" && after != "" && before != after {
+			return ""
+		}
+		if before != "" {
+			return before
+		}
+		if after != "" {
+			return after
+		}
+		if w.localObjects[tableObjectName{pg.ObjectType_OBJECT_VIEW, table.name}] {
+			return w.owner
+		}
+		return ""
+	}
 	for _, name := range [2]relation{table.name, table.publicName} {
 		if owner := recordOwner(name, first); owner != "" {
 			return owner
@@ -318,6 +348,12 @@ func (w *writeReader) readParsedSQL(sql string, parsed *pg.ParseResult, mode sql
 			if err := w.readBody(stmt, sql, storedBody); err != nil {
 				return err
 			}
+			if mode == migrationFile {
+				if name, definition := newRoutine(stmt, sql); definition != nil {
+					w.history.base.putRoutine(name, definition)
+					w.history.head.putRoutine(name, definition)
+				}
+			}
 		case *pg.Node_DoStmt:
 			if err := w.readBody(stmt, sql, migrationBlock); err != nil {
 				return err
@@ -334,12 +370,16 @@ func (w *writeReader) readParsedSQL(sql string, parsed *pg.ParseResult, mode sql
 	return nil
 }
 
-func (w *writeReader) readBody(stmt *pg.RawStmt, sql string, mode sqlMode) error {
+func statementSource(stmt *pg.RawStmt, sql string) string {
 	end := len(sql)
 	if stmt.StmtLen > 0 {
 		end = int(stmt.StmtLocation + stmt.StmtLen)
 	}
-	err := catalogstore.WalkBody(stmt.Stmt, sql[stmt.StmtLocation:end],
+	return sql[stmt.StmtLocation:end]
+}
+
+func (w *writeReader) readBody(stmt *pg.RawStmt, sql string, mode sqlMode) error {
+	err := catalogstore.WalkBody(stmt.Stmt, statementSource(stmt, sql),
 		func(body string) error { return w.readSQL(body, mode) },
 		func(body protoreflect.Message) error { return w.walk(body, mode) })
 	if err != nil {
@@ -376,7 +416,7 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 	case *pg.CreateForeignTableStmt:
 		return w.createTable(n.BaseStmt)
 	case *pg.CreateTableAsStmt:
-		return w.check(relationOf(n.Into.GetRel()), w.head, true)
+		return w.createTableAs(n)
 	case *pg.CreateSchemaStmt:
 		return w.createSchema(n)
 	case *pg.CreateExtensionStmt:
@@ -394,25 +434,25 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 	case *pg.AlterPublicationStmt:
 		return w.publication(n.Pubname, n.ForAllTables, n.Pubobjects)
 	case *pg.CreateDomainStmt:
-		return w.typeChange("create", "domain", qualifiedName(n.Domainname), true)
+		return w.changeListed("create", pg.ObjectType_OBJECT_DOMAIN, qualifiedName(n.Domainname), true)
 	case *pg.CreateEnumStmt:
-		return w.typeChange("create", "type", qualifiedName(n.TypeName), true)
+		return w.changeListed("create", pg.ObjectType_OBJECT_TYPE, qualifiedName(n.TypeName), true)
 	case *pg.CreateRangeStmt:
-		return w.typeChange("create", "type", qualifiedName(n.TypeName), true)
+		return w.changeListed("create", pg.ObjectType_OBJECT_TYPE, qualifiedName(n.TypeName), true)
 	case *pg.CompositeTypeStmt:
-		return w.typeChange("create", "type", relationOf(n.Typevar), true)
+		return w.changeListed("create", pg.ObjectType_OBJECT_TYPE, relationOf(n.Typevar), true)
 	case *pg.DefineStmt:
 		return w.define(n)
 	case *pg.AlterTypeStmt:
-		return w.typeChange("alter", "type", qualifiedName(n.TypeName), false)
+		return w.changeListed("alter", pg.ObjectType_OBJECT_TYPE, qualifiedName(n.TypeName), false)
 	case *pg.AlterEnumStmt:
-		return w.typeChange("alter", "type", qualifiedName(n.TypeName), false)
+		return w.changeListed("alter", pg.ObjectType_OBJECT_TYPE, qualifiedName(n.TypeName), false)
 	case *pg.AlterDomainStmt:
 		return w.alterDomain(n)
 	case *pg.IntoClause:
-		return w.check(relationOf(n.Rel), w.head, true)
+		return w.createInto(n)
 	case *pg.ViewStmt:
-		return w.check(relationOf(n.View), w.head, !n.Replace)
+		return w.createView(n)
 	case *pg.TruncateStmt:
 		return w.truncate(n)
 	case *pg.AlterTableStmt:
@@ -438,7 +478,7 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 	case *pg.AlterPolicyStmt:
 		return w.tableChange("alter", "policy", relation{name: n.PolicyName}, relationOf(n.Table))
 	case *pg.RefreshMatViewStmt:
-		return w.write(n.Relation)
+		return w.changeListed("refresh", pg.ObjectType_OBJECT_MATVIEW, relationOf(n.Relation), false)
 	case *pg.GrantStmt:
 		return w.grant(n)
 	case *pg.AlterTableMoveAllStmt:
@@ -488,6 +528,9 @@ func (w *writeReader) call(fn *pg.FuncCall) error {
 	}
 	switch kind {
 	case sqltree.CallUnresolved:
+		if name.MayBePublic() && w.createdFunctions[relation{schema: "public", name: name.Name}] {
+			return w.checkRoutineSequences(name)
+		}
 		return fmt.Errorf("unresolved SQL function %s", name)
 	case sqltree.CallRecorded:
 		for _, table := range writes {
@@ -495,6 +538,7 @@ func (w *writeReader) call(fn *pg.FuncCall) error {
 				return err
 			}
 		}
+		return w.checkRoutineSequences(name)
 	case sqltree.CallBuiltin:
 		_, err := sqltree.BuiltinCallRule(builtin)
 		return err

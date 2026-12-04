@@ -129,6 +129,7 @@ func checkAddedMigration(migration pgmigrate.Migration, base, head *tables.Set, 
 	state := &ownership{
 		owner: owner, base: base.Records, head: head.Records,
 		baseFunctions: base.FunctionOwners, headFunctions: head.FunctionOwners,
+		baseObjects: base, headObjects: head,
 		history: history.clone(),
 	}
 	reader := writeReader{ownership: state, ownerJudge: migrationJudge{state}, functions: functions, report: ruleError}

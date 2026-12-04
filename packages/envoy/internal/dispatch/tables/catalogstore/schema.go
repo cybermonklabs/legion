@@ -31,11 +31,12 @@ type Definition struct {
 // Effects lists direct calls and all reachable Dispatch functions, writes and notifies.
 // Err marks a function whose own body, or a body it reaches, cannot be read.
 type Effects struct {
-	Calls     []string
-	Reachable []string
-	Writes    []string
-	Notifies  []string
-	Err       error
+	Calls          []string
+	Reachable      []string
+	Writes         []string
+	SequenceWrites []string // Sequences with no owning column.
+	Notifies       []string
+	Err            error
 }
 
 func (fn Function) HasSQLBody() bool { return fn.Language == "sql" || fn.Language == "plpgsql" }
@@ -113,7 +114,7 @@ func AnalyzeFunctions(definitions []Definition, builtinNames []string) map[uint3
 
 type builtinLookup func(sqltree.FunctionName) (sqltree.Builtin, bool)
 
-func analyzeFunctions(definitions []Definition, builtin builtinLookup, targets map[relationMutation]string) map[uint32]Effects {
+func analyzeFunctions(definitions []Definition, builtin builtinLookup, targets map[relationMutation]objectTarget) map[uint32]Effects {
 	parsed := make([]parsedFunction, len(definitions))
 	public := make(map[string][]*parsedFunction)
 	for i, definition := range definitions {
@@ -121,9 +122,7 @@ func analyzeFunctions(definitions []Definition, builtin builtinLookup, targets m
 		fn.Function = definition.Function
 		if fn.HasSQLBody() {
 			fn.body, fn.err = readBody(definition.SQL)
-			fn.calls = slices.SortedFunc(maps.Keys(fn.body.calls), func(a, b sqltree.FunctionName) int {
-				return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Schema, b.Schema))
-			})
+			fn.calls = sortedCalls(fn.body.calls)
 		}
 		public[fn.Name] = append(public[fn.Name], fn)
 	}
@@ -136,9 +135,16 @@ func analyzeFunctions(definitions []Definition, builtin builtinLookup, targets m
 	return effects
 }
 
-func readEffects(root *parsedFunction, public map[string][]*parsedFunction, builtin builtinLookup, targets map[relationMutation]string) Effects {
+func sortedCalls(calls map[sqltree.FunctionName]struct{}) []sqltree.FunctionName {
+	return slices.SortedFunc(maps.Keys(calls), func(a, b sqltree.FunctionName) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Schema, b.Schema))
+	})
+}
+
+func readEffects(root *parsedFunction, public map[string][]*parsedFunction, builtin builtinLookup, targets map[relationMutation]objectTarget) Effects {
 	visited := map[*parsedFunction]bool{}
 	reachable, writes, notifies := map[string]struct{}{}, map[string]struct{}{}, map[string]struct{}{}
+	var sequences map[string]struct{}
 	queue := []*parsedFunction{root}
 	for i := 0; i < len(queue); i++ {
 		fn := queue[i]
@@ -170,11 +176,22 @@ func readEffects(root *parsedFunction, public map[string][]*parsedFunction, buil
 			}
 			if kind != pg.ObjectType_OBJECT_TYPE_UNDEFINED {
 				for _, object := range fn.objects[call] {
-					table := targets[relationMutation{kind, object}]
-					if table == "" {
-						return Effects{Err: fmt.Errorf("function %s: unreadable body of %s: cannot attribute %s target %q to a table", root.Name, fn.Name, call, object)}
+					var name string
+					if object != nil {
+						name = sqltree.RelationName(object)
 					}
-					writes[table] = struct{}{}
+					target, known := targets[relationMutation{kind, name}]
+					switch {
+					case !known:
+						return Effects{Err: fmt.Errorf("function %s: unreadable body of %s: cannot attribute %s target %q to a table or free sequence", root.Name, fn.Name, call, name)}
+					case target.sequence != "":
+						if sequences == nil {
+							sequences = make(map[string]struct{})
+						}
+						sequences[target.sequence] = struct{}{}
+					default:
+						writes[target.table] = struct{}{}
+					}
 				}
 			}
 		}
@@ -184,7 +201,8 @@ func readEffects(root *parsedFunction, public map[string][]*parsedFunction, buil
 		calls[i] = call.String()
 	}
 	slices.Sort(calls)
-	return Effects{Calls: calls, Reachable: slices.Sorted(maps.Keys(reachable)), Writes: slices.Sorted(maps.Keys(writes)), Notifies: slices.Sorted(maps.Keys(notifies))}
+	return Effects{Calls: calls, Reachable: slices.Sorted(maps.Keys(reachable)), Writes: slices.Sorted(maps.Keys(writes)),
+		SequenceWrites: slices.Sorted(maps.Keys(sequences)), Notifies: slices.Sorted(maps.Keys(notifies))}
 }
 
 // Derived builds a table record's generated fields from the catalog.

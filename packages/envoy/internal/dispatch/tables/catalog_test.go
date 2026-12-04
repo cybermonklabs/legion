@@ -14,6 +14,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/catalogstore"
@@ -271,6 +272,46 @@ func TestNoTriggerOrFunctionWritesATableItsOwnerDoesNotOwn(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+	t.Run("free sequence effects in a scratch schema", func(t *testing.T) {
+		ctx := testwait.Context(t)
+		db := storetest.OpenFrom(t, "function-sequence-owner-fixture", func(dsn string) error {
+			conn, err := pgx.Connect(ctx, dsn)
+			if err != nil {
+				return err
+			}
+			defer conn.Close(ctx)
+			_, err = conn.Exec(ctx, `
+				create sequence merge_window_queue_requests;
+				create function bump_request() returns bigint language sql as
+					$$ select nextval('merge_window_queue_requests') $$;
+				create function reset_request() returns bigint language sql as
+					$$ select setval('merge_window_queue_requests', 1) $$;
+				create function request_through_helper() returns bigint language sql as
+					$$ select bump_request() $$;`)
+			return err
+		})
+		schema, err := catalogstore.ReadSchema(ctx, db.Pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range []struct{ name, foreign, diagnostic string }{
+			{"sequence owner", "", ""},
+			{"foreign nextval", "bump_request", `function bump_request (issues) writes sequence "merge_window_queue_requests" owned by deploys`},
+			{"foreign setval", "reset_request", `function reset_request (issues) writes sequence "merge_window_queue_requests" owned by deploys`},
+			{"foreign call through helper", "request_through_helper", `function request_through_helper (issues) writes sequence "merge_window_queue_requests" owned by deploys`},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				set := &tables.Set{
+					FunctionOwners: map[string]string{"bump_request": "deploys", "reset_request": "deploys", "request_through_helper": "deploys"},
+					SequenceOwners: map[string]string{"merge_window_queue_requests": "deploys"},
+				}
+				if row.foreign != "" {
+					set.FunctionOwners[row.foreign] = "issues"
+				}
+				wantError(t, checkFunctionWrites(schema, set, nil), row.diagnostic)
+			})
+		}
+	})
 }
 
 func checkFunctionWrites(schema catalogstore.Schema, set *tables.Set, baseline tables.Baseline) error {
@@ -298,6 +339,15 @@ func checkFunctionWrites(schema catalogstore.Schema, set *tables.Set, baseline t
 			}
 			if record.Owner != owner && !slices.Contains(allowed, written) {
 				errs = append(errs, fmt.Errorf("function %s (%s) writes %s owned by %s and not listed in baseline/functions.txt", fn.Name, owner, written, record.Owner))
+			}
+		}
+		for _, sequence := range effects.SequenceWrites {
+			sequenceOwner := set.SequenceOwners[sequence]
+			switch {
+			case sequenceOwner == "":
+				errs = append(errs, fmt.Errorf("function %s (%s) writes sequence %q, which has no owner file", fn.Name, owner, sequence))
+			case sequenceOwner != owner:
+				errs = append(errs, fmt.Errorf("function %s (%s) writes sequence %q owned by %s", fn.Name, owner, sequence, sequenceOwner))
 			}
 		}
 	}

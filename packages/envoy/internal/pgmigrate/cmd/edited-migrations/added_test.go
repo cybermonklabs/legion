@@ -59,11 +59,11 @@ func checkTestMigrationWithHistories(t *testing.T, baseHistory, headHistory []pg
 	result := checkAddedMigrations(testDir, baseHistory, headHistory, migrations, base, head, nil)
 	if wantRefusal == "" {
 		if len(result.refusals) != 0 || len(result.paths) != 1 || result.paths[0] != testDir+"/"+testFile {
-			t.Fatalf("added migration = %+v, want %s accepted", result, testFile)
+			t.Fatalf("paths = %v, refusals = %v, want %s accepted", result.paths, result.refusals, testFile)
 		}
 	} else if len(result.paths) != 0 || len(result.refusals) != 1 ||
 		!strings.Contains(result.refusals[0].Error(), testFile+":") || !strings.Contains(result.refusals[0].Error(), wantRefusal) {
-		t.Fatalf("added migration = %+v, want a refusal naming %s and saying %q", result, testFile, wantRefusal)
+		t.Fatalf("paths = %v, refusals = %v, want a refusal naming %s and saying %q", result.paths, result.refusals, testFile, wantRefusal)
 	}
 }
 
@@ -232,7 +232,7 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"comment on exclusion index", `create table scratch (span int4range, exclude using gist (span with &&)); comment on index scratch_span_excl is 'x';`, ""},
 		{"comment on unreadable exclusion index", `create table scratch (span int4range, exclude using gist ((span + span) with &&)); comment on index scratch_expr_excl is 'x';`, `cannot attribute comment on index "scratch_expr_excl" to one owner`},
 		{"unattributed index", `drop index no_migration_creates_this_idx;`, `cannot attribute drop index "no_migration_creates_this_idx" to one owner`},
-		{"unowned sequence", `alter sequence merge_window_queue_requests owned by issues.key;`, `cannot attribute alter sequence "merge_window_queue_requests" to one owner`},
+		{"cannot take another owner's free sequence", `alter sequence merge_window_queue_requests owned by issues.key;`, ownedBy(`alter sequence "merge_window_queue_requests"`, "deploys") + ` (sequence has no OWNED BY column)`},
 		{"ambiguous index", `create table scratch (id int); create index scratch_idx on issues (key); create index scratch_idx on scratch (id); alter index scratch_idx set (fillfactor = 80);`, `cannot attribute alter index "scratch_idx" to one owner`},
 		{"own policy", `create policy scratch on issues using (true); alter policy scratch on issues using (false); drop policy scratch on issues;`, ""},
 		{"drop own index", `drop index public.issues_search;`, ""},
@@ -241,6 +241,8 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"restart own serial", `create table scratch (id bigserial); alter sequence scratch_id_seq restart with 1;`, ""},
 		{"restart own named identity", `create table scratch (id bigint generated always as identity (sequence name scratch_custom_seq)); alter sequence scratch_custom_seq restart with 1;`, ""},
 		{"alter owned sequence", `create sequence scratch_seq owned by issues.key; alter sequence scratch_seq restart with 1;`, ""},
+		{"create and use a free sequence", `create sequence scratch_seq; alter table issues add column scratch bigint default nextval('scratch_seq');`, ""},
+		{"foreign OWNED BY column", `create sequence scratch_seq owned by events.id;`, ownedOn(`create sequence "scratch_seq"`, "platform", "events") + ` (OWNED BY column)`},
 		{"create trigger with owned function", `create trigger scratch after insert on events execute function issues_search();`, ""},
 		{"create trigger with new function", `create function scratch() returns trigger language plpgsql as $$ begin return new; end $$; create trigger scratch after insert on events execute function scratch();`, ""},
 		{"drop trigger with owned function", `drop trigger artifact_versions_issues_search on artifact_versions;`, ""},
@@ -350,6 +352,102 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 				after = loadTestMigrations(t, map[string]string{replaced: row.head})
 			}
 			checkTestMigrationWithHistories(t, before, after, records, records, "-- owner: "+row.owner+"\n"+row.sql, row.refusal)
+		})
+	}
+
+	fixtureHistory := loadTestMigrations(t, map[string]string{"0001_listed.up.sql": `
+		create table issues (key text);
+		create table events (type text);
+		create table pull_request_window_facts (id bigint);
+		create view graph_edges as select key as name from issues;
+		create materialized view graph_rollup as select key from issues;
+		create sequence merge_window_queue_requests;
+		create function bump_request() returns bigint language sql as
+			$$ select nextval('merge_window_queue_requests') $$;
+		create function reset_request() returns bigint language sql as
+			$$ select setval('merge_window_queue_requests', 1) $$;
+		create function request_through_helper() returns bigint language sql as
+			$$ select bump_request() $$;
+		create type edge_kind as enum ('first');
+		create domain edge_name as text;
+	`})
+	fixture := *records
+	fixture.ViewOwners = maps.Clone(records.ViewOwners)
+	fixture.ViewOwners["graph_rollup"] = "graph"
+	fixture.TypeOwners = map[string]string{"edge_kind": "graph", "edge_name": "graph"}
+	fixture.FunctionOwners = maps.Clone(records.FunctionOwners)
+	for _, name := range []string{"bump_request", "reset_request", "request_through_helper", "missing_definition"} {
+		fixture.FunctionOwners[name] = "deploys"
+	}
+	for _, row := range []struct{ name, owner, sql, change, suffix string }{
+		{"replace graph_edges", "graph", `create or replace view graph_edges as select key as name from issues union all select type from events;`, `create or replace view "graph_edges"`, `; the view's owner rewrites it in that migration`},
+		{"drop graph_edges", "graph", `drop view graph_edges;`, `drop view "graph_edges"`, ""},
+		{"rename graph_edges and comment on the new name", "graph", `alter view graph_edges rename to renamed_edges; comment on view renamed_edges is 'renamed';`, `rename view "graph_edges"`, ""},
+		{"set view option", "graph", `alter view graph_edges set (security_invoker = true);`, `alter view "graph_edges"`, ""},
+		{"reset view option", "graph", `alter view graph_edges reset (security_invoker);`, `alter view "graph_edges"`, ""},
+		{"comment on view", "graph", `comment on view graph_edges is 'edges';`, `comment on view "graph_edges"`, ""},
+		{"grant on view", "graph", `grant select on table graph_edges to public;`, `grant on view "graph_edges"`, ""},
+		{"refresh materialized view", "graph", `refresh materialized view graph_rollup;`, `refresh materialized view "graph_rollup"`, ""},
+		{"drop materialized view", "graph", `drop materialized view graph_rollup;`, `drop materialized view "graph_rollup"`, ""},
+		{"advance free sequence", "deploys", `select nextval('merge_window_queue_requests');`, `nextval on sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
+		{"setval on free sequence", "deploys", `select setval('merge_window_queue_requests', 1);`, `setval on sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
+		{"call a function advancing a free sequence", "deploys", `select bump_request();`, `nextval on sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column) (through function bump_request)`},
+		{"call a function resetting a free sequence", "deploys", `select reset_request();`, `setval on sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column) (through function reset_request)`},
+		{"call a function reaching a free sequence through a helper", "deploys", `select request_through_helper();`, `nextval on sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column) (through function request_through_helper)`},
+		{"alter free sequence", "deploys", `alter sequence merge_window_queue_requests restart with 1;`, `alter sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
+		{"rename free sequence and use the new name", "deploys", `alter sequence merge_window_queue_requests rename to renamed_seq; select nextval('renamed_seq');`, `rename sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
+		{"drop free sequence", "deploys", `drop sequence merge_window_queue_requests;`, `drop sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
+		{"grant on free sequence", "deploys", `grant usage on sequence merge_window_queue_requests to public;`, `grant on sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
+		{"comment on free sequence", "deploys", `comment on sequence merge_window_queue_requests is 'requests';`, `comment on sequence "merge_window_queue_requests"`, ` (sequence has no OWNED BY column)`},
+		{"alter type from base", "graph", `alter type edge_kind add value 'second';`, `alter type "edge_kind"`, ""},
+		{"rename type and change the new name", "graph", `alter type edge_kind rename to renamed_kind; alter type renamed_kind add value 'second';`, `rename type "edge_kind"`, ""},
+		{"drop type", "graph", `drop type edge_kind;`, `drop type "edge_kind"`, ""},
+		{"comment on type", "graph", `comment on type edge_kind is 'kinds';`, `comment on type "edge_kind"`, ""},
+		{"alter domain", "graph", `alter domain edge_name set default 'edge';`, `alter domain "edge_name"`, ""},
+		{"drop domain", "graph", `drop domain edge_name;`, `drop domain "edge_name"`, ""},
+	} {
+		t.Run(row.name+" under "+row.owner, func(t *testing.T) {
+			checkTestMigrationWithBase(t, fixtureHistory, &fixture, &fixture, "-- owner: "+row.owner+"\n"+row.sql, "")
+		})
+		t.Run(row.name+" under issues", func(t *testing.T) {
+			checkTestMigrationWithBase(t, fixtureHistory, &fixture, &fixture, "-- owner: issues\n"+row.sql,
+				`owner "issues" cannot `+ownedBy(row.change, row.owner)+row.suffix)
+		})
+	}
+	for _, row := range []struct{ name, sql, refusal string }{
+		{"nextval default on own free sequence", `-- owner: deploys
+			alter table pull_request_window_facts add column scratch bigint default nextval('merge_window_queue_requests');`, ""},
+		{"setval default on own free sequence", `-- owner: deploys
+			alter table pull_request_window_facts add column scratch bigint default setval('merge_window_queue_requests', 1);`, ""},
+		{"nextval default on foreign free sequence", `-- owner: issues
+			alter table issues add column scratch bigint default nextval('merge_window_queue_requests');`,
+			`owner "issues" cannot ` + ownedBy(`nextval on sequence "merge_window_queue_requests"`, "deploys") + ` (sequence has no OWNED BY column)`},
+		{"setval default on foreign free sequence", `-- owner: issues
+			alter table issues add column scratch bigint default setval('merge_window_queue_requests', 1);`,
+			`owner "issues" cannot ` + ownedBy(`setval on sequence "merge_window_queue_requests"`, "deploys") + ` (sequence has no OWNED BY column)`},
+		{"create and refresh materialized view", `-- owner: issues
+			create materialized view scratch as select key from issues; refresh materialized view scratch;`, ""},
+		{"create and call a function advancing an owned free sequence", `-- owner: deploys
+			create function own_bump() returns bigint language sql as $$ select nextval('merge_window_queue_requests') $$;
+			select own_bump();`, ""},
+		{"registered function without a readable definition", `-- owner: deploys
+			select missing_definition();`, "cannot read sequence effects of function missing_definition: no definition in the migration history"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			checkTestMigrationWithBase(t, fixtureHistory, &fixture, &fixture, row.sql, row.refusal)
+		})
+	}
+	changed := fixture
+	changed.ViewOwners = map[string]string{"graph_edges": "issues", "graph_rollup": "graph"}
+	changed.SequenceOwners = map[string]string{"merge_window_queue_requests": "issues"}
+	changed.TypeOwners = map[string]string{"edge_kind": "issues", "edge_name": "graph"}
+	for _, row := range []struct{ name, sql, diagnostic string }{
+		{"view owners disagree", `comment on view graph_edges is 'edges';`, `view "graph_edges" to one owner: base names "graph", head names "issues"`},
+		{"sequence owners disagree", `select setval('merge_window_queue_requests', 1);`, `sequence "merge_window_queue_requests" to one owner: base names "deploys", head names "issues"`},
+		{"type owners disagree", `alter type edge_kind add value 'second';`, `type "edge_kind" to one owner: base names "graph", head names "issues"`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			checkTestMigrationWithBase(t, fixtureHistory, &fixture, &changed, "-- owner: issues\n"+row.sql, row.diagnostic)
 		})
 	}
 }

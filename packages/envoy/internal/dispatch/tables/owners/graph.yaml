@@ -22,3 +22,5 @@ functions:
   - refs_grammar_owe
   - refs_grammar_owe_ask_scope
   - refs_grammar_owe_version
+views:
+  - graph_edges

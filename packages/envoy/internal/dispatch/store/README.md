@@ -14,7 +14,7 @@ one that needs another's effect is written after that one has merged.
 
 **Each table has one owner, and only that owner's code writes it.**
 `internal/dispatch/tables/records/` holds one YAML record for each Dispatch table: its owner, its class, its lifecycle, its past-time treatment, and the triggers, functions and notifies the catalog reports on it.
-`internal/dispatch/tables/owners/` holds one file for each owner, a module of `.dispatch/architecture/`, which lists the database functions that owner owns.
+`internal/dispatch/tables/owners/` holds one file for each owner, a module of `.dispatch/architecture/`, with lists for `functions`, `views`, `sequences` and `types`.
 The lint job runs golangci-lint built with the `sqlowner` analyzer (`packages/envoy/sqlcheck`), with `.golangci-boundaries.yml`, over the packages that `internal/dispatch/tables/lint-packages.txt` lists, which `go run ./internal/dispatch/tables/cmd/tables -lint-packages` writes from the module notes' `paths`.
 In Go code, `sqlowner` refuses SQL outside the owner's store package (`place`), an SQL call whose statement it cannot read (`dynamic`), and a write to a table whose record names another owner (`owner`).
 A read-only statement outside a store passes when each record of its tables lists the reading package.
@@ -26,8 +26,11 @@ The lint's next step, `go run ./sqlcheck/cmd/sqlbaseline -check -base <base>`, r
 In each new `.up.sql` file, put `-- owner: <owner ID>` on line 1, or on line 2 if line 1 is `-- pgmigrate:non-transactional`.
 Use an ID from `internal/dispatch/tables/owners/`; an existing table's owner is in `internal/dispatch/tables/records/`.
 One migration may write or alter only tables of its owner, or new tables it creates.
+A view, a sequence no table owns, a type and a domain belong to the owner file that names them.
+List a new object in its owner's file in the same change; `TestEveryViewSequenceAndTypeHasOneOwner` compares these lists with the migrated database.
+If a table change requires a view over several owners' tables to be rewritten, put the rewrite in a separate migration whose `-- owner:` line names the view's owner; both migrations may be in the same pull request.
 The check is default-deny: each statement kind and `ALTER TABLE` subtype it admits has a rule that names the owners of what it changes, and it refuses any other kind, a `cascade`, `drop owned` and `reassign owned`.
-An added migration may not change another owner's table, index, sequence, constraint, trigger, policy, partition or inheritance child, function, type or domain, or grant or revoke privileges on another owner's object; a schema, an extension, an event trigger and a default privilege belong to `platform`.
+An added migration may not change another owner's table, index, sequence, constraint, trigger, policy, partition or inheritance child, function, view, type or domain, or grant or revoke privileges on another owner's object; a schema, an extension, an event trigger and a default privilege belong to `platform`.
 A called built-in passes when the catalog marks it immutable or stable, when a rule names the object it changes (`nextval`, `setval`, BRIN and GIN maintenance), or when `internal/dispatch/tables/sqltree/builtins.txt` gives the reason it changes no object; a called schema function passes when everything its body changes belongs to the migration's owner.
 Add the rule of a new statement kind or subtype, or the reason of a write-free volatile built-in, in the change that first needs it; the first line of `builtins.txt` is the command that writes it again from a migrated database.
 For each new table, run `go run ./internal/dispatch/tables/cmd/tables -migrate -new -dsn <test database URL>` from `packages/envoy` against an empty test database.

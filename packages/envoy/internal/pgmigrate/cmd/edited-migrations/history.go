@@ -24,14 +24,16 @@ type tableObjectName struct {
 }
 
 type objectBinding struct {
-	table      int // Slot zero means the table cannot be read.
+	table      int // Slot zero means there is no readable table binding.
 	live       bool
 	constraint bool
+	free       bool // A sequence with no OWNED BY column, not an ambiguous binding.
 }
 
 type historyTable struct {
 	name, publicName relation
 	known            bool
+	view             bool
 }
 
 type tableEdge struct {
@@ -51,6 +53,8 @@ type objectHistory struct {
 	constraints map[constraintName]bool
 	uncertain   map[relation]bool // Schemas with relation names PostgreSQL chose that we cannot read.
 	edges       []tableEdge
+	types       map[relation]bool
+	routines    map[string][]*routineDefinition
 }
 
 type objectHistories struct{ base, head *objectHistory }
@@ -124,7 +128,7 @@ func newObjectHistory() *objectHistory {
 
 func (h *objectHistory) clone() *objectHistory {
 	return &objectHistory{maps.Clone(h.names), slices.Clone(h.tables), maps.Clone(h.objects),
-		maps.Clone(h.constraints), maps.Clone(h.uncertain), slices.Clone(h.edges)}
+		maps.Clone(h.constraints), maps.Clone(h.uncertain), slices.Clone(h.edges), maps.Clone(h.types), maps.Clone(h.routines)}
 }
 
 func applyMigration(m pgmigrate.Migration, histories ...*objectHistory) error {
@@ -132,15 +136,23 @@ func applyMigration(m pgmigrate.Migration, histories ...*objectHistory) error {
 	if err != nil {
 		return fmt.Errorf("read table objects in %s: %w", m.Name, err)
 	}
-	for _, history := range histories {
-		if history == nil {
-			continue
-		}
-		for _, raw := range parsed.Stmts {
+	applyStatements(parsed, m.SQL, histories...)
+	return nil
+}
+
+func applyStatements(parsed *pg.ParseResult, sql string, histories ...*objectHistory) {
+	for _, raw := range parsed.Stmts {
+		name, definition := newRoutine(raw, sql)
+		for _, history := range histories {
+			if history == nil {
+				continue
+			}
 			history.apply(raw.Stmt)
+			if definition != nil {
+				history.putRoutine(name, definition)
+			}
 		}
 	}
-	return nil
 }
 
 func (h *objectHistory) apply(stmt *pg.Node) {
@@ -157,20 +169,19 @@ func (h *objectHistory) apply(stmt *pg.Node) {
 				return
 			}
 		}
-		h.bind(tableObjectName{indexObject, inSchema(table, name)}, h.table(table), false, n.IfNotExists)
+		h.bind(tableObjectName{indexObject, inSchema(table, name)}, objectBinding{table: h.table(table)}, n.IfNotExists)
 	case *pg.Node_CreateSeqStmt:
 		n := stmt.CreateSeqStmt
-		h.bind(tableObjectName{sequenceObject, relationOf(n.Sequence)}, h.table(ownedBy(n.Options)), false, n.IfNotExists)
+		table := h.table(ownedBy(n.Options))
+		h.bind(tableObjectName{sequenceObject, relationOf(n.Sequence)}, objectBinding{table: table, free: table == 0}, n.IfNotExists)
 	case *pg.Node_AlterSeqStmt:
 		n := stmt.AlterSeqStmt
 		key := tableObjectName{sequenceObject, relationOf(n.Sequence)}
 		if existing := h.objects[key]; existing.live {
-			for _, option := range n.Options {
-				if option.GetDefElem().GetDefname() == "owned_by" {
-					existing.table = h.table(ownedBy(n.Options))
-					h.objects[key] = existing
-					break
-				}
+			if table, set := sequenceOwnership(n.Options); set {
+				existing.table = h.table(table)
+				existing.free = existing.table == 0
+				h.objects[key] = existing
 			}
 		}
 	case *pg.Node_CreateStmt:
@@ -178,13 +189,28 @@ func (h *objectHistory) apply(stmt *pg.Node) {
 	case *pg.Node_CreateForeignTableStmt:
 		h.createTable(stmt.CreateForeignTableStmt.BaseStmt)
 	case *pg.Node_CreateTableAsStmt:
-		h.tables[h.table(relationOf(stmt.CreateTableAsStmt.Into.GetRel()))].known = true
+		n := stmt.CreateTableAsStmt
+		id := h.table(relationOf(n.Into.GetRel()))
+		h.tables[id].known, h.tables[id].view = true, n.Objtype == pg.ObjectType_OBJECT_MATVIEW
 	case *pg.Node_SelectStmt:
 		if into := stmt.SelectStmt.IntoClause; into != nil {
 			h.tables[h.table(relationOf(into.Rel))].known = true
 		}
 	case *pg.Node_ViewStmt:
-		h.tables[h.table(relationOf(stmt.ViewStmt.View))].known = true
+		id := h.table(relationOf(stmt.ViewStmt.View))
+		h.tables[id].known, h.tables[id].view = true, true
+	case *pg.Node_CreateEnumStmt:
+		h.addType(qualifiedName(stmt.CreateEnumStmt.TypeName))
+	case *pg.Node_CreateRangeStmt:
+		h.addType(qualifiedName(stmt.CreateRangeStmt.TypeName))
+	case *pg.Node_CompositeTypeStmt:
+		h.addType(relationOf(stmt.CompositeTypeStmt.Typevar))
+	case *pg.Node_CreateDomainStmt:
+		h.addType(qualifiedName(stmt.CreateDomainStmt.Domainname))
+	case *pg.Node_DefineStmt:
+		if n := stmt.DefineStmt; n.Kind == pg.ObjectType_OBJECT_TYPE {
+			h.addType(qualifiedName(n.Defnames))
+		}
 	case *pg.Node_AlterTableStmt:
 		if n := stmt.AlterTableStmt; tableObject(n.Objtype) {
 			h.alterTable(n)
@@ -197,6 +223,13 @@ func (h *objectHistory) apply(stmt *pg.Node) {
 			h.moveObject(tableObjectName{n.RenameType, from}, inSchema(from, n.Newname))
 		case tableObject(n.RenameType):
 			h.moveTable(from, inSchema(from, n.Newname))
+		case typeObject(n.RenameType):
+			name := nameTarget(n.Object)
+			h.moveType(name, inSchema(name, n.Newname))
+		case functionObject(n.RenameType) && n.RenameType != pg.ObjectType_OBJECT_PROCEDURE:
+			if definition := h.takeRoutine(n.Object.GetObjectWithArgs()); definition != nil {
+				h.putRoutine(n.Newname, definition)
+			}
 		case n.RenameType == pg.ObjectType_OBJECT_TABCONSTRAINT:
 			id := h.names[from]
 			if h.constraints[constraintName{id, n.Subname}] {
@@ -217,6 +250,13 @@ func (h *objectHistory) apply(stmt *pg.Node) {
 			h.moveObject(tableObjectName{n.ObjectType, from}, to)
 		} else if tableObject(n.ObjectType) {
 			h.moveTable(from, to)
+		} else if typeObject(n.ObjectType) {
+			name := nameTarget(n.Object)
+			to := name
+			to.schema = n.Newschema
+			h.moveType(name, to)
+		} else if functionObject(n.ObjectType) && n.ObjectType != pg.ObjectType_OBJECT_PROCEDURE && n.Newschema != "public" {
+			h.takeRoutine(n.Object.GetObjectWithArgs())
 		}
 	case *pg.Node_DropStmt:
 		n := stmt.DropStmt
@@ -226,8 +266,26 @@ func (h *objectHistory) apply(stmt *pg.Node) {
 				h.retire(tableObjectName{n.RemoveType, name})
 			} else if tableObject(n.RemoveType) {
 				h.dropTable(h.names[name])
+			} else if typeObject(n.RemoveType) {
+				delete(h.types, nameTarget(target))
+			} else if functionObject(n.RemoveType) && n.RemoveType != pg.ObjectType_OBJECT_PROCEDURE {
+				h.takeRoutine(target.GetObjectWithArgs())
 			}
 		}
+	}
+}
+
+func (h *objectHistory) addType(name relation) {
+	if h.types == nil {
+		h.types = make(map[relation]bool)
+	}
+	h.types[name] = true
+}
+
+func (h *objectHistory) moveType(from, to relation) {
+	if h.types[from] {
+		delete(h.types, from)
+		h.types[to] = true
 	}
 }
 
@@ -245,16 +303,17 @@ func (h *objectHistory) table(name relation) int {
 	return id
 }
 
-func (h *objectHistory) bind(key tableObjectName, table int, constraint, ifNotExists bool) {
+func (h *objectHistory) bind(key tableObjectName, binding objectBinding, ifNotExists bool) {
 	if previous := h.objects[key]; previous.live {
 		if ifNotExists {
 			return
 		}
-		if previous.table != table {
-			table = 0
+		if previous.table != binding.table || previous.free != binding.free {
+			binding.table, binding.free = 0, false
 		}
 	}
-	h.objects[key] = objectBinding{table: table, live: true, constraint: constraint}
+	binding.live = true
+	h.objects[key] = binding
 }
 
 func (h *objectHistory) retire(key tableObjectName) {
@@ -273,7 +332,7 @@ func (h *objectHistory) moveObject(key tableObjectName, to relation) {
 	}
 	if binding := h.objects[key]; binding.live {
 		h.retire(key)
-		h.bind(tableObjectName{key.kind, to}, binding.table, binding.constraint, false)
+		h.bind(tableObjectName{key.kind, to}, binding, false)
 		if binding.constraint {
 			h.constraints[constraintName{binding.table, to.name}] = true
 		}
@@ -443,22 +502,27 @@ func (h *objectHistory) identitySequence(table int, column string, options []*pg
 			if len(def.Arg.GetList().GetItems()) == 1 {
 				key = inSchema(rel, key.name)
 			}
-			h.bind(tableObjectName{sequenceObject, key}, table, false, false)
+			h.bind(tableObjectName{sequenceObject, key}, objectBinding{table: table}, false)
 			return
 		}
 	}
 	if name, ok := h.chooseName(rel, column, "seq", false); ok {
-		h.bind(tableObjectName{sequenceObject, inSchema(rel, name)}, table, false, false)
+		h.bind(tableObjectName{sequenceObject, inSchema(rel, name)}, objectBinding{table: table}, false)
 	}
 }
 
 func ownedBy(options []*pg.Node) relation {
+	table, _ := sequenceOwnership(options)
+	return table
+}
+
+func sequenceOwnership(options []*pg.Node) (relation, bool) {
 	for _, option := range options {
 		if def := option.GetDefElem(); def.GetDefname() == "owned_by" {
-			return objectRelation(def.Arg, true) // OWNED BY NONE has no table.
+			return objectRelation(def.Arg, true), true // OWNED BY NONE has no table.
 		}
 	}
-	return relation{}
+	return relation{}, false
 }
 
 type indexConstraint struct {
@@ -572,7 +636,7 @@ func (h *objectHistory) recordConstraint(table int, column, name string, c *pg.C
 			h.uncertain[namespace(rel)] = true
 			return
 		}
-		h.bind(tableObjectName{indexObject, inSchema(rel, name)}, table, true, false)
+		h.bind(tableObjectName{indexObject, inSchema(rel, name)}, objectBinding{table: table, constraint: true}, false)
 	}
 	if name != "" {
 		h.constraints[constraintName{table, name}] = true

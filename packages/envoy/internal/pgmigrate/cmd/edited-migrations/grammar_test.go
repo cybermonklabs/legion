@@ -128,3 +128,6 @@ func (grammarJudge) liveObject(pg.ObjectType, relation) bool              { retu
 func (grammarJudge) checkChildren(string, string, relation, relation, bool) error {
 	return nil
 }
+
+func (grammarJudge) checkListed(string, pg.ObjectType, relation, bool) error { return nil }
+func (grammarJudge) checkRoutineSequences(sqltree.FunctionName) error        { return nil }

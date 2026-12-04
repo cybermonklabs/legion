@@ -54,15 +54,21 @@ type Measured struct {
 
 type Owner struct {
 	Owner     string   `yaml:"owner"`
-	Functions []string `yaml:"functions"`
+	Functions []string `yaml:"functions,omitempty"`
+	Views     []string `yaml:"views,omitempty"`
+	Sequences []string `yaml:"sequences,omitempty"`
+	Types     []string `yaml:"types,omitempty"`
 }
 
-// Set contains the records by table, the owner files by owner ID, the owners of functions by
-// function name, and the modules in note ID order.
+// Set indexes table records, owner files, and the owners of each listed schema object.
+// Modules are in note ID order.
 type Set struct {
 	Records        map[string]Record
 	Owners         map[string]Owner
 	FunctionOwners map[string]string
+	ViewOwners     map[string]string
+	SequenceOwners map[string]string
+	TypeOwners     map[string]string
 	Modules        []Module
 
 	claims []claim
@@ -112,7 +118,7 @@ func LoadFS(repo, records, owners fs.FS) (*Set, error) {
 	return set, nil
 }
 
-// LoadRecords reads table records and function owners without loading module notes.
+// LoadRecords reads table and schema-object owners without loading module notes.
 func LoadRecords(records, owners fs.FS) (*Set, error) {
 	set, err := loadOwners(owners)
 	if err != nil {
@@ -149,7 +155,10 @@ func ReadFunctionOwners(owners fs.FS) (map[string]string, error) {
 }
 
 func loadOwners(owners fs.FS) (*Set, error) {
-	set := &Set{Owners: map[string]Owner{}, FunctionOwners: map[string]string{}}
+	set := &Set{
+		Owners: map[string]Owner{}, FunctionOwners: map[string]string{}, ViewOwners: map[string]string{},
+		SequenceOwners: map[string]string{}, TypeOwners: map[string]string{},
+	}
 	if err := readYAMLFiles(owners, "owners", func(name string, owner Owner) error {
 		if strings.TrimSpace(owner.Owner) == "" || owner.Owner == "TODO" {
 			return fmt.Errorf("invalid owner %q", owner.Owner)
@@ -160,11 +169,22 @@ func loadOwners(owners fs.FS) (*Set, error) {
 		if name != owner.Owner+".yaml" {
 			return fmt.Errorf("file name must be %s.yaml", owner.Owner)
 		}
-		for _, function := range owner.Functions {
-			if previous, ok := set.FunctionOwners[function]; ok {
-				return fmt.Errorf("function %q is already named in owners/%s.yaml", function, previous)
+		for _, list := range [...]struct {
+			kind   string
+			names  []string
+			owners map[string]string
+		}{
+			{"function", owner.Functions, set.FunctionOwners},
+			{"view", owner.Views, set.ViewOwners},
+			{"sequence", owner.Sequences, set.SequenceOwners},
+			{"type", owner.Types, set.TypeOwners},
+		} {
+			for _, object := range list.names {
+				if previous, ok := list.owners[object]; ok {
+					return fmt.Errorf("%s %q is already named in owners/%s.yaml", list.kind, object, previous)
+				}
+				list.owners[object] = owner.Owner
 			}
-			set.FunctionOwners[function] = owner.Owner
 		}
 		set.Owners[owner.Owner] = owner
 		return nil
