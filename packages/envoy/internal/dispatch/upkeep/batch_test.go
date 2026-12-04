@@ -3,13 +3,20 @@ package upkeep_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -87,6 +94,138 @@ func TestEachOwedWriteIsAppliedOnce(t *testing.T) {
 				t.Fatalf("stored vector hash = %q, want original %q", got, hash(original))
 			}
 		})
+	}
+}
+
+// One batch applies many issues' marks as it applies each issue alone: an enqueue
+// record for each owed write under its own transaction, each issue's queue row, the
+// counts and the batch's tallies, from starts that queue, find their text stored,
+// requeue a dead row, repair a write that left no mark, and clear a deleted issue.
+func TestOneBatchAppliesManyIssuesAsEachAlone(t *testing.T) {
+	f := openFixture(t, true)
+	f.api(t)
+	w, _ := f.worker(t)
+	must(t, w.Activate(t.Context()))
+	type issue struct{ key, title, start string }
+	starts := []string{"pending row", "stored text and a pending row", "stored text", "dead row", "repair"}
+	var issues []issue
+	for i := range 50 {
+		title := fmt.Sprintf("Issue %d", i)
+		issues = append(issues, issue{f.create(t, title, "").Key, title, starts[i%len(starts)]})
+	}
+	// An issue with no artifacts can be deleted without generating other text marks.
+	exec(t, f.Pool, `insert into issues (key, project_key, number, title, created_by, rank)
+		values ('UP-10000', 'UP', 10000, 'Deleted issue', '{"kind":"user","id":"alice"}', 'A')`)
+	issues = append(issues, issue{"UP-10000", "Deleted issue", "deleted"})
+	drain(t, w, f)
+	for _, is := range issues {
+		switch is.start {
+		case "stored text and a pending row":
+			saveVector(t, f, is.key, currentText(t, f, is.key))
+			f.title(t, is.key, is.title+" edited before")
+		case "stored text":
+			saveVector(t, f, is.key, currentText(t, f, is.key))
+		case "dead row":
+			exec(t, f.Pool, `update embedding_queue set dead = true where kind = 'issue' and id = $1`, is.key)
+		}
+	}
+	drain(t, w, f)
+	exec(t, f.Pool, `delete from search_upkeep_enqueues`)
+
+	owed := map[string][]audit{}
+	tallies := map[string]int64{"issues": int64(len(issues)), "queued": 0, "satisfied": 0, "repairs": 0}
+	edit := func(is issue, title, outcome string) {
+		f.title(t, is.key, title)
+		write := queuedWrite(t, f, is.key)
+		write.outcome = outcome
+		owed[is.key] = append(owed[is.key], write)
+		tallies[outcome]++
+	}
+	for _, is := range issues {
+		switch is.start {
+		case "pending row", "dead row", "repair":
+			edit(is, is.title+" edited", "queued")
+		case "stored text and a pending row":
+			edit(is, is.title, "satisfied")
+		case "stored text":
+			edit(is, is.title+" edited", "queued")
+			edit(is, is.title, "satisfied")
+		case "deleted":
+			exec(t, f.Pool, `delete from issues where key = $1`, is.key)
+		}
+	}
+	// A write while marking is off leaves no mark, so the batch repairs the text it left.
+	exec(t, f.Pool, `update search_upkeep_state set marking = false where id`)
+	for _, is := range issues {
+		if is.start == "repair" {
+			f.title(t, is.key, is.title+" edited without a mark")
+			owed[is.key] = append(owed[is.key], audit{key: is.key, hash: hash(currentText(t, f, is.key)), outcome: "repair"})
+			tallies["repairs"]++
+		}
+	}
+	exec(t, f.Pool, `update search_upkeep_state set marking = true where id`)
+
+	var logged logtest.Recorder
+	w.Logger = slog.New(&logged)
+	if more, err := w.Batch(t.Context()); err != nil || !more {
+		t.Fatalf("batch = (%t, %v), want one batch applied", more, err)
+	}
+	requireNoMarkLeft(t, f)
+
+	// Each issue's records in the order of its writes: a mark's written_at, then the batch's own.
+	rows, err := f.Pool.Query(t.Context(), `select coalesce(write_xid::text, ''), id, content_hash, outcome
+		from search_upkeep_enqueues order by written_at, ctid`)
+	must(t, err)
+	enqueues, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (audit, error) {
+		var a audit
+		err := row.Scan(&a.xid, &a.key, &a.hash, &a.outcome)
+		return a, err
+	})
+	must(t, err)
+	recorded := map[string][]audit{}
+	for _, a := range enqueues {
+		recorded[a.key] = append(recorded[a.key], a)
+	}
+	queueRows := 0
+	for _, is := range issues {
+		if !slices.Equal(recorded[is.key], owed[is.key]) {
+			t.Errorf("%s (%s): enqueues = %+v, want %+v", is.key, is.start, recorded[is.key], owed[is.key])
+		}
+		switch is.start {
+		case "pending row", "dead row", "repair":
+			requireQueue(t, f, is.key, currentText(t, f, is.key))
+			queueRows++
+		default:
+			if n := number(t, f, `select count(*) from embedding_queue where kind = 'issue' and id = $1`, is.key); n != 0 {
+				t.Errorf("%s (%s) kept %d queue rows, want none", is.key, is.start, n)
+			}
+		}
+	}
+	if n := number(t, f, `select count(*) from embedding_queue q join search_upkeep_enqueues e
+		on (q.kind, q.id, q.content_hash) = (e.kind, e.id, e.content_hash)
+		where q.kind = 'issue' and not q.dead and q.pending_since = e.written_at`); n != queueRows {
+		t.Errorf("%d live queue rows keep their write's pending time, want %d", n, queueRows)
+	}
+	requireHeadCounts(t, f)
+
+	var applied []slog.Record
+	for _, record := range logged.Records() {
+		if record.Message == "dispatch upkeep: applied" {
+			applied = append(applied, record)
+		}
+	}
+	if len(applied) != 1 {
+		t.Fatalf("the worker logged %d applied batches, want 1", len(applied))
+	}
+	got := map[string]int64{}
+	applied[0].Attrs(func(attr slog.Attr) bool {
+		if _, ok := tallies[attr.Key]; ok && attr.Value.Kind() == slog.KindInt64 {
+			got[attr.Key] = attr.Value.Int64()
+		}
+		return true
+	})
+	if !maps.Equal(got, tallies) {
+		t.Errorf("the applied batch logged %v, want %v", got, tallies)
 	}
 }
 

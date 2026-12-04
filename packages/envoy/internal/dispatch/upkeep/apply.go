@@ -14,76 +14,81 @@ type issueApplied struct {
 	queued, satisfied, repairs int
 }
 
-// applyIssue runs with the issue's owner and slot already locked. The first read
-// happened before those locks; a fresh read includes every mark of the issue that
-// committed before we took its slot, and later writers wait until this batch commits.
-func (r *runner) applyIssue(ctx context.Context, tx pgx.Tx, key string) (issueApplied, error) {
+// applyIssues runs with the issues' owners and slots already locked. The first read
+// happened before those locks; a fresh read includes every mark of the issues that
+// committed before we took their slots, and later writers wait until this batch commits.
+// One set of statements reads every issue, and one round trip sends every issue's queue
+// writes, in key order and each issue's in the order PlanIssueQueue gives them.
+func (r *runner) applyIssues(ctx context.Context, tx pgx.Tx, keys []string) (issueApplied, error) {
 	var applied issueApplied
-	states, err := ReadIssueTextStates(ctx, tx, []string{key}, IssueTextReadOptions{
+	states, err := ReadIssueTextStates(ctx, tx, keys, IssueTextReadOptions{
 		Texts: true, Lock: true, includeItemMarks: true, afterMarks: r.afterIssueMarks,
 	})
 	if err != nil {
-		return applied, err
+		return applied, fmt.Errorf("read the search upkeep issues: %w", err)
 	}
-	state := states[key]
-	applied.ids = state.markIDs
-	actions, _ := PlanIssueQueue(state.Start, state.Marks, state.CurrentHash)
+	writes := &pgx.Batch{}
+	var writers []string // the issue key of each queue write, in batch order
 	notify := false
-	for _, action := range actions {
-		if action.Outcome == "clear" {
-			if err := clearIssueQueue(ctx, tx, key); err != nil {
-				return applied, err
+	for _, key := range keys {
+		state := states[key]
+		applied.ids = append(applied.ids, state.markIDs...)
+		actions, _ := PlanIssueQueue(state.Start, state.Marks, state.CurrentHash)
+		for _, action := range actions {
+			writers = append(writers, key)
+			if action.Outcome == "clear" {
+				writes.Queue(clearIssueQueue, key)
+				continue
 			}
-			continue
-		}
-		var body string
-		var xid pgtype.Uint64
-		var writtenAt *time.Time
-		if action.Mark == nil {
-			body = *state.CurrentText
-			applied.repairs++
-		} else {
-			body, xid, writtenAt = *action.Mark.Text, action.Mark.XID, &action.Mark.WrittenAt
-			if action.Satisfied {
-				applied.satisfied++
+			var body string
+			var xid pgtype.Uint64
+			var writtenAt *time.Time
+			if action.Mark == nil {
+				body = *state.CurrentText
+				applied.repairs++
 			} else {
-				applied.queued++
+				body, xid, writtenAt = *action.Mark.Text, action.Mark.XID, &action.Mark.WrittenAt
+				if action.Satisfied {
+					applied.satisfied++
+				} else {
+					applied.queued++
+				}
 			}
+			writes.Queue(enqueueIssue, key, body, *action.Hash, writtenAt, xid, action.Outcome, action.Satisfied)
+			notify = notify || !action.Satisfied
 		}
-		if err := applyEnqueue(ctx, tx, key, body, *action.Hash, action.Outcome, xid, writtenAt, action.Satisfied); err != nil {
-			return applied, err
-		}
-		notify = notify || !action.Satisfied
+	}
+	if writes.Len() == 0 {
+		return applied, nil
 	}
 	if notify {
-		if _, err := tx.Exec(ctx, `select pg_notify('dispatch_embeddings', '')`); err != nil {
-			return applied, err
+		writes.Queue(`select pg_notify('dispatch_embeddings', '')`)
+	}
+	results := tx.SendBatch(ctx, writes)
+	for _, key := range writers {
+		if _, err := results.Exec(); err != nil {
+			_ = results.Close()
+			return applied, fmt.Errorf("apply search upkeep for %s: %w", key, err)
 		}
 	}
-	return applied, nil
+	return applied, results.Close()
 }
 
-// The queue transition and its witness commit together. The two modifying CTEs
-// are mutually exclusive: a text already held by the vector needs no queue row.
-func applyEnqueue(ctx context.Context, tx pgx.Tx, key, body, hash, outcome string, xid pgtype.Uint64, writtenAt *time.Time, satisfied bool) error {
-	_, err := tx.Exec(ctx, `with removed as (
-		delete from embedding_queue where kind = 'issue' and id = $1 and $7
-	), queued as (
-		insert into embedding_queue (kind, id, text_snapshot, content_hash, project_key, pending_since)
-		select 'issue', $1, $2, $3, embeddings_owner_project_key('issue', $1), coalesce($4, now()) where not $7
-		on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot,
-		  content_hash = excluded.content_hash, project_key = excluded.project_key, pending_since = excluded.pending_since,
-		  covers = null, attempt_count = 0, confirmed_failures = 0, next_attempt_at = now(), dead = false, dead_model = null
-	)
-	insert into search_upkeep_enqueues (write_xid, written_at, kind, id, content_hash, outcome)
-	values ($5, coalesce($4, now()), 'issue', $1, $3, $6)`, key, body, hash, writtenAt, xid, outcome, satisfied)
-	return err
-}
+// enqueueIssue's queue transition and its witness commit together. The two modifying
+// CTEs are mutually exclusive: a text already held by the vector needs no queue row.
+const enqueueIssue = `with removed as (
+	delete from embedding_queue where kind = 'issue' and id = $1 and $7
+), queued as (
+	insert into embedding_queue (kind, id, text_snapshot, content_hash, project_key, pending_since)
+	select 'issue', $1, $2, $3, embeddings_owner_project_key('issue', $1), coalesce($4, now()) where not $7
+	on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot,
+	  content_hash = excluded.content_hash, project_key = excluded.project_key, pending_since = excluded.pending_since,
+	  covers = null, attempt_count = 0, confirmed_failures = 0, next_attempt_at = now(), dead = false, dead_model = null
+)
+insert into search_upkeep_enqueues (write_xid, written_at, kind, id, content_hash, outcome)
+values ($5, coalesce($4, now()), 'issue', $1, $3, $6)`
 
-func clearIssueQueue(ctx context.Context, tx pgx.Tx, key string) error {
-	_, err := tx.Exec(ctx, `delete from embedding_queue where kind = 'issue' and id = $1`, key)
-	return err
-}
+const clearIssueQueue = `delete from embedding_queue where kind = 'issue' and id = $1`
 
 // SaveIssueClasses removes missing issue rows and saves changed classes from the
 // previous and current CTEs, in issue key order.

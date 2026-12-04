@@ -98,19 +98,15 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 			if err := LockSlots(ctx, tx, slots...); err != nil {
 				return err
 			}
-			for _, key := range keys {
-				applied, err := r.applyIssue(ctx, tx, key)
-				if err != nil {
-					return fmt.Errorf("apply search upkeep for %s: %w", key, err)
-				}
-				if n := len(applied.ids); n != 0 {
-					last = max(last, applied.ids[n-1])
-				}
-				ids = append(ids, applied.ids...)
-				enqueued += applied.queued
-				satisfied += applied.satisfied
-				repairs += applied.repairs
+			applied, err := r.applyIssues(ctx, tx, keys)
+			if err != nil {
+				return err
 			}
+			if len(applied.ids) != 0 {
+				last = max(last, slices.Max(applied.ids))
+			}
+			ids = append(ids, applied.ids...)
+			enqueued, satisfied, repairs = applied.queued, applied.satisfied, applied.repairs
 			if err := applyIssueClasses(ctx, tx, keys, deltas); err != nil {
 				return err
 			}

@@ -29,7 +29,8 @@ func (w *TestWorker) BeforeReconcileWrite(fn func(context.Context) error) {
 	w.beforeReconcileWrite = fn
 }
 
+// ApplyIssue is the worker's application of a batch, for one issue.
 func (w *TestWorker) ApplyIssue(ctx context.Context, tx pgx.Tx, key string) error {
-	_, err := w.applyIssue(ctx, tx, key)
+	_, err := w.applyIssues(ctx, tx, []string{key})
 	return err
 }
