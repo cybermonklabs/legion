@@ -220,12 +220,12 @@ func TestTheWaitLimitEndsInsideTheRequestDeadline(t *testing.T) {
 	}
 }
 
-// airlockTestSettings is the sixteen test-only settings of the broker's local stack: the
-// airlock's ten, the result grant's one, the lease's one, the proxy chain's three and the judge's
-// one, each as a Config the refusal below reads and as the environment a real broker is started
-// with, with what else that environment needs for the setting to load at all (with). One row per
-// setting: the refusal has to name whichever one it found, since an operator reads from it which
-// setting to take out.
+// airlockTestSettings is the seventeen test-only settings of the broker's local stack: the
+// airlock's eleven, the result grant's one, the lease's one, the proxy chain's three and the
+// judge's one, each as a Config the refusal below reads and as the environment a real broker is
+// started with, with what else that environment needs for the setting to load at all (with). One
+// row per setting: the refusal has to name whichever one it found, since an operator reads from it
+// which setting to take out.
 func airlockTestSettings() []struct {
 	name string
 	cfg  func(*config.Config)
@@ -252,6 +252,7 @@ func airlockTestSettings() []struct {
 		{"BROKER_AIRLOCK_TEST_KEEP_VALUES", func(c *config.Config) { c.AirlockTestKeepValues = true }, "true", nil},
 		{"BROKER_AIRLOCK_TEST_NO_KIND", func(c *config.Config) { c.AirlockTestNoKind = true }, "true", nil},
 		{"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", func(c *config.Config) { c.AirlockTestAzureAuthority = "microsoft.airlock.test" }, "microsoft.airlock.test", nil},
+		{"BROKER_AIRLOCK_TEST_GITHUB_API_HOST", func(c *config.Config) { c.AirlockTestGitHubAPIHost = "api.github.test" }, "api.github.test", nil},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", func(c *config.Config) { c.ResultGrantTestSeconds = 2 }, "2", nil},
 		{"BROKER_LEASE_TEST_SECONDS", func(c *config.Config) { c.LeaseTestSeconds = 30 }, "30", nil},
 		{"BROKER_PROXY_TEST_CA_URL", func(c *config.Config) { c.ProxyTestCAURL = "http://127.0.0.1:18082" }, "http://127.0.0.1:18082", pool},
@@ -261,7 +262,7 @@ func airlockTestSettings() []struct {
 	}
 }
 
-// TestEachAirlockTestSettingIsRefusedInProduction: every one of the sixteen points the broker at
+// TestEachAirlockTestSettingIsRefusedInProduction: every one of the seventeen points the broker at
 // a stand-in, lets it dial what no production proxy may, shortens a grant or a lease below what
 // production gives it, moves its clock, or turns a check off, so each on its own refuses a start
 // that is not a local run, naming itself.
@@ -281,7 +282,7 @@ func TestEachAirlockTestSettingIsRefusedInProduction(t *testing.T) {
 	}
 }
 
-// TestEveryAirlockTestSettingIsFineForALocalRun: all sixteen at once, on the development store
+// TestEveryAirlockTestSettingIsFineForALocalRun: all seventeen at once, on the development store
 // that makes a start a local run, are accepted - and a production start naming none of them is
 // accepted too, since this refusal must not stand in the way of an ordinary boot.
 func TestEveryAirlockTestSettingIsFineForALocalRun(t *testing.T) {
@@ -291,7 +292,7 @@ func TestEveryAirlockTestSettingIsFineForALocalRun(t *testing.T) {
 		setting.cfg(&cfg)
 	}
 	if err := refuseAirlockTestSettingsInProduction(cfg, localStore); err != nil {
-		t.Fatalf("all sixteen on the memory store: want nil, got %v", err)
+		t.Fatalf("all seventeen on the memory store: want nil, got %v", err)
 	}
 	if err := refuseAirlockTestSettingsInProduction(config.Config{}, productionStore); err != nil {
 		t.Fatalf("a production start naming none of them: want nil, got %v", err)
@@ -317,7 +318,7 @@ func awsSecretsConfig(t *testing.T, prefix string) secretstore.Config {
 }
 
 // TestMainRefusesAnAirlockTestSettingInProduction drives the REAL compiled binary with each of
-// the sixteen, as the port-0 row above drives it: the helper's rows prove it is correct, and this
+// the seventeen, as the port-0 row above drives it: the helper's rows prove it is correct, and this
 // proves the broker runs it at boot, before it migrates the database or binds a socket. The
 // database it is given is unreachable, so a broker that read these settings later would fail on
 // the host instead of on the setting.
@@ -1221,6 +1222,42 @@ func TestTheBrokerServesItsMetricsOnAPortOfItsOwn(t *testing.T) {
 		if row.status == http.StatusOK && strings.HasSuffix(row.url, "/metrics") && !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/plain; version=0.0.4") {
 			t.Errorf("%s: Content-Type %q; want the Prometheus text format's text/plain; version=0.0.4", row.name, resp.Header.Get("Content-Type"))
 		}
+	}
+}
+
+// TestTheBrokerRefusesUppercaseNamesWhenTheSwitchIsOff drives the REAL compiled binary with
+// BROKER_UPPERCASE_NAMES=off over a memory store of its own, which holds one secret of an uppercase
+// name and one of a dotted name and nothing else, since the switch refuses every uppercase name
+// another fixture's store holds. broker_unservable_secrets holds one series, the uppercase
+// secret's id with name-malformed, so the switch reaches the policy load through the boot
+// (policyLoader); a session's reread of that name answers the same refusal, and its reread of the
+// dotted name answers it served. The dotted secret is owned by the person its namespace names,
+// acme@example.com, and the profiles file declares nothing.
+func TestTheBrokerRefusesUppercaseNamesWhenTheSwitchIsOff(t *testing.T) {
+	t.Parallel()
+	databaseURL := storetest.URL(t)
+	const memorySecrets = `{"secrets": [
+		{"name": "example/agent-secrets/typesafe-api-key", "tags": {"owner": "shared", "tier": "agent"}, "value": "uppercase"},
+		{"name": "example/agent-secrets/typesafe_acme", "tags": {"owner": "acme@example.com", "tier": "agent"}, "value": "dotted"}
+	]}`
+	broker := startBroker(t, brokerOptions{Env: []string{
+		"BROKER_DATABASE_URL=" + databaseURL,
+		"BROKER_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE=" + writeTempFile(t, "memory-secrets.json", []byte(memorySecrets)),
+		"BROKER_PROFILES_FILE=" + profilesFile(t, `{"profiles": []}`),
+		"BROKER_UPPERCASE_NAMES=off",
+	}})
+	unservable := scrapeMetric(t, broker.MetricsAddr(t), "broker_unservable_secrets")
+	if want := map[string]float64{`secret="example/agent-secrets/typesafe-api-key",reason="name-malformed",owner="shared"`: 1}; !maps.Equal(unservable, want) {
+		t.Fatalf("broker_unservable_secrets reads %v; want the uppercase secret alone, %v", unservable, want)
+	}
+	if status, _, answer := broker.sessionReread(t, databaseURL, "TYPESAFE_API_KEY"); status != http.StatusOK || answer["served"] != false || answer["reason"] != policy.ReasonNameMalformed {
+		t.Errorf("a session's reread of TYPESAFE_API_KEY = status %d, %v; want it refused %s, as the load refuses it", status, answer, policy.ReasonNameMalformed)
+	}
+	if status, _, answer := broker.sessionReread(t, databaseURL, "typesafe.acme"); status != http.StatusOK || answer["served"] != true {
+		t.Errorf("a session's reread of typesafe.acme = status %d, %v; want it served", status, answer)
 	}
 }
 

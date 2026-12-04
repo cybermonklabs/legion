@@ -928,8 +928,8 @@ toolchain comes from the elan the job's action installs, and that action reads t
 Every file packages/envoy/docker/Dockerfile builds from, so envoy-smoke runs whenever
 the image it smokes changes, every file the held-port image built on top of it reads
 (packages/envoy/infra/host/heldportwrapper/Dockerfile and its .dockerignore), and what
-the job's tests compile: TestSmoke in the root workspace, and envoy-infra's host live
-tests and plugin in the infra one.
+the job's tests compile: TestSmoke in packages/envoy's own workspace, and envoy-infra's
+host live tests and plugin in the infra one.
 .github/scripts/check-image-trigger-paths.sh fails the build when this list misses a
 file the image build reads; it reads this filter only as a flat list, so the one
 anchor it names is ci_router, which stands for a single glob and leaves the list
@@ -3630,6 +3630,30 @@ each caller to this shape: ci-ok needs it, and its file holds no job of its id a
 ci-ok and names it, a failed caller whose leg the platform killed reads as a runner shutdown, and
 a caller that succeeded passes.
 
+## The envoy module's own workspace
+
+packages/envoy has a go.work of its own (`use .`), so every go command run there selects the
+versions packages/envoy/go.mod alone selects. Those commands include each of
+ci-job-envoy-go.yaml's legs, the issue pods' checks, the release builds of envoy-listener and
+agent-secrets (.github/workflows/release-envoy-listener.yaml) and the worker image's
+agent-secrets build and the license notices of the modules it links, which both run in
+packages/envoy (packages/daemon/docker/worker.Dockerfile's go and go-notices stages). The
+server image builds at those versions too: packages/envoy/docker/Dockerfile copies
+packages/envoy, its go.work with it, and no root go.work. So packages/envoy/go.mod alone decides the
+versions of every binary built in packages/envoy. The root go.work decides only the versions of the
+daemon's builds. A bump in packages/daemon/go.mod therefore changes nothing that a binary built in
+packages/envoy links. Envoy has no reason to follow such a bump. When envoy-listener and
+agent-secrets left the root workspace, packages/envoy/go.mod took each module that a package of
+packages/envoy links at the version the root go.work selected for it then. The one exception is
+github.com/gorilla/websocket, which stays at the version the pinned ygo fork requires. In the root
+go.work the daemon's requirements (k8s.io/client-go) raise it past the version the fork's closing
+handshake works with. So neither binary links a lower version of any other module than it linked
+in the root workspace. packages/envoy/go.work.sum holds every checksum a download in this workspace
+needs, and .github/scripts/check-go-work-sum.sh checks it as it checks the root's. packages/daemon
+builds in the root go.work, which binds packages/envoy for it. An envoy test that fails at envoy's
+own versions is fixed by raising the module it fails on in packages/envoy/go.mod, never by a return
+to the root workspace.
+
 ## What envoy-go-race-impossible runs in its plain run
 
 The step "Test what the race build cannot run at all or at full size" of envoy-go-race-impossible
@@ -4189,9 +4213,10 @@ among them, which the fixture CI job's suite builds beside the CI-result stack's
 
 natsd and the listener are linked once as well: the step "Build natsd and the listener the
 Envoy stacks start" links both into the directory LEGION_ENVOY_STACK_BIN names. The steps for the
-four stall suites and the role topics (test/envoy-stack.ts) and the step "Role takeover smoke" name
-the same directory, so each starts the two binaries and builds nothing. A link in each suite
-would share the processors with rows that read real clocks, as a compile does.
+four stall suites, the newer-subject delivery suite and the role topics (test/envoy-stack.ts) and
+the step "Role takeover smoke" name the same directory, so each starts the two binaries and builds
+nothing. A link in each suite would share the processors with rows that read real clocks, as a
+compile does.
 
 The suites are queued longest first by each suite's wall in the pool after that build, so that
 the shorter ones fill the other cores around the longest. For ten of them that wall is the
