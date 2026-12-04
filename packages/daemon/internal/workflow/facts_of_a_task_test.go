@@ -65,12 +65,13 @@ type factOfB struct {
 // fact names b's pull request #45 by its number or its branch. The rows are each kind of
 // Engine.apply that names a task so: a completion, a phase worker's and the owner's move back, a
 // sign-off, a retry and an escalation, a failed claim, the operator's restart of a claim, each fact
-// of a pull request, and a stop.
+// of a pull request, a stop, and the end of a join, whose b's step waits for.
 //
 // The fault it catches is a handler that reads the issue's own standing, the phase its tasks derive,
-// rather than the task its fact names (its control: the review's handler reads the task that stands
+// rather than the task its fact names (its controls: the review's handler reads the task that stands
 // where the issue stands, a, so the review row's request for changes on b's pull request returns a
-// to its implementer).
+// to its implementer; and the end of a join's handler starts the step of the task the issue's phase
+// derives, a, in place of b's, so a's entry is raised and the check of a's entry fails).
 func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 	t.Parallel()
 	running := func(id string, steps []string, agents []claim.Agent, at int) planTask {
@@ -178,6 +179,14 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			state: record.TaskRunning, place: stepPlace(2)},
 		{name: "a missing pull request", at: phase.Implementing, a: aTesting, b: bImplementing,
 			fact:  given(intake.PullRequestMissing{Issue: "LEGION-208", Repo: repo, Branch: branch, HandoffCommit: "head-b"}),
+			state: record.TaskRunning, place: stepPlace(1)},
+		// The issue stands at testing, where a stands, so a handler that reads the task the issue's
+		// phase derives reads a and starts a's step, which a's entry shows.
+		{name: "the end of a join", at: phase.Testing, a: aTesting, b: bImplementing,
+			prepare: func(t *testing.T, pool *pgxpool.Pool, _ *Engine) {
+				joinWaits(t, pool, "LEGION-208", 1, "b")
+			},
+			fact:  given(intake.TaskJoined{Issue: "LEGION-208", Generation: 1, Task: "b", Branch: branch}),
 			state: record.TaskRunning, place: stepPlace(1)},
 	} {
 		t.Run(row.name, func(t *testing.T) {

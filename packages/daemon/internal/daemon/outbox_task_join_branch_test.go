@@ -58,6 +58,7 @@ func TestATaskWithSeveralNeedsStartsFromItsJoinBranch(t *testing.T) {
 
 	own := rig.github.Commit(t, branch, map[string]string{"d.txt": "d\n"}, "d")
 	moved := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c again\n"}, "c again")
+	rig.joinsAgain(t, "d")
 	rig.run(t, "d")
 
 	joinAgain := rig.github.Head(t, joinBranchOfD)
@@ -143,6 +144,7 @@ func TestEachShapeOfTaskStartsFromTheRefsR3Names(t *testing.T) {
 					t.Fatalf("task branch = %s, want join head %s", got, head)
 				}
 				moved := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c again"}, "new c")
+				rig.joinsAgain(t, "d")
 				rig.run(t, "d")
 				again := rig.github.Head(t, join)
 				if parents := rig.parents(t, again); !slices.Equal(parents, []string{head, moved}) {
