@@ -7493,7 +7493,7 @@ Each item below names a path with its method and identity, then its purpose.
   Naming the assignee of the ask's own issue stores no person, so the ask follows its issue again.
   Either way the row records who handed it on and when (`asked_of_by`, `asked_of_at`), and one `ask.asked_of` event names the person the ask waited on before and the one it waits on now.
   A login nobody has signed in with is `400 ASSIGNEE_NOT_ALLOWED`, an ask that is not open `409 ASK_NOT_OPEN`, and an ask whose issue is closed `409 ISSUE_CLOSED`.
-  A credential without the `person` scope is `403 OAUTH_SCOPE_REQUIRED` before the handler runs: handing a question on is one person asking another, and no agent of a deployment may choose who answers.
+  A credential without the `person` scope receives `403 OAUTH_SCOPE_REQUIRED` before the handler runs. An agent cannot hand an existing ask on.
 
 - `/api/v1/asks/{id}/answer` (POST; cookie, trusted header, or bearer; needs the `person` scope, and `approve` besides for an ask of kind `approval`)
 
