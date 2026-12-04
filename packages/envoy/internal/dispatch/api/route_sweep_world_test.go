@@ -200,6 +200,13 @@ type sweepHiddenRows struct {
 	// handoff sweepTargetSession recorded on TGT-1; and nearCopy the near-copy gate's answer to a
 	// create in TGT.
 	spec, block, notesSlug, guideSlug, fileSlug, handoff, nearCopy string
+	// guideCite is rlsOwner's remark on LIST-3, which every reader reads, citing TGT's project
+	// document (dispatch://TGT/artifact/<guideSlug>), and fileCite her remark on LIST-3 citing the
+	// conversation's file (dispatch://agent/<sweepTargetSession>/artifact/<fileSlug>): rows that
+	// belong to no issue. Each is deleted once written, so no reader reads the citation's text,
+	// and the events it wrote on LIST-3 name the cited row in references_changed, its id and its
+	// address, which a reader reads with that node left out (maskChangedReferences).
+	guideCite, fileCite string
 }
 
 // sweepSeeded is what each template's seed made, read by every world once storetest made the
@@ -877,8 +884,13 @@ type keptIssueState struct {
 //   - events on LIST-4..LIST-7: LIST-4's and LIST-7's issue.updated events whose stored payload
 //     names a TGT parent (kept by decision 3e75ff43 and masked to parent: null on read by
 //     maskHiddenIssueEvents), and LIST-5's and LIST-6's child.added and child.status events whose
-//     stored payload names a TGT child (dropped on read by maskHiddenIssueEvents because the child
-//     issue is gone/unseen, keeping LIST-5's and LIST-6's last_seq and last_event_at fixed).
+//     stored payload names a TGT child (left out of each page by servedEventsCondition and of each
+//     live frame by maskHiddenIssueEvents because the child issue is gone/unseen, keeping LIST-5's
+//     and LIST-6's last_seq and last_event_at fixed).
+//   - events on LIST-3: the events of rlsOwner's two deleted remarks (guideCite, fileCite) whose
+//     stored references_changed names TGT's project document and sweepTargetSession's file, each
+//     by its id and its address (that node left out on read by maskChangedReferences, since no
+//     reader reads either row and no row holds either once stripped).
 //   - going_requests (if a reader had asked about asked_project TGT): none in the template, and
 //     only rlsOwner's going request about every project is stripped.
 func stripSweepHidden(t *testing.T, database *store.Store) {
@@ -1753,6 +1765,24 @@ func seedSweepHidden(t *testing.T, s sweepSeeder) {
 	rows.going = sweepGoingRequest(t, s.rlsServer, "", "What does the "+word("going")+" hold?", time.Now())
 	rows.search = s.searchRecord(t, "The "+word("search")+" search")
 	rows.aliceToken = sweepPersonalToken(t, s.database, rlsOwner, sweepTarget, model.ScopePerson)
+	// rlsOwner's two remarks on LIST-3 that cite a row of TGT's and a file of sweepTargetSession's,
+	// each deleted once written (guideCite, fileCite). The comment.created each wrote names the cited
+	// row's id in references_changed, or the rows prove nothing.
+	citing := visible.listIssues[2]
+	cite := func(ref, cited string) string {
+		id := createThreadComment(t, s.handler, citing, map[string]any{"body": "The remark cites " + ref + "."}, rlsOwner).ID
+		if named := s.int64Of(t, "the events of the remark on "+citing+" that name "+cited, `
+			select count(*) from events
+			where issue_key = $1 and type = 'comment.created' and payload->>'id' = $2
+			  and payload->'`+model.ReferencesChangedKey+`' @> jsonb_build_array(jsonb_build_object('id', $3::text))`,
+			citing, id, cited); named != 1 {
+			t.Fatalf("the comment.created of the remark on %s citing %s names the cited row %s %d times, want once", citing, ref, cited, named)
+		}
+		s.asOK(t, rlsOwner, http.MethodDelete, "/api/v1/comments/"+id, nil, http.StatusOK)
+		return id
+	}
+	rows.guideCite = cite("dispatch://"+sweepTarget+"/artifact/"+rows.guideSlug, rows.guide)
+	rows.fileCite = cite("dispatch://agent/"+sweepTargetSession+"/artifact/"+rows.fileSlug, rows.conversationFile)
 
 	makeRLSPrivate(t, s.database, s.deps.Events, sweepTarget)
 	s.settle(t)

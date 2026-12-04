@@ -1269,6 +1269,68 @@ func (j *sweepJudge) eventLogs(t *testing.T, reader sweepCredential) {
 	}
 }
 
+// citingFeeds is (e) for the feeds of LIST-3, which holds rlsOwner's two deleted remarks that cite
+// a row of no issue the reader may not read (guideCite, fileCite): GET /api/v1/issues/{key}/events
+// and GET /api/v2/issues/{key}/events serve reader the remarks' events with no marker of a hidden
+// item in any event, and serve rlsOwner, who reads both cited rows, a marker in them.
+func (j *sweepJudge) citingFeeds(t *testing.T, reader sweepCredential) {
+	w := j.world
+	key := w.visible.listIssues[2]
+	remarks := []string{w.hidden.guideCite, w.hidden.fileCite}
+	for _, target := range []string{"/api/v1/issues/" + key + "/events?limit=200", "/api/v2/issues/" + key + "/events?limit=200"} {
+		read := func(who sweepCredential) []json.RawMessage {
+			t.Helper()
+			response := w.serve(t, who.present(t, sweepSend{method: http.MethodGet, target: target}))
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s as %s answered %d %s", target, who.who, response.Code, cutBody(response.Body.String()))
+			}
+			if strings.HasPrefix(target, "/api/v2/") {
+				return decodeBody[struct {
+					Items []json.RawMessage `json:"items"`
+				}](t, response).Items
+			}
+			return decodeBody[[]json.RawMessage](t, response)
+		}
+		// ofRemarks is how many of events are the remarks', and how many of those hold a marker of
+		// a hidden item.
+		ofRemarks := func(events []json.RawMessage) (remarked, marked int) {
+			for _, event := range events {
+				var header struct {
+					Payload struct {
+						ID string `json:"id"`
+					} `json:"payload"`
+				}
+				if err := json.Unmarshal(event, &header); err != nil || !slices.Contains(remarks, header.Payload.ID) {
+					continue
+				}
+				remarked++
+				if j.markerIn(sweepMask(string(event), sweepPublicValues())) != "" {
+					marked++
+				}
+			}
+			return remarked, marked
+		}
+		served := read(reader)
+		for _, event := range served {
+			if found := j.markerIn(sweepMask(string(event), sweepPublicValues())); found != "" {
+				t.Errorf("GET %s serves %s an event that holds a marker of a hidden item: %s", target, reader.who, found)
+			}
+		}
+		readers, _ := ofRemarks(served)
+		alices, marked := ofRemarks(read(w.alice))
+		if readers == 0 || readers != alices {
+			t.Errorf("GET %s serves %s %d events of the remarks citing hidden rows and %s %d, want the same number, more than none",
+				target, reader.who, readers, w.alice.who, alices)
+		}
+		if marked == 0 {
+			t.Errorf("GET %s serves %s no event of the remarks citing hidden rows that holds a marker of a hidden item, so the reader's feed proves nothing",
+				target, w.alice.who)
+		}
+		t.Logf("GET %s serves %s %d events of the remarks citing hidden rows, none holding a marker; it serves %s %d, %d holding one",
+			target, reader.who, readers, w.alice.who, alices, marked)
+	}
+}
+
 // keptLists holds the kept list answers to reader's sight: rlsOwner reads LIST-1's issue events in
 // each version first, which keeps her answer, and the reader's answer then counts the citations of
 // LIST-1's ask that it may read, as its own GET /api/v1/asks/{id} counts them, not the citation of
@@ -1314,7 +1376,8 @@ func (j *sweepJudge) keptLists(t *testing.T, reader sweepCredential) {
 // left, and the worlds run at once (sweepSlots): each write's setup makes its targets in TGT, and a
 // world that grew with them would make each digest and each settle that reads the whole of it
 // slower. The GET family's worlds are its reads' (reads): each holds the rows its controls' markers
-// are read from (seedMarkerRows), and its first ends with the event logs (e) and the kept lists.
+// are read from (seedMarkerRows), and its first ends with the event logs (e), the feeds of the
+// remarks that cite hidden rows (citingFeeds) and the kept lists.
 type sweepFamily struct {
 	name     string
 	member   func(route apiRoute) bool
@@ -1398,7 +1461,7 @@ func sweepMountRows(t *testing.T, slots sweepSlots) {
 								for _, check := range []struct {
 									name  string
 									judge func(*testing.T, sweepCredential)
-								}{{"event logs", judge.eventLogs}, {"kept lists", judge.keptLists}} {
+								}{{"event logs", judge.eventLogs}, {"citing feeds", judge.citingFeeds}, {"kept lists", judge.keptLists}} {
 									t.Run(check.name, func(t *testing.T) {
 										for _, role := range sweepReaderRoles {
 											t.Run(sweepReaderNames[role], func(t *testing.T) { check.judge(t, world.readers[role]) })

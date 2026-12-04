@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,24 +24,29 @@ import (
 // the blockers and the issue the priority comes from on an issue's own issue.created,
 // issue.updated and issue.closed, the issues the near-copy refusal named on a forced create, the
 // issue a result was recorded on, on the check's issue, the other issue of a pull request's move,
-// and the issue of each node a graph write moved (references_changed). An event whose subject is
-// the hidden issue - a child.* event of a hidden child, a result recorded on a hidden issue - is
-// not served, and every other field reads as it reads where the hidden issue does not exist
-// (maskIssueNamingPayload). One statement under the reader's viewer asks which of the keys a page
-// names the reader may read (hiddenIssuesOf). With no viewer (the server's own work, the relay's
-// page) or a viewer that sees every project (model.Viewer.SeesEveryProject), nothing is read and
-// every event is answered as stored. A stored event is never rewritten: the log is the record of
-// what happened, and only what is read is masked.
+// and each node a graph write moved (references_changed): an issue, a document, an ask or a block
+// of a document. An event whose subject is the hidden issue - a child.* event of a hidden child, a
+// result recorded on a hidden issue - is not served: each statement that pages the log leaves it
+// out (servedEventsCondition), so a page's limit, its cursor and its count hold only the events
+// the reader is served, and the mask drops it from the live socket's frames, which no statement
+// pages. Every other field reads as it reads where the hidden issue does not exist, and
+// references_changed keeps only the nodes whose own rows the reader may read
+// (maskIssueNamingPayload). One statement under the reader's viewer reads which of the issues,
+// documents and asks a page names the reader may read (readableRowsOf), and a row it does not
+// answer reads as hidden. With no viewer (the server's own work, the relay's page) or a viewer
+// that sees every project (model.Viewer.SeesEveryProject), nothing is read or left out and every
+// event is answered as stored. A stored event is never rewritten: the log is the record of what
+// happened, and only what is read is masked.
 
 // maskEventsForReader is events as the request's viewer reads them: each event that names an issue
-// the viewer may not read as maskHiddenIssueEvents answers it, then each receipt and delivery of a
-// session the viewer does not see as maskDeliveryEvents answers it, in events' own order. changed
-// reports, for each event answered, whether either rewrote its payload, so a caller holding an
-// encoding of the event (the live events socket) encodes that one again; with no viewer, or one that
-// sees every project, it answers events as they are, changed nil, and reads nothing. Every read of
-// the event log a reader is answered goes through it: the issue's and the document's event feeds,
-// the whole log of both versions and the live socket's replay (readEventRows), and the live socket's
-// frames (maskRelayedEvents).
+// or another row the viewer may not read as maskHiddenIssueEvents answers it, then each receipt
+// and delivery of a session the viewer does not see as maskDeliveryEvents answers it, in events'
+// own order. changed reports, for each event answered, whether either rewrote its payload, so a
+// caller holding an encoding of the event (the live events socket) encodes that one again; with no
+// viewer, or one that sees every project, it answers events as they are, changed nil, and reads
+// nothing. Every read of the event log a reader is answered goes through it: the issue's and the
+// document's event feeds, the whole log of both versions and the live socket's replay
+// (readEventRows), and the live socket's frames (maskRelayedEvents).
 func (s *server) maskEventsForReader(ctx context.Context, q queryer, events []model.Event) ([]model.Event, []bool, error) {
 	shown, rewritten, err := maskHiddenIssueEvents(ctx, q, events)
 	if err != nil {
@@ -57,22 +65,18 @@ func (s *server) maskEventsForReader(ctx context.Context, q queryer, events []mo
 	return masked, changed, nil
 }
 
-// maskHiddenIssueEvents is events as the request's viewer reads the issues they name (above), in
+// maskHiddenIssueEvents is events as the request's viewer reads the rows they name (above), in
 // events' own order, with the id of each event whose payload it rewrote. It reads each payload of
-// a kind that can name an issue once, asks which of the keys they name the viewer may not read in
-// one statement through q, and rewrites only the payloads that name one.
+// a kind that can name a row once, reads which of the rows they name the viewer may read in one
+// statement through q (readableRowsOf), and rewrites only the payloads that name one it may not.
 func maskHiddenIssueEvents(ctx context.Context, q queryer, events []model.Event) ([]model.Event, map[int64]bool, error) {
 	if readerReadsEveryIssue(ctx) {
 		return events, nil, nil
 	}
 	// The members of each payload read, by the event's place; made at the first, so a page that
-	// names no issue allocates nothing for it.
+	// names no row allocates nothing for it.
 	var members [][]payloadMember
-	var keys []string
-	named := func(key string) bool {
-		keys = append(keys, key)
-		return false
-	}
+	var named pageRows
 	for index, event := range events {
 		payload := eventPayloadJSON(event)
 		if !eventMayNameIssues(event.Type, payload) {
@@ -82,21 +86,25 @@ func maskHiddenIssueEvents(ctx context.Context, q queryer, events []model.Event)
 		if err != nil {
 			return nil, nil, fmt.Errorf("read the payload of %s %d: %w", event.Type, event.ID, err)
 		}
-		// A pass that counts no key hidden rewrites nothing, and visits every key the payload
-		// names in a field that names an issue: the keys the statement below asks of.
-		if _, _, _, err := maskIssueNamingPayload(event.Type, found, named); err != nil {
-			return nil, nil, fmt.Errorf("read the issues %s %d names: %w", event.Type, event.ID, err)
+		// A sight that reports no row hidden rewrites nothing, and is asked of every row the
+		// payload names in a field the mask reads: the rows the statement below reads.
+		if _, _, _, err := maskIssueNamingPayload(event.Type, found, named.add); err != nil {
+			return nil, nil, fmt.Errorf("read the rows %s %d names: %w", event.Type, event.ID, err)
 		}
 		if members == nil {
 			members = make([][]payloadMember, len(events))
 		}
 		members[index] = found
 	}
-	hidden, err := hiddenIssuesOf(ctx, q, keys)
-	if err != nil || len(hidden) == 0 {
+	if members == nil {
+		return events, nil, nil
+	}
+	readable, err := readableRowsOf(ctx, q, named)
+	// Where the viewer may read every row the first pass was asked of, the second is asked of
+	// the same rows and answers each as the first did, so it rewrites nothing.
+	if err != nil || readable.every {
 		return events, nil, err
 	}
-	isHidden := func(key string) bool { return hidden[key] }
 	shown := make([]model.Event, 0, len(events))
 	rewritten := map[int64]bool{}
 	for index, event := range events {
@@ -104,9 +112,9 @@ func maskHiddenIssueEvents(ctx context.Context, q queryer, events []model.Event)
 			shown = append(shown, event)
 			continue
 		}
-		masked, changed, drop, err := maskIssueNamingPayload(event.Type, members[index], isHidden)
+		masked, changed, drop, err := maskIssueNamingPayload(event.Type, members[index], readable.hidden)
 		if err != nil {
-			return nil, nil, fmt.Errorf("mask the issues %s %d names: %w", event.Type, event.ID, err)
+			return nil, nil, fmt.Errorf("mask the rows %s %d names: %w", event.Type, event.ID, err)
 		}
 		if drop {
 			continue
@@ -120,98 +128,233 @@ func maskHiddenIssueEvents(ctx context.Context, q queryer, events []model.Event)
 	return shown, rewritten, nil
 }
 
-// hiddenIssuesOf is the set of keys no issue the request's viewer may read holds, read in one
-// statement through q, which sends the viewer, so row security decides. It is nil, and reads
-// nothing, where keys names none. A key no issue holds is in it too, and its field reads as a
-// hidden one's: no write of Dispatch removes an issue or moves its key, so a payload names only
-// keys an issue holds, and a key nothing holds reads as one where no such issue exists.
-func hiddenIssuesOf(ctx context.Context, q queryer, keys []string) (map[string]bool, error) {
-	keys = slices.Compact(slices.Sorted(slices.Values(keys)))
-	if len(keys) == 0 {
-		return nil, nil
-	}
-	rows, err := q.Query(ctx, `select key from issues where key = any($1)`, keys)
-	if err != nil {
-		return nil, fmt.Errorf("read which issues the events name the reader may read: %w", err)
-	}
-	defer rows.Close()
-	readable := make(map[string]bool, len(keys))
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			return nil, fmt.Errorf("scan an issue the events name: %w", err)
-		}
-		readable[key] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read which issues the events name the reader may read: %w", err)
-	}
-	var hidden map[string]bool
-	for _, key := range keys {
-		if !readable[key] {
-			if hidden == nil {
-				hidden = map[string]bool{}
-			}
-			hidden[key] = true
-		}
-	}
-	return hidden, nil
+// The kinds of row a payload names that readableRowsOf reads, each spelled as a node of
+// references_changed spells its kind (model.ChangedReference): an issue by its key, and a document
+// or a file (artifact) and an ask by its id.
+const (
+	rowIssue    = "issue"
+	rowArtifact = "artifact"
+	rowAsk      = "ask"
+)
+
+// rowSight reports whether the reader may not read the row of kind (rowIssue, rowArtifact or
+// rowAsk) whose key or id is id. A mask asks it of each row a payload names in a field it reads.
+type rowSight func(kind, id string) bool
+
+// pageRows is every row a page's payloads name in a field the mask reads, by kind, as the first
+// pass of maskHiddenIssueEvents was asked of them (add): the statement readableRowsOf sends reads
+// these.
+type pageRows struct {
+	issues, artifacts, asks []string
+	// other is that a row of another kind was asked of, which no statement reads and which reads
+	// as hidden.
+	other bool
 }
 
-// The event types whose payloads name an issue beside the event's own, besides references_changed,
-// which any payload of a graph write carries (eventMayNameIssues).
-var (
-	issueRowEventTypes    = map[string]bool{"issue.created": true, "issue.updated": true, "issue.closed": true}
-	childEventTypes       = map[string]bool{"child.status": true, "child.added": true, "child.removed": true}
-	checkResultEventTypes = map[string]bool{"result.recorded": true, "result.retracted": true}
-)
+// add is the first pass's rowSight: it records the row and reports it readable, so the pass
+// rewrites nothing and is asked of every row the payload names.
+func (rows *pageRows) add(kind, id string) bool {
+	switch kind {
+	case rowIssue:
+		rows.issues = append(rows.issues, id)
+	case rowArtifact:
+		rows.artifacts = append(rows.artifacts, id)
+	case rowAsk:
+		rows.asks = append(rows.asks, id)
+	default:
+		rows.other = true
+	}
+	return false
+}
+
+// readableRows is the rows of a pageRows the request's viewer may read, by kind, as
+// readableRowsOf read them.
+type readableRows struct {
+	issues, artifacts, asks map[string]bool
+	// every is that the viewer may read every row the statement was asked of, and no row of
+	// another kind was named.
+	every bool
+}
+
+// hidden is the rowSight of the rows the viewer may read: a row is hidden unless the statement
+// answered it. A row it was not asked of - one a pass that collected the page's rows did not
+// visit, an id that is no uuid, a kind it does not read - reads as hidden, so a field the mask
+// reads that the first pass did not visit is never served as readable.
+func (rows readableRows) hidden(kind, id string) bool {
+	switch kind {
+	case rowIssue:
+		return !rows.issues[id]
+	case rowArtifact:
+		return !rows.artifacts[id]
+	case rowAsk:
+		return !rows.asks[id]
+	}
+	return true
+}
+
+// readableRowsOf is which of named the request's viewer may read, read in one statement through
+// q, which sends the viewer, so row security decides each by its own row: an issue by its key, a
+// document or a file by its artifacts row (whose rule holds a conversation's file to its session's
+// sight, as every read of an agent's files is held), and an ask by its asks row. It reads nothing
+// where named names no row. A key no issue holds reads as hidden: no write of Dispatch removes an
+// issue or moves its key, so a payload names only keys an issue holds, and a key nothing holds
+// reads as one where no such issue exists; so does an id no row holds.
+func readableRowsOf(ctx context.Context, q queryer, named pageRows) (readableRows, error) {
+	var readable readableRows
+	var parts []string
+	var arguments []any
+	asked := 0
+	if keys := slices.Compact(slices.Sorted(slices.Values(named.issues))); len(keys) > 0 {
+		asked += len(keys)
+		readable.issues = make(map[string]bool, len(keys))
+		arguments = append(arguments, keys)
+		parts = append(parts, fmt.Sprintf(`select '%s', key from issues where key = any($%d)`, rowIssue, len(arguments)))
+	}
+	for _, kind := range []struct {
+		name, table string
+		ids         []string
+		readable    *map[string]bool
+	}{{rowArtifact, "artifacts", named.artifacts, &readable.artifacts}, {rowAsk, "asks", named.asks, &readable.asks}} {
+		ids := slices.Compact(slices.Sorted(slices.Values(kind.ids)))
+		asked += len(ids)
+		// The uuid key is compared with uuids, which keeps its primary key: an id that is no uuid
+		// names no row and is not asked of.
+		keys := make([]uuid.UUID, 0, len(ids))
+		for _, id := range ids {
+			if key, err := uuid.Parse(id); err == nil {
+				keys = append(keys, key)
+			}
+		}
+		if len(keys) > 0 {
+			*kind.readable = make(map[string]bool, len(keys))
+			arguments = append(arguments, keys)
+			parts = append(parts, fmt.Sprintf(`select '%s', id::text from %s where id = any($%d)`, kind.name, kind.table, len(arguments)))
+		}
+	}
+	if len(parts) == 0 {
+		readable.every = asked == 0 && !named.other
+		return readable, nil
+	}
+	rows, err := q.Query(ctx, strings.Join(parts, " union all "), arguments...)
+	if err != nil {
+		return readableRows{}, fmt.Errorf("read which of the rows named the reader may read: %w", err)
+	}
+	defer rows.Close()
+	read := 0
+	for rows.Next() {
+		var kind, id string
+		if err := rows.Scan(&kind, &id); err != nil {
+			return readableRows{}, fmt.Errorf("scan a row named: %w", err)
+		}
+		switch kind {
+		case rowIssue:
+			readable.issues[id] = true
+		case rowArtifact:
+			readable.artifacts[id] = true
+		case rowAsk:
+			readable.asks[id] = true
+		}
+		read++
+	}
+	if err := rows.Err(); err != nil {
+		return readableRows{}, fmt.Errorf("read which of the rows named the reader may read: %w", err)
+	}
+	readable.every = read == asked && !named.other
+	return readable, nil
+}
+
+// issueRowEventTypes are the event types whose payload is an issue's row, which names other issues
+// (maskIssueRowPayload).
+var issueRowEventTypes = map[string]bool{"issue.created": true, "issue.updated": true, "issue.closed": true}
+
+// eventSubjectMembers is, for each event type whose subject is an issue other than the event's own,
+// the payload member that names that issue: the child of a child.* event, and the issue a check's
+// result was recorded on. A reader who may not read the issue is not served the event: each
+// statement that pages the log leaves it out (servedEventsCondition), and maskIssueNamingPayload
+// drops it from what no statement pages.
+var eventSubjectMembers = map[string]string{
+	"child.status": "child_key", "child.added": "child_key", "child.removed": "child_key",
+	"result.recorded": "issue", "result.retracted": "issue",
+}
+
+// servedEventsSQL is the condition servedEventsCondition adds, for a statement over events e: for
+// each member of eventSubjectMembers, an event of a type it names whose member is a string other
+// than "", as hiddenString reads it, that names no issue the statement's viewer may read is left
+// out. A part that is null - a payload with no such member, or one that is no string - is no
+// subject, so the whole is "is not true" rather than "not". The members and the types are this
+// file's constants.
+var servedEventsSQL = func() string {
+	types := map[string][]string{}
+	for eventType, member := range eventSubjectMembers {
+		types[member] = append(types[member], eventType)
+	}
+	var subjects []string
+	for _, member := range slices.Sorted(maps.Keys(types)) {
+		name := sqlStringList([]string{member})
+		subjects = append(subjects, "(e.type in ("+sqlStringList(slices.Sorted(slices.Values(types[member])))+")"+
+			" and jsonb_typeof(e.payload->"+name+") = 'string' and e.payload->>"+name+" <> ''"+
+			" and not exists (select 1 from issues subject where subject.key = e.payload->>"+name+"))")
+	}
+	return "\n\t\tand (" + strings.Join(subjects, " or ") + ") is not true"
+}()
+
+// servedEventsCondition is the condition a statement that pages the event log, over events e, adds
+// to its where clause: it leaves out each event whose subject is an issue the request's viewer may
+// not read (eventSubjectMembers), under that viewer's row security, as maskIssueNamingPayload drops
+// it, so that a page's limit, its cursor and a count of its events count only the events the page
+// serves, and a page holds limit events wherever more follow. With no viewer (the relay's page on
+// the system store), or one that reads every issue, it is "", as the mask drops nothing then.
+func servedEventsCondition(ctx context.Context) string {
+	if readerReadsEveryIssue(ctx) {
+		return ""
+	}
+	return servedEventsSQL
+}
 
 // quotedReferencesChangedName is the member references_changed as a payload writes it: neither
 // jsonb nor Go's encoder writes an escape in a name of ASCII letters and underscores.
 var quotedReferencesChangedName = []byte(`"` + model.ReferencesChangedKey + `"`)
 
-// eventMayNameIssues reports whether an event of eventType with payload can name an issue other
-// than its own in a field maskIssueNamingPayload reads: a type whose payload names one, or any
+// eventMayNameIssues reports whether an event of eventType with payload can name a row other than
+// its own in a field maskIssueNamingPayload reads: a type whose payload names an issue, or any
 // payload that holds references_changed.
 func eventMayNameIssues(eventType string, payload []byte) bool {
-	return issueRowEventTypes[eventType] || childEventTypes[eventType] || checkResultEventTypes[eventType] ||
+	return issueRowEventTypes[eventType] || eventSubjectMembers[eventType] != "" ||
 		eventType == delivery.AttributionEventType || bytes.Contains(payload, quotedReferencesChangedName)
 }
 
 // maskIssueNamingPayload is members, an event payload's members, as a reader reads them where each
-// key hidden reports names no issue, and whether that changed any of them; drop is an event whose
-// subject is a hidden issue, which that reader is not served:
+// row hidden reports is one no such row holds, and whether that changed any of them; drop is an
+// event whose subject is a hidden issue, which that reader is not served:
 //
 //   - child.status, child.added and child.removed of a hidden child_key are dropped, and so are
-//     result.recorded and result.retracted of a result recorded on a hidden issue.
+//     result.recorded and result.retracted of a result recorded on a hidden issue
+//     (eventSubjectMembers).
 //   - issue.pull_request_attribution_changed moved from or to nobody where the other issue is
 //     hidden: a hidden from reads null, and a hidden to reads null with the source "none", which
 //     is what a pull request now credited to nobody carries.
 //   - issue.created, issue.updated and issue.closed read as maskIssueRowPayload says.
-//   - On every payload, references_changed names no node of a hidden issue
+//   - On every payload, references_changed keeps only the nodes whose own row the reader may read
 //     (maskChangedReferences).
 //
 // A member it rewrites keeps its place, and every other member its bytes, so the payload lists its
-// members in the order the stored one does. It reads every key it asks hidden of, so a hidden that
-// reports none visits each key the payload names and changes nothing (maskHiddenIssueEvents).
-func maskIssueNamingPayload(eventType string, members []payloadMember, hidden func(string) bool) (masked []payloadMember, changed, drop bool, err error) {
+// members in the order the stored one does. A hidden that reports no row hidden is asked of each
+// row the payload names and changes nothing, which is how maskHiddenIssueEvents finds the rows.
+func maskIssueNamingPayload(eventType string, members []payloadMember, hidden rowSight) (masked []payloadMember, changed, drop bool, err error) {
+	issue := func(key string) bool { return hidden(rowIssue, key) }
 	switch {
-	case childEventTypes[eventType]:
-		if hiddenString(members, "child_key", hidden) {
-			return nil, false, true, nil
-		}
-	case checkResultEventTypes[eventType]:
-		if hiddenString(members, "issue", hidden) {
+	case eventSubjectMembers[eventType] != "":
+		if hiddenString(members, eventSubjectMembers[eventType], issue) {
 			return nil, false, true, nil
 		}
 	case eventType == delivery.AttributionEventType:
 		if at := memberAt(members, "from"); at >= 0 {
-			if changed, err = maskHiddenKey(&members[at], hidden); err != nil {
+			if changed, err = maskHiddenKey(&members[at], issue); err != nil {
 				return nil, false, false, err
 			}
 		}
 		if at := memberAt(members, "to"); at >= 0 {
-			moved, err := maskHiddenKey(&members[at], hidden)
+			moved, err := maskHiddenKey(&members[at], issue)
 			if err != nil {
 				return nil, false, false, err
 			}
@@ -223,7 +366,7 @@ func maskIssueNamingPayload(eventType string, members []payloadMember, hidden fu
 			}
 		}
 	case issueRowEventTypes[eventType]:
-		if changed, err = maskIssueRowPayload(members, hidden); err != nil {
+		if changed, err = maskIssueRowPayload(members, issue); err != nil {
 			return nil, false, false, err
 		}
 	}
@@ -313,11 +456,12 @@ func maskIssueRowPayload(members []payloadMember, hidden func(string) bool) (boo
 	return changed, nil
 }
 
-// maskChangedReferences is members with each node of references_changed that belongs to an issue
-// hidden reports left out (changedReferenceIssue), and whether it left any out: the list as the
-// write would have named it where that issue does not exist, absent where it names no node then,
-// as a write that moved no counted node writes it (model.ReferenceChangesPayload).
-func maskChangedReferences(members []payloadMember, hidden func(string) bool) ([]payloadMember, bool, error) {
+// maskChangedReferences is members with each node of references_changed whose own row hidden
+// reports left out (changedReferenceRow), and whether it left any out: the list as the write would
+// have named it where that row does not exist, absent where it names no node then, as a write that
+// moved no counted node writes it (model.ReferenceChangesPayload). A node's ref, the address its
+// write spelled, decides nothing.
+func maskChangedReferences(members []payloadMember, hidden rowSight) ([]payloadMember, bool, error) {
 	at := memberAt(members, model.ReferencesChangedKey)
 	if at < 0 {
 		return members, false, nil
@@ -332,7 +476,7 @@ func maskChangedReferences(members []payloadMember, hidden func(string) bool) ([
 		if err := json.Unmarshal(raw, &node); err != nil {
 			return nil, false, fmt.Errorf("read a node of %s: %w", model.ReferencesChangedKey, err)
 		}
-		if key := changedReferenceIssue(node); key != "" && hidden(key) {
+		if hidden(changedReferenceRow(node)) {
 			continue
 		}
 		kept = append(kept, raw)
@@ -347,26 +491,19 @@ func maskChangedReferences(members []payloadMember, hidden func(string) bool) ([
 	return members, true, nil
 }
 
-// changedReferenceIssue is the issue a node of references_changed belongs to: an issue by its own
-// key, an ask by the issue whose ask list holds it, and a document or a block by the issue its
-// address names (dispatch://<key>/spec, dispatch://<key>/artifact/<slug>, refs.ArtifactRef); ""
-// for a node of no issue, a project's document or an agent's file.
-func changedReferenceIssue(node model.ChangedReference) string {
-	switch node.Kind {
-	case "issue":
-		return node.ID
-	case "ask":
-		if node.IssueKey != nil {
-			return *node.IssueKey
-		}
-	case "artifact", "block":
-		if address, ok := strings.CutPrefix(node.Ref, "dispatch://"); ok {
-			if owner, _, _ := strings.Cut(address, "/"); issueKeyPattern.MatchString(owner) {
-				return owner
-			}
-		}
+// changedReferenceRow is the kind and the key or id of the row a node of references_changed is
+// judged by, for every kind refs.CountedChanges names: an issue by its key, a document or a file
+// (artifact) and an ask by its own id, and a block by the document it is in (ArtifactID), or by
+// the id "", which no row holds, where it names no document. A node of any other kind is answered
+// as its own kind, which readableRows reads as hidden.
+func changedReferenceRow(node model.ChangedReference) (kind, id string) {
+	if node.Kind != "block" {
+		return node.Kind, node.ID
 	}
-	return ""
+	if node.ArtifactID == nil {
+		return rowArtifact, ""
+	}
+	return rowArtifact, *node.ArtifactID
 }
 
 // hiddenString reports whether the string member key of members names an issue hidden reports; a

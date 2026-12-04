@@ -331,6 +331,10 @@ func (options eventListOptions) excludeTypesCondition(arguments ...any) (string,
 	return fmt.Sprintf(" and not (e.type = any($%d))", len(arguments)), arguments
 }
 
+// readEvents reads one page of owner's event log, an issue's or a document's, as options names it
+// and who may see it. Each statement leaves out the events its reader is not served
+// (servedEventsCondition) before it orders and limits, so a page holds limit events wherever more
+// that reader is served follow.
 func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, options eventListOptions) ([]model.Event, error) {
 	var predicate, ownerValue string
 	switch {
@@ -341,10 +345,11 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	default:
 		return nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
+	served := servedEventsCondition(ctx)
 	if len(options.ids) > 0 {
 		exclude, arguments := options.excludeTypesCondition(ownerValue, options.ids)
 		return s.readEventRows(ctx, s.deps.Store.Pool, who, eventSelect+`
-			where `+predicate+` and e.id = any($2)`+exclude+`
+			where `+predicate+` and e.id = any($2)`+exclude+served+`
 			order by e.seq asc
 		`, arguments...)
 	}
@@ -352,30 +357,31 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 		if options.hasBefore {
 			exclude, arguments := options.excludeTypesCondition(ownerValue, options.before, options.limit)
 			return s.readEventRows(ctx, s.deps.Store.Pool, who, eventSelect+`
-				where `+predicate+` and e.seq < $2`+exclude+`
+				where `+predicate+` and e.seq < $2`+exclude+served+`
 				order by e.seq desc limit $3
 			`, arguments...)
 		}
 		exclude, arguments := options.excludeTypesCondition(ownerValue, options.limit)
 		return s.readEventRows(ctx, s.deps.Store.Pool, who, eventSelect+`
-			where `+predicate+exclude+`
+			where `+predicate+exclude+served+`
 			order by e.seq desc limit $2
 		`, arguments...)
 	}
 	exclude, arguments := options.excludeTypesCondition(ownerValue, options.after, options.limit)
 	return s.readEventRows(ctx, s.deps.Store.Pool, who, eventSelect+`
-		where `+predicate+` and e.seq > $2`+exclude+`
+		where `+predicate+` and e.seq > $2`+exclude+served+`
 		order by e.seq asc limit $3
 	`, arguments...)
 }
 
 // readEventsAfterID reads one page of the global event log in id order: at most limit of the
-// events whose ids are in (after, through]. Ids are not commit order, so a reader that moves its
-// cursor to a page's last row passes a through at or below the safe horizon (events.Horizon),
-// where every event is final: no lower id the page skipped can commit later.
+// events whose ids are in (after, through] that its reader is served (servedEventsCondition). Ids
+// are not commit order, so a reader that moves its cursor to a page's last row passes a through at
+// or below the safe horizon (events.Horizon), where every event is final: no lower id the page
+// skipped can commit later.
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
 	return s.readEventRows(ctx, s.deps.Store.Pool, who, eventSelect+`
-		where e.id > $1 and e.id <= $2
+		where e.id > $1 and e.id <= $2`+servedEventsCondition(ctx)+`
 		order by e.id asc limit $3
 	`, after, through, limit)
 }
@@ -389,11 +395,12 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 // page read after a reset is therefore empty, never a page of the new log above the old cursor,
 // which the reader would take for the events after the ones it read (events.EventLogWasReset
 // tells the two cases apart). It reads on pool, which is the system pool for its one reader, the
-// event stream relay's page of the whole log (eventStreamRelay.page).
+// event stream relay's page of the whole log (eventStreamRelay.page), whose context carries no
+// viewer, so its page leaves out no event (servedEventsCondition).
 func (s *server) readEventsAfterIDOnLog(ctx context.Context, pool *store.Pool, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
 	return s.readEventRows(ctx, pool, who, eventSelect+`
 		where e.id > $1 and e.id <= $2
-		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))
+		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))`+servedEventsCondition(ctx)+`
 		order by e.id asc limit $3
 	`, after, through, limit, afterAt)
 }

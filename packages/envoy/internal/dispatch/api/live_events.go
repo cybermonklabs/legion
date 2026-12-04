@@ -584,16 +584,17 @@ func (s *server) resolveEventReplay(ctx context.Context, since *int64, published
 // encodings total at most maxLiveReplayBytes, and complete says so in the events_start. Past either
 // bound nothing is replayed and the subscription starts at published, not complete, so its page
 // refreshes what it shows. behind is how many events stand there, counted up to maxLiveReplay+1,
-// or below zero when the caller has not counted them, and it counts those the viewer may read
-// itself. Both reads run on the request store under that viewer, and a context that carries none is
-// refused (store.ErrNoViewer) rather than read as the server's own work.
+// or below zero when the caller has not counted them, and it counts those the viewer may read and
+// is served itself (servedEventsCondition), as the replay's read pages them. Both reads run on the
+// request store under that viewer, and a context that carries none is refused (store.ErrNoViewer)
+// rather than read as the server's own work.
 func (s *server) replayThrough(ctx context.Context, from, published int64, complete bool, behind int) (eventReplay, error) {
 	if err := store.RequireViewer(ctx); err != nil {
 		return eventReplay{}, err
 	}
 	if behind < 0 {
 		if err := s.deps.Store.Pool.QueryRow(ctx, `
-			select count(*) from (select 1 from events where id > $1 and id <= $2 order by id limit $3) as behind
+			select count(*) from (select 1 from events e where e.id > $1 and e.id <= $2`+servedEventsCondition(ctx)+` order by e.id limit $3) as behind
 		`, from, published, maxLiveReplay+1).Scan(&behind); err != nil {
 			return eventReplay{}, err
 		}

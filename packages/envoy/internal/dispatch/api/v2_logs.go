@@ -252,7 +252,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		after = *positions.after
 	}
 	arguments := []any{after, through}
-	statement := eventSelect + ` where e.id > $1 and e.id <= $2`
+	statement := eventSelect + ` where e.id > $1 and e.id <= $2` + servedEventsCondition(r.Context())
 	if positions.before != nil {
 		arguments = append(arguments, *positions.before)
 		statement += ` and e.id < $3`
@@ -308,7 +308,9 @@ func ownerEventsReadOf(r *http.Request, query ownerEventsV2Query, last int64) (o
 }
 
 // readOwnerEventsV2 reads one page of owner's event log, an issue's or a document's, as read names
-// it and who may see it, and the count of every event its filters keep, the page's total.
+// it and who may see it, and the count of every event its filters keep that the request's viewer
+// is served, the page's total: the count and the page leave out the same events
+// (servedEventsCondition), so a page holds limit events wherever more of the total follow.
 func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner owner, read ownerEventsRead) (page[model.Event], error) {
 	var arguments []any
 	argument := func(value any) string {
@@ -333,7 +335,7 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 	if len(read.ids) > 0 {
 		conditions = append(conditions, "e.id = any("+argument(read.ids)+")")
 	}
-	where := strings.Join(conditions, " and ")
+	where := strings.Join(conditions, " and ") + servedEventsCondition(ctx)
 	var total int
 	if err := s.deps.Store.Pool.QueryRow(ctx, `select count(*) from events e where `+where, arguments...).Scan(&total); err != nil {
 		return page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)

@@ -11,17 +11,19 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // hiddenIssueEventRow is one event of an issue rlsMember may read that names an issue of rlsHush,
-// which he may not: the event, the issue whose feed holds it, and what he must be served of its
-// stored payload, which rlsOwner reads as stored. want is that payload as it reads where the hidden
-// issue does not exist, and nil for an event whose subject is the hidden issue, which he is served
-// none of. names is the hidden key the stored payload names, the row's positive control, and empty
-// for a row of an event that names none.
+// or another row of it, which he may not read: the event, the issue whose feed holds it, and what
+// he must be served of its stored payload, which rlsOwner reads as stored. want is that payload as
+// it reads where the hidden row does not exist, and nil for an event whose subject is the hidden
+// issue, which he is served none of. names is the hidden key or id the stored payload names, the
+// row's positive control, and empty for a row of an event that names none.
 type hiddenIssueEventRow struct {
 	kind  string
 	event int64
@@ -37,9 +39,11 @@ type hiddenIssueEventRow struct {
 // exist: a child.* event of a hidden child and a result recorded on a hidden issue not at all, and
 // each other field that names it - an issue's parent, ancestors, blockers and the issue its priority
 // comes from, a forced create's near copies, a pull request's other issue and the nodes of a graph
-// write - as a field that names no such issue, in the stored payload's order. One row for each kind
-// of event that names an issue key; rlsOwner, who reads the hidden project, is served each as
-// stored, which names the hidden key.
+// write - as a field that names no such issue, in the stored payload's order. A node of a graph
+// write is judged by its own row, so a node of a row of a hidden project that belongs to no issue -
+// a document of the project, an ask on it, a block of it - and of a file of a session he does not
+// see is left out too. One row for each kind of event and node that names a hidden row; rlsOwner,
+// who reads the hidden project, is served each as stored, which names the hidden row.
 func TestAReaderReadsAnEventNamingAHiddenIssueAsOneWhereNoSuchIssueExists(t *testing.T) {
 	t.Parallel()
 	w := newSocketWorld(t, socketWorldOptions{})
@@ -108,19 +112,51 @@ func TestAReaderReadsAnEventNamingAHiddenIssueAsOneWhereNoSuchIssueExists(t *tes
 	visibleAdded := newest(parent, "child.added")
 	// A remark that cites the hidden parent: its comment.created names it in references_changed.
 	createThreadComment(t, w.handler, blocked, map[string]any{"body": "The remark cites dispatch://" + hiddenParent + "."}, rlsOwner)
+	// An ask on the hidden parent and a document of it, the rows a node of the hidden parent names.
+	hiddenParentAsk := decodeBody[model.Ask](t, w.asOK(t, rlsOwner, http.MethodPost, "/api/v1/issues/"+hiddenParent+"/asks",
+		map[string]any{"question": "Is the hidden parent ready?"}, http.StatusCreated)).ID
+	hiddenParentNotes := uploadDocument(t, w.handler, "/api/v1/issues/"+hiddenParent, "notes.md", "# Notes\n\nThe hidden parent's notes.\n").Artifact
+	// The rows of rlsHush that belong to no issue: a document of the project, an ask on it and a
+	// block of it; and a file of a session that acted in rlsHush alone and acts for rlsOwner, which
+	// rlsMember does not see, as GET /api/v1/agents/{session_id}/artifacts/{slug} does not serve him
+	// its files.
+	hushDocument := uploadDocument(t, w.handler, "/api/v1/projects/"+rlsHush, "ledger.md", "# Ledger\n\nThe "+rlsWord[rlsHush]+" ledger.\n").Artifact
+	hushAsk := decodeBody[model.Ask](t, w.asOK(t, rlsOwner, http.MethodPost, "/api/v1/artifacts/"+hushDocument.ID+"/asks",
+		map[string]any{"question": "Is the " + rlsWord[rlsHush] + " ledger closed?"}, http.StatusCreated)).ID
+	hiddenSession := uuid.NewString()
+	w.sessionActsIn(t, hiddenSession, rlsHush)
+	w.tieSession(t, hiddenSession, rlsOwner)
+	uploaded := multipartRequest(t, w.handler, "/api/v1/agents/"+hiddenSession+"/artifacts", map[string]string{"name": "notes.txt"},
+		"notes.txt", "text/plain", []byte("The "+rlsWord[rlsHush]+" session's notes."), rlsOwner)
+	if uploaded.Code != http.StatusCreated {
+		t.Fatalf("upload a file to %s's conversation: status=%d body=%s", hiddenSession, uploaded.Code, uploaded.Body.String())
+	}
+	hiddenFile := decodeBody[uploadedArtifact](t, uploaded).Artifact
+	if read := w.as(t, rlsMember, http.MethodGet, "/api/v1/agents/"+hiddenSession+"/artifacts/"+hiddenFile.Slug, nil); read.Code != http.StatusNotFound {
+		t.Fatalf("rlsMember reads %s's file %s: status=%d, want 404, so the row proves nothing", hiddenSession, hiddenFile.Slug, read.Code)
+	}
 
-	// The nodes a graph write can name of an issue: the issue, an ask of its list, a block of its
-	// spec and one of its documents; and a document of a project, which belongs to no issue.
+	// The nodes a graph write can name of an issue: the issue, an ask of its list, a block of one
+	// of its documents and the document; and a document of a project, which belongs to no issue.
 	nodes := func(key string) []any {
 		return []any{
 			map[string]any{"kind": "issue", "id": key},
-			map[string]any{"kind": "ask", "id": "0b7c2a52-0f4e-4d3b-9a43-3a3f1c1d2e01", "issue_key": key},
-			map[string]any{"kind": "block", "id": key + "/spec#b-intro", "ref": "dispatch://" + key + "/spec#b-intro", "artifact_id": "0b7c2a52-0f4e-4d3b-9a43-3a3f1c1d2e02"},
-			map[string]any{"kind": "artifact", "id": "0b7c2a52-0f4e-4d3b-9a43-3a3f1c1d2e03", "ref": "dispatch://" + key + "/artifact/notes-md"},
+			map[string]any{"kind": "ask", "id": hiddenParentAsk, "issue_key": key},
+			map[string]any{"kind": "block", "id": key + "/" + hiddenParentNotes.Slug + "#b-intro", "ref": "dispatch://" + key + "/artifact/" + hiddenParentNotes.Slug + "#b-intro", "artifact_id": hiddenParentNotes.ID},
+			map[string]any{"kind": "artifact", "id": hiddenParentNotes.ID, "ref": "dispatch://" + key + "/artifact/" + hiddenParentNotes.Slug},
 		}
 	}
 	rootNode := map[string]any{"kind": "issue", "id": root}
-	projectDocument := map[string]any{"kind": "artifact", "id": "0b7c2a52-0f4e-4d3b-9a43-3a3f1c1d2e04", "ref": "dispatch://" + rlsOpen + "/artifact/guide"}
+	openGuide := uploadDocument(t, w.handler, "/api/v1/projects/"+rlsOpen, "guide.md", "# Guide\n\nThe "+rlsWord[rlsOpen]+" guide.\n").Artifact
+	projectDocument := map[string]any{"kind": "artifact", "id": openGuide.ID, "ref": "dispatch://" + rlsOpen + "/artifact/" + openGuide.Slug}
+	// A node of a row of rlsHush that belongs to no issue, named beside a node of the visible root
+	// and of the visible project document, which rlsMember is served.
+	namedBeside := func(node map[string]any) int64 {
+		return appendOn(blocked, "artifact.version", map[string]any{model.ReferencesChangedKey: []any{rootNode, node, projectDocument}})
+	}
+	keptBeside := func(payload map[string]any) map[string]any {
+		return payloadWith(payload, map[string]any{model.ReferencesChangedKey: []any{rootNode, projectDocument}})
+	}
 	result := func(issue string) map[string]any {
 		return map[string]any{
 			"result_id": "0b7c2a52-0f4e-4d3b-9a43-3a3f1c1d2e05", "issue": issue, "check_issue": blocked,
@@ -189,6 +225,21 @@ func TestAReaderReadsAnEventNamingAHiddenIssueAsOneWhereNoSuchIssueExists(t *tes
 		{kind: "artifact.version naming only nodes of a hidden issue", owner: blocked, names: hiddenParent,
 			event: appendOn(blocked, "artifact.version", map[string]any{"version": 2, model.ReferencesChangedKey: nodes(hiddenParent)}),
 			want:  func(payload map[string]any) map[string]any { return payloadWithoutNodesOf(payload, hiddenParent) }},
+		{kind: "artifact.version naming a document of a hidden project", owner: blocked, names: hushDocument.ID,
+			event: namedBeside(map[string]any{"kind": "artifact", "id": hushDocument.ID, "ref": "dispatch://" + rlsHush + "/artifact/" + hushDocument.Slug}),
+			want:  keptBeside},
+		{kind: "artifact.version naming an ask on a document of a hidden project", owner: blocked, names: hushAsk,
+			event: namedBeside(map[string]any{"kind": "ask", "id": hushAsk, "artifact_id": hushDocument.ID}),
+			want:  keptBeside},
+		{kind: "artifact.version naming a block of a document of a hidden project", owner: blocked, names: hushDocument.ID,
+			event: namedBeside(map[string]any{
+				"kind": "block", "id": rlsHush + "/" + hushDocument.Slug + "#b-ledger",
+				"ref": "dispatch://" + rlsHush + "/artifact/" + hushDocument.Slug + "#b-ledger", "artifact_id": hushDocument.ID,
+			}),
+			want: keptBeside},
+		{kind: "artifact.version naming a file of a session the reader does not see", owner: blocked, names: hiddenFile.ID,
+			event: namedBeside(map[string]any{"kind": "artifact", "id": hiddenFile.ID, "ref": "dispatch://agent/" + hiddenSession + "/artifact/" + hiddenFile.Slug}),
+			want:  keptBeside},
 	}
 
 	// The witness, after every row's event: the live feed and its replay are read up to it.
@@ -251,6 +302,89 @@ func TestAReaderReadsAnEventNamingAHiddenIssueAsOneWhereNoSuchIssueExists(t *tes
 			}
 		})
 	}
+}
+
+// TestAFeedPageHoldsItsLimitWhileMoreEventsItsReaderIsServedFollow: each statement that pages an
+// issue's event feed leaves out an event whose subject is an issue its reader may not read, so a
+// page holds limit events wherever more events that reader is served follow, and the /api/v2
+// feed's total counts only those. rlsMember pages, one event at a time, a parent of rlsOpen whose
+// second event is the child.added of a child of rlsHush: the first page holds the parent's first
+// event, the next its third, and only the page past its last event is short, the page a client
+// that reads every event stops at.
+func TestAFeedPageHoldsItsLimitWhileMoreEventsItsReaderIsServedFollow(t *testing.T) {
+	t.Parallel()
+	w := newSocketWorld(t, socketWorldOptions{})
+	file := func(project, title string) string {
+		t.Helper()
+		return createdIssue(t, "file "+title, w.as(t, rlsOwner, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": project, "title": title, "force": true,
+		})).Key
+	}
+	parent := file(rlsOpen, "The parent of a hidden child")
+	hiddenChild := file(rlsHush, "The hidden child")
+	w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+hiddenChild, map[string]any{"parent": parent}, http.StatusOK)
+	w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"title": "The parent of a hidden child, retitled"}, http.StatusOK)
+
+	type feedEvent struct {
+		ID      int64           `json:"id"`
+		Seq     int64           `json:"seq"`
+		Type    string          `json:"type"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	ids := func(events []feedEvent) []int64 {
+		out := make([]int64, len(events))
+		for index, event := range events {
+			out[index] = event.ID
+		}
+		return out
+	}
+	feed := "/api/v1/issues/" + parent + "/events"
+	stored := decodeBody[[]feedEvent](t, w.asOK(t, rlsOwner, http.MethodGet, feed, nil, http.StatusOK))
+	if len(stored) < 3 || stored[1].Type != "child.added" || !strings.Contains(string(stored[1].Payload), `"`+hiddenChild+`"`) {
+		t.Fatalf("rlsOwner reads %s's feed as %+v, want its second event the child.added of %s and an event after it, so the row proves nothing",
+			parent, stored, hiddenChild)
+	}
+	want := slices.Delete(ids(stored), 1, 2)
+	if whole := ids(decodeBody[[]feedEvent](t, w.asOK(t, rlsMember, http.MethodGet, feed, nil, http.StatusOK))); !slices.Equal(whole, want) {
+		t.Fatalf("rlsMember reads %s's whole feed as %v, want %v: every event but the hidden child's child.added", parent, whole, want)
+	}
+
+	t.Run("GET /api/v1/issues/{key}/events", func(t *testing.T) {
+		var got []int64
+		for after := int64(0); len(got) <= len(stored); {
+			target := feed + "?after=" + strconv.FormatInt(after, 10) + "&limit=1"
+			page := decodeBody[[]feedEvent](t, w.asOK(t, rlsMember, http.MethodGet, target, nil, http.StatusOK))
+			if len(page) == 0 {
+				break
+			}
+			got, after = append(got, page[0].ID), page[0].Seq
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("rlsMember pages %s's feed one event at a time, after the last seq of each page, as %v until the first short page, want %v",
+				parent, got, want)
+		}
+	})
+	t.Run("GET /api/v2/issues/{key}/events", func(t *testing.T) {
+		type v2Page struct {
+			Items []feedEvent `json:"items"`
+			Total int         `json:"total"`
+		}
+		var got []int64
+		for offset := 0; offset <= len(stored); offset++ {
+			target := "/api/v2/issues/" + parent + "/events?limit=1&offset=" + strconv.Itoa(offset)
+			page := decodeBody[v2Page](t, w.asOK(t, rlsMember, http.MethodGet, target, nil, http.StatusOK))
+			if page.Total != len(want) {
+				t.Errorf("%s totals %d events, want %d: the events rlsMember is served", target, page.Total, len(want))
+			}
+			if len(page.Items) == 0 {
+				break
+			}
+			got = append(got, page.Items[0].ID)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("rlsMember pages %s's /api/v2 feed one event at a time, by offset, as %v until the first short page, want %v", parent, got, want)
+		}
+	})
 }
 
 // payloadWith is payload with each member of replaced in place of its own.

@@ -206,7 +206,9 @@ func (j *sweepJudge) requireNoMarkerIn(t *testing.T, what string, sent []string,
 // before it in rlsMember's feed; each resumes from before both, and the replay is judged the same
 // way. The witness is an event of an ask of LIST-1 that a remark of TGT cites, and each subscriber's
 // frame of it equals the same event in its own GET /api/v2/events, its referenced_by_count among
-// it, which counts the citation for rlsOwner alone.
+// it, which counts the citation for rlsOwner alone. Then each resumes from before the world's
+// remarks on LIST-3 that cite hidden rows (guideCite, fileCite), and the replay serves rlsMember
+// their events with no marker of a hidden item, and rlsOwner the same events holding one.
 func (j *sweepJudge) eventsSocket(t *testing.T, sockets *socketWorld, call sweepSocketCall) {
 	w := j.world
 	createThreadComment(t, w.handler, w.hidden.issues[0], map[string]any{
@@ -247,6 +249,52 @@ func (j *sweepJudge) eventsSocket(t *testing.T, sockets *socketWorld, call sweep
 			t.Logf("%s: alice's resume from %d replayed TGT's write; bob's resume from %d replayed nothing of TGT's", order.name, aliceSince, bobSince)
 		})
 	}
+	t.Run("the remarks citing hidden rows, replayed", func(t *testing.T) {
+		remarks := []string{w.hidden.guideCite, w.hidden.fileCite}
+		var since int64
+		if err := w.database.Pool.QueryRow(t.Context(),
+			`select min(id) - 1 from events where type like 'comment.%' and payload->>'id' = any($1)`, remarks).Scan(&since); err != nil {
+			t.Fatalf("read the id before the first event of the remarks citing hidden rows: %v", err)
+		}
+		alice, bob := sockets.dial(t, rlsOwner), sockets.dial(t, rlsMember)
+		for name, client := range map[string]*socketClient{"alice": alice, "bob": bob} {
+			if start := subscribeEventsStart(t, client, "c", &since); !start.ReplayComplete {
+				t.Fatalf("%s's resume from %d is replayed nothing (replay_complete false), so the row proves nothing", name, since)
+			}
+		}
+		witness := call.witness(t)
+		aliceRead, bobRead := feedUntil(t, alice, "c", witness), feedUntil(t, bob, "c", witness)
+		requireMarker(t, "alice's replay of the remarks to the witness", aliceRead)
+		requireMarker(t, "bob's replay of the remarks to the witness", bobRead)
+		j.requireNoMarkerIn(t, "bob's replay of the remarks", nil, sweepEventsAsAny(bobRead.events)...)
+		// ofRemarks is how many of events are the remarks', and how many of those hold a marker
+		// of a hidden item.
+		ofRemarks := func(events []socketEvent) (remarked, marked int) {
+			for _, event := range events {
+				var header struct {
+					ID string `json:"id"`
+				}
+				if err := json.Unmarshal(event.Payload, &header); err != nil || !slices.Contains(remarks, header.ID) {
+					continue
+				}
+				remarked++
+				if j.markerIn(sweepMask(string(event.Payload), sweepPublicValues())) != "" {
+					marked++
+				}
+			}
+			return remarked, marked
+		}
+		bobs, _ := ofRemarks(bobRead.events)
+		alices, marked := ofRemarks(aliceRead.events)
+		if bobs == 0 || bobs != alices {
+			t.Errorf("bob's replay holds %d events of the remarks citing hidden rows and alice's %d, want the same number, more than none", bobs, alices)
+		}
+		if marked == 0 {
+			t.Errorf("alice's replay holds no event of the remarks citing hidden rows that holds a marker of a hidden item, so bob's proves nothing")
+		}
+		t.Logf("a resume from %d replays bob %d events of the remarks citing hidden rows, none holding a marker, and alice %d, %d holding one",
+			since, bobs, alices, marked)
+	})
 }
 
 // sweepEventsAsAny is events as frames requireNoMarkerIn reads.

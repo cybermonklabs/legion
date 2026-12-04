@@ -1809,7 +1809,7 @@ const issueExternalLinksStatement = `select url, kind from issue_external_links 
 // issueParentHiddenStatement answers whether the parent of an issue, $1 its key, is an issue the
 // reader may not read: true where its parent_key names an issue the request role reads no row of,
 // and no row for an issue with no parent or one the reader reads none of. It reads under the
-// request's viewer and cut, as hiddenIssuesOf does for every other read's parents.
+// request's viewer and cut, as readableRowsOf does for every other read's parents.
 const issueParentHiddenStatement = `
 		select not exists (select 1 from issues parent where parent.key = i.parent_key)
 		from issues i where i.key = $1 and i.parent_key is not null

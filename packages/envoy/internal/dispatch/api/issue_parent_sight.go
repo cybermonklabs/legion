@@ -16,9 +16,9 @@ import (
 // read (refs.IssuePriorityTerms), so the climb stops below a hidden issue and the issue resolves
 // none from it or from any issue above it.
 //
-// So each answer that carries an issue's parent asks, in one statement under the request's viewer,
-// which of the parents it names the reader may not read (hiddenIssuesOf), and answers each of
-// those as null: the single read and the listing of both versions (readIssueParts,
+// So each answer that carries an issue's parent reads, in one statement under the request's viewer,
+// which of the parents it names the reader may read (readableRowsOf), and answers every other
+// parent as null: the single read and the listing of both versions (readIssueParts,
 // readIssueListing), whose ?parent= filter naming a hidden issue matches no issue, the
 // architecture tree (loadTreeIssues), and the answers of the writes that answer an issue as it
 // stands - the PATCH of both versions, the claim and its release, the status change and its dry
@@ -41,24 +41,25 @@ func readerReadsEveryIssue(ctx context.Context) bool {
 }
 
 // leaveOutHiddenParents sets each parent of parents that names an issue the request's viewer may
-// not read to nil, asking which in one statement through q (hiddenIssuesOf). A nil parent is left
-// as it is and asked about by no one, and a viewer that reads every issue is asked nothing.
+// not read to nil, reading which it may read in one statement through q (readableRowsOf), so a
+// parent the statement does not answer reads as hidden. A nil parent is left as it is and asked
+// about by no one, and a viewer that reads every issue is asked nothing.
 func leaveOutHiddenParents(ctx context.Context, q queryer, parents ...**string) error {
 	if readerReadsEveryIssue(ctx) {
 		return nil
 	}
-	var keys []string
+	var named pageRows
 	for _, parent := range parents {
 		if *parent != nil {
-			keys = append(keys, **parent)
+			named.issues = append(named.issues, **parent)
 		}
 	}
-	hidden, err := hiddenIssuesOf(ctx, q, keys)
+	readable, err := readableRowsOf(ctx, q, named)
 	if err != nil {
 		return err
 	}
 	for _, parent := range parents {
-		if *parent != nil && hidden[**parent] {
+		if *parent != nil && readable.hidden(rowIssue, **parent) {
 			*parent = nil
 		}
 	}

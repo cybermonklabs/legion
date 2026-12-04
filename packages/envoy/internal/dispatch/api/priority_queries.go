@@ -61,9 +61,10 @@ const priorityClosedWindow = "7 days"
 // answers 200 with an empty list rather than an error, and the page draws this.
 const priorityNoneWritten = "No priority is live now, so the list is empty. Write one, then say which work advances it."
 
-// sqlStringList writes values as the literal list an `in` clause takes. Its callers pass this
-// file's own status constants and never a value a request carried, so nothing it writes comes
-// from outside the binary.
+// sqlStringList writes values as the literal list an `in` clause takes. Its callers pass constants
+// of their own files - this file's statuses, the event types and payload members of
+// servedEventsSQL - and never a value a request carried, so nothing it writes comes from outside
+// the binary.
 func sqlStringList(values []string) string {
 	quoted := make([]string, len(values))
 	for index, value := range values {
