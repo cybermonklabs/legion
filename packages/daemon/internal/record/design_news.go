@@ -299,7 +299,8 @@ const (
 	// root's alone (stepConcerns).
 	UntoldNotConcerned UntoldReason = "not-concerned"
 	// UntoldMerged is a member whose pull request has merged, in whatever phase it stands, and
-	// merged work never moves back.
+	// merged work never moves back. A merge into another issue's branch is no merge of the member
+	// (PullRequest.MergedIntoIssueBase), so such a member is told (TreeNewsFacts).
 	UntoldMerged UntoldReason = "merged"
 	// UntoldDone is a member whose work is done.
 	UntoldDone UntoldReason = "done"

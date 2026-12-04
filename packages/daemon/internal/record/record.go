@@ -2275,13 +2275,16 @@ const (
 )
 
 // implementationMoveStates are the pull request states that let an issue's implementation move on:
-// one open, whose work is still on its way, and one merged, whose work landed. Every place that
-// asks the question reads it from here — LetsImplementationMove for the workflow's
+// one open, whose work is still on its way, and one merged, whose work landed. A pull request that
+// merged into another issue's branch (PullRequest.MergedIntoIssueBase) is no merge of the issue and
+// lets nothing move, and every reader leaves it out with the list. Every place that asks the
+// question reads it from here — LetsImplementationMove for the workflow's
 // TriggerImplementationReady snapshot (workflow's transition), the notice that tells an architect
 // no pull request is there (workflow's pullRequestMissing), the implementer's completion of
 // implementing (api's implementationPullRequest) — and the one place that cannot call Go,
 // HandedOffWithoutOpenOrMergedPullRequest's SQL, reads the same list as the parameter of its
-// `state = any(...)` (implementationMoveSQLStates), so the query and the predicate cannot drift.
+// `state = any(...)` (implementationMoveSQLStates), beside the same guard on
+// merged_into_issue_base, so the query and the predicate cannot drift.
 var implementationMoveStates = []PullRequestState{PullRequestOpen, PullRequestMerged}
 
 // implementationMoveSQLStates is implementationMoveStates as the text array
@@ -2295,9 +2298,10 @@ var implementationMoveSQLStates = func() []string {
 }()
 
 // LetsImplementationMove reports whether pr lets an issue's implementation move on
-// (implementationMoveStates). It is nil-safe: no pull request recorded lets nothing move.
+// (implementationMoveStates), which a merge into another issue's branch never does. It is
+// nil-safe: no pull request recorded lets nothing move.
 func LetsImplementationMove(pr *PullRequest) bool {
-	return pr != nil && slices.Contains(implementationMoveStates, pr.State)
+	return pr != nil && slices.Contains(implementationMoveStates, pr.State) && !pr.MergedIntoIssueBase
 }
 
 // Mergeability is GitHub's lazily computed verdict for whether a pull request's head can be merged
@@ -3167,9 +3171,10 @@ type Store interface {
 	// implementer's handoff commit: an issue whose completion waits for an open pull request record,
 	// which the daemon's start reads GitHub for and tells the architect of when GitHub lists none
 	// on its branch. A merged record waits for none: a completion moves on it, and its merge told
-	// the architect. The handoff is read off the implementer's row now, as PhaseRowOf picks it (the
-	// highest entry, then the later step), so rows that hold several of the role list an issue once,
-	// at that row's commit.
+	// the architect. A record merged into another issue's branch (PullRequest.MergedIntoIssueBase)
+	// is no merge of the issue and waits as no record does (LetsImplementationMove). The handoff
+	// is read off the implementer's row now, as PhaseRowOf picks it (the highest entry, then the
+	// later step), so rows that hold several of the role list an issue once, at that row's commit.
 	HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error)
 	// RepoNote is what the daemon last said on issue about its repository, nil for nothing;
 	// PutRepoNote records a note it posts.
@@ -4768,9 +4773,10 @@ func PhaseOwed(serving, generation uint64, entry, rowEntry int64, completed, mer
 // MergedInMerging is whether the issue stands in merging (at) with pr, its pull request, merged:
 // the fact that finishes merging, by the rule workflow.PhaseFinished applies, since the merger
 // merges and the merge then moves the issue on to verifying (workflow's closeMerged), where its
-// close waits for its checks and for the issues beneath it. A merger in merging owes nothing once
-// it holds (PhaseOwed), and owes the merge while the pull request is not merged. A pull request
-// the record does not hold (nil) is not merged.
+// close waits for its checks and for the issues beneath it; a merge into another issue's branch
+// (PullRequest.MergedIntoIssueBase) moves nothing, and still leaves the merger nothing to merge. A
+// merger in merging owes nothing once it holds (PhaseOwed), and owes the merge while the pull
+// request is not merged. A pull request the record does not hold (nil) is not merged.
 func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
 	return at == phase.Merging && pr != nil && pr.State == PullRequestMerged
 }

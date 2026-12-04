@@ -687,7 +687,7 @@ var handedOffSQL = "select " + issueColumns + ", implementer.handoff_commit from
 	" join lateral (select handoff_commit from phases where issue = issues.key and role = '" + string(claim.RoleImplementer) + "'" +
 	" order by " + phaseRowNowOrder + " limit 1) implementer on implementer.handoff_commit <> ''" +
 	" where project = $1 and github_repo <> '' and phase = '" + string(phase.Implementing) + "'" +
-	" and key not in (select issue from pull_requests where state = any($2))" +
+	" and key not in (select issue from pull_requests where state = any($2) and not merged_into_issue_base)" +
 	" order by key"
 
 // HandedOffWithoutOpenOrMergedPullRequest is Store.HandedOffWithoutOpenOrMergedPullRequest. The

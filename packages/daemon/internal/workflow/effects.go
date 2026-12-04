@@ -23,21 +23,30 @@ import (
 // request being merged, which it reads by the one statement of that rule (record.MergedInMerging,
 // where a pull request the record does not hold is not merged): the merger merges, the daemon
 // merges nothing, and the merge then moves the issue on to verifying (closeMerged), where its
-// close waits for its checks and for the issues beneath it. Accepting's is the architect's
-// sign-off, which moves the issue on in the transaction that records it, so an issue standing in
-// accepting is always still waiting for it; every other phase ends with its worker's completion,
-// which moves the issue too. A recorded completion answers nothing here: the merger's is recorded
-// and moves no issue. The pull request's state is all it reads, so it reads the row alone
-// (record.Store.PullRequestRow).
+// close waits for its checks and for the issues beneath it, except a merge into another issue's
+// branch (record.PullRequest.MergedIntoIssueBase), which moves nothing and still leaves the merger
+// nothing to merge. Accepting's is the architect's sign-off, which moves the issue on in the
+// transaction that records it, so an issue standing in accepting is always still waiting for it;
+// every other phase ends with its worker's completion, which moves the issue too. A recorded
+// completion answers nothing here: the merger's is recorded and moves no issue. The pull request's
+// state is all it reads, so it reads the row alone (record.Store.PullRequestRow).
 func PhaseFinished(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (bool, error) {
+	pr, err := phaseFinishedBy(ctx, store, tx, issue)
+	return pr != nil, err
+}
+
+// phaseFinishedBy is the pull request whose merge finished issue's phase by PhaseFinished's rule,
+// read once, nil where its phase is not finished: for a reader that needs the row as well as the
+// answer, as a carried root's start reads where that merge went (ArchitectStartOf).
+func phaseFinishedBy(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (*record.PullRequest, error) {
 	if issue.Phase != phase.Merging {
-		return false, nil
+		return nil, nil
 	}
 	pr, err := store.PullRequestRow(ctx, tx, issue.Key)
-	if err != nil {
-		return false, err
+	if err != nil || !record.MergedInMerging(pr, issue.Phase) {
+		return nil, err
 	}
-	return record.MergedInMerging(pr, issue.Phase), nil
+	return pr, nil
 }
 
 // RoleFor is phase.RoleFor, which is where the role that works a phase is decided
@@ -1428,10 +1437,12 @@ const (
 // a held merging (retryPhase); each reads the pull request in its own transaction, so pr says what
 // the record holds.
 //
-// The retro of an issue whose pull request merged before its retro sends its findings as the
+// The retro of an issue whose own pull request merged before its retro sends its findings as the
 // retro after a close does (findingsClause, R2 of dispatch://INFRA-5602): its work is on the base
 // already, so a requirement it finds unmet goes to the tree's root architect rather than back to
-// a step. A record key that makes no claim token, which only a test writes, names no architect.
+// a step. A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge
+// of the issue and adds no such clause. A record key that makes no claim token, which only a test
+// writes, names no architect.
 //
 // The task is the work as it was composed, with none of the daemon's decorations of a send: the
 // start that sends it ends a testing task of a parent with the base-merge sentence
@@ -1464,7 +1475,7 @@ func task(issue record.Issue, at Standing, handoff record.PhaseRow, pr *record.P
 	if pr != nil && pr.Number != 0 {
 		text += fmt.Sprintf(" %s: #%d.", pullRequestLabel, pr.Number)
 	}
-	if issue.Phase == phase.Retro && pr != nil && pr.State == record.PullRequestMerged {
+	if issue.Phase == phase.Retro && pr != nil && pr.State == record.PullRequestMerged && !pr.MergedIntoIssueBase {
 		if topic, err := rootArchitectTopic(issue); err == nil {
 			text += findingsClause(topic)
 		}

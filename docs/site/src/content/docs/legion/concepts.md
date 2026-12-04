@@ -167,7 +167,8 @@ Dispatch shows it `in_progress`, and no role of it works: the architect's `sign_
 under it is open, it goes back by itself to the phase it held, a held test, review or acceptance
 as the first step of its plan after the implementer's (`testing` on the default steps) unless its
 pull request merged during the wait, with a task that names the children that merged during
-the wait. The return asks for no merge of the base into its branch, which takes its base under the
+the wait. A merge into another issue's branch is no merge of the parent or of a child here. The
+return asks for no merge of the base into its branch, which takes its base under the
 rules of any other pull request. Every test round of a parent runs on its head merged with the tip
 of the pull request's base branch, once that tip carries each needed child's merge, in the
 tester's own checkout and pushed nowhere, and each result names that base commit. A parent is

@@ -461,7 +461,9 @@ func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.
 // its merge and the check path's merge differ from the earlier check's merge.
 // The check path can use the issue's own merge or, for a stacked merge, a later merge of the
 // base that carries the change out of other issues' branches. A wait or a missing path cannot
-// replace the check.
+// replace the check. A stacked merge (record.PullRequest.MergedIntoIssueBase) is no merge of the
+// issue, so it is never read as the issue's merge snapshot (mergeOf), which names an earlier
+// run's merge where one stands: only its check path is read.
 // A root whose tree an operator holds leaves through leaveUnderOperator, which skips
 // openCheckIfMerged. A check kept for replacement stays open in that branch.
 //
@@ -479,7 +481,7 @@ func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue 
 		if err != nil {
 			return err
 		}
-		if pr != nil && pr.State == record.PullRequestMerged && !e.checksMerge(*check, mergeOf(issue, *pr)) {
+		if pr != nil && pr.State == record.PullRequestMerged && (pr.MergedIntoIssueBase || !e.checksMerge(*check, mergeOf(issue, *pr))) {
 			path, err := e.checkPathAtClose(ctx, tx, pr)
 			if err != nil {
 				return err

@@ -539,3 +539,65 @@ func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
 		t.Fatalf("the told rows of %s after another tree's clear = %d, want its own one kept", other.Key, got)
 	}
 }
+
+// A member's pull request has merged, for its news, only where its merge is the member's own: one
+// that merged into another issue's branch (PullRequest.MergedIntoIssueBase) is no merge of the
+// member, which stays where it stands, so the facts every reader of the tree's news reads
+// (TreeNewsFacts) hold it unmerged and it is owed the version its holder has not taken. A member
+// whose pull request merged into the default branch, the control, is merged and owed nothing
+// (UntoldMerged), which is the one member the root architect's summary tells that merged work
+// never moves back.
+func TestTheNewsFactsReadAMergeIntoAnotherIssuesBranchAsNoMergeOfTheMember(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	root := issueFixture("LEGION-330")
+	stacked := issueFixture("LEGION-331")
+	stacked.Tree = root.Key
+	merged := issueFixture("LEGION-332")
+	merged.Tree = root.Key
+	at := time.Date(2026, 11, 13, 21, 0, 0, 0, time.UTC)
+	pullRequest := func(issue Issue, number int, base string) PullRequest {
+		return PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: number, Branch: "legion/" + issue.Key, Base: base,
+			HeadSHA: fmt.Sprintf("head-%d", number), MergeSHA: fmt.Sprintf("merge-%d", number), Failing: []string{}, State: PullRequestMerged}
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, issue := range []Issue{root, stacked, merged} {
+			must(t, records.PutIssue(ctx, tx, issue))
+		}
+		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 5,
+			ApprovedVersion: new(5), EverOpened: true}))
+		for _, issue := range []string{root.Key, stacked.Key, merged.Key} {
+			must(t, records.RaiseTold(ctx, tx, issue, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 4}), at))
+		}
+		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceArchitect, "", raisedTo(map[DesignStep]int{DesignStepSpec: 5}), at))
+		intoRoot := pullRequest(stacked, 43, "legion/"+root.Key)
+		intoRoot.MergedIntoIssueBase = true
+		must(t, records.PutPullRequest(ctx, tx, intoRoot))
+		must(t, records.PutPullRequest(ctx, tx, pullRequest(merged, 44, merged.DefaultBranch)))
+	})
+	var facts NewsFacts
+	inTx(t, st, func(tx pgx.Tx) {
+		var err error
+		facts, err = TreeNewsFacts(ctx, records, tx, []DesignStep{DesignStepSpec}, root.Key)
+		must(t, err)
+	})
+	if want := map[string]bool{root.Key: false, stacked.Key: false, merged.Key: true}; !reflect.DeepEqual(facts.Merged, want) {
+		t.Fatalf("the merged members of %s's tree = %v, want %v: a merge into another issue's branch is no merge of the member",
+			root.Key, facts.Merged, want)
+	}
+	news := OwedNews(facts)
+	if got := news.Untold[merged.Key]; got != UntoldMerged {
+		t.Fatalf("why %s is owed nothing = %q, want %q: its own pull request merged", merged.Key, got, UntoldMerged)
+	}
+	if why, untold := news.Untold[stacked.Key]; untold {
+		t.Fatalf("%s is owed nothing (%q), want it owed spec version 5: its pull request merged into another issue's branch", stacked.Key, why)
+	}
+	owed := false
+	for _, member := range news.Members {
+		owed = owed || member.Issue == stacked.Key && len(member.Items) == 1 && member.Items[0].Step == DesignStepSpec && member.Items[0].To == 5
+	}
+	if !owed {
+		t.Fatalf("the news owed to %s's members = %+v, want %s owed spec version 5", root.Key, news.Members, stacked.Key)
+	}
+}
