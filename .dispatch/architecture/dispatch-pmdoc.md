@@ -51,6 +51,8 @@ A build at version 7 does not declare `owner`. It reads a document that holds `o
 
 The display trees a read shows beside stored text (`DisplayJSON`) are kept in one cache per process (`displayCache`, a `bytelru`), bounded at `DisplayCacheBytes`, 64 MiB. Each tree is charged what it holds: its array, its key and its entry (`displayCacheEntrySize`).
 
+`ReadInView` reads the document's fragment as a remote apply has left it, for a check that runs inside that apply (`crdt.Doc.SetApplyCheck`) under the document's write lock: it reads each text through the apply's own view (`crdt.ApplyView.TextDelta`), which takes no lock, where `ReadForRendering`'s `ToDelta` takes that lock and would deadlock. Like `ReadForRendering`, it copies none of the document's values, so its caller renders the tree and drops it before the check returns (`TestReadInViewReadsWhatTheRemoteApplyLeavesInsideTheApplyCheck`).
+
 Attribute numbers compare as `float64`, with two NaNs treated as equal; value types inside carried objects still matter.
 Encoding the edit token, display tree or full JSON writes NaN and both infinities as `null`; encoding does not mutate the tree or its live Yjs document.
 When the server writes an anchor mark with a non-finite attribute to Y.Text, its key hashes the `null` encoding instead of the empty input the base build hashed for every such mark of that type.
