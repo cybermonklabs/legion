@@ -467,7 +467,15 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 	}
 	var blocks []pmdoc.QuestionBlock
 	if queued {
-		if blocks = pmdoc.QuestionBlocks(markdown); len(blocks) == 0 {
+		// The write that rendered the queued version recorded what each of its blocks declares
+		// as it wrote them, so the declarations are read from there rather than by splitting
+		// every line of the document again; a write that recorded none leaves the markdown to
+		// be read, which answers the same blocks.
+		recorded := false
+		if blocks, recorded = pending.PendingQuestionBlocks(doc); !recorded {
+			blocks = pmdoc.QuestionBlocks(markdown)
+		}
+		if len(blocks) == 0 {
 			return nil, nil
 		}
 	}

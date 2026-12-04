@@ -1,0 +1,2277 @@
+package docs
+
+// The edit-cost tests of one agent edit (dispatch://INFRA-7453, section 9): what a committed edit
+// stores, what it refuses and what it leaves behind, each row's answer compared with the answer
+// this tree's own operations give on the same document, so a row that keeps a behaviour passes in
+// both trees. The rows that measure allocation live beside this file in
+// agent_edit_alloc_test.go, which the race build leaves out.
+//
+// Each test here is one of the three kinds section 3 names, and says which it is on its first
+// line: a parity test (a pass in both trees), a new-behaviour test (a named failure at the base,
+// printed through failAsExpectedAtBase) or a head-only test (one the base has no seam for, whose
+// file still compiles at the base because it reaches what only the head has by reflection:
+// readBlockWork and callServiceHookForTest, edit_cost_helpers_test.go).
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"log/slog"
+	"maps"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// editCostActor is who every measured edit is made by: an agent's session, as the edits route's
+// caller is. editCostBrowser is the person whose browser commits a row makes.
+var (
+	editCostActor   = model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	editCostBrowser = model.Actor{Kind: "user", ID: "alice"}
+)
+
+// editCostRoom is a service holding markdown as its document, settling only where a row asks
+// (stagedAhead), so no settlement writes a version between a row's edit and its reading.
+func editCostRoom(t *testing.T, markdown string) (*Service, string) {
+	t.Helper()
+	service, artifactID := newTestService(t)
+	service.settle = stagedAhead
+	seedServiceText(t, service, artifactID, markdown)
+	return service, artifactID
+}
+
+// editCostApply runs ops as the edits route runs them: ApplyOps and, where the batch changed the
+// document, the version the route names after it, in one joined transaction (api/artifacts.go's
+// documentEdits).
+func editCostApply(service *Service, artifactID string, ops []model.EditOp, precondition *model.EditPrecondition) (EditOutcome, error) {
+	var outcome EditOutcome
+	err := joinedWrite(service, func(ctx context.Context) (err error) {
+		outcome, err = service.ApplyOps(ctx, artifactID, ops, editCostActor, precondition)
+		if err != nil || !outcome.Changed {
+			return err
+		}
+		_, err = service.SnapshotVersion(ctx, artifactID, editCostActor)
+		return err
+	})
+	return outcome, err
+}
+
+// editCostText is the document as the service holds it now.
+func editCostText(t *testing.T, service *Service, artifactID string) string {
+	t.Helper()
+	text, err := service.Text(context.Background(), artifactID)
+	if err != nil {
+		t.Fatalf("read the document: %v", err)
+	}
+	return text
+}
+
+// editCostAnswerOf is what this tree's own operations make of tree: the tree they leave and its
+// whole render, or the refusal they or that render give. It is the answer every row of a parity
+// test is held to, made by the test out of the document the row's edit met, so no row takes its
+// expectation from the path it measures. The tree comes back beside the markdown because a
+// document holding a node markdown cannot spell - a front-matter node that is not the first
+// block, a code block whose language holds a line feed - is not the document a parse of that
+// markdown would make, and a row that compares tokens compares the trees'.
+func editCostAnswerOf(t *testing.T, tree *pmdoc.Node, ops ...model.EditOp) (*pmdoc.Node, string, error) {
+	t.Helper()
+	for index, op := range ops {
+		out, err := applyAlone(tree, op)
+		if err != nil {
+			return nil, "", fmt.Errorf("operation %d: %w", index, err)
+		}
+		tree = out
+	}
+	markdown, err := documentMarkdown(tree)
+	if err != nil {
+		return nil, "", err
+	}
+	return tree, markdown, nil
+}
+
+// editCostAnswer is editCostAnswerOf on the document markdown holds.
+func editCostAnswer(t *testing.T, markdown string, ops ...model.EditOp) (string, error) {
+	t.Helper()
+	tree, err := parseInput(markdown)
+	if err != nil {
+		t.Fatalf("parse the document the row edits: %v", err)
+	}
+	_, rendered, answerErr := editCostAnswerOf(t, tree, ops...)
+	return rendered, answerErr
+}
+
+// editCostVersions is how many versions the document has had, so a row holds a refusal to writing
+// none.
+func editCostVersions(t *testing.T, service *Service, artifactID string) int {
+	t.Helper()
+	var number int
+	if err := service.store.Pool.QueryRow(context.Background(), `
+		select coalesce(max(number), 0) from artifact_versions where artifact_id = $1
+	`, artifactID).Scan(&number); err != nil {
+		t.Fatalf("read the document's latest version: %v", err)
+	}
+	return number
+}
+
+// editCostStoredText is the markdown of the document the store holds, read and rendered by the
+// test itself (persistedProofTree).
+func editCostStoredText(t *testing.T, service *Service, artifactID string) string {
+	t.Helper()
+	markdown, err := documentMarkdown(persistedProofTree(t, service.store, artifactID))
+	if err != nil {
+		t.Fatalf("render the stored document: %v", err)
+	}
+	return markdown
+}
+
+// editCostStoredTextIs fails unless the store comes to hold want. A warm write publishes into
+// its room, whose append reaches the store after the transaction commits, so a row that holds
+// the stored document to what its edit wrote waits for that append (docs/testing.md, "A document
+// test that waits for a room's appends").
+func editCostStoredTextIs(t *testing.T, service *Service, artifactID, want string) {
+	t.Helper()
+	waitForPersistedProofText(t, service.store, artifactID, want)
+}
+
+// editCostFrontMatter is a front-matter block a row puts at the start of its document, which the
+// parse reads only there.
+const editCostFrontMatter = "---\ntitle: a spec\n---\n\n"
+
+// A guarded edit - one of a document whose touched blocks other blocks can read differently -
+// answers what this tree's own operations answer on the same document, and stores their bytes
+// (spec v17's R1 list, with the three guards H12 names beside it). This is a parity test: a pass
+// in both trees. Each assertion on the recorder that R1's list suggests - that the edit rendered
+// the document whole, and the cause it recorded - is a row of the head-only
+// TestAgentEditsTouchOnlyTheirBlocks on the same fixture, not an assertion here, since the base
+// has no recorder to make it with (section 3).
+//
+// Each row names the document it edits and the operation it sends, and holds the service to the
+// answer editCostAnswer makes of the same document out of the same operations: the stored bytes
+// and the read-back where the operation is taken, the refusal and no new version where it is not.
+func TestAGuardedEditRendersWholeAndSaysSo(t *testing.T) {
+	t.Parallel()
+	for _, row := range editCostGuardedRows() {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID, met := row.room(t)
+			before, err := documentMarkdown(met)
+			if err != nil {
+				t.Fatalf("render the document the row edits: %v", err)
+			}
+			versions := editCostVersions(t, service, artifactID)
+			left, want, wantErr := editCostAnswerOf(t, met, row.ops...)
+
+			outcome, err := editCostApply(service, artifactID, row.ops, nil)
+			if (err != nil) != (wantErr != nil) {
+				t.Fatalf("the edit answered %v, want %v: the answer this tree's own operations give on the same document", err, wantErr)
+			}
+			if err != nil {
+				if got, want := editCostRefusalClass(err), editCostRefusalClass(wantErr); got != want {
+					t.Fatalf("the edit was refused as %s, want %s, the refusal this tree's own operations give", got, want)
+				}
+				if now := editCostVersions(t, service, artifactID); now != versions {
+					t.Fatalf("the refused edit left version %d, want the document at version %d", now, versions)
+				}
+				if held := editCostText(t, service, artifactID); held != before {
+					t.Fatalf("the refused edit left %d bytes of markdown, want the %d bytes it met", len(held), len(before))
+				}
+				return
+			}
+			editCostStoredTextIs(t, service, artifactID, want)
+			if outcome.Written == "" {
+				t.Fatal("the edit read nothing back, want the lines of what it wrote")
+			}
+			number := editCostVersions(t, service, artifactID)
+			if number != versions+1 {
+				t.Fatalf("the edit left version %d, want version %d", number, versions+1)
+			}
+			if stored := versionMarkdown(t, service.store, artifactID, number); stored != want {
+				t.Fatalf("version %d holds %q, want %q", number, stored, want)
+			}
+			token, err := nodeToken(left)
+			if err != nil {
+				t.Fatalf("token of the document the operations left: %v", err)
+			}
+			if outcome.Token != token {
+				t.Fatalf("the edit answered token %q, want %q, the token of the document its operations left", outcome.Token, token)
+			}
+		})
+	}
+}
+
+// editCostRefusalClass is how a refusal reads to the caller that made the edit: the field a
+// refused operation names with its reason, the bound a growth refusal names, the schema, or the
+// words themselves. Two paths that refuse one edit for one reason answer the same class, whatever
+// context each wrapped its error in.
+func editCostRefusalClass(err error) string {
+	if err == nil {
+		return "taken"
+	}
+	var op *ErrInvalidOp
+	if errors.As(err, &op) {
+		return fmt.Sprintf("an invalid operation on %q: %s", op.Field, op.Reason)
+	}
+	var missing *ErrQuoteNotFound
+	if errors.As(err, &missing) {
+		return "a quote the document does not hold"
+	}
+	var spanning *ErrQuoteSpansBlocks
+	if errors.As(err, &spanning) {
+		return "a quote spanning blocks"
+	}
+	switch {
+	case IsTooLarge(err):
+		return "a document too large"
+	case errors.Is(err, ErrDocOutsideSchema), errors.Is(err, ErrDocSchema):
+		return "a document outside the schema"
+	}
+	return err.Error()
+}
+
+// editCostGuardedRow is one case of R1's list: the document the row edits, as markdown or as the
+// tree a row seeds whose table's spans the document must hold unpadded, and the operations sent
+// to it.
+type editCostGuardedRow struct {
+	name     string
+	markdown string
+	tree     *pmdoc.Node
+	ops      []model.EditOp
+}
+
+// room is the row's service, its document, and the tree the row's edit meets.
+func (row editCostGuardedRow) room(t *testing.T) (*Service, string, *pmdoc.Node) {
+	t.Helper()
+	if row.tree != nil {
+		service, artifactID := editCostTreeRoom(t, row.tree)
+		return service, artifactID, row.tree
+	}
+	service, artifactID := editCostRoom(t, row.markdown)
+	met, err := parseInput(editCostText(t, service, artifactID))
+	if err != nil {
+		t.Fatalf("parse the document the row's edit meets: %v", err)
+	}
+	return service, artifactID, met
+}
+
+// editCostTreeRoom is a service whose document holds tree, written as the document's whole
+// history rather than parsed from markdown (encodeDocumentTree, as newColdBenchmarkDocument
+// seeds one), so a table reaches the store with its spans as a browser left them: the cells one
+// render pads are that render's, not the document's.
+func editCostTreeRoom(t *testing.T, tree *pmdoc.Node) (*Service, string) {
+	t.Helper()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	pmdoc.EnsureBlockIDs(tree)
+	update, err := encodeDocumentTree(tree)
+	if err != nil {
+		t.Fatalf("encode the row's document: %v", err)
+	}
+	if _, err := NewPgVersioned(database).AppendUpdate(context.Background(), artifactID, update); err != nil {
+		t.Fatalf("store the row's document: %v", err)
+	}
+	service := newTestServiceOn(t, database)
+	service.settle = stagedAhead
+	return service, artifactID
+}
+
+// editCostGuardedRows is the whole list of splice declines: spec v17's R1 cases, the three guards
+// H12 names beside them, and the verbatim-text cases the architect's round-80 decision settled.
+// Each row names the shape that makes the document one whose touched blocks other blocks can read
+// differently; what the test holds the service to is the answer of this tree's own operations.
+func editCostGuardedRows() []editCostGuardedRow {
+	const body = "Alpha paragraph holds the words the edit rewrites.\n\nBravo paragraph stands untouched beside it.\n"
+	replaceAlpha := []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}}
+	replaceBravo := []model.EditOp{{Op: "replace", Find: "Bravo paragraph stands", With: "Bravo paragraph still stands"}}
+	rows := []editCostGuardedRow{
+		{
+			name:     "a footnote label added",
+			markdown: "Alpha paragraph holds the words the edit rewrites.\n\n[^note]: The note the document already holds.\n",
+			ops:      []model.EditOp{{Op: "replace", Find: "the words the edit rewrites", With: "a call [^note] the edit adds"}},
+		},
+		{
+			name:     "a footnote label removed",
+			markdown: "Alpha paragraph holds a call [^note] the edit takes out.\n\n[^note]: The note the document holds.\n",
+			ops:      []model.EditOp{{Op: "replace", Find: "a call [^note] the edit takes out", With: "the plain words the edit leaves"}},
+		},
+		{
+			name:     "a blank empty code block",
+			markdown: "Alpha paragraph holds the words the edit rewrites.\n\n```\n```\n\nBravo paragraph stands untouched beside it.\n",
+			ops:      replaceAlpha,
+		},
+		{
+			name:     "a document of fewer than two blocks",
+			markdown: "Alpha paragraph holds the words the edit rewrites.\n",
+			ops:      replaceAlpha,
+		},
+		{
+			name:     "a rule first",
+			markdown: "---\n\nAlpha paragraph holds the words the edit rewrites.\n\nBravo paragraph stands untouched beside it.\n",
+			ops:      replaceAlpha,
+		},
+		{
+			name:     "a rule becoming first",
+			markdown: body,
+			ops:      []model.EditOp{{Op: "insert", Before: "Alpha paragraph holds", Markdown: "---"}},
+		},
+		{
+			name:     "an insert of a paragraph before front matter",
+			markdown: editCostFrontMatter + body,
+			ops:      []model.EditOp{{Op: "insert", Before: "Alpha paragraph holds", Markdown: "Inserted paragraph."}},
+		},
+		{
+			name:     "a delete of the first paragraph that leaves front-matter text first",
+			markdown: editCostFrontMatter + body,
+			ops:      []model.EditOp{{Op: "delete", Find: "Alpha paragraph holds the words the edit rewrites."}},
+		},
+	}
+	// The seventh case: a document holding a node whose text other blocks are read with, which a
+	// browser writes and markdown cannot always spell - a front-matter node that is not the
+	// document's first block, a code block whose language holds a line feed, a link title or a
+	// code span holding a fence opener. Each row's document is built as nodes and stored as the
+	// document's whole history, and each edits a paragraph standing after that node.
+	alpha := func() *pmdoc.Node {
+		return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Alpha paragraph holds the words the edit rewrites."}}}
+	}
+	bravo := func() *pmdoc.Node {
+		return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Bravo paragraph stands untouched beside it."}}}
+	}
+	opening := func(text string) *pmdoc.Node {
+		return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: text}}}
+	}
+	front := func(text string) *pmdoc.Node {
+		return &pmdoc.Node{Type: "frontmatter", Children: []*pmdoc.Node{{Type: "text", Text: text}}}
+	}
+	code := func(language any, text string) *pmdoc.Node {
+		return &pmdoc.Node{Type: "code_block", Attrs: pmdoc.Attrs{"language": language}, Children: []*pmdoc.Node{{Type: "text", Text: text}}}
+	}
+	linked := func(title string) *pmdoc.Node {
+		return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{
+			Type: "text", Text: "the link",
+			Marks: []pmdoc.Mark{{Type: "link", Attrs: pmdoc.Attrs{"href": "https://example.com", "title": title}}},
+		}}}
+	}
+	list := func() *pmdoc.Node {
+		item := func(text string) *pmdoc.Node {
+			return &pmdoc.Node{Type: "list_item", Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: text}}}}}
+		}
+		return &pmdoc.Node{Type: "bullet_list", Children: []*pmdoc.Node{item("the first item"), item("the second item")}}
+	}
+	calling := func(call string) *pmdoc.Node {
+		return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Alpha paragraph holds " + call + " the words the edit rewrites."}}}
+	}
+	for _, verbatim := range []struct {
+		name   string
+		blocks []*pmdoc.Node
+	}{
+		{"front matter with no closing fence, before a rule", []*pmdoc.Node{front("---\ntitle: a spec"), {Type: "hr"}, alpha(), bravo()}},
+		{"front matter holding a fence, after a paragraph", []*pmdoc.Node{opening("Opening paragraph."), front("---\n~~~\n---"), alpha(), bravo()}},
+		{"front matter opening an HTML block it does not close", []*pmdoc.Node{front("---\n<!-- opened and never closed\n---"), alpha(), bravo()}},
+		{"a paragraph holding an inline html node of value ~~~", []*pmdoc.Node{
+			{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Opening "}, {Type: "html", Attrs: pmdoc.Attrs{"value": "~~~"}}, {Type: "text", Text: " paragraph."}}},
+			alpha(), bravo(),
+		}},
+		{"a paragraph holding an unclosed inline html comment", []*pmdoc.Node{
+			{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Opening "}, {Type: "html", Attrs: pmdoc.Attrs{"value": "<!--"}}, {Type: "text", Text: " paragraph."}}},
+			alpha(), bravo(),
+		}},
+		{"a link definition in a front-matter node, with a call after it", []*pmdoc.Node{
+			opening("Opening paragraph."), front("---\n[x]: https://example.com\n---"), calling("[x]"), bravo(),
+		}},
+		{"a front-matter node holding a list item, before a list", []*pmdoc.Node{
+			opening("Opening paragraph."), front("---\n- one\n---"), list(), alpha(), bravo(),
+		}},
+		{"a first front-matter node holding a list item", []*pmdoc.Node{front("---\n- one\n---"), list(), alpha(), bravo()}},
+		{"a first front-matter node with text after its closing fence", []*pmdoc.Node{front("---\ntitle: a spec\n---\ntrailing text"), alpha(), bravo()}},
+		{"a footnote definition in a front-matter node, with a call after it", []*pmdoc.Node{
+			opening("Opening paragraph."), front("---\n[^n]: note\n---"), calling("[^n]"), bravo(),
+		}},
+		{"a code block whose language closes its own fence", []*pmdoc.Node{code("`\n~~~", "code"), alpha(), bravo()}},
+		{"a code block whose language opens a longer fence", []*pmdoc.Node{code("~`", "code"), alpha(), bravo()}},
+		{"a link whose title holds a fence opener", []*pmdoc.Node{linked("a\n~~~\nb"), alpha(), bravo()}},
+		{"a link whose title opens with a fence character", []*pmdoc.Node{linked("~note"), alpha(), bravo()}},
+		{"a code span whose text holds a fence opener", []*pmdoc.Node{
+			{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "a\n~~~\nb", Marks: []pmdoc.Mark{{Type: "inlineCode"}}}}},
+			alpha(), bravo(),
+		}},
+	} {
+		rows = append(rows, editCostGuardedRow{
+			name: verbatim.name,
+			tree: &pmdoc.Node{Type: "doc", Children: verbatim.blocks},
+			ops:  replaceAlpha,
+		})
+	}
+	// The table cases: a render that spends exactly the span budget writes every cell, one that
+	// spends a cell more and one whose gap fill the budget stops each leave cells out, and the
+	// edit beside them answers and stores what this tree's own operations do. Each row's document
+	// holds a table of a hundred thousand cells, the spans unpadded, which the Job runs rather
+	// than a pod shared with other work.
+	for _, table := range []struct {
+		name   string
+		tables func() []*pmdoc.Node
+	}{
+		{"a table spending the whole span budget", func() []*pmdoc.Node { return []*pmdoc.Node{wholeBudgetTable()} }},
+		{"a table spending a cell past the span budget", func() []*pmdoc.Node { return []*pmdoc.Node{editCostOverBudgetTable()} }},
+		{"a table whose gap fill the span budget stops", func() []*pmdoc.Node { return []*pmdoc.Node{wholeBudgetTable(), editCostGapFilledTable()} }},
+	} {
+		blocks := []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Alpha paragraph holds the words the edit rewrites."}}}}
+		blocks = append(blocks, table.tables()...)
+		blocks = append(blocks, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Bravo paragraph stands untouched beside it."}}})
+		rows = append(rows, editCostGuardedRow{
+			name: table.name,
+			tree: &pmdoc.Node{Type: "doc", Children: blocks},
+			ops:  replaceBravo,
+		})
+	}
+	return rows
+}
+
+// editCostOverBudgetTable is wholeBudgetTable with one cell more: 100,001 cells the spans add,
+// one past the budget one render writes.
+func editCostOverBudgetTable() *pmdoc.Node {
+	table := wholeBudgetTable()
+	table.Children = append(table.Children, &pmdoc.Node{Type: "table_row", Children: []*pmdoc.Node{{
+		Type:     "table_cell",
+		Attrs:    pmdoc.Attrs{"alignment": nil, "colspan": 801, "colwidth": nil, "rowspan": 1},
+		Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "x"}}}},
+	}}})
+	return table
+}
+
+// editCostGapFilledTable is the shape of pmdoc/render_table_test.go's "gaps up to a rowspan", put
+// after a table that spends the whole span budget (wholeBudgetTable): its last row stands one cell
+// wide under a rowspan in the fourth column, so the render fills the two cells between them, and
+// the spent budget stops that fill. A gap of its own past the budget, as a table whose thousand
+// rows each fill 998 cells, pads more cells than one write may, so the growth weigh refuses any
+// edit of it before a splice could decline.
+func editCostGapFilledTable() *pmdoc.Node {
+	cell := func(kind string, rowspan int) *pmdoc.Node {
+		return &pmdoc.Node{
+			Type:     kind,
+			Attrs:    pmdoc.Attrs{"alignment": nil, "colspan": 1, "colwidth": nil, "rowspan": rowspan},
+			Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "x"}}}},
+		}
+	}
+	return &pmdoc.Node{Type: "table", Children: []*pmdoc.Node{
+		{Type: "table_header_row", Children: []*pmdoc.Node{cell("table_header", 1), cell("table_header", 1), cell("table_header", 1), cell("table_header", 1)}},
+		{Type: "table_row", Children: []*pmdoc.Node{cell("table_cell", 1), cell("table_cell", 1), cell("table_cell", 1), cell("table_cell", 2)}},
+		{Type: "table_row", Children: []*pmdoc.Node{cell("table_cell", 1)}},
+	}}
+}
+
+// editCostBody is the two paragraphs most rows edit: one the edit rewrites and one it leaves.
+const editCostBody = "Alpha paragraph holds the words the edit rewrites.\n\nBravo paragraph stands untouched beside it.\n"
+
+// editCostRoomState is what a row reads of the live room and of the store before its edit and
+// after it: the room's encoded state and state vector, the rendering a reader gets, the text a
+// connected browser holds, and the markdown the store holds.
+type editCostRoomState struct {
+	update   []byte
+	vector   crdt.StateVector
+	markdown string
+	peer     string
+	stored   string
+}
+
+// editCostCapture reads that state. peer is nil for a row with no browser connected.
+func editCostCapture(t *testing.T, service *Service, artifactID string, peer *docstest.Peer) editCostRoomState {
+	t.Helper()
+	live := service.srv.GetDoc(artifactID)
+	if live == nil {
+		t.Fatal("no room holds the document; the row measures what a refusal leaves a live room")
+	}
+	state := editCostRoomState{
+		update:   crdt.EncodeStateAsUpdateV1(live, nil),
+		vector:   live.StateVector(),
+		markdown: editCostText(t, service, artifactID),
+		stored:   editCostStoredText(t, service, artifactID),
+	}
+	if peer != nil {
+		state.peer = peerMarkdown(peer)
+	}
+	return state
+}
+
+// requireUnchanged fails for every part of the room or the store that what was done since
+// changed.
+func (before editCostRoomState) requireUnchanged(t *testing.T, what string, now editCostRoomState) {
+	t.Helper()
+	if !bytes.Equal(before.update, now.update) {
+		t.Errorf("%s left the room's state %d bytes, want the %d bytes it held", what, len(now.update), len(before.update))
+	}
+	if !maps.Equal(before.vector, now.vector) {
+		t.Errorf("%s left the room's state vector %v, want %v", what, now.vector, before.vector)
+	}
+	if now.markdown != before.markdown {
+		t.Errorf("%s left the room reading %q, want %q", what, now.markdown, before.markdown)
+	}
+	if now.peer != before.peer {
+		t.Errorf("%s left the connected browser holding %q, want %q", what, now.peer, before.peer)
+	}
+	if now.stored != before.stored {
+		t.Errorf("%s left the store holding %q, want %q", what, now.stored, before.stored)
+	}
+}
+
+// editCostHeadings is count headings, each with words of its own so a quote selects one.
+func editCostHeadings(count int) string {
+	var markdown strings.Builder
+	for index := range count {
+		fmt.Fprintf(&markdown, "# Heading %d of the document\n", index)
+	}
+	return markdown.String()
+}
+
+// editCostHeadingTree is a document of count headings, with after's blocks under them, built as
+// nodes rather than parsed: markdown this heavy is more than one write's parse may make
+// (pmdoc.NewWriteBudget), and what a row needs is a document a browser left at that weight.
+func editCostHeadingTree(count int, after ...*pmdoc.Node) *pmdoc.Node {
+	tree := &pmdoc.Node{Type: "doc", Children: make([]*pmdoc.Node, 0, count+len(after))}
+	for index := range count {
+		tree.Children = append(tree.Children, &pmdoc.Node{
+			Type:     "heading",
+			Attrs:    pmdoc.Attrs{"level": float64(1)},
+			Children: []*pmdoc.Node{{Type: "text", Text: fmt.Sprintf("Heading %d of the document", index)}},
+		})
+	}
+	tree.Children = append(tree.Children, after...)
+	return tree
+}
+
+// editCostParagraphs is the blocks markdown holds, parsed, for a tree a row builds by hand.
+func editCostParagraphs(t *testing.T, markdown string) []*pmdoc.Node {
+	t.Helper()
+	tree, err := parseInput(markdown)
+	if err != nil {
+		t.Fatalf("parse %q: %v", markdown, err)
+	}
+	return tree.Children
+}
+
+// editCostCodeTree is a document of the blocks before holds and a code block of lines lines: one
+// block holding one text, whose markdown takes a parse past its node guard, so the document is
+// one the measure does not count and no parse of its markdown would be taken.
+func editCostCodeTree(lines int, before ...*pmdoc.Node) *pmdoc.Node {
+	code := &pmdoc.Node{
+		Type:     "code_block",
+		Attrs:    pmdoc.Attrs{"language": nil},
+		Children: []*pmdoc.Node{{Type: "text", Text: strings.Repeat("a line of code\n", lines)}},
+	}
+	return &pmdoc.Node{Type: "doc", Children: append(append([]*pmdoc.Node{}, before...), code)}
+}
+
+// An edit refused after it changed the document, one whose change panics, and one whose
+// transaction rolls back after its write phase each leave the live room, a connected browser and
+// the store exactly as they were, and the operation after each sees the document those hold
+// (parity test: a pass in both trees). The panic is raised where each tree can raise one: at the
+// head through the test hook named in edit_cost_helpers_test.go, at the base in a text observer
+// on the write's own fork, as docs/panicked_fork_test.go raises one.
+func TestARefusedOrRolledBackEditLeavesTheLiveRoomUnchanged(t *testing.T) {
+	t.Parallel()
+	// The operation after the refusal, which must see the document the room holds.
+	nextOps := []model.EditOp{{Op: "replace", Find: "Bravo paragraph stands", With: "Bravo paragraph still stands"}}
+	for _, row := range []struct {
+		name string
+		// document is what the row's room holds, as markdown or as the tree a row seeds whose
+		// weight a new document's weigh would refuse (editCostPeerRoom).
+		document string
+		tree     *pmdoc.Node
+		// run makes the row's refusal, panic or rollback and reads what it left, and commits is
+		// set where the row ends with an edit of its own that committed, so the room it leaves is
+		// the state before with that edit and not the state before.
+		run     func(t *testing.T, service *Service, artifactID string, peer *docstest.Peer, before editCostRoomState)
+		commits bool
+	}{
+		{
+			name: "a refusal after the change",
+			// A document already at the weight one may hold, so an insert of one heading more
+			// is refused by the weigh after the write has made it on its fork, and not by the
+			// parse of what it writes.
+			tree: editCostHeadingTree(13_150, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Alpha paragraph holds the words the edit rewrites."}}},
+				&pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Bravo paragraph stands untouched beside it."}}}),
+			run: func(t *testing.T, service *Service, artifactID string, peer *docstest.Peer, before editCostRoomState) {
+				grow := []model.EditOp{{Op: "insert", After: "end", Markdown: "# Heading 13150 of the document"}}
+				rolled := errors.New("the row rolls its transaction back, so nothing it took commits")
+				if size := pmdoc.MeasureDocument(before.markdown); !size.TooHeavy() {
+					t.Fatalf("the row's document measures %+v, want a weight one document may not grow past", size)
+				}
+				err := joinedWrite(service, func(ctx context.Context) error {
+					if _, err := service.ApplyOps(ctx, artifactID, grow, editCostActor, nil); !IsTooLarge(err) {
+						t.Fatalf("the growing edit answered %v, want the growth refusal", err)
+					}
+					before.requireUnchanged(t, "the refused edit", editCostCapture(t, service, artifactID, peer))
+					outcome, err := service.ApplyOps(ctx, artifactID, nextOps, editCostActor, nil)
+					if err != nil || !outcome.Changed {
+						t.Fatalf("the operation after the refusal answered %v (changed %t), want it taken on the document the room holds", err, outcome.Changed)
+					}
+					return rolled
+				})
+				if !errors.Is(err, rolled) {
+					t.Fatalf("the row's transaction answered %v, want it rolled back", err)
+				}
+			},
+		},
+		{
+			name:     "a panic after the local change",
+			document: editCostBody,
+			run: func(t *testing.T, service *Service, artifactID string, peer *docstest.Peer, before editCostRoomState) {
+				const marker = "PANICKED"
+				rolled := errors.New("the row rolls its transaction back, so nothing it took commits")
+				err := joinedWrite(service, func(ctx context.Context) error {
+					// One operation first, so the transaction holds a live write: at the base its
+					// fork, which the base's observer is installed on; at the head the speculation
+					// hook panics instead, and the write keeps no fork.
+					if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph firmly holds"}}, editCostActor, nil); err != nil {
+						t.Fatalf("the operation before the panic: %v", err)
+					}
+					write := joinedLiveWrite(ctx, artifactID)
+					if write == nil {
+						t.Fatal("the transaction holds no live write to panic in")
+					}
+					stop := func() {}
+					panicking := func() { panic("the row panics after the speculative mutation") }
+					if _, held := callServiceHookForTest(t, service, "SetAfterSpeculativeMutationForTest", panicking); !held {
+						fork := baseForkOf(write)
+						if fork == nil {
+							t.Fatal("the transaction holds no fork to panic on")
+						}
+						text := openingText(fork, "Bravo paragraph")
+						if text == nil {
+							t.Fatal("the fork holds no paragraph for the observer to panic in")
+						}
+						stop = text.Observe(func(crdt.YTextEvent) { panicking() })
+					}
+					_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Bravo paragraph stands", With: marker + " Bravo paragraph stands"}}, editCostActor, nil)
+					stop()
+					callServiceHookForTest(t, service, "SetAfterSpeculativeMutationForTest", (func())(nil))
+					if err == nil || !strings.Contains(err.Error(), "document mutation panicked") {
+						t.Fatalf("the panicking edit answered %v, want the panic", err)
+					}
+					before.requireUnchanged(t, "the panicked edit", editCostCapture(t, service, artifactID, peer))
+					outcome, err := service.ApplyOps(ctx, artifactID, nextOps, editCostActor, nil)
+					if err != nil || !outcome.Changed {
+						t.Fatalf("the operation after the panic answered %v (changed %t), want it taken", err, outcome.Changed)
+					}
+					if strings.Contains(outcome.Written, marker) {
+						t.Fatalf("the operation after the panic read back %q, which holds the panicked text", outcome.Written)
+					}
+					return rolled
+				})
+				if !errors.Is(err, rolled) {
+					t.Fatalf("the row's transaction answered %v, want it rolled back", err)
+				}
+			},
+		},
+		{
+			name:     "a SQL rollback after the write phase",
+			document: editCostBody,
+			run: func(t *testing.T, service *Service, artifactID string, peer *docstest.Peer, before editCostRoomState) {
+				ctx := context.Background()
+				tx, err := service.store.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin the row's transaction: %v", err)
+				}
+				defer tx.Rollback(ctx)
+				joined, ledger := service.Join(ctx, tx)
+				defer ledger.Discard()
+				if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph firmly holds"}}, editCostActor, nil); err != nil {
+					t.Fatalf("the edit the rollback follows: %v", err)
+				}
+				version, err := service.SnapshotVersion(joined, artifactID, editCostActor)
+				if err != nil {
+					t.Fatalf("the version the rollback follows: %v", err)
+				}
+				read := errors.New("the row's read of the version row the write phase wrote fails")
+				err = ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+					var rows int
+					if err := tx.QueryRow(ctx, `
+						select count(*) from artifact_versions where artifact_id = $1 and number = $2
+					`, artifactID, version.Version.Number).Scan(&rows); err != nil {
+						return err
+					}
+					if rows != 1 {
+						return fmt.Errorf("the write phase wrote %d rows of version %d, want one", rows, version.Version.Number)
+					}
+					return read
+				})
+				if !errors.Is(err, read) {
+					t.Fatalf("the commit answered %v, want the read's own error", err)
+				}
+				before.requireUnchanged(t, "the rolled-back edit", editCostCapture(t, service, artifactID, peer))
+				// The next edit, in a new transaction, is taken on the state before.
+				outcome, err := editCostApply(service, artifactID, nextOps, nil)
+				if err != nil || !outcome.Changed {
+					t.Fatalf("the edit after the rollback answered %v (changed %t), want it taken on the state before", err, outcome.Changed)
+				}
+				want, answerErr := editCostAnswer(t, before.markdown, nextOps...)
+				if answerErr != nil {
+					t.Fatalf("this tree's own operations refused the edit after the rollback: %v", answerErr)
+				}
+				editCostStoredTextIs(t, service, artifactID, want)
+			},
+			commits: true,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID, peer := editCostPeerRoom(t, row.document, row.tree)
+			before := editCostCapture(t, service, artifactID, peer)
+			row.run(t, service, artifactID, peer, before)
+			if row.commits {
+				// The row ended with an edit that committed on the state before, which it
+				// compared itself; the room holds that edit now.
+				return
+			}
+			// What the row's refusal, panic or rollback left the room and the browser, read once
+			// the connected browser has had the chance to be sent anything the row published.
+			if err := peer.AwaitText(t, peerMarkdown, before.peer); err != nil {
+				t.Fatalf("the browser no longer holds the document it held: %v", err)
+			}
+			before.requireUnchanged(t, "the row", editCostCapture(t, service, artifactID, peer))
+		})
+	}
+}
+
+// editCostPeerRoom is a service holding markdown, or tree where a row seeds one, as its
+// document, with a browser connected to its room and holding the same text: the room a row reads
+// before and after its refusal. A tree is stored as the document's whole history, as a browser
+// leaves one, since a document whose weight passes what one write may hold is one SeedText
+// refuses.
+func editCostPeerRoom(t *testing.T, markdown string, tree *pmdoc.Node) (*Service, string, *docstest.Peer) {
+	t.Helper()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	held := markdown
+	if tree != nil {
+		pmdoc.EnsureBlockIDs(tree)
+		update, err := encodeDocumentTree(tree)
+		if err != nil {
+			t.Fatalf("encode the row's document: %v", err)
+		}
+		if _, err := NewPgVersioned(database).AppendUpdate(context.Background(), artifactID, update); err != nil {
+			t.Fatalf("store the row's document: %v", err)
+		}
+		if held, err = documentMarkdown(tree); err != nil {
+			t.Fatalf("render the row's document: %v", err)
+		}
+	}
+	service, server := newTestServiceInstance(t, database)
+	if tree == nil {
+		seedServiceText(t, service, artifactID, markdown)
+		waitForLandedAppends(t, service, artifactID)
+	}
+	peer := connectPeer(t, server.URL, artifactID, "alice")
+	if err := peer.AwaitText(t, peerMarkdown, held); err != nil {
+		t.Fatalf("the browser never held the document: %v", err)
+	}
+	return service, artifactID, peer
+}
+
+// editCostGrowthRow is one weighed edit: the document it meets, as markdown or as a seeded tree,
+// and the operations sent to it.
+type editCostGrowthRow struct {
+	name     string
+	markdown string
+	tree     *pmdoc.Node
+	ops      []model.EditOp
+	// opsOf is the operations of a row that names a block of the document it meets, where ops is
+	// empty.
+	opsOf func(met *pmdoc.Node) []model.EditOp
+	// uncounted says the row's document is one the measure does not count, which the row checks
+	// before it edits, so a fixture that stopped being uncounted fails rather than passing for
+	// another reason.
+	uncounted bool
+	// tooHeavy says the measure reads the row's document as one past what a document may hold,
+	// which the row checks before it edits.
+	tooHeavy bool
+}
+
+// editCostCodeLines is a code block of count lines, markdown whose lines take the parse past its
+// node guard while the document holds one block with one text: an uncounted document that costs
+// no 50,000 blocks to make.
+func editCostCodeLines(count int) string {
+	return "```\n" + strings.Repeat("a line of code\n", count) + "```\n"
+}
+
+// editCostNestedQuote is a paragraph under depth blockquotes, the shape a browser can write and
+// the parse of its markdown refuses (pmdoc/nesting_test.go:411-419).
+func editCostNestedQuote(depth int) *pmdoc.Node {
+	node := &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Quoted."}}}
+	for range depth {
+		node = &pmdoc.Node{Type: "blockquote", Children: []*pmdoc.Node{node}}
+	}
+	return node
+}
+
+// The growth weigh answers what pmdoc.MeasureDocument answers of the markdown before the edit and
+// the markdown after it - the base's rule, computed by the test with weigh - for every edit a row
+// sends through ApplyOps (parity test: a pass in both trees). The rows cover each arm of that
+// rule: a counted document that grows, an uncounted one that lengthens, a document already past
+// the limit, an edit that crosses it, and the measure's own answers where it counts nothing.
+func TestTheGrowthWeighAnswersFromTheLayout(t *testing.T) {
+	t.Parallel()
+	t.Run("what the measure answers", func(t *testing.T) {
+		t.Parallel()
+		// A document of many blocks, each countable alone, whose summed node count crosses the
+		// parse's guard: counted no longer, and no elements. How many blocks that takes is the
+		// parse's own business, so the row grows the document until the measure stops counting
+		// rather than naming a number a change to the guard would make meaningless.
+		blocks, size := 50_000, pmdoc.DocumentSize{}
+		many := ""
+		for ; blocks <= 400_000; blocks *= 2 {
+			many = strings.Repeat("x\n\n", blocks)
+			size = pmdoc.MeasureDocument(many)
+			if !size.Counted {
+				break
+			}
+		}
+		t.Logf("the measure reads %d blocks as %+v", blocks, size)
+		if size.Counted || size.Elements != 0 {
+			t.Errorf("the measure counts %d blocks as %+v, want a document past its guard uncounted with no elements", blocks, size)
+		}
+		// The same bytes as the document's first block and as its second: front matter the parse
+		// reads only at the start weighs nothing there, and weighs as a block of its own after a
+		// paragraph.
+		first := pmdoc.MeasureDocument("---\nx\n---\n\nA paragraph follows it.\n")
+		second := pmdoc.MeasureDocument("A paragraph opens the document.\n\n---\nx\n---\n")
+		t.Logf("`---\\nx\\n---` as the first block measures %+v, as the second %+v", first, second)
+		if !first.Counted || !second.Counted {
+			t.Fatalf("the measure counts neither %+v nor %+v, want both counted", first, second)
+		}
+		if first.Elements >= second.Elements {
+			t.Errorf("front matter at the start weighs %d elements and the same bytes after a paragraph %d, want the first to weigh less", first.Elements, second.Elements)
+		}
+		// The move from counted to uncounted, and back: a document the parse counts beside one
+		// it does not is weighed by the arm that reads the counted side (heavier), whichever way
+		// the change goes.
+		counted, err := documentMarkdown(&pmdoc.Node{Type: "doc", Children: editCostParagraphs(t, editCostBody)})
+		if err != nil {
+			t.Fatalf("render the counted document: %v", err)
+		}
+		if err := weighRendering(counted, many); err == nil {
+			t.Error("a counted document rewritten as one the parse does not count was taken, want it refused as heavier")
+		}
+		if err := weighRendering(many, counted); err != nil {
+			t.Errorf("a document the parse does not count rewritten as a counted one answered %v, want it taken", err)
+		}
+	})
+	for _, row := range []editCostGrowthRow{
+		{
+			name:     "a one-block edit that adds elements to a counted document",
+			markdown: editCostBody,
+			ops:      []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds the words the edit rewrites.", With: "- the first item\n- the second item\n- the third item"}},
+		},
+		{
+			name: "a byte-only lengthening of a paragraph in an uncounted document",
+			// The blockquote a browser nested 101 deep, whose markdown the parse refuses: both
+			// the document and what the edit leaves measure uncounted, and the lengthening is
+			// refused by the byte rule heavier reads for two uncounted documents.
+			tree: &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
+				{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Alpha paragraph holds the words the edit rewrites."}}},
+				editCostNestedQuote(101),
+			}},
+			ops:       []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds rather more words than it held"}},
+			uncounted: true,
+		},
+		{
+			name: "a lengthening of one heading, adding no element, in a counted document past the limit",
+			tree: editCostHeadingTree(13_200),
+			ops:  []model.EditOp{{Op: "replace", Find: "Heading 100 of the document", With: "Heading 100 of the document, at greater length"}},
+		},
+		{
+			name: "a document over the limit edited without growing",
+			tree: editCostHeadingTree(13_200),
+			ops:  []model.EditOp{{Op: "replace", Find: "Heading 100 of the document", With: "Heading 999 of the document"}},
+		},
+		{
+			name: "an edit crossing the limit",
+			tree: editCostHeadingTree(13_000),
+			ops:  []model.EditOp{{Op: "insert", After: "end", Markdown: editCostHeadings(400)}},
+		},
+		{
+			name: "a write of two operations that deletes a heading and then adds one",
+			tree: editCostHeadingTree(13_200),
+			ops: []model.EditOp{
+				{Op: "delete", Find: "Heading 100 of the document"},
+				{Op: "insert", After: "end", Markdown: "# Heading 13200 of the document"},
+			},
+		},
+		{
+			name: "an uncounted document that becomes counted",
+			tree: &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
+				{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Alpha paragraph holds the words the edit rewrites."}}},
+				editCostNestedQuote(101),
+			}},
+			opsOf: func(met *pmdoc.Node) []model.EditOp {
+				ids := editCostTreeIDs(met)
+				return []model.EditOp{{Op: "delete", Block: ids[len(ids)-1]}}
+			},
+			uncounted: true,
+		},
+		{
+			name: "a table whose padding passes the write budget",
+			tree: &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
+				{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Alpha paragraph holds the words the edit rewrites."}}},
+				spannedTable(1000, 101),
+			}},
+			ops:      []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds rather more words than it held"}},
+			tooHeavy: true,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var service *Service
+			var artifactID string
+			var met *pmdoc.Node
+			if row.tree != nil {
+				service, artifactID = editCostTreeRoom(t, row.tree)
+				met = row.tree
+			} else {
+				service, artifactID = editCostRoom(t, row.markdown)
+				parsed, err := parseInput(editCostText(t, service, artifactID))
+				if err != nil {
+					t.Fatalf("parse the document the row edits: %v", err)
+				}
+				met = parsed
+			}
+			ops := row.ops
+			if ops == nil {
+				ops = row.opsOf(met)
+			}
+			before, err := documentMarkdown(met)
+			if err != nil {
+				t.Fatalf("render the document the row edits: %v", err)
+			}
+			size := pmdoc.MeasureDocument(before)
+			t.Logf("the document the row edits: %d bytes, %+v", len(before), size)
+			if row.uncounted && size.Counted {
+				t.Fatalf("the document the row edits measures %+v, want the parse not to count it", size)
+			}
+			if row.tooHeavy && !size.TooHeavy() {
+				t.Fatalf("the document the row edits measures %+v, want a weight past what one document may hold", size)
+			}
+			_, want, wantErr := editCostAnswerOf(t, met, ops...)
+			weighed := wantErr
+			if wantErr == nil {
+				weighed = weighRendering(before, want)
+			}
+			versions := editCostVersions(t, service, artifactID)
+
+			_, err = editCostApply(service, artifactID, ops, nil)
+			if got, want := editCostRefusalClass(err), editCostRefusalClass(weighed); got != want {
+				t.Fatalf("the edit answered %s (%v), want %s: what weigh answers of the markdown before it and after it", got, err, want)
+			}
+			if weighed != nil {
+				if now := editCostVersions(t, service, artifactID); now != versions {
+					t.Fatalf("the refused edit left version %d, want the document at version %d", now, versions)
+				}
+				return
+			}
+			editCostStoredTextIs(t, service, artifactID, want)
+		})
+	}
+}
+
+// An edit whose find selects a list item by its marker is taken as this tree's own operations
+// take it, and stores their bytes: `5. deploy` replacing `1. deploy` beside an untouched
+// paragraph (docs/edits_test.go:3259-3276). This is a parity test: a pass in both trees. That the
+// edit reads no block but the list's is a row of the head-only TestAgentEditsTouchOnlyTheirBlocks
+// on the same fixture, since the base has no recorder to read it with.
+func TestAListItemSelectorEditsWithoutAWholeRead(t *testing.T) {
+	t.Parallel()
+	const markdown = "1. deploy\n\nAn untouched paragraph stands beside the list.\n"
+	service, artifactID := editCostRoom(t, markdown)
+	before := editCostText(t, service, artifactID)
+	ops := []model.EditOp{{Op: "replace", Find: "5. deploy", With: "ship"}}
+	want, wantErr := editCostAnswer(t, before, ops...)
+	if wantErr != nil {
+		t.Fatalf("this tree's own operations refused the selector's edit: %v", wantErr)
+	}
+
+	outcome, err := editCostApply(service, artifactID, ops, nil)
+	if err != nil {
+		t.Fatalf("the selector's edit answered %v, want it taken as this tree's own operations take it", err)
+	}
+	editCostStoredTextIs(t, service, artifactID, want)
+	number := editCostVersions(t, service, artifactID)
+	if stored := versionMarkdown(t, service.store, artifactID, number); stored != want {
+		t.Fatalf("version %d holds %q, want %q", number, stored, want)
+	}
+	if !strings.Contains(outcome.Written, "ship") {
+		t.Fatalf("the edit read back %q, want the item it wrote", outcome.Written)
+	}
+}
+
+// editCostTopLevelIDs is the block id of each top-level block of the document the service holds,
+// in document order, read from the document itself (TextWithBlocks, as index_test.go's
+// editIndexTopLevelIDs reads them). A parse of the document's markdown would not do: parseInput
+// mints an id for every block whose markdown names none, and those ids are not the document's.
+func editCostTopLevelIDs(t *testing.T, service *Service, artifactID string) []string {
+	t.Helper()
+	_, blocks, err := service.TextWithBlocks(context.Background(), artifactID)
+	if err != nil {
+		t.Fatalf("read the document's blocks: %v", err)
+	}
+	ids := make([]string, 0, len(blocks))
+	for _, block := range blocks {
+		if !editCostHeldByAnother(blocks, block) {
+			ids = append(ids, block.ID)
+		}
+	}
+	return ids
+}
+
+// editCostHeldByAnother reports whether another of blocks covers block's whole span, which is
+// what makes block a nested one rather than a top-level one.
+func editCostHeldByAnother(blocks []model.ArtifactBlock, block model.ArtifactBlock) bool {
+	for _, other := range blocks {
+		if other.ID != block.ID && other.From <= block.From && block.To <= other.To {
+			return true
+		}
+	}
+	return false
+}
+
+// editCostTreeIDs is the identified top-level blocks of tree, in order. It is for a tree the
+// document itself holds - the tree a row seeded, or one read off the room (liveTree) - never a
+// parse of the document's markdown, whose minted ids the document does not hold.
+func editCostTreeIDs(tree *pmdoc.Node) []string {
+	ids := make([]string, 0, len(tree.Children))
+	for _, child := range tree.Children {
+		if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// A write whose first operation leaves the document reading back otherwise is refused there, and
+// the operation after it does not take the refusal away: a replace writing a list beside a stored
+// table whose spans pad 100,899 cells, with a delete of that table after it, is refused on `with`
+// naming the read-back limit, and writes no version, warm and cold (docs/edits_test.go:2597-2611
+// through ApplyOps). This is a parity test: a pass in both trees.
+func TestAnEarlierOperationsReadBackRefusalStands(t *testing.T) {
+	t.Parallel()
+	for _, mode := range forkReadsModes {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
+				{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Before."}}},
+				spannedTable(1000, 101),
+			}}
+			service, artifactID := editCostTreeRoom(t, tree)
+			if !mode.cold {
+				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+					t.Fatalf("load the document's room: %v", err)
+				}
+			} else if service.srv.GetDoc(artifactID) != nil {
+				t.Fatal("a room holds the document; the cold row's write must fork the store")
+			}
+			versions := editCostVersions(t, service, artifactID)
+			table, _ := tree.Children[1].Attrs[pmdoc.BlockIDAttr].(string)
+			if table == "" {
+				t.Fatal("the seeded table has no block id")
+			}
+			ops := []model.EditOp{
+				{Op: "replace", Find: "Before.", With: "- first\n- second"},
+				{Op: "delete", Block: table},
+			}
+
+			_, err := editCostApply(service, artifactID, ops, nil)
+			var invalid *ErrInvalidOp
+			if !errors.As(err, &invalid) || invalid.Field != "with" || !strings.Contains(invalid.Reason, "reads back otherwise") {
+				t.Fatalf("the write answered %v, want operation 0 refused on `with` as reading back otherwise", err)
+			}
+			t.Logf("the write was refused: %v", err)
+			if !strings.Contains(invalid.Reason, "limit 100000") {
+				t.Fatalf("the refusal says %q, want it to name the read-back limit", invalid.Reason)
+			}
+			if now := editCostVersions(t, service, artifactID); now != versions {
+				t.Fatalf("the refused write left version %d, want the document at version %d", now, versions)
+			}
+		})
+	}
+}
+
+// editCostCalloutID is the id the held callout of the repeated-id rows carries.
+const editCostCalloutID = "11111111-1111-4111-8111-111111111111"
+
+// A block id a write names is judged over the whole document, not over the blocks the write
+// touched: a `with` or an `insert` naming the held callout's id is refused with this tree's own
+// words, the callout rewritten under its own id is written, and a batch that deletes the callout
+// before it inserts one under that id is written, since operation 1 is judged on the tree
+// operation 0 left (docs/edits_test.go:2503-2541 through ApplyOps). Warm and cold, with the held
+// callout standing among untouched blocks far from the edit. This is a parity test: a pass in
+// both trees.
+func TestARepeatedBlockIDIsJudgedOverTheWholeDocument(t *testing.T) {
+	t.Parallel()
+	const callout = ":::callout{#" + editCostCalloutID + " kind=\"note\" title=\"T\"}\nHeld.\n:::\n"
+	far := strings.Repeat("A paragraph stands between the edit and the callout.\n\n", 8)
+	document := "Intro.\n\n" + far + callout + "\n" + far + "Body.\n"
+	for _, mode := range forkReadsModes {
+		for _, row := range []struct {
+			name    string
+			ops     []model.EditOp
+			refused string
+		}{
+			{
+				name:    "a replace whose with names the held callout's id",
+				ops:     []model.EditOp{{Op: "replace", Find: "Body.", With: ":::callout{#" + editCostCalloutID + " kind=\"note\" title=\"T\"}\nNew.\n:::"}},
+				refused: "with",
+			},
+			{
+				name:    "an insert whose markdown names the held callout's id",
+				ops:     []model.EditOp{{Op: "insert", After: "end", Markdown: ":::callout{#" + editCostCalloutID + " kind=\"note\" title=\"T\"}\nNew.\n:::"}},
+				refused: "markdown",
+			},
+			{
+				name: "the held callout rewritten under its own id",
+				ops:  []model.EditOp{{Op: "replace", Find: "Held.", With: ":::callout{#" + editCostCalloutID + " kind=\"note\" title=\"T\"}\nNew.\n\nMore.\n:::"}},
+			},
+			{
+				name: "a delete of the held callout and an insert under its id",
+				ops: []model.EditOp{
+					{Op: "delete", Block: editCostCalloutID},
+					{Op: "insert", After: "end", Markdown: ":::callout{#" + editCostCalloutID + " kind=\"note\" title=\"T\"}\nNew.\n:::"},
+				},
+			},
+		} {
+			t.Run(mode.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				service, artifactID := editCostRoom(t, document)
+				if mode.cold {
+					closeDocumentRoom(t, service, artifactID)
+				}
+				before := editCostText(t, service, artifactID)
+				versions := editCostVersions(t, service, artifactID)
+				want, wantErr := editCostAnswer(t, before, row.ops...)
+
+				_, err := editCostApply(service, artifactID, row.ops, nil)
+				if got, want := editCostRefusalClass(err), editCostRefusalClass(wantErr); got != want {
+					t.Fatalf("the write answered %s (%v), want %s, what this tree's own operations answer", got, err, want)
+				}
+				if row.refused != "" {
+					var invalid *ErrInvalidOp
+					if !errors.As(err, &invalid) || invalid.Field != row.refused {
+						t.Fatalf("the write answered %v, want it refused on %q", err, row.refused)
+					}
+					if !strings.Contains(invalid.Reason, "would name two blocks") {
+						t.Fatalf("the refusal says %q, want it to say the id would name two blocks", invalid.Reason)
+					}
+					if now := editCostVersions(t, service, artifactID); now != versions {
+						t.Fatalf("the refused write left version %d, want the document at version %d", now, versions)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("the write answered %v, want it taken", err)
+				}
+				editCostStoredTextIs(t, service, artifactID, want)
+			})
+		}
+	}
+}
+
+// A move of one paragraph past another of the same type is named in the read-back as this tree
+// names it, and leaves the document's top-level child list as long as it was with the two touched
+// ids swapped. This is a parity test: a pass in both trees. That the move reads the touched
+// blocks alone is a row of the head-only TestAgentEditsTouchOnlyTheirBlocks on this fixture.
+func TestAMoveInPlaceIsNamedWithoutReadingUntouchedBlocks(t *testing.T) {
+	t.Parallel()
+	const markdown = "Alpha paragraph opens the document.\n\nMiddle paragraph stands between them.\n\nBravo paragraph closes it.\n"
+	service, artifactID := editCostRoom(t, markdown)
+	// The operations are judged on the tree the room holds, whose blocks carry the ids the move
+	// names: a parse of the document's markdown mints none for a paragraph.
+	met := liveTree(t, service, artifactID)
+	ids := editCostTreeIDs(met)
+	if len(ids) != 3 {
+		t.Fatalf("the document holds %d identified blocks, want three", len(ids))
+	}
+	ops := []model.EditOp{{Op: "move", Block: ids[0], After: "Middle paragraph stands between them."}}
+	_, want, wantErr := editCostAnswerOf(t, met, ops...)
+	if wantErr != nil {
+		t.Fatalf("this tree's own operations refused the move: %v", wantErr)
+	}
+
+	outcome, err := editCostApply(service, artifactID, ops, nil)
+	if err != nil {
+		t.Fatalf("the move answered %v, want it taken", err)
+	}
+	editCostStoredTextIs(t, service, artifactID, want)
+	if !strings.Contains(outcome.Written, "moved") {
+		t.Fatalf("the move read back %q, want it named as a move, as this tree names one", outcome.Written)
+	}
+	moved := editCostTopLevelIDs(t, service, artifactID)
+	if want := []string{ids[1], ids[0], ids[2]}; !slices.Equal(moved, want) {
+		t.Fatalf("the document's blocks read %v, want %v: the two touched ids swapped and the list as long as it was", moved, want)
+	}
+}
+
+// The digest comparison of two ask wordings answers what the exact comparison answers
+// (askBlock.asks), field for field: this is a parity test, a pass in both trees. Where the tree
+// holds no digest - the base, whose *Service has no AskWordingDigestForTest method - the exact
+// comparison stands in for it, as every corpus parity test stands the whole computation in for a
+// primitive the tree lacks (section 3).
+func TestTheAskWordingDigestMatchesAsTheWordingMatch(t *testing.T) {
+	t.Parallel()
+	service, _ := newTestService(t)
+	options := []model.AskOption{{Label: "East", Description: "The quiet one."}, {Label: "West", Description: "The busy one."}}
+	held := askBlock{question: "Which region goes first?", options: options, multiple: false, urgency: "low"}
+	wording := func(block askBlock) model.AskEditPrevious {
+		return model.AskEditPrevious{Question: block.question, Options: block.options, Multiple: block.multiple, Urgency: block.urgency}
+	}
+	for _, row := range []struct {
+		name      string
+		candidate askBlock
+		equal     bool
+	}{
+		{"the same fields", held, true},
+		{"the same options in another order", askBlock{question: held.question, options: []model.AskOption{options[1], options[0]}, urgency: held.urgency}, false},
+		{"a question differing by one trailing space", askBlock{question: held.question + " ", options: options, urgency: held.urgency}, false},
+		{"multiple flipped", askBlock{question: held.question, options: options, multiple: true, urgency: held.urgency}, false},
+		{"urgency flipped", askBlock{question: held.question, options: options, urgency: "high"}, false},
+		{"an option split in two that joins to the same text", askBlock{question: held.question, options: []model.AskOption{{Label: "Ea", Description: "The quiet one."}, {Label: "st", Description: ""}, options[1]}, urgency: held.urgency}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if got := held.asks(wording(row.candidate)); got != row.equal {
+				t.Fatalf("the exact comparison answers %t, want %t", got, row.equal)
+			}
+			if got := editCostWordingDigestsMatch(t, service, wording(held), wording(row.candidate)); got != row.equal {
+				t.Fatalf("the digest comparison answers %t, want %t: what the exact comparison answers", got, row.equal)
+			}
+		})
+	}
+}
+
+// editCostWordingDigestsMatch reports whether the two wordings carry one digest, through the head's
+// AskWordingDigestForTest; in a tree whose service has no such method the exact comparison stands
+// in for it, so the row holds the same premise in both trees.
+func editCostWordingDigestsMatch(t *testing.T, service *Service, held, candidate model.AskEditPrevious) bool {
+	t.Helper()
+	digest := func(wording model.AskEditPrevious) ([]byte, bool) {
+		t.Helper()
+		encoded, err := json.Marshal(wording)
+		if err != nil {
+			t.Fatalf("encode the wording: %v", err)
+		}
+		values, got := callServiceHookForTest(t, service, "AskWordingDigestForTest", encoded)
+		if !got {
+			return nil, false
+		}
+		answer, _ := values[0].Interface().([]byte)
+		return answer, true
+	}
+	first, held2 := digest(held)
+	second, candidate2 := digest(candidate)
+	if !held2 || !candidate2 {
+		block := askBlock{question: held.Question, options: held.Options, multiple: held.Multiple, urgency: held.Urgency}
+		return block.asks(candidate)
+	}
+	return bytes.Equal(first, second)
+}
+
+// editCostAskDocument is the document the stored-attribute rows edit: a paragraph the edit
+// rewrites, an ask block no settlement has indexed, and an ask block settlement indexes and a
+// person answers.
+const editCostAskDocument = "Alpha paragraph holds the words the edit rewrites.\n\n" +
+	":::ask{#loose urgency=\"low\" multiple=\"false\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n\n" +
+	":::ask{#region urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
+
+// A paragraph edit of a document holding ask blocks that carry stored attributes writes the
+// bytes this tree's own whole render of the edited tree writes, with the ask blocks' attributes
+// as that render leaves them - on a fleet of one build, and while another build serves. This is
+// a parity test: a pass in both trees, where at the head the splice writes the version and at
+// the base the whole render does, and the bytes are the same. That the edit reads and renders
+// the edited paragraph and the ask blocks alone is a row of the head-only
+// TestAgentEditsTouchOnlyTheirBlocks on this fixture.
+func TestAStoredAskAttributeIsStrippedBySplice(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		twoBuilds bool
+	}{
+		{name: "a fleet of one build"},
+		{name: "another build serving", twoBuilds: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := editCostRoom(t, editCostAskDocument)
+			// The indexed ask: settlement opens it, and alice answers it, so its node holds the
+			// state, answerer and time a version keeps.
+			service.SettleNow(artifactID)
+			testwait.Until(t, "settlement to index the ask blocks", func() (int, bool) {
+				var rows int
+				if err := service.store.Pool.QueryRow(context.Background(), `
+					select count(*) from asks where block_artifact_id = $1
+				`, artifactID).Scan(&rows); err != nil {
+					t.Fatal(err)
+				}
+				return rows, rows == 2
+			})
+			answerBlockAs(t, service, artifactID, "region", "alice", []string{"East"})
+			// A browser forges stored attributes onto both blocks: an answerer the ask's node
+			// does not hold, and a state on a block whose ask is open.
+			editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+				loose, indexed := blockByID(tree, "loose"), blockByID(tree, "region")
+				if loose == nil || indexed == nil {
+					t.Fatal("the document lost one of its ask blocks")
+				}
+				loose.Attrs["state"], loose.Attrs["answered_by"] = "answered", "mallory"
+				indexed.Attrs["answered_by"] = "mallory"
+				return tree
+			})
+			if row.twoBuilds {
+				serveTwoBuilds(t, service.store)
+			}
+
+			ops := []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}}
+			// The expectation comes from the tree the room holds, which carries the ask blocks'
+			// stored attributes; the text an agent reads has them taken off (asUploaded), and a
+			// version keeps them.
+			_, want, wantErr := editCostAnswerOf(t, liveTree(t, service, artifactID), ops...)
+			if wantErr != nil {
+				t.Fatalf("this tree's own operations refused the paragraph edit: %v", wantErr)
+			}
+			if _, err := editCostApply(service, artifactID, ops, nil); err != nil {
+				t.Fatalf("the paragraph edit answered %v, want it taken", err)
+			}
+			stored := versionMarkdown(t, service.store, artifactID, editCostVersions(t, service, artifactID))
+			t.Logf("the version the edit wrote:\n%s", stored)
+			if stored != want {
+				t.Fatalf("the version holds %q, want %q, the whole render of the tree the operations leave", stored, want)
+			}
+			for _, block := range []string{"loose", "region"} {
+				t.Logf("the %s ask block opens %q", block, askOpeningLine(stored, block))
+			}
+			// The indexed, answered ask keeps the state its node holds, whichever tree wrote the
+			// version.
+			if indexed := askOpeningLine(stored, "region"); !strings.Contains(indexed, `state="answered"`) {
+				t.Errorf("the indexed ask block opens %q, want it to hold the state its node holds", indexed)
+			}
+			editCostStoredTextIs(t, service, artifactID, want)
+		})
+	}
+}
+
+// editCostChecksDocument is a document of a paragraph the browser and the agent write in turn and
+// one check block, whose attributes marks adds to and whose words are words.
+func editCostChecksDocument(paragraph, marks, words string) string {
+	return paragraph + "\n\n:::check{#c-first " + firstCheck + marks + "}\n" + words + "\n:::\n"
+}
+
+// An approval carries over a check a browser marked and an agent never touched, and does not
+// carry where the check's words changed too or where another block's words stand changed (the
+// base's rule, docs/approval_carry_marks_test.go:85-96). This is a parity test: a pass in both
+// trees. Each row approves version 1, has a browser write, has the agent restore the approved
+// paragraph through ApplyOps, and reads the carry the version that edit named made.
+func TestAnApprovalCarriesOverAnUntouchedMarkedCheck(t *testing.T) {
+	t.Parallel()
+	const approvedParagraph = "Intro paragraph stands as the approval found it."
+	const browserParagraph = "Intro paragraph stands as the browser left it."
+	for _, row := range []struct {
+		name string
+		// browser is what the browser leaves: the paragraph it wrote and the check's marks and
+		// words.
+		marks, words string
+		// restored is the document the agent's edit leaves.
+		carries bool
+	}{
+		{
+			name:    "a check the browser marked, the paragraph restored",
+			marks:   gainedMarks,
+			words:   firstWords,
+			carries: true,
+		},
+		{
+			name:    "the check's words changed beside the mark",
+			marks:   gainedMarks,
+			words:   "The first check passes twice.",
+			carries: false,
+		},
+		{
+			name:    "no mark, the check's words changed",
+			marks:   "",
+			words:   "The first check passes twice.",
+			carries: false,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			approved := editCostChecksDocument(approvedParagraph, "", firstWords)
+			database, service, artifactID := seededChecksDocument(t, approved)
+			if stored := storedVersionMarkdown(t, database, artifactID, 1); stored != approved {
+				t.Fatalf("version 1 = %q, want the approved text %q byte for byte", stored, approved)
+			}
+			approveStoredVersion(t, database, artifactID, 1, "alice")
+
+			// The browser writes: the check's marks and words as the row says, and the paragraph
+			// it leaves for the agent to restore.
+			browser, err := pmdoc.Parse(editCostChecksDocument(browserParagraph, row.marks, row.words))
+			if err != nil {
+				t.Fatalf("parse the browser's text: %v", err)
+			}
+			editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return browser })
+
+			ops := []model.EditOp{{Op: "replace", Find: browserParagraph, With: approvedParagraph}}
+			if _, err := editCostApply(service, artifactID, ops, nil); err != nil {
+				t.Fatalf("the agent's edit answered %v, want it taken", err)
+			}
+			number := editCostVersions(t, service, artifactID)
+			if number != 2 {
+				t.Fatalf("the agent's edit left version %d, want version 2", number)
+			}
+			t.Logf("version 2:\n%s", storedVersionMarkdown(t, database, artifactID, number))
+			reviews, approvals := carriedReviews(t, database, artifactID)
+			if row.carries {
+				if reviews != 2 || approvals != 1 {
+					t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval carried to version %d", reviews, approvals, number)
+				}
+				if reason := approvedReasonAt(t, service, artifactID, number); reason != checkMarksReason(1) {
+					t.Fatalf("the review carried to version %d reads %q, want %q", number, reason, checkMarksReason(1))
+				}
+				return
+			}
+			if reviews != 1 || approvals != 0 {
+				t.Fatalf("reviews = %d, artifact.approved events = %d; want alice's approval of version 1 alone and no event", reviews, approvals)
+			}
+		})
+	}
+}
+
+// editCostCraftedRoom is a service whose document holds the two paragraphs of editCostBody, with
+// craft run on the text of the first one inside one transaction, so a row can put content in a
+// text that no write of this package writes: what a crafted browser client can send. The document
+// is stored as its whole history, and no room holds it when the service starts.
+func editCostCraftedRoom(t *testing.T, craft func(txn *crdt.Transaction, text *crdt.YXmlText)) (*Service, string) {
+	t.Helper()
+	return editCostCraftedRoomTo(t, nil, craft)
+}
+
+// editCostCraftedRoomTo is editCostCraftedRoom with the service writing its lines to logger, for
+// a row that reads the lines one edit of that document logs.
+func editCostCraftedRoomTo(t *testing.T, logger *slog.Logger, craft func(txn *crdt.Transaction, text *crdt.YXmlText)) (*Service, string) {
+	t.Helper()
+	tree, err := parseInput(editCostBody)
+	if err != nil {
+		t.Fatalf("parse the crafted room's document: %v", err)
+	}
+	pmdoc.EnsureBlockIDs(tree)
+	update, err := encodeDocumentTree(tree)
+	if err != nil {
+		t.Fatalf("encode the crafted room's document: %v", err)
+	}
+	doc := newDocumentCopy()
+	if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
+		t.Fatalf("decode the crafted room's document: %v", err)
+	}
+	text := openingText(doc, "Alpha paragraph")
+	if text == nil {
+		t.Fatal("the crafted room's document holds no first paragraph")
+	}
+	doc.Transact(func(txn *crdt.Transaction) { craft(txn, text) }, nil)
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	if _, err := NewPgVersioned(database).AppendUpdate(context.Background(), artifactID, crdt.EncodeStateAsUpdateV1(doc, nil)); err != nil {
+		t.Fatalf("store the crafted room's document: %v", err)
+	}
+	service := newTestServiceOnTo(t, database, logger)
+	service.settle = stagedAhead
+	return service, artifactID
+}
+
+// editCostContentRow is one row of the content-type inventory: the ygo content type it puts in
+// paragraph A's text, how it puts it there, and whether the layout flags the block for a reader
+// the transaction refuses.
+type editCostContentRow struct {
+	// types are the ygo content types this row stands for.
+	types []string
+	name  string
+	// craft puts the row's content in the text, and answers the refusal where ygo will not let a
+	// text hold it at all.
+	craft func(txn *crdt.Transaction, text *crdt.YXmlText)
+	// refused says ygo refuses the content a text is asked to hold, so the row asserts that
+	// refusal and no flag.
+	refused bool
+	// flagged says the layout flags paragraph A for the transaction reader.
+	flagged bool
+}
+
+// editCostContentRows is one row for each text content type ygo holds, built by hand and checked
+// against the inventory the cut's ygo names (TestEveryTextContentTypeHasAFlagRow).
+func editCostContentRows() []editCostContentRow {
+	return []editCostContentRow{
+		{
+			types: []string{"ContentString"},
+			name:  "a string",
+			craft: func(txn *crdt.Transaction, text *crdt.YXmlText) { text.Insert(txn, 0, "Crafted ", nil) },
+		},
+		{
+			types: []string{"ContentDeleted"},
+			name:  "deleted content",
+			craft: func(txn *crdt.Transaction, text *crdt.YXmlText) {
+				text.Insert(txn, 0, "gone ", nil)
+				text.Delete(txn, 0, 5)
+			},
+		},
+		{
+			types: []string{"ContentFormat"},
+			name:  "a format marker",
+			craft: func(txn *crdt.Transaction, text *crdt.YXmlText) {
+				// A mark's attributes are an object, as the schema reads one
+				// (format_replay_test.go:192), so the row flags the content type and not a
+				// malformed mark.
+				text.Format(txn, 0, 5, crdt.Attributes{"strong": crdt.Attributes{"marker": "**"}})
+			},
+		},
+		{
+			types: []string{"ContentEmbed"},
+			name:  "a string embed",
+			craft: func(txn *crdt.Transaction, text *crdt.YXmlText) {
+				text.InsertEmbed(txn, 0, "an embedded string", nil)
+			},
+			flagged: true,
+		},
+		{
+			types: []string{"ContentEmbed"},
+			name:  "a map embed",
+			craft: func(txn *crdt.Transaction, text *crdt.YXmlText) {
+				text.InsertEmbed(txn, 0, map[string]any{"kind": "image"}, nil)
+			},
+			flagged: true,
+		},
+		{
+			types: []string{"ContentBinary"},
+			name:  "binary content",
+			craft: func(txn *crdt.Transaction, text *crdt.YXmlText) {
+				text.InsertEmbed(txn, 0, []byte{0x01, 0x02, 0x03}, nil)
+			},
+			flagged: true,
+		},
+		{
+			types: []string{"ContentAny", "ContentJSON"},
+			name:  "a list of values",
+			craft: func(txn *crdt.Transaction, text *crdt.YXmlText) {
+				text.InsertEmbed(txn, 0, []any{"one", 2.0}, nil)
+			},
+			flagged: true,
+		},
+		{
+			types: []string{"ContentType"},
+			name:  "a shared type",
+			craft: func(txn *crdt.Transaction, text *crdt.YXmlText) {
+				text.InsertEmbed(txn, 0, crdt.NewMapPrelim(), nil)
+			},
+			refused: true,
+		},
+		{
+			types: []string{"ContentDoc"},
+			name:  "a subdocument",
+			craft: func(txn *crdt.Transaction, text *crdt.YXmlText) {
+				text.InsertEmbed(txn, 0, crdt.New(), nil)
+			},
+			refused: true,
+		},
+		{
+			types: []string{"ContentMove"},
+			name:  "a move",
+			craft: func(txn *crdt.Transaction, text *crdt.YXmlText) {
+				// ygo's text API offers no move: a text holds one only from an update another
+				// client wrote, which this build's readers refuse before they reach its content.
+				panic("ygo's text API writes no move")
+			},
+			refused: true,
+		},
+	}
+}
+
+// Every text content type ygo holds has a row here, and each row says whether the layout flags
+// the block whose text holds it for a reader the transaction refuses. The inventory is built from
+// ygo's own source at the tag this build pins, so a type a later ygo adds fails this test until
+// it has a row. Head only: the per-block flag is the head's (section 3); at the base this test
+// fails naming the method the head holds.
+func TestEveryTextContentTypeHasAFlagRow(t *testing.T) {
+	t.Parallel()
+	held := editCostYgoContentTypes(t)
+	covered := map[string]bool{}
+	for _, row := range editCostContentRows() {
+		for _, name := range row.types {
+			covered[name] = true
+		}
+	}
+	for _, name := range held {
+		if !covered[name] {
+			t.Errorf("ygo's %s has no row here: every text content type needs one", name)
+		}
+	}
+	for name := range covered {
+		if !slices.Contains(held, name) {
+			t.Errorf("this test holds a row for %s, which the ygo it pins does not name", name)
+		}
+	}
+	t.Logf("ygo's text content types: %v", held)
+
+	for _, row := range editCostContentRows() {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if row.refused {
+				if refusal := editCostCraftRefusal(t, row.craft); refusal == nil {
+					t.Fatalf("ygo let a text hold %s, want it refused", row.name)
+				} else {
+					t.Logf("ygo refuses a text %s: %v", row.name, refusal)
+				}
+				return
+			}
+			service, artifactID := editCostCraftedRoom(t, row.craft)
+			ops := []model.EditOp{{Op: "replace", Find: "Bravo paragraph stands", With: "Bravo paragraph still stands"}}
+			_, editErr := editCostApply(service, artifactID, ops, nil)
+			flags, flagged := editCostLayoutFlags(t, service, artifactID)
+			if !flagged {
+				t.Fatalf("this tree's *Service holds no LayoutFlagsForTest(string) []byte method, which the flag of each block is read through: the per-block flag is the head's (section 3, head only). The edit of the block beside %s answered %v", row.name, editErr)
+			}
+			alpha := editCostAlphaBlock(t, service, artifactID)
+			if flags[alpha] != row.flagged {
+				t.Fatalf("the layout flags the block holding %s = %t, want %t", row.name, flags[alpha], row.flagged)
+			}
+		})
+	}
+}
+
+// editCostCraftRefusal is the refusal, as an error or a recovered panic, of asking a text to hold
+// what craft writes, and nil where ygo wrote it.
+func editCostCraftRefusal(t *testing.T, craft func(txn *crdt.Transaction, text *crdt.YXmlText)) (refusal error) {
+	t.Helper()
+	defer func() {
+		if raised := recover(); raised != nil {
+			refusal = fmt.Errorf("%v", raised)
+		}
+	}()
+	tree, err := parseInput(editCostBody)
+	if err != nil {
+		t.Fatalf("parse the refusal row's document: %v", err)
+	}
+	pmdoc.EnsureBlockIDs(tree)
+	update, err := encodeDocumentTree(tree)
+	if err != nil {
+		t.Fatalf("encode the refusal row's document: %v", err)
+	}
+	doc := newDocumentCopy()
+	if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
+		t.Fatalf("decode the refusal row's document: %v", err)
+	}
+	text := openingText(doc, "Alpha paragraph")
+	if text == nil {
+		t.Fatal("the refusal row's document holds no first paragraph")
+	}
+	doc.Transact(func(txn *crdt.Transaction) { craft(txn, text) }, nil)
+	return nil
+}
+
+// editCostYgoContentTypes is every content type the ygo this build pins holds: the types of its
+// crdt package whose name opens with Content and which have a Len() uint64 method, read from the
+// module's own source with go/parser, so the inventory is ygo's and not a list copied here.
+func editCostYgoContentTypes(t *testing.T) []string {
+	t.Helper()
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/reearth/ygo").Output()
+	if err != nil {
+		t.Fatalf("find the ygo module this build pins: %v", err)
+	}
+	dir := strings.TrimSpace(string(out))
+	if dir == "" {
+		t.Fatal("the ygo module this build pins has no directory")
+	}
+	files, err := parser.ParseDir(token.NewFileSet(), filepath.Join(dir, "crdt"), nil, 0)
+	if err != nil {
+		t.Fatalf("parse ygo's crdt package: %v", err)
+	}
+	named := map[string]bool{}
+	lengths := map[string]bool{}
+	for _, pkg := range files {
+		for _, file := range pkg.Files {
+			for _, declaration := range file.Decls {
+				switch declaration := declaration.(type) {
+				case *ast.GenDecl:
+					for _, spec := range declaration.Specs {
+						typed, ok := spec.(*ast.TypeSpec)
+						if ok && strings.HasPrefix(typed.Name.Name, "Content") {
+							named[typed.Name.Name] = true
+						}
+					}
+				case *ast.FuncDecl:
+					if declaration.Name.Name != "Len" || declaration.Recv == nil || len(declaration.Recv.List) != 1 {
+						continue
+					}
+					star, ok := declaration.Recv.List[0].Type.(*ast.StarExpr)
+					if !ok {
+						continue
+					}
+					receiver, ok := star.X.(*ast.Ident)
+					if ok {
+						lengths[receiver.Name] = true
+					}
+				}
+			}
+		}
+	}
+	types := make([]string, 0, len(named))
+	for name := range named {
+		if lengths[name] {
+			types = append(types, name)
+		}
+	}
+	slices.Sort(types)
+	return types
+}
+
+// editCostLayoutFlags is the per-block flag the room's layout holds for a reader the transaction
+// refuses, through the head's LayoutFlagsForTest, and false in a tree whose service has no such
+// method, which is the base.
+func editCostLayoutFlags(t *testing.T, service *Service, artifactID string) (map[string]bool, bool) {
+	t.Helper()
+	values, held := callServiceHookForTest(t, service, "LayoutFlagsForTest", artifactID)
+	if !held {
+		return nil, false
+	}
+	encoded, _ := values[0].Interface().([]byte)
+	flags := map[string]bool{}
+	if err := json.Unmarshal(encoded, &flags); err != nil {
+		t.Fatalf("decode the layout's flags %s: %v", encoded, err)
+	}
+	return flags, true
+}
+
+// editCostAlphaBlock is the id of the document's first paragraph, the one a crafted row's content
+// stands in.
+func editCostAlphaBlock(t *testing.T, service *Service, artifactID string) string {
+	t.Helper()
+	ids := editCostTopLevelIDs(t, service, artifactID)
+	if len(ids) == 0 {
+		t.Fatal("the document holds no identified block")
+	}
+	return ids[0]
+}
+
+// editCostLogFields is the key=value pairs of one line a slog text handler wrote, with each
+// quoted value unquoted.
+func editCostLogFields(t *testing.T, line string) map[string]string {
+	t.Helper()
+	fields := map[string]string{}
+	rest := strings.TrimSuffix(line, "\n")
+	for rest != "" {
+		rest = strings.TrimLeft(rest, " ")
+		key, after, found := strings.Cut(rest, "=")
+		if !found {
+			break
+		}
+		if strings.Contains(key, " ") {
+			// The handler's message, which holds spaces and no `=` of its own.
+			_, key, _ = strings.Cut(key, " ")
+		}
+		var value string
+		if strings.HasPrefix(after, `"`) {
+			end := strings.Index(after[1:], `"`)
+			for end >= 0 && after[end] == '\\' {
+				next := strings.Index(after[end+2:], `"`)
+				if next < 0 {
+					break
+				}
+				end += next + 2
+			}
+			if end < 0 {
+				break
+			}
+			unquoted, err := strconv.Unquote(after[:end+2])
+			if err != nil {
+				t.Fatalf("read the value of %s in %q: %v", key, line, err)
+			}
+			value, rest = unquoted, after[end+2:]
+		} else {
+			value, rest, _ = strings.Cut(after, " ")
+		}
+		fields[key] = value
+	}
+	return fields
+}
+
+// editCostAgentEditLine is the one `dispatch: agent edit` line written since mark, with its
+// fields, and false where none was written.
+func editCostAgentEditLine(t *testing.T, logs *storetest.LockedLog, mark int) (map[string]string, bool) {
+	t.Helper()
+	logged := logs.String()
+	if mark > len(logged) {
+		mark = len(logged)
+	}
+	var lines []string
+	for line := range strings.Lines(logged[mark:]) {
+		if strings.Contains(line, "dispatch: agent edit") {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) == 0 {
+		return nil, false
+	}
+	if len(lines) > 1 {
+		t.Fatalf("the edit logged %d `dispatch: agent edit` lines, want one:\n%s", len(lines), strings.Join(lines, ""))
+	}
+	return editCostLogFields(t, lines[0]), true
+}
+
+// Every committed agent edit logs one Info line naming the room, whether a room was resident at
+// the read point, the path it took, its whole renders and fork reads, the cause of each whole
+// render and the stored-state path's cause where it took one, and no text of the document
+// (section 15, H13). A refused edit logs none. Head only: the line's counts are the recorder's,
+// and the recorder is the head's (section 3); at the base this test fails naming the line the
+// head writes.
+func TestAnAgentEditLogsItsPath(t *testing.T) {
+	t.Parallel()
+	// Every paragraph of the fixtures carries this marker, which no field of the line may hold.
+	const marker = "MARKEDTEXT"
+	const document = "Alpha paragraph holds " + marker + " the words the edit rewrites.\n\nBravo paragraph holds " + marker + " words of its own.\n"
+	const html = "Opening <span>~~~</span> paragraph holds " + marker + ".\n\n" + document
+	editAlpha := []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}}
+	for _, row := range []struct {
+		name     string
+		document string
+		// prepare leaves the room as the row needs it and answers nothing; the edit follows.
+		prepare func(t *testing.T, service *Service, artifactID string)
+		ops     []model.EditOp
+		refused bool
+		want    map[string]string
+		causes  string
+	}{
+		{
+			name:     "a warm edit",
+			document: document,
+			prepare: func(t *testing.T, service *Service, artifactID string) {
+				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+					t.Fatalf("load the document's room: %v", err)
+				}
+				// The document's first version is the one createDocument wrote, which stamps
+				// no renderer version: this row is the plain warm edit, whose latest version
+				// this renderer version wrote, so it pays no re-read of that version.
+				stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
+			},
+			ops:  editAlpha,
+			want: map[string]string{"path": "warm", "room_resident": "true"},
+		},
+		{
+			name:     "a cold edit",
+			document: document,
+			prepare: func(t *testing.T, service *Service, artifactID string) {
+				// The latest version is this renderer version's, as the plain rows' is: the
+				// row's whole work is its load's and not a re-read's.
+				stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
+				closeDocumentRoom(t, service, artifactID)
+			},
+			ops:    editAlpha,
+			want:   map[string]string{"path": "cold", "room_resident": "false", "whole_renders": "1"},
+			causes: "load",
+		},
+		{
+			name:     "a warm edit of a document holding an inline html node",
+			document: html,
+			prepare: func(t *testing.T, service *Service, artifactID string) {
+				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+					t.Fatalf("load the document's room: %v", err)
+				}
+				stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
+			},
+			ops:    editAlpha,
+			want:   map[string]string{"path": "warm", "whole_renders": "1"},
+			causes: "verbatim text",
+		},
+		{
+			name:     "a warm edit whose latest version another renderer stored",
+			document: document,
+			prepare: func(t *testing.T, service *Service, artifactID string) {
+				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+					t.Fatalf("load the document's room: %v", err)
+				}
+				if _, err := service.store.Pool.Exec(context.Background(), `
+					update artifact_versions set renderer_version = $2 where artifact_id = $1
+				`, artifactID, pmdoc.RendererVersion-1); err != nil {
+					t.Fatalf("stamp the latest version with another renderer: %v", err)
+				}
+			},
+			ops:    editAlpha,
+			want:   map[string]string{"path": "warm"},
+			causes: "other renderer",
+		},
+		{
+			name:     "a warm edit whose latest version no renderer stamped",
+			document: document,
+			prepare: func(t *testing.T, service *Service, artifactID string) {
+				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+					t.Fatalf("load the document's room: %v", err)
+				}
+			},
+			ops:    editAlpha,
+			want:   map[string]string{"path": "warm", "whole_renders": "1"},
+			causes: "other renderer",
+		},
+		{
+			name:     "a refused edit",
+			document: document,
+			prepare: func(t *testing.T, service *Service, artifactID string) {
+				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+					t.Fatalf("load the document's room: %v", err)
+				}
+			},
+			ops:     []model.EditOp{{Op: "replace", Find: "A phrase the document does not hold", With: "x"}},
+			refused: true,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logs, logger := testLogger(slog.LevelInfo)
+			service, artifactID := newTestServiceTo(t, logger)
+			service.settle = stagedAhead
+			seedServiceText(t, service, artifactID, row.document)
+			row.prepare(t, service, artifactID)
+			mark := logs.Len()
+
+			base := readForkReads(service)
+			_, err := editCostApply(service, artifactID, row.ops, nil)
+			if row.refused {
+				if err == nil {
+					t.Fatal("the row's edit was taken, want it refused")
+				}
+				if fields, logged := editCostAgentEditLine(t, logs, mark); logged {
+					t.Fatalf("the refused edit logged %v, want no `dispatch: agent edit` line", fields)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the edit answered %v, want it taken", err)
+			}
+			reads := readForkReads(service).minus(base)
+			fields, logged := editCostAgentEditLine(t, logs, mark)
+			if !logged {
+				t.Fatalf("the edit logged no `dispatch: agent edit` line: the line is the head's (section 15, H13; head only). The log held:\n%s", logs.String()[mark:])
+			}
+			t.Logf("the edit logged %v", fields)
+			if fields["room"] != artifactID {
+				t.Errorf("the line names room %q, want %q", fields["room"], artifactID)
+			}
+			for name, want := range row.want {
+				if fields[name] != want {
+					t.Errorf("the line holds %s=%q, want %q", name, fields[name], want)
+				}
+			}
+			if fields["whole_causes"] != row.causes {
+				t.Errorf("the line holds whole_causes=%q, want %q", fields["whole_causes"], row.causes)
+			}
+			if got := fields["fork_reads"]; got != strconv.FormatUint(reads.read, 10) {
+				t.Errorf("the line holds fork_reads=%q, want %d, the reads forkTrees counted for the edit", got, reads.read)
+			}
+			work, held := readBlockWork(t, service)
+			if !held {
+				t.Fatalf("this tree's *Service holds no BlockWorkForTest method, which the line's counts are compared with: the recorder is the head's (section 3, head only)")
+			}
+			if got := fields["whole_renders"]; got != strconv.Itoa(len(work.Whole)) {
+				t.Errorf("the line holds whole_renders=%q, want %d, what the recorder counted", got, len(work.Whole))
+			}
+			for name, value := range fields {
+				if strings.Contains(value, marker) {
+					t.Errorf("the line holds %s=%q, which carries the document's own text", name, value)
+				}
+			}
+		})
+	}
+}
+
+// The recorder sees a whole render wherever one is made: a render put at the read-back's place
+// and one put at writtenRendering's place each show in `whole` (section 4's control). Head only:
+// the recorder and the sites it counts are the head's (section 3); at the base this test fails
+// naming the method the head holds.
+func TestTheRecorderSeesAWholeRenderOnEveryPath(t *testing.T) {
+	t.Parallel()
+	for _, site := range []string{"read-back", "writtenRendering"} {
+		t.Run(site, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := editCostRoom(t, editCostBody)
+			if _, held := callServiceHookForTest(t, service, "SetWholeRenderSiteForTest", site); !held {
+				t.Fatalf("this tree's *Service holds no SetWholeRenderSiteForTest(string) method, which puts a whole render at %s: the recorder's control is the head's (section 3, head only)", site)
+			}
+			ops := []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}}
+			if _, err := editCostApply(service, artifactID, ops, nil); err != nil {
+				t.Fatalf("the edit answered %v, want it taken", err)
+			}
+			work, held := readBlockWork(t, service)
+			if !held {
+				t.Fatal("this tree's *Service holds no BlockWorkForTest method: the recorder is the head's (section 3, head only)")
+			}
+			found := false
+			for _, whole := range work.Whole {
+				found = found || whole.Site == site
+			}
+			if !found {
+				t.Fatalf("the recorder holds %+v, want a whole render at %s", work.Whole, site)
+			}
+		})
+	}
+}
+
+// The per-block values this issue adds to the layout are weighed on the 1 MiB prose fixture, and
+// the test posts what they hold so the Job can compare them with the room's own heap bound
+// (dispatch://INFRA-7452's TestAnEditedRoomHoldsOneCopyOfItsDocument, which this issue's layout
+// must leave passing). Head only: those values exist only at the head (section 3); at the base
+// this test fails naming the method the head holds. It holds a 1 MiB document, so the Job runs
+// it, never a pod shared with other work.
+func TestTheLayoutsAddedBytesOnTheProseFixture(t *testing.T) {
+	t.Parallel()
+	service, artifactID := editCostRoom(t, proseFixture1MiB(t))
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the document's room: %v", err)
+	}
+	values, held := callServiceHookForTest(t, service, "LayoutAddedBytesForTest", artifactID)
+	if !held {
+		t.Fatal("this tree's *Service holds no LayoutAddedBytesForTest(string) []byte method: the per-block values this issue adds to the layout are the head's (section 3, head only)")
+	}
+	encoded, _ := values[0].Interface().([]byte)
+	var added struct {
+		Blocks int            `json:"blocks"`
+		Bytes  int            `json:"bytes"`
+		Parts  map[string]int `json:"parts"`
+	}
+	if err := json.Unmarshal(encoded, &added); err != nil {
+		t.Fatalf("decode the layout's added bytes %s: %v", encoded, err)
+	}
+	if added.Blocks == 0 {
+		t.Fatal("the layout holds no blocks, so there is nothing to weigh")
+	}
+	t.Logf("the layout of the 1 MiB prose fixture: %d blocks, %d added bytes (%d per block), by part: %v",
+		added.Blocks, added.Bytes, added.Bytes/added.Blocks, added.Parts)
+	for _, part := range []string{
+		"span charges", "spanless padding", "padding", "weights", "node counts", "task counts",
+		"reads back", "measurement parse", "uncreatable elements", "footnote labels",
+		"stored ask attributes", "ask wording digests", "marked check", "transaction reader",
+		"pointer counts", "mention candidates", "declared question blocks", "since",
+		"cached sums", "node flags", "parents", "changed versions", "other renderer", "joined",
+		"cache stand", "offset permutation", "innermost holders", "re-read cache",
+	} {
+		if _, named := added.Parts[part]; !named {
+			t.Errorf("the layout's added bytes name no part %q, which this issue's values hold", part)
+		}
+	}
+	total := 0
+	for _, bytes := range added.Parts {
+		total += bytes
+	}
+	if total != added.Bytes {
+		t.Errorf("the parts weigh %d bytes and the whole %d, want them equal", total, added.Bytes)
+	}
+}
+
+// A document whose paragraph holds content the transaction reader refuses takes the whole path:
+// an edit of another block answers the base's refusal, a write deleting the paragraph stores the
+// base's text, and the recorder holds each with the cause `refused content`, which the committed
+// delete's `dispatch: agent edit` line names and the refused edit logs no line for (spec v17's
+// R1). Head only: `whole` and its cause are the recorder's, which is the head's (section 3); at
+// the base this test fails naming the method the head holds.
+func TestARefusedContentDocumentTakesTheWholePath(t *testing.T) {
+	t.Parallel()
+	const cause = "refused content"
+	for _, content := range []struct {
+		name  string
+		craft func(txn *crdt.Transaction, text *crdt.YXmlText)
+	}{
+		{"a string embed", func(txn *crdt.Transaction, text *crdt.YXmlText) {
+			text.InsertEmbed(txn, 0, "an embedded string", nil)
+		}},
+		{"binary content", func(txn *crdt.Transaction, text *crdt.YXmlText) {
+			text.InsertEmbed(txn, 0, []byte{0x01, 0x02, 0x03}, nil)
+		}},
+	} {
+		for _, mode := range forkReadsModes {
+			t.Run(content.name+"/"+mode.name, func(t *testing.T) {
+				t.Parallel()
+				logs, logger := testLogger(slog.LevelInfo)
+				service, artifactID := editCostCraftedRoomTo(t, logger, content.craft)
+				if !mode.cold {
+					if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+						t.Fatalf("load the document's room: %v", err)
+					}
+				}
+
+				// An edit of paragraph B: the base's refusal, and no log line.
+				mark := logs.Len()
+				edit := []model.EditOp{{Op: "replace", Find: "Bravo paragraph stands", With: "Bravo paragraph still stands"}}
+				if _, err := editCostApply(service, artifactID, edit, nil); err == nil {
+					t.Fatalf("the edit beside %s was taken, want the refusal the whole read gives", content.name)
+				} else {
+					t.Logf("the edit beside %s answered %v", content.name, err)
+				}
+				if fields, logged := editCostAgentEditLine(t, logs, mark); logged {
+					t.Errorf("the refused edit logged %v, want no `dispatch: agent edit` line", fields)
+				}
+				work, held := readBlockWork(t, service)
+				if !held {
+					t.Fatalf("this tree's *Service holds no BlockWorkForTest method, which the cause %q is read through: the recorder is the head's (section 3, head only)", cause)
+				}
+				if !editCostHoldsCause(work, cause) {
+					t.Fatalf("the recorder holds %+v for the refused edit, want a whole render with the cause %q", work.Whole, cause)
+				}
+
+				// A write deleting paragraph A: the base's text, and a line naming the cause.
+				mark = logs.Len()
+				alpha := editCostAlphaBlock(t, service, artifactID)
+				if _, err := editCostApply(service, artifactID, []model.EditOp{{Op: "delete", Block: alpha}}, nil); err != nil {
+					t.Fatalf("the write deleting the refused paragraph answered %v, want it taken", err)
+				}
+				if stored := editCostStoredText(t, service, artifactID); !strings.Contains(stored, "Bravo paragraph stands") || strings.Contains(stored, "Alpha paragraph holds") {
+					t.Fatalf("the delete stored %q, want the document without the refused paragraph", stored)
+				}
+				work, held = readBlockWork(t, service)
+				if !held {
+					t.Fatal("this tree's *Service holds no BlockWorkForTest method: the recorder is the head's (section 3, head only)")
+				}
+				if !editCostHoldsCause(work, cause) {
+					t.Fatalf("the recorder holds %+v for the delete, want a whole render with the cause %q", work.Whole, cause)
+				}
+				fields, logged := editCostAgentEditLine(t, logs, mark)
+				if !logged {
+					t.Fatalf("the committed delete logged no `dispatch: agent edit` line; the log held:\n%s", logs.String()[mark:])
+				}
+				if !strings.Contains(fields["whole_causes"], cause) {
+					t.Errorf("the delete's line holds whole_causes=%q, want it to name %q", fields["whole_causes"], cause)
+				}
+			})
+		}
+	}
+}
+
+// editCostHoldsCause reports whether the recorder holds a whole render made for cause.
+func editCostHoldsCause(work blockWork, cause string) bool {
+	for _, whole := range work.Whole {
+		if whole.Cause == cause {
+			return true
+		}
+	}
+	return false
+}
+
+// A phrase a document holds many times is edited at the occurrence the edit names, and what the
+// selection answers is what this tree's own operations answer on the same document: the heading
+// quote matching two headings with the second chosen and a browser's edit of the unselected
+// first one before it, a replace at one occurrence where every paragraph holds the phrase, a
+// match spanning two blocks refused, a two-operation write with a browser's commit to an
+// unselected paragraph between its operations, and a batch of two replaces at occurrence 0 on
+// two paragraphs that each hold the text. This is a parity test: a pass in both trees (the
+// architect's decision, dispatch://INFRA-7453/comment/a80a4003-c3a2-4b48-bfca-3d9d61ff7075).
+//
+// That the edit reads the chosen block alone is a row of the head-only
+// TestAgentEditsTouchOnlyTheirBlocks on these fixtures, and what one unselected match costs is
+// the head-only TestARepeatedPhraseAllocatesNothingPerUnselectedMatch: no allocation and no
+// recorder assertion stands here.
+func TestARepeatedPhraseReadsOnlyTheChosenOccurrence(t *testing.T) {
+	t.Parallel()
+	const phrase = "the shared phrase"
+	occurrence := func(index int) *int { return &index }
+	t.Run("a heading quote matching two headings, the second chosen", func(t *testing.T) {
+		t.Parallel()
+		service, artifactID := editCostRoom(t, "# Deploy\n\nFirst body.\n\n# Deploy\n\nSecond body.\n")
+		// A browser edits the unselected first heading's section before the operation that
+		// selects the second, which commits all the same.
+		editAsConnectedPeer(t, service, artifactID, 1, editCostBrowser, replaceRun("First body.", "First body, edited."))
+		waitForLandedAppends(t, service, artifactID)
+		before := editCostText(t, service, artifactID)
+		chosen := []model.EditOp{{Op: "replace", Find: "Deploy", With: "Ship", Occurrence: occurrence(1)}}
+		want, wantErr := editCostAnswer(t, before, chosen...)
+		if wantErr != nil {
+			t.Fatalf("this tree's own operations refused the chosen occurrence: %v", wantErr)
+		}
+		if _, err := editCostApply(service, artifactID, chosen, nil); err != nil {
+			t.Fatalf("the edit of the second heading answered %v, want it taken", err)
+		}
+		editCostStoredTextIs(t, service, artifactID, want)
+	})
+	t.Run("a replace at one occurrence where every paragraph holds the phrase", func(t *testing.T) {
+		t.Parallel()
+		document := strings.Repeat("A paragraph holds "+phrase+" among its words.\n\n", 5)
+		service, artifactID := editCostRoom(t, document)
+		before := editCostText(t, service, artifactID)
+		chosen := []model.EditOp{{Op: "replace", Find: phrase, With: "another phrase", Occurrence: occurrence(2)}}
+		want, wantErr := editCostAnswer(t, before, chosen...)
+		if wantErr != nil {
+			t.Fatalf("this tree's own operations refused the chosen occurrence: %v", wantErr)
+		}
+		if _, err := editCostApply(service, artifactID, chosen, nil); err != nil {
+			t.Fatalf("the edit at occurrence 2 answered %v, want it taken", err)
+		}
+		editCostStoredTextIs(t, service, artifactID, want)
+	})
+	t.Run("a match spanning two blocks", func(t *testing.T) {
+		t.Parallel()
+		service, artifactID := editCostRoom(t, "A"+strings.Repeat(" ", 10)+"\n\nB\n\nA  B\n")
+		before := editCostText(t, service, artifactID)
+		spanning := []model.EditOp{{Op: "replace", Find: "A B", With: "C", Occurrence: occurrence(0)}}
+		_, wantErr := editCostAnswer(t, before, spanning...)
+		_, err := editCostApply(service, artifactID, spanning, nil)
+		if got, want := editCostRefusalClass(err), editCostRefusalClass(wantErr); got != want {
+			t.Fatalf("the spanning replace answered %s (%v), want %s", got, err, want)
+		}
+		if err == nil {
+			t.Fatal("the spanning replace was taken, want it refused as spanning blocks")
+		}
+	})
+	t.Run("a browser commit to an unselected paragraph between two operations", func(t *testing.T) {
+		t.Parallel()
+		document := "Alpha paragraph holds " + phrase + " the edit rewrites.\n\nBravo paragraph holds " + phrase + " and stands unselected.\n"
+		service, artifactID := editCostRoom(t, document)
+		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+			t.Fatalf("load the document's room: %v", err)
+		}
+		if err := joinedWrite(service, func(ctx context.Context) error {
+			if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: phrase, With: "the rewritten phrase", Occurrence: occurrence(0)}}, editCostActor, nil); err != nil {
+				return fmt.Errorf("operation 0: %w", err)
+			}
+			// The browser's update reaches the room while the write holds its fork, as a
+			// keystroke between two operations does (editAsPeer applies it to the room itself).
+			editAsPeer(t, service, artifactID, replaceRun("and stands unselected", "and stands unselected still"))
+			outcome, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}}, editCostActor, nil)
+			if err != nil {
+				return fmt.Errorf("operation 1: %w", err)
+			}
+			if !outcome.Changed {
+				t.Error("the second operation changed nothing, want it taken")
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("the two-operation write answered %v, want it committed", err)
+		}
+	})
+	t.Run("two replaces at occurrence 0 on two paragraphs", func(t *testing.T) {
+		t.Parallel()
+		service, artifactID := editCostRoom(t, "First paragraph holds X here.\n\nSecond paragraph holds X too.\n")
+		before := editCostText(t, service, artifactID)
+		batch := []model.EditOp{
+			{Op: "replace", Find: "X", With: "Y", Occurrence: occurrence(0)},
+			{Op: "replace", Find: "X", With: "Z", Occurrence: occurrence(0)},
+		}
+		want, wantErr := editCostAnswer(t, before, batch...)
+		if wantErr != nil {
+			t.Fatalf("this tree's own operations refused the batch: %v", wantErr)
+		}
+		if _, err := editCostApply(service, artifactID, batch, nil); err != nil {
+			t.Fatalf("the batch answered %v, want it taken", err)
+		}
+		editCostStoredTextIs(t, service, artifactID, want)
+	})
+}

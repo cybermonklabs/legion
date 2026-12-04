@@ -109,7 +109,7 @@ func blockIndexAt(t *testing.T, database *store.Store, artifactID string) *int {
 
 // reconcileBlockIndex runs one tick of a loop that has found no document live ahead before,
 // from cursor over the owed documents and from the start for every other of the tick's reads.
-func reconcileBlockIndex(t *testing.T, service *Service, cursor string) BlockIndexTick {
+func reconcileBlockIndex(t testing.TB, service *Service, cursor string) BlockIndexTick {
 	t.Helper()
 	tick, err := service.ReconcileBlockIndex(context.Background(), BlockIndexCursors{Documents: cursor}, liveAheadDocuments{})
 	if err != nil {

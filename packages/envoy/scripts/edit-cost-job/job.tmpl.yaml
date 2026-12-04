@@ -1,0 +1,147 @@
+# dispatch://INFRA-7453: the edit-cost measurement of the plan's section 10, copied in shape from
+# dispatch://INFRA-6302/artifact/measurement-job-md. It runs this issue's tests and benchmarks in
+# the pull request's base tree and in its head tree, beside CI's Postgres with CI's own settings,
+# and judges what they left with scripts/edit-cost-job/verdict.
+#
+# The container runs scripts/edit-cost-job/job.sh of the head tree, which fetches each tree from
+# the public repository by SHA (no credential), copies the head's added test files and fixtures
+# onto the base tree, runs the mode's commands in both trees and writes each output, as each run
+# ends, to gs://theorem-build-io/out/legion/infra7453-SHORTVALUE/<pod>/ with the pod's own
+# metadata-server token. No token of any kind is in this Job or in its namespace.
+#
+# The placeholders this template carries, which `job.sh render <mode> <base> <head>` fills:
+# SESSIONVALUE (the submitting session's OMP_SESSION_ID), MODEVALUE (baseline or acceptance),
+# BASEVALUE and HEADVALUE (the two 40-character SHAs), SHORTVALUE (the head's first twelve
+# characters) and TAGSVALUE (the build tags each `go test` takes, empty unless TAGS is set).
+#
+#   OMP_SESSION_ID=$OMP_SESSION_ID packages/envoy/scripts/edit-cost-job/job.sh render \
+#     acceptance <base sha> <head sha> > /tmp/edit-cost.yaml
+#   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f /tmp/edit-cost.yaml
+#   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create -f /tmp/edit-cost.yaml
+#
+# The Job is created on the MultiKueue manager, never on a worker cluster, and the manager's
+# build-queue writes its queue label (agent-infra legion/references/heavy-work.md, "Run a Job in
+# builds").
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: legion-infra7453-edit-cost-
+  namespace: builds
+  labels:
+    owner: legion-infra-7453
+    theorem.dev/omp-session: &omp-session "SESSIONVALUE"
+  annotations:
+    theorem.dev/omp-session-title: &omp-session-title "INFRA-7453: the agent edit cost measurement, MODEVALUE"
+    # one pod of 6 vCPU and 20 GiB for up to 10 h, on demand: about 60 vCPU-h and 200 GiB-h.
+    theorem.dev/cost-usd: "3.40"
+    theorem.dev/expected-cpu-hours: "60"
+    theorem.dev/expected-memory-gib-hours: "200"
+spec:
+  backoffLimit: 0
+  podReplacementPolicy: Failed
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: 36000
+  template:
+    metadata:
+      labels:
+        theorem.dev/kind: legion-infra7453-edit-cost
+        theorem.dev/omp-session: *omp-session
+        theorem.dev/cpu-qos: "guaranteed" # a timed run: build-cpu-burst would lower the CPU request below the limit
+        theorem.dev/restartable: "true"
+      annotations:
+        theorem.dev/omp-session-title: *omp-session-title
+        size.theorem.dev/source: placeholder
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      activeDeadlineSeconds: 36000
+      terminationGracePeriodSeconds: 25
+      nodeSelector:
+        # No gVisor, since the measurement is of the server's own allocation; on demand, since the
+        # run cannot resume and lasts hours, and a Spot reclaim ended the first baseline run.
+        cloud.google.com/compute-class: build-nosandbox
+      volumes:
+        - name: shm
+          emptyDir: { medium: Memory, sizeLimit: 1Gi } # CI's service runs with --shm-size=1g
+      initContainers:
+        - name: postgres
+          restartPolicy: Always
+          image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 # CI's Postgres: the copy of pgvector/pgvector (.github/ci-images.yaml)
+          # CI's command line, setting for setting (.github/scripts/postgres-service-settings.sh,
+          # which every Postgres service's `command:` is held to, and the envoy-go legs' service in
+          # .github/workflows/ci-job-envoy-go.yaml). max_connections is
+          # testlimits.ServerConnections (1012) plus Postgres's superuser reserve of 3, which
+          # cmd/dispatch's tests hold the server they meet to (cmd/dispatch/connection_ceiling_test.go).
+          args:
+            [
+              "postgres",
+              "-c",
+              "fsync=off",
+              "-c",
+              "full_page_writes=off",
+              "-c",
+              "synchronous_commit=off",
+              "-c",
+              "max_connections=1015",
+              "-c",
+              "max_prepared_transactions=10",
+            ]
+          env:
+            - { name: POSTGRES_PASSWORD, value: ci }
+          volumeMounts:
+            - { name: shm, mountPath: /dev/shm }
+          # request = limit: a timed run (theorem.dev/cpu-qos above).
+          resources:
+            requests: { cpu: "2", memory: 6Gi, ephemeral-storage: 6Gi }
+            limits: { cpu: "2", memory: 6Gi, ephemeral-storage: 6Gi }
+      containers:
+        - name: measure
+          # mirror.gcr.io/library/golang:1.27.3, go.mod's toolchain, read with
+          # `go run github.com/google/go-containerregistry/cmd/crane@latest digest mirror.gcr.io/library/golang:1.27.3`.
+          image: mirror.gcr.io/library/golang@sha256:e519d3b0a5b285e5aa53ab9eef02bc6bbb9cb04608389b743a136a9ce75f0d1e
+          # The run is a non-root user's: nothing it does needs root, and the image's own /go is
+          # root's, so every path it writes is under /tmp.
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
+          env:
+            # Each substituted value is quoted: a commit SHA of digits alone is a number to YAML.
+            - { name: MODE, value: "MODEVALUE" }
+            - { name: BASE, value: "BASEVALUE" }
+            - { name: HEAD, value: "HEADVALUE" }
+            - { name: TAGS, value: "TAGSVALUE" }
+            - { name: POD, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
+            - { name: HOME, value: /tmp/home }
+            - { name: GOCACHE, value: /tmp/go-build }
+            - { name: GOMODCACHE, value: /tmp/go-mod }
+            - { name: GOPATH, value: /tmp/go }
+            - { name: GOTOOLCHAIN, value: local }
+            - { name: OUT, value: /tmp/out }
+            - { name: SRC, value: /tmp/src }
+            - { name: WORK, value: /tmp/work }
+            - {
+                name: DISPATCH_TEST_DATABASE_URL,
+                value: "postgres://postgres:ci@127.0.0.1:5432/postgres?sslmode=disable",
+              }
+            # The pod is discarded after the Job, so testcontainers' reaper has nothing to clean up.
+            - { name: TESTCONTAINERS_RYUK_DISABLED, value: "true" }
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              mkdir -p "$HOME" "$OUT" "$SRC" "$WORK" "$GOCACHE" "$GOMODCACHE" "$GOPATH"
+              # The head tree alone is fetched here, for the script; job.sh leaves a tree already
+              # at its SHA as it is and fetches the base itself.
+              git init -q "$SRC/head"
+              git -C "$SRC/head" remote add origin https://github.com/cybermonklabs/legion
+              git -C "$SRC/head" fetch -q --depth 1 origin "$HEAD"
+              git -C "$SRC/head" checkout -q FETCH_HEAD
+              exec bash "$SRC/head/packages/envoy/scripts/edit-cost-job/job.sh" run "$MODE" "$BASE" "$HEAD"
+          # request = limit: a timed run (theorem.dev/cpu-qos above); 4 CPUs as CI's runner has.
+          resources:
+            requests: { cpu: "4", memory: 14Gi, ephemeral-storage: 24Gi }
+            limits: { cpu: "4", memory: 14Gi, ephemeral-storage: 24Gi }

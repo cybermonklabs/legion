@@ -1,34 +1,43 @@
 package docs
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
 )
 
-// A live write's own updates are stored directly after the room state its fork was read at (its
-// read point), and the browser updates the room commits after that read and before it takes the
-// write are stored after the write's. The room's update observer measured each of
-// those against a room without the write, while its stored prefix holds the write, so each is
-// measured again, as it is stored, against a state that holds the write: the room's shadow. Nothing
-// waits for the write's publish to reach the room instead: the publish's apply can block on ygo's
-// full persistence channel while the room's worker, which drains that channel, would wait on it.
+// A live write's own updates are stored directly after the room state its one read of the
+// document found (its read point), and the browser updates the room commits after that read and
+// before it takes the write are stored after the write's. The room's update observer measured
+// each of those against a room without the write, while its stored prefix holds the write, so
+// each is measured again, as it is stored, against a state that holds the write: the room's
+// shadow. Nothing waits for the write's publish to reach the room instead: the publish's apply
+// can block on ygo's full persistence channel while the room's worker, which drains that
+// channel, would wait on it.
 
 // roomShadow is what a committed live write leaves its room (Ledger.commit, installShadowLocked):
-// its frozen fork, the room as the write's read found it with the write's own updates applied,
-// and the window of the room instance's commit positions whose classes are measured on it again.
-// A durable class of that instance with from < seq < until is provisional; until is 0, open, until
-// the drain that hands over the write's last published update sets it (reachShadow). Whoever
-// stores a provisional class - the room's worker, a settlement, the next write, each in seq order
-// inside flushThrough - applies it to doc and stores the class that render gives (measure).
+// the window of the room instance's commit positions whose classes are measured again on the
+// state the write was made on, and the write's prefix, which each measure rebuilds that state
+// from. A durable class of that instance with from < seq < until is provisional; until is 0,
+// open, until the drain that hands over the write's last published update sets it (reachShadow).
+// Whoever stores a provisional class - the room's worker, a settlement, the next write, each in
+// seq order inside flushThrough - stores the class measure gives it, and the write's own publish
+// measures every class of the window still unmeasured before it returns (measureWindow).
 //
 // cursor, load, from, until and repairs are guarded by the mu of the state holding the shadow
-// (roomState.shadow); doc and what follows it by the shadow's own mu, which is taken holding no
-// other lock: never under a state's mu or a room's deliver. A state holds one shadow, freed once no
-// provisional class is left (dropDrainedShadowLocked), when the write's publish ends without
-// reaching the instance (closeShadow), or when the room fails (failRoomLocked). A shadow freed
-// by either of the first two lets go of its document and measures nothing on it again (release).
+// (roomState.shadow); the write's prefix and what follows it by the shadow's own mu, which is
+// taken holding no other lock: never under a state's mu or a room's deliver. A state holds one
+// shadow, freed once no provisional class is left (dropDrainedShadowLocked), when the write's
+// publish ends without reaching the instance (closeShadow), or when the room fails
+// (failRoomLocked). A shadow freed by any of those, and one whose publish has measured its whole
+// window, lets go of the write's prefix and measures nothing again (release).
 type roomShadow struct {
 	// cursor names the room instance whose classes the shadow measures. A cold write
 	// (coldFork) whose room was still loading at its commit names the load instead, whose
@@ -45,27 +54,62 @@ type roomShadow struct {
 	// (logTo).
 	logger *slog.Logger
 
-	mu  sync.Mutex
-	doc *crdt.Doc
-	// markdown is doc's rendering, nil while doc does not render; rendered says it was taken.
-	// repaired is how many of repairs doc holds. released marks a shadow that has let go of its
-	// document (release), whose measures stand down.
-	markdown *string
-	rendered bool
-	repaired int
+	// service and room name the document whose stored rows a measure reads the write's prefix
+	// from, and count what that read cost (rebuilt). rebuild stands in for the read where a
+	// test gives the shadow a state of its own; nil reads the rows.
+	service *Service
+	room    string
+	rebuild func() (*crdt.Doc, error)
+
+	mu sync.Mutex
+	// released marks a shadow whose measures stand down and whose prefix is gone (release).
 	released bool
+	// The write's prefix, what a measure rebuilds the state the write was made on from, in
+	// proportion to the change and not to the document (rebuilt). prefix is the version the
+	// document stood at just before the write's first append, so the rows at or below it hold
+	// everything the write was made on - the room's updates through its read point, which the
+	// write's own flush stored ahead of its appends (Ledger.flushThrough) - and none of the
+	// write's own, whose replay as a remote update would drain a delete parked against it
+	// (fold.go). parked is what the room held parked at that read point, which those rows do
+	// not carry (liveWrite.parked), and updates are the write's own updates, applied over them
+	// as the base's fork held them, split at replayed, the write's last abandon rebuild
+	// (applyWriteUpdates). measured are the window's classes this shadow has been
+	// asked to measure, in seq order with the update each carried: the rows stop at the prefix
+	// and hold none of them, so each measure applies the ones before its own class itself.
+	prefix   persistence.Version
+	parked   []byte
+	updates  [][]byte
+	replayed int
+	measured []shadowRepair
 }
 
+// shadowRepair is one update the measures after it run on, at the commit position the room took
+// it: a repair the instance took inside the window (recordRepairLocked), or a window class this
+// shadow has been asked to measure (keepMeasuredLocked).
 type shadowRepair struct {
 	seq    uint64
 	update []byte
 }
 
-func (w *liveWrite) newShadow() *roomShadow {
-	if w.finished || len(w.updates) == 0 || w.fork == nil || (!w.cold && w.point.cursor == nil) {
+// newShadow is the shadow write leaves its room at its commit, and nil where it leaves none: a
+// write that appended nothing, and a warm write whose read point stands behind no room instance.
+// It keeps the write's prefix, which the measures of its window rebuild the write's state from
+// (roomShadow) and which the last of them lets go of (release). A write whose transaction
+// replaced the document's stored history keeps the empty prefix that rebuild left behind and the
+// updates from its seed on, as the write's own speculations take them (reseatRebuilt,
+// liveWrite.priors): the rows the seed replaced are gone from the store.
+func (w *liveWrite) newShadow(service *Service) *roomShadow {
+	if w.finished || len(w.updates) == 0 || (!w.cold && w.point.cursor == nil) {
 		return nil
 	}
-	w.shadow = &roomShadow{doc: w.fork, cursor: w.point.cursor, from: w.point.seq}
+	prefix, updates, replayed := w.versions[0]-1, w.updates, w.replayed
+	if w.rebuilt {
+		prefix, updates, replayed = 0, w.updates[w.rebuiltAt:], max(0, w.replayed-w.rebuiltAt)
+	}
+	w.shadow = &roomShadow{
+		cursor: w.point.cursor, from: w.point.seq, service: service, room: w.artifactID,
+		prefix: prefix, parked: w.parked, updates: updates, replayed: replayed,
+	}
 	return w.shadow
 }
 
@@ -75,13 +119,12 @@ func (w *liveWrite) newShadow() *roomShadow {
 // provisional classes the write stored ahead of its own (Ledger.flushThrough): each lies before the
 // earlier write's last published update, which the write's read held. A cold write's shadow names
 // the instance resident now, else the load under way; with neither, the room that loads next reads
-// the write from the store and needs none. A shadow it does not install lets go of its document,
-// so a cold write's fork is collected at releaseFork, before the publish. The
+// the write from the store and needs none. A shadow it does not install is marked released, so
+// it measures nothing, and nothing holds the write's prefix on it once the write ends. The
 // caller holds state.mu.
 func (s *Service) installShadowLocked(room string, state *roomState, shadow *roomShadow) {
 	if state.released || state.failed != nil {
-		// An uninstalled shadow is shared with no one, so its doc needs no sh.mu.
-		shadow.doc = nil
+		shadow.released = true
 		return
 	}
 	if shadow.cursor == nil {
@@ -91,7 +134,7 @@ func (s *Service) installShadowLocked(room string, state *roomState, shadow *roo
 			shadow.load = loading.(*roomLoad)
 		}
 		if shadow.cursor == nil && shadow.load == nil {
-			shadow.doc = nil
+			shadow.released = true
 			return
 		}
 	}
@@ -148,8 +191,8 @@ func (state *roomState) recordRepairLocked(class documentUpdateClass) {
 }
 
 // dropDrainedShadowLocked frees state's shadow once its window is closed and no provisional class
-// is left unstored, and returns the shadow it dropped, for the caller to let go of its document
-// once it holds no state lock (release). The caller holds state.mu.
+// is left unstored, and returns the shadow it dropped, for the caller to let go of the write's
+// prefix once it holds no state lock (release). The caller holds state.mu.
 func (state *roomState) dropDrainedShadowLocked() *roomShadow {
 	window := state.shadowWindowLocked()
 	if window.shadow == nil || window.until == 0 {
@@ -164,25 +207,32 @@ func (state *roomState) dropDrainedShadowLocked() *roomShadow {
 	return window.shadow
 }
 
-// release lets go of a dropped shadow's document and its rendering: the fork the write that left
-// the shadow was made on. It marks the shadow released, which is what a measure still to run on
-// it answers by (measure): a flush copies the room's window under the state's mu and measures its
-// classes after it has let that lock go (Service.flushThrough, storedClasses), so a drop can land
-// between the two, and a class measured on a document that is gone would render nothing and count
-// as a content change. Dropped, a shadow is reachable only through the origin of the room
-// transaction that applied the write's last update (liveWriteOrigin.shadow), and ygo keeps the
-// last subscription an update observer unsubscribes in the backing array of the room document's
-// observer slice (crdt.Doc.OnUpdate, which shifts the slice down over the removed entry) - so the
-// publish's own capturing observer (applyCaptured) left the room holding the whole fork, a second
-// copy of a heavy document for a write that has long since answered (liveWrite.releaseFork says
-// why that matters), until the next publish took that slot. The caller holds no state lock: a
-// shadow's mu is taken holding no other (roomShadow). A nil shadow releases nothing.
+// release ends a shadow's measures and lets go of the write's prefix: the version its rows are
+// read through, the read point's parked bytes, the write's own updates and the window's measured
+// classes, which together are the bytes the shadow holds between its measures (roomShadow). It
+// marks the shadow released, which is what a measure still to run on it answers by (measure): a
+// flush copies the room's window under the state's mu and measures its classes after it has let
+// that lock go (Service.flushThrough, storedClasses), so a drop can land between the two, and a
+// measure with no prefix left to rebuild from stores the class its room's observer recorded.
+//
+// Every shadow is released: by the drop that frees it (dropDrainedShadowLocked, closeShadow,
+// failRoomLocked), and otherwise by the publish once it has measured the whole window
+// (measureWindow), since no class enters a closed window and the prefix would otherwise stay
+// resident until the room stored the last of them. Dropped, a shadow is reachable only through
+// the origin of the room transaction that applied the write's last update (liveWriteOrigin.shadow),
+// and ygo keeps the last subscription an update observer unsubscribes in the backing array of the
+// room document's observer slice (crdt.Doc.OnUpdate, which shifts the slice down over the removed
+// entry), so what a shadow holds outlives the write that left it by a publish or two.
+//
+// The caller holds no state lock: a shadow's mu is taken holding no other (roomShadow). A nil
+// shadow releases nothing, and releasing one twice is releasing it once.
 func (sh *roomShadow) release() {
 	if sh == nil {
 		return
 	}
 	sh.mu.Lock()
-	sh.doc, sh.markdown, sh.released = nil, nil, true
+	sh.released = true
+	sh.prefix, sh.parked, sh.updates, sh.measured = 0, nil, nil, nil
 	sh.mu.Unlock()
 }
 
@@ -230,6 +280,52 @@ func (s *Service) closeShadow(write *liveWrite) {
 	dropped.release()
 }
 
+// measureWindow measures every class of write's shadow window not measured yet, in seq order,
+// once the publish has reached the room and before it returns (publishLiveWrite): the drain of
+// the write's last published update closed the window (reachShadow), so no class enters it after
+// this, and each measure is kept on its class for whichever flush stores it (measure). It is the
+// last measure the write's prefix is read for - a flush that came first measured its own classes
+// as it stored them - so the shadow lets go of the prefix here (release). A window the publish
+// never closed is left to closeShadow, which drops the shadow: its room took nothing of the
+// write, so nothing it committed was classified without it.
+//
+// It reads the room's queue under the state's mu and measures with that lock let go, as a flush
+// does (flushRun), and runs the hook a test drops the shadow in between the two
+// (Service.beforeFlushMeasure).
+func (s *Service) measureWindow(write *liveWrite) {
+	shadow := write.shadow
+	if shadow == nil {
+		return
+	}
+	state := s.lockExistingState(write.artifactID)
+	if state == nil {
+		return
+	}
+	window := state.shadowWindowLocked()
+	measuring := window.shadow == shadow && window.until != 0
+	var taking []*queuedClass
+	if measuring {
+		// The queue is in the order the room's observer recorded it, which is seq order for
+		// each instance, and provisional takes this instance's classes alone.
+		for _, class := range state.updateClasses {
+			if class.durable && !class.stored.Load() && window.provisional(class.cursor, class.seq) {
+				taking = append(taking, class)
+			}
+		}
+	}
+	s.unlockState(write.artifactID, state)
+	if !measuring {
+		return
+	}
+	if len(taking) > 0 && s.beforeFlushMeasure != nil {
+		s.beforeFlushMeasure(write.artifactID)
+	}
+	for _, class := range taking {
+		shadow.measure(write.artifactID, class, window.repairs)
+	}
+	shadow.release()
+}
+
 // storedClass is the class a flushed update is stored with, and the credit its append takes
 // (UpdateCredit.take).
 type storedClass struct {
@@ -241,7 +337,8 @@ type storedClass struct {
 // observer recorded, or for a provisional class the one window's shadow measures. A class measured
 // again from a change to none writes no author, though its in-flight credit still lands with it
 // (markStored); one measured from none to a change writes the authors the room recorded for it
-// (documentUpdateClass.roomCredit). Every measure runs here, before the flush's first append.
+// (documentUpdateClass.roomCredit). Every measure a flush makes runs here, before its first
+// append; the publish measures whatever is left of the window (measureWindow).
 func storedClasses(room string, window shadowWindow, classes []*queuedClass) []storedClass {
 	stored := make([]storedClass, len(classes))
 	for index, class := range classes {
@@ -260,65 +357,226 @@ func storedClasses(room string, window shadowWindow, classes []*queuedClass) []s
 	return stored
 }
 
-// measure applies class's update to the shadow, after the repairs before it, and reports whether
-// it changed the rendered markdown: true when either side does not render, the measure the room's
-// commit note uses (roomRendering.note). A class is measured once: a flush that rolled back leaves
-// its measure for the next, since the shadow holds the update already.
+// measure reports whether class's update changed the document's rendered markdown, the measure
+// the room's commit note uses (roomRendering.note): true when either side does not render. A
+// class is measured once, and the measure is kept on the class, so a flush that rolled back
+// leaves it for the next.
 //
-// A shadow released since the flush copied the room's window (release) has no document left to
-// measure on, so the class stands as its room's observer recorded it - what a flush that starts
-// after the drop stores, since it finds no shadow at all (storedClasses). A class measured
-// before the release keeps the measure it was given: that one was made on the write's fork.
+// The shadow holds no document between measures (roomShadow): each measure rebuilds the state
+// the write was made on from the write's prefix (rebuilt), applies the window's repairs and the
+// window's classes before the measured one, in commit order, and renders the markdown before
+// and after the measured class. The rebuilt document is dropped as the measure returns, so the
+// shadow holds a document only while it is measuring, and only where a browser committed inside
+// the window.
+//
+// Three cases leave the class as its room's observer recorded it, each counted by its cause
+// (ShadowMeasureCausesForTest). A shadow released since the flush copied the room's window
+// (release) measures nothing, which is what a flush that starts after the drop stores, since it
+// finds no shadow at all (storedClasses). A rebuild whose rows a compaction folded away has no
+// state left to measure on anywhere (errPrefixFolded). And a rebuild that fails otherwise is
+// logged with its error.
 func (sh *roomShadow) measure(room string, class *queuedClass, repairs []shadowRepair) bool {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	if class.shadowed {
 		return class.shadowChanged
 	}
+	// Kept before the measure runs, so a class the measures after it stand on is theirs
+	// whether or not this one reaches an answer of its own.
+	sh.keepMeasuredLocked(class)
 	if sh.released {
-		return class.contentChanged
+		return sh.departed(class, shadowCauseReleased)
 	}
-	if !sh.rendered {
-		sh.rendered = true
-		sh.renderLocked()
+	doc, err := sh.rebuilt(room)
+	switch {
+	case errors.Is(err, errPrefixFolded):
+		logTo(sh.logger).Info("dispatch: a compaction folded the rows a live write's shadow measures a room update on; the update keeps the class its room recorded",
+			"room", room, "prefix", int64(sh.prefix), "seq", class.seq)
+		return sh.departed(class, shadowCausePrefixFolded)
+	case err != nil:
+		logTo(sh.logger).Error("dispatch: rebuild a live write's state to measure a room update on it; the update keeps the class its room recorded",
+			"room", room, "error", err)
+		return sh.departed(class, shadowCauseRebuildFailed)
 	}
-	if sh.repaired < len(repairs) && repairs[sh.repaired].seq < class.seq {
-		for sh.repaired < len(repairs) && repairs[sh.repaired].seq < class.seq {
-			sh.applyLocked(room, repairs[sh.repaired].update)
-			sh.repaired++
+	// The window's repairs and the classes before the measured one, in commit order: both runs
+	// are in seq order, so one walk of the two takes them as the room took them, and the
+	// measured class, which keepMeasuredLocked has already put among them, ends it.
+	applied := true
+	for repairAt, measuredAt := 0, 0; repairAt < len(repairs) || measuredAt < len(sh.measured); {
+		var next shadowRepair
+		if repairAt < len(repairs) && (measuredAt == len(sh.measured) || repairs[repairAt].seq <= sh.measured[measuredAt].seq) {
+			next, repairAt = repairs[repairAt], repairAt+1
+		} else {
+			next, measuredAt = sh.measured[measuredAt], measuredAt+1
 		}
-		sh.renderLocked()
+		if next.seq >= class.seq {
+			break
+		}
+		applied = applied && applyToShadow(sh.logger, room, doc, next.update)
 	}
-	before := sh.markdown
-	sh.applyLocked(room, class.update)
-	sh.renderLocked()
-	changed := before == nil || sh.markdown == nil || *before != *sh.markdown
+	was := shadowMarkdown(doc, applied)
+	applied = applied && applyToShadow(sh.logger, room, doc, class.update)
+	now := shadowMarkdown(doc, applied)
+	changed := was == nil || now == nil || *was != *now
 	class.shadowed, class.shadowChanged = true, changed
 	return changed
 }
 
-// applyLocked applies update to the shadow's document. One that does not apply leaves the shadow
-// no document, so every later class it measures counts as a change. The caller holds sh.mu.
-func (sh *roomShadow) applyLocked(room string, update []byte) {
-	if sh.doc == nil {
+// keepMeasuredLocked keeps class among the window's classes this shadow has been asked to
+// measure, in seq order with the update it carried: the rows a rebuild reads stop at the write's
+// prefix and hold no class of the window, so each measure applies the ones before its own class
+// itself. A class kept already - one whose flush rolled back and which another flush measures
+// again - is kept once, and a repair, which is no durable class of its own, is kept nowhere but
+// among the window's repairs, where the room recorded it (recordRepairLocked). The caller holds
+// sh.mu.
+func (sh *roomShadow) keepMeasuredLocked(class *queuedClass) {
+	if !class.durable {
 		return
 	}
-	if err := crdt.ApplyUpdateV1(sh.doc, update, nil); err != nil {
-		logTo(sh.logger).Error("dispatch: apply a room update to a live write's shadow; later updates it measures count as content changes", "room", room, "error", err)
-		sh.doc = nil
+	at := len(sh.measured)
+	for at > 0 && sh.measured[at-1].seq > class.seq {
+		at--
+	}
+	if at > 0 && sh.measured[at-1].seq == class.seq {
+		return
+	}
+	sh.measured = slices.Insert(sh.measured, at, shadowRepair{seq: class.seq, update: class.update})
+}
+
+// departed is the class its room's observer recorded, which a measure that could not measure
+// takes, counted on the service under the cause it took that path for
+// (ShadowMeasureCausesForTest). A shadow with no service of its own, which only a test builds,
+// counts nothing. The caller holds sh.mu.
+func (sh *roomShadow) departed(class *queuedClass, cause string) bool {
+	if sh.service != nil {
+		sh.service.shadowMeasures.took(cause)
+	}
+	return class.contentChanged
+}
+
+// errPrefixFolded says a compaction folded the rows a measure rebuilds the write's state from:
+// the document's oldest standing row lies above the write's prefix, so no stored row is at or
+// below it and that state is nowhere left to read. The measure then takes the class its room's
+// observer recorded (measure). Compaction folds no row younger than its tail (compactTail,
+// foldPointSQL) and the write's rows are stamped at its commit (Ledger.stampAppendedRows), so a
+// window whose measures end at the publish meets this only where the publish is held past the
+// tail, or where a build sharing the database folds by an older rule.
+var errPrefixFolded = errors.New("a compaction folded the rows below a live write's prefix")
+
+// rebuilt is the state the write that left this shadow was made on, built for one measure and
+// dropped with it: the document's stored rows through the write's prefix (MaterializeAt), which
+// hold everything the write was made on and none of its own rows, decoded as a room's load
+// decodes them (buildFork); then what the room held parked at the write's read point
+// (liveWrite.parked); then the write's own updates, applied as the state the write stands on
+// holds them, the boundary of its last abandon rebuild included (applyWriteUpdates), which is
+// how the write's own stored state applies them too: a delete the room parked against the text
+// one of its local operations inserts stayed parked in the base's fork, and one its abandon
+// rebuild replayed did not.
+// It is counted as one decode of a stored history, tagged shadow (the recorder's `loaded`). The
+// caller holds sh.mu.
+func (sh *roomShadow) rebuilt(room string) (*crdt.Doc, error) {
+	if sh.rebuild != nil {
+		return sh.rebuild()
+	}
+	if sh.service == nil {
+		return nil, fmt.Errorf("the shadow of %s knows no service to read the document's rows with", room)
+	}
+	stored, err := sh.service.persistence.MaterializeAt(context.Background(), sh.room, sh.prefix)
+	if err != nil {
+		return nil, fmt.Errorf("read the document's rows through version %d for a live write's shadow: %w", int64(sh.prefix), err)
+	}
+	// A prefix the document had rows at that answers no state at all is one a compaction folded
+	// away: every standing row lies above it.
+	if sh.prefix > 0 && len(stored) == 0 {
+		return nil, errPrefixFolded
+	}
+	sh.service.blockWork().loadedState(blockWorkShadowState)
+	doc, err := buildFork(crdt.NewClientID(), stored)
+	if err != nil {
+		return nil, fmt.Errorf("decode the document's rows for a live write's shadow: %w", err)
+	}
+	if len(sh.parked) > 0 {
+		if err := crdt.ApplyUpdateV1(doc, sh.parked, nil); err != nil {
+			return nil, fmt.Errorf("apply the read point's parked work to a live write's shadow: %w", err)
+		}
+	}
+	if err := applyWriteUpdates(doc, sh.updates, sh.replayed); err != nil {
+		return nil, fmt.Errorf("rebuild a live write's state for its shadow: %w", err)
+	}
+	return doc, nil
+}
+
+// blockWorkShadowState tags the decode a shadow's measure makes of the document's rows
+// (roomShadow.rebuilt), which the recorder holds in `loaded`.
+const blockWorkShadowState = "shadow"
+
+// The causes a measure stores a window class as its room's observer recorded it for
+// (roomShadow.departed), which ShadowMeasureCausesForTest counts by name.
+const (
+	// shadowCausePrefixFolded: a compaction folded the rows the write's prefix is read from
+	// (errPrefixFolded).
+	shadowCausePrefixFolded = "prefix folded"
+	// shadowCauseRebuildFailed: the rebuild of the write's state failed for another reason.
+	shadowCauseRebuildFailed = "rebuild failed"
+	// shadowCauseReleased: the shadow was released before the measure ran (release).
+	shadowCauseReleased = "shadow released"
+)
+
+// shadowMeasureCounts is how many window classes a service's measures stored as their rooms'
+// observers recorded them, one counter for each cause they took that path for. A person reads
+// them through ShadowMeasureCausesForTest.
+type shadowMeasureCounts struct {
+	prefixFolded  atomic.Uint64
+	rebuildFailed atomic.Uint64
+	released      atomic.Uint64
+}
+
+// took counts one window class stored through the departure path for cause.
+func (c *shadowMeasureCounts) took(cause string) {
+	switch cause {
+	case shadowCausePrefixFolded:
+		c.prefixFolded.Add(1)
+	case shadowCauseRebuildFailed:
+		c.rebuildFailed.Add(1)
+	case shadowCauseReleased:
+		c.released.Add(1)
 	}
 }
 
-// renderLocked takes the shadow's rendering. A shadow holding no document renders none. The
-// caller holds sh.mu.
-func (sh *roomShadow) renderLocked() {
-	sh.markdown = nil
-	if sh.doc == nil {
-		return
+// byCause is how many window classes each cause stored, leaving out every cause no measure took.
+func (c *shadowMeasureCounts) byCause() map[string]uint64 {
+	counts := map[string]uint64{}
+	count := func(cause string, took uint64) {
+		if took > 0 {
+			counts[cause] = took
+		}
 	}
-	markdown, err := renderFragmentMarkdown(sh.doc.GetXmlFragment(fragmentName))
+	count(shadowCausePrefixFolded, c.prefixFolded.Load())
+	count(shadowCauseRebuildFailed, c.rebuildFailed.Load())
+	count(shadowCauseReleased, c.released.Load())
+	return counts
+}
+
+// applyToShadow applies update to a measure's rebuilt document and reports whether it took. One
+// that does not apply leaves the measure unable to say what the update changed, so every reading
+// after it counts as a content change.
+func applyToShadow(logger *slog.Logger, room string, doc *crdt.Doc, update []byte) bool {
+	if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
+		logTo(logger).Error("dispatch: apply a room update to a live write's shadow; later updates it measures count as content changes", "room", room, "error", err)
+		return false
+	}
+	return true
+}
+
+// shadowMarkdown is the rendering of a measure's document, and nil where the applies before it
+// failed or the document does not render.
+func shadowMarkdown(doc *crdt.Doc, applied bool) *string {
+	if !applied {
+		return nil
+	}
+	markdown, err := renderFragmentMarkdown(doc.GetXmlFragment(fragmentName))
 	if err != nil {
-		return
+		return nil
 	}
-	sh.markdown = &markdown
+	return &markdown
 }

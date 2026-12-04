@@ -309,7 +309,8 @@ func (f *QuoteFinder) prepare() error {
 	}
 	if !f.prepared {
 		f.prepared = true
-		if !f.valid {
+		f.err = wholeDocumentStandIn(f.doc, "a quote finder")
+		if f.err == nil && !f.valid {
 			f.err = f.doc.Validate()
 		}
 		if f.err == nil {
@@ -427,6 +428,9 @@ func (d ValidDocument) FindHeading(title string, occurrence *int) (Range, error)
 }
 
 func findHeading(doc *Node, title string, occurrence *int) (Range, error) {
+	if err := wholeDocumentStandIn(doc, "FindHeading"); err != nil {
+		return Range{}, err
+	}
 	var matches []Candidate
 	pos := 0
 	for _, child := range doc.Children {

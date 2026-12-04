@@ -237,7 +237,7 @@ func TestAShadowMeasuresTheClassesInItsWindowAndCreditsWhatItMeasures(t *testing
 	fork := base.Clone(documentCopyOptions(maxUpdateItems)...)
 	_, added := peerEdit(t, base, appendBlocks(t, "Second.\n"))
 	instance, other := &roomCursor{}, &roomCursor{}
-	shadow := &roomShadow{doc: fork, cursor: instance, from: 1}
+	shadow := &roomShadow{rebuild: func() (*crdt.Doc, error) { return fork.Clone(documentCopyOptions(maxUpdateItems)...), nil }, cursor: instance, from: 1}
 	inflight, recorded, otherInflight := &UpdateCredit{}, &UpdateCredit{}, &UpdateCredit{}
 	class := func(seq uint64, cursor *roomCursor, changed bool, credit, roomCredit *UpdateCredit) *queuedClass {
 		return &queuedClass{documentUpdateClass: documentUpdateClass{

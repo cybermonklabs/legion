@@ -2,7 +2,6 @@ package pmdoc
 
 import (
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 
@@ -107,14 +106,17 @@ func TaskItemAt(doc *Node, position int) bool {
 	return taskItemPathAt(doc, position) != nil
 }
 
+// SetTaskChecked returns a copy of doc with the box of the task item whose text begins at position
+// set to checked. It copies the path to that item and shares every node off it with doc, as an
+// operation on a document does (pathCopy): doc is left as it was, and a block of a sparse document
+// no edit read stays the stand-in it is.
 func SetTaskChecked(doc *Node, position int, checked bool) (*Node, error) {
 	path := taskItemPathAt(doc, position)
 	if path == nil {
 		return nil, fmt.Errorf("%w: task item at position %d", ErrTargetNotFound, position)
 	}
-	out := cloneNode(doc)
-	item := nodeAtPath(out, path)
-	item.Attrs = maps.Clone(item.Attrs)
+	// The path copy gave the item its own attributes, as it gave every node it copied.
+	out, item := pathCopy(doc, path)
 	item.Attrs["checked"] = checked
 	if err := out.Validate(); err != nil {
 		return nil, err

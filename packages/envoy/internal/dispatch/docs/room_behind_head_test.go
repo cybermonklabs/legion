@@ -1557,10 +1557,11 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 			}
 			write := joinedLiveWrite(ctx, artifactID)
 			cold = write.cold
-			tree, err := treeOf(write.fork)
+			valid, err := service.readWriteState(ctx, write)
 			if err != nil {
 				return err
 			}
+			tree := valid.Node()
 			forked, err = documentMarkdown(tree)
 			return err
 		})

@@ -1,0 +1,149 @@
+package docs
+
+// The kinds of commit a later operation of a live write saw (dispatch://INFRA-7453, section 6,
+// "A later operation of the same write"): where the room has committed since the write's read
+// point, the operation runs on the write's stored state, and the kind of each commit it saw is
+// counted apart (liveWriteStoredStatePaths). This holds the parked kind, the one no change of
+// the document shows: a browser update the room takes and parks between two operations of one
+// write, which the plan names as its own kind because the parked work, not the text, is what
+// sends the operation down that path.
+//
+// It is a head-only test: the counters are the head's, and the base has no stored-state path to
+// count. It runs on the fixture of read_point_test.go's parked-commit rows.
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	"github.com/reearth/ygo/crdt"
+)
+
+// TestACommitThatOnlyParksIsCountedAsParked holds the stored-state path's counters to the kind
+// of the commit that sent the write there: a commit that integrates nothing of the browser's
+// update and parks all of it is counted parked and under no other kind, and one that records a
+// margin entry while it parks is counted parked too, since parking takes precedence.
+func TestACommitThatOnlyParksIsCountedAsParked(t *testing.T) {
+	t.Parallel()
+	for _, margin := range []bool{false, true} {
+		name := "a commit that only parks"
+		if margin {
+			name = "a commit that changes the margin and parks"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := readPointWarmService(t, readPointProse)
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				_, err := service.MarkQuote(ctx, artifactID, MarkSpec{
+					Kind: MarkComment, ID: "00000000-0000-4000-8000-000000000031", By: readPointAlice,
+				}, "Delta paragraph holds", nil)
+				return err
+			}); err != nil {
+				t.Fatalf("anchor the comment the margin commit records: %v", err)
+			}
+
+			room := service.srv.GetDoc(artifactID)
+			// The browser's two updates: the dependency the test holds back, an edit of
+			// paragraph C, and the one that waits on it, an edit of paragraph D. The room can
+			// integrate none of the second until the first arrives, so it parks all of it.
+			browser := newDocumentCopy()
+			if err := crdt.ApplyUpdateV1(browser, crdt.EncodeStateAsUpdateV1(room, nil), nil); err != nil {
+				t.Fatalf("sync the browser from the room: %v", err)
+			}
+			readPointTypeInto(t, browser, service, artifactID, "Charlie paragraph holds", "[the browser's first words] ")
+			held := browser.StateVector()
+			readPointTypeInto(t, browser, service, artifactID, "Delta paragraph holds", "[the browser's parked words] ")
+			waits := crdt.EncodeStateAsUpdateV1(browser, held)
+			if margin {
+				// A margin record the room takes in the same commit: one client's structs
+				// integrate while another's wait (interleaved_peers_test.go).
+				marginPeer := newDocumentCopy()
+				if err := crdt.ApplyUpdateV1(marginPeer, crdt.EncodeStateAsUpdateV1(room, nil), nil); err != nil {
+					t.Fatalf("sync the margin writer from the room: %v", err)
+				}
+				at := marginPeer.StateVector()
+				transactEdit(t, marginPeer, "the browser's margin record", setMarginRecord(
+					"00000000-0000-4000-8000-000000000031", map[string]any{"kind": "comment", "by": "user:alice", "text": "the browser's note"}))
+				merged, err := crdt.MergeUpdatesV1(crdt.EncodeStateAsUpdateV1(marginPeer, at), waits)
+				if err != nil {
+					t.Fatalf("merge the margin record with the parked edit: %v", err)
+				}
+				waits = merged
+			}
+
+			before := liveWritePathCounts(service)
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				if err := readPointApply(ctx, service, artifactID,
+					readPointReplaceOp("Alpha paragraph holds", "Alpha paragraph now holds")...); err != nil {
+					return fmt.Errorf("the first operation: %w", err)
+				}
+				// The commit that parks arrives between the two operations.
+				if err := crdt.ApplyUpdateV1(room, waits, "peer"); err != nil {
+					return fmt.Errorf("send the room the browser's update: %w", err)
+				}
+				if pending := room.PendingStats(); pending.Items == 0 {
+					t.Fatal("the room parked nothing of the browser's update, so no parked edit stands between the operations")
+				}
+				if err := readPointApply(ctx, service, artifactID,
+					readPointReplaceOp("Bravo paragraph holds", "Bravo paragraph now holds")...); err != nil {
+					return fmt.Errorf("the second operation: %w", err)
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("the write beside the parked commit: %v (counts %+v)", err, liveWritePathCounts(service).minus(before))
+			}
+
+			counts := liveWritePathCounts(service).minus(before)
+			if counts.parked != 1 {
+				t.Errorf("the write's later operation counted %d parked commits, want one: the commit between the two operations parked the browser's update (%+v)", counts.parked, counts)
+			}
+			if counts.changedFragment != 0 {
+				t.Errorf("the write's later operation counted %d commits that changed the fragment, want none: a commit that parks is counted parked (%+v)", counts.changedFragment, counts)
+			}
+			if counts.marginOnly != 0 {
+				t.Errorf("the write's later operation counted %d commits that changed only the margin, want none: a commit that parks is counted parked (%+v)", counts.marginOnly, counts)
+			}
+		})
+	}
+}
+
+// liveWritePaths is a reading of the service's stored-state path counters
+// (liveWriteStoredStatePaths).
+type liveWritePaths struct {
+	parked          uint64
+	changedFragment uint64
+	marginOnly      uint64
+	// The releases a later operation met, which a row naming an unexpected 503 reports.
+	noRegistration   uint64
+	unknownCommit    uint64
+	touchedBlock     uint64
+	fragmentChildren uint64
+}
+
+// minus is the counts this reading holds beyond earlier.
+func (p liveWritePaths) minus(earlier liveWritePaths) liveWritePaths {
+	return liveWritePaths{
+		parked:          p.parked - earlier.parked,
+		changedFragment: p.changedFragment - earlier.changedFragment,
+		marginOnly:      p.marginOnly - earlier.marginOnly,
+
+		noRegistration:   p.noRegistration - earlier.noRegistration,
+		unknownCommit:    p.unknownCommit - earlier.unknownCommit,
+		touchedBlock:     p.touchedBlock - earlier.touchedBlock,
+		fragmentChildren: p.fragmentChildren - earlier.fragmentChildren,
+	}
+}
+
+// liveWritePathCounts is the service's stored-state path counters as they stand.
+func liveWritePathCounts(service *Service) liveWritePaths {
+	return liveWritePaths{
+		parked:          service.liveWrites.storedStateParked.Load(),
+		changedFragment: service.liveWrites.storedStateChangedFragment.Load(),
+		marginOnly:      service.liveWrites.storedStateMarginOnly.Load(),
+
+		noRegistration:   service.liveWrites.releasedNoRegistration.Load(),
+		unknownCommit:    service.liveWrites.releasedUnknownCommit.Load(),
+		touchedBlock:     service.liveWrites.releasedTouchedBlock.Load(),
+		fragmentChildren: service.liveWrites.releasedFragmentChildren.Load(),
+	}
+}

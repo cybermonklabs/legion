@@ -296,13 +296,13 @@ func TestACaptureNeverReusesARenderingTheForkHasMovedPast(t *testing.T) {
 			}
 			if tree == write.tree {
 				reused++
-				fresh, err := treeOf(write.fork)
+				valid, err := service.readWriteState(joinedCtx, write)
 				if err != nil {
-					t.Fatalf("round %d: read the fork: %v", round, err)
+					t.Fatalf("round %d: read the write's state: %v", round, err)
 				}
-				freshMarkdown, err := renderTree(fresh)
+				freshMarkdown, err := renderTree(valid.Node())
 				if err != nil {
-					t.Fatalf("round %d: render the fork: %v", round, err)
+					t.Fatalf("round %d: render the write's state: %v", round, err)
 				}
 				if freshMarkdown != markdown {
 					stale++

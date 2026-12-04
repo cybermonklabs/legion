@@ -848,7 +848,7 @@ func TestABlockThatStoodInsideAListItemTakesTheNewVersionAtTheTopLevel(t *testin
 func TestInnermostBlocksPicksTheTightestRangeHoldingEachStart(t *testing.T) {
 	t.Parallel()
 	blocks := []model.ArtifactBlock{{ID: "a", From: 0, To: 100}, {ID: "b", From: 10, To: 20}, {ID: "c", From: 30, To: 40}, {ID: "d", From: 120, To: 130}}
-	got := innermostBlocks(blocks, []int{5, 15, 20, 25, 35, 50, 110, 125, 200})
+	got := innermostBlocks(everyBlock(blocks), []int{5, 15, 20, 25, 35, 50, 110, 125, 200})
 	want := []int{0, 1, 0, 0, 2, 0, -1, 3, -1}
 	if !slices.Equal(got, want) {
 		t.Fatalf("innermostBlocks = %v, want %v", got, want)

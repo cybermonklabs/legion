@@ -1,0 +1,231 @@
+//go:build !race
+
+// The head's own part of what an agent edit's index allocates (dispatch://INFRA-7453, section 9,
+// index_alloc_test.go): every line of that measurement which names a symbol this issue adds.
+//
+// The Job copies the head's added test files onto the base tree and no production file with them
+// (scripts/edit-cost-job/job.sh, copyAdded), so a copied file that named refs.DeriveBlockIndex,
+// the service's versionLayout, versionBlockIndex, versionHeldTargets or versionMentions, or the
+// head's widened newTestServiceOn and reconcileBlockIndex, would leave the base tree unable to
+// compile - and a base that does not compile is no evidence (the plan's section 10). job.sh
+// therefore copies this file onto no base, and the head alone compiles it:
+//
+//   - BenchmarkAnEditsIndex, which times the pass TestAnEditsIndexAllocatesInProportion measures,
+//     with the fixture it seeds through testing.TB;
+//   - editIndexAllocStand.derive, the stream the benchmark times apart from the pass;
+//   - editIndexLayoutRoomAhead, the layout-sources row that reads the service's version index,
+//     which the init below hands to index_alloc_test.go's editIndexLayoutRoomAheadRow.
+//
+// The race build must not compile this, for the reason index_alloc_test.go gives for its own
+// build tag.
+
+package docs
+
+import (
+	"context"
+	"fmt"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// At the head the layout-sources rows of TestAnEditsIndexAllocatesInProportion run the room-ahead
+// row beside the three the base runs too.
+func init() {
+	editIndexLayoutRoomAheadRow = editIndexLayoutRoomAhead
+}
+
+// editIndexLayoutRoomAhead holds a version whose index runs while the document's room stands at
+// another text: the agent's edit, then a browser commit the room takes and no version holds. The
+// index of that version must take none of the room's rendering, whose records are the browser's
+// text's, and the mentions it resolves must be the mentions a reading of the whole of the
+// version's own markdown finds - the same references, at the same offsets, each in or out of
+// code as the whole reading reads it.
+func editIndexLayoutRoomAhead(t *testing.T, f *editIndexFixture, artifactID string) {
+	t.Helper()
+	ctx := context.Background()
+	editIndexLayoutWrite(t, f, artifactID)
+	markdown, blocks, err := f.service.TextWithBlocks(ctx, artifactID)
+	if err != nil {
+		t.Fatalf("read %s: %v", artifactID, err)
+	}
+	editIndexBrowserEdit(t, f, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children[1].Children[0].Text = "Bravo paragraph cites dispatch://CORE-2 as the browser left it."
+		return tree
+	})
+	if layout := f.service.versionLayout(artifactID, markdown, nil); layout != nil {
+		t.Errorf("the index of %s took the rendering of a room standing at another text", artifactID)
+	}
+	tx, err := f.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the index of %s: %v", artifactID, err)
+	}
+	defer tx.Rollback(ctx)
+	index, err := f.service.versionBlockIndex(ctx, tx, artifactID, markdown, blocks, false)
+	if err != nil {
+		t.Fatalf("read the block index of %s: %v", artifactID, err)
+	}
+	held, err := versionHeldTargets(ctx, tx, artifactID)
+	if err != nil {
+		t.Fatalf("read the edges of %s: %v", artifactID, err)
+	}
+	reader := refs.NewReader(ctx, tx, editCostActor, "artifact", artifactID, f.service.origins)
+	derived := f.service.versionMentions(reader, markdown, blocks, index, held, f.service.versionLayout(artifactID, markdown, nil))
+	whole := reader.Mentions(markdown)
+	if !reflect.DeepEqual(derived, whole) {
+		t.Errorf("the index of %s resolved\n  %+v\nwhile a reading of its whole markdown finds\n  %+v", artifactID, derived, whole)
+	}
+}
+
+// derive is the stream the measured pass makes of the document's stored document_blocks rows,
+// timed on its own: refs.DeriveBlockIndex over the version's markdown and blocks, called as
+// versionBlockIndex calls it for this pass, with what an earlier indexing of the transaction
+// queued, which a transaction of its own holds none of (queueFor finds no ledger on it). The
+// pass reaches that call because it holds the version's blocks and reads nothing whole
+// (indexRenderedVersion's whole is false and the version has blocks), so this is the residual
+// indexed range scan of the document's rows a version write still runs
+// (dispatch://INFRA-7453/comment/dbb4cd79-5c6f-4233-9b7d-cf887df47a01).
+//
+// It runs in the pass's own transaction and before the pass, so the stream and the index after
+// it read the very same stored rows. The index then streams them again, over the permutation
+// buffer this stream handed back (refs' blockIDOrders), which is why the stream is timed here
+// and left out of what the iteration reports allocating (b.StopTimer around it).
+func (stand editIndexAllocStand) derive(tb testing.TB, ctx context.Context, tx pgx.Tx) time.Duration {
+	tb.Helper()
+	started := time.Now()
+	_, err := refs.DeriveBlockIndex(ctx, tx, stand.artifactID, stand.markdown, stand.blocks, refs.BlockIndex{})
+	streamed := time.Since(started)
+	if err != nil {
+		tb.Fatalf("stream the stored blocks of the %d-paragraph document: %v", stand.paragraphs, err)
+	}
+	return streamed
+}
+
+// BenchmarkAnEditsIndex is the time of the pass TestAnEditsIndexAllocatesInProportion measures
+// the allocation of: one agent edit's index of the version it wrote (indexRenderedVersion), on
+// the same document with 100 untouched paragraphs beside the edited ones and with 10,000. Every
+// iteration runs that pass in a transaction of its own which is rolled back, so each of them
+// does the same work on the same stored rows.
+//
+// Beside ns/op and B/op it reports scan-ms/op: the time of the stream alone (derive), the
+// indexed range scan of the document's document_blocks rows a version write still runs after
+// this issue, which the handoff and the pull request body name with its time at 10,000 blocks
+// (dispatch://INFRA-7453/comment/dbb4cd79-5c6f-4233-9b7d-cf887df47a01).
+//
+// Each size's document is seeded by the first call of its sub-benchmark and kept for the later
+// ones, outside the timer (b.ResetTimer after it): the framework calls that sub-benchmark again
+// for the iteration count it settles on and once per -count, while seeding and indexing 10,000
+// paragraphs costs far more than the pass measured over them. The fixture's cleanups are held
+// back to the end of that sub-benchmark's last run, as BenchmarkRoomLoad holds its own fixture's
+// (room_load_bench_test.go:45-58, roomLoadFixtureTB). The seeding is the row's own warm set-up -
+// newEditIndexFixtureTB, editIndexAllocDocument and editIndexAllocStandOn - so what is timed here
+// is the pass the row measures and no other.
+func BenchmarkAnEditsIndex(b *testing.B) {
+	for _, paragraphs := range editIndexAllocSizes {
+		var stand *editIndexAllocStand
+		var cleanups []func()
+		b.Run(fmt.Sprintf("paragraphs=%d", paragraphs), func(b *testing.B) {
+			if stand == nil {
+				tb := roomLoadFixtureTB{TB: b, cleanups: &cleanups}
+				f := newEditIndexFixtureTB(tb)
+				artifactID := f.documentTB(tb, editIndexAllocDocument(paragraphs))
+				seeded := editIndexAllocStandOn(tb, f, artifactID, paragraphs)
+				stand = &seeded
+			}
+			var streamed time.Duration
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				stand.inTransaction(b, func(ctx context.Context, tx pgx.Tx) {
+					b.StopTimer()
+					streamed += stand.derive(b, ctx, tx)
+					b.StartTimer()
+					stand.index(b, ctx, tx)
+				})
+			}
+			b.StopTimer()
+			b.ReportMetric(float64(streamed)/float64(b.N)/float64(time.Millisecond), "scan-ms/op")
+		})
+		for index := len(cleanups) - 1; index >= 0; index-- {
+			cleanups[index]()
+		}
+	}
+}
+
+// newEditIndexFixtureTB is newEditIndexFixture (index_test.go) for a benchmark, which holds a
+// *testing.B and no *testing.T. It stands here rather than there because the service it makes
+// comes from newTestServiceOn, which takes testing.TB at the head and *testing.T at the base,
+// and index_test.go is copied onto the base tree.
+func newEditIndexFixtureTB(tb testing.TB) *editIndexFixture {
+	tb.Helper()
+	database := storetest.Open(tb)
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U'),
+			('CORE-2', 'CORE', 2, 'Two', '{"kind":"user","id":"alice"}', 'V');
+	`); err != nil {
+		tb.Fatalf("seed project CORE: %v", err)
+	}
+	service := newTestServiceOn(tb, database)
+	service.settle = stagedAhead
+	return &editIndexFixture{database: database, service: service}
+}
+
+// documentTB is (*editIndexFixture).document (index_test.go) for a benchmark: it seeds one copy
+// of markdown, writes its version 1 as a build with no block index writes it, and leaves that
+// version to the reconciliation, which indexes it whole, so the benchmark's document stands where
+// the row's own documents stand before the edit the stand makes on it. It stands here for the
+// reason newEditIndexFixtureTB does: the reconciliation it drives, reconcileBlockIndex, takes
+// testing.TB at the head and *testing.T at the base.
+func (f *editIndexFixture) documentTB(tb testing.TB, markdown string) string {
+	tb.Helper()
+	f.documents++
+	minted := 0
+	tree, err := pmdoc.ParseWithBlockIDs(markdown, func() string {
+		minted++
+		return fmt.Sprintf("b-%08d", minted)
+	})
+	if err != nil {
+		tb.Fatalf("parse the row's document: %v", err)
+	}
+	update, err := encodeDocumentTree(tree)
+	if err != nil {
+		tb.Fatalf("encode the row's document: %v", err)
+	}
+	var artifactID string
+	if err := f.database.Pool.QueryRow(context.Background(), `
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ('CORE-1', 'CORE', $1, 'index.md', 'doc', false, '{"kind":"user","id":"alice"}')
+		returning id::text
+	`, fmt.Sprintf("index-%d", f.documents)).Scan(&artifactID); err != nil {
+		tb.Fatalf("create the row's document: %v", err)
+	}
+	if _, err := NewPgVersioned(f.database).AppendUpdate(context.Background(), artifactID, update); err != nil {
+		tb.Fatalf("store the row's document: %v", err)
+	}
+	stored, err := documentMarkdown(tree)
+	if err != nil {
+		tb.Fatalf("render the row's document: %v", err)
+	}
+	if _, err := f.database.Pool.Exec(context.Background(), `
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+		values ($1, 1, $2, '[{"kind":"user","id":"alice"}]')
+	`, artifactID, stored); err != nil {
+		tb.Fatalf("write version 1 of the row's document: %v", err)
+	}
+	// The whole arm of (*editIndexFixture).indexing with a write that does nothing: the version
+	// above is owed its block index, and the reconciliation indexes it from a whole render.
+	for range 4 {
+		if tick := reconcileBlockIndex(tb, f.service, ""); tick.Documents == 0 {
+			break
+		}
+	}
+	return artifactID
+}

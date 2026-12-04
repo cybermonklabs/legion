@@ -75,23 +75,41 @@ func withoutFinalLineFeeds(rendering string) string {
 }
 
 // readsAsRendering reports whether stored, markdown that any build of the store may have written,
-// reads as rendering, each read alone: this build reads stored and renders it again (RenderingOf),
-// and that is one rendering (SameRendering) with rendering as given or, where it is not, with what
-// this build reads rendering as and renders again. The first comparison reads stored alone; only
-// stored text that renders otherwise than rendering pays for reading rendering too. A side that
-// reads as no document, or whose tree does not render, reads as nothing. It is
-// the rule FragmentReadsAs applies to a fragment that holds no `[^`, which says why both sides
-// are read alone.
+// reads as rendering, each read alone: this build reads stored and renders it again
+// (fragmentRenderingOf), and that is one rendering (SameRendering) with rendering as given or,
+// where it is not, with what this build reads rendering as and renders again. The first
+// comparison reads stored alone; only stored text that renders otherwise than rendering pays for
+// reading rendering too. A side that reads as no document, or whose tree does not render, reads
+// as nothing. It is the rule FragmentReadsAs applies to a fragment that holds no `[^`, which
+// says why both sides are read alone.
 func readsAsRendering(stored, rendering string) bool {
-	again, _, err := RenderingOf(stored)
+	again, _, err := fragmentRenderingOf(stored)
 	if err != nil {
 		return false
 	}
 	if SameRendering(again, rendering) {
 		return true
 	}
-	renderingAgain, _, err := RenderingOf(rendering)
+	renderingAgain, _, err := fragmentRenderingOf(rendering)
 	return err == nil && SameRendering(again, renderingAgain)
+}
+
+// fragmentRenderingOf is RenderingOf for a fragment cut from a document - a block, a decision -
+// read alone (FragmentReadsAs): the same reading of it and the same rendering of what it reads
+// as, made as the read-back of one block alone is made, which is no render of a whole document
+// (renderBlockAlone). What a fragment costs is the fragment's: a version's index decides a
+// block it holds respelled from that block's own text (refs' KeepRespelled), and a path that
+// renders no whole document must record none.
+func fragmentRenderingOf(stored string) (rendering string, read bool, err error) {
+	tree, err := ParseRendering(stored)
+	if err != nil {
+		return "", false, err
+	}
+	r, err := renderBlockAlone(tree, maxSpanCells)
+	if err != nil {
+		return "", true, err
+	}
+	return r.b.String(), true, nil
 }
 
 // FragmentReadsAs reports whether stored reads as rendering where both are cut from documents - a
@@ -260,6 +278,7 @@ func RefuseMisreadDocument(doc *Node) error {
 // the tables hold, and its parse pads the rows a span leaves short on the read-back's own budget
 // (ParseRendering).
 func RefuseMisreadWrite(before, after *Node) error {
+	observeWholeReadBack()
 	misread, err := newMisread(before, after, 0)
 	return refuseMisread(misread, nil, err)
 }
@@ -397,9 +416,17 @@ func differingSpan(wanted, read string) string {
 // before holds unchanged under its id whose spread already read back otherwise there (or when
 // before does not read back): that spread is not the write's, and it is kept. Blocks outside
 // first to last are doc's own.
+//
+// A top-level block of a sparse document no edit read (an unfilled stand-in) is left as it stands,
+// copied into no new node and dropped by no half: the whole read-back below refuses such a
+// document (ErrStandIn), so the answer is doc as it was, which is the answer a document whose
+// read-back fails always gets.
 func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
 	for index := first; index <= last; index++ {
+		if doc.Children[index].Unfilled() {
+			continue
+		}
 		out.Children[index] = cloneNode(doc.Children[index])
 	}
 	if halves {
@@ -407,7 +434,7 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 		written := writtenChildren(out)
 		dropped := 0
 		for index, child := range out.Children {
-			changed := index >= first && index <= last
+			changed := index >= first && index <= last && !child.Unfilled()
 			if changed {
 				dropUnwrittenHalves(child)
 			}

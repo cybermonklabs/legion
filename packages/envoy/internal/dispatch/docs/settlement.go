@@ -825,7 +825,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
-	versioning := contentChanged && !st.latest.holds(markdown)
+	versioning := contentChanged && !st.latest.holds(ctx, tx, room, markdown)
 	settledVersion := st.latest.Number
 	if versioning {
 		settledVersion++

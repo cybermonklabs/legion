@@ -381,13 +381,9 @@ func TestAReadPointAndForkHoldWhatACommitParked(t *testing.T) {
 	if got := renderedWith(t, parkedState, filler); got != want {
 		t.Errorf("a read point taken while the edit was parked, caught up, renders %q, want %q", got, want)
 	}
-	parkedFork, _, _, err := service.forkPoint(artifactID, room, forkWriteClient, nil)
-	if err != nil {
-		t.Fatalf("forkPoint while the edit is parked: %v", err)
-	}
-	if got := renderedWith(t, crdt.EncodeStateAsUpdateV1(parkedFork, nil), filler); got != want {
-		t.Errorf("a fork taken while the edit was parked, caught up, renders %q, want %q", got, want)
-	}
+	// The write takes no copy of the room any more (writeDocument): what a read point holds of
+	// what was parked is the bytes its first speculation encodes
+	// (crdt.Transaction.EncodePendingAsUpdateV1), and the room's own copy stands for both here.
 	if got := renderedWith(t, crdt.EncodeStateAsUpdateV1(room, nil), filler); got != want {
 		t.Errorf("a copy of the room taken while the edit was parked, caught up, renders %q, want %q", got, want)
 	}
@@ -398,18 +394,15 @@ func TestAReadPointAndForkHoldWhatACommitParked(t *testing.T) {
 	if got, err := renderDocument(room); err != nil || got != want {
 		t.Fatalf("the room renders %q (%v), want the browser's %q", got, err, want)
 	}
-	fork, _, _, err := service.forkPoint(artifactID, room, forkWriteClient, nil)
-	if err != nil {
-		t.Fatalf("forkPoint after filler: %v", err)
+	copied := newDocumentCopy()
+	if err := crdt.ApplyUpdateV1(copied, crdt.EncodeStateAsUpdateV1(room, nil), nil); err != nil {
+		t.Fatalf("copy the room after filler: %v", err)
 	}
-	if got, err := renderDocument(fork); err != nil || got != want {
-		t.Errorf("the fork renders %q (%v), want the room's %q", got, err, want)
+	if got, err := renderDocument(copied); err != nil || got != want {
+		t.Errorf("a copy of the room renders %q (%v), want the room's %q", got, err, want)
 	}
-	if got, want := fork.StateVector(), room.StateVector(); !maps.Equal(got, want) {
-		t.Errorf("the fork's state vector = %v, want the room's %v", got, want)
-	}
-	if got := renderedWith(t, crdt.EncodeStateAsUpdateV1(fork, nil), nil); got != want {
-		t.Errorf("a copy of the fork renders %q, want the room's %q", got, want)
+	if got, want := copied.StateVector(), room.StateVector(); !maps.Equal(got, want) {
+		t.Errorf("the copy's state vector = %v, want the room's %v", got, want)
 	}
 }
 

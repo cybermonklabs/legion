@@ -354,15 +354,21 @@ type Service struct {
 	// refreshes with it.
 	afterAnchorRefresh func(artifactID string, refreshed int)
 	// checkRendering runs where a write's rendering (liveWrite.tree, markdown, offsets) is to
-	// describe its fork, at names where: "fork" once forkLive has brought the fork up to date,
-	// "margin", "docTree" and "capture" as a margin write (applyMargin) or a read joined to the
-	// write's transaction takes the rendering in place of reading the fork (reuseRendering), and
-	// "commit" as the commit hands the fork to the room's shadow (Ledger.commit), the last point
-	// the fork is the write's own: the room's worker measures on the shadow the browser updates
-	// the transaction's advisory lock held back (roomShadow.measure), whether the write's publish
-	// has begun or not. Nil outside tests; tests use it to compare the rendering with a fresh read
-	// and render of the fork.
+	// describe the state its operations left, at names where: "fork" once writeDocument has
+	// found the document the write speculates on, "margin", "docTree" and "capture" as a margin
+	// write (applyMargin) or a read joined to the write's transaction takes the rendering in
+	// place of reading that state (reuseRendering), and "commit" as the commit leaves the room
+	// its shadow (Ledger.commit), the last point the rendering is the write's own: the room's
+	// worker measures on that shadow the browser updates the transaction's advisory lock held
+	// back (roomShadow.measure), whether the write's publish has begun or not. Nil outside
+	// tests; tests use it to compare the rendering with a fresh read and render of the write's
+	// state.
 	checkRendering func(at string, write *liveWrite)
+	// afterSpeculativeMutation runs inside each live operation's speculation, once its change
+	// has run and before anything else reads what the speculation left
+	// (SetAfterSpeculativeMutationForTest). Nil outside tests; tests use it to raise a panic
+	// there, which the operation must answer with the document left as it was.
+	afterSpeculativeMutation atomic.Pointer[func()]
 	// beforePublish runs as a committed write's publish begins (publishLiveWrite), after the
 	// pause armed there (PauseAfterCommit) and before the publish releases the fork. Nil outside
 	// tests; tests use it to read the write and its room as the publish finds them.
@@ -425,10 +431,12 @@ type Service struct {
 	// holder takes - the window the commit's cursors must already stand at the head for
 	// (Ledger.takeRoomCursors).
 	afterLiveCommit func(room string)
-	// beforeFlushMeasure runs once a flush has copied the room's shadow window and the classes it
-	// is to store under the state's lock and released that lock, and before it measures them on
-	// the shadow (Service.flushThrough, storedClasses). Nil outside tests; tests use it to drop
-	// and release the shadow in that window.
+	// beforeFlushMeasure runs once a measure of a room's shadow window has copied that window
+	// and the classes it is to measure under the state's lock and released that lock, and
+	// before it measures them on the shadow: a flush's, before it stores them
+	// (Service.flushThrough, storedClasses), and the publish's of whatever is left of the
+	// window (measureWindow). Nil outside tests; tests use it to drop and release the shadow in
+	// that window.
 	beforeFlushMeasure func(room string)
 	// afterBackfillRead runs after the block-id backfill has read a document that needs stamping
 	// and before it stamps it. Nil outside tests; tests use it to edit the room in that window.
@@ -593,6 +601,14 @@ type Service struct {
 	// forkTrees counts the trees read off write transactions' forks and the reads that taking the
 	// write's rendering in their place avoided (forkTreeCounts).
 	forkTrees forkTreeCounts
+	// liveWrites counts what the later operations of live writes did where the room committed
+	// since their read point: the stored-state paths they took and the releases they met
+	// (liveWriteCounts).
+	liveWrites liveWriteCounts
+	// shadowMeasures counts the window classes the shadows' measures stored as their rooms'
+	// observers recorded them, by the cause each measure took that path for
+	// (shadowMeasureCounts, ShadowMeasureCausesForTest).
+	shadowMeasures shadowMeasureCounts
 	// instances lists, for each resident room document, what that instance records about the
 	// durable history behind it (*roomInstance): the updates whose writes can have recorded a
 	// pending author, and the durable version the instance stands at, keyed by a weak pointer to
@@ -1283,7 +1299,10 @@ func socketWriteTimeout(end clock.Deadline, production time.Duration) time.Durat
 //     of the name ends that load's token): loaded state only, without the parked updates ygo
 //     bounds per room by MaxPendingItems, a count of items and delete ranges, not bytes
 //     (Service.residentBytes);
-//   - SettlementWakeups, the wakes of the waits for a room's appends.
+//   - SettlementWakeups, the wakes of the waits for a room's appends;
+//   - LiveWriteReleases, how many operations of live writes were released, by the cause each was
+//     released for (liveWriteReleaseCauses, dispatch://INFRA-7453's section 6), every cause
+//     listed: a person reads from them how often each one costs a caller a 503.
 type RoomFigures struct {
 	ResidentRooms      int64             `json:"resident_rooms"`
 	RoomRecords        int               `json:"room_records"`
@@ -1300,6 +1319,7 @@ type RoomFigures struct {
 	Preloads           int               `json:"preloads"`
 	ResidentBytes      int64             `json:"resident_bytes"`
 	SettlementWakeups  uint64            `json:"settlement_wakeups"`
+	LiveWriteReleases  map[string]uint64 `json:"live_write_releases"`
 }
 
 // RoomPoolFigures is the room-appends and the rooms pools' PoolFigures.
@@ -1338,6 +1358,7 @@ func (s *Service) RoomFigures() RoomFigures {
 		ReadCache:         s.reads.figures(),
 		ResidentBytes:     s.residentBytes.Load(),
 		SettlementWakeups: s.settlementWakeups.Load(),
+		LiveWriteReleases: s.liveWrites.releasesByCause(),
 	}
 	lower := 1
 	for index, upper := range roomAppendBatchSizes {

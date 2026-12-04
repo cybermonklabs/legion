@@ -971,8 +971,8 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 				if answered = unchanged.write(ctx); answered != nil && !errors.Is(answered, ygws.ErrNoChanges) {
 					return answered
 				}
-				if write := joinedLiveWrite(ctx, artifactID); write == nil || write.fork == nil {
-					return errors.New("the write let the transaction's fork go")
+				if write := joinedLiveWrite(ctx, artifactID); write == nil || !write.opened || write.finished {
+					return errors.New("the write let the transaction's read point go")
 				}
 				return nil
 			}); err != nil {

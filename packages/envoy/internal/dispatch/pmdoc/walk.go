@@ -48,7 +48,7 @@ func walkNode(node *Node, path []int, pos int, sizes []int, index int, visit fun
 		return 0, false
 	}
 	index++
-	if isOpaqueNodeType(node.Type) {
+	if isOpaqueNode(node) {
 		return index, true
 	}
 
@@ -81,6 +81,8 @@ func measure(node *Node, sizes *[]int) int {
 	size := 0
 	switch {
 	case node == nil:
+	case node.Unfilled():
+		size = node.standInSize()
 	case isOpaqueNodeType(node.Type):
 		size = opaqueNodeSize(node.Type, node.Text)
 	default:
@@ -100,13 +102,20 @@ func measure(node *Node, sizes *[]int) int {
 // of the slice, never a wrong size.
 func walkedCount(node *Node) int {
 	count := 1
-	if node == nil || isOpaqueNodeType(node.Type) {
+	if node == nil || isOpaqueNode(node) {
 		return count
 	}
 	for _, child := range node.Children {
 		count += walkedCount(child)
 	}
 	return count
+}
+
+// isOpaqueNode reports whether node is one walk visits without entering its children: a node of an
+// opaque type, or an unfilled stand-in, which holds none of its block's content and stands for all
+// of it (sparse.go).
+func isOpaqueNode(node *Node) bool {
+	return node.Unfilled() || isOpaqueNodeType(node.Type)
 }
 
 // isOpaqueNodeType reports whether a node of nodeType is one walk visits without entering its

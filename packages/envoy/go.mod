@@ -169,6 +169,13 @@ require (
 // release/v1.55.1/<date> of the series v1.55.1, each tagged v1.55.1-legion.<n>; none is cut on a
 // personal account. RELEASE_NOTES.md in the tagged fork lists every member with its upstream pull
 // request.
+// v1.55.1-legion.9 is the cut release/v1.55.1/2026-12-03. It holds every member of
+// v1.55.1-legion.8 and one more, rel/v1.55.1-transaction-reads (on rel/v1.55.1-live-document),
+// whose calls take the *crdt.Transaction a Doc.Speculate or Doc.Transact function holds and take no
+// lock: Transaction.MapGet and MapEntries, Transaction.StateVector, Transaction.EachXMLAttribute,
+// YText.EachContentKind, Transaction.PendingDeleteRanges and EncodePendingAsUpdateV1; Speculate's
+// option WithEncodeStructCount; and the apply options WithoutFormatCleanup and WithoutPendingRetry
+// (ApplyUpdateV1With, and Speculate's priors). Doc.Speculate's default is legion.8's.
 // v1.55.1-legion.8 is the cut release/v1.55.1/2026-12-02. It holds every member of
 // v1.55.1-legion.7, the cut release/v1.55.1/2026-11-29.2, and two more. Of v1.55.1-legion.7's:
 // v1.55.1-legion.6's, which bring ApplyBudget and ApplyReport.StateBytes, Doc.SetApplyCheck with
@@ -195,4 +202,4 @@ require (
 // Peer.Answers, from which AnswerDoc builds the state). A close frame ygo sends for a cancel cause
 // waits out the WebSocket closing handshake, up to 5 s, before the connection closes
 // (closeHandshakeTimeout).
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.8
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.9
