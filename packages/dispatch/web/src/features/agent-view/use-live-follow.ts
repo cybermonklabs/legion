@@ -6,8 +6,8 @@
  * session starts a turn, so reading back through history while the session works is impossible.
  *
  * It owns the anchoring too: the viewport carries `overflow-anchor: none`. The browser can still
- * clamp the scroll position when the content shrinks, so a falling scroll position only ends
- * following if the reader has also given the viewport scroll input.
+ * clamp the scroll position when content shrinks. Any other fall away from the live end stops
+ * following, including a scroll to an older turn with no input event.
  *
  * Deliberately not `features/conversation/use-follow-latest.ts`, the issue page's hook: that one
  * scrolls the window with the newest turn pinned at the top under the composer, this one scrolls
@@ -22,13 +22,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
-import { movesTheReader } from "../doc/readers-scroll";
 import type { LivePlace } from "./live-views";
 
 /** assistant-ui's own tolerance: a sub-pixel remainder is still the end of the transcript. */
 const END_TOLERANCE_PX = 1;
-/** Leave room for a scroll delivered in the next frame, then wait for it to go quiet. */
-const SCROLL_IDLE_FRAMES = 2;
 const TURN_ID_ATTRIBUTE = "data-message-id";
 const DISPATCH_TURN_ATTRIBUTE = "data-dispatch-turn";
 const TURN_SELECTOR = `[${TURN_ID_ATTRIBUTE}]`;
@@ -44,14 +41,21 @@ export interface LiveFollowControl {
   jumpToEnd: () => void;
   /** Turns that have arrived since the reader stopped following. */
   newCount: number;
+  /** Sample the viewport in the layout commit that removes part of a held Send row. */
+  observeSendShrink: () => void;
+}
+
+function liveEndTop(element: HTMLElement): number {
+  return Math.max(0, element.scrollHeight - element.clientHeight);
+}
+
+function isAtLiveEnd(top: number, end: number): boolean {
+  return end === 0 || end - top <= END_TOLERANCE_PX;
 }
 
 /** A transcript shorter than the viewport is always at its live end. */
 export function atLiveEnd(element: HTMLElement): boolean {
-  return (
-    element.scrollHeight - element.scrollTop - element.clientHeight <= END_TOLERANCE_PX ||
-    element.scrollHeight <= element.clientHeight
-  );
+  return isAtLiveEnd(element.scrollTop, liveEndTop(element));
 }
 
 /**
@@ -161,7 +165,7 @@ export function useLiveFollow({
   const [newCount, setNewCount] = useState(0);
   const following = useRef(initialPlace === null);
   const lastScrollTop = useRef(0);
-  const readerScrollInput = useRef(false);
+  const lastAtLiveEnd = useRef(false);
   const seen = useRef<ReadonlySet<string>>(new Set<string>());
   // The transcript `seen` was built from, so `follow()` rebuilds the set only when the transcript
   // itself is a new array: it is called from every scroll event at the live end and from the
@@ -198,8 +202,20 @@ export function useLiveFollow({
   });
 
   const record = useCallback((element: HTMLElement) => {
-    lastScrollTop.current = element.scrollTop;
+    const top = element.scrollTop;
+    lastScrollTop.current = top;
+    lastAtLiveEnd.current = isAtLiveEnd(top, liveEndTop(element));
   }, []);
+
+  const observeSendShrink = useCallback(() => {
+    if (viewport === null || !front || !following.current || !lastAtLiveEnd.current) return;
+    // Read after the control is gone, before another commit or the queued scroll event.
+    // Only a fall to the smaller bound is a clamp; the commit itself excuses nothing.
+    const top = viewport.scrollTop;
+    if (top < lastScrollTop.current && top === liveEndTop(viewport)) {
+      lastScrollTop.current = top;
+    }
+  }, [front, viewport]);
 
   /** The place the reader holds now, kept here and told to the store that holds it for this
    *  view's next waking: `null` whenever they are following the live end. */
@@ -246,33 +262,35 @@ export function useLiveFollow({
   }, [follow, record, viewport]);
 
   /**
-   * What the viewport's current geometry says about following, recording it for the next reading.
-   * A browser clamp may have landed at the end when it happened, but by the time its scroll
-   * event arrives the transcript can have grown again. A fall away from the live end counts
-   * only with reader input, regardless of what the content height did in the same frame.
+   * Record the current position before deciding whether to follow. If the transcript grew,
+   * the viewport can be off the end without having moved. A fall off the end is a departure:
+   * a clamp landed at the end when it happened and was recorded there if growth has since
+   * hidden the smaller bound.
    */
   const observe = useCallback(
-    (element: HTMLElement, top = element.scrollTop): boolean => {
-      const fell = lastScrollTop.current - top > END_TOLERANCE_PX;
+    (element: HTMLElement, fromScroll = false): boolean => {
+      const top = element.scrollTop;
+      const fell = top < lastScrollTop.current;
+      const atEnd = isAtLiveEnd(top, liveEndTop(element));
       lastScrollTop.current = top;
+      lastAtLiveEnd.current = atEnd;
       if (awaitingTurns(element, remembered.current)) {
         // Nothing drawn and a place held: the view is still waking. Not following, and nothing
         // for a caller to put back either - the commit that draws the turns answers both.
         return false;
       }
-      if (atLiveEnd(element)) {
-        follow();
+      if (atEnd) {
+        // Commit and resize callers that are already following will call follow with their jump.
+        if (fromScroll || !following.current) follow();
         return true;
       }
-      if (following.current && fell && readerScrollInput.current) {
+      if (following.current && fell) {
         following.current = false;
         remember(rememberTurn(element));
         setAtEnd(false);
-        return false;
+      } else if (fromScroll && !following.current) {
+        remember(rememberTurn(element));
       }
-      // A following viewport off the end is left to the callers that can put it back: the layout
-      // effect below jumps to the end on what it is told, and the resize observer does it as a
-      // turn grows. A scroll event has nothing of its own to answer there.
       return following.current;
     },
     [follow, remember]
@@ -403,98 +421,18 @@ export function useLiveFollow({
     };
   }, [settleRebuild, viewport]);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     const element = viewport;
-    // Clamps of a view laid out behind the one in front are never the reader's.
-    if (element === null || !front) return;
-
-    let idleFrame: number | undefined;
-    let idleFrames = 0;
-    let scrollbarPointer: number | undefined;
-    const settleScrollInput = () => {
-      if (scrollbarPointer === undefined && idleFrames < SCROLL_IDLE_FRAMES) {
-        idleFrames += 1;
-        idleFrame = window.requestAnimationFrame(settleScrollInput);
-      } else {
-        idleFrame = undefined;
-        readerScrollInput.current = scrollbarPointer !== undefined;
-      }
-    };
-    const extendScrollInput = () => {
-      readerScrollInput.current = true;
-      idleFrames = 0;
-      if (scrollbarPointer === undefined && idleFrame === undefined) {
-        idleFrame = window.requestAnimationFrame(settleScrollInput);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (movesTheReader(event)) extendScrollInput();
-    };
-    const onPointerDown = (event: PointerEvent) => {
-      if (
-        event.target !== element ||
-        event.button !== 0 ||
-        event.pointerType === "touch" ||
-        element.scrollHeight <= element.clientHeight
-      ) {
-        return;
-      }
-      const { clientWidth } = element;
-      if (element.offsetWidth !== clientWidth) {
-        // A reserved gutter is outside the client area, on either side of the transcript.
-        const x = event.clientX - element.getBoundingClientRect().left;
-        const { clientLeft } = element;
-        if (x >= clientLeft && x < clientLeft + clientWidth) return;
-      }
-      // An overlay scrollbar reserves no gutter but can target the viewport itself. Neither
-      // kind of press ends following until the viewport actually scrolls back.
-      scrollbarPointer = event.pointerId;
-      extendScrollInput();
-    };
-    const releaseScrollbar = () => {
-      if (scrollbarPointer === undefined) return;
-      scrollbarPointer = undefined;
-      // A track click can deliver pointerup before its first scroll; a drag can deliver its
-      // last scroll after release. Let the same quiet-frame rule end their input.
-      extendScrollInput();
-    };
-    const onPointerEnd = (event: PointerEvent) => {
-      if (event.pointerId === scrollbarPointer) releaseScrollbar();
-    };
+    if (element === null) return;
     const onScroll = () => {
-      // A scroll of a viewport with no turn in it says nothing about where a waking reader is.
-      if (restoringDispatch.current || awaitingTurns(element, remembered.current)) return;
-      const top = element.scrollTop;
-      // Refresh while an input is still moving the viewport, but not for the hook's own
-      // writes: jump and restore already record where they put the viewport.
-      if (readerScrollInput.current && top !== lastScrollTop.current) extendScrollInput();
-      if (!observe(element, top)) {
-        remember(rememberTurn(element));
+      // Clamps of a view laid out behind the one in front are never the reader's.
+      if (inFront.current && !restoringDispatch.current) {
+        observe(element, true);
       }
     };
-    const capture = { capture: true, passive: true };
     element.addEventListener("scroll", onScroll, { passive: true });
-    element.addEventListener("wheel", extendScrollInput, capture);
-    element.addEventListener("touchmove", extendScrollInput, capture);
-    element.addEventListener("keydown", onKeyDown, capture);
-    element.addEventListener("pointerdown", onPointerDown, capture);
-    // A scrollbar drag can end outside the viewport, so listen for its release on the window.
-    window.addEventListener("pointerup", onPointerEnd, capture);
-    window.addEventListener("pointercancel", onPointerEnd, capture);
-    window.addEventListener("blur", releaseScrollbar);
-    return () => {
-      element.removeEventListener("scroll", onScroll);
-      element.removeEventListener("wheel", extendScrollInput, true);
-      element.removeEventListener("touchmove", extendScrollInput, true);
-      element.removeEventListener("keydown", onKeyDown, true);
-      element.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("pointerup", onPointerEnd, true);
-      window.removeEventListener("pointercancel", onPointerEnd, true);
-      window.removeEventListener("blur", releaseScrollbar);
-      if (idleFrame !== undefined) window.cancelAnimationFrame(idleFrame);
-      readerScrollInput.current = false;
-    };
-  }, [front, observe, remember, viewport]);
+    return () => element.removeEventListener("scroll", onScroll);
+  }, [observe, viewport]);
 
   // Neither a turn's text growing as it streams nor the viewport's own height changing is a render
   // of this hook's: without the observer the newest line settles just below the fold and stays
@@ -507,7 +445,8 @@ export function useLiveFollow({
     const sizes = new ResizeObserver(() => {
       // A view behind the one in front resizes because the shell laid it out over the page, not
       // because its reader is there: it holds what it holds until it is in front again.
-      if (following.current && inFront.current) {
+      // The resize can arrive before a queued scroll. Read the position before writing it.
+      if (following.current && inFront.current && observe(element)) {
         jumpToEnd();
       }
     });
@@ -517,7 +456,7 @@ export function useLiveFollow({
       sizes.observe(content);
     }
     return () => sizes.disconnect();
-  }, [jumpToEnd, viewport]);
+  }, [jumpToEnd, observe, viewport]);
 
   // One effect for all four inputs, for the reason `use-follow-latest.ts:72-79` documents: a
   // send's own callback and the refreshed transcript land in either order across renders, so an
@@ -611,5 +550,5 @@ export function useLiveFollow({
     viewport,
   ]);
 
-  return { atEnd, jumpToEnd, newCount };
+  return { atEnd, jumpToEnd, newCount, observeSendShrink };
 }

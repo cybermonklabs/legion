@@ -70,48 +70,6 @@ export function frontLiveView(page: Page): Locator {
   return page.locator(FRONT_LIVE_VIEW);
 }
 
-/** Scroll the front transcript as a reader. A wheel event supplies the intent; the DOM lands
- *  at the requested position without depending on a device's wheel distance. Wait for the
- *  browser's scroll event: WebKit can deliver it a frame after Chromium, and raising the
- *  keyboard before the hook knows the reader is back at the end can leave the newest turn out
- *  of view. */
-export async function scrollThreadTo(
-  page: Page,
-  target: number | "bottom" | Locator
-): Promise<void> {
-  const destination = typeof target === "object" ? await target.elementHandle() : target;
-  try {
-    const viewport = frontLiveView(page).getByTestId("agent-thread");
-    await viewport.evaluate((thread, to) => {
-      const position = to === "bottom" ? thread.scrollHeight - thread.clientHeight : to;
-      const start = thread.scrollTop;
-      if (typeof position === "number" && Math.abs(start - position) < 1) return;
-
-      const deltaY =
-        typeof position === "number"
-          ? position - start
-          : position.getBoundingClientRect().top - thread.getBoundingClientRect().top;
-      const scrolled = Promise.withResolvers<void>();
-      const onScroll = () => scrolled.resolve();
-      thread.addEventListener("scroll", onScroll, { once: true });
-      thread.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY }));
-      if (typeof position === "number") {
-        thread.scrollTo({ behavior: "instant", left: 0, top: position });
-      } else {
-        position.scrollIntoView({ behavior: "instant", block: "start" });
-      }
-      // An already aligned turn or a clamped target can leave the viewport where it was.
-      if (thread.scrollTop === start) {
-        thread.removeEventListener("scroll", onScroll);
-        scrolled.resolve();
-      }
-      return scrolled.promise;
-    }, destination);
-  } finally {
-    if (typeof destination === "object") await destination.dispose();
-  }
-}
-
 /**
  * The page's JavaScript heap, in bytes, where the browser gives it. Only Chromium reports
  * `performance.memory`, so a check reads `null` as "this browser does not say" rather than as

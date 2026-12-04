@@ -20,6 +20,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -183,12 +184,24 @@ function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNod
 }
 
 const SendControls = createContext<SessionSends | null>(null);
+const SendShrinkObserver = createContext<(() => void) | null>(null);
+
+/** Sample after React removes this part of the held row, before another commit can grow it. */
+function useObserveSendRemoval(visible: boolean): void {
+  const observeShrink = useContext(SendShrinkObserver);
+  const wasVisible = useRef(visible);
+  useLayoutEffect(() => {
+    if (wasVisible.current && !visible) observeShrink?.();
+    wasVisible.current = visible;
+  }, [observeShrink, visible]);
+}
 
 function LiveSendStatus({ rowKey }: { rowKey: string }): ReactNode {
   const sends = useContext(SendControls);
   if (sends === null) throw new Error("A held Send row needs SendControls");
   // The write can settle before the runtime publishes the updated marks for this row.
   const held = sends.pending.find((send) => send.rowKey === rowKey);
+  useObserveSendRemoval(held !== undefined);
   return held === undefined ? null : <PendingSendStatus held={held} sends={sends} />;
 }
 
@@ -215,6 +228,7 @@ function UserMessage(): ReactNode {
     (state) => readDispatchMarks(state.message.metadata.custom).heldSendRowKey
   );
   const held = heldSendRowKey !== undefined;
+  useObserveSendRemoval(held);
   if (actor !== undefined) {
     return (
       <div
@@ -793,9 +807,11 @@ export function AgentThread({
                   {empty}
                 </p>
               </ThreadPrimitive.Empty>
-              <SendControls.Provider value={sends}>
-                <ThreadPrimitive.Messages components={{ AssistantMessage, UserMessage }} />
-              </SendControls.Provider>
+              <SendShrinkObserver.Provider value={follow.observeSendShrink}>
+                <SendControls.Provider value={sends}>
+                  <ThreadPrimitive.Messages components={{ AssistantMessage, UserMessage }} />
+                </SendControls.Provider>
+              </SendShrinkObserver.Provider>
             </div>
           </ThreadPrimitive.Viewport>
           {follow.atEnd ? null : (
