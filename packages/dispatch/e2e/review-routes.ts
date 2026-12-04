@@ -1351,6 +1351,773 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
   },
 ];
 
+/** Every `issue-*` entry but `issue-conversation`: the pages that draw the issue header, the
+ *  issue margin and the issue palette as `issue-conversation` draws them (W2, table 1), so the
+ *  states of those parts name each in their `coversOn`. `issue-steps` and `issue-collaborators`
+ *  draw them too (W2) and join this list when they become entries. */
+const OTHER_ISSUE_PAGES: readonly string[] = [
+  "issue-dashboard",
+  "issue-spec",
+  "issue-children",
+  "issue-artifacts",
+  "issue-activity",
+  "issue-plan",
+  "issue-verification",
+  "issue-decisions",
+  "issue-artifact",
+];
+
+/** The issue tabs whose shortcut list is `issue-conversation`'s (W2, table 1); the document tabs'
+ *  list is `issue-spec`'s. `issue-steps` and `issue-collaborators` join it when they become
+ *  entries. */
+const ISSUE_SHORTCUT_PAGES: readonly string[] = [
+  "issue-activity",
+  "issue-artifacts",
+  "issue-children",
+  "issue-dashboard",
+  "issue-decisions",
+];
+
+/** Opens the issue header's Details - the disclosure after the header's actions
+ *  (`HeaderDetails.tsx`) - and waits for its panel, which is hidden while it is shut. */
+async function openIssueDetails(page: Page): Promise<Locator> {
+  await page
+    .getByTestId("issue-header")
+    .locator('[data-testid="issue-actions"] + button[aria-expanded]')
+    .click();
+  const details = page.getByTestId("issue-details");
+  await expect(details).toBeVisible();
+  return details;
+}
+
+/** The Details row of `id` (`HeaderDetails.tsx`'s `issue-details-<id>`). */
+function issueDetailsRow(page: Page, id: string): Locator {
+  return page.getByTestId("issue-details").getByTestId(`issue-details-${id}`);
+}
+
+/** The Referenced by panel inside `scope` once its read has answered (`ReferencedBy.tsx` draws
+ *  "Loading references…" until then), so a scan reads the list and not its loading line. */
+function answeredReferencedBy(scope: Locator): Locator {
+  return scope
+    .getByRole("region", { exact: true, name: "Referenced by" })
+    .filter({ hasNotText: "Loading references…" });
+}
+
+/** The header's "Close issue" (`IssueHeader.tsx`), a trigger of the parent-status question. */
+function closeIssueButton(page: Page): Locator {
+  return page
+    .getByTestId("issue-actions")
+    .getByRole("button", { exact: true, name: "Close issue" });
+}
+
+/** The watcher's "Unsubscribe" in the header's Subscribed agents (`SubscribedAgents.tsx`). */
+function headerUnsubscribeButton(page: Page): Locator {
+  return page
+    .getByTestId("issue-details")
+    .getByRole("region", { exact: true, name: "Subscribed agents" })
+    .getByRole("button", { exact: true, name: "Unsubscribe" })
+    .first();
+}
+
+/** The issue margin's column (`MarginSheet.tsx`). */
+function issueMargin(page: Page): Locator {
+  return page.locator("#review-margin");
+}
+
+/** The ask card the issue margin draws: the seeded spec's ask block, a person's question. */
+function marginAskCard(page: Page): Locator {
+  return issueMargin(page).locator("article[data-ask-card]").first();
+}
+
+/** The Conversation list's turns (`ConversationTab.tsx`). */
+const CONVERSATION_TURNS = 'ol[aria-label="Conversation turns"]';
+
+/** The comment turn of the thread `ReviewWrites.commentThread` writes, by its root's words. */
+function commentThreadTurn(page: Page): Locator {
+  return page
+    .locator(`${CONVERSATION_TURNS} > li[data-turn^="comment:"]`)
+    .filter({ hasText: "Reviewing the route table." });
+}
+
+/** The ask card the Conversation list draws as a turn of its own, compact. */
+function turnAskCard(page: Page): Locator {
+  return page
+    .locator(`${CONVERSATION_TURNS} > li[data-turn^="ask:"] article[data-ask-card]`)
+    .first();
+}
+
+/** A card's "Decline to answer" (`DeclineControl.tsx`): the first, since its dialog's own submit
+ *  carries the same words once it is open. */
+function declineButton(card: Locator): Locator {
+  return card.getByRole("button", { exact: true, name: "Decline to answer" }).first();
+}
+
+/** A card's "Reaches N" (`AskRecipients.tsx`). */
+function recipientsToggle(card: Locator): Locator {
+  return card.locator('section[aria-label="Recipients"] > button[aria-expanded]');
+}
+
+/** The margin ask card's session follower's "Unfollow" (`AskRecipients.tsx`). */
+function marginUnfollowButton(page: Page): Locator {
+  return marginAskCard(page)
+    .getByRole("list", { exact: true, name: "Followers" })
+    .getByRole("button", { exact: true, name: "Unfollow" })
+    .first();
+}
+
+/** The focused element `field` names, matched only while the reference picker shows, which the
+ *  witness rule makes the witness of a reference picker state (W2). */
+function focusedWhileReferencesShow(page: Page, field: string): Locator {
+  return page.locator(`html:has([role="listbox"][aria-label="References"]) ${field}:focus`);
+}
+
+/** The margin ask card's answer field. */
+const MARGIN_ANSWER_FIELD =
+  '#review-margin article[data-ask-card] textarea[aria-label="Your answer"][data-picker-field~="references"]';
+
+/** The note field of the decline dialog the margin ask card draws in place. */
+const MARGIN_DECLINE_NOTE_FIELD =
+  '#review-margin [role="dialog"][aria-label="Decline to answer"] textarea[data-picker-field~="references"]';
+
+/** The Reply field of a comment thread's card in the issue margin (`ThreadCard.tsx`). */
+const MARGIN_COMMENT_REPLY_FIELD =
+  '#review-margin article[data-testid^="margin-comment-"] textarea[aria-label="Reply"][data-picker-field~="references"]';
+
+/** The Reply field of a comment turn's thread in the Conversation list (`ThreadCard.tsx`). */
+const TURN_THREAD_REPLY_FIELD = `${CONVERSATION_TURNS} > li[data-turn^="comment:"] textarea[aria-label="Reply"][data-picker-field~="references"]`;
+
+/** The docked Conversation composer's field (`MentionComposer.tsx`). */
+const COMPOSER_FIELD =
+  'form[aria-label="Comment composer"] textarea[aria-label="Comment"][data-picker-field~="references"]';
+
+/** The Conversation list's ask card's answer field. */
+const TURN_ANSWER_FIELD = `${CONVERSATION_TURNS} > li[data-turn^="ask:"] textarea[aria-label="Your answer"][data-picker-field~="references"]`;
+
+/** The note field of the decline dialog the Conversation list's ask card draws in place. */
+const TURN_DECLINE_NOTE_FIELD = `${CONVERSATION_TURNS} > li[data-turn^="ask:"] [role="dialog"][aria-label="Decline to answer"] textarea[data-picker-field~="references"]`;
+
+/** The `issue-conversation` states: host of the issue header and the issue margin as every issue
+ *  tab draws them, of the palette as the issue tabs draw it and of the shortcut list of the
+ *  tabs that are no document, then its own Conversation list's and composer's (W2). */
+const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
+  // --- The issue header (`coversOn` every other `issue-*` entry) ---
+  {
+    // The header's one Details disclosure (`HeaderDetails.tsx`), after its actions.
+    covers: ['[data-testid="issue-header"] [data-testid="issue-actions"] + button[aria-expanded]'],
+    coversOn: OTHER_ISSUE_PAGES,
+    name: "details-open",
+    open: async (page) => {
+      await openIssueDetails(page);
+    },
+    opened: (page) => page.getByTestId("issue-details"),
+    opens: [],
+  },
+  {
+    // A picker of the Details panel is the one `MultiSelect`, and the corpus draws one there,
+    // Advances' "Edit priorities" (`IssuePriorityLine.tsx`): Labels stands outside the panel
+    // (`labels-picker-open`), and Components draws no picker in a project with no architecture
+    // source (`IssueComponentsLine.tsx`).
+    covers: ['[data-testid="issue-details"] button[aria-haspopup="listbox"]'],
+    coversOn: OTHER_ISSUE_PAGES,
+    name: "details-picker-open",
+    open: async (page) => {
+      await openIssueDetails(page);
+      await openMultiSelect(
+        page,
+        issueDetailsRow(page, "advances").getByRole("button", {
+          exact: true,
+          name: "Edit priorities",
+        })
+      );
+    },
+    opened: (page) => openedMultiSelectPanel(page, "issue-conversation/details-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
+    // The header's "Edit labels" `MultiSelect` (`IssueLabels.tsx`).
+    covers: [
+      '[data-testid="issue-header"] [data-testid="issue-labels"] button[aria-haspopup="listbox"]',
+    ],
+    coversOn: OTHER_ISSUE_PAGES,
+    name: "labels-picker-open",
+    open: async (page) => {
+      await openMultiSelect(
+        page,
+        page
+          .getByTestId("issue-header")
+          .getByTestId("issue-labels")
+          .getByRole("button", { exact: true, name: "Edit labels" })
+      );
+    },
+    opened: (page) => openedMultiSelectPanel(page, "issue-conversation/labels-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
+    // The Subscribers row's disclosure in Details (`IssueHeader.tsx`).
+    covers: ['[data-testid="issue-details-subscribers"] button[aria-expanded]'],
+    coversOn: OTHER_ISSUE_PAGES,
+    name: "subscribers-open",
+    open: async (page) => {
+      await openIssueDetails(page);
+      await issueDetailsRow(page, "subscribers").getByRole("button").click();
+    },
+    // The corpus subscribes no session to the issue, so the open disclosure draws no list
+    // (`SubscribedAgents` draws none for nobody); `header-unsubscribe-open` draws one.
+    opened: (page) =>
+      issueDetailsRow(page, "subscribers").getByRole("button", {
+        expanded: true,
+        name: /^Subscribers/,
+      }),
+    opens: [],
+  },
+  {
+    // The Referenced by row's disclosure in Details (`IssueHeader.tsx`).
+    covers: ['[data-testid="issue-details-referenced-by"] button[aria-expanded]'],
+    coversOn: OTHER_ISSUE_PAGES,
+    name: "referenced-by-open",
+    open: async (page) => {
+      await openIssueDetails(page);
+      await issueDetailsRow(page, "referenced-by").getByRole("button").click();
+    },
+    opened: (page) => answeredReferencedBy(page.getByTestId("issue-details")),
+    opens: [],
+  },
+  {
+    // The watcher's "Unsubscribe" in the header's Subscribed agents (`SubscribedAgents.tsx`), the
+    // one trigger each subscriber row draws.
+    covers: [
+      '[data-testid="issue-details"] section[aria-label="Subscribed agents"] button[aria-haspopup="dialog"]',
+    ],
+    coversOn: OTHER_ISSUE_PAGES,
+    name: "header-unsubscribe-open",
+    open: async (page) => {
+      await openIssueDetails(page);
+      await issueDetailsRow(page, "subscribers").getByRole("button").click();
+      await pressTrigger(headerUnsubscribeButton(page));
+    },
+    opened: (page) =>
+      page.getByTestId("issue-details").getByRole("dialog", { exact: true, name: "Unsubscribe" }),
+    opens: ["features/issue/UnsubscribeDialog.tsx"],
+    prepare: (writes, seed) => writes.issueWatcher(seed),
+    trigger: headerUnsubscribeButton,
+  },
+  {
+    covers: [
+      // The header's "Close issue" (`IssueHeader.tsx`), which asks what the open children do.
+      '[data-testid="issue-header"] [data-testid="issue-actions"] button[aria-haspopup="dialog"]',
+      // A closed issue's "Reopen issue", which opens the same dialog in the same mount
+      // (`IssueStatusNotes.tsx`).
+      '[data-testid="issue-header"] button[aria-label="Reopen issue"]',
+    ],
+    coversOn: OTHER_ISSUE_PAGES,
+    name: "parent-status-open",
+    // The dry run refuses the move, since the seeded issue has open children, so the question
+    // opens before any write; it is left unanswered.
+    open: async (page) => {
+      await pressTrigger(closeIssueButton(page));
+    },
+    opened: (page) => page.getByRole("dialog", { name: /^Move [A-Z]+-\d+ to Done\?$/ }),
+    opens: ["features/issue/parent-status/ParentStatusDialog.tsx"],
+    trigger: closeIssueButton,
+  },
+
+  // --- The issue margin (`coversOn` every other `issue-*` entry) ---
+  {
+    covers: [
+      // The margin's Hide, and the collapsed margin's Show (`Margin.tsx`), as `issue-spec`'s
+      // `margin-open` names them.
+      'button[aria-label="Hide margin"]',
+      '[data-testid="margin-rail"] button[aria-label="Show margin"]',
+    ],
+    coversOn: OTHER_ISSUE_PAGES,
+    name: "margin-hidden",
+    open: async (page) => {
+      await page.getByRole("button", { exact: true, name: "Hide margin" }).click();
+    },
+    opened: (page) =>
+      page.getByTestId("margin-rail").getByRole("button", { exact: true, name: "Show margin" }),
+    opens: [],
+  },
+  {
+    // The margin ask card's "Reaches N" (`AskRecipients.tsx`).
+    covers: ['#review-margin section[aria-label="Recipients"] > button[aria-expanded]'],
+    coversOn: OTHER_ISSUE_PAGES,
+    name: "margin-recipients-open",
+    open: async (page) => {
+      await recipientsToggle(marginAskCard(page)).click();
+    },
+    opened: (page) =>
+      issueMargin(page)
+        .locator('section[aria-label="Recipients"]:has(> button[aria-expanded="true"]) ul')
+        .first(),
+    opens: [],
+  },
+  {
+    // Every session follower's "Unfollow" in the margin ask card's Recipients (`AskRecipients.tsx`).
+    covers: [
+      '#review-margin section[aria-label="Recipients"] ul[aria-label="Followers"] button[aria-haspopup="dialog"]',
+    ],
+    coversOn: OTHER_ISSUE_PAGES,
+    name: "margin-unfollow-open",
+    open: async (page) => {
+      await recipientsToggle(marginAskCard(page)).click();
+      await pressTrigger(marginUnfollowButton(page));
+    },
+    opened: (page) => issueMargin(page).getByRole("dialog", { exact: true, name: "Unfollow" }),
+    opens: ["features/issue/UnsubscribeDialog.tsx"],
+    prepare: (writes, seed) => writes.askFollower(seed),
+    trigger: marginUnfollowButton,
+  },
+  {
+    // The margin ask card's "Decline to answer" (`DeclineControl.tsx`), its one dialog trigger
+    // outside its Recipients list.
+    covers: [
+      '#review-margin article[data-ask-card] button[aria-haspopup="dialog"]:not(section[aria-label="Recipients"] *)',
+    ],
+    coversOn: OTHER_ISSUE_PAGES,
+    name: "margin-decline-open",
+    // The dialog is drawn in place, inside the sticky margin, and nothing is submitted.
+    open: async (page) => {
+      await pressTrigger(declineButton(marginAskCard(page)));
+    },
+    opened: (page) =>
+      issueMargin(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
+    opens: ["features/ask-body/DeclineControl.tsx"],
+    trigger: (page) => declineButton(marginAskCard(page)),
+  },
+  {
+    // The margin ask card's answer field (`AskBody.tsx`, `MentionField.tsx`).
+    covers: [MARGIN_ANSWER_FIELD],
+    coversOn: OTHER_ISSUE_PAGES,
+    focusInWitness: true,
+    name: "margin-answer-ref-picker-open",
+    open: async (page) => {
+      await openRefPickerByTyping(page.locator(MARGIN_ANSWER_FIELD));
+    },
+    opened: (page) => focusedWhileReferencesShow(page, MARGIN_ANSWER_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+  {
+    // The note field of the margin's decline dialog (`DeclineControl.tsx`, `MentionField.tsx`).
+    covers: [MARGIN_DECLINE_NOTE_FIELD],
+    coversOn: OTHER_ISSUE_PAGES,
+    focusInWitness: true,
+    name: "margin-decline-ref-picker-open",
+    open: async (page) => {
+      await pressTrigger(declineButton(marginAskCard(page)));
+      await openRefPickerByTyping(page.locator(MARGIN_DECLINE_NOTE_FIELD));
+    },
+    opened: (page) => focusedWhileReferencesShow(page, MARGIN_DECLINE_NOTE_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+  {
+    covers: [
+      // The Reply field of a comment thread's card in the margin (`ThreadCard.tsx`).
+      MARGIN_COMMENT_REPLY_FIELD,
+      // That card, which carries its thread's expanded state (`ThreadCard.tsx`'s
+      // `aria-expanded`), and its collapsed preview, the button that opens the thread and draws
+      // the Reply field, which this state presses first.
+      '#review-margin article[data-testid^="margin-comment-"]',
+      '#review-margin article[data-testid^="margin-comment-"] > button[aria-expanded]',
+    ],
+    coversOn: OTHER_ISSUE_PAGES,
+    focusInWitness: true,
+    name: "margin-comment-ref-picker-open",
+    open: async (page) => {
+      await issueMargin(page)
+        .locator('article[data-testid^="margin-comment-"]')
+        .filter({ hasText: "About the corpus" })
+        .locator(":scope > button[aria-expanded]")
+        .click();
+      await openRefPickerByTyping(page.locator(MARGIN_COMMENT_REPLY_FIELD));
+    },
+    opened: (page) => focusedWhileReferencesShow(page, MARGIN_COMMENT_REPLY_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+    prepare: (writes, seed) => writes.marginComment(seed),
+  },
+
+  // --- The palette as the issue tabs draw it, and the shortcut list of the other tabs ---
+  {
+    covers: [
+      // The rail's Search button (`app.tsx`, `RailButton`).
+      '[data-testid="app-shell"] aside button[aria-keyshortcuts="Control+K Meta+K"]',
+      // The palette's own combobox input (`SearchPalette.tsx`), expanded while the palette shows
+      // rows rather than opening a second popup.
+      '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
+    ],
+    coversOn: OTHER_ISSUE_PAGES,
+    name: "search-open",
+    open: async (page) => {
+      await pressTrigger(railSearchButton(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
+    opens: ["features/search/SearchPalette.tsx"],
+    trigger: railSearchButton,
+  },
+  {
+    covers: {
+      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
+    },
+    coversOn: ISSUE_SHORTCUT_PAGES,
+    name: "shortcuts-open",
+    open: async (page) => {
+      await page.keyboard.press("?");
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Keyboard shortcuts" }),
+    opens: ["features/shell/ShortcutHelp.tsx"],
+  },
+
+  // --- The Conversation list's own ---
+  {
+    covers: [
+      // Every comment turn's "Expand thread" (`ConversationTab.tsx`'s `CommentTurn`).
+      `${CONVERSATION_TURNS} > li[data-turn^="comment:"] > div > button[aria-expanded]`,
+      // The turn's thread card, which carries the same expanded state, and the card's collapsed
+      // preview, a button that opens the same thread (`ThreadCard.tsx`).
+      `${CONVERSATION_TURNS} > li[data-turn^="comment:"] article[data-testid^="margin-comment-"]`,
+      `${CONVERSATION_TURNS} > li[data-turn^="comment:"] article[data-testid^="margin-comment-"] > button[aria-expanded]`,
+    ],
+    name: "thread-expanded",
+    open: async (page) => {
+      await commentThreadTurn(page)
+        .getByRole("button", { exact: true, name: "Expand thread" })
+        .click();
+    },
+    opened: (page) =>
+      commentThreadTurn(page).getByRole("button", {
+        exact: true,
+        expanded: true,
+        name: "Collapse thread",
+      }),
+    opens: [],
+    prepare: (writes, seed) => writes.commentThread(seed),
+  },
+  {
+    // Every handoff turn's "Show fields" (`ConversationTab.tsx`'s `HandoffTurn`).
+    covers: [`${CONVERSATION_TURNS} > li[data-turn^="handoff:"] button[aria-expanded]`],
+    name: "fields-shown",
+    open: async (page) => {
+      await page
+        .locator(`${CONVERSATION_TURNS} > li[data-turn^="handoff:"]`)
+        .getByRole("button", { exact: true, name: "Show fields" })
+        .click();
+    },
+    opened: (page) =>
+      page
+        .locator(`${CONVERSATION_TURNS} > li[data-turn^="handoff:"] [data-handoff-field]`)
+        .first(),
+    opens: [],
+    prepare: (writes, seed) => writes.handoff(seed),
+  },
+  {
+    // The Conversation list's ask card's "Reaches N" (`AskRecipients.tsx`): the ask card's
+    // disclosure in a container of its own beside the margin's (W2).
+    covers: [
+      `${CONVERSATION_TURNS} > li[data-turn^="ask:"] section[aria-label="Recipients"] > button[aria-expanded]`,
+    ],
+    name: "turn-recipients-open",
+    open: async (page) => {
+      await recipientsToggle(turnAskCard(page)).click();
+    },
+    opened: (page) =>
+      turnAskCard(page)
+        .locator('section[aria-label="Recipients"]:has(> button[aria-expanded="true"]) ul')
+        .first(),
+    opens: [],
+  },
+  {
+    // The Conversation list's ask card's "Decline to answer" (`DeclineControl.tsx`), its one
+    // dialog trigger outside its Recipients list.
+    covers: [
+      `${CONVERSATION_TURNS} > li[data-turn^="ask:"] article[data-ask-card] button[aria-haspopup="dialog"]:not(section[aria-label="Recipients"] *)`,
+    ],
+    name: "turn-decline-open",
+    open: async (page) => {
+      await pressTrigger(declineButton(turnAskCard(page)));
+    },
+    opened: (page) =>
+      turnAskCard(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
+    opens: ["features/ask-body/DeclineControl.tsx"],
+    trigger: (page) => declineButton(turnAskCard(page)),
+  },
+
+  // --- Reference pickers of the Conversation list and its composer ---
+  {
+    // The docked composer's "Comment" field (`MentionComposer.tsx`, `MentionField.tsx`).
+    covers: [COMPOSER_FIELD],
+    focusInWitness: true,
+    name: "composer-ref-picker-open",
+    open: async (page) => {
+      await openRefPickerByTyping(page.locator(COMPOSER_FIELD));
+    },
+    opened: (page) => focusedWhileReferencesShow(page, COMPOSER_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+  {
+    // The Reply field of an expanded comment turn's thread (`ThreadCard.tsx`,
+    // `MentionComposer.tsx`), a container of its own beside the margin's thread cards.
+    covers: [TURN_THREAD_REPLY_FIELD],
+    focusInWitness: true,
+    name: "turn-thread-reply-ref-picker-open",
+    open: async (page) => {
+      await commentThreadTurn(page)
+        .getByRole("button", { exact: true, name: "Expand thread" })
+        .click();
+      await openRefPickerByTyping(page.locator(TURN_THREAD_REPLY_FIELD));
+    },
+    opened: (page) => focusedWhileReferencesShow(page, TURN_THREAD_REPLY_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+    prepare: (writes, seed) => writes.commentThread(seed),
+  },
+  {
+    // The Conversation list's ask card's answer field (`AskBody.tsx`, `MentionField.tsx`).
+    covers: [TURN_ANSWER_FIELD],
+    focusInWitness: true,
+    name: "turn-answer-ref-picker-open",
+    open: async (page) => {
+      await openRefPickerByTyping(page.locator(TURN_ANSWER_FIELD));
+    },
+    opened: (page) => focusedWhileReferencesShow(page, TURN_ANSWER_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+  {
+    // The note field of the Conversation list's decline dialog (`DeclineControl.tsx`).
+    covers: [TURN_DECLINE_NOTE_FIELD],
+    focusInWitness: true,
+    name: "turn-decline-ref-picker-open",
+    open: async (page) => {
+      await pressTrigger(declineButton(turnAskCard(page)));
+      await openRefPickerByTyping(page.locator(TURN_DECLINE_NOTE_FIELD));
+    },
+    opened: (page) => focusedWhileReferencesShow(page, TURN_DECLINE_NOTE_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+];
+
+/** The Dashboard's waiting list (`WaitingList.tsx`). */
+function waitingList(page: Page): Locator {
+  return page.locator("#issue-dashboard-panel").getByRole("region", {
+    exact: true,
+    name: "Waiting on you",
+  });
+}
+
+/** The waiting list's open question, the item the corpus draws there (`DashboardAskBody.tsx`). */
+const WAITING_QUESTION =
+  '#issue-dashboard-panel section[aria-label="Waiting on you"] li[data-testid^="dashboard-item-question-"]';
+
+/** The waiting question's "Decline to answer" (`DeclineControl.tsx`). */
+function waitingDeclineButton(page: Page): Locator {
+  return declineButton(page.locator(WAITING_QUESTION).first());
+}
+
+/** The waiting question's answer field. */
+const WAITING_ANSWER_FIELD = `${WAITING_QUESTION} textarea[aria-label="Your answer"][data-picker-field~="references"]`;
+
+/** The note field of the decline dialog the waiting question draws in place. */
+const WAITING_DECLINE_NOTE_FIELD = `${WAITING_QUESTION} [role="dialog"][aria-label="Decline to answer"] textarea[data-picker-field~="references"]`;
+
+/** The Dashboard's states: its tiles and its waiting list's openers (W2). */
+const issueDashboardStates: readonly [ReviewState, ...ReviewState[]] = [
+  {
+    // Every tile of Progress is the one `Tile` toggle (`ProgressTiles.tsx`).
+    covers: ['#issue-dashboard-panel section[aria-label="Progress"] button[aria-expanded]'],
+    name: "tiles-open",
+    // Checks passed. Every tile of the corpus counts 0, so its list draws no entry and the
+    // witness is the toggle that reads open.
+    open: async (page) => {
+      await page
+        .locator("#issue-dashboard-panel")
+        .getByRole("region", { exact: true, name: "Progress" })
+        .getByRole("button", { name: /^Checks passed/ })
+        .click();
+    },
+    opened: (page) =>
+      page
+        .locator("#issue-dashboard-panel")
+        .getByRole("region", { exact: true, name: "Progress" })
+        .getByRole("button", { expanded: true, name: /^Checks passed/ }),
+    opens: [],
+  },
+  {
+    // The waiting question's "Decline to answer" (`DeclineControl.tsx`), its one dialog trigger.
+    covers: [`${WAITING_QUESTION} button[aria-haspopup="dialog"]`],
+    name: "waiting-decline-open",
+    // The dialog is drawn in place in the item, and nothing is submitted.
+    open: async (page) => {
+      await pressTrigger(waitingDeclineButton(page));
+    },
+    opened: (page) =>
+      waitingList(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
+    opens: ["features/ask-body/DeclineControl.tsx"],
+    trigger: waitingDeclineButton,
+  },
+  {
+    // The waiting question's answer field (`AskBody.tsx`, `MentionField.tsx`): the one reference
+    // field the corpus draws in the waiting list, which holds no decision or thread item.
+    covers: [WAITING_ANSWER_FIELD],
+    focusInWitness: true,
+    name: "waiting-ref-picker-open",
+    open: async (page) => {
+      await openRefPickerByTyping(page.locator(WAITING_ANSWER_FIELD));
+    },
+    opened: (page) => focusedWhileReferencesShow(page, WAITING_ANSWER_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+  {
+    // The note field of the waiting question's decline dialog (`DeclineControl.tsx`).
+    covers: [WAITING_DECLINE_NOTE_FIELD],
+    focusInWitness: true,
+    name: "waiting-decline-ref-picker-open",
+    open: async (page) => {
+      await pressTrigger(waitingDeclineButton(page));
+      await openRefPickerByTyping(page.locator(WAITING_DECLINE_NOTE_FIELD));
+    },
+    opened: (page) => focusedWhileReferencesShow(page, WAITING_DECLINE_NOTE_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+];
+
+/** The Decisions tab's review section's decision card's "Change" (`DecisionCard.tsx`). */
+function decisionChangeButton(page: Page): Locator {
+  return page
+    .locator("#issue-decisions-panel li[data-decision]")
+    .getByRole("button", { exact: true, name: "Change" })
+    .first();
+}
+
+/** The Change form's field (`DecisionCard.tsx`'s `ChangeForm`, `MentionField.tsx`). */
+const DECISION_CHANGE_FIELD =
+  '#issue-decisions-panel li[data-decision] form[aria-label^="Change "] textarea[data-picker-field~="references"]';
+
+/** The Decisions tab's states: its review section's Change and the field of its form (W2). */
+const issueDecisionsStates: readonly [ReviewState, ...ReviewState[]] = [
+  {
+    // Every decision card's "Change" in the tab (`DecisionCard.tsx`'s `DecisionActs`).
+    covers: ["#issue-decisions-panel li[data-decision] button[aria-expanded]"],
+    name: "decision-change-open",
+    open: async (page) => {
+      await decisionChangeButton(page).click();
+    },
+    opened: (page) =>
+      page
+        .locator("#issue-decisions-panel li[data-decision]")
+        .getByRole("form", { name: /^Change / }),
+    opens: [],
+  },
+  {
+    covers: [DECISION_CHANGE_FIELD],
+    focusInWitness: true,
+    name: "decision-change-ref-picker-open",
+    open: async (page) => {
+      await decisionChangeButton(page).click();
+      await openRefPickerByTyping(page.locator(DECISION_CHANGE_FIELD));
+    },
+    opened: (page) => focusedWhileReferencesShow(page, DECISION_CHANGE_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+];
+
+/** The plan document's row's approval chip on the Artifacts tab (`ArtifactsTab.tsx`). */
+function artifactsPlanChip(page: Page): Locator {
+  return page
+    .locator("#issue-artifacts-panel")
+    .getByTestId("artifact-plan-md")
+    .getByRole("button", { name: /^Approved by plan review v\d+$/ });
+}
+
+/** The Artifacts tab's states: its New document and its approval chips (W2). */
+const issueArtifactsStates: readonly [ReviewState, ...ReviewState[]] = [
+  {
+    covers: {
+      none: "Opened with New document (`CreateDocument.tsx`), a button that its form replaces and that carries no aria-expanded or aria-haspopup, so the opener inventory reads no element of it.",
+    },
+    name: "new-document-open",
+    open: async (page) => {
+      await page
+        .locator("#issue-artifacts-panel")
+        .getByRole("button", { exact: true, name: "New document" })
+        .click();
+    },
+    opened: (page) =>
+      page
+        .locator("#issue-artifacts-panel")
+        .getByRole("form", { exact: true, name: "New document" }),
+    opens: [],
+  },
+  {
+    // Every document row's approval chip (`ArtifactsTab.tsx`, `ApprovalChip.tsx`).
+    covers: ['#issue-artifacts-panel li[data-testid^="artifact-"] button[aria-haspopup="dialog"]'],
+    name: "reviews-open",
+    open: async (page) => {
+      await pressTrigger(artifactsPlanChip(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Reviews" }),
+    opens: ["features/doc/ApprovalChip.tsx"],
+    trigger: artifactsPlanChip,
+  },
+];
+
+/** The Plan tab's approval chip (`PlanTab.tsx`). */
+function planChip(page: Page): Locator {
+  return page
+    .getByTestId("plan-approval")
+    .getByRole("button", { name: /^Approved by plan review v\d+$/ });
+}
+
+/** Presses the Referenced by of the first block of `blockTestId` on a document tab
+ *  (`ReferencedBy.tsx`'s `BlockReferences`). */
+async function openBlockReferences(page: Page, blockTestId: string): Promise<void> {
+  await page
+    .getByTestId(blockTestId)
+    .first()
+    .getByRole("button", { exact: true, name: "Referenced by" })
+    .click();
+}
+
+/** The Plan tab's states: its approval chip, and a plan task's Referenced by (W2). */
+const issuePlanStates: readonly [ReviewState, ...ReviewState[]] = [
+  {
+    // The tab's approval chip (`PlanTab.tsx`, `ApprovalChip.tsx`).
+    covers: ['[data-testid="plan-approval"] button[aria-haspopup="dialog"]'],
+    name: "reviews-open",
+    open: async (page) => {
+      await pressTrigger(planChip(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Reviews" }),
+    opens: ["features/doc/ApprovalChip.tsx"],
+    trigger: planChip,
+  },
+  {
+    // Every plan task's Referenced by (`PlanTab.tsx`, `BlockReferences`). Not `coversOn`
+    // `issue-verification`: opened there, the first check's panel drew "Nothing references this
+    // yet." where the first task's drew its list of references (`ariaSnapshot()` of each,
+    // 2026-12-04), so that tab names the state of its own (W2, table 1).
+    covers: ['[data-testid="plan-task"] button[aria-controls][aria-expanded]'],
+    name: "document-referenced-by-open",
+    open: async (page) => {
+      await openBlockReferences(page, "plan-task");
+    },
+    opened: (page) => answeredReferencedBy(page.getByTestId("plan-task").first()),
+    opens: [],
+  },
+];
+
+/** The Verification tab's state: a check's Referenced by, which draws another panel than the Plan
+ *  tab's (`issuePlanStates`). */
+const issueVerificationStates: readonly [ReviewState, ...ReviewState[]] = [
+  {
+    // Every verification check's Referenced by (`VerificationTab.tsx`, `BlockReferences`).
+    covers: ['[data-testid="verification-check"] button[aria-controls][aria-expanded]'],
+    name: "document-referenced-by-open",
+    open: async (page) => {
+      await openBlockReferences(page, "verification-check");
+    },
+    opened: (page) => answeredReferencedBy(page.getByTestId("verification-check").first()),
+    opens: [],
+  },
+];
+
 /** Which entries' states stand for the shared parts a page with no opener of its own draws: the
  *  shell, the generic palette and the generic shortcut list (W2, "Where each shared part's
  *  states are named"). */
@@ -1466,7 +2233,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
         panel.locator('[role="meter"][aria-label="Checks passed"]:not([aria-valuemax="0"])'),
       ];
     },
-    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
+    states: issueDashboardStates,
   },
   {
     kind: "reviewed",
@@ -1529,7 +2296,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     path: (seed) => `/issues/${seed.issue}/conversation`,
     pattern: "/issues/:key/*",
     ready: (page) => [page.getByRole("list", { name: "Conversation turns" })],
-    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
+    states: issueConversationStates,
   },
   {
     kind: "reviewed",
@@ -1554,7 +2321,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // The primary document's row. An issue's spec is `spec.md` under the slug `spec`
     // (`issue_create.go`), so the row's test id is `artifact-spec`.
     ready: (page) => [page.getByTestId("artifact-spec")],
-    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
+    states: issueArtifactsStates,
   },
   {
     kind: "reviewed",
@@ -1587,7 +2354,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
       page.getByTestId("plan-task-needs").getByRole("link", { name: "Write the route table." }),
       page.getByTestId("plan-tab").locator("a.dispatch-reference svg[data-status-glyph]"),
     ],
-    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
+    states: issuePlanStates,
   },
   {
     kind: "reviewed",
@@ -1606,11 +2373,11 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     ready: (page) => [
       page.getByTestId("verification-tab").locator("a.dispatch-reference svg[data-status-glyph]"),
     ],
-    states: {
-      none:
-        `${NO_OPENER_OF_ITS_OWN} ${ISSUE_PARTS}; its Referenced by is \`issue-plan\`'s ` +
-        "`document-referenced-by-open`, and its shortcut list `issue-spec`'s `shortcuts-open`.",
-    },
+    // Its one opener of its own. The issue header, the issue margin and the issue palette it
+    // draws are `issue-conversation`'s states, which name it in their `coversOn`; its shortcut
+    // list is `issue-spec`'s `shortcuts-open`, and its editor's reference picker `issue-spec`'s
+    // `editor-ref-picker-open` (W2).
+    states: issueVerificationStates,
   },
   {
     kind: "reviewed",
@@ -1639,7 +2406,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
         .locator("[data-decision-statements]")
         .getByRole("link", { name: "One command, a seeded corpus, a signed-in browser." }),
     ],
-    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
+    states: issueDecisionsStates,
   },
   {
     kind: "reviewed",
