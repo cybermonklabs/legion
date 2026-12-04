@@ -6,6 +6,7 @@ import { agentMessagesQuery } from "../../api/queries";
 import type { BroadcastCreated } from "../../api/types";
 import { type Shape, shape } from "../writes/tab-storage";
 import { defineWriteKind, ofKind, type Write, type Writes } from "../writes/write-store";
+import { STOPPED_SEND_WORDS } from "../writes/write-words";
 import type { BroadcastRequest } from "./broadcast-plan";
 
 /** What one press of Send handed the queue: the request, the key it goes under, and the selection
@@ -143,9 +144,10 @@ export function enqueueBroadcast(writes: Writes, send: BroadcastSend): void {
       key: send.key,
       kind: broadcastSend,
       label: `Broadcast to ${send.input.session_ids.length}`,
-      // Dispatch answers as soon as it has made the broadcast and delivers behind that answer, so
-      // a row of one it has not confirmed says it may have been made, not delivered.
-      made: "made",
+      // A broadcast is a message, and the agreed words give a message "delivered": a row of one
+      // Dispatch has not confirmed says it may have been delivered, the same word its own stopped
+      // row says.
+      made: STOPPED_SEND_WORDS.made,
       presentation: "composer",
       target: "broadcast",
       method: "POST",

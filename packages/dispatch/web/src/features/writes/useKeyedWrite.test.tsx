@@ -5,7 +5,7 @@ import {
   QueryClientProvider,
   QueryObserver,
 } from "@tanstack/react-query";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
@@ -24,9 +24,10 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
+import type { Ask } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
-import { useKeyedWrite } from "./useKeyedWrite";
+import { type KeyedWriteResult, useKeyedWrite } from "./useKeyedWrite";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
 import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
 
@@ -834,9 +835,10 @@ test("late and stop follow the newest press's row", async () => {
 });
 
 // A surface with `drawnFor` shows a kept stopped write of its subject as `kept` and never claims
-// it: the row stays unclaimed in the store, so Pending changes shows it too, and every surface
-// drawn for that subject shows it. A surface drawn for another subject shows it no longer, and its
-// Retry sends under the original key, `onKeptSuccess` firing when it lands, which leaves both.
+// it: the row stays unclaimed in the store, so Pending changes shows it too, and of the surfaces
+// drawn for that subject the first one shows it, the next one once the first is drawn for another
+// subject. Its Retry sends under the original key, `onKeptSuccess` firing when it lands, which
+// leaves both.
 test("a surface shows a kept stopped write of its subject without claiming it, and its Retry keeps the key", async () => {
   jest.useFakeTimers();
   const writes = writesOf(signedInClient());
@@ -908,13 +910,13 @@ test("a surface shows a kept stopped write of its subject without claiming it, a
       expect(first.result.current.kept?.refusal).toBeInstanceOf(SendStoppedError);
       // Never claimed: the row stays the shell's line's too.
       expect(afterWrites.rows()).toMatchObject([{ claimed: false, status: "refused" }]);
-      // A second surface drawn for the same subject shows the same write.
-      expect(second.result.current.kept?.id).toBe(first.result.current.kept?.id);
+      // A second surface drawn for the same subject shows none: the write is one alert.
+      expect(second.result.current.kept).toBeUndefined();
 
-      // A surface drawn for another subject shows it no longer; the other one still does.
+      // A surface drawn for another subject shows it no longer; the other one shows it now.
       first.rerender({ drawnFor: "answer:ask-2" });
       await waitFor(() => expect(first.result.current.kept).toBeUndefined());
-      expect(second.result.current.kept).toBeDefined();
+      expect(second.result.current.kept?.id).toBe(afterWrites.rows()[0]?.id);
 
       second.unmount();
       expect(afterWrites.rows()).toMatchObject([{ claimed: false, status: "refused" }]);
@@ -1467,6 +1469,41 @@ function providerOf(client: QueryClient) {
   );
 }
 
+/** What a surface's answer write of `answer:ask-1` (`ANSWER_OF_ASK_1`) gave when it was drawn
+ *  last, by the surface's name. */
+type DrawnAnswers = Map<string, KeyedWriteResult<Ask, void, unknown>>;
+
+/** A surface drawn for `answer:ask-1`, which keeps what its write gave in `drawn` under `name`.
+ *  Its write leaves its refusals to Pending changes (`inline: false`), so a press of its own the
+ *  reader stopped stays in the store, where every surface drawn for its subject reads it. */
+function AnswerSurface({
+  drawn,
+  name,
+}: {
+  readonly drawn: DrawnAnswers;
+  readonly name: string;
+}): null {
+  drawn.set(name, useKeyedWrite({ ...ANSWER_OF_ASK_1, inline: false }));
+  return null;
+}
+
+/** A page over `client` that draws a surface for `answer:ask-1` under each of `names`, in one
+ *  commit, as the issue page draws an open ask's turn in the Conversation and its card in the
+ *  review margin. */
+function answerSurfaces(
+  client: QueryClient,
+  drawn: DrawnAnswers,
+  names: readonly string[]
+): ReactNode {
+  return (
+    <QueryClientProvider client={client}>
+      {names.map((name) => (
+        <AnswerSurface drawn={drawn} key={name} name={name} />
+      ))}
+    </QueryClientProvider>
+  );
+}
+
 // A kept write the surface made again (`kept.retry()`) is the surface's own press in all but
 // name while it is out (`keptPending`): from the Retry until it lands or Dispatch refuses it, and
 // only while the surface is drawn for its subject.
@@ -1518,6 +1555,136 @@ test("keptPending holds while a kept write the surface made again is out, and no
       expect(hook.result.current.keptPending).toBe(false);
     } finally {
       hook.unmount();
+      writes.clear();
+    }
+  } finally {
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+// The issue page draws an open ask twice, its turn in the Conversation and its card in the review
+// margin, in one commit. A kept write of its subject is one write, so the page says it once: the
+// first surface drawn for the subject shows it, the other shows none, and the other shows it once
+// the first goes.
+test("of two surfaces drawn for one subject after a reload, exactly one shows the kept write, and the other once that one goes", async () => {
+  jest.useFakeTimers();
+  const answerAsk = answerAskAnswers().mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  try {
+    const { client, writes } = await reloadedAnswers(["ask-1"]);
+    const drawn: DrawnAnswers = new Map();
+    const page = render(answerSurfaces(client, drawn, ["turn", "margin"]));
+    try {
+      const [row] = writes.rows();
+      expect(row).toMatchObject({ claimed: false, status: "refused", subject: "answer:ask-1" });
+      expect(drawn.get("turn")?.kept?.id).toBe(row?.id);
+      expect(drawn.get("margin")?.kept).toBeUndefined();
+
+      page.rerender(answerSurfaces(client, drawn, ["margin"]));
+      expect(drawn.get("margin")?.kept?.id).toBe(row?.id);
+    } finally {
+      page.unmount();
+      writes.clear();
+    }
+  } finally {
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+// A press the reader stopped is the surface's own that pressed it, which says so through its own
+// error (`stoppedNote`), so no surface drawn for its subject shows it as a kept write beside that:
+// the page says it once. Once the surface that pressed it goes, the write is no surface's own
+// press, and the surface still drawn for its subject shows it.
+test("a surface's own stopped press is said by its own error, and another surface drawn for its subject shows no kept write", async () => {
+  jest.useFakeTimers();
+  const client = signedInClient();
+  const writes = writesOf(client);
+  const answerAsk = answerAskAnswers().mockRejectedValue(refusal);
+  const drawn: DrawnAnswers = new Map();
+  const page = render(answerSurfaces(client, drawn, ["pressing", "other"]));
+  try {
+    act(() => drawn.get("pressing")?.mutate());
+    await waitFor(() => expect(answerAsk).toHaveBeenCalled());
+    await stopTheLateWrite(client);
+
+    const [row] = writes.rows();
+    expect(row).toMatchObject({ claimed: false, status: "refused", subject: "answer:ask-1" });
+    expect(drawn.get("pressing")?.error).toBeInstanceOf(SendStoppedError);
+    expect(drawn.get("pressing")?.method).toBe("POST");
+    expect(drawn.get("pressing")?.kept).toBeUndefined();
+    expect(drawn.get("other")?.kept).toBeUndefined();
+
+    page.rerender(answerSurfaces(client, drawn, ["other"]));
+    expect(drawn.get("other")?.kept?.id).toBe(row?.id);
+  } finally {
+    page.unmount();
+    writes.clear();
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+// While a kept write of a subject is out, every surface drawn for that subject holds, whichever
+// Retry made it again - one surface's, or Pending changes' own (`Writes.retry`) - since a press on
+// any of them would send the same words a second time under a new key. A press of one surface
+// that no reload took up holds no other: the drawer's Inbox shares the subject of its dismissals
+// with the page's, and a dismissal in one holds no press of the other.
+test("keptPending holds on every surface drawn for a subject while a kept write of it is out, and not for another surface's own press", async () => {
+  jest.useFakeTimers();
+  const answerAsk = answerAskAnswers().mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  try {
+    const { client, writes } = await reloadedAnswers(["ask-1"]);
+    const drawn: DrawnAnswers = new Map();
+    const page = render(answerSurfaces(client, drawn, ["turn", "margin"]));
+    const pending = () => [drawn.get("turn")?.keptPending, drawn.get("margin")?.keptPending];
+    try {
+      const id = writes.rows()[0]?.id ?? 0;
+      expect(drawn.get("turn")?.kept?.id).toBe(id);
+      expect(pending()).toEqual([false, false]);
+
+      // The Retry of the surface that shows it, which the reader stops again once it is late.
+      const retried = Promise.withResolvers<never>();
+      answerAsk.mockImplementationOnce(() => retried.promise);
+      act(() => drawn.get("turn")?.kept?.retry());
+      await tick(0);
+      expect(pending()).toEqual([true, true]);
+      await tick(SEND_DEADLINE_MS);
+      act(() => drawn.get("turn")?.stop());
+      await act(async () => {
+        retried.reject(
+          new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch"))
+        );
+      });
+      await tick(0);
+      expect(writes.rows()).toMatchObject([{ id, resumed: true, status: "refused" }]);
+      expect(pending()).toEqual([false, false]);
+
+      // Pending changes' own Retry, which lands.
+      const landing = Promise.withResolvers<unknown>();
+      answerAsk.mockImplementationOnce(() => landing.promise as never);
+      act(() => writes.retry(id));
+      await tick(0);
+      expect(pending()).toEqual([true, true]);
+      await act(async () => {
+        landing.resolve({ id: "ask-1", state: "answered" });
+      });
+      await tick(0);
+      expect(writes.rows()).toEqual([]);
+      expect(pending()).toEqual([false, false]);
+
+      // A press of one surface that no reload took up is its own pending press, and no other's.
+      act(() => drawn.get("turn")?.mutate());
+      await tick(0);
+      expect(writes.rows()).toMatchObject([{ resumed: false, subject: "answer:ask-1" }]);
+      expect(drawn.get("turn")?.isPending).toBe(true);
+      expect(pending()).toEqual([false, false]);
+    } finally {
+      page.unmount();
       writes.clear();
     }
   } finally {

@@ -8,7 +8,16 @@ import {
   type UseMutationResult,
   useMutation,
 } from "@tanstack/react-query";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import {
   apiErrorMessage,
@@ -18,6 +27,7 @@ import {
 } from "../../api/client";
 import { type EndReadHold, holdBackReads, type ReadHold } from "../../api/query-client";
 import { newSendKey } from "../../lib/send-key";
+import { type KeptSurface, keptSurfacesOf } from "./kept-surfaces";
 import {
   refusedByDispatch,
   retriesUnderItsKey,
@@ -25,6 +35,7 @@ import {
   stoppedWriteNote,
 } from "./keyed-write";
 import {
+  isLive,
   plainWrite,
   useWriteSelection,
   useWrites,
@@ -74,10 +85,13 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
    *  takes it up again (`drawnFor`, `kept`). */
   readonly subject?: (variables: TVariables) => string;
   /** The subject this surface is drawn for now: while set, the hook gives as `kept` the newest
-   *  kept write of that subject that no press of this instance made and that ended without
-   *  Dispatch's verdict (`SendStoppedError`). It never claims that write (`Writes.claim`):
-   *  Pending changes shows it too, with no `alert` role, since the surface's note is the one
-   *  alert, and both act on the one write. */
+   *  kept write of that subject that no press of an instance drawn for it made and that ended
+   *  without Dispatch's verdict (`SendStoppedError`). A page may draw more than one surface for
+   *  one subject - the issue page draws an open ask as its turn in the Conversation and as its
+   *  card in the review margin - and the write is one alert all the same: the first of them that
+   *  is still drawn for it shows it, and the next one once that one goes (`KeptSurfaces`). It
+   *  never claims that write (`Writes.claim`): Pending changes shows it too, with no `alert`
+   *  role, since the surface's note is the one alert, and both act on the one write. */
   readonly drawnFor?: string;
   /** Called when a kept write of `drawnFor` that this hook instance did not press lands while
    *  this surface is still drawn for that subject - after `kept.retry()`, or one a reload took up
@@ -142,11 +156,12 @@ export interface LateWrite {
   readonly stopping: boolean;
 }
 
-/** A refused write of `drawnFor` that no press of this hook instance made and that ended without
- *  Dispatch's verdict (`SendStoppedError`: stopped, interrupted, key spent), which the surface
- *  drawn for that subject shows with Retry and Discard. The surface never claims it: Pending
- *  changes shows the same write, with no `alert` role, and the note and the row act on it alike,
- *  so both go once it lands or is discarded. */
+/** A refused write of `drawnFor` that no press of an instance drawn for that subject made and
+ *  that ended without Dispatch's verdict (`SendStoppedError`: stopped, interrupted, key spent),
+ *  which one surface drawn for that subject shows with Retry and Discard, the first that is still
+ *  drawn for it (`KeptSurfaces`). The surface never claims it: Pending changes shows the same
+ *  write, with no `alert` role, and the note and the row act on it alike, so both go once it
+ *  lands or is discarded. */
 export interface KeptSurfaceWrite {
   readonly id: number;
   readonly refusal: SendStoppedError;
@@ -246,15 +261,20 @@ export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
   readonly late: LateWrite | undefined;
   /** Stops trying the late write (`Writes.stop(id)`). No-op when `late` is `undefined`. */
   readonly stop: () => void;
-  /** The newest refused write of `drawnFor` that no press of this hook instance made and that
-   *  ended without Dispatch's verdict (`SendStoppedError`), shown by this surface while it is
-   *  drawn for that subject and by Pending changes too; `undefined` when there is none, and for
+  /** The newest refused write of `drawnFor` that no press of an instance drawn for that subject
+   *  made and that ended without Dispatch's verdict (`SendStoppedError`), shown by this surface
+   *  while it is the first still drawn for that subject (`KeptSurfaces`), and by Pending changes
+   *  too; `undefined` when there is none, on every other surface drawn for the subject, and for
    *  one the store holds no request of, whose method no surface could say. */
   readonly kept: KeptSurfaceWrite | undefined;
-  /** Whether the kept write this surface made again (`kept.retry()`) is out - waiting its turn,
-   *  sending or late - while the surface is drawn for its subject: the surface's own press is
-   *  pending in all but name, so its controls hold as they hold for `isPending`, and a press
-   *  then would send the same words a second time under a new key. */
+  /** Whether a kept write of `drawnFor` is out - waiting its turn, sending or late - that no
+   *  press of this instance made: one a reload took up (`Write.resumed`), made again by whichever
+   *  surface's Retry or Pending changes' own, or one this surface made again (`kept.retry()`).
+   *  Every surface drawn for the subject is then pending in all but name, so its controls hold as
+   *  they hold for `isPending`, and a press then would send the same words a second time under a
+   *  new key. Another instance's own press that no reload took up is none of this one's: the
+   *  drawer's Inbox shares the subject of its dismissals with the page's, and a dismissal in one
+   *  holds no press of the other. */
   readonly keptPending: boolean;
 };
 
@@ -466,8 +486,11 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   TContext
 > {
   const writes = useWrites();
-  /** Every key pressed by this hook instance, so `kept` never takes up one of its own presses. */
+  /** Every key pressed by this hook instance, so no instance drawn for its subject takes up one
+   *  of its own presses as `kept`. */
   const ownKeys = useRef(new Set<string>());
+  /** This instance as the instances drawn for its subject know it (`KeptSurfaces`). */
+  const [surface] = useState<KeptSurface>(() => ({ ownKeys: ownKeys.current }));
   /** Every press the reader stopped that is neither made again, landed by the shell's Retry nor
    *  dropped by its Discard, newest first. Each is reached by its own object alone: `again` of
    *  the handle `stopped` gave, or `retry` of the newest press. */
@@ -701,32 +724,59 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     if (lateIdRef.current !== undefined) writes.stop(lateIdRef.current);
   }, [writes]);
 
-  // Whether the kept write this surface made again is still out for `drawnFor`: the press the
-  // surface shows as its own until Dispatch decides it, or the reader stops it again.
+  // Whether a kept write of `drawnFor` that no press of this instance made is out: one a reload
+  // took up, made again by whichever surface's Retry or by Pending changes', or the one this
+  // surface made again (`kept.retry()`), until Dispatch decides it or the reader stops it again.
+  // A surface drawn for no subject follows only the one it made again.
   const keptPending = useWriteSelection(
     `kept-pending:${retriedKeptId ?? ""}:${drawnFor ?? ""}`,
     (rows) =>
-      retriedKeptId !== undefined &&
       rows.some(
         (row) =>
-          row.id === retriedKeptId &&
-          (row.status === "queued" || row.status === "sending" || row.status === "late") &&
-          (drawnFor === undefined || row.subject === drawnFor)
+          isLive(row) &&
+          !ownKeys.current.has(row.pressedKey) &&
+          (drawnFor === undefined
+            ? row.id === retriedKeptId
+            : row.subject === drawnFor && (row.resumed || row.id === retriedKeptId))
       )
   );
 
-  // The newest refused write of `drawnFor` that this instance did not press and that ended
+  // The instances drawn for `drawnFor`, which this one joins before the paint, behind every one
+  // drawn for it already, and leaves as it goes or is drawn for another subject; the number that
+  // names them makes the selection of `kept` again each time one joins or leaves. Its first
+  // drawing counted this instance as joined to none, and its subscription (`useSyncExternalStore`)
+  // starts only after the paint, so where joining changes whether it shows the subject's kept
+  // write - another instance joined it first in the same commit - it is drawn again at once.
+  const surfaces = keptSurfacesOf(writes);
+  const surfacesVersion = useSyncExternalStore(surfaces.subscribe, () =>
+    drawnFor === undefined ? 0 : surfaces.version(drawnFor)
+  );
+  const showsRef = useRef(false);
+  showsRef.current = drawnFor !== undefined && surfaces.shows(drawnFor, surface);
+  const [, drawAgain] = useReducer((count: number) => count + 1, 0);
+  useLayoutEffect(() => {
+    if (drawnFor === undefined) return;
+    const leave = surfaces.join(drawnFor, surface);
+    if (surfaces.shows(drawnFor, surface) !== showsRef.current) drawAgain();
+    return leave;
+  }, [drawnFor, surface, surfaces]);
+
+  // The newest refused write of `drawnFor` that no instance drawn for it pressed and that ended
   // without Dispatch's verdict (`SendStoppedError`), read straight from the store and never
-  // claimed: Pending changes shows it too, and once it lands or is discarded it leaves both.
-  const keptRow = useWriteSelection(`kept:${drawnFor ?? ""}`, (rows) => {
-    if (drawnFor === undefined) return undefined;
+  // claimed: Pending changes shows it too, and once it lands or is discarded it leaves both. The
+  // first instance still drawn for the subject shows it, and every other one shows none, so a
+  // page that draws the subject twice says it once; an instance that pressed it says it through
+  // its own error (`stoppedNote`).
+  const keptRow = useWriteSelection(`kept:${drawnFor ?? ""}:${surfacesVersion}`, (rows) => {
+    if (drawnFor === undefined || !surfaces.shows(drawnFor, surface)) return undefined;
     for (let i = rows.length - 1; i >= 0; i -= 1) {
       const row = rows[i];
       if (
         row !== undefined &&
         isStoppedRow(row) &&
         row.subject === drawnFor &&
-        !ownKeys.current.has(row.pressedKey)
+        !ownKeys.current.has(row.pressedKey) &&
+        !surfaces.pressed(drawnFor, row.pressedKey)
       ) {
         return row;
       }

@@ -83,10 +83,10 @@ test("unknown outcome: a stopped write on the sign-in page reads Not confirmed w
 });
 
 // A composer's send and a broadcast name what each does once it lands: a message is delivered, a
-// comment posted, and a broadcast made. Stopped before the session lapsed, each may have landed,
-// and the sign-in page says it may have been that, in that word, and what its Retry does - never
-// that it may have been saved.
-test("unknown outcome: a stopped message, comment and broadcast on the sign-in page read Not confirmed with delivered, posted and made", async () => {
+// comment posted, and a broadcast, which is a message, delivered. Stopped before the session
+// lapsed, each may have landed, and the sign-in page says it may have been that, in that word, and
+// what its Retry does - never that it may have been saved.
+test("unknown outcome: a stopped message, comment and broadcast on the sign-in page read Not confirmed with delivered, posted and delivered", async () => {
   jest.useFakeTimers();
   const { client, unmount } = mountKept();
   const writes = writesOf(client);
@@ -132,7 +132,7 @@ test("unknown outcome: a stopped message, comment and broadcast on the sign-in p
       .getAllByRole("listitem")
       .map((row) => row.querySelector("span")?.textContent ?? "");
     expect(drawn.sort()).toEqual([
-      `Not confirmed: Broadcast to 1 — it may have been made. ${sameKeyRetryWords("made")}`,
+      `Not confirmed: Broadcast to 1 — it may have been delivered. ${sameKeyRetryWords("delivered")}`,
       `Not confirmed: Comment — it may have been posted. ${sameKeyRetryWords("posted")}`,
       `Not confirmed: Message — it may have been delivered. ${sameKeyRetryWords("delivered")}`,
     ]);
