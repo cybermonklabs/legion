@@ -285,9 +285,7 @@ func analyzeStatementsIssuesScans(t *testing.T, database *store.Store, stmts []s
 			report.Outlines = append(report.Outlines, fmt.Sprintf("generic stmt#%d:\n%s", i+1, explaintest.Outline(t, genericPlan)))
 		} else {
 			// Parameterless statement has one plan; mirror custom into generic for uniform checks.
-			for _, s := range collectIssueScans(t, "generic", i+1, stmt.sql, customPlan) {
-				report.Generic = append(report.Generic, s)
-			}
+			report.Generic = append(report.Generic, collectIssueScans(t, "generic", i+1, stmt.sql, customPlan)...)
 		}
 	}
 	return report

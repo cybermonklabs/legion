@@ -128,7 +128,7 @@ func fillIssueLastEventIDsBatch(ctx context.Context, s *Store, batch int) (int64
 	if err != nil {
 		return 0, fmt.Errorf("begin an issues.last_event_id fill batch: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	// Each issue's newest event id is IssueNewestEventID's grouped read.
 	tag, err := tx.Exec(ctx, `
 		with batch as materialized (

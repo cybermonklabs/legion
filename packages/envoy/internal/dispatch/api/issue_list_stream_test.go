@@ -392,7 +392,7 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 					if err != nil {
 						t.Fatalf("GET %s (%s): %v", target, encoding, err)
 					}
-					defer resp.Body.Close()
+					defer func() { _ = resp.Body.Close() }()
 					if resp.StatusCode != http.StatusOK {
 						body, _ := io.ReadAll(resp.Body)
 						t.Fatalf("GET %s (%s): status=%d body=%.200s", target, encoding, resp.StatusCode, body)
@@ -416,7 +416,7 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 						if err != nil {
 							t.Fatalf("open gzip reader while stream held: %v", err)
 						}
-						defer gz.Close()
+						defer func() { _ = gz.Close() }()
 						streamReader = gz
 					}
 					tee := io.TeeReader(streamReader, &fullBuf)
@@ -744,7 +744,7 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial test server: %v", err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	target := "/api/v1/issues?project=" + corpus.LargestProject
 	reqText := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nX-Dispatch-User: %s\r\n\r\n",

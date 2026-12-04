@@ -473,7 +473,7 @@ func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1
 	if err != nil {
 		t.Fatalf("%s: GET %s: %v", read.name, read.path, err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	answer.status = response.StatusCode
 	answer.body, answer.cut = io.ReadAll(response.Body)
 	answer.gzipped = response.Header.Get("Content-Encoding") == "gzip"

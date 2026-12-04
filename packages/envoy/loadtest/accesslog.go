@@ -403,23 +403,27 @@ func accessReport(lines []accessLine, mix *routeMix, offered map[string]int) []r
 	return rows
 }
 
-// writeAccessReport prints the rows as a Markdown table, with each row's verdict when judged.
-func writeAccessReport(w io.Writer, rows []routeReport, judged bool) {
+// writeAccessReport prints the rows as a Markdown table, with each row's verdict when judged, and
+// answers the error of the write to w.
+func writeAccessReport(w io.Writer, rows []routeReport, judged bool) error {
 	head := "| route | offered | completed | p50 ms | p95 ms | p99 ms | ≥ 1 s | 5xx | 4xx | 499 |"
 	rule := "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
 	if judged {
 		head, rule = head+" verdict |", rule+" --- |"
 	}
-	fmt.Fprintln(w, head)
-	fmt.Fprintln(w, rule)
+	var b strings.Builder
+	fmt.Fprintln(&b, head)
+	fmt.Fprintln(&b, rule)
 	for _, r := range rows {
-		fmt.Fprintf(w, "| `%s` | %s | %d | %d | %d | %d | %d | %d | %d | %d |", r.Route, r.offeredCell(), r.Completed,
+		fmt.Fprintf(&b, "| `%s` | %s | %d | %d | %d | %d | %d | %d | %d | %d |", r.Route, r.offeredCell(), r.Completed,
 			r.P50Ms, r.P95Ms, r.P99Ms, r.Slow, r.Faults, r.Refused, r.Left)
 		if judged {
-			fmt.Fprintf(w, " %s |", r.verdict())
+			fmt.Fprintf(&b, " %s |", r.verdict())
 		}
-		fmt.Fprintln(w)
+		fmt.Fprintln(&b)
 	}
+	_, err := io.WriteString(w, b.String())
+	return err
 }
 
 // runAccessLog is `loadgen accesslog`: the report of Dispatch's access log over a window, for
@@ -485,7 +489,7 @@ func runAccessLog(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	lines, err := readAccessLog(f, from, to)
 	if err != nil {
 		return fmt.Errorf("%s: %w", *logPath, err)
@@ -514,7 +518,9 @@ func runAccessLog(args []string) error {
 		}
 	}
 	fmt.Printf("Dispatch's access log %s, %s: %d request lines\n\n", *logPath, window, len(lines))
-	writeAccessReport(os.Stdout, rows, *judge)
+	if err := writeAccessReport(os.Stdout, rows, *judge); err != nil {
+		return err
+	}
 	if !*judge {
 		return nil
 	}

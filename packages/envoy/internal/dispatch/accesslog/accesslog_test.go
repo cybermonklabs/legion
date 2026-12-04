@@ -1205,7 +1205,7 @@ func TestASmallAnswerKeepsItsContentLengthAndALargeOneStaysChunked(t *testing.T)
 			if err != nil {
 				t.Fatalf("GET: %v", err)
 			}
-			defer response.Body.Close()
+			defer func() { _ = response.Body.Close() }()
 			read, err := io.ReadAll(response.Body)
 			if err != nil || string(read) != body {
 				t.Fatalf("the body is %d bytes (%v), want the %d bytes written", len(read), err, len(body))

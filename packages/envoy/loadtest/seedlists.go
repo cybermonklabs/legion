@@ -76,7 +76,7 @@ func runSeedLists(args []string) error {
 	if err != nil {
 		return fmt.Errorf("connect to Postgres for the list seed: %w", err)
 	}
-	defer conn.Close(context.Background())
+	defer func() { _ = conn.Close(context.Background()) }()
 	sizes := listSeedSizes()
 	corpus, err := seedLists(ctx, conn, sizes)
 	if err != nil {

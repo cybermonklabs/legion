@@ -156,7 +156,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 				if err != nil {
 					t.Fatalf("begin: %v", err)
 				}
-				defer tx.Rollback(ctx)
+				defer func() { _ = tx.Rollback(ctx) }()
 				key := issueA.Key
 				appended := appendViaBroker(t, tx, model.Event{
 					IssueKey: &key,
@@ -180,7 +180,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 				if err != nil {
 					t.Fatalf("begin: %v", err)
 				}
-				defer tx.Rollback(ctx)
+				defer func() { _ = tx.Rollback(ctx) }()
 				var id int64
 				var seq int
 				var createdAt time.Time
@@ -249,7 +249,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 				if err != nil {
 					t.Fatalf("begin copy tx: %v", err)
 				}
-				defer tx.Rollback(ctx)
+				defer func() { _ = tx.Rollback(ctx) }()
 				copyRows := [][]any{
 					{highA, issueA.Key, seqA + 1, "issue.updated", `{"kind":"user","id":"alice"}`, `{}`, false},
 					{lowA, issueA.Key, seqA + 2, "issue.updated", `{"kind":"user","id":"alice"}`, `{}`, false},
@@ -292,7 +292,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 				if err != nil {
 					t.Fatalf("begin: %v", err)
 				}
-				defer tx.Rollback(ctx)
+				defer func() { _ = tx.Rollback(ctx) }()
 				key := issueA.Key
 				var last model.Event
 				for i := range 3 {
@@ -343,7 +343,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 				if err != nil {
 					t.Fatalf("begin txA: %v", err)
 				}
-				defer txA.Rollback(ctx)
+				defer func() { _ = txA.Rollback(ctx) }()
 				keyA := issueA.Key
 				eventA := appendViaBroker(t, txA, model.Event{
 					IssueKey: &keyA,
@@ -360,7 +360,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 						bErr <- err
 						return
 					}
-					defer txB.Rollback(ctx)
+					defer func() { _ = txB.Rollback(ctx) }()
 					keyB := issueB.Key
 					ev := model.Event{
 						IssueKey: &keyB,
@@ -504,7 +504,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 				if err != nil {
 					t.Fatalf("begin: %v", err)
 				}
-				defer tx.Rollback(ctx)
+				defer func() { _ = tx.Rollback(ctx) }()
 				projectKey := "PA"
 				_ = appendViaBroker(t, tx, model.Event{
 					ProjectKey: &projectKey,
