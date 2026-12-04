@@ -1806,19 +1806,21 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 }
 
 // At step the worker a merge forward's hold reaches is the role of the running step, which the
-// issue names (Issue.StepRole, MergeForwardWorker) and the phase alone cannot: an ask of the
+// issue names (Issue.WorkerAt, MergeForwardWorker) and the phase alone cannot: an ask of the
 // implementer made after implementing, in step or carried into it, holds the checker of a task at
 // the checker's step and no other role, another role of the deployment and Legion's tester
 // included. A landed ask, an ask of another head and an ask made in implementing hold it not, as
-// they hold no worker of any other phase; and an issue at step that names no running step's role
-// holds nobody.
+// they hold no worker of any other phase; and an issue at step that runs no step there
+// holds nobody. The owed route, the idle view and a backstop's writer read this rule at step
+// (api's owedBy, FillIdleClaims, internal/daemon's getsBackstop).
 func TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep(t *testing.T) {
 	const head, landed, older = "c0de", "d00d", "beef"
 	asked := func(of string, in phase.Phase) *PullRequest {
 		return &PullRequest{State: PullRequestOpen, Number: 42, HeadSHA: head,
 			MergeForward: &MergeForward{Head: of, Base: "main", Phase: in, Role: claim.RoleImplementer, Why: ConflictCheckNotGreen}}
 	}
-	atChecker := Issue{Key: "LEGION-208", Phase: phase.Step, StepRole: "checker"}
+	atChecker := Issue{Key: "LEGION-208", Phase: phase.Step,
+		Running: []RunningStep{{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 2}, Role: "checker", Phase: phase.Step, Agent: "checker"}}}
 	roles := append([]claim.Role{claim.RoleController, "checker", "linter"}, claim.Roles...)
 	for _, in := range []phase.Phase{phase.Step, phase.Testing} {
 		for _, role := range roles {

@@ -1066,7 +1066,7 @@ func TestASuspendRowDropsOnlyTheBackstopOfTheRoleItStops(t *testing.T) {
 //
 // The fifth control is the second kind, a task of news alone (supervise.Delivery.NewsOnly,
 // holdsUndeliveredNewsTask), which the daemon sends a claim level with its row's entry whatever
-// that claim completed (newsClaimTakes): the implementer took entry 1, its row stands on entry 1
+// that claim completed (record.NewsClaimTakes): the implementer took entry 1, its row stands on entry 1
 // and records its completion, and it holds an unconfirmed task of news alone of the issue's run
 // and phase whose send failed before any turn. Nothing sends that news again, so both writers arm
 // its backstop, though it owes its phase nothing. The same implementer gets none from either
@@ -1287,7 +1287,7 @@ func undeliveredTask(at phase.Phase, entry int64) *supervise.Delivery {
 
 // newsTask is a task of news of the approved design alone (supervise.Delivery.NewsOnly) of
 // LEGION-208's phase at and run generation, which carries no entry, as the daemon's news-only
-// start queues it for a claim level with its row's entry (newsClaimTakes): left as a send that
+// start queues it for a claim level with its row's entry (record.NewsClaimTakes): left as a send that
 // failed before any turn leaves it (undeliveredTask), or, where confirmed is set, confirmed by the
 // turn a later send started.
 func newsTask(at phase.Phase, generation uint64, confirmed bool) *supervise.Delivery {

@@ -84,11 +84,12 @@ run_check() {
   set -e
 }
 
-# drop_path <root> <pattern>: removes one path filter line from the workflow.
+# drop_path <root> <pattern> [<workflow>]: removes one path filter line from the workflow, a file of
+# .github/workflows, image.yaml when none is given.
 drop_path() {
-  local root=$1 pattern=$2
-  grep -vF -- "- \"$pattern\"" "$root/.github/workflows/image.yaml" > "$root/tmp.yaml"
-  mv "$root/tmp.yaml" "$root/.github/workflows/image.yaml"
+  local root=$1 pattern=$2 file="$1/.github/workflows/${3:-image.yaml}"
+  grep -vF -- "- \"$pattern\"" "$file" > "$root/tmp.yaml"
+  mv "$root/tmp.yaml" "$file"
 }
 
 echo "case: every input is covered"
@@ -693,7 +694,7 @@ check "a gate missing one input fails, though the trigger covers it" "$(is "$sta
 check "names that input" "$(contains "$out" 'does not cover .dockerignore')"
 
 echo "case: a narrowed output is read as narrowed, and admitted only where nothing is published"
-# `.github/workflows/ci.yaml#full-ci` shape: the filter reaches the job only while the term beside it holds, so
+# The shape of a held-back output of `.github/workflows/ci.yaml#changes`: the filter reaches the job only while the term beside it holds, so
 # the job runs on fewer changes than the filter selects. Read as the plain shape — a search for
 # `steps.<id>.outputs.<name>` anywhere in the expression — it would credit the job with the
 # filter's whole coverage while the real gate is narrower. A job whose builds publish nothing has
@@ -725,23 +726,23 @@ publishing_build() {
     "$1/.github/workflows/image.yaml"
 }
 
-full_ci="(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))"
+lane_term="(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:gated'))"
 
 root=$(fixture narrowed-gate-loads)
 gate_build_job "$root" "$all_inputs"
-narrow_output "$root" "$full_ci"
+narrow_output "$root" "$lane_term"
 run_check "$root"
 check "a narrowed output passes where every build of the job publishes nothing" "$(is "$status" 0)"
 check "and its filter still decides the build" "$(contains "$out" 'jobs.docker.if (jobs.changes filter gated)')"
 
 root=$(fixture narrowed-gate-publishes)
 gate_build_job "$root" "$all_inputs"
-narrow_output "$root" "$full_ci"
+narrow_output "$root" "$lane_term"
 publishing_build "$root"
 run_check "$root"
 check "a narrowed output fails where the job's build publishes" "$(is "$status" 1)"
 check "names the job and the narrowing term" \
-  "$(contains "$out" "^::error::jobs.docker builds or calls an image its job publishes, and is gated on needs.changes.outputs.gated, which hands it steps.filter.outputs.gated only while \`$(printf '%s' "$full_ci" | sed 's|[.*]|\\&|g')\` holds")"
+  "$(contains "$out" "^::error::jobs.docker builds or calls an image its job publishes, and is gated on needs.changes.outputs.gated, which hands it steps.filter.outputs.gated only while \`$(printf '%s' "$lane_term" | sed 's|[.*]|\\&|g')\` holds")"
 check "says what the author must do" "$(contains "$out" 'drop the narrowing term from that output, which leaves the filter deciding the job, or keep the narrowed output for a job whose every docker/build-push-action step publishes nothing')"
 
 echo "case: a widening term may read another step's output, but not a second paths-filter output"
@@ -2470,6 +2471,84 @@ PYEOF
 run_check "$root"
 check "a foreign workflow_call is refused" "$(is "$status" 1)"
 check "  and names it" "$(contains "$out" 'acme/ci/.github/workflows/image.yml@v1')"
+
+# results_pair <root> <caller file> <uses>: .github/workflows/ci-results.yaml, a reusable workflow
+# whose one job builds the fixture's image, and a workflow at .github/workflows/<caller file> whose
+# push paths cover every input of that build and whose one job calls <uses>. The call admitted
+# is ci-results-push.yaml's of cybermonklabs/legion/.github/workflows/ci-results.yaml@main, read
+# as the local call of ci-results.yaml, so the build is checked against the caller's push.
+results_pair() {
+  local root=$1 file=$2 uses=$3
+  cat > "$root/.github/workflows/ci-results.yaml" <<'YAML'
+name: CI results
+on:
+  workflow_call:
+jobs:
+  docker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+YAML
+  cat > "$root/.github/workflows/$file" <<YAML
+name: CI results push
+on:
+  push:
+    paths:
+      - "package.json"
+      - "packages/app/**"
+      - "docker/**"
+      - ".dockerignore"
+      - ".github/workflows/ci-results.yaml"
+      - ".github/workflows/$file"
+jobs:
+  ci-results:
+    uses: $uses
+YAML
+}
+
+echo "case: ci-results-push.yaml's call of ci-results.yaml at main is read as the local call"
+root=$(fixture results-call-main)
+results_pair "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "checks the called build against the caller's push" \
+  "$(contains "$out" 'docker/Dockerfile: checked 5 inputs (7 files) against .github/workflows/ci-results-push.yaml on.push.paths (jobs.ci-results)')"
+
+echo "case: through that call, a caller's push that leaves an input out is refused"
+root=$(fixture results-call-main-uncovered)
+results_pair "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
+drop_path "$root" "docker/**" ci-results-push.yaml
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "  naming the caller's push paths and the input" \
+  "$(contains "$out" '.github/workflows/ci-results-push.yaml on.push.paths (jobs.ci-results) does not cover docker/Dockerfile')"
+
+echo "case: another workflow file calling ci-results.yaml at main is refused"
+root=$(fixture results-call-other-file)
+results_pair "$root" other.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "  with the message a call outside this repository gets" \
+  "$(contains "$out" '.github/workflows/other.yaml: jobs.ci-results calls cybermonklabs/legion/.github/workflows/ci-results.yaml@main, a workflow outside this repository')"
+
+echo "case: ci-results-push.yaml calling another file of this repository at main is refused"
+root=$(fixture results-call-other-workflow)
+results_pair "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/image.yaml@main
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "  with the message a call outside this repository gets" \
+  "$(contains "$out" '.github/workflows/ci-results-push.yaml: jobs.ci-results calls cybermonklabs/legion/.github/workflows/image.yaml@main, a workflow outside this repository')"
+
+echo "case: ci-results-push.yaml calling ci-results.yaml at another ref is refused"
+root=$(fixture results-call-other-ref)
+results_pair "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@develop
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "  with the message a call outside this repository gets" \
+  "$(contains "$out" '.github/workflows/ci-results-push.yaml: jobs.ci-results calls cybermonklabs/legion/.github/workflows/ci-results.yaml@develop, a workflow outside this repository')"
 
 echo "case: a github.event_name conjunct narrows which events trigger the build"
 # two_events <root> <if:>: image.yaml triggered by pull_request, whose paths cover every input and

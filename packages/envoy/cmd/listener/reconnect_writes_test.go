@@ -90,8 +90,13 @@ func postReconnectRoute(t *testing.T, listener *listenerProcess, path, body stri
 	}
 }
 
-const childDisconnect = "envoy nats disconnected name=envoy "
-const childReconnect = "envoy nats reconnected name=envoy "
+// childDisconnect and childReconnect are the main client's connection lines (bus.Client's
+// connection callbacks, in Go's text format). That client is named `envoy-listener <instance>`
+// (connectListenerBus), which slog quotes for its space; the listener's other connections log the
+// same lines under names of their own, the role lane's `envoy-role-lane` and the session
+// consumers' `envoy-session-consumers`.
+const childDisconnect = `envoy nats disconnected name="envoy-listener `
+const childReconnect = `envoy nats reconnected name="envoy-listener `
 
 // waitReconnectOutput reads only lines after the action that may have caused them.
 func waitReconnectOutput(t *testing.T, listener *listenerProcess, from int, what string, match func(string) bool) string {
@@ -414,8 +419,9 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 	)
 	_, handOverFailed := relayHandOverLines(relayCancelBindingLost)
 	server, uri := testnats.Start(t)
-	// The listener reaches the server through a proxy the row can cut. The session's stand-in
-	// reaches it directly, so it stays connected while the listener's connections are cut.
+	// The listener reaches the server through a proxy the row can cut, its main connection and
+	// its session-consumer connection alike. The session's stand-in reaches it directly, so it
+	// stays connected while the listener's connections are cut.
 	proxy := testnats.StartProxy(t, uri)
 	rig := newPromptSessionConsumerRig(t, proxy.URL(), proxy.URL())
 	ctx := testwait.Context(t)
