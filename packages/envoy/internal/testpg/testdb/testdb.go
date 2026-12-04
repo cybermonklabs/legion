@@ -33,11 +33,11 @@ import (
 // in hex (NewDatabaseName): it is random because every test of every package sharing one server
 // takes a name there.
 //
-// Its three statements — the create, the `alter database … set jit = off` after it (WithoutJIT,
-// since a copy keeps none of its template's settings) and the drop in the test's cleanup — all run
-// on adminURL itself, which is exact for every caller because a caller passes the URL its own
-// statements run on, and that URL and the result differ only in the database they select and the
-// pairs set adds. Each opens a connection of its own, so no pool outlives the test.
+// The create, the `alter database … set jit = off` after it (WithoutJIT, since a copy keeps none
+// of its template's settings), and the cleanup (Drop) all run on adminURL itself. A caller passes
+// the URL its own statements run on, and that URL and the result differ only in the database they
+// select and the pairs set adds. Each operation opens a connection of its own, so no pool outlives
+// the test.
 //
 // A failure names the server's host and the database, never adminURL: a DSN carries a credential,
 // and a test here prints none (docs/solutions/testing/a-proof-script-never-prints-a-dsn-a-userinfo-scrubber-leaks-the-query-and-keyword-password-forms-INFRA-229.md).
@@ -68,16 +68,44 @@ func DatabaseOn(t testing.TB, adminURL, template, prefix string, set ...string) 
 	// A copy of the source's files: created the default way, through the write-ahead log, an empty
 	// database costs 4.4 MB of log (docs/testing.md, "A database a Go test creates").
 	adminExec(t, adminURL, server.Host, "create database "+name+from+" strategy file_copy")
-	// `with (force)` ends every backend attached to the database, which the drop needs because a
-	// database a connection still holds cannot be dropped. That covers a connection the test left
-	// open, so one leaked pool cannot keep a database on a shared server for the rest of the run.
-	// `if exists`, because a cleanup the test registered later runs first and may have dropped
-	// the database already: the cleanup of a role the test created there drops the database before
-	// the role, which nothing in the database then holds (internal/dispatch/store's
-	// dropRoleAfterTestDatabase).
-	t.Cleanup(func() { adminExec(t, adminURL, server.Host, "drop database if exists "+name+" with (force)") })
+	t.Cleanup(func() {
+		ctx := context.Background()
+		conn, err := pgx.Connect(ctx, adminURL)
+		if err != nil {
+			t.Fatalf("connect to the Postgres server at %s to drop database %q: %v", server.Host, name, err)
+		}
+		defer conn.Close(ctx)
+		if err := Drop(ctx, conn, name); err != nil {
+			t.Fatalf("drop the test database on %s: %v", server.Host, err)
+		}
+	})
 	adminExec(t, adminURL, server.Host, WithoutJIT(name))
 	return DatabaseURL(*server, name, set...)
+}
+
+// Drop drops name on conn, which must be connected to another database and outside a transaction.
+// A client session can prevent a drop, so Drop ends client sessions first. That way a leaked pool
+// cannot keep a test database on a shared server.
+//
+// A forced drop tries to terminate every backend, including autovacuum workers. Postgres refuses
+// to let a login that is neither a superuser nor a member of pg_signal_autovacuum_worker terminate
+// an autovacuum worker ("permission denied to terminate process", SQLSTATE 42501). A plain drop
+// sends each autovacuum worker in the database SIGTERM itself and waits up to 5 s for other
+// backends to exit (CountOtherDBBackends).
+//
+// IF EXISTS covers a cleanup that already dropped the database before dropping a role with
+// objects in it, such as internal/dispatch/store's dropRoleAfterTestDatabase.
+func Drop(ctx context.Context, conn *pgx.Conn, name string) error {
+	const terminate = "select pg_terminate_backend(pid) from pg_stat_activity" +
+		" where datname = $1 and backend_type = 'client backend' and pid <> pg_backend_pid()"
+	if _, err := conn.Exec(ctx, terminate, name); err != nil {
+		return fmt.Errorf("%s for database %q: %w", terminate, name, err)
+	}
+	statement := "drop database if exists " + pgx.Identifier{name}.Sanitize()
+	if _, err := conn.Exec(ctx, statement); err != nil {
+		return fmt.Errorf("%s: %w", statement, err)
+	}
+	return nil
 }
 
 // WithoutJIT is the statement that turns JIT off for every session that connects to the database

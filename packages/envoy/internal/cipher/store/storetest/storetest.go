@@ -216,7 +216,7 @@ func makeTemplate(raw string) (string, error) {
 		return "", fmt.Errorf("list unfinished template builds: %w", err)
 	}
 	for _, leftover := range leftovers {
-		if _, err := conn.Exec(ctx, "drop database if exists "+pgx.Identifier{leftover}.Sanitize()+" with (force)"); err != nil {
+		if err := testdb.Drop(ctx, conn, leftover); err != nil {
 			return "", fmt.Errorf("drop the unfinished template build %s: %w", leftover, err)
 		}
 	}

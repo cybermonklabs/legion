@@ -36,9 +36,9 @@ func embeddedMigrations(t *testing.T) int {
 // prefix, an underscore and 16 random hex digits, and returns server's URL as that login. No
 // template of the login is on the server until something asks for one (template). When t ends it
 // drops, as the login, which owns them, every database the login still owns: its template and
-// every copy or build of it that no other cleanup dropped. Then it drops the login. Its cleanup is
-// registered before the login makes anything, so it runs after the drop of each database the
-// login makes (testdb.DatabaseOn's cleanup).
+// every copy or build of it that no other cleanup dropped (testdb.Drop). Then it drops the login.
+// The cleanup is registered before the login makes anything, so it runs after the drop of each
+// database the login makes (testdb.DatabaseOn's cleanup).
 //
 // Its own statements, as server's login and as the new one, run in an empty database of the test's
 // own (prefix_admin_<hex>, testdb.DatabaseOn) that it makes before the login, never in the
@@ -90,9 +90,8 @@ func newLogin(t *testing.T, server url.URL, prefix string) url.URL {
 				t.Errorf("list the databases the login %s owns: %v", role, err)
 			}
 			for _, name := range owned {
-				statement := "drop database if exists " + pgx.Identifier{name}.Sanitize() + " with (force)"
-				if _, err := owner.Exec(ctx, statement); err != nil {
-					t.Errorf("%s: %v", statement, err)
+				if err := testdb.Drop(ctx, owner, name); err != nil {
+					t.Errorf("drop a database the login %s owns: %v", role, err)
 				}
 			}
 			owner.Close(ctx)
