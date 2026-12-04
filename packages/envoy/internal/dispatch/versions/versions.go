@@ -15,6 +15,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -485,8 +486,7 @@ func Insert(p InsertParams) (string, []any, error) {
 	if p.SchemaVersion < 1 {
 		return "", nil, fmt.Errorf("%w: got %d", ErrInvalidSchemaVersion, p.SchemaVersion)
 	}
-	args := make([]any, 0, len(p.Args)+2)
-	args = append(append(args, p.Args...), p.Markdown, p.SchemaVersion)
+	args := slices.Concat(p.Args, []any{p.Markdown, p.SchemaVersion})
 	text := ", $" + strconv.Itoa(len(p.Args)+1) + ", $" + strconv.Itoa(len(p.Args)+2)
 
 	var statement strings.Builder
