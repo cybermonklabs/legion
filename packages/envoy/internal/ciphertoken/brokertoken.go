@@ -674,10 +674,12 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 //
 // With spend false the bucket is neither taken from nor given back to (LiveUntil).
 //
-// The introspection runs under the context of whichever request opened the flight, so one that
-// goes away takes the others' answer with it; they are answered ErrBrokerUnreachable and come
-// back, which is what every other lost answer does. A waiter whose own context ends stops waiting
-// at once via DoChan without waiting on an in-flight introspection another caller opened.
+// The introspection runs on a context of its own: the opener's values without its cancellation,
+// bounded by introspectTimeout and cancelled once the flight returns. So a waiter's deadline
+// bounds its own wait alone: one whose context ends stops waiting at once (ErrBrokerUnreachable)
+// while the introspection runs on for the others, and a live answer that comes after it left is
+// still remembered for the requests after it. A live socket's check that gives up at its deadline
+// therefore takes no answer from a request joined to the flight it opened.
 func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spend bool) (cachedAnswer, error) {
 	key := sha256.Sum256([]byte(token))
 	if entry, ok := v.cache.lookup(key, v.now()); ok {
@@ -700,7 +702,9 @@ func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spe
 			}
 			giveBack = back
 		}
-		answer, err := v.introspect(ctx, token)
+		introspectCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), introspectTimeout)
+		defer cancel()
+		answer, err := v.introspect(introspectCtx, token)
 		if err != nil {
 			return cachedAnswer{}, err
 		}

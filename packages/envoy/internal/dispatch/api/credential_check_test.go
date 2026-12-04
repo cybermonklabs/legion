@@ -1065,7 +1065,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		askedAtOpen := rig.broker.Count()
 		keptEnd := opened.Add(ciphertoken.AffirmativeCacheTTL)
 		socketChecksResolve(t, rig.verifierClock, opened.Add(check), keptEnd, check)
-		started, _ := transport.hold(t)
+		started, release := transport.hold(t)
 		awaitArmedAt(t, fake, "the check at the kept answer's end", keptEnd)
 		fake.Set(keptEnd)
 		testwait.Receive(t, "the broker introspection to enter the slow broker stand-in", started)
@@ -1102,6 +1102,24 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		if code, messages := client.closeCode(t); code != contracts.LiveSocketMaxAgeClose || messages != 0 {
 			t.Fatalf("slow broker past 1 s closed with %d after %d frames, want %d after 0 frames",
 				code, messages, contracts.LiveSocketMaxAgeClose)
+		}
+
+		// The check gave up at its deadline and left the introspection it opened running. Once
+		// the broker stand-in answers, that answer is kept, so the next request on the token
+		// reads it and asks the broker nothing.
+		release()
+		asked := askedAtOpen + 1
+		waitUntil(t, "the socket check's introspection to reach the broker once released", func() bool {
+			return rig.broker.Count() == asked
+		})
+		rec := httptest.NewRecorder()
+		rig.api.ServeHTTP(rec, caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("the next request on the token: status=%d body=%s, want 200", rec.Code, rec.Body.String())
+		}
+		if got := rig.broker.Count(); got != asked {
+			t.Fatalf("the next request on the token brought the broker to %d introspections, want %d: it reads the answer the check's flight kept",
+				got, asked)
 		}
 	})
 
