@@ -1,0 +1,139 @@
+{
+  "summary": {
+    "changed": 0,
+    "unchanged": 14,
+    "matches": 0,
+    "duration": 42175525,
+    "errors": 11,
+    "warnings": 0,
+    "infos": 0,
+    "skipped": 0,
+    "suggestedFixesSkipped": 0,
+    "diagnosticsNotPrinted": 0,
+    "scannerDuration": 1903049
+  },
+  "diagnostics": [
+    {
+      "severity": "error",
+      "message": "This file has too many lines (1003). Maximum allowed is 1000.",
+      "category": "lint/style/noExcessiveLinesPerFile",
+      "location": {
+        "path": "packages/dispatch/e2e/long-flow.e2e.ts",
+        "start": { "line": 1, "column": 1 },
+        "end": { "line": 1003, "column": 30 }
+      },
+      "advices": []
+    },
+    {
+      "severity": "error",
+      "message": "This file has too many lines (1002). Maximum allowed is 1000.",
+      "category": "lint/style/noExcessiveLinesPerFile",
+      "location": {
+        "path": "packages/dispatch/e2e/long-flow.spec.ts",
+        "start": { "line": 1, "column": 1 },
+        "end": { "line": 1002, "column": 30 }
+      },
+      "advices": []
+    },
+    {
+      "severity": "error",
+      "message": "This file has too many lines (402). Maximum allowed is 400.",
+      "category": "lint/style/noExcessiveLinesPerFile",
+      "location": {
+        "path": "packages/dispatch/e2e/long-helper.ts",
+        "start": { "line": 1, "column": 1 },
+        "end": { "line": 402, "column": 28 }
+      },
+      "advices": []
+    },
+    {
+      "severity": "error",
+      "message": "This file has too many lines (1006). Maximum allowed is 1000.",
+      "category": "lint/style/noExcessiveLinesPerFile",
+      "location": {
+        "path": "packages/dispatch/web/src/features/lengths/__tests__/long-walk.ts",
+        "start": { "line": 1, "column": 1 },
+        "end": { "line": 1006, "column": 30 }
+      },
+      "advices": []
+    },
+    {
+      "severity": "error",
+      "message": "This file has too many lines (404). Maximum allowed is 400.",
+      "category": "lint/style/noExcessiveLinesPerFile",
+      "location": {
+        "path": "packages/dispatch/web/src/features/lengths/fixtures/rows.ts",
+        "start": { "line": 1, "column": 1 },
+        "end": { "line": 404, "column": 28 }
+      },
+      "advices": []
+    },
+    {
+      "severity": "error",
+      "message": "This file has too many lines (1005). Maximum allowed is 1000.",
+      "category": "lint/style/noExcessiveLinesPerFile",
+      "location": {
+        "path": "packages/dispatch/web/src/features/lengths/long-page.coverage.ts",
+        "start": { "line": 1, "column": 1 },
+        "end": { "line": 1005, "column": 30 }
+      },
+      "advices": []
+    },
+    {
+      "severity": "error",
+      "message": "This file has too many lines (1001). Maximum allowed is 1000.",
+      "category": "lint/style/noExcessiveLinesPerFile",
+      "location": {
+        "path": "packages/dispatch/web/src/features/lengths/long-page.test.tsx",
+        "start": { "line": 1, "column": 1 },
+        "end": { "line": 1001, "column": 30 }
+      },
+      "advices": []
+    },
+    {
+      "severity": "error",
+      "message": "This file has too many lines (401). Maximum allowed is 400.",
+      "category": "lint/style/noExcessiveLinesPerFile",
+      "location": {
+        "path": "packages/dispatch/web/src/features/lengths/long-page.ts",
+        "start": { "line": 1, "column": 1 },
+        "end": { "line": 401, "column": 28 }
+      },
+      "advices": []
+    },
+    {
+      "severity": "error",
+      "message": "This file has too many lines (1004). Maximum allowed is 1000.",
+      "category": "lint/style/noExcessiveLinesPerFile",
+      "location": {
+        "path": "packages/dispatch/web/src/features/lengths/long-rows.fixture.ts",
+        "start": { "line": 1, "column": 1 },
+        "end": { "line": 1004, "column": 30 }
+      },
+      "advices": []
+    },
+    {
+      "severity": "error",
+      "message": "This file has too many lines (1007). Maximum allowed is 1000.",
+      "category": "lint/style/noExcessiveLinesPerFile",
+      "location": {
+        "path": "packages/proof-editor/tests/long-editor.test.ts",
+        "start": { "line": 1, "column": 1 },
+        "end": { "line": 1007, "column": 30 }
+      },
+      "advices": []
+    },
+    {
+      "severity": "error",
+      "message": "This file has too many lines (403). Maximum allowed is 400.",
+      "category": "lint/style/noExcessiveLinesPerFile",
+      "location": {
+        "path": "packages/proof-editor/tests/long-harness.ts",
+        "start": { "line": 1, "column": 1 },
+        "end": { "line": 403, "column": 28 }
+      },
+      "advices": []
+    }
+  ],
+  "command": "lint"
+}
