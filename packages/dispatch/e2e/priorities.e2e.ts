@@ -32,8 +32,9 @@ import { actionBar, placeCaretAtEnd } from "./editor";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { pendingWrites } from "./keyed-writes";
 import { pauseClock } from "./page-clock";
+import { requestRoundTrip } from "./round-trips";
 import { settledValue } from "./settled";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
 const PRIORITIES_PATH = "/priorities";
@@ -3001,6 +3002,10 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
       await page.keyboard.press("Tab");
     };
 
+    // The page's own clock from the first load, which `install()` leaves running at real speed:
+    // every timer the page sets is the clock's, so the jump of it below fires each of them.
+    await page.clock.install();
+
     // A description Parse takes: one word at its end, and the rest read back as it was written,
     // its blocks of the same kinds and no character of it escaped.
     await page.goto(`/priorities/${kept.id}`);
@@ -3023,6 +3028,17 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
       "Ship **every** host, *then* check. Done."
     );
 
+    // Every write of a priority the page sends from here on, from its request until it ends: the
+    // server is read for what a keystroke wrote (`stored`) only once no such write is still out.
+    const writesOut = new Set<Request>();
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (request.method() !== "GET" && pathname.startsWith("/api/v1/priorities/")) {
+        writesOut.add(request);
+      }
+    });
+    page.on("requestfinished", (request) => writesOut.delete(request));
+    page.on("requestfailed", (request) => writesOut.delete(request));
     for (const [priority, text, words, where] of [
       // Drawn as the server reads it, its own characters, stars and all.
       [deep, NESTED, "*a *a *a", "a description nested 4,000 deep"],
@@ -3031,9 +3047,19 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
       await page.goto(`/priorities/${priority.id}`);
       await readOnly(words, where);
       await typeInto(words);
-      // A save starts on the blur at once and lands within a second here; five seconds after
-      // it, a write that was coming has landed, so its absence is read once the wait is over.
-      await page.waitForTimeout(5_000);
+      // A save starts on the blur at once, and the editor's timed write leaves half a second
+      // after the last key (the rows below hold it with `pauseClock`). Five seconds of the page's
+      // own clock, spent at once (`runFor`), fire every page timer due in them, that one among
+      // them; the round trip after the jump comes back only once a write they started is in
+      // `writesOut` (`requestRoundTrip`), and the poll waits for it to end, so the absence is
+      // read once a write that was coming has landed.
+      await page.clock.runFor(5_000);
+      await requestRoundTrip(page);
+      await expect
+        .poll(() => writesOut.size, {
+          message: `a write after a keystroke in ${where} never ended`,
+        })
+        .toBe(0);
       soft(await stored(priority.id), `a keystroke in ${where} writes nothing`).toBe(text);
     }
   } finally {
@@ -3980,6 +4006,23 @@ async function lateThenStop(cell: TableCell, tried: () => number): Promise<void>
   await stop.first().click();
 }
 
+/** Five seconds of the cell's page's clock after she leaves the field, spent at once (`runFor`),
+ *  which fires every page timer that falls due in them - a write a timer would make after the
+ *  leave among them - and then every write of the field the page had sent by then answered. The
+ *  round trip after the jump comes back only once a write those timers started is in
+ *  `cell.writes` (`requestRoundTrip`), so once this returns a write that was coming has landed,
+ *  and a row reads its absence then. The table's runner installs the clock before the cell's page
+ *  loads, so every timer the page sets is the clock's. */
+async function spendFiveSecondsAfterLeave(cell: TableCell): Promise<void> {
+  await cell.page.clock.runFor(5_000);
+  await requestRoundTrip(cell.page);
+  await expect
+    .poll(() => cell.writes.every((write) => write.status !== undefined), {
+      message: "a write of the field the page sent was never answered",
+    })
+    .toBe(true);
+}
+
 /** Holds each read of the priorities the page sends, `GET /api/v1/priorities` with no query,
  *  from her first write of the field until her next one leaves after `stopped`: the first write
  *  of the field the page sends once the row has said her write stopped. It stands for a live feed
@@ -4084,9 +4127,11 @@ const tableCells: {
       await cell.page.getByText("first host").first().click();
       await cell.page.keyboard.type("x");
       await cell.page.keyboard.press("Tab");
-      // A write starts on the leave at once and lands within a second here; five seconds after
-      // it, a write that was coming has landed, so its absence is read once the wait is over.
-      await cell.page.waitForTimeout(5_000);
+      // A write starts on the leave at once, and one a page timer made later would fall due
+      // within five seconds: those seconds of the page's clock are spent at once, and every write
+      // sent by then is answered (`spendFiveSecondsAfterLeave`), so the absence is read once a
+      // write that was coming has landed.
+      await spendFiveSecondsAfterLeave(cell);
       expect(await tableStored(cell)).toBe(BOB_HTML);
       expect(cell.writes).toEqual([]);
     },
@@ -4233,9 +4278,11 @@ const tableCells: {
       await cell.page.getByText("first host").first().click();
       await cell.page.keyboard.type("x");
       await cell.page.keyboard.press("Tab");
-      // A write starts on the leave at once and lands within a second here; five seconds after
-      // it, a write that was coming has landed, so its absence is read once the wait is over.
-      await cell.page.waitForTimeout(5_000);
+      // A write starts on the leave at once, and one a page timer made later would fall due
+      // within five seconds: those seconds of the page's clock are spent at once, and every write
+      // sent by then is answered (`spendFiveSecondsAfterLeave`), so the absence is read once a
+      // write that was coming has landed.
+      await spendFiveSecondsAfterLeave(cell);
       expect(await tableStored(cell)).toBe(BOB_HTML);
       expect(cell.writes.length).toBe(before);
     },

@@ -24,6 +24,7 @@ import {
 import { blockNodeId, checkStanding } from "../web/src/features/issue-page/statement-rules";
 import { DRAWN_LEVELS } from "../web/src/features/issue-page/tree-fold";
 import { REF_PREVIEW_OPEN_DELAY_MS } from "../web/src/features/refs/ref-preview-timing";
+import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { pageFocusedRow } from "../web/src/theme/classes";
 import {
   answerAsk,
@@ -132,6 +133,7 @@ import {
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { expectIssueReference } from "./reference-surfaces";
+import { requestRoundTrip } from "./round-trips";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -2984,8 +2986,9 @@ test("a view replaces the outline, and the outline comes back", async ({ browser
 // row is a guard that passes at the commit before the outline as well. The outline's own reading
 // is the one before it: a thread the outline folds is not read, however long the page stays
 // open, until the reader opens it.
-// SLOW(>=2s): a seeded thread and a reply, the Inbox polled, a load settled and left folded for a
-// fixed two seconds, then the thread opened and waited on for the dwell that marks it read.
+// SLOW(>=2s): a seeded thread and a reply, the Inbox polled, a load settled and left folded for
+// two seconds of the page's clock, spent at once, then the thread opened and waited on for the
+// dwell that marks it read.
 test("a thread read on the outline is read in the Inbox", async ({ browser }) => {
   await phase(browser, seedReplyNesting, async (page, seeded) => {
     // An agent replies in alice's thread, which makes the thread unread in her Inbox.
@@ -3001,6 +3004,10 @@ test("a thread read on the outline is read in the Inbox", async ({ browser }) =>
       );
     await expect.poll(unread, { message: "the agent's reply left the thread read" }).toBe(true);
 
+    // The page's own clock from the first load, which `install()` leaves running at real speed:
+    // the dwell that marks a thread read is a page timer (`DWELL_MS`), so it is the clock's, and
+    // the span below spends it.
+    await page.clock.install();
     // The page opens at 1440 by 900 with the thread folded, since it holds no open question.
     // The load is let settle first, so the tree the span reads and the one opened after it hold
     // every node the reads draw, and no branch drawn late is left shut by the opening.
@@ -3010,9 +3017,19 @@ test("a thread read on the outline is read in the Inbox", async ({ browser }) =>
     await expectLoadSettled(settling);
     await expectOpeningLanded(page);
     await expect(nodeRow(page, seeded.head), "the thread's head draws no row").toHaveCount(1);
-    // A mark's absence is the claim, so the wait is a span: two seconds, twice the dwell that
-    // marks a thread read, after which the folded thread is still unread.
-    await page.waitForTimeout(2_000);
+    // A mark's absence is the claim, so the span is the page's own: twice the dwell that marks a
+    // thread read, spent at once (`runFor`), which fires every page timer due in it, a dwell's
+    // among them. The round trip after the jump comes back only once a mark those timers started
+    // has reached `settling` (`requestRoundTrip`), and the poll waits until nothing the page sent
+    // is still out (`quietFor(0)`), so the folded thread is read as unread once a mark that was
+    // coming has landed.
+    await page.clock.runFor(2 * DWELL_MS);
+    await requestRoundTrip(page);
+    await expect
+      .poll(() => settling.quietFor(0), {
+        message: "a request the page sent in the span never ended",
+      })
+      .toBe(true);
     expect(await unread(), "the thread was marked read before the reader opened it").toBe(true);
     expect(
       rowOf(await drawnRows(page), seeded.head)?.expanded,
