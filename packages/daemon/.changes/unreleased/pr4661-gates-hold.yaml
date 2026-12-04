@@ -7,15 +7,19 @@ body: |-
   digest shows the approval standing for it, Dispatch carries the approval after an exact undo,
   or the step opens on an ancestor's approval. Under
   both `start` (the default) and `work`, the first phase of each issue that has not started and
-  each merger that has not started wait. A merger at
-  work goes on and merges. The daemon does not stop it, wake it for the close message, or tell
-  it to take its pull request out of the merge queue. A hook prompt to a released merger now
+  each merger that has not started wait. A merger at work (its issue in `merging` and its claim
+  on the current entry) goes on and merges. The daemon does not stop it, wake it for the close
+  message, or tell it to take its pull request out of the merge queue. A merger whose issue moved
+  back out of `merging` is not at work, whether its issue entered `merging` again or not: while
+  the gate is closed, every start and every wake of it waits for the opening, a CI settlement's,
+  a hook prompt's and a merge-queue message's among them. A hook prompt to a released merger now
   waits until the daemon records the approved design news the merger is owed. The open message
   under either value says `A merge the closed gate held is released.` No message of the gate's
   close is sent when the gate opened again before the daemon could send it, including the
   architect's message, so no role reads "closed" after the gate opened.
   Under `start`, every running phase goes on. A merge-forward message to a released worker
-  wakes it while the gate is closed. The close tells a merger at work `Your phase goes on.`
+  wakes it while the gate is closed, but for a merger that is not at work. The close tells a
+  merger at work `Your phase goes on.`
   and tells the other phase workers and the root's architect that their phase goes on and
   a merger that has not started waits until every gated step stands open again.
   Under `work`, no phase or step starts, including the retro. A merge-forward message to a

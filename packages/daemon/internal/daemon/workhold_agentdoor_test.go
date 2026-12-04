@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Decision 16 of dispatch://INFRA-4528's plan at the daemon (I3): under `gates.hold: work`, while a
+// The controller's starts at the daemon (I3): under `gates.hold: work`, while a
 // tree's standing design gate is closed, the project's controller starts no phase worker of that
 // tree. Its resume, its retry and its fresh session come through the real agent door the daemon's
 // API serves, each with a controller grant (askTheControllerDoor), over the work-hold rig's

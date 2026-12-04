@@ -122,14 +122,13 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 //
 // by is who asks, the operator or the controller. The controller's restart of the phase of a
 // worker whose tree's work hold stands is refused 409, with the hold's words, before anything is
-// applied, so no start row is written (supervise.Machine.WorkHoldRefusal, decision 16 of
-// dispatch://INFRA-4528's plan): the agent door refuses it first (agentDoor), and this read
-// refuses a close that landed after the door's. That refusal is reported twice: as held, the
-// hold's own error, which wraps supervise.ErrHeldByWorkHold, so the retry answers it as the door
-// answers the hold (retryStart, refusedByAHold); and as refusal, the sentence the fresh session
-// that started the agent before it asked for this restart names in its success, as it names every
-// refusal here. held is nil for every other refusal. The operator's is not refused, since an
-// operator's act overrides the hold.
+// applied, so no start row is written (supervise.Machine.WorkHoldRefusal): the agent door refuses
+// it first (agentDoor), and this read refuses a close that landed after the door's. That refusal
+// is reported twice: as held, the hold's own error, which wraps supervise.ErrHeldByWorkHold, so the
+// retry answers it as the door answers the hold (retryStart, refusedByAHold); and as refusal, the
+// sentence the fresh session that started the agent before it asked for this restart names in its
+// success, as it names every refusal here. held is nil for every other refusal. The operator's is
+// not refused, since an operator's act overrides the hold.
 func (s *server) restartWorkedPhase(r *http.Request, m *supervise.Machine, token claim.Token, c supervise.Claim, fresh bool,
 	by supervise.SuspendSource) (status int, refusal string, held error, waits *slotWait, restarted bool) {
 	if !claim.IsPhaseWorker(c.Role) || s.pool == nil {

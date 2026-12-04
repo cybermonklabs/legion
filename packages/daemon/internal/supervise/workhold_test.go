@@ -329,8 +329,8 @@ func TestWorkHoldDeadlineSurvivesARestart(t *testing.T) {
 // claim starts it — the operator's resume (RequestResume whose By is the operator, which the
 // operator route and its fresh session post) and the operator's retry (RequestAskedRetry whose By
 // is the operator) — and every other caller's request waits, the project's controller's included:
-// its resume, its retry and its fresh session's resume (decision 16 of dispatch://INFRA-4528's
-// plan, askedDoor). The list is the machine's own: every event type declares its door, the
+// its resume, its retry and its fresh session's resume (askedDoor). The list is the machine's own:
+// every event type declares its door, the
 // compiler holds each type to it, and samples holds this test to every type the package declares,
 // so a type added later is in the list or fails to compile. The workflow's own task, an outbox
 // row's, waits as the operator's own task does.
@@ -1701,8 +1701,7 @@ func TestWorkHoldStopAskedAgainWaitsForItsOwedWrite(t *testing.T) {
 	told.wantOnce(h)
 }
 
-// The architect's decision 3 on INFRA-4528 (dispatch://INFRA-4528/comment/c0b65f44-c999-411b-bd63-a9e64805bee8):
-// an operator's task queued behind the work hold's stop is never retired by the opening; the
+// An operator's task queued behind the work hold's stop is never retired by the opening; the
 // operator's task is delivered and the opening's task follows it. The operator gives the
 // implementer a task (RequestDeliver with no phase, run or entry, as the operator's deliver route
 // builds it) while a turn runs; the hold's stop is then held for that turn, and the turn's end

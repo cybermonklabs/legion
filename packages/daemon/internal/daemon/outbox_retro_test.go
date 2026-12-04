@@ -506,10 +506,9 @@ func TestARetroStartCreatesTheImplementerThatNeverLaunched(t *testing.T) {
 
 // Under `work` the hold holds no work of an issue that has left the workflow: the retro Legion runs
 // after a close (record.SuperviseRequest.RetroRun), as a production check's look, starts while the
-// tree's standing design gate is closed (the architect's decision of 2026-11-29 in
-// dispatch://INFRA-4528's plan). Each case closes the gate at version 4 of the root's spec over
-// the approved version 3, and the tree's record of its work hold stands as the close writes it
-// (workflow's workHoldClose); no case opens it.
+// tree's standing design gate is closed. Each case closes the gate at version 4 of the root's spec
+// over the approved version 3, and the tree's record of its work hold stands as the close writes
+// it (workflow's workHoldClose); no case opens it.
 //
 //   - The retro's agent holds no claim the hold stopped: the close suspended it. The hold's one
 //     start fence (startWaitsForTheHold) holds a phase start of the root's implementer and lets the

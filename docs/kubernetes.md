@@ -5337,7 +5337,8 @@ A daemon before it reads no fifth flag, so a rollback that skips that first step
 Daemon API entry `20261204061038`, cybermonklabs/legion#4661, has no section of its own here either: the header of each of its six migrations, `20261120210115_approval_route_records.up.sql`, `20261120224328_claim_suspended_by_hold.up.sql`, `20261121000254_work_holds.up.sql`, `20261122023421_work_hold_openings.up.sql`, `20261122072401_cleared_spec_approval_latest_version.up.sql` and `20261122085244_pending_delivery_opening.up.sql`, gives its way back, and the list of migrations after the phase entry's block below gives their order.
 A daemon before it refuses `gates.hold` as an unknown key of `gates`, so a rollback below it takes `gates.hold` out of `legion.yaml` before the earlier image is pinned.
 Under either value of `gates.hold`, the first phase of each issue that has not started and each merger that has not started wait for the gate to open.
-A merger at work goes on and merges.
+A merger at work (its issue in `merging` and its claim on the current entry) goes on and merges.
+A merger whose issue moved back out of `merging` is not at work, whether its issue entered `merging` again or not, so every start and every wake of it waits for the gate to open.
 Under `work`, no phase or step starts, including the retro, and the daemon stops each other phase worker, keeping its session.
 The way back of `20261120224328_claim_suspended_by_hold` hands each claim the work hold stopped to the operator, and a release before it has no opening, so start each such claim with `legion claims resume` once its tree's design gate stands open.
 A rollback that crosses both this change and cybermonklabs/legion#3995 runs this change's six ways back first, newest first, as that list orders them, and then the four statements of cybermonklabs/legion#3995 ("Rolling back the release that tells a holder of an approved new version" above).
@@ -11732,7 +11733,8 @@ For an issue the daemon records as waiting on another issue (its admission slot 
 The normal delay applies again at the first wake tick after the issue takes a slot, so a backstop already past it then wakes the pod at once.
 
 The merge-queue removal message tells a merger that GitHub took its pull request out of the merge queue at the head the record holds, and that the daemon's read of the pull request found no merge, or that no read of it succeeded.
-A merge-queue removal wakes a released merger, which is already at work, even while the root's design gate is closed.
+A merge-queue removal wakes a released merger at work (its issue in `merging` and its claim on the current entry) even while the root's design gate is closed.
+It wakes a released merger whose issue moved back out of `merging` after its claim took its last task only once every gated step of its tree stands open (`deliveryWake` in `internal/daemon/wake.go`, `mergerAtWork` in `internal/daemon/outbox.go`).
 It waits until the daemon records the change of each approved new version that the merger is owed news of, and only then wakes the merger (`mergerWaitsForItsNews` in `internal/daemon/outbox.go` reads `mergerNewsUnrecorded` in `internal/daemon/design_news.go`).
 That wait has a bound: after the reconcile's bounded attempts, the daemon records a change that Dispatch cannot read as unavailable, and a review history that it cannot read as unread.
 The message can also wait for a merger that has no claim yet, because the merger's start is still owed.

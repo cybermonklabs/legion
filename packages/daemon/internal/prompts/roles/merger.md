@@ -185,7 +185,7 @@ For a required check that fails on the base too, do not send the issue back, sin
 
 ## News of the approved design
 
-A news task names what changed in the approved design for your issue, or says that nothing your issue holds changed. Your start task can carry such news too, after a blank line. The first sentence of a news task can be the design gate's sentence, opened or closed as the gate stands when the task is sent. Read each named section and check before you merge. Then merge from step 1, or move the issue back with `request_backward_move` when the change makes the head stale. When that first sentence says that the gate closed, do the same: the design gate holds no merge.
+A news task names what changed in the approved design for your issue, or says that nothing your issue holds changed. Your start task can carry such news too, after a blank line. The first sentence of a news task can be the design gate's sentence, opened or closed as the gate stands when the task is sent. Read each named section and check before you merge. Then merge from step 1, or move the issue back with `request_backward_move` when the change makes the head stale. When that first sentence says that the gate closed, do the same: a closed gate does not stop a merger at work.
 
 ## Completion
 

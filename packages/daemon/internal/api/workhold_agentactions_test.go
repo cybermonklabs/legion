@@ -87,13 +87,13 @@ func controllerSuspends(t *testing.T, h *harness, token claim.Token) {
 	}
 }
 
-// heldClaimCases are the claims of a tree under the work hold that the controller's start meets
-// (decision 16 of dispatch://INFRA-4528's plan): (a) a claim the hold stopped, (b) one the
-// controller suspended before the close, which the hold's stop does not take over, (c) one the
-// hold stopped that the controller's suspension took over, and (d) one the hold stopped that the
-// controller's stop retired, which the opening skips. reachable names the acts that reach the
-// claim's state once the gate is open: a resume and a fresh session reach a suspended agent, a
-// retry and a fresh session a retired one; (a) has none, since the opening starts it itself.
+// heldClaimCases are the claims of a tree under the work hold that the controller's start meets:
+// (a) a claim the hold stopped, (b) one the controller suspended before the close, which the
+// hold's stop does not take over, (c) one the hold stopped that the controller's suspension took
+// over, and (d) one the hold stopped that the controller's stop retired, which the opening skips.
+// reachable names the acts that reach the claim's state once the gate is open: a resume and a
+// fresh session reach a suspended agent, a retry and a fresh session a retired one; (a) has none,
+// since the opening starts it itself.
 var heldClaimCases = []struct {
 	name      string
 	walk      func(t *testing.T, h *harness) claim.Token

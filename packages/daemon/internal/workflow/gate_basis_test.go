@@ -164,7 +164,7 @@ func TestARegistrationOnAnApprovedBasisOpensTheStepAndRecordsIt(t *testing.T) {
 		}
 	}
 	// The notice reports the root's rest, never an approval of the ancestor's document, which the
-	// ancestor's own spec row may not hold yet (dispatch://INFRA-4528/comment/32e70706-fea7-4ac8-b92f-0314f34567a0).
+	// ancestor's own spec row may not hold yet.
 	if strings.Contains(strings.ToLower(resting[0].Reason), "approv") {
 		t.Fatalf("the resting-root reason %q speaks of an approval, want only the version of the ancestor's document the step rests on", resting[0].Reason)
 	}

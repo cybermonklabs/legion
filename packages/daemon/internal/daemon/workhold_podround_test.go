@@ -6,8 +6,8 @@ package daemon
 // holds no task of a claim the hold does not stop meanwhile: an answer to the round is told once,
 // on its role's topic, that the round waits for the hold, and holds none of its claim's tasks from
 // then on, and the round does not ask it again at each sweep. A launch goes into the pod the hold
-// keeps, so the issue's architect goes on there; no merger is woken for the close message
-// (decision 28). At the opening the round asks again each claim it asks, whether or not the hold
+// keeps, so the issue's architect goes on there; no merger is woken for the close message. At the
+// opening the round asks again each claim it asks, whether or not the hold
 // lifted an answer, a claim the opening started included, under a bound of the round's own length
 // from that ask; once a read finds the held work pushed while the hold still stops a claim, it
 // asks again only where the hold lifted an answer. The opening's own launch into the kept pod
@@ -998,7 +998,7 @@ func (h *heldRoundRig) updateNotices(reason string) []record.ControllerNotice {
 	return notices
 }
 
-// Decision 17 (dispatch://INFRA-4528's plan) over the project's controller's pod replacement
+// The work hold's pod round over the project's controller's pod replacement
 // (#4065, requestPodUpdate): the round the controller asks for records its own reasons
 // (requestedPodUpdateReasons), a drift no pod breaks under, so it ends as main's keep ends a
 // round, after a read of the pod's workspace before the replacement (readReplacement, roundKeeps).

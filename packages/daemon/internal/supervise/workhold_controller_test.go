@@ -7,8 +7,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// The claims of a tree whose work hold stands that the project's controller may meet, each by the
-// way the plan's decision 16 names (dispatch://INFRA-4528's plan): a claim the hold stopped; one
+// The claims of a tree whose work hold stands that the project's controller may meet: a claim the
+// hold stopped; one
 // the controller suspended before the close, which the hold's stop does not take over, since the
 // controller's suspension outranks the hold's (suspensionRank); one the hold stopped that the
 // controller's suspension then took over; and one the hold stopped that the controller's stop then

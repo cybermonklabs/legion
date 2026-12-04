@@ -130,14 +130,17 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 //
 // Each attempt first finishes the row undelivered, with one log line naming why, once the issue
 // has left merging at the row's head (mergingAt, the read row's own rule); what follows - a claim
-// that failed or retired, the news the merger is owed, the wake and the
-// publish - is deliverHeld's.
+// that failed or retired, the news the merger is owed, the gate of a merger not at work, the wake
+// and the publish - is deliverHeld's.
 //
-// A merger whose pull request left the queue is at work, which no value of the hold holds, so the
-// design gate holds nothing of this row: a released merger is woken for it while the gate is
-// closed, and the merger merges. A merger woken before what changed in the approved design is
-// recorded could enqueue the pull request again before it reads that change, so the row waits for
-// the merger's news (mergerWaitsForItsNews, which startWaitsForTheHold reads).
+// The design gate holds nothing of this row for a merger at work (the outbox's mergerAtWork: its
+// issue in merging and its claim on the current entry), which no value of the hold holds: a
+// released merger at work is woken for it while the gate is closed, and the merger merges. A
+// released merger not at work, one whose issue moved back out of merging after its claim took its
+// last task, is not woken while the gate is closed, under either value: the row waits for the
+// opening (deliveryWake, mergerWaitsForTheDesignGate). A merger woken before what changed in the
+// approved design is recorded could enqueue the pull request again before it reads that change,
+// so the row waits for the merger's news (mergerWaitsForItsNews, which startWaitsForTheHold reads).
 func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, payload record.MergeQueueRemoval) error {
 	if r.notices == nil {
 		return errors.New("merge-queue removal executor has no Envoy publisher")
@@ -220,20 +223,22 @@ type heldMessage struct {
 // role for the gate, since every running phase goes on, a merge forward asked of a released
 // implementer before merging among them. Under `work`, while the root's standing design gate is
 // closed, it holds every role the work hold holds (claim.HeldByWorkHold: every role but the
-// architect's, the controller's and the merger's). A released merger is at work, so the gate
-// holds nothing of it under either value (the gate holds a merger's start alone, at
-// mergerWaitsForTheDesignGate): the fence holds it only while the news of the approved design
-// that the merger is owed is not recorded (mergerWaitsForItsNews). A role the fence holds is
-// neither woken nor told, and the row waits. The fence is read before the wake (wakeReleasedFor),
-// which skips it for a role read here. Nor is a role the work hold holds
-// (supervise.Claim.WorkHeld) woken: the row waits for the hold's opening, which starts the role
-// (wakeReleasedFor). A role whose session holds it, and that the work hold does not hold, is told
-// at once, gate or none, and m.delivered is logged. A reviewer is told nothing by a process
-// launched at another head than the one its record holds now: its clone stands where that launch
-// made it, so the row waits while its machine starts it again, on its session, at the record's
-// head (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three other answers of the
-// confirmed publish route keep the ordinary retry, as they do for a hook prompt: a holder that did
-// not confirm in time (notify.ErrNotDelivered), one that does not advertise the delivery mode
+// architect's, the controller's and the merger's). That fence holds a released merger only while
+// the news of the approved design that the merger is owed is not recorded
+// (mergerWaitsForItsNews). A role the fence holds is neither woken nor told, and the row waits.
+// The fence is read before the wake (wakeReleasedFor), which skips it for a role read here. The
+// wake reads the gate of a released merger itself, under either value (deliveryWake): a merger at
+// work (the outbox's mergerAtWork: its issue in merging and its claim on the current entry) is
+// woken while the gate is closed, and a merger not at work is neither woken nor told while the
+// gate is closed (mergerWaitsForTheDesignGate): the row waits for the opening. Nor is a role the
+// work hold holds (supervise.Claim.WorkHeld) woken: the row waits for the hold's opening, which
+// starts the role (wakeReleasedFor). A role whose session holds it, and that the work hold does
+// not hold, is told at once, gate or none, and m.delivered is logged. A reviewer is told nothing
+// by a process launched at another head than the one its record holds now: its clone stands where
+// that launch made it, so the row waits while its machine starts it again, on its session, at the
+// record's head (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three other answers of
+// the confirmed publish route keep the ordinary retry, as they do for a hook prompt: a holder that
+// did not confirm in time (notify.ErrNotDelivered), one that does not advertise the delivery mode
 // (notify.ErrRefusedByHolder), and a forward the listener's own NATS grant denies
 // (notify.ErrPublishDenied).
 //

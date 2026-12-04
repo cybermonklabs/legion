@@ -187,7 +187,7 @@ func (r *startsRig) seeds() []record.GateSeed {
 func (r *startsRig) released(role claim.Role) *supervise.Machine {
 	r.t.Helper()
 	if role == claim.RoleMerger {
-		return releasedMergerOf(r.t, r.sup, r.trees, startsRoot)
+		return releasedMergerOf(r.t, r.sup, r.trees, startsRoot, 0)
 	}
 	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: mustClaimToken(r.t, startsRoot, role), Project: "legion", Tree: startsRoot,
 		Issue: startsRoot, Role: role, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
@@ -201,17 +201,35 @@ func (r *startsRig) released(role claim.Role) *supervise.Machine {
 	return machine
 }
 
+// releasedMergerOn records the merger's phases row of the root on entry and creates the root's
+// released merger (releasedMergerOf), whose claim took and retired the task of entry served of
+// the issue's run: a merger at work where served is at or past entry (the outbox's mergerAtWork),
+// and, where it is below, one whose issue moved back out of merging and entered it again, not at
+// work.
+func (r *startsRig) releasedMergerOn(entry, served int64) *supervise.Machine {
+	r.t.Helper()
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: startsRoot, Role: claim.RoleMerger, Entry: entry, EntryTask: "Merge it.",
+			EntryRaisedAt: r.clock})
+	}); err != nil {
+		r.t.Fatalf("record the merger's row of %s: %v", startsRoot, err)
+	}
+	return releasedMergerOf(r.t, r.sup, r.trees, startsRoot, served)
+}
+
 // releasedMergerOf creates the merger's claim on issue as an idle release left it: suspended with
-// the source `released`, its session intact, and nothing but a wake to bring its pod back. The
-// claim's row goes into trees too, the store the runner reads, as a daemon's supervisor writes the
-// row of every claim it holds (supervisor.Create, store.Store.AdmitClaim): a delivery wake takes
-// nothing for a claim the record holds no row of (store.Store.TakeDeliveryWake), and the rig's
-// supervisor writes its claims to a store of its own (outboxClaimStore).
-func releasedMergerOf(t *testing.T, sup *supervisor, trees *store.Store, issue string) *supervise.Machine {
+// the source `released`, its session intact, and nothing but a wake to bring its pod back. The last
+// task it took and retired is that of entry served of the issue's run, none where served is 0
+// (supervise.Claim.ServedEntry). The claim's row goes into trees too, the store the runner reads,
+// as a daemon's supervisor writes the row of every claim it holds (supervisor.Create,
+// store.Store.AdmitClaim): a delivery wake takes nothing for a claim the record holds no row of
+// (store.Store.TakeDeliveryWake), and the rig's supervisor writes its claims to a store of its own
+// (outboxClaimStore).
+func releasedMergerOf(t *testing.T, sup *supervisor, trees *store.Store, issue string, served int64) *supervise.Machine {
 	t.Helper()
 	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleMerger),
 		Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
+		GivenEntry: served, ServedEntry: served, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
 		Session: "ses-merger", SessionFile: t.TempDir() + "/session.jsonl"}, "")
 	if err != nil {
 		t.Fatalf("create the released merger's claim on %s: %v", issue, err)
@@ -243,20 +261,20 @@ func (r *startsRig) heldWake(role claim.Role) error {
 }
 
 // Before each start the design gate holds, the daemon reads Dispatch for each document the tree is
-// gated on (R4 of dispatch://INFRA-6065): a member's first phase, the root's or a child's, and the
-// start of a merger that has not started (decision 29 of dispatch://INFRA-4528's plan). The record
-// is read first: a gate it holds closed holds the start with no read, and a read never opens it.
-// Where the record shows the gate open, the start acts only once Dispatch shows each approval
-// standing (dispatch.Approval.Stands); otherwise it waits and queues one gate seed of the step,
-// which a second try does not queue again. A read that fails holds the start on its backoff,
-// logged with the reason. A step on an ancestor's basis and a carried copy are not read, and a
-// copy an older daemon carried unmarked is passed over on Dispatch naming its document on another
-// issue. A merger already at work, whose start carries news alone, reads the record alone, and
-// no other start reads Dispatch: a later phase, a held retry of a first phase, a re-admitted mid-phase member, a
-// return from awaiting_children, a held wake of another role, and a held message to a released
-// merger, which is at work and goes on (it reads no gate, on the record or in Dispatch). A tree
-// with no gate row, and a deployment that gates no step, read nothing. Each case counts the
-// fake's reads.
+// gated on (R4 of dispatch://INFRA-6065): a member's first phase, the root's or a child's, and
+// every row of a merger that is not at work, its start and a held message that would wake it
+// among them. The record is read first: a gate it holds closed holds the start with no read, and
+// a read never opens it. Where the record shows the gate open, the start acts only once Dispatch
+// shows each approval standing (dispatch.Approval.Stands); otherwise it waits and queues one gate
+// seed of the step, which a second try does not queue again. A read that fails holds the start on
+// its backoff, logged with the reason. A step on an ancestor's basis and a carried copy are not
+// read, and a copy an older daemon carried unmarked is passed over on Dispatch naming its document
+// on another issue. A merger already at work, whose start carries news alone, reads the record
+// alone, and no other start reads Dispatch: a later phase, a held retry of a first phase, a
+// re-admitted mid-phase member, a return from awaiting_children, a held wake of another role, and
+// a held message to a released merger at work, which goes on (it reads no gate, on the record or
+// in Dispatch). A tree with no gate row, and a deployment that gates no step, read nothing. Each
+// case counts the fake's reads.
 func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 	t.Parallel()
 	steps := config.DesignGateRootIssues.Steps()
@@ -270,26 +288,50 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		{name: "a child's first phase", run: func(r *startsRig) error { return r.execute(startsChild, r.firstPhase(startsChild)) }},
 		{name: "a merger's start", run: func(r *startsRig) error { return r.execute(startsRoot, r.merger()) }},
 	}
-	// A held message to a released merger is a merger at work's: the gate holds nothing of it, so
-	// the message wakes the merger on a gate Dispatch does not show standing and on a closed record,
-	// with no read of Dispatch (decision 29). Its negative control is main's deliverHeld, which
-	// reads mergerWaitsForTheDesignGate before it wakes a released merger.
+	// A held message to a released merger at work, its issue in merging and its claim on the
+	// current entry (it served entry 1, the entry its phases row names): the gate holds nothing of
+	// it, so the message wakes the merger on a gate Dispatch does not show standing and on a closed
+	// record, with no read of Dispatch. Its negative control is main's deliverHeld, which reads
+	// mergerWaitsForTheDesignGate before it wakes a released merger. A held message to a released
+	// merger that is not at work, whose issue moved back out of merging and entered it again (it
+	// served entry 1, and its phases row stands on entry 2), reads the gate as every row of such a
+	// merger does (mergerWaitsForTheDesignGate): it wakes nothing, and waits on one read of
+	// Dispatch, which seeds the step, where the record shows the gate open, and on the record alone
+	// where it holds the gate closed.
 	for _, gate := range []struct {
 		name string
 		gate *record.DesignGate
-	}{{name: "Dispatch shows no approval standing", gate: startsGate()}, {name: "the record holds the gate closed", gate: closedGate()}} {
-		t.Run("a held message to a released merger reads no gate where "+gate.name, func(t *testing.T) {
+		// reads is how often a held message to a merger not at work reads Dispatch, and the seeds
+		// it queues.
+		reads int
+	}{{name: "Dispatch shows no approval standing", gate: startsGate(), reads: 1}, {name: "the record holds the gate closed", gate: closedGate()}} {
+		t.Run("a held message to a released merger at work reads no gate where "+gate.name, func(t *testing.T) {
 			t.Parallel()
 			r := newStartsRig(t, steps, gate.gate)
 			r.client.answers(startsNotStanding())
 			r.merger()
-			machine := r.released(claim.RoleMerger)
+			machine := r.releasedMergerOn(1, 1)
 			if err := r.heldWake(claim.RoleMerger); err != nil && !errors.Is(err, wait.ErrWaiting) {
 				t.Fatalf("the held message = %v, want the merger woken", err)
 			}
 			if machine.Claim().Released() || r.client.reads() != 0 || len(r.seeds()) != 0 {
 				t.Fatalf("released = %t, reads = %d, seeds = %v; want the merger woken with no read",
 					machine.Claim().Released(), r.client.reads(), r.seeds())
+			}
+		})
+		t.Run("a held message to a released merger not at work waits where "+gate.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStartsRig(t, steps, gate.gate)
+			r.client.answers(startsNotStanding())
+			r.merger()
+			machine := r.releasedMergerOn(2, 1)
+			err := r.heldWake(claim.RoleMerger)
+			if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "does not wake the released merger") {
+				t.Fatalf("the held message = %v, want it waiting for the gate before it wakes the merger", err)
+			}
+			if !machine.Claim().Released() || r.client.reads() != gate.reads || len(r.seeds()) != gate.reads {
+				t.Fatalf("released = %t, reads = %d, seeds = %v; want the merger left released, on %d reads and as many seeds",
+					machine.Claim().Released(), r.client.reads(), r.seeds(), gate.reads)
 			}
 		})
 	}

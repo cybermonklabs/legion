@@ -1215,12 +1215,13 @@ func (g TreeGate) openBy(open func(DesignGate) bool) bool {
 // It is the rule of every reader of the standing gate as the record holds it, through
 // classify.StandingGate or this method: the root's wait and its resume, the gate sentence of a
 // sent task (workflow's gateAtSend), the outbox's fences of a start the gate holds under either
-// hold (its readGateSnapshot, which designGateHoldsStart reads for a member's first phase, and
-// mergerHeldOnTheRecord for the start of a merger that has not started and a merger's start of
-// news alone), and, under the work hold (`gates.hold: work`, which holds the tree's work but a
-// merger at work while this gate stands closed), every reader that holds work by it, through the
-// one rule of that hold (workflow.GateHoldsWork): the outbox's start fence and the delivery of a
-// notice (startWaitsForTheHold, readNoticeTree) and the wakes of a released owner (workflow's
+// hold (its readGateSnapshot, which designGateHoldsStart reads for a member's first phase,
+// mergerWaitsForTheDesignGate for every row of a merger that has not started, one not at work, and
+// mergerHeldOnTheRecord for a start of news alone of a merger at work), and, under the work hold
+// (`gates.hold: work`, which holds the tree's work but a merger at work while this gate stands
+// closed), every reader that holds work by it, through the one rule of that hold
+// (workflow.GateHoldsWork): the outbox's start fence and the delivery of a notice
+// (startWaitsForTheHold, readNoticeTree) and the wakes of a released owner (workflow's
 // ownerBackstopFired and wakeOnSettlement, through holdsOwnersStep). Every reader that tells the
 // tree's standing, or closes, opens or reconciles the hold by it, reads StandingTold instead: the
 // gate's messages and the hold's close and opening (workflow's standingGateTold), the boot

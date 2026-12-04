@@ -1884,9 +1884,9 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 // approval, that approval is named first, as the person's clause. Where onBasis is empty, that
 // clause is the whole cause of the opening, and the message says the design worked to is the
 // approved one. Every opening then says `A merge the closed gate held is released.`, which is true
-// of each merger whose start the gate held, under either value of the hold (decision 29 of
-// dispatch://INFRA-4528's plan). Then each step on a basis is named with the ancestor's approval
-// it stands on, and with the root's version that no person approved.
+// of each merger whose start the gate held, under either value of the hold. Then each step on a
+// basis is named with the ancestor's approval it stands on, and with the root's version that no
+// person approved.
 func gateOpenedMessage(tree string, step record.DesignStep, document string, approved, current int, onBasis []record.DesignGate) string {
 	var body strings.Builder
 	fmt.Fprintf(&body, "The design gate of %s opened: ", tree)

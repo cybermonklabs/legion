@@ -1058,8 +1058,7 @@ func (MessageMarked) door() turnDoor        { return noDoor }
 // askedDoor is the door of a resume or a retry a caller asks (RequestResume.By,
 // RequestAskedRetry.By): the operator's own is ownerDoor, since an operator's act on a claim
 // overrides the work hold, and every other asker's, the project's controller's included, is
-// ruleDoor, which waits on a claim the hold holds (decision 16 and I2 of dispatch://INFRA-4528's
-// plan: the controller is no operator).
+// ruleDoor, which waits on a claim the hold holds: the controller is no operator.
 func askedDoor(by SuspendSource) turnDoor {
 	if by == SuspendedByOperator {
 		return ownerDoor

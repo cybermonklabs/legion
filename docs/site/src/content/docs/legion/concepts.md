@@ -521,7 +521,8 @@ The ancestor's own acceptance, and its root's close, wait until each root that r
 
 `gates.hold` says what a closed gate holds once the tree has started.
 Under both values the first phase of each issue that has not started and each merger that has not started wait.
-A merger at work goes on and merges.
+A merger at work (its issue in `merging` and its claim on the current entry) goes on and merges.
+A merger whose issue moved back out of `merging` is not at work, whether its issue entered `merging` again or not, so it waits too.
 After you approve a new version, the merger also waits for the daemon to record any design news it is owed, so it can read what changed before it merges.
 Under `start`, the default, every running phase goes on.
 The close tells a merger at work `Your phase goes on.` and tells the other phase workers and the root's architect that their phase goes on and a merger that has not started waits.
@@ -561,8 +562,9 @@ The start that the report makes waits for the opening.
 
 No value of `gates.hold` wakes a merger for the close message.
 A merger whose idle pod the daemon released gets no close message.
-A CI settlement, a hook or a merge-queue message wakes that merger while the gate is closed, as when no version waits.
-Under `work`, a released worker that is not a merger is not woken: the daemon records the hold on it, and only the gate's opening starts it.
+A CI settlement, a hook or a merge-queue message wakes that merger while the gate is closed, as when no version waits, if it is at work.
+A released merger that is not at work is not woken until the gate opens.
+Under `work`, a released worker that is not a merger is not woken: the daemon records the hold on it, and the gate's opening starts it, or your own `legion claims resume` or `legion claims retry` starts it before that.
 Under either value the open message says `A merge the closed gate held is released.`
 
 Dispatch records your approval of a new version in the same write as that version when the version

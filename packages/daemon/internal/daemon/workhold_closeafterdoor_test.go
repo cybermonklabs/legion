@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Decision 16 of dispatch://INFRA-4528's plan at the daemon, for a gate that closes under the
+// The controller's starts at the daemon, for a gate that closes under the
 // controller's request: the agent door reads the tree's work hold row and finds the gate open, and
 // the read made again where the request lands finds it closed (api's agentDoor, then
 // restartWorkedPhase, supervise's workHoldWaits and forgetSession, each through

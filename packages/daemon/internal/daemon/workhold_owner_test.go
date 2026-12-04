@@ -25,7 +25,7 @@ import (
 // The hold over an owner's plan: a plan whose first step is not planning (H37), the starts a move
 // back and a restart of a stopped task write (H38), what the owner's acceptance starts (H43), and
 // the architect's own acceptance, which no notice and no catch-up asks for while the hold stands
-// (H45, decision 21). Each runs the daemon's engine, admission and outbox over the work-hold rig
+// (H45). Each runs the daemon's engine, admission and outbox over the work-hold rig
 // (newWorkHoldRig).
 
 // ownersChild is the child of LEGION-208 the rows that need one stand it in.
@@ -433,7 +433,7 @@ func inReviewOfAnOwnersPlan(t *testing.T, hold config.Hold, steps []string) *wor
 	return r
 }
 
-// H45 and decision 21: the reviewer's approval moves the root into its owner's place, and its
+// H45: the reviewer's approval moves the root into its owner's place, and its
 // handoff lands while the gate is closed under `work`, during the close's drain. The architect
 // gets no phase-finished notice of its own acceptance and nothing that asks for that acceptance,
 // while its other notices arrive: here a child-status written after the phase-finished. At the
@@ -487,7 +487,7 @@ func TestWorkHoldTellsNoArchitectOfItsOwnAcceptanceUntilTheOpening(t *testing.T)
 	}
 }
 
-// Decision 21 at the opening: the architect was told the phase-finished notice of its own
+// H45 at the opening: the architect was told the phase-finished notice of its own
 // acceptance before the gate closed, and was launched again during the hold, its ready's catch-up
 // naming no acceptance. Its new launch resumes the session already told the move's owner-step,
 // so its ready queues none. The opening tells the acceptance again with a phase-finished notice
@@ -534,7 +534,7 @@ func TestWorkHoldTellsTheArchitectOfItsOwnAcceptanceAtTheOpening(t *testing.T) {
 	}
 }
 
-// Decision 28 beside H45: under `start` nothing of this changes. The reviewer's handoff that moves
+// Beside H45: under `start` nothing of this changes. The reviewer's handoff that moves
 // the root into its owner's place with the gate closed tells the architect at once.
 func TestStartHoldTellsTheArchitectOfItsOwnAcceptanceAtOnce(t *testing.T) {
 	t.Parallel()
@@ -566,7 +566,7 @@ func specStated(t *testing.T, what string, catchUp record.Notice) record.CatchUp
 	return record.CatchUpGate{}
 }
 
-// Decision 21: the ordinary catch-up still arrives while the work hold stands, and asks for no
+// H45: the ordinary catch-up still arrives while the work hold stands, and asks for no
 // acceptance of the architect's own, in its text or in any field: built at the architect's ready
 // while the hold stands; built with the gate open and delivered after the gate closed; and
 // delivered while the gate stands closed under `work` before the boot has written the hold's
@@ -664,7 +664,7 @@ func TestWorkHoldCatchUpAsksNoAcceptanceWhileTheHoldStands(t *testing.T) {
 	})
 }
 
-// Decision 21's twin under `start`: nothing of this changes, and the catch-up the architect's ready
+// H45's twin under `start`: nothing of this changes, and the catch-up the architect's ready
 // builds with the gate closed asks for its acceptance as ever.
 func TestStartHoldCatchUpAsksForTheAcceptanceAsEver(t *testing.T) {
 	t.Parallel()
@@ -685,7 +685,7 @@ func TestStartHoldCatchUpAsksForTheAcceptanceAsEver(t *testing.T) {
 // here, never read from the code under test.
 const returnSignOff = "It waits on your sign_off, as an issue in accepting does."
 
-// Decision 21 beside #4592's return out of awaiting_children. The root stands in accepting, its
+// H45 beside #4592's return out of awaiting_children. The root stands in accepting, its
 // owner's place, and the gate closes under `work`. An open child then holds it, and the admission
 // pass's stop moves it into awaiting_children (workflow.Engine.StopForChildren): its architect is
 // told that move at once, as ever, since that notice asks for no acceptance. Once no child is open,

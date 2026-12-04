@@ -183,9 +183,9 @@ func (r *workHoldRig) wantTheDigestWaitWarns() {
 	}
 }
 
-// The fill window under `gates.hold: work` (dispatch://INFRA-4528's R2 over
-// dispatch://INFRA-6065's R3). The root stands in testing, its tester at work and its architect
-// live. Version 4 of the spec arrives owing its digest, and in that window the tester moves the
+// The fill window under `gates.hold: work` (dispatch://INFRA-6065's R3). The root stands in
+// testing, its tester at work and its architect live. Version 4 of the spec arrives owing its
+// digest, and in that window the tester moves the
 // root back to implementing, which queues the implementer's start of its phase. The work hold's
 // start fence reads the standing on the record (the outbox's startWaitsForTheHold), so the start
 // waits and the runtime launches nothing for it. The close and its stops read the standing told,

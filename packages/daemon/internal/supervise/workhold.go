@@ -48,10 +48,10 @@ import (
 // The project's controller's resume or retry of a phase worker the hold holds is refused by the
 // tree's hold, not by the claim's source alone (workHoldRefuses): a claim the controller suspended,
 // before the close or after the hold's stop, is no claim the hold stopped, and the controller
-// starts no phase worker but the merger of a tree whose work hold stands (decision 16 of
-// dispatch://INFRA-4528's plan). The hold holds no merger: a merger at work goes on, and the start
-// of a merger that has not started waits at the outbox's own fence of the gate, under either
-// value (internal/daemon's mergerWaitsForTheDesignGate, decision 29).
+// starts no phase worker but the merger of a tree whose work hold stands. The hold holds no
+// merger: a merger at work goes on, and every
+// row of a merger that is not at work, its start among them, waits at the outbox's own fence of
+// the gate, under either value (internal/daemon's mergerWaitsForTheDesignGate).
 //
 // A claim the hold's stop is only held over — in a turn, a compaction, idle waiting for the turn
 // its message starts, or a launch held until its ready — is not answered here: its stop is held
@@ -101,8 +101,8 @@ func (m *Machine) WorkHoldRefusal(ctx context.Context, by SuspendSource) error {
 	return m.workHoldRefuses(ctx, m.View().Claim, by)
 }
 
-// workHoldRefuses is the one statement of the controller's part of the work hold (decision 16 of
-// dispatch://INFRA-4528's plan): the controller is no operator, so under `gates.hold: work`, while
+// workHoldRefuses is the one statement of the controller's part of the work hold: the controller
+// is no operator, so under `gates.hold: work`, while
 // the standing design gate of the claim's tree is closed, it starts no phase worker of that tree
 // but the merger. It is decided by the tree's hold (Store.WorkHoldStands with no issue, so the
 // tree's row alone, read under the claim-write deadline as readWorkHold reads it), not by the
@@ -612,8 +612,7 @@ func KeptOperatorTask(pending *Delivery) bool {
 // (RequestDeliver.ResendEntry), so the row decides it and the entry the claim was given stands.
 // kept says which of the two it is. A task of an issue that has left the workflow (leftWorkflow)
 // is always the one task: the claim's kept task is work of a phase that issue has left, and the
-// look or the retro is the work the start gives (the architect's decision of 2026-11-29 in
-// dispatch://INFRA-4528's plan).
+// look or the retro is the work the start gives.
 //
 // The kept task's work is its text with the sentences of an earlier opening taken off its front
 // (Delivery.Work): a claim an earlier opening started and a later close stopped before any turn

@@ -64,12 +64,11 @@ const suspendedByOperator = "SUSPENDED_BY_OPERATOR"
 // 409: the controller's resume, its retry and its fresh session, whatever suspended the agent —
 // the hold's stop, the controller's own suspension before the close or after it — since the
 // controller is no operator and starts no phase worker of the tree but the merger while its
-// standing design gate is closed (decision 16 of dispatch://INFRA-4528's plan; the hold holds no
-// merger: a merger at work goes on, and the start of a merger that has not started waits at the
-// outbox's own fence of the gate, decision 29). Nothing of the claim changes where the door
-// refuses it; where the gate closed after the door's read, the refusal says what the request did
-// to the agent before it (outcome). The sentence names the two ways out: the gate's opening, and
-// an operator's own resume or retry.
+// standing design gate is closed (the hold holds no merger: a merger at work goes on, and every
+// row of a merger that is not at work, its start among them, waits at the outbox's own fence of
+// the gate). Nothing of the claim changes where the door refuses it; where the gate closed after
+// the door's read, the refusal says what the request did to the agent before it (outcome). The
+// sentence names the two ways out: the gate's opening, and an operator's own resume or retry.
 const heldByWorkHold = "HELD_BY_WORK_HOLD"
 
 // What a refusal of a hold says the request did to the agent (refuseHold): nothing, for a request

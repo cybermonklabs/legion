@@ -524,7 +524,8 @@ earlier version does not count: the spec changed since.
 Before the tree starts, the gate holds its start.
 After the start, a new version of an approved document closes the gate again.
 The first phase of each issue that has not started and each merger that has not started wait under either value of `gates.hold`.
-A merger at work goes on and merges.
+A merger at work (its issue in `merging` and its claim on the current entry) goes on and merges.
+A merger whose issue moved back out of `merging` is not at work, whether its issue entered `merging` again or not: its starts and its wakes wait for the gate to open.
 Under `work`, no phase or step starts, including the retro, and the daemon stops the tree's other phase workers ([A tree's work stopped after its spec changed](#a-trees-work-stopped-after-its-spec-changed)).
 `gatedSteps` carries one entry for each step that holds the tree, each with its own `artifactId`, `currentVersion`, `approvedVersion` and `status` (`unregistered`, `waiting`, `approved`, `changes_requested`, `open_on_basis` or `pending_on_basis`): one per step `gates.design` lists, then `criteria` where the deployment's list names `spec` and not `criteria` and the root registered its Verification document.
 The tree waits until every entry reads `approved` or `open_on_basis`, and `designGate` beside it is the `spec` step's record alone.

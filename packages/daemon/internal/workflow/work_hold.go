@@ -287,8 +287,9 @@ func (c treeClaim) live() bool {
 // is one the hold holds, in token order (record.Store.StoredClaims), with the role's queued rows
 // and claim at the member's generation, in batches (RoleRuns). A role of claim.Roles or of an open
 // step is read by its own token (claim.NewToken), the claim a start of the role creates and a stop
-// of it acts on (internal/daemon's supervise reads a row's role alone), whether or not the store
-// holds a claim of it, since a start under way or a holder owed news can have none yet
+// of it acts on (internal/daemon's supervise reads the claim a row names, else the role's own
+// token, record.SuperviseRequest.ClaimOf, and the hold's rows name no claim), whether or not the
+// store holds a claim of it, since a start under way or a holder owed news can have none yet
 // (workHoldClose, heldOpeningMessage): a role the deployment defines usually works an issue once
 // per task, so most of its starts are first starts, whose claim the start creates only after its
 // fence read the gate open. So the close, the opening and the boot read one list, and each start
@@ -404,7 +405,7 @@ func (e *Engine) treeClaims(ctx context.Context, tx pgx.Tx, root record.Issue) (
 //     the controller's or the daemon's suspension stands;
 //   - and any other claim an operator, the controller or the daemon suspended, or a failed or
 //     retired one, nothing: those suspensions stand above the hold's (supervise's suspensionRank),
-//     and the controller starts no phase worker of the tree while the hold stands
+//     and the controller starts no phase worker of the tree but the merger while the hold stands
 //     (supervise.Machine.WorkHoldRefusal).
 //
 // Each stop names the version that closed the gate (record.SuperviseRequest.HoldVersion), and is

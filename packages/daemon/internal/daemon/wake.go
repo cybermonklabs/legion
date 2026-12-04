@@ -406,8 +406,12 @@ func (w *workflowRuntime) stampPodResume(ctx context.Context, issue string, role
 // (startWaitsForTheHold) — under `work` every phase worker but the merger of a tree whose standing
 // gate is closed, released before the hold's stop took it over, and a merger whose news of the
 // approved design is not recorded yet — is not woken either, and the row waits. No value of the
-// hold holds a merger's wake for the gate: a CI settlement, a hook prompt or a merge-queue message
-// wakes a released merger while the gate is closed, and it merges.
+// hold holds a merger at work for the gate (the outbox's mergerAtWork: its issue in merging and
+// its claim on the current entry): a CI settlement, a hook prompt or a merge-queue message wakes
+// such a released merger while the gate is closed, and it merges. A released merger not at work,
+// one whose issue moved back out of merging after its claim took its last task, whether or not
+// the issue entered merging again, is not woken while the gate is closed, under either value, and
+// the row waits for the opening (deliveryWake).
 func (r *outbox) wakeForDelivery(ctx context.Context, token claim.Token, detail string, mark int64) (waits bool, turn time.Time, err error) {
 	return r.wakeReleasedFor(ctx, token, detail, mark, false)
 }
@@ -517,7 +521,13 @@ func (r *outbox) wakeComing(ctx context.Context, issue string, wake claimWake) (
 // deliveryWake is wakeReleasedFor on the claim's one read of this attempt (claimWakeOf). A claim
 // the work hold holds is woken by nothing and its row waits, routinely, for the hold's opening,
 // as wakeForDelivery says; fenced leaves out the hold's fence on a released claim
-// (startWaitsForTheHold), as wakeReleasedFor says.
+// (startWaitsForTheHold), as wakeReleasedFor says. A released merger is read against the gate
+// whether fenced or not, since no fence its callers read holds a merger for the gate: one not at
+// work (releasedMergerWaitsForTheDesignGate) waits, before anything is taken, and its row waits
+// on its backoff. Every wake of a released claim comes here: wakeReleasedFor's, for a delivery
+// (wakeForDelivery, an architect's notice) and for a held message (deliverHeld, fenced: a
+// merge-queue removal, a merge forward's message and a conflict's), and publishKeptToRole's, for
+// a hook prompt or a phase-ended message, unfenced.
 func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claimWake, detail string, mark int64, fenced bool) (waits bool, turn time.Time, err error) {
 	if wake.view.WorkHeld() {
 		return false, time.Time{}, routineWaiting{err: wait.Errorf("%s waits for the work hold of the %s's tree to end: the hold holds the role, and its opening starts it",
@@ -532,6 +542,11 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 	machine, issue, held := wake.machine, wake.issue, wake.view
 	if !fenced {
 		if err := r.startWaitsForTheHold(ctx, issue, held.Role, false); err != nil {
+			return false, time.Time{}, fmt.Errorf("%s does not wake the released %s: %w", detail, held.Role, err)
+		}
+	}
+	if held.Role == claim.RoleMerger {
+		if err := r.releasedMergerWaitsForTheDesignGate(ctx, issue, held.Claim); err != nil {
 			return false, time.Time{}, fmt.Errorf("%s does not wake the released %s: %w", detail, held.Role, err)
 		}
 	}
