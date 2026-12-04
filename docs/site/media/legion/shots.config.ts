@@ -38,11 +38,11 @@ interface LegionJourney extends Tracked {
 /** The requirements each example issue's spec marks, in the words of its own subject. A spec
  *  states them before its acceptance criteria, which check them. They are written here rather
  *  than into `journey.ts`'s examples, which the committed walkthrough video was recorded from.
- *  The Spec tab lists a spec's requirements under the document
- *  (`web/src/features/issue/SpecRequirements.tsx`), so the shots of this issue's spec would
- *  otherwise photograph an empty panel. Each requirement is flagged `has no check`: the example
- *  issues carry no Verification document, and the issue page's documentation describes that
- *  flag. */
+ *  The Spec tab marks each requirement on its own block of the document
+ *  (`web/src/features/doc/requirement-marks.tsx`), so the shots of this issue's spec would
+ *  otherwise photograph no mark at all. Each requirement's block carries a `has no check` mark:
+ *  the example issues carry no Verification document, and the issue page's documentation
+ *  describes that mark. */
 const SAVED_CART_REQUIREMENTS = `## Requirements
 
 :::requirement{#r1}
@@ -70,8 +70,9 @@ Each date is the one that shipping option would deliver on, so a shopper who pic
 `;
 
 /** The human who filed the issue states its requirements, above the acceptance criteria that
- *  check them, and the seed waits for the Spec tab's list to hold them: it is read out of the
- *  block index that the accepted write fills. */
+ *  check them, and the seed waits for the coverage read to hold them. That read marks each
+ *  requirement's block on the Spec tab, and it is read out of the block index that the accepted
+ *  write fills. */
 async function markRequirements(issue: Tracked, markdown: string, count: number): Promise<void> {
   const api = await dispatchApi();
   await api.editArtifact(issue.spec, {

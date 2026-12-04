@@ -161,11 +161,11 @@ export interface DispatchWorkspace extends SeededWorkspace {
 
 /** The requirements the workflow issue's spec marks, in the words of its own subject. The e2e
  *  suite's `seedWorkspace` is the seed of the browser specs as well, so the docs add these with
- *  a write of their own, as they add the margin thread: the Spec tab lists a spec's requirements
- *  under the document (`web/src/features/issue/SpecRequirements.tsx`), and a spec that marks none
- *  shows the reader an empty panel instead. Each requirement earns a `has no check` flag, since
- *  the example issue holds no Verification document; that flag is what the issue page's
- *  documentation describes. */
+ *  a write of their own, as they add the margin thread: the Spec tab marks each requirement on its
+ *  own block of the document (`web/src/features/doc/requirement-marks.tsx`), and a spec that marks
+ *  none shows the reader an empty state under the document instead. Each requirement's block
+ *  carries a `has no check` mark, since the example issue holds no Verification document; that
+ *  mark is what the issue page's documentation describes. */
 const WORKFLOW_REQUIREMENTS = `## Requirements
 
 :::requirement{#r1}
