@@ -246,7 +246,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	implementer.receive()
 	r.d.stop()
 
-	outbox, starts := r.storeRows(stepRecordsOutboxRows), r.storeRows(stepRecordsStartRows)
+	starts := r.storeRows(stepRecordsStartRows)
 	var stepRows, otherRows int
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) filter (where kind = $1), count(*) filter (where kind <> $1) from outbox`,
 		string(record.OutboxKindStepRecord)).Scan(&stepRows, &otherRows); err != nil {
@@ -266,7 +266,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	// branch's first of all, which takes branch off each queued start and drops a column of
 	// pending_task_deliveries, then the step wait's two, which drop columns of plan_tasks alone, which
 	// nothing below reads, then the held task's, which takes planTask off each queued start, so the
-	// outbox that the two ways back after it must leave as they find it is read again after it. The
+	// outbox that the two ways back after it must leave as they find it is read after them all. The
 	// witness the step records' way back keeps reads one phases row of each role (step_run_witness),
 	// so the step key's way back, which keeps one, runs next, before the step records': this issue
 	// has one row of each role, but the database is the whole run's, whose other issues can hold a
@@ -274,7 +274,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	r.rollBackDeliveryBranch()
 	r.rollBackStepWaits()
 	r.rollBackHeldTask()
-	outbox = r.storeRows(stepRecordsOutboxRows)
+	outbox := r.storeRows(stepRecordsOutboxRows)
 	r.rollBackStepKey()
 	r.rollBackStepRecords()
 	// The way back keeps the moment of the rollback beside the issue's witness, and the roll forward

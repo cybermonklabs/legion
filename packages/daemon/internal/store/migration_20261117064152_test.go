@@ -140,15 +140,18 @@ func (s rollBackStore) recordID(place string) string {
 }
 
 // wayBack runs the way back an operator runs with the daemon stopped. A rollback past the release
-// that keys a phases row by its step runs that migration's way back after the way back of each
-// migration above it and before the step records'
-// (docs/rollbacks/20261203085337_phase_step_key.md), which writes the key (issue, role) again: the
-// earlier release's upsert of a phases row names it, and no unique index of the newer key answers
-// it. The store newRollBackStore builds with store.Migrate holds 20261204000300_delivery_branch
-// too, and wayBack does not run that way back: it only takes `branch` off supervise outbox payloads
-// and drops pending_task_deliveries.branch, none of rollBackStore's tests seeds a supervise row or
-// a pending delivery, and ends reads step_record rows alone (so rollForward applies the two
-// migrations wayBack re-arms).
+// that keys a phases row by its step runs that migration's way back before this one
+// (docs/rollbacks/20261203085337_phase_step_key.md), and after the way back of each migration
+// above it that the store recorded, since a rollback undoes the newest migration first. It writes
+// the key (issue, role) again: the earlier release's upsert of a phases row names it, and no
+// unique index of the newer key answers it. The four migrations above it,
+// 20261204000300_delivery_branch, 20261204000201_waited_starts, 20261204000200_step_wait and
+// 20261204000100_task_held, are recorded here too, and wayBack leaves their ways back out: they
+// touch only plan_tasks, pending_task_deliveries and the queued supervise starts, none of
+// rollBackStore's tests seeds a supervise row or a pending delivery, and neither the two ways back
+// here, the roll forward nor any test of them reads those, which read issues, phases, step_starts,
+// step_starts_rollback and the outbox's step records; and the roll forward then applies only the
+// two migrations these ways back re-arm (rollForward).
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
 	s.exec(wayBackOf(s.t, phaseStepKeyVersion, phaseStepKeyRelease))
