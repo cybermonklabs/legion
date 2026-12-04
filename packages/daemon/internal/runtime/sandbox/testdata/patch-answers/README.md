@@ -13,7 +13,7 @@ gh run download <run> -R cybermonklabs/legion     # the evidence directory: thes
 The cluster runs kind v0.33.0 on its node image `kindest/node:v1.37.0` (the copy `.github/ci-images.yaml` makes by digest) with Agent Sandbox v1.0.3;
 the run's `versions.txt` names the kind, the kubelet, the API server and the Agent Sandbox controller it ran.
 
-Captured by run: <filled in when the run is committed>
+Captured by run: https://github.com/cybermonklabs/legion/actions/runs/47306419164 (kind v0.33.0, kubelet and API server v1.37.0, Agent Sandbox v1.0.3), at commit 7385965352e162d4d73464ad7cfe37fe9254fc95.
 
 ## Files
 
@@ -48,5 +48,15 @@ Each answer is one JSON object:
 `code` is the HTTP status, a number.
 `headers` holds `Retry-After` and `Content-Type`, each only where the API server sent it.
 `body` is the body parsed as JSON, or the string the API server sent where the body is no JSON.
+
+What the captured answers show, which the daemon's writer must read rightly:
+
+- A failed `test` of a JSON patch, of the counter, the uid or the resourceVersion alike, answers 422 with reason `Invalid`, the generic message `the server rejected our request due to an error in our request` and empty `details`.
+
+- The admission denial answers 422 with reason `Invalid` too, so its status and reason alone do not tell it from a failed `test`: its message and `details.causes` name the `ValidatingAdmissionPolicy` and its binding.
+
+- API Priority and Fairness's 429 is no Kubernetes `Status`: its body is the text `Too many requests, please try again later.` with `Content-Type: text/plain; charset=utf-8` and `Retry-After: 1`.
+
+- `stored-template.json`'s pod template is the input's byte for byte once both are sorted (`jq -S .spec.podTemplate`): the API server adds no default to a Sandbox's template.
 
 To refresh them, run the script again, copy the input and the nine answers of its evidence directory over these files, and name the run above.
