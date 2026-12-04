@@ -15,9 +15,10 @@ Stored messages keep their authors, timestamps, and microsecond order relative t
 A stream row goes first when it and a stored row sort to the same millisecond.
 Matched Dispatch messages and command reports still appear once.
 
-While an assistant turn streams, the browser formats its text and reasoning as Markdown without resolving Dispatch references or loading Dispatch pictures.
-An address can still change in the next frame, so the draft shows its words without an active Dispatch link.
-When the turn settles, the browser resolves references from the final text, not from the last animation frame.
+While an assistant turn streams, the browser formats its text and reasoning as Markdown.
+Complete Dispatch pictures render at their normal width as the turn streams.
+Text references to Dispatch stay inert because their addresses can still change in the next frame.
+When the turn settles, the browser resolves text references from the final text, not from the last animation frame.
 
 When the host replaces a conversation under the same session ID, the publisher sends a `conversation-cleared` frame before reannouncing the retained rows.
 Its sequence number excludes older messages and tool results, even if they arrive later.

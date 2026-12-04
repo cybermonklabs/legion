@@ -271,7 +271,8 @@ export interface RenderedMarkdownOptions {
   paintInSlices?: PaintMarkdownInSlices;
   /** What the link pass may link in the painted text (`ReferenceLinking`): what the surface's
    *  own reading of its source cites and what is known about it (`useTextReferences`).
-   *  Omit it for draft text, which should not acquire Dispatch links, pictures, or cards. */
+   *  Omit it to keep draft Dispatch text references inert and skip their cards. Complete
+   *  Dispatch pictures still render from the serializer's placeholders. */
   references?: ReferenceLinking;
 }
 
@@ -326,14 +327,11 @@ function inertLinks(
 }
 
 /** An explicit Markdown link or GFM autolink can point to Dispatch before any reference pass.
- *  Strip those links before attachment, including when a long draft is painted across tasks. */
+ *  Strip those links before attachment, even in sliced paints. Keep serialized picture links. */
 function prepareDraftMarkdown(body: ParentNode): void {
   const origins = dispatchOrigins();
-  for (const link of body.querySelectorAll("a")) {
-    const caption = link.getAttribute("data-picture-caption");
-    if (caption !== null) {
-      link.replaceWith(caption);
-    } else if (
+  for (const link of body.querySelectorAll<HTMLAnchorElement>("a:not([data-dispatch-picture])")) {
+    if (
       link.hasAttribute("data-dispatch-href") ||
       link.protocol === "dispatch:" ||
       (link.getAttribute("href")?.startsWith("#") !== true && origins.includes(link.origin))
@@ -358,7 +356,7 @@ function portalAnchors(
   }
   const live = hostLinksReferences(host) ? found : inertLinks(element, found);
   decorate?.(element);
-  const placeholders = references === undefined ? NO_PICTURES : collectPictureAnchors(element);
+  const placeholders = collectPictureAnchors(element);
   return {
     pictures: placeholders.length === 0 ? NO_PICTURES : placeholders,
     references: live.length === 0 ? NO_ANCHORS : live,
