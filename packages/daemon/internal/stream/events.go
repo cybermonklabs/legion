@@ -120,17 +120,17 @@ type PromptResult struct {
 // is the delivery that prompt carried, so a delivery the supervisor counted as started by a turn
 // that was never its own, or a prompt it holds, can be taken back. A refusal OMP gave while no
 // daemon was connected reaches the next connection from the shim's backlog; the prompt's request
-// id names its delivery, so it is a LateRefusal there too. Error is OMP's reason, verbatim, for the
-// log, and Outcome the member minted here from the code beside it (PromptRefusalOutcome), which is
-// what the supervisor decides on.
+// id names its delivery, so it is a LateRefusal there too. Each kind carries that request id
+// (RequestID). Error is OMP's reason, verbatim, for the log, and Outcome the member minted here
+// from the code beside it (PromptRefusalOutcome), which is what the supervisor decides on.
 type LateRefusal struct {
 	Claim      claim.Token
 	DeliveryID string
 	Error      string
 	Outcome    runtime.Outcome
-	// RequestID is the request id of the prompt the refusal refuses (the response's id), so the
-	// supervisor counts the refusal against that prompt alone and never against a later send of the
-	// same delivery (supervise.StreamLateRefusal's RequestID).
+	// RequestID is the request id of the prompt the refusal refuses (the response's id), which
+	// every LateRefusal carries, so the supervisor counts the refusal against that prompt alone and
+	// never against a later send of the same delivery (supervise.StreamLateRefusal's RequestID).
 	RequestID string
 	// Replayed is a refusal for a prompt this connection did not send, read from the shim's
 	// backlog: it answers a prompt an earlier connection sent.

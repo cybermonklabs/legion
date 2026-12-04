@@ -1,5 +1,7 @@
 package supervise
 
+import "slices"
+
 // heldPromptLine is the line, at Info, of a send whose prompt frame was written and whose answer
 // did not come within its wait (runtime.ErrPromptUnanswered): the prompt is held as the pending
 // task's prompt (awaitedPrompt's held), not lost. It names the delivery, the send's error, and
@@ -27,9 +29,59 @@ const releasedRefusalLine = "supervise: a refusal of a held prompt the daemon re
 
 // releasedNoTurnError is the error the pending task's record of failed sends (Delivery's
 // LastSendError) holds for the release of a held prompt with the agent in no prompt
-// (holdEndNoPrompt): the release counts as one failed send, and the task goes again at the next
-// sweep, hello or turn end, never in the decision that released it.
+// (holdEndNoPrompt, releaseHold): the release counts as one failed send, and the task goes again
+// at the next sweep, hello or turn end, never in the decision that released it. The release of a
+// hold a compaction made counts none and sends at once, as before (R8).
 const releasedNoTurnError = "the held prompt started no turn, and the agent says that it is in no prompt"
+
+// releasedPromptsKept is how many request ids of released held prompts the machine keeps for the
+// pending delivery (releasedPrompts), the oldest going out first. Four is safe because a refusal of
+// a released prompt can reach the machine only while its connection, or the shim's backlog, still
+// holds that prompt: the stream pushes a late refusal only for the last prompt of its connection
+// that Oh My Pi acknowledged or whose wait ran out, which the next prompt on that connection
+// replaces (stream's Conn.answer), and the shim replays to a new connection only what Oh My Pi
+// answered while no daemon was connected. So the refusals still to come name at most one prompt of
+// each connection the task's sends went through since, and the release with no turn counts a
+// failed send and waits for the next sweep, hello or turn end before the task goes again. Four ids
+// cover more redials between the sends of one task than that wait leaves room for. A refusal of a
+// prompt released longer ago is read as any late refusal is (fence, refusedElsewhere, lateRefused).
+const releasedPromptsKept = 4
+
+// releasedPrompts is the request ids of the held prompts of one delivery that a release with the
+// agent in no prompt ended (releaseHold), oldest first, at most releasedPromptsKept of them. Oh My
+// Pi may still refuse such a prompt after the release, and the task's next send goes under the same
+// delivery id, so the refusal's request id (StreamLateRefusal's RequestID) is the one thing that
+// tells it from a refusal of that send: a refusal this names is logged and dropped (fence,
+// releasedRefusalLine). It holds for the delivery it names alone: names answers false for every
+// other delivery, so once the pending delivery takes a new id or is retired the list names
+// nothing, and the next release, of the new id, clears it and starts it again (remember).
+type releasedPrompts struct {
+	delivery string
+	requests []string
+}
+
+// remember adds the request ids of the held prompts of delivery that a release ended, leaving out
+// "" (a send whose error named no request) and an id already kept, and drops the oldest past
+// releasedPromptsKept. A list of another delivery is cleared first.
+func (r *releasedPrompts) remember(delivery string, requests ...string) {
+	if r.delivery != delivery {
+		*r = releasedPrompts{delivery: delivery}
+	}
+	for _, request := range requests {
+		if request != "" && !slices.Contains(r.requests, request) {
+			r.requests = append(r.requests, request)
+		}
+	}
+	if over := len(r.requests) - releasedPromptsKept; over > 0 {
+		r.requests = slices.Delete(r.requests, 0, over)
+	}
+}
+
+// names is whether request is the request id of a held prompt of delivery that a release ended.
+// An empty request names none: a refusal that carries no request id is read as today.
+func (r releasedPrompts) names(delivery, request string) bool {
+	return request != "" && r.delivery == delivery && slices.Contains(r.requests, request)
+}
 
 // holdEnd is how a held prompt stopped holding its task: the end the hold-end line names
 // (holdEndedLine). The set is closed.

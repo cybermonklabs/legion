@@ -607,7 +607,7 @@ func TestALateRefusalIsOneEventCarryingTheDeliveryID(t *testing.T) {
 	want := []Event{
 		TurnStart{Claim: testClaim},
 		LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: "Agent is busy", Outcome: runtime.OutcomeUnrecognised,
-			ConnSequence: conn.Sequence()},
+			RequestID: frame.ID, ConnSequence: conn.Sequence()},
 		Closed{Claim: testClaim},
 	}
 	var got []Event
@@ -760,9 +760,9 @@ func TestARefusalOfAPromptWhoseWaitRanOutIsOneLateRefusal(t *testing.T) {
 		afterWait  = "worker-stream: prompt refused after its wait ran out"
 		notWaiting = "worker-stream: refusal for a prompt request this connection is not waiting on"
 	)
-	late := func(conn *Conn) Event {
+	late := func(conn *Conn, requestID string) Event {
 		return LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: ompBusySentence,
-			Outcome: runtime.OutcomeAgentBusy, ConnSequence: conn.Sequence()}
+			Outcome: runtime.OutcomeAgentBusy, RequestID: requestID, ConnSequence: conn.Sequence()}
 	}
 	// laterPrompt sends a second prompt of delivery over the connection and has the peer
 	// acknowledge it.
@@ -787,7 +787,7 @@ func TestARefusalOfAPromptWhoseWaitRanOutIsOneLateRefusal(t *testing.T) {
 		p.send(busyRefusalOf(frame.ID))
 		p.conn.Close()
 
-		h.wantEvents(late(conn), Closed{Claim: testClaim})
+		h.wantEvents(late(conn, frame.ID), Closed{Claim: testClaim})
 		if n := h.countLines(afterWait); n != 1 {
 			t.Fatalf("logged %d lines %q (%q), want one", n, afterWait, h.logs.Lines())
 		}
@@ -806,7 +806,7 @@ func TestARefusalOfAPromptWhoseWaitRanOutIsOneLateRefusal(t *testing.T) {
 		p.send(busyRefusalOf(frame.ID))
 		p.conn.Close()
 
-		h.wantEvents(late(conn), Closed{Claim: testClaim})
+		h.wantEvents(late(conn, frame.ID), Closed{Claim: testClaim})
 		if rest := h.stop(); len(rest) != 0 {
 			t.Fatalf("further events = %#v, want none: the second refusal of the request is no longer late for anything", rest)
 		}
@@ -840,7 +840,7 @@ func TestARefusalOfAPromptWhoseWaitRanOutIsOneLateRefusal(t *testing.T) {
 		p.send(busyRefusalOf(frame.ID))
 		p.conn.Close()
 
-		h.wantEvents(TurnEnd{Claim: testClaim}, late(conn), Closed{Claim: testClaim})
+		h.wantEvents(TurnEnd{Claim: testClaim}, late(conn, frame.ID), Closed{Claim: testClaim})
 	})
 
 	t.Run("after a late acknowledgement", func(t *testing.T) {
@@ -853,7 +853,7 @@ func TestARefusalOfAPromptWhoseWaitRanOutIsOneLateRefusal(t *testing.T) {
 		p.send(busyRefusalOf(frame.ID))
 		p.conn.Close()
 
-		h.wantEvents(late(conn), Closed{Claim: testClaim})
+		h.wantEvents(late(conn, frame.ID), Closed{Claim: testClaim})
 		if rest := h.stop(); len(rest) != 0 {
 			t.Fatalf("further events = %#v, want the one late refusal", rest)
 		}
@@ -893,7 +893,7 @@ func TestARefusalOfAPromptWhoseWaitRanOutIsOneLateRefusal(t *testing.T) {
 			case errors.As(err, &refused):
 				h.wantEvents(Closed{Claim: testClaim})
 			case errors.Is(err, runtime.ErrPromptUnanswered):
-				h.wantEvents(late(conn), Closed{Claim: testClaim})
+				h.wantEvents(late(conn, frame.ID), Closed{Claim: testClaim})
 			default:
 				t.Fatalf("Prompt whose answer raced its wait's end = %v, want its refusal or runtime.ErrPromptUnanswered", err)
 			}
@@ -1055,7 +1055,7 @@ func TestARefusalReplayedOnAReplacementConnectionNamesItsDelivery(t *testing.T) 
 	replacement.conn.Close()
 	want := []Event{
 		LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: "Agent is busy", Outcome: runtime.OutcomeUnrecognised,
-			Replayed: true, ConnSequence: replaced.Sequence()},
+			RequestID: frame.ID, Replayed: true, ConnSequence: replaced.Sequence()},
 		Closed{Claim: testClaim},
 	}
 	var got []Event

@@ -177,8 +177,8 @@ const protocolVersion = 2
 //
 // It keeps two prompts a later refusal can name: the last one Oh My Pi acknowledged (acked) and
 // the last one whose wait ran out after its frame was written (unanswered), which Oh My Pi may
-// still run or refuse. A refusal of either is pushed once, as a LateRefusal of its delivery
-// (answer).
+// still run or refuse. A refusal of either is pushed once, as a LateRefusal of its delivery that
+// carries the refused prompt's request id (answer).
 type Conn struct {
 	// seq is the order the listener registered the connection in (Sequence).
 	seq uint64
@@ -280,13 +280,15 @@ func (c *Conn) Negotiate(ctx context.Context) error {
 // answers `{success:true}` before the turn starts, and the turn is observed on Events(). OMP
 // refusing the prompt is a *RefusedError that is runtime.ErrPromptRefused; every other failure —
 // ErrClosed, runtime.ErrNoAnswer, the context, a refused negotiation — is transport and is not.
-// A wait that runs out after the prompt's frame was written is runtime.ErrPromptUnanswered as
-// well as its own cause: the prompt went out, and Oh My Pi may still run it. The connection keeps
-// that prompt as its unanswered one (request), so a refusal Oh My Pi gives it later reaches the
-// claim once, as a LateRefusal of its delivery (answer). A negotiation that times out comes
-// before that write and is not unanswered, nor is a cancelled context. Nor is a bound that runs
-// out while the prompt waits for the writer or is written, since the request's bound covers both
-// (request).
+// A wait that runs out after the prompt's frame was written is a *runtime.PromptRequestError that
+// names the prompt's request id and wraps runtime.ErrPromptUnanswered as well as its own cause:
+// the prompt went out, and Oh My Pi may still run it. The supervisor keeps that request id on the
+// prompt it holds, so a late refusal that names it is counted against that prompt alone
+// (runtime.PromptRequestID). The connection keeps that prompt as its unanswered one (request), so
+// a refusal Oh My Pi gives it later reaches the claim once, as a LateRefusal of its delivery that
+// carries the same request id (answer). A negotiation that times out comes before that write and
+// is not unanswered, nor is a cancelled context. Nor is a bound that runs out while the prompt
+// waits for the writer or is written, since the request's bound covers both (request).
 func (c *Conn) Prompt(ctx context.Context, deliveryID, message string) error {
 	if deliveryID == "" {
 		return fmt.Errorf("worker-stream: %s: a prompt needs a delivery id, the one thing the shim dedupes a retry on", c.claim)
@@ -298,7 +300,7 @@ func (c *Conn) Prompt(ctx context.Context, deliveryID, message string) error {
 	_, err := c.call(ctx, shimwire.Prompt{ID: id, DeliveryID: deliveryID, Message: message}, id, deliveryID)
 	var written *writtenError
 	if errors.As(err, &written) && waitRanOut(err) {
-		return fmt.Errorf("%w: %w", runtime.ErrPromptUnanswered, err)
+		return &runtime.PromptRequestError{RequestID: id, Err: fmt.Errorf("%w: %w", runtime.ErrPromptUnanswered, err)}
 	}
 	return err
 }
@@ -970,7 +972,8 @@ func (c *Conn) answerShim(id string, frame shimwire.Frame) {
 // prompt, so a refusal after that success is a late refusal as for any acknowledged prompt. One
 // of a prompt this connection never sent, replayed from the shim's backlog, is a replayed
 // LateRefusal for the delivery its request id names; any other is logged, the second refusal of
-// an unanswered prompt among them.
+// an unanswered prompt among them. Every LateRefusal carries the response's request id
+// (LateRefusal.RequestID), the id of the prompt it refuses.
 func (c *Conn) answer(response shimwire.Response) {
 	c.mu.Lock()
 	request, waiting := c.pending[response.ID]
@@ -1007,12 +1010,12 @@ func (c *Conn) answer(response shimwire.Response) {
 		c.log.Warn(lateLine,
 			"claim", c.claim, "deliveryId", late.deliveryID, "error", response.Error, "code", response.Code)
 		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: late.deliveryID, Error: response.Error,
-			Outcome: c.promptRefusal(response.Error, response.Code), ConnSequence: c.seq})
+			Outcome: c.promptRefusal(response.Error, response.Code), RequestID: response.ID, ConnSequence: c.seq})
 	case earlier != "":
 		c.log.Warn("worker-stream: a refusal replayed from an earlier connection names its delivery",
 			"claim", c.claim, "deliveryId", earlier, "error", response.Error, "code", response.Code)
 		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: earlier, Error: response.Error,
-			Outcome: c.promptRefusal(response.Error, response.Code), Replayed: true, ConnSequence: c.seq})
+			Outcome: c.promptRefusal(response.Error, response.Code), RequestID: response.ID, Replayed: true, ConnSequence: c.seq})
 	case refusal:
 		c.log.Warn("worker-stream: refusal for a prompt request this connection is not waiting on",
 			"claim", c.claim, "request", response.ID, "error", response.Error)

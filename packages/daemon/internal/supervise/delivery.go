@@ -1009,6 +1009,11 @@ func (c Claim) openRoundHoldsTask() bool {
 // dispatch://INFRA-3759's plan): while the project is paused, no task leaves for any role but the
 // controller (pauseHolds). The task stays pending, decided nothing about and dropped for nothing,
 // and the resume's event sends it once the pause is over (ResumePause).
+//
+// Nor is anything sent in the decision that released a held prompt with the agent in no prompt
+// and counted that release as a failed send (heldReleased, releaseHold): the task goes again at
+// the next sweep, hello or turn end, as a lost send does, so a prompt Oh My Pi never answers while
+// its agent says it is in no prompt goes once a sweep rather than every two waits.
 func (m *Machine) sendPending(ctx context.Context) error {
 	if _, holds := m.pauseHolds(); holds {
 		return nil
@@ -1033,8 +1038,9 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	p := m.claim.Pending
 	// A held prompt is the task's while the hold lasts (keepHeldPrompt): no send, no drop, no
 	// rewrite of its text or news and no adoption happens until the hold ends (releaseHold, a
-	// result, a refusal, a let-go), so this comes before every read of the task below.
-	if p == nil || !p.ConfirmedAt.IsZero() || m.send != nil || m.holdsPrompt() {
+	// result, a refusal, a let-go), so this comes before every read of the task below. Nor does
+	// anything of it go in the decision whose release with no turn ended the hold (heldReleased).
+	if p == nil || !p.ConfirmedAt.IsZero() || m.send != nil || m.holdsPrompt() || m.heldReleased {
 		return nil
 	}
 	// Nor is a claim whose every `legion` call this daemon refuses for a stale plugin handed its
@@ -1109,37 +1115,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		}
 	}
 	if drop != keepsTask || !says {
-		switch drop {
-		case dropUpdateAsk:
-			round, _ := updateRoundOf(p.ID)
-			m.log.Info("supervise: this task is an ask an older daemon queued for an update round; it is dropped and never sent",
-				"delivery", p.ID, "asked", round, "round", m.claim.UpdateRound, "left", m.claim.UpdateLeftRound)
-		case dropSpentRelaunch:
-			m.log.Info("supervise: the daemon's own delivery of a relaunch's record has nothing to say, since that record no longer tells; it is dropped rather than sent",
-				"delivery", p.ID, "cause", m.claim.EndedWork.Cause, "ended", m.claim.EndedWork.Generation, "toldBy", m.claim.EndedWork.ToldBy)
-		case dropLookEnded:
-			m.log.Info("supervise: the production check look this task was queued for no longer holds; it is dropped rather than sent",
-				"delivery", p.ID, "issue", m.claim.Issue, "look", p.CheckLook.Look)
-		case dropRetroWakeTaken:
-			m.log.Info("supervise: this task is a retro's wake of the tree root's architect, and its tree takes that wake no more (it runs again, or the hour after its last retro after a close ended has passed); it is dropped rather than sent",
-				"delivery", p.ID, "issue", m.claim.Issue)
-		case dropRetroClosed:
-			m.log.Info("supervise: this task is the retro after the issue's close, and that retro is no longer open (a todo took the issue into a new run, or its report or its bound ended it); it is dropped rather than sent",
-				"delivery", p.ID, "issue", m.claim.Issue, "run", p.RetroRun)
-		case dropPhaseLeft:
-			m.log.Info("supervise: the issue has left the phase this task was queued for; it is dropped rather than sent",
-				"delivery", p.ID, "issue", m.claim.Issue, "queuedFor", p.Phase)
-		default:
-			m.log.Info("supervise: this task was queued for news of the approved design and none of it stands now; it is retired rather than sent",
-				"delivery", p.ID, "issue", m.claim.Issue)
-		}
-		if err := m.retirePending(ctx); err != nil {
-			return err
-		}
-		if err := m.answerAskFirstAfterDrop(ctx); err != nil {
-			return err
-		}
-		return m.relaunchAfterDrop(ctx)
+		return m.dropTask(ctx, drop)
 	}
 	// Nothing is sent to a process under a session its claim does not hold (holdRecorded, plan E's
 	// t-e-54): a claim the boot could not suspend, its stop refused, keeps its live process, and a
@@ -1332,6 +1308,44 @@ func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error)
 		}
 	}
 	return keepsTask, nil
+}
+
+// dropTask is the drop of the pending task that drop names, keepsTask naming a task of news alone
+// with nothing left to say (currentNews): its line, the task's retirement with the answer to the
+// restart's question armed for it (dropPending), and the daemon's own delivery of the claim's
+// record of its last let-go where that record still tells and the claim is left holding nothing
+// (relaunchAfterDrop). sendPending drops through it, and so does the release of a held prompt
+// whose task's look has ended (releaseHold).
+func (m *Machine) dropTask(ctx context.Context, drop taskDrop) error {
+	p := m.claim.Pending
+	switch drop {
+	case dropUpdateAsk:
+		round, _ := updateRoundOf(p.ID)
+		m.log.Info("supervise: this task is an ask an older daemon queued for an update round; it is dropped and never sent",
+			"delivery", p.ID, "asked", round, "round", m.claim.UpdateRound, "left", m.claim.UpdateLeftRound)
+	case dropSpentRelaunch:
+		m.log.Info("supervise: the daemon's own delivery of a relaunch's record has nothing to say, since that record no longer tells; it is dropped rather than sent",
+			"delivery", p.ID, "cause", m.claim.EndedWork.Cause, "ended", m.claim.EndedWork.Generation, "toldBy", m.claim.EndedWork.ToldBy)
+	case dropLookEnded:
+		m.log.Info("supervise: the production check look this task was queued for no longer holds; it is dropped rather than sent",
+			"delivery", p.ID, "issue", m.claim.Issue, "look", p.CheckLook.Look)
+	case dropRetroWakeTaken:
+		m.log.Info("supervise: this task is a retro's wake of the tree root's architect, and its tree takes that wake no more (it runs again, or the hour after its last retro after a close ended has passed); it is dropped rather than sent",
+			"delivery", p.ID, "issue", m.claim.Issue)
+	case dropRetroClosed:
+		m.log.Info("supervise: this task is the retro after the issue's close, and that retro is no longer open (a todo took the issue into a new run, or its report or its bound ended it); it is dropped rather than sent",
+			"delivery", p.ID, "issue", m.claim.Issue, "run", p.RetroRun)
+	case dropPhaseLeft:
+		m.log.Info("supervise: the issue has left the phase this task was queued for; it is dropped rather than sent",
+			"delivery", p.ID, "issue", m.claim.Issue, "queuedFor", p.Phase)
+	default:
+		m.log.Info("supervise: this task was queued for news of the approved design and none of it stands now; it is retired rather than sent",
+			"delivery", p.ID, "issue", m.claim.Issue)
+	}
+	if err := m.dropPending(ctx); err != nil {
+		return err
+	}
+	return m.relaunchAfterDrop(ctx)
 }
 
 // asksRoot says whether a delivery's send waits on whether the root of this claim's tree has an
@@ -1775,8 +1789,8 @@ func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generati
 // (holdsPrompt), whether a turn confirmed the task tentatively or not, before it applies any
 // effect of a report: Oh My Pi may still run that prompt, and the hold's end decides the task
 // first. The result retires it as served at its turn's end (settle), and the release takes the
-// confirmation back (releaseHold), after which sendPending's drop of an ended look retires it, not
-// sent and not served; the outbox runs the row again, which then finds no task of look and applies
+// confirmation back and retires it (releaseHold, dropTask), not sent, not served and with no
+// failed send counted; the outbox runs the row again, which then finds no task of look and applies
 // the report's effects. A confirmed task with no hold is left to settle at its turn's end, and an
 // unconfirmed one with neither is retired here: it disarms TimerTurn, clears answeredBusy, answers
 // the restart's question and gives a claim left holding nothing its relaunch record.
@@ -2961,7 +2975,10 @@ func (m *Machine) awaitResult(id string, news []byte) {
 // The entry is added unless a held entry of that id is already outstanding, so it stands beside an
 // acknowledged entry of the same id: a send made under the id of an acknowledged prompt whose
 // rotation the store failed (takeBackPending). The release removes the held entry alone (endHold),
-// and a result or a refusal of that id removes both (answered).
+// and a result or a refusal of that id removes both (answered). The entry keeps the request id
+// the send's error names (runtime.PromptRequestID), which the release remembers so that a late
+// refusal of this prompt is never taken for a refusal of a later send (releaseHold,
+// releasedPrompts), and whether a compaction held the send.
 //
 // It arms nothing and writes nothing: refused writes the take-back of the confirmation after it,
 // where it took one back, and arms the wait for the held prompt's turn where the claim is in no
@@ -2970,7 +2987,8 @@ func (m *Machine) awaitResult(id string, news []byte) {
 func (m *Machine) keepHeldPrompt(r PromptRefused, compaction bool) {
 	p := m.claim.Pending
 	if !m.heldOf(p.ID) {
-		m.outstanding = append(m.outstanding, awaitedPrompt{id: p.ID, news: p.News, held: true})
+		m.outstanding = append(m.outstanding, awaitedPrompt{id: p.ID, news: p.News, held: true,
+			request: runtime.PromptRequestID(r.Err), compaction: compaction})
 	}
 	m.log.Info(heldPromptLine, "delivery", p.ID, "error", r.Err, "compaction", compaction)
 }
@@ -3091,11 +3109,12 @@ func (m *Machine) writePending(ctx context.Context, withClaim bool) error {
 }
 
 // writeTakeBack writes the pending delivery after a hold's take-back in memory (takeBackUnproven),
-// as refused's general path writes a failed send (writePending). Its callers run it only where
-// they took back, whether or not that cleared anything. A failure the rule owes is carried
-// (carryTakeBack, so every claim write carries the delivery until a joint write lands) and
-// logged, and the decision goes on with memory as it stands: settle writes it again. A write the
-// rule refuses is returned, so the decision ends with the rebuild (settleRefusal) and sends nothing.
+// or after the release's record of a failed send (releaseHold), as refused's general path writes a
+// failed send (writePending). Its callers run it only where they took back or recorded, whether or
+// not that cleared anything. A failure the rule owes is carried (carryTakeBack, so every claim
+// write carries the delivery until a joint write lands) and logged, and the decision goes on with
+// memory as it stands: settle writes it again. A write the rule refuses is returned, so the
+// decision ends with the rebuild (settleRefusal) and sends nothing.
 func (m *Machine) writeTakeBack(ctx context.Context, cleared, withClaim bool) error {
 	err := m.writePending(ctx, withClaim)
 	if err == nil {
@@ -3111,25 +3130,79 @@ func (m *Machine) writeTakeBack(ctx context.Context, cleared, withClaim bool) er
 }
 
 // releaseHold ends the hold of a task whose agent says it is in no prompt (get_state's isStreaming
-// false): the held prompt never reached a turn and never will. In this order, it reads whether the
-// task's confirmation rests on held prompts alone (sendUnproven) while the held entries are still
-// outstanding; it removes the held entries, with the hold-end line holdEndNoPrompt, and keeps every
-// acknowledged entry, even of the same id, whose confirmation and credit stand (endHold); where
-// the confirmation rested on held prompts alone, it takes it back in memory, the handshake's and
-// the telling with it (takeBackUnproven), with no removed prompt's news left to credit; and it
-// writes that take-back as refused writes one (writeTakeBack), where an owed failure is carried
-// and a refused write ends the decision with the rebuild. Its callers go on from there: the end of
-// the held wait sends the task again (askOverHeld, sendPending, under its id unless currentNews
-// or the working copy line takes a new one, and dropping the task of an ended look), and the
-// sweep of a working claim ends the turn (askTurnOver, turnEnded).
+// false): the held prompt never reached a turn and never will. In this order:
+//
+//   - it reads whether the production check look the task was queued for still holds (lookHolds),
+//     before anything changes, so a read that fails returns with the hold as it was and the next
+//     sweep asks again;
+//   - it reads whether the task's confirmation rests on held prompts alone (sendUnproven) while
+//     the held entries are still outstanding;
+//   - it remembers the request id of each held entry under the pending delivery's id
+//     (releasedPrompts), so a refusal Oh My Pi gives that prompt later is dropped rather than taken
+//     for a refusal of the task's next send under the same id (fence);
+//   - it removes the held entries, with the hold-end line holdEndNoPrompt, and keeps every
+//     acknowledged entry, even of the same id, whose confirmation and credit stand (endHold);
+//   - where the confirmation rested on held prompts alone, it takes it back in memory, the
+//     handshake's and the telling with it (takeBackUnproven), with no removed prompt's news left to
+//     credit;
+//   - unless the task is left unconfirmed with its look ended, or every held entry it removed was
+//     a send a compaction held (awaitedPrompt's compaction), it records the release as one failed
+//     send of the task (SendFailures, LastSendFailureAt at the clock's now, LastSendError
+//     releasedNoTurnError), and marks the decision as one that sends nothing (heldReleased), so the
+//     task goes again at the next sweep, hello or turn end, as a lost send does, under its id
+//     unless currentNews or the working copy line takes a new one (R4);
+//   - it writes what it took back and what it recorded as refused writes a failed send
+//     (writeTakeBack), where an owed failure is carried and a refused write ends the decision with
+//     the rebuild;
+//   - and where the task is left unconfirmed with its look ended, it retires it, unsent and with
+//     no failed send counted, as sendPending's drop of an ended look does (dropTask, R2).
+//
+// The release of a hold a compaction made keeps today's behaviour (R8: a send a compaction held
+// keeps its behaviour, apart from R4's question to the agent at the end of the wait): it counts no
+// failed send and marks nothing, so its caller's send goes in the same decision, as it did before
+// R4 counted a release.
+//
+// Its callers go on from there: the end of the held wait asks sendPending, which sends nothing in
+// this decision unless a compaction made the hold (askOverHeld), and the sweep of a working claim
+// ends the turn (askTurnOver, turnEnded), whose send is the same.
 func (m *Machine) releaseHold(ctx context.Context) error {
-	unproven := m.sendUnproven()
-	m.endHold(holdEndNoPrompt)
-	if !unproven {
-		return nil
+	p := m.claim.Pending
+	lookHolds, err := m.lookHolds(ctx, *p)
+	if err != nil {
+		return err
 	}
-	cleared, withClaim := m.takeBackUnproven(m.claim.Pending)
-	return m.writeTakeBack(ctx, cleared, withClaim)
+	unproven := m.sendUnproven()
+	var requests []string
+	compactionOnly := true
+	for _, o := range m.outstanding {
+		if o.held {
+			requests = append(requests, o.request)
+			compactionOnly = compactionOnly && o.compaction
+		}
+	}
+	m.released.remember(p.ID, requests...)
+	m.endHold(holdEndNoPrompt)
+	cleared, withClaim := false, false
+	if unproven {
+		cleared, withClaim = m.takeBackUnproven(p)
+	}
+	retire := !lookHolds && p.ConfirmedAt.IsZero()
+	counted := !retire && !compactionOnly
+	if counted {
+		p.SendFailures++
+		p.LastSendFailureAt = m.deps.Clock.Now()
+		p.LastSendError = releasedNoTurnError
+		m.heldReleased = true
+	}
+	if unproven || counted {
+		if err := m.writeTakeBack(ctx, cleared, withClaim); err != nil {
+			return err
+		}
+	}
+	if retire {
+		return m.dropTask(ctx, dropLookEnded)
+	}
+	return nil
 }
 
 // askOverHeld is the question at the end of the wait for a held prompt's turn (noTurn), and at a
@@ -3143,7 +3216,9 @@ func (m *Machine) releaseHold(ctx context.Context) error {
 //     is recorded working for that turn (recordAgentTurn), the held entry stays outstanding, and
 //     the sweep asks again while it works (askTurnOver); a task that adopts names the line the
 //     adoption's own question writes (adoptionOutstandingTurnLog);
-//   - in no prompt: the hold ends (releaseHold), and the task goes again (sendPending).
+//   - in no prompt: the hold ends (releaseHold), and sendPending sends nothing in this decision
+//     unless the release kept today's behaviour for a send a compaction held: the task goes again
+//     at the next sweep, hello or turn end, or its ended look's task is retired.
 func (m *Machine) askOverHeld(ctx context.Context) error {
 	conn, ok := m.deps.Conns.Conn(m.claim.Token)
 	if !ok {

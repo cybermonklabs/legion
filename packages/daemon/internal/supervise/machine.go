@@ -1998,6 +1998,18 @@ type Machine struct {
 	// the behaviour it had before the set: a turn that starts is taken for the task by askFirst,
 	// and credits the delivery's own copy (Delivery.Carried).
 	outstanding awaitedPrompts
+	// released is the request ids of the pending delivery's held prompts that a release with the
+	// agent in no prompt ended (releaseHold, releasedPrompts): Oh My Pi may still refuse such a
+	// prompt, and a late refusal that names one of them refuses no later send of the task under
+	// the same delivery id, so it is logged and dropped (fence, releasedRefusalLine). It is memory
+	// only, as outstanding is.
+	released releasedPrompts
+	// heldReleased is whether the decision in flight released a held prompt with the agent in no
+	// prompt and counted that release as one failed send (releaseHold): sendPending sends nothing
+	// for the rest of that decision, so the task goes again at the next sweep, hello or turn end,
+	// as a lost send does (R4). unlock clears it as the decision ends, so it never outlives the
+	// decision that set it.
+	heldReleased bool
 	// answeredBusy is the id of the pending delivery whose acknowledged prompt the agent said,
 	// while the wait for its turn was armed, it could not take because it is in a turn of its
 	// own: a refusal the one rule of the refusal paths read as OutcomeAgentBusy
@@ -2391,7 +2403,11 @@ type sending struct {
 // awaitedPrompt is one prompt of the pending task whose frame the daemon wrote and whose result Oh
 // My Pi has not yet reported (Machine.outstanding): its delivery id, the news of the approved
 // design it carried as the entry's first writer recorded it (awaitResult, keepHeldPrompt), and
-// which of the two states it is in.
+// which of the two states it is in. A held entry also keeps what its send's end said of it
+// (keepHeldPrompt): the request id its prompt went under (request, runtime.PromptRequestID, ""
+// where the send's error named none), which a release remembers so that a late refusal of that
+// prompt is told from a refusal of a later send (releaseHold, releasedPrompts), and whether a
+// compaction held the send (compaction), whose release keeps today's behaviour (releaseHold).
 //
 // An acknowledged entry (held false) is a prompt Oh My Pi admitted. It runs one admitted prompt at
 // a time, so the session's next turn is that prompt's: a turn that starts is the task's
@@ -2410,9 +2426,11 @@ type sending struct {
 // (releaseHold). The wait for its turn runs only while the agent is in no run (armHeldWait), and
 // its end asks the agent whether it is in a prompt (noTurn, askOverHeld).
 type awaitedPrompt struct {
-	id   string
-	news []byte
-	held bool
+	id         string
+	news       []byte
+	held       bool
+	request    string
+	compaction bool
 }
 
 // awaitedPrompts is every prompt the pending task waits on a result for, oldest first
@@ -2478,6 +2496,7 @@ func (m *Machine) build(c Claim) {
 	m.send, m.helloDuringSend, m.heldSend, m.unsaved, m.owedWrite = nil, false, "", false, nil
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.resulted, m.ranTask, m.carryPending = nil, "", "", "", false
+	m.released, m.heldReleased = releasedPrompts{}, false
 	m.askFirst, m.unansweredAsks = false, 0
 	m.held, m.heldLaunch, m.staleRelaunch, m.busyTurn = nil, false, nil, false
 	m.turnsDelivery, m.cutTurnOf, m.carried = "", "", sentences{}
@@ -3560,10 +3579,11 @@ func (m *Machine) stoppingProcess() func() {
 // where the decision took that launch's wake off the machine (endPodPark), settles the session
 // load of a process the decision left registered, or ends the load of one it left no longer
 // booting, which gives its issue pod's start to the next role (endPodLoad), tells the daemon of a
-// wait for the wake pacing that began or ended in the decision (tellWakeQueue), publishes the
-// claim, says the machine decides nothing, then releases mu. While a read of the claim's row is
-// owed after a refused claim write (Machine.rereadOwed), it publishes nothing: memory holds what
-// that decision left, and the view stays the one published before it.
+// wait for the wake pacing that began or ended in the decision (tellWakeQueue), clears the mark of
+// a release that sends nothing in its own decision (heldReleased), publishes the claim, says the
+// machine decides nothing, then releases mu. While a read of the claim's row is owed after a
+// refused claim write (Machine.rereadOwed), it publishes nothing: memory holds what that decision
+// left, and the view stays the one published before it.
 //
 // Every decision of a machine ends here, which is what makes it the place those are kept: every
 // locked section that can change the wake, the credit, the intent or the claim's process, or write
@@ -3584,6 +3604,7 @@ func (m *Machine) unlock() {
 	m.endPodPark()
 	m.endPodLoad()
 	m.tellWakeQueue()
+	m.heldReleased = false
 	if m.rereadOwed == "" {
 		m.publish()
 	}
@@ -3772,6 +3793,15 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case StreamLateRefusal:
+		// Before every rule below: a refusal whose request id names a held prompt of the pending
+		// delivery that a release with the agent in no prompt ended (releaseHold, releasedPrompts)
+		// refuses that prompt, and no later send of the task under the same id. It charges
+		// nothing, moves no delivery id and sends nothing: it is logged and dropped.
+		if pending != nil && m.released.names(pending.ID, ev.RequestID) {
+			m.log.Info(releasedRefusalLine, "delivery", ev.DeliveryID, "request", ev.RequestID,
+				"outcome", string(ev.Outcome), "error", ev.Error)
+			return false, nil
+		}
 		// A refusal naming the prompt that set the mark always reaches the table. One naming the
 		// pending id, or a prompt of the pending task still outstanding, does when its connection
 		// sent that prompt, or when it takes back a task a turn not its own confirmed

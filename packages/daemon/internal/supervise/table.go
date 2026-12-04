@@ -1847,17 +1847,21 @@ const unansweredAsksWarn = 3
 // agent stops streaming, by the stall backstop from the step the record wrote, and by a death.
 //
 // A turn that is over is ended through turnEnded, which clears askFirst and busyTurn with the
-// turn. Where a prompt of the task is held, the agent in no prompt ends the hold and nothing else
-// (releaseHold): the held entries go with the hold-end line holdEndNoPrompt, every acknowledged
-// entry stays with its confirmation and its credit, and a confirmation that rested on held prompts
-// alone goes back and is written. So the turn's end retires nothing while an acknowledged prompt
-// still waits on its result (settle, resultPending) and nothing as served where the confirmation
-// went back, and it sends the task where nothing holds it (afterTurn). With no prompt held, the
-// agent is in no prompt, so no prompt of the task it acknowledged has a result still to come
-// (Machine.outstanding): the wait for them ends with the turn, so a prompt lost on the way cannot
-// hold the task, which the end sends again (afterTurn). The end is counted as every end is
-// (TurnsEnded), so the daemon posts it to the issue's other claims, whose phase tasks may have
-// been held for this turn (its wakeIssue).
+// turn. Where a prompt of the task is held, the agent in no prompt ends the hold (releaseHold):
+// the held entries go with the hold-end line holdEndNoPrompt, their request ids are remembered so
+// a late refusal of them is dropped, every acknowledged entry stays with its confirmation and its
+// credit, a confirmation that rested on held prompts alone goes back, the release is recorded as
+// one failed send of the task, and both are written; the task of an ended look is retired instead.
+// So the turn's end retires nothing while an acknowledged prompt still waits on its result
+// (settle, resultPending) and nothing as served where the confirmation went back, and it sends
+// nothing in this decision (afterTurn, sendPending's heldReleased): the task goes again at the
+// next sweep, hello or turn end. A hold a compaction made counts no failed send, and the end sends
+// the task where nothing holds it, as before. With no prompt held, the agent is in no prompt, so
+// no prompt of the task it acknowledged has a result still to come (Machine.outstanding): the
+// wait for them ends with the turn, so a prompt lost on the way cannot hold the task, which the
+// end sends again (afterTurn). The end is counted as every end is (TurnsEnded), so the daemon
+// posts it to the issue's other claims, whose phase tasks may have been held for this turn (its
+// wakeIssue).
 func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 	held := m.holdsPrompt() && m.compacting == nil
 	if !m.askFirst && !m.busyTurn && !held {
@@ -2348,7 +2352,9 @@ func refusedUnprompted(m *Machine, ctx context.Context, ev Event) error {
 // written: the stream keeps it as the connection's unanswered prompt, and pushes its refusal as a
 // late one (stream's Conn.answer), or the shim replays it on a newer connection (replayedOnNewer).
 // The refusal ends the hold (holdEndRefusal) and takes the paths above: a busy answer costs
-// nothing and the task goes again at the turn's end, any other is charged.
+// nothing and the task goes again at the turn's end, any other is charged. A refusal of a held
+// prompt that the agent's word that it is in no prompt already released never reaches here: the
+// fence drops it by the request id it names (releasedPrompts, releasedRefusalLine).
 //
 // No turn running is the agent refusing the work, under the outcome the stream minted
 // (OutcomePromptRefused, or OutcomeUnrecognised for a refusal with no code). It is charged like
@@ -3309,9 +3315,11 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 // any run of the agent's (armHeldWait), so the agent is asked whether it is in a prompt
 // (askOverHeld): streaming, it has admitted the parked prompt or is in a run of its own, the hold
 // continues and the claim is recorded working for that turn; in no prompt, the hold ends
-// (releaseHold), the confirmation it alone held goes back, and the task goes again under its id
-// (sendPending), unless new news of it takes a new one, or is dropped where its look has ended;
-// with no answer, the hold continues and the next sweep asks again (observe).
+// (releaseHold), the confirmation it alone held goes back, the release counts one failed send,
+// and the task goes again under its id at the next sweep, hello or turn end, not in this decision,
+// unless new news of it takes a new one; the task of an ended look is retired instead, and a hold
+// a compaction made counts nothing and sends the task at once, as before; with no answer, the
+// hold continues and the next sweep asks again (observe).
 //
 // For an acknowledged prompt the site names OutcomeNoTurnStarted, which the policy charges, unless
 // the agent said within the wait that it is in a turn of its own (answeredBusy, a refusal of this
