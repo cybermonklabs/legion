@@ -739,13 +739,7 @@ func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSp
 	if spec.Role == claim.RoleController {
 		bundle, err = r.controllerCredential(ctx, "")
 	} else {
-		// The pane holds the App of the step its claim does now (runtime.SlotRole): the spec's
-		// role, which the machine builds from the claim's stored role, unless the runtime's ActsAs
-		// gives the claim another.
-		var role claim.Role
-		if role, err = runtime.SlotRole(ctx, r.actsAs, spec.Claim, spec.Role); err == nil {
-			bundle, err = r.newGitHubBundles().Bundle(ctx, role, spec.Repository)
-		}
+		bundle, err = r.newGitHubBundles().Bundle(ctx, spec.Role, spec.Repository)
 	}
 	noOwner := spec.Role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner)
 	if err != nil && !noOwner {

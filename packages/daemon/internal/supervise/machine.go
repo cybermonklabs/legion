@@ -1545,10 +1545,10 @@ type Deps struct {
 	SessionStoreFault func(c Claim, detail string)
 	// PodRefused is told when a launch is refused because the claim's issue pod cannot run it
 	// until that pod's update round or its release replaces it, and the refusal is no wait for the
-	// round (runtime.PodRefusal: the launcher of the claim's slot was built before the
-	// credential wait), at the first such refusal and hourly while that pod stands (podRefused): the
-	// claim is suspended, charged nothing, and runs nothing until another pod stands. pod is the
-	// refusing pod's uid.
+	// round (runtime.PodRefusal: the launcher of the claim's slot was built before the credential
+	// wait or before role-init by the start's role), at the first such refusal and hourly while
+	// that pod stands (podRefused): the claim is suspended, charged nothing, and runs nothing until
+	// another pod stands. pod is the refusing pod's uid.
 	// Whether a start of the claim must be queued so that whatever replaces the pod resumes it is
 	// the daemon's to read from its outbox, not the machine's: the machine cannot tell whether the
 	// outbox start that raised a launch still stands, since a launch the wake pacing held, or a
@@ -4635,10 +4635,11 @@ const podRefusedReport = time.Hour
 // podRefused is a launch the runtime refused because the claim's issue pod cannot run it until
 // that pod's update round or its release replaces it (runtime.ErrAwaitsPodUpdate), with no wait
 // for the round (runtime.ErrAwaitingPodRound): the launcher of the claim's slot was built before
-// the credential wait (runtime.PodRefusal). Nothing of the claim failed, so nothing is charged. A
-// claim left launching would be live, which keeps both release rules off the pod (workflow's
-// IdleRelease and UnownedPodRelease), and its retries would write it at every try, so the pod would
-// never be quiet. So the process the launch let go is stopped, the claim is suspended as the
+// the credential wait or before role-init by the start's role (runtime.PodRefusal). Nothing of the
+// claim failed, so nothing is charged. A claim left launching would be live, which keeps both
+// release rules off the pod (workflow's IdleRelease and UnownedPodRelease), and its retries would
+// write it at every try, so the pod would never be quiet. So the process the launch let go is
+// stopped, the claim is suspended as the
 // daemon's, in one write, and the pod the refusal names (runtime.PodRefusal) is remembered: while
 // it stands, no launch is tried and nothing is written (podStillRefuses). The issue and the
 // controller are told at once and hourly after, and the daemon, told, queues a start of the claim
@@ -4706,7 +4707,7 @@ func (m *Machine) podStillRefuses() error {
 			return err
 		}
 	}
-	if m.awaitsPod != nil && m.awaitsPod.pod.Sandbox != nil && m.awaitsPod.pod.Sandbox.PodUID == m.refusedPod {
+	if m.awaitsPod != nil && locatorPod(&m.awaitsPod.pod) == m.refusedPod {
 		m.awaitsPod = nil
 	}
 	m.setRefusedPod("")
@@ -4720,12 +4721,22 @@ func (m *Machine) tellPodRefused(cause error) {
 	if m.deps.PodRefused == nil {
 		return
 	}
-	now := m.deps.Clock.Now()
-	if !m.podRefusedTold.IsZero() && now.Sub(m.podRefusedTold) < podRefusedReport {
+	if !m.due(&m.podRefusedTold, podRefusedReport) {
 		return
 	}
-	m.podRefusedTold = now
 	m.deps.PodRefused(m, m.current(), m.refusedPod, storetext.FarSideError(cause.Error()))
+}
+
+// due is whether a report last told at *last (the zero time for never) is due again now, at most
+// once every every, and marks it told now where it is: the gate of tellPodRefused and
+// tellStoreFault, counted from the last report.
+func (m *Machine) due(last *time.Time, every time.Duration) bool {
+	now := m.deps.Clock.Now()
+	if !last.IsZero() && now.Sub(*last) < every {
+		return false
+	}
+	*last = now
+	return true
 }
 
 // heldTryWake is the wake that holds a try of launch l the wake gate let past, so it has had its
@@ -5088,11 +5099,9 @@ func (m *Machine) tellStoreFault(cause error) {
 	if m.deps.SessionStoreFault == nil {
 		return
 	}
-	now := m.deps.Clock.Now()
-	if !m.storeFaultTold.IsZero() && now.Sub(m.storeFaultTold) < sessionStoreReport {
+	if !m.due(&m.storeFaultTold, sessionStoreReport) {
 		return
 	}
-	m.storeFaultTold = now
 	m.deps.SessionStoreFault(m.current(), storetext.FarSideError(cause.Error()))
 }
 

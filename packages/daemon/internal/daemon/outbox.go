@@ -630,10 +630,11 @@ func (r *outbox) startRowEnded(ctx context.Context, row record.OutboxRow) {
 		held := machine.Claim()
 		fact := intake.RefusedStartEnded{Issue: held.Issue, Role: held.Role, Claim: token, Pod: pod, Generation: held.Generation}
 		id := fmt.Sprintf("refused-start-ended:%s:%d", token, row.ID)
-		applyRefusalFact(ctx, r.log, machine, id, pod, "apply the end of a start row of a claim its pod refused", func(ctx context.Context) error {
+		log := r.log.With("row", row.ID, "claim", token)
+		applyRefusalFact(ctx, log, machine, id, pod, "apply the end of a start row of a claim its pod refused", func(ctx context.Context) error {
 			_, err := intake.ApplyFact(ctx, r.pool, "outbox", id, fact, r.handlers...)
 			return err
-		}, "row", row.ID, "claim", token)
+		})
 	}()
 }
 
@@ -3551,6 +3552,16 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 	default:
+		// A task's retirement names the phase that was stopped, which the issue has left by
+		// design — it waits in awaiting_children, or has come back to that phase on an entry of
+		// its own — so one of the issue's generation is decided here, before the phase and entry
+		// fences (startFenceOf), which would finish it unrun, and one of another generation is
+		// finished at the generation fence as every other row is. Its own bounds are the run and
+		// the entry it names (retireStoppedTask). It carries no check look (record's validation
+		// refuses one on any operation but a start), so it always reaches this branch.
+		if payload.Op == "retire_task" && payload.Generation == issue.Generation {
+			return r.retireStoppedTask(ctx, row, payload, issue, token)
+		}
 		fence, err := startFenceOf(issue, payload, func() (record.PhaseRow, error) {
 			var err error
 			roleRow, err = r.phaseRow(ctx, row.Issue, payload.Role)
@@ -3564,14 +3575,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			r.log.Info("outbox supervise row serves an earlier generation; finished without acting", "row", row.ID, "issue", issue.Key,
 				"generation", payload.Generation, "current", issue.Generation, "op", payload.Op, "role", payload.Role)
 			return nil
-		case payload.Op == "retire_task":
-			// A task's retirement names the phase that was stopped, which the issue has left by
-			// design — it waits in awaiting_children, or has come back to that phase on an entry of
-			// its own — so it is decided here, after the generation fence and before the phase and
-			// entry fences (startFenceOf), which would finish it unrun. Its own bounds are the run
-			// and the entry it names (retireStoppedTask). It carries no check look (record's
-			// validation refuses one on any operation but a start), so it always reaches this branch.
-			return r.retireStoppedTask(ctx, row, payload, issue, token)
 		case fence == fenceStep:
 			r.log.Info("outbox start serves a phase the issue has left; finished without acting", "row", row.ID, "issue", issue.Key,
 				"phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
@@ -3703,7 +3706,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if !ok {
 			return fmt.Errorf("the claim %s of outbox row %d names no slot", token, row.ID)
 		}
-		if err := r.roleWaitsForItsPod(ctx, row, issue, slot, startRole(payload)); err != nil {
+		role := startRole(payload)
+		if err := r.roleWaitsForItsPod(ctx, row, issue, slot, role); err != nil {
 			return err
 		}
 		// A child carried into a tree of its own — a finished root's hand-over, or a person's label
@@ -3776,7 +3780,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// row finishes without acting, since the start of the step the issue stands in now readies
 		// the claim and brings it back, and the check answers a look that ended.
 		if found {
-			err := r.readyClaimForStart(ctx, machine, token, row, issue, payload, work)
+			err := r.readyClaimForStart(ctx, machine, token, slot, row, issue, payload, work)
 			if errors.Is(err, supervise.ErrStepLeft) {
 				r.log.Info("outbox start serves a step its issue left, or a look or a retro that ended, before its claim took its role; finished without acting", "row", row.ID,
 					"issue", issue.Key, "phase", payload.Phase, "entry", payload.Entry, "look", payload.CheckLook, "run", payload.RetroRun, "role", payload.Role, "claim", token)
@@ -4009,18 +4013,18 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// where the pod lacks the claim's slot or its step's role, the claim waits for the pod's
 		// round, tried again every minute (runtime.AwaitsPodUpdate, supervise's
 		// startWaitsForPodRound); where the launcher of its slot was built before the credential
-		// wait, the claim is left suspended and running nothing (runtime.PodRefusal, supervise's
-		// podRefused), and a try while that pod stands launches and writes nothing
-		// (podStillRefuses). The row waits for the pod as a start the pod lacks a name of waits
-		// (podWaitPrefix), so the idle view counts it as no delivery and the release rules may take
-		// the pod, and it tries again on its backoff until another pod stands. Why such a start's
-		// end queues no other start of the claim without end is startRowEnded's to say.
+		// wait or before role-init by the start's role, the claim is left suspended and running
+		// nothing (runtime.PodRefusal, supervise's podRefused), and a try while that pod stands
+		// launches and writes nothing (podStillRefuses). The row waits for the pod as a start the pod
+		// lacks a name of waits (podWaitPrefix), so the idle view counts it as no delivery and the
+		// release rules may take the pod, and it tries again on its backoff until another pod stands.
+		// Why such a start's end queues no other start of the claim without end is startRowEnded's to
+		// say.
 		if errors.Is(brought, runtime.ErrAwaitsPodUpdate) {
-			slot, _ := token.Slot()
 			pod := refusingPod(brought)
 			const made = "before this start could run in it"
-			prefix := r.podWaitPrefix(ctx, row, issue.Key, slot, payload.Role, pod, made)
-			return wait.Errorf("%s%s of %s: %w", prefix, payload.Role, issue.Key, brought)
+			prefix := r.podWaitPrefix(ctx, row, issue.Key, slot, role, pod, made)
+			return wait.Errorf("%s%s of %s: %w", prefix, role, issue.Key, brought)
 		}
 		if errors.Is(brought, supervise.ErrStartLeft) {
 			r.log.Info("outbox start serves a phase or a run the issue left before its claim was brought back; finished without acting", "row", row.ID,
@@ -6125,7 +6129,7 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // drift — the start creates the claim, whose launch builds the new pod with every slot. A runtime
 // with no pods answers nothing, and the start goes on as before. The pod's other roles keep
 // working in it: the slot or role added is drift of the kind runtime.DriftRoles, which drains. The
-// wait is told as every wait of a start on its pod by the start's own fence is (podWaitPrefix).
+// wait is told as every wait of a start on its pod by the start's own fence is (podWait).
 func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, slot claim.Agent, role claim.Role) error {
 	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
 	if !ok {
@@ -6136,8 +6140,17 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 		return nil
 	}
 	made := podMade(lack, slot, role)
-	prefix := r.podWaitPrefix(ctx, row, issue.Key, slot, role, pod, made)
-	return wait.Errorf("%s%s of %s, in the pod %s built %s: %w", prefix, role, issue.Key, pod, made, runtime.ErrAwaitsPodUpdate)
+	return r.podWait(ctx, row, issue.Key, slot, role, pod, made)
+}
+
+// podWait is the wait of a start of role, whose claim runs in slot, on pod, issue's live pod made
+// as made says, by the start's own fence: a slot or role the pod lacks (roleWaitsForItsPod), or a
+// launcher before the credential wait or before role-init by the start's role
+// (reroleWaitsForCredential). It is a wait (wait.ErrWaiting) and runtime.ErrAwaitsPodUpdate, and
+// its text begins as podWaitPrefix tells it.
+func (r *outbox) podWait(ctx context.Context, row record.OutboxRow, issue string, slot claim.Agent, role claim.Role, pod, made string) error {
+	prefix := r.podWaitPrefix(ctx, row, issue, slot, role, pod, made)
+	return wait.Errorf("%s%s of %s, in the pod %s built %s: %w", prefix, role, issue, pod, made, runtime.ErrAwaitsPodUpdate)
 }
 
 // podWaitPrefix is what the text of the wait of a start of role, whose claim runs in slot, on pod,

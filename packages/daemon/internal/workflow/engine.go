@@ -2196,7 +2196,7 @@ func (e *Engine) podRefusedLaunch(ctx context.Context, tx pgx.Tx, fact intake.Po
 		Kind: record.PodWaitHeldNotice, Role: fact.Role, Phase: issue.Phase, Reason: told})); err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.startRefusedClaim(ctx, tx, *issue, fact)
+	return intake.Result{}, e.startRefusedClaim(ctx, tx, *issue, fact.Role, fact.Claim, fact.Pod)
 }
 
 // refusedStartEnded reads the claim's queued starts again once a start row of a claim whose last
@@ -2219,7 +2219,7 @@ func (e *Engine) refusedStartEnded(ctx context.Context, tx pgx.Tx, fact intake.R
 	if stands, err := e.refusalStands(ctx, tx, fact.Claim, fact.Generation, fact.Pod); err != nil || !stands {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.startRefusedClaim(ctx, tx, *issue, intake.PodRefusedLaunch{Issue: fact.Issue, Role: fact.Role, Claim: fact.Claim, Pod: fact.Pod})
+	return intake.Result{}, e.startRefusedClaim(ctx, tx, *issue, fact.Role, fact.Claim, fact.Pod)
 }
 
 // refusalStands is whether a fact of the refused launch of token at generation (its claim's
@@ -2243,29 +2243,29 @@ func (e *Engine) refusalStands(ctx context.Context, tx pgx.Tx, token claim.Token
 	return !launched, nil
 }
 
-// startRefusedClaim queues the start of a claim whose launch its issue's pod refused
-// (queueRefusedStart) unless a queued start that reaches the claim brings it back
+// startRefusedClaim queues the start of token, the claim of role whose launch its issue's pod, pod,
+// refused (queueRefusedStart) unless a queued start that reaches the claim brings it back
 // (startBringsBack), read in the caller's transaction.
-func (e *Engine) startRefusedClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.PodRefusedLaunch) error {
-	queued, err := e.store.ClaimQueued(ctx, tx, fact.Claim, issue.Key, issue.Generation)
+func (e *Engine) startRefusedClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, token claim.Token, pod string) error {
+	queued, err := e.store.ClaimQueued(ctx, tx, token, issue.Key, issue.Generation)
 	if err != nil || startBringsBack(queued) {
 		return err
 	}
-	return e.queueRefusedStart(ctx, tx, issue, fact)
+	return e.queueRefusedStart(ctx, tx, issue, role, token, pod)
 }
 
-// queueRefusedStart queues the start of a claim whose launch its issue's pod refused where the
-// outbox holds no start that brings the claim back (podRefusedLaunch). The suspension that refusal
-// ended in retired the phase task the claim held (supervise's settle), and the record holds that
-// work all the same: where the claim is the worker of a step of the fact's role that its issue
-// runs and that takes work (OpenRoleSteps, workerClaim, the one rule every reader of that claim
-// reads), the start is that step's owed entry (sendOwedEntry), the entry and the task its phases row
-// holds, marked as a resend of that entry so the claim, which was given it, is given it again. Any
-// other is a start naming the claim, of no phase, which resumes it with whatever it holds. The
-// outbox runs either as a wait for the pod while that pod stands (supervise's podStillRefuses) and
-// resumes the claim once another stands or none.
+// queueRefusedStart queues the start of token, the claim of role whose launch its issue's pod, pod,
+// refused, where the outbox holds no start that brings the claim back (podRefusedLaunch). The
+// suspension that refusal ended in retired the phase task the claim held (supervise's settle), and
+// the record holds that work all the same: where the claim is the worker of a step of role that its
+// issue runs and that takes work (OpenRoleSteps, workerClaim, the one rule every reader of that
+// claim reads), the start is that step's owed entry (sendOwedEntry), the entry and the task its
+// phases row holds, marked as a resend of that entry so the claim, which was given it, is given it
+// again. Any other is a start naming the claim, of no phase, which resumes it with whatever it
+// holds. The outbox runs either as a wait for the pod while that pod stands (supervise's
+// podStillRefuses) and resumes the claim once another stands or none.
 //
-// Either start is marked with the pod whose refusal queued it (fact.Pod,
+// Either start is marked with the pod whose refusal queued it (pod,
 // record.SuperviseRequest.RefusedPod), so that its end asks for no further start while that pod
 // refuses the claim (the daemon outbox's startRowEnded says why).
 //
@@ -2277,7 +2277,7 @@ func (e *Engine) startRefusedClaim(ctx context.Context, tx pgx.Tx, issue record.
 // escalation or the issues beneath it, is not one of these: the outbox runs a start of no phase
 // of its claim as it runs any other, and the machine judges a start that names no phase by nothing
 // (supervise's startHolds).
-func (e *Engine) queueRefusedStart(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.PodRefusedLaunch) error {
+func (e *Engine) queueRefusedStart(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, token claim.Token, pod string) error {
 	if record.OutOfWorkflow(issue.Status) {
 		return nil
 	}
@@ -2285,9 +2285,9 @@ func (e *Engine) queueRefusedStart(ctx context.Context, tx pgx.Tx, issue record.
 	if err != nil {
 		return err
 	}
-	if stopped != "" && stopped == fact.Role {
+	if stopped != "" && stopped == role {
 		e.logOnCommit(ctx, "workflow: no start is queued for a refused launch of the role of a stopped task's step; the task's restart starts it",
-			"issue", issue.Key, "role", fact.Role, "claim", fact.Claim)
+			"issue", issue.Key, "role", role, "claim", token)
 		return nil
 	}
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
@@ -2296,11 +2296,11 @@ func (e *Engine) queueRefusedStart(ctx context.Context, tx pgx.Tx, issue record.
 	}
 	if root != nil && root.Lingers() {
 		e.logOnCommit(ctx, "workflow: no start is queued for a refused launch of a member of a lingering tree; re-admission starts it",
-			"issue", issue.Key, "tree", issue.Tree, "role", fact.Role, "claim", fact.Claim)
+			"issue", issue.Key, "tree", issue.Tree, "role", role, "claim", token)
 		return nil
 	}
 	for _, step := range OpenRoleSteps(issue) {
-		if step.Role != fact.Role {
+		if step.Role != role {
 			continue
 		}
 		at := IssueAtStep(issue, step)
@@ -2308,7 +2308,7 @@ func (e *Engine) queueRefusedStart(ctx context.Context, tx pgx.Tx, issue record.
 		if err != nil {
 			return err
 		}
-		if worker != fact.Claim {
+		if worker != token {
 			break
 		}
 		row, err := e.phaseRow(ctx, tx, at, step.Role)
@@ -2316,20 +2316,16 @@ func (e *Engine) queueRefusedStart(ctx context.Context, tx pgx.Tx, issue record.
 			return err
 		}
 		if row.Entry > 0 {
-			return e.sendOwedEntry(ctx, tx, at, step.Role, row, nil, startMarks{resend: true, refusedPod: fact.Pod})
+			return e.sendOwedEntry(ctx, tx, at, step.Role, row, nil, startMarks{resend: true, refusedPod: pod})
 		}
 		break
 	}
-	project, err := claim.ProjectToken(e.cfg.Project)
+	named, err := claimNamed(issue, role, token)
 	if err != nil {
 		return err
 	}
-	named, err := record.SuperviseClaimNamed(project, issue.Key, fact.Role, fact.Claim)
-	if err != nil {
-		return err
-	}
-	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: fact.Role, Claim: named,
-		Generation: issue.Generation, RefusedPod: fact.Pod})
+	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: named,
+		Generation: issue.Generation, RefusedPod: pod})
 }
 
 // claimWriteRefused tells who must know that the store refused a claim write for good

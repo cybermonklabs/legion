@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -54,9 +53,7 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // refreshGitHubCredentials brings each live pod's slot Secrets to the current render of their
 // GitHub credentials. A valid launch record supplies the role unless the stored claim is
 // newer. Otherwise the slot uses the stored claim's role, or its own name if there is no
-// stored holder (slotAppRole). A stored claim's role is the one runtime.SlotRole gives it, which
-// the runtime's ActsAs can answer otherwise. A slot whose role names no App keeps its last
-// credential.
+// stored holder (slotAppRole). A slot whose role names no App keeps its last credential.
 // The kubelet rewrites the gh files each container projects (GHConfigDir) once its Secret changes.
 // The walk covers Pending and Running pods of this project that are not being deleted. It skips
 // repository cache pods (refreshCacheTokens) and Secrets another Sandbox owns.
@@ -269,8 +266,8 @@ func (r *Runtime) refreshGitHubCredential(ctx context.Context, pod *corev1.Pod, 
 	if inFlight {
 		return
 	}
-	judge := func(secret *corev1.Secret) (claim.Role, error) {
-		return r.slotAppRole(ctx, holders, pod.Name, slot, secret.Annotations[launchedRoleAnnotation])
+	judge := func(secret *corev1.Secret) claim.Role {
+		return r.slotAppRole(holders, pod.Name, slot, secret.Annotations[launchedRoleAnnotation])
 	}
 	commit := func(update func() error) error {
 		return r.refreshUpdate(key, fence, version, update)
@@ -385,10 +382,8 @@ type slotCredential struct {
 }
 
 type slotWrite struct {
-	// role is the role whose App the slot holds, chosen again on every read of the Secret: the
-	// refresh's judgment of the slot (slotAppRole), and the launch's own (runtime.SlotRole).
-	role     func(*corev1.Secret) (claim.Role, error)
-	launched *slotHolder // the launch the Secret records; nil for a refresh
+	role     func(*corev1.Secret) claim.Role // for a refresh, which chooses on every read
+	launched *slotHolder                     // nil for a refresh
 	commit   func(update func() error) error
 }
 
@@ -492,9 +487,10 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		if !ownedBySandbox(secret.OwnerReferences, uid) {
 			return slotCredential{}, role, errSecretNotOwned
 		}
-		role, err = write.role(secret)
-		if err != nil {
-			return slotCredential{}, role, err
+		if write.launched != nil {
+			role = write.launched.role
+		} else {
+			role = write.role(secret)
 		}
 		recorded, ok := secret.Data[GitHubDefaultKey]
 		if !ok {
@@ -578,17 +574,11 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 	}
 }
 
-// writeLaunchCredential prepares the credential for a kept pod's start, for the App of the role
-// the claim's slot holds on the step it is launched for (runtime.SlotRole), and records the role
-// the launch runs as. The caller releases the fence after the start is answered, including on
-// errors. Only a launcher that advertised the wait gets a digest, bounded by the time left before
-// the termination grace.
+// writeLaunchCredential prepares the credential for a kept pod's start. The caller releases
+// the fence after the start is answered, including on errors. Only a launcher that advertised
+// the wait gets a digest, bounded by the time left before the termination grace.
 func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l launch, credentialWait bool, deadline time.Time) (*shimwire.LauncherGitHubCredential, func(), error) {
 	spec, slot := l.spec, l.slot()
-	app, err := runtime.SlotRole(ctx, r.actsAs, spec.Claim, spec.Role)
-	if err != nil {
-		return nil, func() {}, fmt.Errorf("write its slot's github credential: %w", err)
-	}
 	release, err := r.markSlotLaunch(ctx, slotKey{sandbox: pod.Name, slot: slot})
 	if err != nil {
 		return nil, func() {}, fmt.Errorf("wait out the refresh of its slot's github credential: %w", err)
@@ -599,8 +589,7 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l 
 	}
 	repo, _ := fetchRepository(pod)
 	wrote, _, err := r.writeSlotCredential(ctx, pod, owner.UID, slot, repo, r.newGitHubBundles(), slotWrite{
-		role:     func(*corev1.Secret) (claim.Role, error) { return app, nil },
-		launched: &slotHolder{token: spec.Claim, role: spec.Role, generation: spec.Generation},
+		launched: &slotHolder{role: spec.Role, generation: spec.Generation},
 		commit:   func(update func() error) error { return update() },
 	})
 	if err != nil {
@@ -622,28 +611,21 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l 
 
 // slotAppChanges is whether a launch of l into pod, a pod it keeps, would start its claim's slot
 // as another App than the slot's gh files may hold: the App of the role the launch's process runs
-// as (runtime.SlotRoles) against that of the slot's own name, the role a slot of a pod the release
-// before built ran as, and that of the role the slot's last launch recorded on its Secret
-// (launchedRoleAnnotation), where it records one. A recorded role that acts as no App the
-// deployment defines is another App. A launch whose own role acts as none changes nothing here:
-// the write of its slot's credential refuses it, naming that role (writeLaunchCredential). It
-// reads the slot's Secret and writes nothing; relaunch asks it only of a launcher that does not
-// wait for a start's credential.
+// as against that of the slot's own name, the role a slot of a pod the release before built ran
+// as, and that of the role the slot's last launch recorded on its Secret (launchedRoleAnnotation),
+// where it records one, each the App the deployment gives that role (appauth.AppRoleFor). A
+// recorded role that acts as no App the deployment defines is another App. A launch whose own
+// role acts as none changes nothing here: the write of its slot's credential refuses it, naming
+// that role (writeLaunchCredential). It reads the slot's Secret and writes nothing; relaunch asks
+// it only of a launcher that does not wait for a start's credential.
 //
-// runtime.SlotRoles asks the runtime's ActsAs once, for the claim, and answers the rule each role
-// read here is judged by, which is the rule one role is judged by at a launch or a refresh
-// (runtime.SlotRole): an ActsAs that gives the claim a role gives it for every role read here. A
-// failed ask, or a failed read of the Secret, is an error the launch retries, never a slot read as
-// starting another App: that answer holds the launch for the pod's update round
-// (runtime.PodRefusal), which a read that failed for a moment must not cost.
+// A failed read of the Secret is an error the launch retries, never a slot read as starting
+// another App: that answer holds the launch for the pod's update round (runtime.PodRefusal), which
+// a read that failed for a moment must not cost.
 func (r *Runtime) slotAppChanges(ctx context.Context, pod *corev1.Pod, l launch) (bool, error) {
 	spec, slot := l.spec, l.slot()
-	slotRole, err := runtime.SlotRoles(ctx, r.actsAs, spec.Claim)
-	if err != nil {
-		return false, err
-	}
 	appOf := func(role claim.Role) (appauth.AppRole, error) {
-		return appauth.AppRoleFor(slotRole(role), r.deploymentApps)
+		return appauth.AppRoleFor(role, r.deploymentApps)
 	}
 	app, err := appOf(spec.Role)
 	if errors.Is(err, appauth.ErrRoleNotDefined) {
@@ -673,10 +655,7 @@ type slotKey struct {
 	slot    claim.Agent
 }
 
-// slotHolder is the stored claim that runs in a slot, or the launch a slot's Secret records: its
-// token, the role it runs as, and its generation.
 type slotHolder struct {
-	token      claim.Token
 	role       claim.Role
 	generation uint64
 }
@@ -690,7 +669,7 @@ func (r *Runtime) slotHolders(ctx context.Context) (map[slotKey]slotHolder, erro
 	holders := make(map[slotKey]slotHolder, len(claims))
 	for _, c := range claims {
 		if slot, ok := c.Token.Slot(); ok && c.Role != "" {
-			holders[slotKey{sandbox: SandboxName(c.Token), slot: slot}] = slotHolder{token: c.Token, role: c.Role, generation: c.Generation}
+			holders[slotKey{sandbox: SandboxName(c.Token), slot: slot}] = slotHolder{role: c.Role, generation: c.Generation}
 		}
 	}
 	return holders, nil
@@ -700,22 +679,15 @@ func (r *Runtime) slotHolders(ctx context.Context) (map[slotKey]slotHolder, erro
 // or a record without a stored holder, can belong to a launch after the tick read the claims.
 // An earlier record can belong to a process replaced by a daemon that writes no record.
 // Without a usable record, use the stored role or, if no claim holds the slot, its own name.
-// Where a stored claim holds the slot, the role is the one runtime.SlotRole gives that claim for
-// the role chosen, so the runtime's ActsAs can answer another, and a failed ask of it is this
-// read's error. It is never the slot's name for a claim that holds another role: a keyed agent's
-// slot is named by its agent.
-func (r *Runtime) slotAppRole(ctx context.Context, holders map[slotKey]slotHolder, sandbox string, slot claim.Agent, launched string) (claim.Role, error) {
+func (r *Runtime) slotAppRole(holders map[slotKey]slotHolder, sandbox string, slot claim.Agent, launched string) claim.Role {
 	holder, held := holders[slotKey{sandbox: sandbox, slot: slot}]
-	generation, role, recorded := readLaunched(launched)
-	switch {
-	case recorded && !held:
-		return role, nil
-	case !held:
-		return launcherOf(slot), nil
-	case !recorded || generation < holder.generation:
-		role = holder.role
+	if generation, role, ok := readLaunched(launched); ok && (!held || generation >= holder.generation) {
+		return role
 	}
-	return runtime.SlotRole(ctx, r.actsAs, holder.token, role)
+	if held {
+		return holder.role
+	}
+	return launcherOf(slot)
 }
 
 // servedLayout is what a write puts into a slot's Secret out of bundle, rendered for repo.

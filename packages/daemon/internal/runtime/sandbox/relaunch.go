@@ -1923,7 +1923,7 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 			holders = map[slotKey]slotHolder{}
 		}
 		launching = l.slot()
-		holders[slotKey{sandbox: l.name, slot: launching}] = slotHolder{token: l.spec.Claim, role: l.spec.Role, generation: l.spec.Generation}
+		holders[slotKey{sandbox: l.name, slot: launching}] = slotHolder{role: l.spec.Role, generation: l.spec.Generation}
 	}
 	memo := r.newGitHubBundles()
 	for i, role := range l.roles {
@@ -1933,10 +1933,7 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 		if role == claim.RoleController {
 			bundle, err = r.controllerCredential(minting, "")
 		} else {
-			var app claim.Role
-			if app, err = r.builtSlotApp(minting, l, holders, launching, role); err == nil {
-				bundle, err = memo.Bundle(minting, app, l.spec.Repository)
-			}
+			bundle, err = memo.Bundle(minting, r.builtSlotApp(l, holders, launching, role), l.spec.Repository)
 		}
 		cancel()
 		switch {
@@ -1980,29 +1977,24 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 // (the build without a dropped role's slot). But the launching claim's own slot, where it is
 // a real role's and no plan agent's, is built for the role the claim launches as, so a launch whose
 // step's role names no App fails to mint that slot's bundle and is refused, naming the role:
-// launching is that claim's slot (l.slot()), and app is the role its stored holder runs as
-// (slotAppRole, which the runtime's ActsAs can answer otherwise, and whose failed ask fails the
-// build).
-func (r *Runtime) builtSlotApp(ctx context.Context, l *launch, holders map[slotKey]slotHolder, launching claim.Agent, role claim.Role) (claim.Role, error) {
+// launching is that claim's slot (l.slot()), and app is the role its stored holder runs as.
+func (r *Runtime) builtSlotApp(l *launch, holders map[slotKey]slotHolder, launching claim.Agent, role claim.Role) claim.Role {
 	slot := slotOf(role)
 	first, planned := l.agentRoles[slot]
 	if _, runs := holders[slotKey{sandbox: l.name, slot: slot}]; !runs && planned {
-		return first, nil
+		return first
 	}
-	app, err := r.slotAppRole(ctx, holders, l.name, slot, "")
-	if err != nil {
-		return "", err
-	}
+	app := r.slotAppRole(holders, l.name, slot, "")
 	if r.namesApp(app) {
-		return app, nil
+		return app
 	}
 	if planned {
-		return first, nil
+		return first
 	}
 	if slot == launching {
-		return app, nil
+		return app
 	}
-	return launcherOf(slot), nil
+	return launcherOf(slot)
 }
 
 // ghDirsShared is the directories every role's bundle holds, sorted — what a pod of those roles

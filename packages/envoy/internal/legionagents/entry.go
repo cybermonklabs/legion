@@ -195,7 +195,7 @@ func Validate(entry Entry) error {
 	if !legionclaim.IsRole(entry.Role) {
 		return invalid("role %q is not one of %s or a role of the grammar %s but controller", entry.Role, strings.Join(legionclaim.Roles, ", "), legionclaim.RolePattern)
 	}
-	if project, issue, _, ok := legionclaim.CutClaimToken(entry.RoleToken); !ok || project != entry.LegionProject || issue != entry.Issue {
+	if project, issue := RoleTokenParts(entry.RoleToken); project != entry.LegionProject || issue != entry.Issue {
 		return invalid("role_token %q is not legion-<legion_project>-<issue>-<agent>, the claim token of an agent of %s under %s",
 			entry.RoleToken, entry.Issue, entry.LegionProject)
 	}

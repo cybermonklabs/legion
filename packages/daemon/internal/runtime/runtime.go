@@ -1462,48 +1462,6 @@ func (id GitIdentity) Env() map[string]string {
 	}
 }
 
-// ActsAs answers, for a claim token, the role whose App the claim's slot holds while it does some
-// other work than its stored role's, and false where it gives none. A runtime is given one in its
-// options (nil by default), and SlotRoles, the one function that answers a slot's App role, reads
-// it.
-type ActsAs func(ctx context.Context, token claim.Token) (claim.Role, bool, error)
-
-// SlotRoles asks actsAs once for token and answers the one rule of the role whose App the slot of
-// token holds: the role actsAs gives the token where actsAs is set and gives one, whatever role it
-// is asked of, and else the role it is asked of. A caller reads that role at a launch as the role
-// of the step the claim is launched for; at a refresh as the role the slot's process was launched
-// as where the slot records that launch for the stored claim's generation or a later one, and
-// otherwise the claim's stored role (the sandbox runtime's slotAppRole, the tmux runtime's
-// paneRole); and the sandbox runtime's slotAppChanges reads it of several roles of one claim,
-// which is why the ask and the rule are parted. It is never the slot's name: a keyed agent's slot
-// is named by its agent, and that agent can do a step of another role. Each write of a slot's gh
-// credential asks it, so a re-roled claim's slot holds the App of the role its process was
-// launched as.
-func SlotRoles(ctx context.Context, actsAs ActsAs, token claim.Token) (func(claim.Role) claim.Role, error) {
-	same := func(role claim.Role) claim.Role { return role }
-	if actsAs == nil {
-		return same, nil
-	}
-	acting, ok, err := actsAs(ctx, token)
-	if err != nil {
-		return nil, fmt.Errorf("the role whose App the slot of %s holds: %w", token, err)
-	}
-	if !ok {
-		return same, nil
-	}
-	return func(claim.Role) claim.Role { return acting }, nil
-}
-
-// SlotRole is SlotRoles of one role: the role whose App the slot of token holds, where its caller
-// reads role for that slot.
-func SlotRole(ctx context.Context, actsAs ActsAs, token claim.Token, role claim.Role) (claim.Role, error) {
-	roles, err := SlotRoles(ctx, actsAs, token)
-	if err != nil {
-		return "", err
-	}
-	return roles(role), nil
-}
-
 // RoleIdentitiesVariable is the table of every role's git identity that the daemon writes into
 // each workflow role's process environment (spec.Env, which a tmux pane and a pod's role carry):
 // the value RoleIdentities spells, which the author step of `legion jj` reads

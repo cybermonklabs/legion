@@ -989,7 +989,7 @@ func (r *Runtime) SlotWaitsForCredential(issue string, slot claim.Agent) (string
 	if err != nil {
 		return "", false, fmt.Errorf("the credential wait of the slot %s of %s: %w", slot, issue, err)
 	}
-	token, err := issuePod{}.claimToken(project, issue, slot)
+	token, err := claim.AgentToken(project, issue, slot)
 	if err != nil {
 		return "", false, fmt.Errorf("the credential wait of the slot %s of %s: %w", slot, issue, err)
 	}

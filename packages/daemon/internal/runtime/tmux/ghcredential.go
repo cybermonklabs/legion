@@ -157,26 +157,22 @@ func (r *Runtime) writeWatchedBundle(entry trackedProcess, root string, bundle g
 	return r.writeBundle(root, bundle)
 }
 
-// paneRole is the role whose App entry's pane holds (runtime.SlotRole): the controller's for the
-// controller's pane, else the role the pane was launched as, and for a pane this runtime only
-// adopted, the stored role (Options.ClaimRole). It answers "" for a token that names no claim. The
-// runtime's ActsAs can give a claim another role than the one chosen, and a failed ask of it is
-// this read's error. The controller's token already identifies its role.
+// paneRole uses the role the pane was launched as. If this runtime only adopted the pane,
+// it asks for the stored role instead. The controller's token already identifies its role.
 func (r *Runtime) paneRole(ctx context.Context, entry trackedProcess) (claim.Role, error) {
 	token := entry.locator.Claim
 	if token.IsController() {
 		return claim.RoleController, nil
 	}
-	stored := entry.role
-	if stored == "" {
-		if _, _, named := token.Cut(); !named {
-			return "", nil
-		}
-		recorded, err := r.claimRole(ctx, token)
-		if err != nil {
-			return "", fmt.Errorf("the claim's role: %w", err)
-		}
-		stored = recorded
+	if entry.role != "" {
+		return entry.role, nil
 	}
-	return runtime.SlotRole(ctx, r.actsAs, token, stored)
+	if _, _, named := token.Cut(); !named {
+		return "", nil
+	}
+	role, err := r.claimRole(ctx, token)
+	if err != nil {
+		return "", fmt.Errorf("the claim's role: %w", err)
+	}
+	return role, nil
 }

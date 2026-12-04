@@ -2876,7 +2876,8 @@ const (
 // refused — the refusal's report (workflowRuntime.podRefused) or its re-check at the end of a start
 // row (outbox's startRowEnded) — by apply, trying it again on a backoff (retryUntilApplied, from
 // refusalRetryFirst doubling to refusalRetryMost) until it is applied, the machine no longer
-// reports the refusal, or ctx ends. line is the ERROR line each failed try logs, with attrs.
+// reports the refusal, or ctx ends. line is the ERROR line each failed try logs; log carries the
+// fact's own attributes (slog.Logger.With), which each line here writes first.
 //
 // Each try first reads the claim's machine (supervise.Machine.RefusedPod). A fact applied after the
 // claim launched on the pod that replaced pod would tell the issue and the controller that it
@@ -2890,11 +2891,11 @@ const (
 // fact, by id, as not recorded (supervise.Machine.RefusalNotRecorded), which the operator's listing
 // shows (`legion claims list` prints `refusal-unrecorded`); a try of it taken, or the fact dropped,
 // clears that fact's mark, and the machine drops every mark of a refusal it drops or replaces.
-func applyRefusalFact(ctx context.Context, log *slog.Logger, machine *supervise.Machine, id, pod, line string, apply func(context.Context) error, attrs ...any) {
+func applyRefusalFact(ctx context.Context, log *slog.Logger, machine *supervise.Machine, id, pod, line string, apply func(context.Context) error) {
 	retryUntilApplied(ctx, log, line, refusalRetryFirst, refusalRetryMost, func(ctx context.Context) error {
 		if refused := machine.RefusedPod(); refused != pod {
 			log.Info("a fact of a refused launch is not applied: the claim's machine no longer reports that refusal",
-				append(attrs[:len(attrs):len(attrs)], "pod", pod, "refusedPod", refused)...)
+				"pod", pod, "refusedPod", refused)
 			machine.RefusalRecorded(id)
 			return nil
 		}
@@ -2904,7 +2905,7 @@ func applyRefusalFact(ctx context.Context, log *slog.Logger, machine *supervise.
 		}
 		machine.RefusalRecorded(id)
 		return nil
-	}, attrs...)
+	})
 }
 
 // runBooted applies this boot's fact (booted), then the repair of the owners' acceptances a
@@ -2924,17 +2925,17 @@ func (w *workflowRuntime) runBooted(ctx context.Context, bootID int64) {
 }
 
 // retryUntilApplied runs apply until it succeeds or ctx ends, waiting first, then twice as long up
-// to most, between attempts, and logging each failure at ERROR as line, with attrs, the attempt,
+// to most, between attempts, and logging each failure on log at ERROR as line, with the attempt,
 // the wait before the next and the error. A failure once ctx has ended is the stop, and logs
 // nothing.
-func retryUntilApplied(ctx context.Context, log *slog.Logger, line string, first, most time.Duration, apply func(context.Context) error, attrs ...any) {
+func retryUntilApplied(ctx context.Context, log *slog.Logger, line string, first, most time.Duration, apply func(context.Context) error) {
 	wait := first
 	for attempt := 1; ; attempt++ {
 		err := apply(ctx)
 		if err == nil || ctx.Err() != nil {
 			return
 		}
-		log.Error(line, append(attrs[:len(attrs):len(attrs)], "attempt", attempt, "retryIn", wait, "error", err)...)
+		log.Error(line, "attempt", attempt, "retryIn", wait, "error", err)
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
@@ -3746,10 +3747,11 @@ func (w *workflowRuntime) podRefused(m *supervise.Machine, c supervise.Claim, po
 		// This goroutine runs beside the machine that started it and every other, so it takes a
 		// hold mark of its own (store.ForConcurrentWorker).
 		ctx := store.ForConcurrentWorker(w.untilStop())
-		applyRefusalFact(ctx, w.log, m, id, pod, "apply a launch its issue's pod refused", func(ctx context.Context) error {
+		log := w.log.With("claim", c.Token, "issue", c.Issue, "role", c.Role)
+		applyRefusalFact(ctx, log, m, id, pod, "apply a launch its issue's pod refused", func(ctx context.Context) error {
 			_, err := intake.ApplyFact(ctx, w.pool, "supervise", id, fact, w.handlers...)
 			return err
-		}, "claim", c.Token, "issue", c.Issue, "role", c.Role)
+		})
 	}()
 }
 

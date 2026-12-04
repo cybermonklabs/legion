@@ -2,8 +2,9 @@
 -- agent to be told that the GitHub tokens of its earlier role are no longer its to use.
 --
 -- claims.role_change is supervise.Claim.RoleChange: written where a claim takes the role of its
--- agent's next work, a step or a production check's look (supervise's Rerole), which only a claim
--- that runs nothing does. The claim keeps its session, so the transcript its next generation
+-- agent's next work, a step, a production check's look or the retro after a close (supervise's
+-- Rerole), which only a claim that runs nothing does. The claim keeps its session, so the
+-- transcript its next generation
 -- resumes can hold a GitHub token of the earlier role's App that the agent printed, which GitHub
 -- accepts for up to an hour. The first prompt the agent takes in its new role says every such
 -- token is no longer its to use and that its gh and git now act as the new role's App

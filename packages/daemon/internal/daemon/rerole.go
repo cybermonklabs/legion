@@ -35,13 +35,13 @@ import (
 // has already answered or names again (workflow's checkReported and checkLookEnded), and a retro
 // that has ended is one its report, its bound or a todo ended.
 //
-// The leave of another agent's session is B3's own rule (prepareClaimForStep), judged on the
-// fences' read with no standing, and it comes before the re-role's suspension: a running claim whose
+// The leave of another agent's session is prepareClaimForStep's own rule, judged on the fences'
+// read with no standing, and it comes before the re-role's suspension: a running claim whose
 // session is another agent's is suspended as a step preparation's suspension, which the claim marks
 // (supervise.Claim.StepSuspends), so a resume or a wake that names no agent does not run it into
 // that session while the start waits, and the re-role then finds it running nothing.
-func (r *outbox) readyClaimForStart(ctx context.Context, machine *supervise.Machine, token claim.Token, row record.OutboxRow,
-	issue record.Issue, payload record.SuperviseRequest, work supervise.StartWork) error {
+func (r *outbox) readyClaimForStart(ctx context.Context, machine *supervise.Machine, token claim.Token, slot claim.Agent,
+	row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest, work supervise.StartWork) error {
 	// The steps of one key are one claim, and its next step, the look of the issue's production
 	// check after its close, or the retro after that close, may be of another role: the start gives
 	// the claim that role (R3 of dispatch://INFRA-4112/spec). A start of no entry, no look and no
@@ -64,7 +64,7 @@ func (r *outbox) readyClaimForStart(ctx context.Context, machine *supervise.Mach
 	}
 	rerole := stands != nil && machine.Claim().Role != role
 	if rerole {
-		if err := r.reroleWaitsForCredential(ctx, row, issue, token, role); err != nil {
+		if err := r.reroleWaitsForCredential(ctx, row, issue, token, slot, role); err != nil {
 			return err
 		}
 	}
@@ -101,8 +101,9 @@ func retroAgentStart(payload record.SuperviseRequest) bool {
 
 // startRole is the role a start runs its claim in: the retro's role for a start of the retro's
 // agent (workflow.RetroAgentRole), whatever role the row names, and the row's role for every other
-// start. The start's fence on its pod (the outbox's roleWaitsForItsPod) and its readying of the
-// claim (readyClaimForStart) read this one role, so a pod is judged for the role the claim will run.
+// start. The start's fence on its pod (the outbox's roleWaitsForItsPod), its readying of the claim
+// (readyClaimForStart) and its wait on a pod that refused its launch read this one role, so a pod
+// is judged for the role the claim will run.
 func startRole(payload record.SuperviseRequest) claim.Role {
 	if retroAgentStart(payload) {
 		return workflow.RetroAgentRole()
@@ -233,16 +234,14 @@ func (r *outbox) standsAgain(ctx context.Context, row record.OutboxRow, what str
 // runtime.DriftCredentialWait), whose replacement, or the pod's release, brings launchers that say
 // both. A runtime with no pods answers nothing, and a start that re-roles nothing never asks. A
 // slot with no launcher connected answers that it waits, which is what a daemon that has just
-// restarted reads of every slot. A claim whose token names no slot (claim.Token.Slot), and a slot
-// the runtime refuses, is refused: no launcher serves it, so no answer that it waits can stand.
-func (r *outbox) reroleWaitsForCredential(ctx context.Context, row record.OutboxRow, issue record.Issue, token claim.Token, role claim.Role) error {
+// restarted reads of every slot. slot is the slot the claim runs in, which the outbox's start read
+// from its token (claim.Token.Slot). A slot the runtime refuses is refused: no launcher serves it,
+// so no answer that it waits can stand.
+func (r *outbox) reroleWaitsForCredential(ctx context.Context, row record.OutboxRow, issue record.Issue, token claim.Token,
+	slot claim.Agent, role claim.Role) error {
 	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
 	if !ok {
 		return nil
-	}
-	slot, ok := token.Slot()
-	if !ok {
-		return fmt.Errorf("the re-role of %s into %s: its claim token names no slot of a pod", token, role)
 	}
 	pod, waits, err := podRoles.SlotWaitsForCredential(issue.Key, slot)
 	if err != nil {
@@ -251,7 +250,5 @@ func (r *outbox) reroleWaitsForCredential(ctx context.Context, row record.Outbox
 	if waits {
 		return nil
 	}
-	made := "before " + launchersWaitedForCredential
-	prefix := r.podWaitPrefix(ctx, row, issue.Key, slot, role, pod, made)
-	return wait.Errorf("%s%s of %s, in the pod %s built %s: %w", prefix, role, issue.Key, pod, made, runtime.ErrAwaitsPodUpdate)
+	return r.podWait(ctx, row, issue.Key, slot, role, pod, "before "+launchersWaitedForCredential)
 }

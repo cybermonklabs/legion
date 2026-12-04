@@ -5921,10 +5921,7 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 		}
 	}
 
-	rows, err := tx.Query(ctx, `select `+outboxColumns+`, coalesce(payload->>'role', ''), coalesce(payload->>'generation', ''),
-		coalesce(payload->>'claim', ''),
-		now() - created_at, coalesce(lease_token <> '' and lease_until > now(), false)
-		from outbox where kind = $1 and issue = any($2) order by id`, string(OutboxKindSupervise), issues)
+	rows, err := tx.Query(ctx, queuedSuperviseSQL, string(OutboxKindSupervise), issues)
 	if err != nil {
 		return nil, fmt.Errorf("read the queued role runs of %d issues: %w", len(issues), err)
 	}
@@ -5942,15 +5939,10 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 		if !wanted {
 			continue
 		}
-		decoded, err := DecodeOutboxPayload(row)
+		request, err := decodeSupervise(row)
 		if err != nil {
 			rows.Close()
 			return nil, err
-		}
-		request, ok := decoded.(SuperviseRequest)
-		if !ok {
-			rows.Close()
-			return nil, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
 		}
 		run := runs[token]
 		run.Queued = append(run.Queued, QueuedSupervise{ID: row.ID, Request: request, Attempts: row.Attempts,
@@ -5973,7 +5965,30 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 	return runs, nil
 }
 
-// ClaimQueued reads issue's supervise rows by the outbox_issue index, oldest first, with each
+// queuedSuperviseSQL reads the outbox rows of kind $1 of the issues $2 names, oldest first, with
+// each payload's role, generation and named claim, the row's age and whether a live lease holds
+// it: the one select of queued supervise rows that RoleRuns and ClaimQueued share.
+const queuedSuperviseSQL = `select ` + outboxColumns + `, coalesce(payload->>'role', ''), coalesce(payload->>'generation', ''),
+	coalesce(payload->>'claim', ''),
+	now() - created_at, coalesce(lease_token <> '' and lease_until > now(), false)
+	from outbox where kind = $1 and issue = any($2) order by id`
+
+// decodeSupervise decodes a supervise row's payload as strictly as the outbox does
+// (DecodeOutboxPayload), and refuses a payload that decodes to another kind's request: the one
+// decode of a queued supervise row that RoleRuns and ClaimQueued share.
+func decodeSupervise(row OutboxRow) (SuperviseRequest, error) {
+	decoded, err := DecodeOutboxPayload(row)
+	if err != nil {
+		return SuperviseRequest{}, err
+	}
+	request, ok := decoded.(SuperviseRequest)
+	if !ok {
+		return SuperviseRequest{}, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
+	}
+	return request, nil
+}
+
+// ClaimQueued reads issue's supervise rows (queuedSuperviseSQL), oldest first, with each
 // payload's role, generation and named claim, and keeps the rows of generation that reach token
 // (SuperviseRequest.ClaimOf's rule: the claim a row names, else its role's own token), decoding
 // only those, as RoleRuns decodes only the rows of its keys.
@@ -5983,10 +5998,7 @@ func (s *Postgres) ClaimQueued(ctx context.Context, tx pgx.Tx, token claim.Token
 		return nil, fmt.Errorf("read the queued rows of claim %s of %s: %w", token, issue, err)
 	}
 	at := strconv.FormatUint(generation, 10)
-	rows, err := tx.Query(ctx, `select `+outboxColumns+`, coalesce(payload->>'role', ''), coalesce(payload->>'generation', ''),
-		coalesce(payload->>'claim', ''),
-		now() - created_at, coalesce(lease_token <> '' and lease_until > now(), false)
-		from outbox where kind = $1 and issue = $2 order by id`, string(OutboxKindSupervise), issue)
+	rows, err := tx.Query(ctx, queuedSuperviseSQL, string(OutboxKindSupervise), []string{issue})
 	if err != nil {
 		return nil, fmt.Errorf("read the queued rows of claim %s of %s: %w", token, issue, err)
 	}
@@ -6007,13 +6019,9 @@ func (s *Postgres) ClaimQueued(ctx context.Context, tx pgx.Tx, token claim.Token
 		if reached, err := ClaimOrOwn(project, issue, claim.Role(role), named); err != nil || reached != token {
 			continue
 		}
-		decoded, err := DecodeOutboxPayload(row)
+		request, err := decodeSupervise(row)
 		if err != nil {
 			return nil, err
-		}
-		request, ok := decoded.(SuperviseRequest)
-		if !ok {
-			return nil, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
 		}
 		queued = append(queued, QueuedSupervise{ID: row.ID, Request: request, Attempts: row.Attempts, Running: running, Age: age})
 	}

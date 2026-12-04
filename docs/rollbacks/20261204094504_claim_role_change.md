@@ -4,7 +4,7 @@
 
 This release's migration `20261204094504_claim_role_change.up.sql` adds the column `claims.role_change`, null on every row.
 
-One agent of an issue keeps one claim across the roles of its steps: a claim that runs nothing takes the role of its agent's next step, or of the production check's look it is started for, and keeps its session.
+One agent of an issue keeps one claim across the roles of its steps: a claim that runs nothing takes the role of its agent's next step, of the production check's look it is started for, or of the retro after the issue's close, and keeps its session.
 That session's transcript can hold a GitHub token of the earlier role's App that the agent printed, which GitHub accepts for up to an hour.
 `claims.role_change` records that the claim took another role and whether its agent has been told so: the first prompt the agent takes in its new role says every such token is no longer its to use and that its gh and git now act as the new role's App, and the turn that takes that prompt marks the record told.
 

@@ -224,10 +224,7 @@ func queuedStart(run record.RoleRun) bool {
 // (supervise's podRefused). A start of an earlier generation finishes without acting too, and
 // ClaimQueued reads none.
 func startBringsBack(queued []record.QueuedSupervise) bool {
-	for _, row := range queued {
-		if row.Request.Op == "start" && row.Request.WakeKind == "" {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(queued, func(row record.QueuedSupervise) bool {
+		return row.Request.Op == "start" && row.Request.WakeKind == ""
+	})
 }
