@@ -35,18 +35,20 @@ func TestAConflictInTheRoundIsLeftToTheRound(t *testing.T) {
 // An ask of the implementer that stands at a conflicting head when the issue moves into reviewing
 // is withdrawn there, since the daemon defers the conflict for the round (workflow's
 // mergeForwardOnEntry, withdrawUnowed): the record keeps the ask marked withdrawn and the reviewer
-// is held by nothing. The ask is the tester's round's (legacyRoundAsk), and the tester's pass
-// naming no head moves the issue into reviewing.
+// is held by nothing. The ask is the tester's round's (legacyRoundAsk), and passing check states
+// at the head the tester names move the issue into reviewing.
 func TestTheImplementersAskIsWithdrawnIntoTheRound(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
 	confirmsConflict(t, pool, requiresCurrent)
 	legacyRoundAsk(t, pool, conflictConfirmWait, record.ConflictRequiresCurrent)
-	result := applyFacts(t, pool, mergingEngineAt(firstConflictRead.Add(4*time.Minute)))("naming no head", intake.HandoffComplete{
-		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Verdict: "pass",
+	engine := readsAfter(4 * time.Minute)
+	testedAs(t, pool, engine, "LEGION-208", conflictHead, true)
+	result := applyFacts(t, pool, engine)("tested", intake.HandoffComplete{
+		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Commit: conflictHead,
 		HandoffRecord: "handoff-1", HandoffVersion: 1})
 	if result.Refusal != nil {
-		t.Fatalf("the tester's completion naming no head was refused %+v, want it recorded", result.Refusal)
+		t.Fatalf("the tester's completion at %s was refused %+v, want it recorded", conflictHead, result.Refusal)
 	}
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester's pass the issue is in %s, want reviewing", got)

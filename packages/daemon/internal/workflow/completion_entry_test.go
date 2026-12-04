@@ -112,7 +112,8 @@ func TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused(t *testing.T) {
 // request has left. At the head the pull request is at, it is taken after the forward entry, as
 // the route takes it, and refused after the move back, which asks for testing's work to be done
 // again at the head already there. Each refusal is unspent and writes nothing on the row. The
-// controls are the completions of the entry that stands, which move the issue on to reviewing.
+// controls are the completions of the entry that stands, which move the issue on to reviewing
+// once Dispatch's check states at the tested head pass.
 func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -128,15 +129,18 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 		then phase.Phase
 	}{
 		{"the tester's pass of the entry the forward entry left, at a commit the pull request left", false, true, stepHead, "HANDOFF_STALE_ENTRY", phase.Testing},
-		{"the tester's pass of the entry the forward entry left, at the pull request's head", false, true, "head", "", phase.Reviewing},
+		{"the tester's pass of the entry the forward entry left, at the pull request's head", false, true, headOne, "", phase.Reviewing},
 		{"the control: the tester's pass of the entry the forward entry raised", false, false, stepHead, "", phase.Reviewing},
-		{"the tester's pass of the entry the reviewer's move back left, at the pull request's head", true, true, "head", "HANDOFF_STALE_ENTRY", phase.Testing},
-		{"the control: the tester's pass of the entry the reviewer's move back raised, at the pull request's head", true, false, "head", "", phase.Reviewing},
+		{"the tester's pass of the entry the reviewer's move back left, at the pull request's head", true, true, headOne, "HANDOFF_STALE_ENTRY", phase.Testing},
+		{"the control: the tester's pass of the entry the reviewer's move back raised, at the pull request's head", true, false, headOne, "", phase.Reviewing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
+			pr := recordedPR(t, pool, root.Key)
+			pr.HeadSHA = headOne
+			seedPR(t, pool, pr)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
 			move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
@@ -164,8 +168,9 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 			if tc.stale {
 				entry = first
 			}
+			testedAs(t, pool, engine, root.Key, tc.commit, true)
 			result := applyFacts(t, pool, engine)("tester-pass", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester,
-				Claim: claim.Token(string(claim.RoleTester) + "-claim"), Summary: "checked", Commit: tc.commit, Verdict: "pass", Entry: entry,
+				Claim: claim.Token(string(claim.RoleTester) + "-claim"), Summary: "checked", Commit: tc.commit, Entry: entry,
 				HandoffRecord: "test-2", HandoffVersion: 1})
 			got := issueOf(t, pool, engine, root.Key)
 			if refusalCode(result) != tc.refused || got.Phase != tc.then {

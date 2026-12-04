@@ -40,12 +40,16 @@ func lastStart(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) st
 
 // completes applies role's completion of its step of LEGION-208 with the handoff record word-n at
 // version n, through the completion route (intake.ApplyFact), which writes the role's phases row.
-// No completion carries a verdict, so a tester's step is the check states' to decide, and no test
-// here completes one through it.
+// For a tester, it reports the pull request's head and applies passing check states at that head
+// before the completion.
 func completes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, word string, n int) {
 	t.Helper()
 	fact := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: role, Claim: claim.Token(string(role) + "-claim"),
 		Summary: "done", Commit: "head", HandoffRecord: word + "-" + string(rune('0'+n)), HandoffVersion: n}
+	if role == claim.RoleTester {
+		fact.Commit = recordedPR(t, pool, fact.Issue).HeadSHA
+		testedAs(t, pool, engine, fact.Issue, fact.Commit, true)
+	}
 	if result := applyFacts(t, pool, engine)(string(role)+"-"+word+"-"+string(rune('0'+n)), fact); result.Refusal != nil {
 		t.Fatalf("the %s's completion %s version %d was refused: %+v", role, word, n, result.Refusal)
 	}

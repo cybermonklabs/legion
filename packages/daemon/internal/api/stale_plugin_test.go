@@ -249,8 +249,9 @@ func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
 			grants := h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
 				SessionID: tester.session, Secret: tester.secret, Tree: tester.tree, Issue: tester.issue,
 			}, nil)
+			testedAs(t, h, "LEGION-208", headSHA, true)
 			completed := h.complete(HandoffCompleteRequest{
-				GrantID: grantID, Summary: "tests pass", Commit: headSHA, Verdict: "pass", HandoffID: written, HandoffVersion: 1,
+				GrantID: grantID, Summary: "tests pass", Commit: headSHA, HandoffID: written, HandoffVersion: 1,
 			})
 
 			if !tc.inTurn {

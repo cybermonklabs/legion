@@ -883,7 +883,8 @@ func TestACompletionCarriesTheEntryItsClaimServes(t *testing.T) {
 			tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 			takeTask(t, h, tester.token, "outbox:77", "test LEGION-208", 1, 1)
 
-			completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
+			testedAs(t, h, "LEGION-208", headSHA, true)
+			completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass",
 				Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
 
 			var entries []int64

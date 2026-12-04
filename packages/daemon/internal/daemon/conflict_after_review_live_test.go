@@ -78,6 +78,7 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		r.waitFor("the issue in testing", func(got api.Issue) bool { return got.Phase == phase.Testing })
 		tester := r.claimant(claim.RoleTester, "ses_tester")
 		tester.takeTask("Phase: testing")
+		testedAs(t, r.st.Pool(), r.key, afterReviewHead, true)
 		if status, failure := tester.complete("tested", afterReviewHead, tester.handoff("test")); status != http.StatusOK {
 			t.Fatalf("tester's completion = %d %+v, want 200", status, failure)
 		}
