@@ -405,6 +405,7 @@ describe("Mermaid diagrams", () => {
 
       view.rerender(<MarkdownBody markdown={`Lead, and more of it:\n\n${diagram}`} />);
       const repainted = disclosureIn(figuresIn(view.container)[0]);
+      expect(repainted).toBe(first);
       expect(repainted?.open).toBe(true);
       expect(view.container).toHaveTextContent("Lead, and more of it:");
     } finally {

@@ -232,6 +232,28 @@ test("RowText keeps its links out of the tab order, and in it with tabStops, a l
   }
 });
 
+test("RowText keeps a plain link out of the tab order through a text-only repaint", async () => {
+  const first = "Read [the notes](https://example.com/notes) before continuing.";
+  const edited = "Open [the notes](https://example.com/notes) before starting.";
+  const row = (markdown: string): ReactNode => (
+    <ReferenceNamesProvider>
+      <RowText markdown={markdown} tree={displayTree(markdown)} />
+    </ReferenceNamesProvider>
+  );
+  const view = draw(row(first));
+  try {
+    const link = await view.findByRole("link", { name: "the notes" });
+    expect(link).toHaveAttribute("tabindex", "-1");
+
+    view.redraw(row(edited));
+    expect(view.container).toHaveTextContent("Open the notes before starting.");
+    expect(view.getByRole("link", { name: "the notes" })).toBe(link);
+    expect(link).toHaveAttribute("tabindex", "-1");
+  } finally {
+    view.unmount();
+  }
+});
+
 /** A box `useOutOfTabOrder` keeps out of the tab order, holding no control: a wide block that
  *  scrolls across, a tall one that scrolls down, and one whose content overflows it unscrolled. */
 function Scrollers(): ReactNode {
@@ -411,6 +433,38 @@ test("RowText with tabStops leaves its wide code block and table in the tab orde
     expect([pre, table].map((block) => block.hasAttribute("tabindex"))).toEqual([false, false]);
   } finally {
     close();
+  }
+});
+
+test("RowText keeps a focused code scroller in the tab order through a repaint", async () => {
+  const sheet = wordsScrollSheet();
+  document.head.append(sheet);
+  const restore = overflowing("[data-node-words] pre");
+  const row = (code: string): ReactNode => {
+    const markdown = `\`\`\`sh\n${code}\n\`\`\``;
+    return (
+      <ReferenceNamesProvider>
+        <div data-node-words="">
+          <RowText focused markdown={markdown} tree={displayTree(markdown)} />
+        </div>
+      </ReferenceNamesProvider>
+    );
+  };
+  const view = draw(row("before"));
+  try {
+    const scroller = await view.findByRole("region", { name: CONTROL_LABELS.scrolls_code });
+    expect(scroller).toHaveAttribute("tabindex", "0");
+    expect(scroller).toHaveAttribute("data-kept-scroller");
+
+    view.redraw(row("after"));
+    expect(scroller).toHaveTextContent("after");
+    expect(view.getByRole("region", { name: CONTROL_LABELS.scrolls_code })).toBe(scroller);
+    expect(scroller).toHaveAttribute("tabindex", "0");
+    expect(scroller).toHaveAttribute("data-kept-scroller");
+  } finally {
+    view.unmount();
+    restore();
+    sheet.remove();
   }
 });
 

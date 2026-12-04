@@ -26,6 +26,7 @@ import {
   installFakeParseWorker,
   restoreParseWorker,
 } from "./parse-worker-fixture";
+import { reconcileMarkdown } from "./reconcile-markdown";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -1517,6 +1518,36 @@ test("preserves unchanged nested task items and reference portals as the list gr
   }
 });
 
+test("preserves unchanged list items when an earlier list disappears and the kept list grows", async () => {
+  const view = render(
+    <MarkdownBody markdown={"- alpha\n- beta\n\nMiddle.\n\n- kept one\n- kept two"} />
+  );
+  const body = markdownElement(view.container);
+  const removed = nodesRemovedDuring(body);
+  try {
+    const one = await within(body).findByText("kept one");
+    const two = within(body).getByText("kept two");
+    const list = one.parentElement;
+    const oneText = one.firstChild;
+    const twoText = two.firstChild;
+
+    view.rerender(<MarkdownBody markdown={"Middle.\n\n- kept one\n- kept two\n- added"} />);
+    expect(await within(body).findByText("added")).toBeInTheDocument();
+    expect(body.querySelector("ul")).toBe(list);
+    const items = topItems(view.container);
+    expect(items.map((item) => item.textContent)).toEqual(["kept one", "kept two", "added"]);
+    expect(items[0]).toBe(one);
+    expect(items[1]).toBe(two);
+    expect(one.firstChild).toBe(oneText);
+    expect(two.firstChild).toBe(twoText);
+    const touched = removed();
+    for (const node of [list, one, two, oneText, twoText]) expect(touched).not.toContain(node);
+  } finally {
+    removed();
+    view.unmount();
+  }
+});
+
 test("preserves unchanged paragraphs and their paint timing when siblings reorder", async () => {
   const firstPaint = "First paragraph.\n\nSecond paragraph.\n\nLast paragraph.";
   const view = render(<MarkdownBody markdown={firstPaint} />);
@@ -1541,18 +1572,49 @@ test("preserves unchanged paragraphs and their paint timing when siblings reorde
     expect(paragraphs[3]).toBe(last);
     expect(first).toHaveAttribute("elementtiming", "turn-paint");
 
-    first.setAttribute("data-stale", "obsolete");
+    first.setAttribute("data-after-paint", "kept");
     view.rerender(
       <MarkdownBody markdown={reordered.replace("First paragraph.", "First paragraph grew.")} />
     );
     expect(await within(body).findByText("First paragraph grew.")).toBe(first);
     expect(first).toHaveAttribute("elementtiming", "turn-paint");
-    expect(first).not.toHaveAttribute("data-stale");
+    expect(first).toHaveAttribute("data-after-paint", "kept");
     expect(removed()).not.toContain(last);
   } finally {
     removed();
     view.unmount();
   }
+});
+
+test("a repaint removes stale authored attributes and writes an explicit timing marker", () => {
+  const live = document.createElement("div");
+  const draft = document.createElement("div");
+  const paragraph = document.createElement("p");
+  paragraph.textContent = "Same text";
+  paragraph.setAttribute("data-stale", "obsolete");
+  draft.append(paragraph);
+  const outlets = new Map<HTMLElement, never>();
+  const paint = (previous: typeof outlets | undefined): void => {
+    const slices = reconcileMarkdown(live, draft, previous, outlets, undefined, Infinity, false);
+    while (!slices.next().done) {
+      // Drain this synchronous paint.
+    }
+  };
+  paint(undefined);
+  paragraph.setAttribute("elementtiming", "measured");
+
+  const fresh = document.createElement("p");
+  fresh.textContent = "Same text";
+  draft.append(fresh);
+  paint(outlets);
+  expect(live.firstChild).toBe(paragraph);
+  expect(paragraph).not.toHaveAttribute("data-stale");
+  expect(paragraph).toHaveAttribute("elementtiming", "measured");
+
+  fresh.setAttribute("elementtiming", "new-measurement");
+  paint(outlets);
+  expect(live.firstChild).toBe(paragraph);
+  expect(paragraph).toHaveAttribute("elementtiming", "new-measurement");
 });
 
 /** The element a body is painted into (`markdownClassName`), which carries `data-markdown-pending`
@@ -1904,7 +1966,6 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // A large changed source is attached in batches even if the body already holds a paint.
   test("slices the paint of a changed source into a body it already shows formatted", async () => {
     const worker = installFakeParseWorker();
     const first = paragraphBody("A long comment before its edit");
@@ -2043,8 +2104,100 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // The newer answer cancels a paint that has attached a batch, not just one in preparation.
-  // It rolls back a move and temporary additions without detaching any untouched paragraphs.
+  test("preserves unchanged blocks from multiple visible batches while the first paint is pending", () => {
+    const original = Array.from({ length: 760 }, (_, index) => `Paragraph ${index + 1}.`);
+    const latest = [...original, "The newest paragraph."];
+    let completed = 0;
+    const onRendered = (): void => {
+      completed += 1;
+    };
+    const frame = (lines: readonly string[]): ReactNode => (
+      <MarkdownBody
+        markdown={lines.join("\n\n")}
+        onRendered={onRendered}
+        tree={{
+          type: "doc",
+          content: lines.map((text) => ({ type: "paragraph", content: [{ type: "text", text }] })),
+        }}
+      />
+    );
+    // Step the page's zero-delay tasks. The stored tree gives each parse answer synchronously.
+    const tasks = new Map<number, () => void>();
+    let nextId = -1;
+    const nativeSetTimeout = window.setTimeout.bind(window);
+    const nativeClearTimeout = window.clearTimeout.bind(window);
+    const schedule = spyOn(window, "setTimeout").mockImplementation(((
+      callback: TimerHandler,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (delay !== 0 || typeof callback !== "function") {
+        return nativeSetTimeout(callback, delay, ...args);
+      }
+      const id = nextId--;
+      tasks.set(id, () => callback(...args));
+      return id;
+    }) as typeof window.setTimeout);
+    const cancel = spyOn(window, "clearTimeout").mockImplementation((id) => {
+      if (id === undefined || !tasks.delete(id)) nativeClearTimeout(id);
+    });
+    const stepUntil = (done: () => boolean): void => {
+      for (let step = 0; step < 20 && !done(); step += 1) {
+        const task = tasks.entries().next().value;
+        if (task === undefined) break;
+        const [id, run] = task;
+        tasks.delete(id);
+        act(run);
+      }
+      expect(done()).toBe(true);
+    };
+    const view = render(frame(original));
+    const removed = nodesRemovedDuring(markdownElement(view.container));
+    try {
+      // 251 paragraphs and their text nodes exceed one 500-node batch.
+      stepUntil(() => topParagraphs(view.container).length > 250);
+      const attached = topParagraphs(view.container);
+      const words = attached.map((item) => item.firstChild);
+      expect(attached.length).toBeLessThan(original.length);
+      expect(pendingMark(view.container)).toBe("true");
+      expect(completed).toBe(0);
+
+      view.rerender(frame([...original, "A superseded answer."]));
+      view.rerender(frame(latest));
+      expect(pendingMark(view.container)).toBe("true");
+      expect(topParagraphs(view.container)[0]).toBe(attached[0]);
+      stepUntil(() => pendingMark(view.container) === null);
+
+      expect(completed).toBe(2);
+      const after = topParagraphs(view.container);
+      expect(after.map((item) => item.textContent)).toEqual(latest);
+      expect(looseText(view.container)).toBe("");
+      const detached = new Set(removed());
+      for (const [index, item] of attached.entries()) {
+        const text = words[index];
+        expect(after[index]).toBe(item);
+        expect(item.firstChild).toBe(text);
+        expect(detached.has(item)).toBe(false);
+        if (text != null) expect(detached.has(text)).toBe(false);
+      }
+
+      const stillPainting = [...latest, ...original];
+      view.rerender(frame(stillPainting));
+      stepUntil(() => topParagraphs(view.container).length > latest.length);
+      view.rerender(frame([...stillPainting, "This paint must not run."]));
+      view.unmount();
+      stepUntil(() => tasks.size === 0);
+      expect(completed).toBe(2);
+    } finally {
+      removed();
+      view.unmount();
+      cancel.mockRestore();
+      schedule.mockRestore();
+    }
+  });
+
+  // The running paint finishes first. The next paint removes obsolete additions but keeps the
+  // paragraphs that both paints drew.
   test("preserves unchanged paragraphs while a part-built paint is replaced", async () => {
     const worker = installFakeParseWorker();
     const lead = "A body a reader is reading";
@@ -2069,8 +2222,8 @@ describe("A long body parsed in the worker", () => {
 
       view.rerender(<MarkdownBody markdown={edited} onRendered={onRendered} />);
       await act(() => worker.answer(1));
-      const count = await firstRepaintBatch(view.container, original.length);
-      expect(count).toBeGreaterThan(original.length);
+      const count = await firstRepaintBatch(view.container, original.length + 50);
+      expect(count).toBeGreaterThan(original.length + 50);
       expect(count).toBeLessThan(original.length + added);
       expect(pendingMark(view.container)).toBe("true");
       expect(topParagraphs(view.container)[0]).toBe(original[1]);
@@ -2082,16 +2235,20 @@ describe("A long body parsed in the worker", () => {
       await act(() => worker.answer(2));
       await waitFor(() => expect(pendingMark(view.container)).toBeNull());
       expect(fallbackMark(view.container)).toBeNull();
-      expect(completed).toBe(2);
+      expect(completed).toBe(3);
       const after = topParagraphs(view.container);
       expect(after).toHaveLength(original.length + 50);
       expect(after.slice(original.length).every((node) => node.textContent === "z")).toBe(true);
       const touched = new Set(removed());
       for (const [index, node] of original.entries()) {
         expect(after[index]).toBe(node);
-        if (index !== 1) expect(touched.has(node)).toBe(false);
+        if (index > 1) expect(touched.has(node)).toBe(false);
       }
-      expect(temporary.every((node) => touched.has(node) && !node.isConnected)).toBe(true);
+      for (const node of temporary) {
+        if (node.isConnected) expect(node.textContent).toBe("z");
+        else expect(touched.has(node)).toBe(true);
+      }
+      expect(after).not.toContain(temporary.at(-1));
     } finally {
       removed();
       view.unmount();

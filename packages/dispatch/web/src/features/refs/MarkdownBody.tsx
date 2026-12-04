@@ -9,7 +9,7 @@ import { RecordIssue } from "./role-holders";
 import { drawTaskCheckboxes } from "./task-checkboxes";
 import type { TextSource } from "./text-references";
 import { UnfurlRead } from "./Unfurl";
-import { type PaintMarkdown, type SliceYield, useRenderedMarkdown } from "./useRenderedMarkdown";
+import { type PaintMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
 
 /** The first textblock's own inline content (marks intact), plus the flattened plain text of
@@ -114,7 +114,7 @@ function* appendNode(
   parent: Node,
   node: ProseMirrorNode,
   engine: MarkdownEngine
-): Generator<SliceYield> {
+): Generator<undefined> {
   const { renderSpec, serializer } = engine;
   const toDOM = serializer.nodes[node.type.name];
   if (node.isTextblock || node.childCount <= 1 || toDOM === undefined) {
@@ -149,7 +149,7 @@ function* paintBlockInSlices(
   element: HTMLElement,
   parsed: ProseMirrorNode,
   engine: MarkdownEngine
-): Generator<SliceYield> {
+): Generator<undefined> {
   for (let block = 0; block < parsed.childCount; block += 1) {
     yield* appendNode(element, parsed.child(block), engine);
   }
@@ -220,15 +220,12 @@ interface MarkdownBodyProps {
  * as Proof renders it.
  *
  * Once the schema and Proof's headless engine are loaded (the first body on the page loads
- * them), a body of at most `markdownWorkerThreshold` characters renders synchronously in the
- * layout phase of the commit that mounts it (`useRenderedMarkdown`); only the very first render
- * on a page, or a schema that failed to load, takes the asynchronous path. A longer body is
- * parsed off the page's own thread, so it holds its own text, marked `data-markdown-pending`,
- * until the parse worker answers (`markdown-engine.ts`). A stored text waits for neither: its
- * `tree` is drawn in the commit that mounts it, however long it is. Either way, the `block`
- * variant fills the element a piece at a time (`paintBlockInSlices`) wherever the document holds
- * more nodes than one task puts into the page (`paintsAcrossTasks`), so the 16,000 elements of
- * an 8,000-item list never reach it in one task. A body is not a document, so raw HTML in one
+ * them), a body of at most `markdownWorkerThreshold` characters parses synchronously in the
+ * layout phase of the commit that mounts it (`useRenderedMarkdown`). A longer body is parsed off
+ * the page's own thread, so it holds its own text, marked `data-markdown-pending`, until the
+ * worker answers (`markdown-engine.ts`). A stored text starts painting its `tree` without a parse.
+ * The block variant builds a large body in pieces (`paintBlockInSlices`) and reconciles it in DOM
+ * batches, so the 16,000 elements of an 8,000-item list never reach it in one task. Raw HTML in a body
  * is read as the text it shows (`rawHtml: "text"`): an HTML comment - the `<!-- legion: … -->`
  * footer an agent appends, say - draws as nothing, as GitHub draws it, and any other raw HTML
  * draws as its own literal characters, never as HTML, with the Markdown around it formatted as

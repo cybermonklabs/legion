@@ -13,7 +13,6 @@ import { type DispatchReferenceRoute, parseNodeReference, referencedArtifact } f
 export interface PictureAnchor {
   readonly anchor: HTMLElement;
   readonly caption: string;
-  readonly key: string;
   readonly route: DispatchReferenceRoute;
 }
 
@@ -29,7 +28,6 @@ export const pictureClassName = `not-prose inline-block h-auto w-auto max-w-full
  *  one `pictureReference` read as a node's, so it is read as one here too, whatever its length. */
 export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
   const pictures: PictureAnchor[] = [];
-  let index = 0;
   for (const anchor of root.querySelectorAll<HTMLElement>("[data-dispatch-picture]")) {
     const reference = anchor.getAttribute("data-dispatch-picture") ?? "";
     const route = parseNodeReference(reference);
@@ -39,10 +37,8 @@ export function collectPictureAnchors(root: HTMLElement): PictureAnchor[] {
     pictures.push({
       anchor,
       caption: anchor.getAttribute("data-picture-caption") ?? "",
-      key: `picture:${reference}:${index}`,
       route,
     });
-    index += 1;
   }
   return pictures;
 }

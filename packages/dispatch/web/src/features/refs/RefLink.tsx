@@ -56,7 +56,6 @@ export interface ReferenceAnchor {
    *  formatting all of its words are under, or an empty span that opens `anchor` where its words
    *  stay as the paint drew them (`wordsKept`). */
   readonly host: HTMLElement;
-  readonly key: string;
   readonly route: DispatchReferenceRoute;
   /** The words the anchor showed as the paint drew it: a bare reference's `dispatch://…`, or the
    *  text a Markdown link gave it. */
@@ -825,7 +824,6 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
       address: bare === null || bare === "address",
       anchor: link,
       host,
-      key: `${reference}:${targets.length}`,
       marked,
       reads,
       route,

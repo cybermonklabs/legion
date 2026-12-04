@@ -1,29 +1,41 @@
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { TYPED_BLOCK_TYPE_ATTRIBUTE } from "../doc/typed-block-drawing";
 import { drawnMermaidSource } from "./mermaid-diagrams";
-import type { SliceYield } from "./useRenderedMarkdown";
+
+/** `"page"` ends the task so the browser can lay out the batch just written. `undefined`
+ *  lets the scheduler decide when to yield based on the time spent in the task. */
+export type SliceYield = "page" | undefined;
 
 /** The small part of a paint the DOM cannot describe after a portal takes over. */
 export interface PaintOutlet {
   opaque?: boolean;
-  reference?: { readonly address: string; readonly words: string; readonly shell: Element };
+  reference?: { readonly address: string; readonly words: string };
 }
 
-export type PaintOutlets = ReadonlyMap<Node, PaintOutlet>;
+export type PaintOutlets = ReadonlyMap<HTMLElement, PaintOutlet>;
 
 // Element Timing instrumentation can mark a node after the Markdown paint.
 const PAINT_TIMING = "elementtiming";
 
-function opaque(node: Node, outlet: PaintOutlet | undefined): boolean {
-  return (
-    outlet?.opaque === true ||
-    (node instanceof Element &&
-      (node.hasAttribute("data-dispatch-ask-header") ||
-        node.hasAttribute("data-dispatch-ask-footer")))
-  );
+/** Keep only authored values, never live attribute edits by portals or row focus management. */
+const authoredAttributes = new WeakMap<Element, ReadonlyMap<string, string>>();
+
+function rememberAttributes(node: Element): void {
+  let attributes: Map<string, string> | undefined;
+  for (const { name, value } of node.attributes) {
+    if (name === PAINT_TIMING) continue;
+    attributes ??= new Map();
+    attributes.set(name, value);
+  }
+  if (attributes !== undefined) authoredAttributes.set(node, attributes);
+}
+
+function outletOf(node: Node, outlets: PaintOutlets | undefined): PaintOutlet | undefined {
+  return node instanceof HTMLElement ? outlets?.get(node) : undefined;
 }
 
 /** Assigns equal detached and live subtrees the same ID, without reading HTML back from either.
- * A drawn diagram compares as its source; a portal compares as its shell, not React's children. */
+ * A drawn diagram compares as its source; a portal compares without React's children. */
 function* identify(
   node: Node,
   outlets: PaintOutlets,
@@ -33,10 +45,9 @@ function* identify(
   timings?: Set<Node>
 ): Generator<SliceYield, number> {
   const source = drawnMermaidSource(node) ?? node;
-  const outlet = outlets.get(source);
-  const shell = outlet?.reference?.shell ?? source;
+  const outlet = outletOf(source, outlets);
   let children: number[] | undefined;
-  const ownsChildren = opaque(source, outlet);
+  const ownsChildren = outlet?.opaque === true;
   if (!ownsChildren) {
     for (let child = source.firstChild; child !== null; child = child.nextSibling) {
       children ??= [];
@@ -46,30 +57,31 @@ function* identify(
     }
   }
   let attributes: [string, string][] | undefined;
-  if (shell instanceof Element) {
-    for (const { name, value } of shell.attributes) {
-      if (name === PAINT_TIMING) {
-        // Visit these paths even in equal subtrees so an explicitly supplied marker can change.
-        if (timings !== undefined) {
-          for (let at: Node | null = node; at !== null && !timings.has(at); at = at.parentNode) {
-            timings.add(at);
-          }
+  if (source instanceof Element) {
+    if (timings !== undefined) {
+      rememberAttributes(source);
+      if (source.hasAttribute(PAINT_TIMING)) {
+        // Visit equal subtrees too when the new paint explicitly supplies a timing marker.
+        for (let at: Node | null = node; at !== null && !timings.has(at); at = at.parentNode) {
+          timings.add(at);
         }
-      } else if (
-        name !== BLOCK_ID_ATTRIBUTE ||
-        !ignoreGeneratedBlockIds ||
-        shell.hasAttribute("data-proof-block-type")
-      ) {
-        // Parsing plain Markdown mints fresh IDs. Stored and typed block IDs can be link targets.
+      }
+    }
+    const authored = authoredAttributes.get(source);
+    if (authored !== undefined) {
+      // Parsing plain Markdown mints fresh IDs. Stored and typed block IDs can be link targets.
+      const ignoreId = ignoreGeneratedBlockIds && !authored.has(TYPED_BLOCK_TYPE_ATTRIBUTE);
+      for (const attribute of authored) {
+        if (ignoreId && attribute[0] === BLOCK_ID_ATTRIBUTE) continue;
         attributes ??= [];
-        attributes.push([name, value]);
+        attributes.push(attribute);
       }
     }
   }
   const key = JSON.stringify([
-    shell.nodeType,
-    shell.nodeName,
-    shell.nodeValue,
+    source.nodeType,
+    source.nodeName,
+    source.nodeValue,
     attributes?.sort(),
     outlet?.reference?.words,
     outlet?.reference?.address,
@@ -106,8 +118,8 @@ export function* reconcileMarkdown(
   openMermaid: Node | undefined,
   batchLimit: number,
   ignoreGeneratedBlockIds: boolean
-): Generator<SliceYield, ReadonlyMap<Node, Node>> {
-  const outlets = new Map<Node, Node>();
+): Generator<SliceYield, ReadonlyMap<HTMLElement, HTMLElement>> {
+  const outlets = new Map<HTMLElement, HTMLElement>();
   const ids = new Map<Node, number>();
   const timings = new Set<Node>();
   const undo: (() => void)[] = [];
@@ -121,9 +133,18 @@ export function* reconcileMarkdown(
     }
   }
 
+  // A first paint needs no identity pass. Remember attributes only as nodes reach the page.
+  function rememberSubtree(node: Node): void {
+    if (node instanceof Element) rememberAttributes(node);
+    for (let child = node.firstChild; child !== null; child = child.nextSibling) {
+      rememberSubtree(child);
+    }
+  }
+
   function* attach(parent: Node, node: ChildNode, before: Node | null): Generator<SliceYield> {
     const size = batchLimit === Infinity ? 1 : nodeCount(node, batchLimit + 1);
     if (size <= batchLimit) {
+      if (previous === undefined) rememberSubtree(node);
       parent.insertBefore(node, before);
       undo.push(() => node.remove());
       yield* spent(size);
@@ -132,6 +153,7 @@ export function* reconcileMarkdown(
     // Attach only the shell; putting the whole subtree in at once defeats the layout batch.
     const waiting = document.createDocumentFragment();
     while (node.firstChild !== null) waiting.appendChild(node.firstChild);
+    if (previous === undefined && node instanceof Element) rememberAttributes(node);
     parent.insertBefore(node, before);
     undo.push(() => node.remove());
     yield* spent(1);
@@ -143,7 +165,7 @@ export function* reconcileMarkdown(
     // Never take apart a portal or a drawn figure, even when the whole thing is being removed.
     if (
       size > batchLimit &&
-      !opaque(node, previous?.get(node)) &&
+      outletOf(node, previous)?.opaque !== true &&
       drawnMermaidSource(node) === undefined
     ) {
       while (node.firstChild !== null) yield* remove(node, node.firstChild);
@@ -182,15 +204,13 @@ export function* reconcileMarkdown(
 
   function kind(node: Node, outlets: PaintOutlets | undefined): string {
     const source = drawnMermaidSource(node) ?? node;
-    const outlet = outlets?.get(source);
-    if (!opaque(source, outlet) && outlet?.reference === undefined) return source.nodeName;
-    return `${source.nodeName}:${opaque(source, outlet)}:${outlet?.reference?.address ?? ""}`;
+    const outlet = outletOf(source, outlets);
+    if (outlet?.opaque !== true && outlet?.reference === undefined) return source.nodeName;
+    return `${source.nodeName}:${outlet.opaque === true}:${outlet.reference?.address ?? ""}`;
   }
 
   function* patch(parent: Node, live: ChildNode, fresh: ChildNode): Generator<SliceYield> {
     const diagram = drawnMermaidSource(live);
-    const before = previous?.get(live);
-    const after = next.get(fresh);
     const equal = ids.get(live) === ids.get(fresh);
     if (diagram !== undefined && equal && fresh !== openMermaid) return;
     if (diagram !== undefined) {
@@ -199,7 +219,13 @@ export function* reconcileMarkdown(
       yield* attach(parent, fresh, following);
       return;
     }
-    if (after !== undefined) outlets.set(fresh, live);
+    const outlet = outletOf(fresh, next);
+    if (outlet !== undefined) {
+      if (!(fresh instanceof HTMLElement && live instanceof HTMLElement)) {
+        throw new Error("A Markdown outlet matched a node that is not an HTML element.");
+      }
+      outlets.set(fresh, live);
+    }
     if (live instanceof Element && fresh instanceof Element) {
       let writes = 0;
       const hasTiming = timings.has(fresh);
@@ -208,24 +234,37 @@ export function* reconcileMarkdown(
         if (value !== null) writes += setAttribute(live, PAINT_TIMING, value);
       }
       if (!equal) {
-        const painted = before?.reference?.shell ?? live;
-        for (let index = painted.attributes.length - 1; index >= 0; index -= 1) {
-          const { name } = painted.attributes[index];
-          if (name !== PAINT_TIMING && !fresh.hasAttribute(name)) {
-            writes += setAttribute(live, name, null);
+        const painted = authoredAttributes.get(live);
+        const incoming = authoredAttributes.get(fresh);
+        let changed = false;
+        if (painted !== undefined) {
+          for (const name of painted.keys()) {
+            if (!incoming?.has(name)) {
+              changed = true;
+              writes += setAttribute(live, name, null);
+            }
           }
         }
-        for (const { name, value } of fresh.attributes) {
-          // A reference portal may have changed href, aria-label or missing-target attributes.
-          // Only a change in the detached paint, not a difference from those live values, is ours.
-          if (name !== PAINT_TIMING && painted.getAttribute(name) !== value) {
-            writes += setAttribute(live, name, value);
+        if (incoming !== undefined) {
+          for (const [name, value] of incoming) {
+            if (painted?.get(name) !== value) {
+              changed = true;
+              writes += setAttribute(live, name, value);
+            }
           }
+        }
+        if (changed) {
+          if (incoming === undefined) authoredAttributes.delete(live);
+          else authoredAttributes.set(live, incoming);
+          undo.push(() => {
+            if (painted === undefined) authoredAttributes.delete(live);
+            else authoredAttributes.set(live, painted);
+          });
         }
       }
       if (writes > 0) yield* spent(writes);
       if (
-        !opaque(fresh, after) &&
+        outlet?.opaque !== true &&
         (!equal || hasTiming || next.size > 0 || openMermaid !== undefined)
       ) {
         yield* patchChildren(live, fresh);
@@ -299,9 +338,73 @@ export function* reconcileMarkdown(
         }
       }
 
+      // An exact child shared by many old shells does not distinguish them. Cap the index
+      // per identity so duplicates cannot turn the search into a cross-product.
+      function* pairSharedChildren(): Generator<SliceYield> {
+        const maxShellsPerChild = 8;
+        const byKind = new Map<string, Map<number, ChildNode[] | null>>();
+        for (let at = start; at < oldEnd; at += 1) {
+          const live = old[at];
+          if (used.has(live)) continue;
+          const shell = kind(live, previous);
+          for (let child = live.firstChild; child !== null; child = child.nextSibling) {
+            const id = ids.get(child);
+            if (id !== undefined) {
+              let index = byKind.get(shell);
+              if (index === undefined) byKind.set(shell, (index = new Map()));
+              const matches = index.get(id);
+              if (matches === undefined) index.set(id, [live]);
+              else if (matches !== null && matches.at(-1) !== live) {
+                if (matches.length === maxShellsPerChild) index.set(id, null);
+                else matches.push(live);
+              }
+            }
+            yield;
+          }
+          yield;
+        }
+
+        const byScore = new Map<number, [ChildNode, ChildNode][]>();
+        for (let at = start; at < newEnd; at += 1) {
+          const fresh = incoming[at];
+          if (kept.has(fresh)) continue;
+          const index = byKind.get(kind(fresh, next));
+          if (index !== undefined) {
+            const seen = new Set<number>();
+            const scores = new Map<ChildNode, number>();
+            for (let child = fresh.firstChild; child !== null; child = child.nextSibling) {
+              const id = ids.get(child);
+              const matches = id === undefined ? undefined : index.get(id);
+              if (id !== undefined && matches != null && !seen.has(id)) {
+                seen.add(id);
+                for (const live of matches) scores.set(live, (scores.get(live) ?? 0) + 1);
+              }
+              yield;
+            }
+            for (const [live, score] of scores) {
+              const pairs = byScore.get(score);
+              if (pairs === undefined) byScore.set(score, [[fresh, live]]);
+              else pairs.push([fresh, live]);
+              yield;
+            }
+          }
+          yield;
+        }
+        for (const [, pairs] of [...byScore].sort(([a], [b]) => b - a)) {
+          for (const [fresh, live] of pairs) {
+            if (!kept.has(fresh) && !used.has(live)) {
+              kept.set(fresh, live);
+              used.add(live);
+            }
+            yield;
+          }
+        }
+      }
+
       yield* pair((node) => ids.get(node));
       if (kept.size < Math.min(oldEnd - start, newEnd - start)) {
-        // A growing list can keep its old items even if a new paragraph precedes it.
+        // Give unchanged children first choice of a shell, even when an earlier sibling changed.
+        yield* pairSharedChildren();
         yield* pair(kind);
       }
 

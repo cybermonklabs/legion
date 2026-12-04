@@ -20,6 +20,8 @@ import { parseNodeReference, referenceHref, shortForm } from "../refs/routes";
  */
 const BLOCK_IDENTITY_ATTRIBUTE = "blockId";
 
+export const TYPED_BLOCK_TYPE_ATTRIBUTE = "data-proof-block-type";
+
 /**
  * The block types whose identity is a name a reader reads, so the header draws it as the block's
  * own text: a plan role's id is the role's name, the word a plan task's `steps` names it by. Every
@@ -172,7 +174,7 @@ export function renderTypedBlock(
     "section",
     {
       class: `proof-typed-block proof-typed-block-${node.type.name}`,
-      "data-proof-block-type": node.type.name,
+      [TYPED_BLOCK_TYPE_ATTRIBUTE]: node.type.name,
     },
     [
       "header",
@@ -525,7 +527,7 @@ export function renderAskBlockShell(node: ProseMirrorNode): DOMOutputSpec {
   const shell = askBlockShell(askBlockFacts(node));
   return [
     "section",
-    { class: shell.frameClass, "data-proof-block-type": "ask", ...shell.stamps },
+    { class: shell.frameClass, [TYPED_BLOCK_TYPE_ATTRIBUTE]: "ask", ...shell.stamps },
     ["div", { class: "not-prose", contenteditable: "false", "data-dispatch-ask-header": "" }],
     ["div", { class: shell.contentClass, "data-proof-block-content": "" }, 0],
     ["div", { class: "not-prose", contenteditable: "false", "data-dispatch-ask-footer": "" }],

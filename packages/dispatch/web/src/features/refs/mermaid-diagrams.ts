@@ -52,19 +52,16 @@
  * editor block that asked for it was edited or removed) is dropped and never sent; if the worker
  * is drawing it, the worker is terminated the same way, nothing is cached for it (a reader who
  * comes back asks again), and a fresh one takes the sources still waiting, so a reader who leaves
- * a page of slow diagrams does not wait for them on the next. That check runs on a microtask after
- * the cancel: React runs a layout effect's cleanup and the next run of it in one commit, so a body
- * re-painted with the same block (the live view, every frame while text after a finished diagram
- * streams) asks again first, and its source keeps its place and the draw in flight. A worker that
- * fails to start or load leaves every block as code (each waiting draw and each later request
- * gets `unavailable`), logs once, and none is started again until the window's next `online`
- * event.
+ * a page of slow diagrams does not wait for them on the next. The check runs in a microtask so
+ * a repaint that still needs an in-flight drawing can request it again in the same task.
+ * A figure already drawn and retained by the reconciler is not requested again.
+ * A worker that fails to start or load leaves every block as code (each waiting draw and each
+ * later request gets `unavailable`), logs once, and none is started again until the window's
+ * next `online` event.
  *
  * Drawn results are cached by source (the sanitized SVG, cloned per use, or the refusal), the
- * newest 32. A cached source draws in the layout effect that painted its body, so a body re-painted
- * while text after a finished diagram streams draws it again at once; an uncached one shows as
- * code and is replaced when the worker answers, unless the body re-painted or unmounted first, so
- * a diagram's first draw moves the content below it once.
+ * newest 32. A newly painted block whose source is cached draws at once. An uncached block
+ * shows as code until the worker answers, unless the paint is replaced or unmounted first.
  */
 import {
   type MermaidDrawing,
@@ -255,6 +252,7 @@ const mermaidQueue = new WorkerQueue<WorkerJob, DrawnSource, MermaidDrawing>({
 });
 
 const drawnSources = new WeakMap<Node, HTMLPreElement>();
+const drawnBlocks = new WeakSet<HTMLPreElement>();
 
 /** A drawn figure stands for the source block it replaced. */
 export function drawnMermaidSource(node: Node): HTMLPreElement | undefined {
@@ -300,6 +298,7 @@ function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): voi
     details.open = true;
   }
   drawnSources.set(figure, pre);
+  drawnBlocks.add(pre);
   pre.replaceWith(figure);
   details.append(summary, pre);
   figure.append(details);
@@ -347,8 +346,8 @@ export function lastMermaidCodeBlock(element: HTMLElement): HTMLPreElement | und
 }
 
 /**
- * Draws every mermaid code block `element` holds (painted from `parsed`, the parse of
- * `markdown`) but one whose fence is still open, each through `requestMermaidDrawing`. `openFence`
+ * Draws each undrawn mermaid code block `element` holds (painted from `parsed`, the parse of
+ * `markdown`) except the one whose fence is still open, through `requestMermaidDrawing`. `openFence`
  * is that check's answer where the parse worker already made it with the parse
  * (`markdown-parse.worker.ts`); where it is `undefined` the check runs here, with `reparse`, which
  * parses with the engine and soft-break policy that produced `parsed`, and only when the body ends
@@ -369,8 +368,7 @@ export function drawMermaidDiagrams(
   }
   const cancels: (() => void)[] = [];
   for (const pre of blocks) {
-    const figure = pre.parentElement?.parentElement;
-    if (figure != null && drawnMermaidSource(figure) === pre) continue;
+    if (drawnBlocks.has(pre)) continue;
     cancels.push(
       requestMermaidDrawing(pre.textContent ?? "", (drawn, key) => drawBlock(pre, drawn, key))
     );
