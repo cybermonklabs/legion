@@ -461,10 +461,11 @@ if [ -z "$server_bin" ]; then
   flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e ./cmd/dispatch
   server_bin=./dispatch-e2e
 fi
-# The settings that hold a secret, the caller's DATABASE_URL (password and all), the App key made
-# above and the sign-in keys (signin_secret_env), are exported and so reach the server through the
-# environment held-port.py and env hand on, never through their arguments, which every user of
-# the machine reads for as long as each runs. Every other setting is env's, as before.
+# The server inherits the database URL, App key and sign-in keys through its
+# process environment, not through command arguments. The two-build fixture
+# also exports its public browser monitoring application ID and client token.
+# The server inherits both, and neither appears in the argument list.
+# The other settings stay as arguments to `env`.
 export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
 [ "${#signin_secret_env[@]}" -eq 0 ] || export "${signin_secret_env[@]}"
 if [ -n "$rum_application_id" ]; then
