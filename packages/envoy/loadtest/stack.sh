@@ -112,6 +112,10 @@
 # LOADTEST_METRICS_PORT and LOADTEST_ENVOY_PROXY_PORT each override their own port, read by setup
 # into stack.json (`stack.sh status` prints them); LOADTEST_PROXY_RTT (1ms);
 # LOADTEST_PG_DIRECT=1 starts Dispatch on Postgres without the proxy;
+# LOADTEST_DISPATCH_HEALTHZ_SECONDS, how long a start of Dispatch (start, seed, reset) waits for its
+# /healthz (default 120): a database whose rows were written by SQL rather than by Dispatch holds
+# rows written before this release, which Dispatch's boot states before it listens, so at the
+# continuation cost run's 178,440 issues the boot takes longer than 120 s;
 # LOADTEST_ENVOY_RTT=<duration> starts Dispatch with ENVOY_URL through a latency proxy
 # (envoy_proxy) in front of the listener; LOADTEST_PG_BINDIR, a PostgreSQL bin directory (such as
 # /usr/lib/postgresql/18/bin, with pgvector and btree_gin in its share directory) that setup runs in
@@ -636,10 +640,11 @@ start_envoy_proxy() {
 
 # start_dispatch LOG [BINARY [DB [SECONDS]]]: BINARY (default $BIN/envoy-dispatch) on database DB
 # (default dispatch), through the latency proxy unless LOADTEST_PG_DIRECT=1, and with ENVOY_URL
-# through envoy_proxy when LOADTEST_ENVOY_RTT is set; waits up to SECONDS (default 120) for
+# through envoy_proxy when LOADTEST_ENVOY_RTT is set; waits up to SECONDS (default
+# LOADTEST_DISPATCH_HEALTHZ_SECONDS, else 120) for
 # /healthz to report ok and NATS.
 start_dispatch() {
-  local log=$1 binary=${2:-$BIN/envoy-dispatch} db=${3:-dispatch} healthz_seconds=${4:-120}
+  local log=$1 binary=${2:-$BIN/envoy-dispatch} db=${3:-dispatch} healthz_seconds=${4:-${LOADTEST_DISPATCH_HEALTHZ_SECONDS:-120}}
   [ -x "$binary" ] || die "no Dispatch binary at $binary; run stack.sh setup first"
   running dispatch && die "Dispatch is already running (pid $(pid_of dispatch)); stack.sh stop dispatch first"
   local direct=false rtt=${LOADTEST_ENVOY_RTT:-}

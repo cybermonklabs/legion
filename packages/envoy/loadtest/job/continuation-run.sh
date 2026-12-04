@@ -159,6 +159,10 @@ hex40='^[0-9a-f]{40}$'
 # A gs:// URI of one object: the bucket, then the object's path of one part or more; no spaces.
 gs_object='^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)+$'
 pg_bin=/usr/lib/postgresql/18/bin
+# How long each start of Dispatch waits for its /healthz (setup_stack): the boot of the reset's
+# copy of the 178,440-issue seed states the rows SQL wrote before it listens, [placeholder] 30 min
+# at most, since no run has timed it (negative-control-4's waited out stack.sh's 120 s).
+continuation_healthz=1800
 # The base of the built-server test's base server: this branch's base on the INFRA-7548 branch,
 # which declares no continuation (plan section 17's capture command pins it).
 base_commit=f7f505871338dfc9b4a39771776c6cbdf2920f12
@@ -181,16 +185,17 @@ render_mode() {
     cost | negative-control)
       # class: the on-demand class: the run cannot resume, and one rerun from scratch would cost
       # its whole run (references/sizing.md, "Which class").
-      # deadline: about 3 h 20 min at most: the builds (envoy-dispatch, the listener, loadgen,
+      # deadline: about 4 h at most: the builds (envoy-dispatch, the listener, loadgen,
       # nats-server; about 10 min in INFRA-7548's load runs); the seed of 178,440 issues by SQL with
-      # seed-finish's vacuum analyze, [measured] 4,372 s in run negative-control-1; for cost the base
-      # server's build and the built-server test (about 50 s once compiled in the issue pod); the
-      # reset's copy of the template; continuation-cost's waits for a quiet database, at most
-      # -quiet-wait (45 min) in all; the timed phases: 400 first pages, each writing up to 714 key
-      # rows, [measured] at up to about 1.8 s in negative-control-1, 400 later pages and two walks
-      # of up to 714 pages per list; and four windows of up to three tries, each up to a minute's
-      # wait for a pass and 22 s or more of settled readings. 4 h holds that, under the class's
-      # 43,200 s.
+      # seed-finish's vacuum analyze, [measured] 4,372 s in run negative-control-1 and 6,288 s in
+      # negative-control-4, whose events also keep issue_last_event; for cost the base server's
+      # build and the built-server test (about 50 s once compiled in the issue pod); the reset's copy
+      # of the template and the boot of Dispatch on it, at most continuation_healthz (30 min);
+      # continuation-cost's waits for a quiet database, at most -quiet-wait (45 min) in all; the
+      # timed phases: 400 first pages, each writing up to 714 key rows, [measured] at up to about
+      # 1.8 s in negative-control-1, 400 later pages and two walks of up to 714 pages per list; and
+      # four windows of up to three tries, each up to a minute's wait for a pass and 22 s or more
+      # of settled readings. 5 h holds that, under the class's 43,200 s.
       # cpu: a timed run, whose CPU request equals its limit (references/timing.md), as INFRA-7548's
       # load mode, whose 16 it takes: Postgres, NATS, the listener, Dispatch and loadgen share the
       # pod, and loadgen sends one request at a time. render also gives the pod template the label
@@ -198,7 +203,7 @@ render_mode() {
       # memory: [placeholder] INFRA-7548's load mode's 32 GiB: Postgres's 1 GB of shared buffers,
       # the seed's one transaction of 178,440 issues and their events, the page cache of the corpus
       # and of the continuation tables, and the Go builds.
-      class=default deadline=14400 cpu_request=16 cpu_limit=16 memory=32Gi
+      class=default deadline=18000 cpu_request=16 cpu_limit=16 memory=32Gi
       ;;
     copy)
       # class, cpu and memory: as cost, a timed run on the same builds; the database is the copy's.
@@ -724,10 +729,14 @@ run_sql_hook() {
 # setup_stack: stack.sh setup with the image's PostgreSQL 18 and Dispatch's GOMAXPROCS at the CPU
 # limit; envoy-dispatch at LOADTEST_DISPATCH_COMMIT, the head, for cost and copy, and from the
 # patched checkout for the negative control, whose build record must name the head and a dirty
-# tree. The build record goes to the bucket.
+# tree. The build record goes to the bucket. Every start of Dispatch waits up to
+# continuation_healthz seconds for its /healthz (LOADTEST_DISPATCH_HEALTHZ_SECONDS): the reset's
+# copy of the seed holds 178,440 issues that SQL wrote, whose rows Dispatch's boot states before it
+# listens, and that took longer than stack.sh's default of 120 s in run negative-control-4.
 setup_stack() {
   local built dirty want_dirty=false
   export LOADTEST_ROOT=$work/root LOADTEST_SRC=$src LOADTEST_PG_BINDIR=$pg_bin LOADTEST_GOMAXPROCS=$cpus
+  export LOADTEST_DISPATCH_HEALTHZ_SECONDS=$continuation_healthz
   unset LOADTEST_SERVER_CPUS LOADTEST_GENERATOR_CPUS LOADTEST_DISPATCH_ENV LOADTEST_ENVOY_RTT LOADTEST_DISPATCH_SRC LOADTEST_PG_DIRECT
   if [ "$mode" = negative-control ]; then
     unset LOADTEST_DISPATCH_COMMIT
