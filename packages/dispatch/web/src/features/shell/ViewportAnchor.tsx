@@ -2,6 +2,7 @@ import { Component, type ReactNode, type RefObject } from "react";
 
 import { CONTROL, controlIn } from "../../components/control-names";
 import { pressArmed, pressMadeIn, scrollToNearest } from "../../components/focus-place";
+import { definePeriod } from "../../lib/periods";
 import { moveTheBox, whereTheReaderIs } from "../doc/readers-place";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
 import { PANEL_ATTRIBUTE } from "./keymap";
@@ -225,7 +226,7 @@ const probeStepPx = 8;
  *  first scroll event in the frame after it, and a smooth scroll, a drag's or a touch's fling one
  *  event a frame until it stops, so the window spans a few slow frames; a key that scrolls
  *  nothing, as Shift does, leaves no act behind once it has passed. */
-const READER_SCROLL_MS = 500;
+const readerScroll = definePeriod("readerScroll", 500, { inertOnRealClock: false });
 
 /** What the reader does on the page that can scroll the box the host names: a turn of the wheel,
  *  a key (one that scrolls, or Tab, which brings the control it focuses into the view), and a
@@ -1109,13 +1110,13 @@ export class ViewportAnchor extends Component<
 
   /** True when a scroll of the box heard now is the reader's own: a press of theirs is down, or
    *  they turned the wheel, pressed a key or ended a press, or a scroll that act made was heard,
-   *  within the last `READER_SCROLL_MS`. Such a scroll keeps the act going, so a smooth scroll
+   *  within the last `readerScroll()`. Such a scroll keeps the act going, so a smooth scroll
    *  or a fling stays the reader's for as long as its events come. Anything else that scrolls
    *  the box is the page's: the browser's own anchoring, another script, a pull-back. */
   private readerScrolls(): boolean {
     const at = this.readerActedAt;
     const now = performance.now();
-    const reader = this.readerPressing || (at !== null && now - at <= READER_SCROLL_MS);
+    const reader = this.readerPressing || (at !== null && !readerScroll.exceeded(now - at));
     if (reader) this.readerActedAt = now;
     return reader;
   }

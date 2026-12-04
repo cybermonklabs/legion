@@ -1,10 +1,5 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-
-/** `packages/dispatch`, where the suite's own command runs, so the child reads whatever
- *  `bunfig.toml` that directory holds. */
-const PACKAGE_DIR = join(import.meta.dir, "..", "..", "..");
+import { packageDirectory, suiteArguments } from "./suite-arguments";
 
 // React's own text of each act message the fixtures draw. Kept away from the assertions, so the
 // source excerpt Bun prints when one fails holds no React text.
@@ -13,16 +8,6 @@ const NOT_WRAPPED = "not wrapped in act(";
 const WITHOUT_AWAIT = "You called act(async () => ...) without await";
 const OVERLAPPING = "overlapping act() calls";
 const SUSPENDED = "suspended inside an `act` scope";
-
-/** The `test:web` script's words after its leading `bun`: the preloads and flags of every run. */
-function suiteArguments(): string[] {
-  const manifest = JSON.parse(readFileSync(join(PACKAGE_DIR, "package.json"), "utf8")) as {
-    scripts: { "test:web": string };
-  };
-  const [runner, ...args] = manifest.scripts["test:web"].split(" ");
-  expect(runner).toBe("bun");
-  return args;
-}
 
 /** What a fixture's child left: its exit code and all it wrote to stderr. */
 interface ChildRun {
@@ -54,7 +39,7 @@ async function runFixture(fixture: string): Promise<ChildRun> {
   const child = Bun.spawn(
     [process.execPath, ...suiteArguments(), `./web/src/__tests__/${fixture}`],
     {
-      cwd: PACKAGE_DIR,
+      cwd: packageDirectory,
       env: { ...inherited, NO_COLOR: "1" },
       stderr: "pipe",
       stdout: "ignore",

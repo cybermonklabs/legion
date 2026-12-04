@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import type {
   AskThreadPage,
   AskThreadRow,
@@ -13,12 +13,15 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
+import { realClock } from "../../../__tests__/fake-clock";
 import { answerRequests } from "../../../__tests__/network";
+import { userOnFakeClock } from "../../../__tests__/user";
 import { api } from "../../../api/client";
 import { prependEventToLog } from "../../../api/event-feed";
 import { eventRefreshTargets } from "../../../api/event-refresh";
 import { refreshQueries } from "../../../api/query-refresh";
 import type { Actor, DispatchEvent, MyRepliesResponse, MyReplyRow } from "../../../api/types";
+import { setPeriodForTests } from "../../../lib/periods";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
@@ -407,6 +410,11 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
+beforeEach(() => {
+  // The thread tests do not read persisted drafts.
+  setPeriodForTests("keepDraft", 60_000);
+});
+
 describe("live updates (R14)", () => {
   test("the reader's own reply from a record of All's second page moves its row first with no mark, keeps the second page's rows, and is drawn in the open record", async () => {
     const drawn = drawAt(threadsAt());
@@ -587,8 +595,8 @@ describe("live updates (R14)", () => {
   });
 
   test("a thread between agents whose message lookup failed on the cold load of its address stays open, with no failed-read line, while a person's reply moves it from Agents into All", async () => {
-    // A failed read is asked again at once, so the message lookup stands failed past its retries
-    // with no wait.
+    jest.useFakeTimers();
+    // The message lookup exhausts its zero-delay retries on the fake clock.
     const client = signedInAsReader(
       new QueryClient({
         defaultOptions: {
@@ -610,7 +618,7 @@ describe("live updates (R14)", () => {
       })
     );
     const drawn = drawAt(threadsAt(AGENTS), client);
-    const user = userEvent.setup();
+    const user = userOnFakeClock();
     const main = () => document.querySelector<HTMLElement>("[data-thread-main]");
     const joined = Promise.withResolvers<void>();
     const reply: MessageThreadRow["message"] = {
@@ -675,6 +683,7 @@ describe("live updates (R14)", () => {
       watch?.disconnect();
       joined.resolve();
       drawn.done();
+      realClock();
     }
   });
 
@@ -784,7 +793,8 @@ describe("live updates (R14)", () => {
   });
 
   test("a refresh that fails on its second page keeps every row drawn and draws the failed-read line, whose Retry reads the pages again", async () => {
-    // A failed read is asked again at once, so the line is drawn with no wait.
+    jest.useFakeTimers();
+    // The failed read exhausts its zero-delay retries on the fake clock.
     const client = signedInAsReader(
       new QueryClient({
         defaultOptions: {
@@ -793,7 +803,7 @@ describe("live updates (R14)", () => {
       })
     );
     const drawn = drawAt(threadsAt(), client);
-    const user = userEvent.setup();
+    const user = userOnFakeClock();
     const reply = commentReply(QUIET, PLANNER, AGENT_REPLY, "A reply while the list is open.");
     const event = commentEvent(reply, []);
     let watch: RowWatch | undefined;
@@ -817,6 +827,7 @@ describe("live updates (R14)", () => {
     } finally {
       watch?.stop();
       drawn.done();
+      realClock();
     }
   });
 });

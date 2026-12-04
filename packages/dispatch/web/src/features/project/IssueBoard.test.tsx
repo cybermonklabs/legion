@@ -16,7 +16,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { installCountingStorage } from "../../__tests__/counting-storage";
-import { realClock, settle, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pick, pickNamed } from "../../__tests__/list-picks";
@@ -2140,16 +2140,19 @@ async function pressFor100ms(
   focus: HTMLElement | null,
   end: "pointercancel" | "pointerup"
 ): Promise<void> {
-  act(() => {
-    target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-    const focused = document.activeElement;
-    if (focus !== null) focus.focus();
-    else if (focused instanceof HTMLElement) focused.blur();
-  });
-  await act(() => Bun.sleep(100));
-  act(() => {
-    target.dispatchEvent(new PointerEvent(end, { bubbles: true }));
-    if (end === "pointerup" && target instanceof HTMLElement) target.click();
+  await onFakeClock(async () => {
+    act(() => {
+      target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      const focused = document.activeElement;
+      if (focus !== null) focus.focus();
+      else if (focused instanceof HTMLElement) focused.blur();
+    });
+    await tick(100);
+    act(() => {
+      target.dispatchEvent(new PointerEvent(end, { bubbles: true }));
+      if (end === "pointerup" && target instanceof HTMLElement) target.click();
+    });
+    await tick(0);
   });
 }
 

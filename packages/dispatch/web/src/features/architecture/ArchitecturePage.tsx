@@ -14,6 +14,7 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { addressPath } from "../../lib/page-address";
+import { definePeriod } from "../../lib/periods";
 import {
   badgeHigh,
   badgeLow,
@@ -56,6 +57,8 @@ import {
   indexComponents,
   sourceState,
 } from "./logic/architecture-model";
+
+const architectureStale = definePeriod("architectureStale", 15_000);
 
 const ROW_SELECTOR = "[data-component-row]";
 const rowFocusRing = `outline-none focus-visible:ring-2 ${focusVisibleRing}`;
@@ -116,7 +119,7 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
   const tree = useQuery({
     queryKey: ["architecture", project],
     queryFn: () => api.getArchitecture(project),
-    staleTime: 15_000,
+    staleTime: architectureStale(),
   });
   // A rejected model comes back 200 with the reason in last_error; either way the tree's source
   // line settles from the refetch. A refusal of the request itself is the shell's to show, with

@@ -11,6 +11,7 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { api, isAgentListRefilling } from "../../api/client";
 import type { Agent } from "../../api/types";
+import { definePeriod } from "../../lib/periods";
 
 /**
  * The agent registry (`GET /api/v1/agents`: the sessions the Envoy listener lists, as of
@@ -37,6 +38,8 @@ export type AgentState = "running" | "unresponsive" | "not-running" | "unknown";
 
 /** The poller's cadence while anything shows an agent. */
 export const AGENT_REGISTRY_POLL_MS = 15_000;
+const agentRegistryPoll = definePeriod("agentRegistryPoll", AGENT_REGISTRY_POLL_MS);
+const agentNamesStale = definePeriod("agentNamesStale", 10_000);
 
 declare global {
   interface Window {
@@ -51,7 +54,7 @@ declare global {
  *  positive one (`window.__dispatchAgentRegistryPollMs`). Read at each render of the poller. */
 export function agentRegistryPollMs(): number {
   const set = typeof window === "undefined" ? undefined : window.__dispatchAgentRegistryPollMs;
-  return typeof set === "number" && Number.isFinite(set) && set > 0 ? set : AGENT_REGISTRY_POLL_MS;
+  return typeof set === "number" && Number.isFinite(set) && set > 0 ? set : agentRegistryPoll();
 }
 
 /** The registry query every reader shares. */
@@ -59,7 +62,7 @@ export const agentsQuery = () =>
   queryOptions({
     queryKey: ["agents"],
     queryFn: () => api.listAgents(),
-    staleTime: 10_000,
+    staleTime: agentNamesStale(),
   });
 
 interface RegistryLookup {

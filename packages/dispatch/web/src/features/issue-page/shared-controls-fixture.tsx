@@ -1,3 +1,4 @@
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { act, type RenderResult } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -48,12 +49,8 @@ export function undraw(view: RenderResult): void {
 
 /** Lets every read a control started answer and every render after it land. */
 export async function settleReads(): Promise<void> {
-  for (let turn = 0; turn < 5; turn += 1) {
-    await act(async () => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 0);
-      await promise;
-    });
+  for (let step = 0; step < 5; step += 1) {
+    await act(turn);
   }
 }
 

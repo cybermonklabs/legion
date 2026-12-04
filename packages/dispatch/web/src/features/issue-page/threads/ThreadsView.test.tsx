@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, jest, test } from "bun:test";
 import type { CommentThreadPage } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
@@ -6,7 +6,10 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
+import { realClock } from "../../../__tests__/fake-clock";
 import { answerRequests } from "../../../__tests__/network";
+import { userOnFakeClock } from "../../../__tests__/user";
+import { setPeriodForTests } from "../../../lib/periods";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
@@ -36,6 +39,11 @@ const list = () => document.querySelector("[data-thread-list]");
 const record = () => document.querySelector("[data-thread-record]");
 const rows = () => document.querySelectorAll("[data-thread-row]");
 const backToList = () => screen.queryByRole("button", { name: THREADS_WORDS.back_to_list });
+
+beforeEach(() => {
+  // The thread tests do not read persisted drafts.
+  setPeriodForTests("keepDraft", 60_000);
+});
 
 describe("the widths (R2)", () => {
   test("at 1440 px the list and the opened record stand side by side", async () => {
@@ -156,6 +164,7 @@ describe("load, failure, an older build and empty", () => {
   });
 
   test("a route that fails draws the page's failed-read line with Retry, which reads that route again", async () => {
+    jest.useFakeTimers();
     const window = stubWindow(DESKTOP_WIDTH);
     let lost = true;
     let messageReads = 0;
@@ -183,13 +192,14 @@ describe("load, failure, an older build and empty", () => {
       ).toBeNull();
       const before = messageReads;
       lost = false;
-      await userEvent.setup().click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
+      await userOnFakeClock().click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
       await waitFor(() => expect(rows().length, "Retry drew no row").toBe(20));
       expect(messageReads, "Retry did not read the messages' page once more").toBe(before + 1);
       expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull();
     } finally {
       drawn.done();
       window.restore();
+      realClock();
     }
   });
 

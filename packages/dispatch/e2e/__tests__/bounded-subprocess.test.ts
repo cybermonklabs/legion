@@ -13,8 +13,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Subprocess } from "bun";
 import {
+  beforeDeadline,
   bounds,
   eventually,
   execPause,
@@ -26,7 +28,6 @@ import {
   ownUnknown,
   processTableYielding,
   procTreeAt,
-  rowLimit,
   runBounded,
   stopTree,
   stopTreeYielding,
@@ -34,6 +35,7 @@ import {
 } from "./bounded-subprocess";
 
 const boundedModule = fileURLToPath(new URL("./bounded-subprocess.ts", import.meta.url));
+const exitDirectory = temporaryDirectories("bounded-exit");
 
 /** Whether `path` exists: false only where it is missing (ENOENT), as `/proc` is on a machine that
  *  lists its processes with `ps`. Any other failure of the check, EACCES among them, throws, so a
@@ -97,16 +99,14 @@ function kill(pid: number, signal: NodeJS.Signals): void {
 test.skipIf(commandLines() === undefined)(
   "an interrupted `bun test --parallel` takes every bounded child its workers wait for with it",
   async () => {
-    // A number of seconds no other process on the machine sleeps for, so every process whose
-    // command line holds it is one of this row's: each `bash` and each `sleep`. It is this row's
-    // own limit, so a sleep that survives is still listed at every read the row makes.
-    const seconds = `${rowLimit("short", "short", "short") / 1000}.${randomInt(10_000_000, 100_000_000)}`;
+    // The sleep outlasts the command guard, and its random fraction identifies this row's processes.
+    const seconds = `120.${randomInt(10_000_000, 100_000_000)}`;
     const row =
       `import { test } from "bun:test";\n` +
-      `import { rowLimit, runBounded } from ${JSON.stringify(boundedModule)};\n` +
+      `import { runBounded } from ${JSON.stringify(boundedModule)};\n` +
       `test("waits for a bounded child that never ends by itself", async () => {\n` +
-      `  await runBounded({ argv: ["bash", "-c", "sleep ${seconds} & wait"], bound: "short", from: import.meta.url });\n` +
-      `}, rowLimit("short"));\n`;
+      `  await runBounded({ argv: ["bash", "-c", "sleep ${seconds} & wait"], bound: "harnessChild", from: import.meta.url });\n` +
+      `});\n`;
     const directory = mkdtempSync(join(tmpdir(), "bounded-subprocess-"));
     const log = join(directory, "runner.log");
     let runner: Subprocess | undefined;
@@ -117,46 +117,48 @@ test.skipIf(commandLines() === undefined)(
       // own, as the runner does when a terminal starts it, and that group is what SIGINT is sent to.
       // So an interrupt of the outer run reaches neither the runner nor its workers, and where it
       // ends this run before the `finally` below, they and their `bash` and `sleep` pairs run on
-      // until the inner rows' short bound kills each pair, about 60 s after it started, and the
-      // runner then exits by itself.
-      runner = Bun.spawn(["bun", "test", "--parallel=2", "./a.test.ts", "./b.test.ts"], {
-        cwd: directory,
-        detached: true,
-        stderr: Bun.file(log),
-        stdout: Bun.file(log),
-      });
+      // until the inner rows' harnessChild bound kills each pair and the runner exits.
+      runner = Bun.spawn(
+        ["bun", "test", "--parallel=2", "--timeout", "60000", "./a.test.ts", "./b.test.ts"],
+        {
+          cwd: directory,
+          detached: true,
+          stderr: Bun.file(log),
+          stdout: Bun.file(log),
+        }
+      );
       const runnerLog = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
       const sleeping = () =>
         holding(seconds).filter(([, line]) => line.startsWith("sleep ")).length === 2;
       const started = runner;
       const exited = () => started.exitCode !== null || started.signalCode !== null;
       expect(
-        await whether(sleeping, exited),
+        await whether(sleeping, exited, "harnessChild"),
         exited()
           ? `the runner exited before both sleeps started:\n${runnerLog()}`
-          : `both sleeps did not start inside the short bound of ${bounds.short} ms:\n${runnerLog()}`
+          : `both sleeps did not start inside ${bounds.harnessChild} ms:\n${runnerLog()}`
       ).toBe(true);
 
       kill(-runner.pid, "SIGINT");
       expect(
-        await whether(exited),
-        `the runner did not exit inside the short bound of ${bounds.short} ms after SIGINT:\n${runnerLog()}`
+        await whether(exited, "harnessChild"),
+        `the runner did not exit inside ${bounds.harnessChild} ms after SIGINT:\n${runnerLog()}`
       ).toBe(true);
       // A worker's `runBounded` writes its cost line to the runner's log when its child ends,
-      // with `bound passed` when the child's own short bound ended it. That bound ends about when
+      // with `bound passed` when the child's own bound ended it. That bound ends about when
       // the wait above does, so were SIGINT to reach no worker, the bound would kill the sleeps
       // and the runner would exit after it, inside that wait; the cost line says which ended them.
       expect(runnerLog(), "a bound, not SIGINT, ended a child").not.toContain("bound passed");
 
       // A killed process can take a moment to leave the process table; a survivor stays, since
       // its sleep outlasts every wait of this row.
-      await whether(() => holding(seconds).length === 0);
+      await whether(() => holding(seconds).length === 0, "harnessChild");
       const survivors = holding(seconds);
       for (const [pid] of survivors) kill(pid, "SIGKILL");
       expect(
         survivors.map(([pid, line]) => `${pid} ${line}`),
         "processes a bounded child started outlived the interrupted runner: still listed after " +
-          `the short bound of ${bounds.short} ms`
+          `${bounds.harnessChild} ms`
       ).toEqual([]);
     } finally {
       if (runner !== undefined && runner.exitCode === null && runner.signalCode === null) {
@@ -165,11 +167,7 @@ test.skipIf(commandLines() === undefined)(
       for (const [pid] of holding(seconds)) kill(pid, "SIGKILL");
       rmSync(directory, { force: true, recursive: true });
     }
-  },
-  // This row drives a `bun test --parallel` runner rather than waiting for a bounded child. Its
-  // three waits run one after another and the short bound ends each: both sleeps starting, the
-  // runner exiting after SIGINT, and every process holding the argument leaving the table.
-  rowLimit("short", "short", "short")
+  }
 );
 
 // The token match reads each process's environment under `/proc`. Where `/proc` is missing,
@@ -178,77 +176,138 @@ test.skipIf(commandLines() === undefined)(
 test.skipIf(!present("/proc/self/stat"))(
   "a bounded child that exits leaves no process it started behind",
   async () => {
-    // A number of seconds no other process on the machine sleeps for, so every process whose
-    // command line holds it is the `sleep` this row's child started. It is this row's own limit,
-    // so a sleep the sweep missed is still listed at every read the row makes.
-    const seconds = `${rowLimit("short", "short") / 1000}.${randomInt(10_000_000, 100_000_000)}`;
+    // The sleep outlasts the command guard, and its random fraction identifies this row's child.
+    const seconds = `120.${randomInt(10_000_000, 100_000_000)}`;
     // `setsid` takes the sleep out of this process's group and its output off the pipes, so the
     // child exits at once and only the token of its environment finds the sleep it left.
     await runBounded({
       argv: ["bash", "-c", `setsid sleep ${seconds} >/dev/null 2>&1 &`],
-      bound: "short",
+      bound: "harnessChild",
       from: import.meta.url,
     });
     // A killed process can take a moment to leave the process table; a survivor stays, since
     // its sleep outlasts every wait of this row.
-    await whether(() => holding(seconds).length === 0);
+    await whether(() => holding(seconds).length === 0, "harnessChild");
     const survivors = holding(seconds);
     for (const [pid] of survivors) kill(pid, "SIGKILL");
     expect(
       survivors.map(([pid, line]) => `${pid} ${line}`),
-      "processes a bounded child started outlived its normal end: still listed after the short " +
-        `bound of ${bounds.short} ms`
+      "processes a bounded child started outlived its normal end: still listed after " +
+        `${bounds.harnessChild} ms`
     ).toEqual([]);
-  },
-  // The bounded child, then the wait for what it left to leave the table, which the short bound
-  // ends.
-  rowLimit("short", "short")
+  }
+);
+
+test.skipIf(!present("/proc/self/stat"))(
+  "a process that exits while its bounded child runs kills what that child started before it ends",
+  async () => {
+    const seconds = `120.${randomInt(10_000_000, 100_000_000)}`;
+    const dir = exitDirectory();
+    let child: Subprocess | undefined;
+    try {
+      const script = join(dir, "exits.ts");
+      writeFileSync(
+        script,
+        `import { existsSync, readFileSync, watch } from "node:fs";
+import { runBounded } from ${JSON.stringify(boundedModule)};
+const started = Promise.withResolvers<void>();
+const watcher = watch(".", () => {
+  if (existsSync("started") && readFileSync("started", "utf8") === "started\\n") started.resolve();
+});
+void runBounded({
+  argv: ["bash", "-c", "setsid sleep ${seconds} >/dev/null 2>&1 & echo started > started; exec sleep ${seconds}"],
+  bound: "harnessChild",
+  from: import.meta.url,
+});
+await started.promise;
+watcher.close();
+process.exit(0);
+`
+      );
+      const env = { ...process.env };
+      delete env.DISPATCH_E2E_BOUNDED_TOKENS;
+      // The test runner must not own a bounded child that could clean up for the exit listener.
+      child = Bun.spawn([process.execPath, script], { cwd: dir, env, stderr: "inherit" });
+      expect(await beforeDeadline(child.exited, performance.now() + bounds.harnessChild)).toBe(0);
+      const cleared = await whether(() => holding(seconds).length === 0, "harnessChild");
+      expect(
+        cleared,
+        `processes still listed after the bounded child's parent exited:\n${holding(seconds)
+          .map(([pid, line]) => `${pid} ${line}`)
+          .join("\n")}`
+      ).toBe(true);
+    } finally {
+      if (child?.exitCode === null) {
+        child.kill("SIGKILL");
+        await child.exited;
+      }
+      for (const [pid] of holding(seconds)) kill(pid, "SIGKILL");
+    }
+  }
 );
 
 // A child that is still sleeping when its own bound passes must say what it had written and which
 // processes were live, rather than leave a later reader with only its command and elapsed time.
 // The markers are passed through the environment so a failure that prints them proves it read the
 // child's pipes; the password proves each reported line was masked before it reached the public log.
-test(
-  "a bounded child at its bound reports its last output and the processes it still runs",
-  async () => {
-    const marks = { stderr: `stderr-${randomUUID()}`, stdout: `stdout-${randomUUID()}` };
-    const password = `made-up-${randomUUID()}`;
-    const child = {
-      argv: [
-        "bash",
-        "-c",
-        `printf 'line %s\\n' {1..250}; printf '%s\\npassword=%s\\n' "$STDOUT_MARK" "$PASSWORD"; ` +
-          `printf '%s\\n' "$STDERR_MARK" >&2; exec sleep 120`,
-      ],
-      env: {
-        PASSWORD: password,
-        PATH: process.env.PATH ?? "",
-        STDERR_MARK: marks.stderr,
-        STDOUT_MARK: marks.stdout,
-      },
-      from: import.meta.url,
-    };
-    const failure = await runBounded({ ...child, bound: "stuckOnPurpose" }).then(
-      ({ code }) => `the child ended by itself, with exit ${code}`,
-      (error: unknown) => (error instanceof Error ? error.message : String(error))
-    );
+test("a bounded child at its bound reports its last output and the processes it still runs", async () => {
+  const marks = { stderr: `stderr-${randomUUID()}`, stdout: `stdout-${randomUUID()}` };
+  const password = `made-up-${randomUUID()}`;
+  const child = {
+    argv: [
+      "bash",
+      "-c",
+      `printf 'line %s\\n' {1..250}; printf '%s\\npassword=%s\\n' "$STDOUT_MARK" "$PASSWORD"; ` +
+        `printf '%s\\n' "$STDERR_MARK" >&2; exec sleep 120`,
+    ],
+    env: {
+      PASSWORD: password,
+      PATH: process.env.PATH ?? "",
+      STDERR_MARK: marks.stderr,
+      STDOUT_MARK: marks.stdout,
+    },
+    from: import.meta.url,
+  };
+  const failure = await runBounded({ ...child, bound: "stuckOnPurpose" }).then(
+    ({ code }) => `the child ended by itself, with exit ${code}`,
+    (error: unknown) => (error instanceof Error ? error.message : String(error))
+  );
 
-    expect(failure, "the timeout did not name the child").toStartWith(
-      `the bounded child ${named(child)} did not end inside the stuckOnPurpose bound of `
-    );
-    expect(failure, "the timeout lacks the stdout marker").toContain(marks.stdout);
-    expect(failure, "the timeout lacks the stderr marker").toContain(marks.stderr);
-    expect(failure, "the timeout printed the child's password").not.toContain(password);
-    expect(failure, "the timeout printed output older than its last lines").not.toContain(
-      "line 1\n"
-    );
-    expect(failure, "the timeout names no process still running").toMatch(
-      /still running when its bound passed:\n {2}pid=\d+ ppid=\d+ name=/
-    );
-  },
-  rowLimit("stuckOnPurpose")
-);
+  expect(failure, "the timeout did not name the child").toStartWith(
+    `the bounded child ${named(child)} did not end inside the stuckOnPurpose bound of `
+  );
+  expect(failure, "the timeout lacks the stdout marker").toContain(marks.stdout);
+  expect(failure, "the timeout lacks the stderr marker").toContain(marks.stderr);
+  expect(failure, "the timeout printed the child's password").not.toContain(password);
+  expect(failure, "the timeout printed output older than its last lines").not.toContain("line 1\n");
+  expect(failure, "the timeout names no process still running").toMatch(
+    /still running when its bound passed:\n {2}pid=\d+ ppid=\d+ name=/
+  );
+});
+
+test("every bound a STAYS row may name is below 55 s", () => {
+  // Acceptance and repeat drivers have their own guards; their bounds are listed in the header.
+  const driverBounds = [
+    "short",
+    "edgeRun",
+    "codexRun",
+    "stoppedLeg",
+    "publicRun",
+    "publicT5Diagnostic",
+  ];
+  for (const [name, ms] of Object.entries(bounds)) {
+    if (!driverBounds.includes(name)) expect(ms, name).toBeLessThan(55_000);
+  }
+});
+
+test("a stalled harnessChild child fails at its own bound, naming the child, before the command's guard", async () => {
+  const child = { argv: ["sleep", "120"], from: import.meta.url };
+  const started = performance.now();
+  await expect(runBounded({ ...child, bound: "harnessChild" })).rejects.toThrow(
+    `the bounded child ${named(child)} did not end inside the harnessChild bound of ${bounds.harnessChild} ms`
+  );
+  expect(performance.now() - started).toBeWithin(bounds.harnessChild - 100, 60_000);
+});
 
 /** The pid, start and token of the child of every scripted kill below. A table lists its pid
  *  only in the rows about that pid, and lists this process only in the row about this process,
@@ -586,18 +645,10 @@ test("a kill never signals this process, even where its table reads it as one of
   expect(await scriptedKill([[self, init, sibling]])).toEqual(["read"]);
 });
 
-test("a kill with its own signal and pause sends SIGKILL through process.kill and waits execPause", async () => {
-  // Every scripted row above hands each kill a stand-in `signal` and `pause`, so none of them
-  // reaches the defaults, which call `process.kill`, and `Bun.sleepSync` in `stopTree` and
-  // `Bun.sleep` in `stopTreeYielding`. The setsid row above reaches the yielding kill's through
-  // `runBounded`, but its `sleep` dies of SIGTERM as of SIGKILL. This row hands each kill `read`
-  // and `procfs` alone, and stands in for those three globals while the kills run, each recording
-  // every argument it is given. Its table is that of the first scripted row: a process started
-  // since the child, unknown at read 1 and carrying the child's token at read 2, here between an
-  // unknown process older than the child and a process of the sibling. Every pid its table lists
-  // is above 2 ** 22, Linux's `PID_MAX_LIMIT` and the most `/proc/sys/kernel/pid_max` can hold,
-  // so no process holds one, and a stand-in that failed to take its global's place would signal
-  // nothing real.
+test("both kills send SIGKILL through process.kill and only the yielding kill waits for an execPause tick", async () => {
+  // The scripted rows above pass their own signal and pause. This row uses the defaults
+  // with a process that first reads unknown and then carries the child's token. The pids
+  // are above Linux's PID_MAX_LIMIT, so a missed stand-in cannot signal any real process.
   const pid = 2 ** 30 + 2;
   const older: Listed = {
     pid: 2 ** 30 + 1,
@@ -617,15 +668,15 @@ test("a kill with its own signal and pause sends SIGKILL through process.kill an
     [older, execing, ofSibling],
     [older, loaded, ofSibling],
   ];
-  // What one kill did through its child and the three globals, and the child and the read it is
-  // handed.
+  // What one kill did through its child, its process table read, and the default collaborators.
   const records = () => {
     const did = {
       childKills: [] as unknown[][],
       reads: [] as unknown[][],
       kills: [] as unknown[][],
       sleepSyncs: [] as unknown[][],
-      sleeps: [] as unknown[][],
+      intervals: [] as number[],
+      clearedIntervals: [] as Timer[],
     };
     const run = {
       child: {
@@ -649,7 +700,9 @@ test("a kill with its own signal and pause sends SIGKILL through process.kill an
   const turning = records();
   const realKill = process.kill;
   const realSleepSync = Bun.sleepSync;
-  const realSleep = Bun.sleep;
+  const realSetInterval = globalThis.setInterval;
+  const realClearInterval = globalThis.clearInterval;
+  const armed: Timer[] = [];
   // The kill that runs now records into its own `did`.
   let current = once.did;
   try {
@@ -661,27 +714,37 @@ test("a kill with its own signal and pause sends SIGKILL through process.kill an
     });
     Object.assign(Bun, {
       sleepSync: (...args: unknown[]) => current.sleepSyncs.push(args),
-      sleep: (...args: unknown[]) => {
-        current.sleeps.push(args);
-        return Promise.resolve();
+    });
+    Object.assign(globalThis, {
+      setInterval(callback: () => void, interval: number) {
+        current.intervals.push(interval);
+        const timer = realSetInterval(callback, interval);
+        armed.push(timer);
+        return timer;
+      },
+      clearInterval(timer: Timer) {
+        current.clearedIntervals.push(timer);
+        realClearInterval(timer);
       },
     });
     expect(process.kill, "process.kill is not the stand-in").not.toBe(realKill);
     expect(Bun.sleepSync, "Bun.sleepSync is not the stand-in").not.toBe(realSleepSync);
-    expect(Bun.sleep, "Bun.sleep is not the stand-in").not.toBe(realSleep);
+    expect(globalThis.setInterval).not.toBe(realSetInterval);
     stopTree(once.run, { procfs: true, read: once.read });
     current = turning.did;
     await stopTreeYielding(turning.run, { procfs: true, read: turning.read });
   } finally {
     Object.assign(process, { kill: realKill });
-    Object.assign(Bun, { sleepSync: realSleepSync, sleep: realSleep });
+    Object.assign(Bun, { sleepSync: realSleepSync });
+    Object.assign(globalThis, { setInterval: realSetInterval, clearInterval: realClearInterval });
+    for (const timer of armed) realClearInterval(timer);
   }
-  const each = { childKills: [], reads: [[], [], []], kills: [[pid, "SIGKILL"]] };
-  expect(once.did, "stopTree").toEqual({ ...each, sleepSyncs: [[execPause]], sleeps: [] });
+  const each = { childKills: [], reads: [[], [], []], kills: [[pid, "SIGKILL"]], sleepSyncs: [] };
+  expect(once.did, "stopTree").toEqual({ ...each, intervals: [], clearedIntervals: [] });
   expect(turning.did, "stopTreeYielding").toEqual({
     ...each,
-    sleepSyncs: [],
-    sleeps: [[execPause]],
+    intervals: [execPause],
+    clearedIntervals: [armed[0]],
   });
 });
 
@@ -736,7 +799,7 @@ test.skipIf(!present("/proc/self/stat"))(
       });
       expect(Bun.file, "Bun.file is not the stand-in").not.toBe(realFile);
       before = procStarts();
-      await runBounded({ argv: ["true"], bound: "short", from: import.meta.url });
+      await runBounded({ argv: ["true"], bound: "harnessChild", from: import.meta.url });
     } finally {
       Object.assign(Bun, { file: realFile });
     }
@@ -754,8 +817,7 @@ test.skipIf(!present("/proc/self/stat"))(
         `${throughout.length} such processes (${before.size} listed before the child, ` +
         `${after.size} after its kill, ${asked.size} files under /proc read through Bun.file)`
     ).toEqual([]);
-  },
-  rowLimit("short")
+  }
 );
 
 /** The pid, parent and start time of the process the rows of `listedOf` below read. */
@@ -905,14 +967,18 @@ test.skipIf(!userScopes)(
     // a scope of its own, carrying no token. A number of seconds no other process sleeps for, so
     // the row finds it by its command line. It is this row's to stop, and outlives every wait of
     // the row.
-    const seconds = `${rowLimit("short", "short") / 1000}.${randomInt(10_000_000, 100_000_000)}`;
+    const seconds = `120.${randomInt(10_000_000, 100_000_000)}`;
     const stranger = Bun.spawn(
       ["systemd-run", "--user", "--scope", "--quiet", "env", "-i", "sleep", seconds],
       { detached: true, stderr: "ignore", stdout: "ignore" }
     );
     try {
       const listed = () => holding(seconds).find(([, line]) => line.startsWith("sleep "));
-      await eventually("the other cgroup's sleep, listed", () => listed() !== undefined);
+      await eventually(
+        "the other cgroup's sleep, listed",
+        () => listed() !== undefined,
+        "harnessChild"
+      );
       const [pid] = listed() ?? [0];
       expect(readFileSync(`/proc/${pid}/environ`, "utf8"), "its environment").toBe("");
       expect(readFileSync(`/proc/${pid}/cgroup`, "utf8"), "its cgroup").not.toBe(
@@ -932,79 +998,74 @@ test.skipIf(!userScopes)(
     } finally {
       kill(-stranger.pid, "SIGKILL");
     }
-  },
-  rowLimit("short", "short")
+  }
 );
 
 // A read of one `/proc/<pid>/environ` can take seconds by itself on a machine of many processes,
 // and the kill reads every process's. This row lays out a `/proc` of its own whose one process's
 // `environ` is a named pipe, which a read waits on until a writer opens it and closes it. The
 // writer, a bounded child, waits for a file that this row's timer, due 50 ms after the read
-// begins, writes, and opens the pipe once the file is there, or after 10 s without it. So where
+// begins, writes, and opens the pipe once the file is there, or after 5 s without it. So where
 // the read holds no timer of this process, the timer fires and the read ends after it; a read
-// that held the loop, as a synchronous one does, ends after the writer's 10 s with the timer not
+// that held the loop, as a synchronous one does, ends after the writer's 5 s with the timer not
 // yet fired. The table it reads is held too: the process, whose environment read empty, in this
 // tree's cgroup, so unknown.
-test(
-  "a kill's read of the process table holds no timer of this process while a read of /proc waits",
-  async () => {
-    const root = mkdtempSync(join(tmpdir(), "bounded-proc-"));
+test("a kill's read of the process table holds no timer of this process while a read of /proc waits", async () => {
+  const root = mkdtempSync(join(tmpdir(), "bounded-proc-"));
+  try {
+    const own = "0::/user.slice/user-1000.slice/app.slice/run-u1.scope\n";
+    mkdirSync(join(root, "self"));
+    writeFileSync(join(root, "self", "cgroup"), own);
+    const entry = join(root, String(readProcess.pid));
+    mkdirSync(entry);
+    writeFileSync(join(entry, "stat"), statText());
+    writeFileSync(join(entry, "cgroup"), own);
+    const environ = join(entry, "environ");
+    const go = join(root, "go");
+    await runBounded({ argv: ["mkfifo", environ], bound: "harnessChild", from: import.meta.url });
+    const writing = runBounded({
+      argv: [
+        "sh",
+        "-c",
+        'i=0; while [ ! -e "$1" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done; : > "$2"',
+        "writer",
+        go,
+        environ,
+      ],
+      bound: "harnessChild",
+      from: import.meta.url,
+    });
+    const started = performance.now();
+    let firedAt = Number.POSITIVE_INFINITY;
+    // A real timer, not a fake clock: what the row holds is whether this process's event loop
+    // runs a timer while a read of the table waits, which only the loop itself can answer.
+    const timer = setTimeout(() => {
+      firedAt = performance.now() - started;
+      writeFileSync(go, "");
+    }, 50);
+    // The writer's exit, or what its wait threw.
+    let wrote: unknown;
     try {
-      const own = "0::/user.slice/user-1000.slice/app.slice/run-u1.scope\n";
-      mkdirSync(join(root, "self"));
-      writeFileSync(join(root, "self", "cgroup"), own);
-      const entry = join(root, String(readProcess.pid));
-      mkdirSync(entry);
-      writeFileSync(join(entry, "stat"), statText());
-      writeFileSync(join(entry, "cgroup"), own);
-      const environ = join(entry, "environ");
-      const go = join(root, "go");
-      await runBounded({ argv: ["mkfifo", environ], bound: "short", from: import.meta.url });
-      const writing = runBounded({
-        argv: [
-          "sh",
-          "-c",
-          'i=0; while [ ! -e "$1" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i + 1)); done; : > "$2"',
-          "writer",
-          go,
-          environ,
-        ],
-        bound: "short",
-        from: import.meta.url,
-      });
-      const started = performance.now();
-      let firedAt = Number.POSITIVE_INFINITY;
-      // A real timer, not a fake clock: what the row holds is whether this process's event loop
-      // runs a timer while a read of the table waits, which only the loop itself can answer.
-      const timer = setTimeout(() => {
-        firedAt = performance.now() - started;
-        writeFileSync(go, "");
-      }, 50);
-      // The writer's exit, or what its wait threw.
-      let wrote: unknown;
-      try {
-        const table = await processTableYielding(procTreeAt(root));
-        const endedAt = performance.now() - started;
-        expect(table, "the table").toEqual([{ ...readProcess, tokens: [], unknown: true }]);
-        expect(
-          firedAt,
-          `ms to the timer due at 50 ms, against the read's end at ${Math.round(endedAt)} ms`
-        ).toBeLessThan(endedAt);
-      } finally {
-        clearTimeout(timer);
-        writeFileSync(go, "");
-        wrote = await writing.then(
-          ({ code }) => code,
-          (error: unknown) => error
-        );
-      }
-      expect(wrote, "the writer's exit").toBe(0);
+      const table = await processTableYielding(procTreeAt(root));
+      const endedAt = performance.now() - started;
+      expect(table, "the table").toEqual([{ ...readProcess, tokens: [], unknown: true }]);
+      expect(
+        firedAt,
+        `ms to the timer due at 50 ms, against the read's end at ${Math.round(endedAt)} ms`
+      ).toBeLessThan(endedAt);
     } finally {
-      rmSync(root, { force: true, recursive: true });
+      clearTimeout(timer);
+      writeFileSync(go, "");
+      wrote = await writing.then(
+        ({ code }) => code,
+        (error: unknown) => error
+      );
     }
-  },
-  rowLimit("short", "short", "short")
-);
+    expect(wrote, "the writer's exit").toBe(0);
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
 
 test("the table lists a zombie whose environment reads empty as not unknown", () => {
   expect(listedOf(readProcess.pid, statText({ state: "Z" }), "")).toEqual({
@@ -1112,31 +1173,27 @@ test("a kill's walk by parent pid ends where its table lists two processes as ea
 // 300,000 children end far inside the row's limit when the lists grow in place, and take minutes
 // when they are copied. `stopTree` walks in one synchronous pass, so the row clock fires only after
 // the first kill has ended.
-test(
-  "a kill's walk by parent pid takes a parent's many children without copying its list for each",
-  async () => {
-    // The child's own process, which carries its token, and 300,000 kernel threads of pid 2, which
-    // carry none. Every thread's pid is above 2 ** 22, Linux's `PID_MAX_LIMIT`, so no process holds
-    // one.
-    const own: Listed = {
-      pid: process.pid + 2,
-      ppid: 1,
-      start: scriptedChild.start + 1,
-      tokens: [scriptedChild.token],
-      unknown: false,
-    };
-    const threads = Array.from(
-      { length: 300_000 },
-      (_, at): Listed => ({ pid: 2 ** 23 + at, ppid: 2, start: 2, tokens: [], unknown: false })
-    );
-    expect(await scriptedKill([[init, own, sibling, ...threads]])).toEqual([
-      "read",
-      `signal ${own.pid}`,
-      "read",
-    ]);
-  },
-  rowLimit("short")
-);
+test("a kill's walk by parent pid takes a parent's many children without copying its list for each", async () => {
+  // The child's own process, which carries its token, and 300,000 kernel threads of pid 2, which
+  // carry none. Every thread's pid is above 2 ** 22, Linux's `PID_MAX_LIMIT`, so no process holds
+  // one.
+  const own: Listed = {
+    pid: process.pid + 2,
+    ppid: 1,
+    start: scriptedChild.start + 1,
+    tokens: [scriptedChild.token],
+    unknown: false,
+  };
+  const threads = Array.from(
+    { length: 300_000 },
+    (_, at): Listed => ({ pid: 2 ** 23 + at, ppid: 2, start: 2, tokens: [], unknown: false })
+  );
+  expect(await scriptedKill([[init, own, sibling, ...threads]])).toEqual([
+    "read",
+    `signal ${own.pid}`,
+    "read",
+  ]);
+});
 
 test("a child's name hides each password libpq reads and keeps the rest", () => {
   // Each URL that carries a password is built from its parts, as replace-blocks-guard.test.ts

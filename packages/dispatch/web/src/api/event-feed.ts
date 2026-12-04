@@ -8,6 +8,7 @@ import {
   markPendingAskThreadsOnIssue,
 } from "../features/inbox/ask-thread-freshness";
 
+import { definePeriod } from "../lib/periods";
 import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
 import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./event-refresh";
@@ -69,6 +70,7 @@ export function prependEventToLog(queryClient: QueryClient, event: DispatchEvent
 // the refresh scheduler (`api/query-refresh.ts`) as one batch, 100ms after the first event of the
 // burst - later events join the pending batch but do not extend the window.
 export const BATCH_WINDOW_MS = 100;
+const eventBatchWindow = definePeriod("eventBatchWindow", BATCH_WINDOW_MS);
 
 // Only an incomplete replay refreshes the whole cache, including backlink reads but not GitHub's
 // own answers (`query-refresh.ts`). Repeated gaps share one leading/trailing throttle so a rolling
@@ -77,6 +79,7 @@ export const BATCH_WINDOW_MS = 100;
 // Exported for the one test that deliberately runs at the production window rather than an
 // injected one, so it reads the real number instead of keeping a copy that drifts.
 export const WHOLE_CACHE_REFRESH_MS = 5_000;
+const wholeCacheRefresh = definePeriod("wholeCacheRefresh", WHOLE_CACHE_REFRESH_MS);
 
 /**
  * An ask event that arrives while the Inbox is fetching, for a thread the cache does not hold
@@ -138,15 +141,9 @@ function eventPosition(id: string): bigint | null {
 
 /**
  * Keeps the query cache current from the workspace's event feed, one subscription on the page's
- * live socket (`api/live-socket.ts`). `wholeCacheRefreshMs` overrides the whole-cache refresh
- * throttle; the only callers that set it are tests that would otherwise have to wait out the real
- * 5 s window. Production calls this with no argument.
+ * live socket (`api/live-socket.ts`).
  */
-export function useEventFeed({
-  wholeCacheRefreshMs = WHOLE_CACHE_REFRESH_MS,
-}: {
-  wholeCacheRefreshMs?: number;
-} = {}): void {
+export function useEventFeed(): void {
   const queryClient = useQueryClient();
 
   useEffect(() => {
@@ -182,7 +179,7 @@ export function useEventFeed({
         pendingAll = false;
         pending = [];
         refreshQueries(queryClient, targets);
-      }, BATCH_WINDOW_MS);
+      }, eventBatchWindow());
     };
 
     /**
@@ -200,7 +197,7 @@ export function useEventFeed({
       // the runtime from warning about it.
       const remaining = Math.max(
         0,
-        wholeCacheRefreshMs - (performance.now() - lastWholeCacheRefresh)
+        wholeCacheRefresh() - (performance.now() - lastWholeCacheRefresh)
       );
       wholeCacheTrailing = window.setTimeout(() => {
         wholeCacheTrailing = undefined;
@@ -302,5 +299,5 @@ export function useEventFeed({
       window.clearTimeout(wholeCacheTrailing);
       pending = [];
     };
-  }, [queryClient, wholeCacheRefreshMs]);
+  }, [queryClient]);
 }

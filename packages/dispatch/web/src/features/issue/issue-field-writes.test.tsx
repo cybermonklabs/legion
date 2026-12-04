@@ -41,10 +41,11 @@ import type {
   Project,
   UpdateIssueInput,
 } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { useBoardMoves } from "../project/board-moves";
 import { MAX_BACKOFF_MS, SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { KEPT_SEND_RESUME_MS, resetWriteStorage } from "../writes/write-storage";
+import { resetWriteStorage } from "../writes/write-storage";
 import { plainWrite, type Writes, writesOf } from "../writes/write-store";
 import { AssigneeControl } from "./AssigneeControl";
 import { pickLabel } from "./issue-field-writes";
@@ -935,6 +936,9 @@ function keptWrites(): [string, string][] {
     .map((name) => [name, storage.getItem(name) ?? ""]);
 }
 
+const resumeWindowMs = 5_000;
+const pressedBeforeResumeWindowMs = resumeWindowMs + 1_000;
+
 /** Makes each of `picks`, a priority, in a page whose first save never answers, and reloads: the
  *  page that made them goes (its kept writes with it), and the next one finds what the tab kept,
  *  as pressed `pressedAgo` before the reload, and takes it up signed in as the same person. */
@@ -954,11 +958,12 @@ async function pickAndReload(picks: readonly string[], pressedAgo: number) {
     window.sessionStorage.setItem(name, JSON.stringify({ ...write, pressedAt }));
   }
   const after = signedInHolding();
+  setPeriodForTests("keptSendResume", resumeWindowMs);
   writesOf(after).resume("alice");
   return after;
 }
 
-test("picks kept across a reload are sent again within five minutes, in the order they were made, and show from the first answer after it", async () => {
+test("picks kept across a reload within the resume window are sent again in the order they were made, and show from the first answer after it", async () => {
   const resent = Promise.withResolvers<void>();
   const patchIssue = answerIssuePatches()
     .mockImplementationOnce(() => Promise.withResolvers<Issue>().promise)
@@ -986,13 +991,13 @@ test("picks kept across a reload are sent again within five minutes, in the orde
   }
 });
 
-test("picks kept across a reload for more than five minutes are not sent again, and show with Retry and Discard", async () => {
+test("picks kept across a reload past the resume window are not sent again, and show with Retry and Discard", async () => {
   const patchIssue = answerIssuePatches()
     .mockImplementationOnce(() => Promise.withResolvers<Issue>().promise)
     .mockImplementation(stores);
   let indicator: RenderResult | undefined;
   try {
-    const after = await pickAndReload(["0", "3"], KEPT_SEND_RESUME_MS + 1_000);
+    const after = await pickAndReload(["0", "3"], pressedBeforeResumeWindowMs);
     indicator = renderIn(after, <PendingWritesIndicator />);
     const shown = await screen.findByTestId("pending-writes");
     expect(shown).toHaveTextContent("CORE-1 set to P0");
@@ -1081,8 +1086,8 @@ function pendingRow(label: string) {
   return within(row);
 }
 
-// R3: a pick puts a value back only if the page showed it. A pick a reload kept for more than
-// five minutes stands refused in the Pending changes list and never joined its line, so nothing
+// R3: a pick puts a value back only if the page showed it. A pick a reload kept past the resume
+// window stands refused in the Pending changes list and never joined its line, so nothing
 // showed it. A later pick of P2 lands, and another person's P0 is read. The reader then discards
 // the kept pick: the page keeps P0, Dispatch's newest answer, and reads nothing again.
 test("a pick a reload kept refused, which the page never showed, puts nothing back when it is discarded: the page keeps Dispatch's newest answer", async () => {
@@ -1091,7 +1096,7 @@ test("a pick a reload kept refused, which the page never showed, puts nothing ba
     .mockImplementation(stores);
   let view: RenderResult | undefined;
   try {
-    const after = await pickAndReload(["3"], KEPT_SEND_RESUME_MS + 1_000);
+    const after = await pickAndReload(["3"], pressedBeforeResumeWindowMs);
     const reads = dispatchReads();
     view = renderIn(
       after,
@@ -1149,7 +1154,7 @@ test("a pick a reload kept, retried and refused again, puts nothing back a secon
     .mockImplementationOnce(() => again.promise);
   let view: RenderResult | undefined;
   try {
-    const after = await pickAndReload(["3"], KEPT_SEND_RESUME_MS + 1_000);
+    const after = await pickAndReload(["3"], pressedBeforeResumeWindowMs);
     const reads = dispatchReads();
     view = renderIn(
       after,
@@ -1215,7 +1220,7 @@ test("a refusal reported with no Retry ends once a kept pick the reader retried 
     .mockImplementationOnce(() => retried.promise);
   let view: RenderResult | undefined;
   try {
-    const after = await pickAndReload(["3"], KEPT_SEND_RESUME_MS + 1_000);
+    const after = await pickAndReload(["3"], pressedBeforeResumeWindowMs);
     const reads = dispatchReads();
     view = renderIn(
       after,
@@ -2862,6 +2867,7 @@ test("a due-date pick kept across a reload is sent again", async () => {
     resetWriteStorage();
     for (const [name, value] of kept) window.sessionStorage.setItem(name, value);
     const after = signedInHolding();
+    setPeriodForTests("keptSendResume", resumeWindowMs);
     writesOf(after).resume("alice");
     // The first read of the issue after the reload, composed before Dispatch had the pick, has it
     // laid over it.
@@ -4219,7 +4225,8 @@ test("a refused pick puts back the priority a read's retry answered, not the old
       <CachedPriority reads={refusedOnce} />
     </>
   );
-  const user = userEvent.setup();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   const seen: string[] = [];
   const see = (step: string) => {
     const { detail, inbox, list } = shownPriorities();
@@ -4281,6 +4288,7 @@ test("a refused pick puts back the priority a read's retry answered, not the old
     focusManager.setFocused(undefined);
     view.unmount();
     patchIssue.mockRestore();
+    realClock();
   }
 });
 
@@ -4336,7 +4344,8 @@ test("a refused pick puts back the priority a retried read of the open issues an
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     ),
   });
-  const user = userEvent.setup();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   const seen: string[] = [];
   const see = (step: string) => {
     const open = screen.getByTestId("open-priority").textContent;
@@ -4418,6 +4427,7 @@ test("a refused pick puts back the priority a retried read of the open issues an
   } finally {
     focusManager.setFocused(undefined);
     board.unmount();
+    realClock();
     view.unmount();
     listIssues.mockRestore();
     patchIssue.mockRestore();

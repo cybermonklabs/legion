@@ -15,7 +15,7 @@
  *
  * `draft-matrix.thread-item.coverage.ts` ties the census to these cells and its numbered reasons.
  */
-import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -30,6 +30,7 @@ import {
   HELD,
   type Held,
   heldIn,
+  holdDraftPeriods,
   newQueryClient,
   REFUSAL,
   REFUSED_NOTE,
@@ -114,6 +115,8 @@ afterEach(() => {
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+beforeEach(holdDraftPeriods);
 
 function serveThreads(beforeRead?: () => Promise<void> | undefined): void {
   spies.push(

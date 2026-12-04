@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { jump } from "../../__tests__/fake-clock";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { expectSameElements } from "../../__tests__/same-elements";
+import { setPeriodForTests } from "../../lib/periods";
 import { useDwell } from "./useDwell";
 
 afterEach(() => {
@@ -26,7 +27,9 @@ function Watched({
   );
 }
 
-test("an element three-quarters on screen for a second dwells, once", () => {
+test("an element three-quarters on screen dwells after the injected period, once", async () => {
+  const dwellMs = 237;
+  setPeriodForTests("dwell", dwellMs);
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
   const dwelled: Element[] = [];
@@ -35,17 +38,14 @@ test("an element three-quarters on screen for a second dwells, once", () => {
     const element = view.getByTestId("watched");
     expect(screen.observed()).toContain(element);
     act(() => screen.show(element));
-    act(() => {
-      jest.advanceTimersByTime(999);
+    await act(async () => {
+      jest.advanceTimersByTime(dwellMs - 1);
     });
     expect(dwelled).toEqual([]);
-    act(() => {
+    await act(async () => {
       jest.advanceTimersByTime(1);
     });
-    // onDwell runs from a resolved promise, after the timer fires.
-    return Promise.resolve().then(() => {
-      expectSameElements(dwelled, [element]);
-    });
+    expectSameElements(dwelled, [element]);
   } finally {
     view.unmount();
     screen.restore();

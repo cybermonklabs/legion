@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { realClock } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -672,7 +672,6 @@ function actionFailureShown(): { message: string; retryable: boolean } | null {
 // the API shows its reason and can be retried; a failure with no answer keeps the generic line. A
 // 5xx is no answer at all: the action is tried again under its key, and nothing shows as failed.
 test("a failed action carries the API's reason, and a refusal of what it writes offers no retry", async () => {
-  const user = userEvent.setup();
   for (const { error, want } of [
     {
       error: new ApiError(400, {
@@ -720,8 +719,10 @@ test("a failed action carries the API's reason, and a refusal of what it writes 
     const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(error);
     const { listComments, unmount } = renderActionButtons();
     try {
-      await user.click(screen.getByRole("button", { name: "Accept A" }));
-      await waitFor(() => expect(actionFailureShown()).toEqual(want));
+      await onFakeClock(async () => {
+        await userOnFakeClock().click(screen.getByRole("button", { name: "Accept A" }));
+        await waitFor(() => expect(actionFailureShown()).toEqual(want));
+      });
     } finally {
       unmount();
       acceptComment.mockRestore();
@@ -736,8 +737,10 @@ test("a failed action carries the API's reason, and a refusal of what it writes 
     .mockResolvedValueOnce({} as never);
   const { listComments, unmount } = renderActionButtons();
   try {
-    await user.click(screen.getByRole("button", { name: "Accept A" }));
-    await waitFor(() => expect(acceptComment).toHaveBeenCalledTimes(2));
+    await onFakeClock(async () => {
+      await userOnFakeClock().click(screen.getByRole("button", { name: "Accept A" }));
+      await waitFor(() => expect(acceptComment).toHaveBeenCalledTimes(2));
+    });
     expect(actionFailureShown()).toBeNull();
     const [first, again] = acceptComment.mock.calls.map(([, bounds]) => bounds.key);
     expect(again).toBe(first);

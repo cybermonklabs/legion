@@ -1,9 +1,10 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 
+import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import type { Agent, TmuxPlace } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import {
   chosenWindowId,
-  DRAWING_STALE_AFTER_MS,
   type MachineGrouping,
   type MachinePane,
   machineDrawingAge,
@@ -215,11 +216,13 @@ test("a window whose every session dropped its layout carries none, so the page 
   expect(window.panes.map((pane) => pane.paneId)).toEqual(["%0", "%1"]);
 });
 
-test("the drawing's age is the oldest pane it drew, and over three minutes it is behind", () => {
+test("the drawing's age is the oldest pane it drew and goes stale after the injected age", async () => {
+  const staleMs = 71;
+  setPeriodForTests("machineDrawingStaleAfter", staleMs);
   const agents = [
-    session({ last_seen: NOW - 20_000, session_id: "fresh", tmux_place: place({ pane_id: "%0" }) }),
+    session({ last_seen: NOW + 20, session_id: "fresh", tmux_place: place({ pane_id: "%0" }) }),
     session({
-      last_seen: NOW - 200_000,
+      last_seen: NOW,
       session_id: "oldest-drawn",
       tmux_place: place({ pane_id: "%1" }),
     }),
@@ -228,12 +231,13 @@ test("the drawing's age is the oldest pane it drew, and over three minutes it is
   ];
 
   const grouping = machineGrouping(agents, "devbox");
-  expect(machineDrawingAge(grouping, NOW)).toEqual({
-    oldestSeen: NOW - 200_000,
-    stale: true,
+  await onFakeClock(async () => {
+    jest.setSystemTime(NOW);
+    await jump(staleMs - 1);
+    expect(machineDrawingAge(grouping, Date.now())).toEqual({ oldestSeen: NOW, stale: false });
+    await jump(0);
+    expect(machineDrawingAge(grouping, Date.now())).toEqual({ oldestSeen: NOW, stale: true });
   });
-  expect(DRAWING_STALE_AFTER_MS).toBe(180_000);
-  expect(machineDrawingAge(grouping, NOW - 100_000)?.stale).toBe(false);
 });
 
 test("a machine whose sessions all report no place says so instead of drawing a tmux server", () => {

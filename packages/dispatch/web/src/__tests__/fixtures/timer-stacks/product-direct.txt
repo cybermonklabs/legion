@@ -1,0 +1,5 @@
+Error
+    at wrapped (<preload>:54:25)
+    at unknown
+    at setTimeout (<root>/node_modules/.bun/happy-dom@20.14.0/node_modules/happy-dom/lib/window/BrowserWindow.js:1975:26)
+    at send (<root>/packages/dispatch/web/src/features/search/opened-hits.ts:61:26)

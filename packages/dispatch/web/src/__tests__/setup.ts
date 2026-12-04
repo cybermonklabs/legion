@@ -1,6 +1,236 @@
 // The DOM this file's imports read is registered by `register-dom.ts`, the preload before this
 // one: Bun's preload list is the one order that holds, and an import written first inside a file
 // is not (`register-dom.ts` and package.json's `test:web` script say why).
+//
+// Testing Library has one 5,000 ms wait budget, on either clock. On the real clock the
+// wrapper refuses to start near the row's guard; on a fake clock Testing Library advances
+// time itself and the wrapper does not read the real-clock deadline.
+//
+// A row that holds a fake clock reads production periods. On the real clock, registered timer
+// periods are held past the row's guard unless the row sets them. Periods used only to compare
+// elapsed time keep their production values on both clocks.
+//
+// Clock-moving web unit test files
+// This is the source inventory of test files that move a clock, directly or through a helper.
+// A row that waits for a product period or retry slot must move a clock, so the list includes
+// every such file, even when the row is checking that nothing happens before the period.
+// - web/src/__tests__/ask-card.test.tsx
+// - web/src/__tests__/client.test.ts
+// - web/src/__tests__/event-feed-socket.test.tsx
+// - web/src/__tests__/product-period-inventory.test.ts
+// - web/src/__tests__/responsive-shell.test.tsx
+// - web/src/__tests__/search-tier-route.test.tsx
+// - web/src/__tests__/testing-library-fake-timers.test.tsx
+// - web/src/api/client.test.ts
+// - web/src/api/corrected-post-families.test.ts
+// - web/src/api/corrected-post-messages.test.ts
+// - web/src/api/corrected-post-versions.test.ts
+// - web/src/api/issue-summary-refresh.test.ts
+// - web/src/api/live-socket.test.ts
+// - web/src/api/query-client.test.ts
+// - web/src/api/query-refresh.test.ts
+// - web/src/api/read-bound.test.ts
+// - web/src/app-sign-out.other-tab.test.tsx
+// - web/src/app-sign-out.test.tsx
+// - web/src/app.test.tsx
+// - web/src/components/AnchoredPanel.test.tsx
+// - web/src/components/ControlRow.test.tsx
+// - web/src/components/CopyButton.test.tsx
+// - web/src/components/DataTable.test.tsx
+// - web/src/components/MultiSelect.test.tsx
+// - web/src/components/Pill.test.tsx
+// - web/src/components/SelectionBar.test.tsx
+// - web/src/components/focus-hand-off-inventory.test.tsx
+// - web/src/components/focus-place.test.ts
+// - web/src/components/useScrollEnds.test.tsx
+// - web/src/draft-matrix.sign-in.test.tsx
+// - web/src/features/agent-view/AgentConversationPage.test.tsx
+// - web/src/features/agent-view/AgentThread.refs.test.tsx
+// - web/src/features/agent-view/SessionSettings.test.tsx
+// - web/src/features/agent-view/live-views.test.ts
+// - web/src/features/agent-view/use-live-follow.test.tsx
+// - web/src/features/agent-view/use-session-switch.test.ts
+// - web/src/features/agent-view/useAgentStream.test.tsx
+// - web/src/features/agents/AgentsPage.test.tsx
+// - web/src/features/agents/BroadcastPage.test.tsx
+// - web/src/features/agents/agent-groups.test.ts
+// - web/src/features/agents/broadcast-queue.test.ts
+// - web/src/features/agents/draft-matrix.agents-row.test.tsx
+// - web/src/features/agents/pins.test.ts
+// - web/src/features/architecture/ArchitecturePage.test.tsx
+// - web/src/features/architecture/logic/architecture-model.test.ts
+// - web/src/features/artifacts/ArtifactHeader.test.tsx
+// - web/src/features/artifacts/ArtifactUpload.stopped.test.tsx
+// - web/src/features/artifacts/ArtifactsTab.test.tsx
+// - web/src/features/artifacts/DocumentWayBack.test.tsx
+// - web/src/features/ask-body/AskHeader.test.tsx
+// - web/src/features/conversation/ConversationTab.test.tsx
+// - web/src/features/conversation/MentionComposer.test.tsx
+// - web/src/features/conversation/delivery.test.ts
+// - web/src/features/conversation/draft-matrix.docked.test.tsx
+// - web/src/features/conversation/draft-matrix.edit.test.tsx
+// - web/src/features/conversation/draft-matrix.inline-reply.test.tsx
+// - web/src/features/conversation/draft-matrix.issue-page-outline.test.tsx
+// - web/src/features/conversation/draft-matrix.issue-page.test.tsx
+// - web/src/features/conversation/draft-matrix.phone-thread.test.tsx
+// - web/src/features/conversation/held-sends.address.test.ts
+// - web/src/features/conversation/held-sends.test.ts
+// - web/src/features/credentials/CredentialRequestsSection.test.tsx
+// - web/src/features/credentials/MachineLoginPage.test.tsx
+// - web/src/features/credentials/MachineLoginsSection.test.tsx
+// - web/src/features/credentials/RevocableList.test.tsx
+// - web/src/features/dashboard/draft-matrix.thread-item.test.tsx
+// - web/src/features/delivery/DeliveryPage.test.tsx
+// - web/src/features/delivery/DeliverySettingsForm.test.tsx
+// - web/src/features/delivery/PRList.test.tsx
+// - web/src/features/delivery/SessionGroupsEditor.test.tsx
+// - web/src/features/delivery/SourceFreshness.test.tsx
+// - web/src/features/doc/ApprovalChip.test.tsx
+// - web/src/features/doc/DocumentRefPicker.test.tsx
+// - web/src/features/doc/ProofDocument.admission.test.tsx
+// - web/src/features/doc/ProofDocument.spec-marks.test.tsx
+// - web/src/features/doc/ProofDocument.test.tsx
+// - web/src/features/doc/VersionView.test.tsx
+// - web/src/features/doc/connection.test.ts
+// - web/src/features/doc/document-references.test.tsx
+// - web/src/features/doc/pending-edits.test.ts
+// - web/src/features/doc/pending-sync.test.ts
+// - web/src/features/doc/pending-waiter.test.ts
+// - web/src/features/doc/refocus-when-settled.test.ts
+// - web/src/features/doc/scroll-block.test.ts
+// - web/src/features/document/DocumentPage.test.tsx
+// - web/src/features/inbox/AskCard.stopped-writes.test.tsx
+// - web/src/features/inbox/AskCard.test.tsx
+// - web/src/features/inbox/AskRecipients.stopped-writes.test.tsx
+// - web/src/features/inbox/AskRecipients.test.tsx
+// - web/src/features/inbox/AskThread.test.tsx
+// - web/src/features/inbox/DeclineControl.test.tsx
+// - web/src/features/inbox/Inbox.no-broker.test.tsx
+// - web/src/features/inbox/Inbox.reading-view.test.tsx
+// - web/src/features/inbox/Inbox.test.tsx
+// - web/src/features/inbox/PaneDocument.test.tsx
+// - web/src/features/inbox/ReadingPane.test.tsx
+// - web/src/features/inbox/ThreadPane.test.tsx
+// - web/src/features/inbox/dismiss.test.tsx
+// - web/src/features/inbox/draft-matrix.message-box.test.tsx
+// - web/src/features/inbox/draft-matrix.thread-box.test.tsx
+// - web/src/features/inbox/mark-all.test.tsx
+// - web/src/features/inbox/motion-hold.test.tsx
+// - web/src/features/inbox/pane-placement.test.ts
+// - web/src/features/inbox/read-state.test.tsx
+// - web/src/features/inbox/useAskHandOn.test.tsx
+// - web/src/features/inbox/useAskSnooze.test.tsx
+// - web/src/features/inbox/useInboxThreadRows.test.tsx
+// - web/src/features/issue-page/HistoryHandoff.test.tsx
+// - web/src/features/issue-page/IssueClaimControl.test.tsx
+// - web/src/features/issue-page/IssueCollaboratorList.test.tsx
+// - web/src/features/issue-page/IssueComposer.test.tsx
+// - web/src/features/issue-page/IssueHeader.test.tsx
+// - web/src/features/issue-page/IssueHistory.test.tsx
+// - web/src/features/issue-page/IssueMargin.test.tsx
+// - web/src/features/issue-page/IssueReadMark.test.tsx
+// - web/src/features/issue-page/IssueTree.test.tsx
+// - web/src/features/issue-page/NodeRow.drawn.test.tsx
+// - web/src/features/issue-page/clamp-measurer.test.tsx
+// - web/src/features/issue-page/details-focus-keeper.test.tsx
+// - web/src/features/issue-page/details-more.test.tsx
+// - web/src/features/issue-page/focus-keeper.test.tsx
+// - web/src/features/issue-page/handoff-body-loader.test.ts
+// - web/src/features/issue-page/margin-reads.test.tsx
+// - web/src/features/issue-page/node-references/NodeReferences.test.tsx
+// - web/src/features/issue-page/outline-reads.test.tsx
+// - web/src/features/issue-page/outline-writer.test.tsx
+// - web/src/features/issue-page/referenced-by-page.test.tsx
+// - web/src/features/issue-page/row-tab-stops.test.tsx
+// - web/src/features/issue-page/shared-writes.test.ts
+// - web/src/features/issue-page/spec-filter/SpecFilterBody.drawn.test.tsx
+// - web/src/features/issue-page/threads/ThreadRecord.test.tsx
+// - web/src/features/issue-page/threads/ThreadsView.live.test.tsx
+// - web/src/features/issue-page/threads/ThreadsView.test.tsx
+// - web/src/features/issue-page/threads/thread-lookup.test.ts
+// - web/src/features/issue-page/useIssueTree.test.tsx
+// - web/src/features/issue-page/verification-filter/VerificationFilterBody.drawn.test.tsx
+// - web/src/features/issue/AssigneeControl.test.tsx
+// - web/src/features/issue/ClaimChip.test.tsx
+// - web/src/features/issue/CreateIssueDialog.test.tsx
+// - web/src/features/issue/DecisionsPanel.test.tsx
+// - web/src/features/issue/DueDateControl.test.tsx
+// - web/src/features/issue/GitHubLink.test.tsx
+// - web/src/features/issue/IssueComponentsLine.test.tsx
+// - web/src/features/issue/IssueHeader.test.tsx
+// - web/src/features/issue/IssuePage.test.tsx
+// - web/src/features/issue/PriorityControl.test.tsx
+// - web/src/features/issue/RelatedItems.test.tsx
+// - web/src/features/issue/issue-field-writes.test.tsx
+// - web/src/features/issue/issue-writes.test.tsx
+// - web/src/features/issue/parent-status/status-writers.test.tsx
+// - web/src/features/issue/parent-status/useParentStatusMove.test.tsx
+// - web/src/features/issue/pin-write.test.ts
+// - web/src/features/issue/useIssueComponents.test.tsx
+// - web/src/features/issue/useIssueFieldWrite.test.tsx
+// - web/src/features/machines/machine-model.test.ts
+// - web/src/features/margin/DecisionCard.test.tsx
+// - web/src/features/margin/Margin.arriving.test.tsx
+// - web/src/features/margin/Margin.landing.test.tsx
+// - web/src/features/margin/Margin.test.tsx
+// - web/src/features/margin/MentionComposer.margin.test.tsx
+// - web/src/features/margin/PinnedTab.test.tsx
+// - web/src/features/margin/ThreadCard.test.tsx
+// - web/src/features/margin/ThreadList.test.tsx
+// - web/src/features/margin/draft-matrix.margin.test.tsx
+// - web/src/features/margin/useMarginItems.test.ts
+// - web/src/features/margin/useMarginSheet.back.test.tsx
+// - web/src/features/priorities/InPlaceField.test.tsx
+// - web/src/features/priorities/IssuePriorityLine.test.tsx
+// - web/src/features/priorities/PrioritiesPage.test.tsx
+// - web/src/features/priorities/PriorityDescription.test.tsx
+// - web/src/features/priorities/PriorityPage.test.tsx
+// - web/src/features/priorities/priority-writes.test.ts
+// - web/src/features/project/DocumentList.test.tsx
+// - web/src/features/project/IssueBoard.test.tsx
+// - web/src/features/project/IssuesTable.test.tsx
+// - web/src/features/project/issues-table-action-storage.test.ts
+// - web/src/features/refs/AgentName.test.tsx
+// - web/src/features/refs/MarkdownBody.test.tsx
+// - web/src/features/refs/MarkdownPreview.edges.test.tsx
+// - web/src/features/refs/RefPreview.test.tsx
+// - web/src/features/refs/Timestamp.test.tsx
+// - web/src/features/refs/Unfurl.test.tsx
+// - web/src/features/refs/markdown-surfaces.test.tsx
+// - web/src/features/refs/mermaid-diagrams.test.tsx
+// - web/src/features/refs/question-map-load.test.tsx
+// - web/src/features/refs/reference-read-ledger.test.ts
+// - web/src/features/refs/reference-target.test.ts
+// - web/src/features/refs/useRefPicker.test.tsx
+// - web/src/features/search/NewIssueOffer.test.tsx
+// - web/src/features/search/SearchPalette.test.tsx
+// - web/src/features/search/SendToAgentOffer.test.tsx
+// - web/src/features/search/opened-hits.test.ts
+// - web/src/features/settings/AgentTokensSection.test.tsx
+// - web/src/features/settings/ArchitectureSourcesSection.test.tsx
+// - web/src/features/settings/LegionDaemonsSection.test.tsx
+// - web/src/features/settings/ProjectsSection.test.tsx
+// - web/src/features/shell/DeploymentResilience.test.tsx
+// - web/src/features/shell/ViewportAnchor.test.tsx
+// - web/src/features/shell/keymap.test.ts
+// - web/src/features/shell/sign-in-channel.test.ts
+// - web/src/features/shell/useDwell.test.tsx
+// - web/src/features/steps/StepsTab.test.tsx
+// - web/src/features/steps/steps-refresh.test.tsx
+// - web/src/features/threads/thread-message-write.test.ts
+// - web/src/features/threads/useMarkThreadRead.test.tsx
+// - web/src/features/writes/PendingWritesIndicator.test.tsx
+// - web/src/features/writes/kept-files.test.ts
+// - web/src/features/writes/keyed-write.test.ts
+// - web/src/features/writes/useKeyedWrite.test.tsx
+// - web/src/features/writes/useSendMarkOnce.test.ts
+// - web/src/features/writes/write-storage.test.ts
+// - web/src/features/writes/write-store.test.ts
+// - web/src/hooks/useSettled.test.ts
+// - web/src/lib/periods.test.ts
+// - web/src/lib/send-key.test.ts
+// End clock-moving web unit test files.
+
 import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig } from "@testing-library/react";
@@ -10,6 +240,7 @@ import "fake-indexeddb/auto";
 import { notifyManager } from "@tanstack/react-query";
 import { resetPageGoing } from "../api/client";
 import { setDispatchOrigins } from "../api/origins";
+import { resetReadHolds } from "../api/query-client";
 import { resetReachability } from "../api/reachability";
 import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
@@ -22,6 +253,7 @@ import { resetTimestampTick } from "../features/refs/Timestamp";
 import { resetOpenedHits } from "../features/search/opened-hits";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
+import { holdPeriodsInertForTests, resetPeriodsForTests } from "../lib/periods";
 import {
   failOnActMessages,
   installActMessageRecorder,
@@ -30,6 +262,9 @@ import {
 import { reportableJestDomMatchers } from "./jest-dom-matchers";
 import { forgetTestAnswers, requestsThatReachedNetwork } from "./network";
 import { resetRouteAnswers } from "./send-answers";
+import { failOnRealClockProductTimers } from "./timer-crossings";
+
+holdPeriodsInertForTests(() => !jest.isFakeTimers());
 
 // The DOM assertions (`toBeInTheDocument`, `toHaveAttribute`, `toHaveFocus`, …): one matcher that
 // says what it asks for and prints the element it read when it fails, in place of a hand-written
@@ -50,122 +285,29 @@ expect.extend(reportableJestDomMatchers());
 // asserting the global rather than by timing a wait, and says so.
 (globalThis as unknown as { jest: typeof jest }).jest = jest;
 
-// Two budgets, because a 2-core pod with its cores busy is slower than either default and a suite
-// that waits on the machine reports as a defect of the change under test. One of the two is a
-// flag of `package.json`'s test scripts rather than a line of this file, and both are explained
-// here, since this file is what every `web/src` test loads.
-//
-// The per-test deadline is the `--timeout` of the command line that runs the file: 60000 on the
-// `test:web` script, which runs `web/src` and which `test:web:cold` and `test:web:late-reads` run
-// with one more preload, read under load and written in `package.json`'s `"//"` note, but for
-// `web/src/app-sign-out.test.tsx`, which `test`'s third command runs alone through `test:web`
-// with `--timeout 410000` after the script's own (Bun takes the last `--timeout` of a command
-// line); and 60000 on `test:harness`, which runs `e2e/__tests__`. Bun's own default is 5000 ms,
-// which a lane test failed on a 2-core pod, where it read 4.45 s idle and 6.55 s loaded: "the
-// Playwright config refuses a --workers that is not the lane count", of
-// `e2e/__tests__/harness-lanes.test.ts`, a file pull request #3435 later deleted. The flag
-// carries it rather than a `jest.setTimeout` here,
-// for two measured reasons: a preload's deadline is not dependable, since a 6 s probe in a
-// directory run started by hand ended "this test timed out after 5000ms" three times of three
-// with two scratch files beside it and passed with one, and what file of a run kept it and what
-// file lost it did not reproduce the same way twice; and the `e2e/__tests__` lane loads no
-// preload at all, so there the flag is the only deadline a row gets unless it sets its own.
-// `test:web` also preloads `@legion/test-fixtures/row-deadline`, which keeps the deadline each
-// row's waits end by. The flag neither cuts nor raises a deadline a row sets for itself, measured
-// in both directions rather than assumed: a row carrying `}, 500)` that slept 1.2 s failed at
-// 500 ms under `bun test --timeout 60000`, and a row carrying `}, 5_000)` that slept 1.2 s passed
-// under `bun test --timeout 200`. So a row's own deadline takes the flag's place whether it is
-// larger or smaller, and the waits below, which read the flag, would then end by a deadline the
-// row does not have. That is why no row or hook under `web/src` sets one, nor calls
-// `setDefaultTimeout`, but the eight rows of `useIssueDrafts.exploration.test.ts`: they share one
-// exploration that takes minutes, and wait on nothing else (that file and the note say why). In
-// `e2e/__tests__` a row's or a hook's own limit is a call of `rowLimit` of
-// `e2e/__tests__/bounded-subprocess.ts`, read from the bounds of the children and the polls it
-// waits for, or a number with its reason on the line directly above it: `e2e/row-limits.ts`
-// holds every test file of that directory to that rule, and `e2e/__tests__/row-limits.test.ts`
-// runs it on that lane. What lowering a flag would cut is every row of its command that sets
-// none.
-//
-// The wait budget is set as each wait starts, from the row's own deadline. Every `waitFor` and
-// `findBy*` runs inside Testing Library's `asyncWrapper` and reads `asyncUtilTimeout` as the wait
-// inside it starts (@testing-library/dom@10.4.1, dist/wait-for.js: `waitForWrapper` and the
-// default of `timeout`), so the wrapper below sets it from `timeLeft()`
-// (`@legion/test-fixtures/wait`): the time left before the deadline the row-deadline preload
-// keeps, which ends a margin before the row's `--timeout`. Every wait of a row, the second
-// included, then ends before the row's guard and fails naming what it waited for, rather than as
-// a bare test timeout. It chains the wrapper React Testing Library installs, which runs the wait
-// outside React's act environment and drains the microtasks the wait left. It replaces one
-// number for every wait whatever its row had left: Testing Library's own 1000 ms, which a loaded
-// run of this suite passes while a page is still rendering (it failed `settings.test.tsx`'s own
-// heading wait and `mermaid-diagrams.test.tsx`'s draw in 13 of 30 loaded runs, each time a
-// different row), and then this file's 10 s, which a row's later waits could add up past its
-// guard. The row-deadline preload is the last of `test:web`'s list because Bun runs the preloads'
-// `afterEach` hooks in that order (measured on Bun 1.4.4): its mark after a row then follows this
-// file's `jest.useRealTimers()` below, so a row that left the fake clock held still gets one.
-//
-// So a real-clock wait that never succeeds takes the rest of its row's deadline: about 57 s of
-// `test:web`'s 60 s guard (less the margin of `guard / 20`), where this file's 10 s took 10 s. No
-// cap is set, because a cap is the fixed bound this budget removes. What a run then shows was
-// read on Bun 1.4.4 with `test:web`'s flags over two probe files, one whose row's `waitFor` never
-// succeeded and one whose row failed at once beside a 20 s row that passed. Under `--parallel`
-// each failed row prints its error and its `(fail)` line as it ends, before the summary: the row
-// that failed at once was in the log at 1.8 s while its file ran on, and the waiting row printed
-// at 58.8 s, its wait 57,019 ms. The same run ended at 30 s by a SIGTERM (`timeout 30`, standing
-// in for a job's own limit) printed the row that had failed, then `Interrupted while still
-// running:` naming the file still running and its 30 s, and no summary. So when many rows fail
-// this way and the job's limit ends the run first, the log holds each row that had failed by
-// then, with its error, and names each file still running, not its rows.
-//
-// A row's guard does not stop its body. Bun's timeout fails the row and goes on to its hooks and
-// the rows after it, but nothing ends an async function the runner no longer awaits: a body its
-// guard ended runs on beside them, renders into their page, unmounts theirs with its own
-// `cleanup()`, holds their clock with its `jest.useFakeTimers()`, and each wait it starts reads
-// the newest mark, the next row's, and takes that row's whole deadline as its own. Read on Bun
-// 1.4.4, `test:web web/src` with 8 busy loops on 2 CPUs (dispatch://INFRA-3149):
-// `IssueComposer.test.tsx`'s "every string the box draws, in each of its states, …" ran to its
-// guard, 60,295 ms, and 13 rows after it in the file failed in 7 to 6,598 ms. A body gets to its
-// guard when it is slow everywhere rather than in one wait: a wait that starts past the deadline
-// has no time left, asks once and passes if its fact is already drawn, so a body whose facts hold
-// at once runs on through the margin into its guard. So the wrapper refuses a wait or a user
-// action that starts with no time left before its row's deadline (user-event@14.6.8 runs each
-// action through the same `asyncWrapper`, dist/esm/setup/wrapAsync.js): the body stops at its
-// first wait or action past the deadline, and the row fails there, at that line, inside its guard.
-// What runs after the deadline is the rest of the step the body was in, which the margin holds.
-// With each of that row's 54 reads of its box held 1.2 s, it ran to its guard (60,319 ms) and its
-// body ran on into the 12 rows after it without the refusal; with it, it failed at its next wait
-// at 57,140 ms, and at 58,099 ms under 8 busy loops, and every other row of the file passed. A
-// single step that lasts past the guard is not stopped: its body still runs on after it.
-//
-// Under `jest.useFakeTimers()` the budget stays 10 s of *fake* time, not of the machine's, and
-// does not read `timeLeft()`, which refuses a held clock: Testing Library advances the held clock
-// by its polling interval until the wait succeeds or the budget passes, which spends a few
-// milliseconds of real time a step, so no load moves it and it ends long before the row's real
-// guard. The 10 s replaced Testing Library's 1 s here, and no row of this suite changed verdict
-// for it: the files that install a clock and wait - 21 of them when dispatch://INFRA-1405
-// measured this on its own tree, about twice that in the merged one - were green before it and
-// after it, and a wait that used to succeed cannot start failing because it is given longer.
-// What the longer advance can do is let a wait succeed that used to give up - a product timer it
-// now reaches - so what the suite gave up with it is the old second as a bound: a held-clock
-// `waitFor` does not catch a slowdown that stays under 10 s of fake time, and a failing one
-// reports ten times slower than it did.
-const FAKE_CLOCK_WAIT_BUDGET_MS = 10_000;
+// The command's --timeout is a real-clock guard. The row-deadline preload reserves a
+// margin before it and runs last so its mark follows the clock restore below. Bun does
+// not stop an async row body that hits its guard. Refusing to start a wait or user action
+// near the deadline lets the row fail at that operation rather than continuing into other
+// rows. `asyncWrapper` still runs React Testing Library's wrapper, which leaves React's act
+// environment for the wait and drains the microtasks it left.
+const WAIT_BUDGET_MS = 5_000;
+// A wait that starts with less than half its budget left can run past the row guard.
+const REFUSE_BELOW_MS = WAIT_BUDGET_MS / 2;
 const reactAsyncWrapper = getConfig().asyncWrapper;
 configure({
+  asyncUtilTimeout: WAIT_BUDGET_MS,
   asyncWrapper: (wait) => {
-    if (jest.isFakeTimers()) {
-      configure({ asyncUtilTimeout: FAKE_CLOCK_WAIT_BUDGET_MS });
-      return reactAsyncWrapper(wait);
-    }
+    if (jest.isFakeTimers()) return reactAsyncWrapper(wait);
     const left = timeLeft();
-    if (left === 0) {
+    if (left < REFUSE_BELOW_MS) {
       return Promise.reject(
         new Error(
-          "a wait or user action began with no time left before its row's deadline, a margin " +
-            "before the row's --timeout: refused, so the row ends here, at this line, inside its guard"
+          `a wait or user action began with only ${left} ms left before its row's deadline: ` +
+            `refused because the ${WAIT_BUDGET_MS} ms budget could outlast its guard`
         )
       );
     }
-    configure({ asyncUtilTimeout: left });
     return reactAsyncWrapper(wait);
   },
 });
@@ -242,6 +384,7 @@ afterEach(() => {
   madeStores.clear();
 });
 afterEach(resetWriteStorage);
+afterEach(resetReadHolds);
 afterEach(resetPinState);
 // Whether Dispatch could be reached is the page's to learn afresh: a request one test failed would
 // otherwise make the next test's first answer start every waiting write's backoff over.
@@ -263,6 +406,7 @@ afterEach(() => setDispatchOrigins([]));
 // `<Timestamp>` would tick. `clearTimeout` clears a timer of either clock (measured on Bun 1.4.4),
 // so this reset needs no place relative to the clock restore below.
 afterEach(resetTimestampTick);
+afterEach(resetPeriodsForTests);
 // What a page records about itself outlives the test that drew the page, and is that test's
 // alone: where the page's own place-keeping last left the window (`readers-place.ts`), which a
 // row whose own scroll puts the window there would read as the page's. Each record that a part of
@@ -302,10 +446,10 @@ afterEach(restoreQuietConsoleError);
 // preload `afterAll` that throws is reported as `(fail) (unnamed)` under the file and skips every
 // preload `afterAll` after it.
 //
-// So the `afterEach` below, the preload's last, runs the network report and then the act check,
-// and throws what failed, as one error when both did: as two `afterEach` hooks, the first to throw
-// would skip the other. Placed earlier, a check that throws would leave the next row what every
-// reset above clears, the fake clock and the quiet spy. That hook charges an act message to the
+// So the `afterEach` below, the preload's last, checks for network requests, act messages and
+// real-clock product timers together. As separate hooks, the first to throw would skip the rest.
+// Placed earlier, a check that throws would leave the next row what every reset above clears,
+// the fake clock and the quiet spy. That hook charges an act message to the
 // row that printed it, that row's earlier `afterEach` hooks included. A message printed between
 // two rows, or in a row whose check was skipped because one of the file's own `afterEach` hooks
 // threw first, is charged to the next row, hence "in or before this row"; the failure's test
@@ -341,11 +485,14 @@ const reportReachedNetwork = () => {
   throw new Error(`requests reached the network, answered by nothing: ${reached.join(", ")}`);
 };
 
-/** Runs the network report and then the act check, which charges what it found to `where`, and
- *  throws what failed: one error when both did. */
+/** Runs all three checks and reports their failures together. */
 function runChecks(where: string): void {
   const failures: Error[] = [];
-  for (const check of [reportReachedNetwork, () => failOnActMessages(where)]) {
+  for (const check of [
+    reportReachedNetwork,
+    () => failOnActMessages(where),
+    () => failOnRealClockProductTimers(where),
+  ]) {
     try {
       check();
     } catch (failure) {

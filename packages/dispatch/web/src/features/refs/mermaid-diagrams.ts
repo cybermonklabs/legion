@@ -73,6 +73,7 @@ import {
 } from "@legion/proof-editor/mermaid";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
 
+import { definePeriod, setPeriodForTests } from "../../lib/periods";
 import { dangerText } from "../../theme/shell-classes";
 import type { DrawnSource, MermaidRequest } from "./mermaid-render.worker";
 import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
@@ -90,6 +91,7 @@ type Reparse = (source: string) => ProseMirrorNode | undefined;
  *  and Firefox), and at 400 about 10 s; a faster machine draws more within it. The browser rows
  *  of the limit hold the worker (`e2e/mermaid.e2e.ts`), so they depend on no machine's speed. */
 const RENDER_TIME_LIMIT_MS = 5000;
+const mermaidRenderLimit = definePeriod("mermaidRenderLimit", RENDER_TIME_LIMIT_MS);
 /** How many drawn sources the cache keeps; the oldest insertion goes first. */
 const CACHE_LIMIT = 32;
 /** The line the open-fence check parses after a body. No author writes it: the words are wrapped
@@ -112,8 +114,6 @@ const drawings = new Map<string, CachedDrawing>();
 const opened = new Map<string, true>();
 /** Resolves each pending `mermaidDrawsSettled` promise; run once nothing waits for the worker. */
 const settledWaiters: (() => void)[] = [];
-/** `RENDER_TIME_LIMIT_MS`, unless a test shortened it through `resetMermaidDiagrams`. */
-let timeLimitMs = RENDER_TIME_LIMIT_MS;
 
 function noop(): void {}
 
@@ -231,7 +231,7 @@ const mermaidQueue = new WorkerQueue<WorkerJob, DrawnSource, MermaidDrawing>({
     return new Worker(new URL("./mermaid-render.worker.ts", import.meta.url), { type: "module" });
   },
   limitMs() {
-    return timeLimitMs;
+    return mermaidRenderLimit();
   },
   noWorkerFrom(error) {
     // Every later source shows as code until the window comes back online, when `recover` lets
@@ -249,7 +249,7 @@ const mermaidQueue = new WorkerQueue<WorkerJob, DrawnSource, MermaidDrawing>({
     return { unavailable: true };
   },
   withoutTheWorker(job) {
-    const refused = refusal(`it did not finish within ${timeLimitMs / 1000} seconds`);
+    const refused = refusal(`it did not finish within ${mermaidRenderLimit() / 1000} seconds`);
     rememberUpTo(drawings, CACHE_LIMIT, job.key, refused);
     return refused;
   },
@@ -388,15 +388,14 @@ export function mermaidDrawsWaiting(): boolean {
 
 /**
  * Terminates the worker and forgets it, every cached drawing, every remembered opening, every
- * waiting draw and a failure, so a test starts from a page that has drawn nothing. `timeLimitMs`
- * replaces `RENDER_TIME_LIMIT_MS` until the next reset, so a test of the time limit need not
- * wait 5 s.
+ * waiting draw and a failure, so a test starts from a page that has drawn nothing. Passing
+ * `limitMs` also overrides the draw limit until the test ends. Omitting it leaves the period alone.
  */
-export function resetMermaidDiagrams(limitMs = RENDER_TIME_LIMIT_MS): void {
+export function resetMermaidDiagrams(limitMs?: number): void {
   mermaidQueue.clear();
   mermaidQueue.recover();
   window.removeEventListener("online", recover);
   drawings.clear();
   opened.clear();
-  timeLimitMs = limitMs;
+  if (limitMs !== undefined) setPeriodForTests(mermaidRenderLimit.periodName, limitMs);
 }

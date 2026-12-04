@@ -6,12 +6,14 @@
  * moves the window (`movableReadingPaneWidth`). The column beside the list is `Inbox.test.tsx`'s.
  */
 import { afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { turn as afterTask } from "@legion/test-fixtures/fake-clock";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the motion hold's bare pointermove over the hidden list and its pointerleave, which user-event has no form for: its hover sends a fixed mouse sequence to a row, which the list's hand would hold.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -1950,24 +1952,19 @@ async function pressFor100ms(
   focus: HTMLElement | null,
   end: "pointercancel" | "pointerup"
 ): Promise<void> {
-  act(() => {
-    target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-    const focused = document.activeElement;
-    if (focus !== null) focus.focus();
-    else if (focused instanceof HTMLElement) focused.blur();
+  await onFakeClock(async () => {
+    act(() => {
+      target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      const focused = document.activeElement;
+      if (focus !== null) focus.focus();
+      else if (focused instanceof HTMLElement) focused.blur();
+    });
+    await tick(100);
+    act(() => {
+      target.dispatchEvent(new PointerEvent(end, { bubbles: true }));
+      if (end === "pointerup" && target instanceof HTMLElement) target.click();
+    });
   });
-  await act(() => Bun.sleep(100));
-  act(() => {
-    target.dispatchEvent(new PointerEvent(end, { bubbles: true }));
-    if (end === "pointerup" && target instanceof HTMLElement) target.click();
-  });
-}
-
-/** Resolves after a task, once a `setTimeout(…, 0)` queued before it has run. */
-function afterTask(): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, 0);
-  return promise;
 }
 
 /** The open row's press held while its row is drawn in its reading view (`owedOpenRow`,
@@ -2312,10 +2309,12 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
     [
       "a press held 100 ms is read a task after its pointerup, and its click",
       async (_user, held) => {
-        act(() => {
-          held.mark.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        await onFakeClock(async () => {
+          act(() => {
+            held.mark.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+          });
+          await tick(100);
         });
-        await act(() => Bun.sleep(100));
       },
       async () => {
         act(() => {
@@ -2408,11 +2407,13 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   test("When the act is read: a wheel is read a task after it, so a focus moved onto the body in its own task ends what is owed", async () => {
     const user = userEvent.setup();
     const held = await owedOpenRow(user);
-    act(() => {
-      held.mark.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
-      held.mark.blur();
+    await onFakeClock(async () => {
+      act(() => {
+        held.mark.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+        held.mark.blur();
+      });
+      await tick(0);
     });
-    await act(afterTask);
     await held.letGo();
     await afterFrameAndTasks();
     await afterFrameAndTasks();

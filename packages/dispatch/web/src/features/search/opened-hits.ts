@@ -1,11 +1,13 @@
 import type { SearchOpenedHitInput } from "@legion/contracts";
 
 import { ApiError, api } from "../../api/client";
+import { definePeriod } from "../../lib/periods";
 import { newSendKey } from "../../lib/send-key";
 
 /** How long a hit refused as an unknown search waits before it is sent once more: well past the
  *  store of its search's record, which starts once the search has written its answer. */
 export const OPENED_HIT_RETRY_MS = 1_000;
+const openedHitRetry = definePeriod("openedHitRetry", OPENED_HIT_RETRY_MS);
 
 /** One hit a person opened from the command bar: the hit as the answer the list showed named it
  *  (`kind`, `id`) and its `rank` in that answer - its 1-based place in the answer's `results` plus
@@ -61,7 +63,7 @@ async function send(hit: OpenedHit, sentIn: number, first: boolean): Promise<voi
     const retry = window.setTimeout(() => {
       waiting.delete(retry);
       void send(hit, sentIn, false);
-    }, OPENED_HIT_RETRY_MS);
+    }, openedHitRetry());
     waiting.add(retry);
   }
 }

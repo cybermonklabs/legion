@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { skipWithoutIgnoreMasks } from "@legion/test-fixtures/held-process";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 // What e2e/harness-up.ts does with a signal that stops its stack: a Ctrl-C, a closing terminal's
 // SIGHUP or its quit key's SIGQUIT that lands the moment its stack is up, after the pool has taken
@@ -145,7 +145,7 @@ for (const row of [
           ...(row.unknown ? ["--preload", unreadable] : []),
           "e2e/harness-up.ts",
         ],
-        bound: "short",
+        bound: "harnessChild",
         cwd: dispatchPackage,
         env: {
           HOME: process.env.HOME,
@@ -171,7 +171,6 @@ for (const row of [
         `${run.named} did not stop the stack exactly once:\n${run.stderr}`
       ).toHaveLength(1);
       expect(run.code, `${run.named} ended ${run.code}:\n${run.stderr}`).toBe(0);
-    },
-    rowLimit("short")
+    }
   );
 }

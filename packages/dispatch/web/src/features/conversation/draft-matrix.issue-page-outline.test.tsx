@@ -93,6 +93,7 @@ import {
   expectedBack,
   HELD,
   type Held,
+  holdDraftPeriods,
   newQueryClient,
   REFUSAL,
   signedInAsReader,
@@ -255,6 +256,7 @@ let createComment: Mock<typeof api.createComment>;
 let editComment: Mock<typeof api.editComment>;
 
 beforeEach(() => {
+  holdDraftPeriods();
   const reads = answerBoxReads(BOX_READS);
   createComment = spyOn(api, "createComment").mockRejectedValue(REFUSAL);
   editComment = spyOn(api, "editComment").mockRejectedValue(REFUSAL);

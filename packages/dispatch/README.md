@@ -51,6 +51,13 @@ runs the Vite development server for interface work. `bun run test:web <file>` r
 test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads
 `test:web` names (`web/src/__tests__/register-dom.ts`).
 
+On the real clock, the preload holds registered timer periods past the 60-second
+row guard unless the row overrides them. It fails a row that arms a product timer on
+the real clock with a delay above 0 and below 60,000 ms, even if the timer never fires.
+Install a fake clock before arming a timer the row needs, or set the period to
+60,000 ms or more if the row does not need it to elapse. See [Testing](../../docs/testing.md)
+for the unit test rules.
+
 ## End-to-end tests
 
 `bun run e2e` builds `@legion/contracts` and the SPA and drives Playwright
@@ -409,8 +416,19 @@ The rules a row follows:
   (`e2e/settled.ts`), never with a one-instant read such as `isVisible()` or `count()`.
 - An assertion fails with the change reverted, and what decides its scope, such as the seeding
   or a selector, is asserted too and seen failing once: a selector that cannot fail is no guard.
-- A row of `e2e/__tests__/` starts a subprocess it waits for through `runBounded`, and takes its
-  timeout from `rowLimit(...)` (`e2e/__tests__/bounded-subprocess.ts`).
+- A row of `e2e/__tests__/` starts a subprocess it waits for through `runBounded`
+  (`e2e/__tests__/bounded-subprocess.ts`). Rows and hooks that stay in `test:harness` inherit its
+  60 s guard and set no guard of their own. Their sequential waits total less than 55 s, with
+  concurrent waits counted at their largest bound. Driver and repeat rows still use `rowLimit(...)`.
+- `bun run test:harness` warms the listings in `e2e/__tests__/harness-listings.ts` before
+  Bun starts the rows. Name test files to warm just their listings; no file or a directory
+  warms the whole table. At most two listings run at once, each under its own bound. If a
+  listing fails, the warm step names it and no rows run.
+- Successful `playwright test --list` JSON is shared in `node_modules/.cache/dispatch-listings`.
+  The key covers the config path, arguments, extra reporters, child environment, Bun and
+  Playwright versions, and the paths and contents of the suite, source and manifest inputs.
+  A waiter whose key owner fails to publish the entry fails instead of retrying the listing.
+  `DISPATCH_E2E_NO_LISTING_CACHE=1` skips warming and runs Playwright directly in the rows.
 - A markdown shape is a file in `packages/envoy/internal/dispatch/pmdoc/testdata/corpus/` and
   `bun run gen` in `pmdoc/gen` (`pmdoc/doc.go`), never a string in a spec.
 - A real-stack row takes `@pr`, the pull-request lane's tag, only with a `// @pr: <why>` line

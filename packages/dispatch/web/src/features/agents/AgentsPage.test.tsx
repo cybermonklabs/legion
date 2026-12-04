@@ -48,6 +48,7 @@ import type {
 } from "../../api/types";
 import { AuthGate } from "../../app";
 import { CONTROL } from "../../components/control-names";
+import { setPeriodForTests } from "../../lib/periods";
 import type { BroadcastRequest } from "./broadcast-plan";
 import { messageDeliveryFields } from "./delivery-fixture";
 // The live view and the broadcast page are lazy routes of the app, and the margin a lazy part of
@@ -123,6 +124,10 @@ const recentAttemptAt = new Date(Date.now() - 60_000).toISOString();
 let now: number;
 let agents: ReturnType<typeof datedAgents>;
 beforeEach(() => {
+  setPeriodForTests("keepDraft", 60_000);
+  setPeriodForTests("draftPillsDebounce", 60_000);
+  // The mocked writes report the attempt deadline without arming a request timer.
+  setPeriodForTests("keyedSendAttempt", KEYED_SEND_ATTEMPT_MS);
   now = Date.now();
   agents = datedAgents();
 });

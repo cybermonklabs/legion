@@ -15,7 +15,7 @@ import type { Actor } from "../../api/types";
 import { pastDeadlineKey } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
 import { partyMention } from "../refs/party-mention";
-import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
+import { SendStoppedError, sendDeadline } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
 import {
   defineWriteKind,
@@ -460,7 +460,7 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
       const deadline = setTimeout(() => {
         hold(client, pastDeadlineKey(name), () => settled);
         resolve(undefined);
-      }, SEND_DEADLINE_MS);
+      }, sendDeadline());
       settled.then(resolve, reject).finally(() => clearTimeout(deadline));
       return promise;
     });

@@ -6,11 +6,15 @@ import type {
   ArchitectureTreeSource,
   IssueComponentsInput,
 } from "../../../api/types";
+import { definePeriod } from "../../../lib/periods";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { isIssueStatus, issueStatuses } from "../../project/board-model";
 
 /** The importer's ticker runs every five minutes; a source unchecked for two ticks is stale. */
 export const STALE_AFTER_MS = 10 * 60_000;
+const architectureStaleAfter = definePeriod("architectureStaleAfter", STALE_AFTER_MS, {
+  inertOnRealClock: false,
+});
 
 /**
  * What a component's fill bar says (spec item 4), over `done`/`total` only — nothing from CI or
@@ -114,7 +118,8 @@ export function sourceState(source: ArchitectureTreeSource, now: number): Source
   if (source.last_commit === null || source.last_sync_at === null) {
     return "never-synced";
   }
-  return now - new Date(source.last_sync_at).getTime() > STALE_AFTER_MS ? "stale" : "fresh";
+  const checkedAt = new Date(source.last_sync_at).getTime();
+  return architectureStaleAfter.exceeded(now - checkedAt) ? "stale" : "fresh";
 }
 
 /** The repositories whose components wear the hatched outline: the source's last import failed,

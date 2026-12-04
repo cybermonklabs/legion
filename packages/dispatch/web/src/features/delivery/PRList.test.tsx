@@ -1,9 +1,12 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
-import { endWindowScroll } from "../../__tests__/scroll-box";
+import { realClock } from "../../__tests__/fake-clock";
+import { endWindowScroll, WINDOW_SCROLL_END_MS } from "../../__tests__/scroll-box";
+import { userOnFakeClock } from "../../__tests__/user";
 import type { DeliveryPR } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { surfaceMutedHoverBg } from "../../theme/classes";
 import { surfaceBg, surfaceMutedBg } from "../../theme/shell-classes";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -149,10 +152,12 @@ test("the list renders only its first window of rows, and a taller viewport rend
 });
 
 test("arrowing past the last rendered row renders and focuses the next, and Home and End jump to the ends", async () => {
-  const user = userEvent.setup();
+  setPeriodForTests("scrollEndReset", WINDOW_SCROLL_END_MS);
   const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
   const opened: string[] = [];
+  jest.useFakeTimers();
   try {
+    const user = userOnFakeClock();
     renderList(prs(200), (id) => opened.push(id));
     const box = screen.getByTestId("delivery-pr-list");
     // What the box scrolls, which happy-dom does not lay out: its 200 rows. The table asks the
@@ -212,6 +217,7 @@ test("arrowing past the last rendered row renders and focuses the next, and Home
   } finally {
     cleanup();
     restore();
+    realClock();
   }
 });
 

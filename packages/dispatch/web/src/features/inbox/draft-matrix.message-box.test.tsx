@@ -44,7 +44,7 @@
  * that the rows above do not make - are `REASONS` in `draft-matrix.message-box.coverage.ts`, which
  * holds each census item this file answers for to a test above or to one of them.
  */
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
@@ -52,6 +52,7 @@ import {
   BODY,
   drawInboxColumn,
   HELD,
+  holdDraftPeriods,
   holdInInboxBox,
   inboxBoxField,
   inboxNote,
@@ -79,6 +80,8 @@ import { threadSendKey } from "./ThreadBody";
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+beforeEach(holdDraftPeriods);
 
 installInboxApiMocks();
 

@@ -1,8 +1,18 @@
-import { afterEach, beforeAll, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeAll,
+  expect,
+  jest,
+  type Mock,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
@@ -2128,6 +2138,7 @@ const OLD_WORDS = "Hold the deploy.";
  *  by its words until `deliver` makes every names read fail. A first load that fails puts back
  *  what the page took before it throws. Returns what each step reads. */
 async function openCorrectedPage(stored: Comment[]) {
+  jest.useFakeTimers();
   let failing = false;
   let namesReads = 0;
   const sockets = installFakeLiveSockets();
@@ -2153,7 +2164,7 @@ async function openCorrectedPage(stored: Comment[]) {
     liveSocketFor(client).close();
     client.clear();
     sockets.restore();
-    setSystemTime();
+    realClock();
     for (const stub of stubs) stub.mockRestore();
   };
   try {
@@ -2199,10 +2210,8 @@ async function openCorrectedPage(stored: Comment[]) {
       deliver: async (event: DispatchEvent) => {
         failing = true;
         const before = namesReads;
-        // A second on, so the scheduler's interval between two fetches of one read
-        // (`MIN_REFETCH_INTERVAL_MS`) holds back none of the reads the event sends.
-        setSystemTime(Date.now() + MIN_REFETCH_INTERVAL_MS);
         act(() => socket.receive({ type: "event", sub, id: String(event.id), event }));
+        await tick(2 * MIN_REFETCH_INTERVAL_MS);
         await waitFor(() => expect(namesReads).toBeGreaterThan(before));
         await waitFor(() => expect(client.isFetching()).toBe(0));
         const states = client

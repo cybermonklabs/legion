@@ -118,7 +118,7 @@ export function suiteFiles(directory: string): string[] {
 }
 
 /** The module whose `setTimeout` is the suite's other spelling of a fixed wait. */
-const timersModule = "node:timers/promises";
+const timersModule = "timers/promises";
 
 /** The names a file calls a fixed wait by, read from its imports: `waitForTimeout` however it is
  *  reached, and whatever local name the file bound `node:timers/promises`' `setTimeout` to -
@@ -134,13 +134,17 @@ type WaitNames = {
 };
 
 /** What `sourceFile` calls a fixed wait by, read from its import declarations. */
-function waitNames(sourceFile: ts.SourceFile): WaitNames {
+export function waitNames(sourceFile: ts.SourceFile): WaitNames {
   const bare = new Set(["waitForTimeout"]);
   const namespaces = new Set<string>();
   for (const statement of sourceFile.statements) {
     if (!ts.isImportDeclaration(statement)) continue;
     const specifier = statement.moduleSpecifier;
-    if (!ts.isStringLiteralLike(specifier) || specifier.text !== timersModule) continue;
+    if (
+      !ts.isStringLiteralLike(specifier) ||
+      (specifier.text !== timersModule && specifier.text !== `node:${timersModule}`)
+    )
+      continue;
     const clause = statement.importClause;
     if (clause === undefined) continue;
     // `import timers from "node:timers/promises"`, whose default is the module's own object.
@@ -165,7 +169,7 @@ function waitNames(sourceFile: ts.SourceFile): WaitNames {
  *  `board.waitForTimeout(…)`, a name destructured off a page, `sleep(…)` under the import above,
  *  or `timers.setTimeout(…)` through a namespace. A string is never read, so the SQL `pg_sleep`
  *  this suite hands to Postgres is no call of anything here. */
-function isFixedWait(call: ts.CallExpression, names: WaitNames): boolean {
+export function isFixedWait(call: ts.CallExpression, names: WaitNames): boolean {
   const callee = call.expression;
   if (ts.isPropertyAccessExpression(callee)) {
     if (callee.name.text === "waitForTimeout") return true;
@@ -177,7 +181,13 @@ function isFixedWait(call: ts.CallExpression, names: WaitNames): boolean {
   }
   if (ts.isElementAccessExpression(callee)) {
     const argument = callee.argumentExpression;
-    return ts.isStringLiteralLike(argument) && argument.text === "waitForTimeout";
+    return (
+      ts.isStringLiteralLike(argument) &&
+      (argument.text === "waitForTimeout" ||
+        (argument.text === "setTimeout" &&
+          ts.isIdentifier(callee.expression) &&
+          names.namespaces.has(callee.expression.text)))
+    );
   }
   return ts.isIdentifier(callee) && names.bare.has(callee.text);
 }

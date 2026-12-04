@@ -9,6 +9,7 @@ import { aliceWrite, otherTab, renderApp } from "./app-sign-out-fixture";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { SIGN_OUT_SETTLE_MS } from "./features/shell/sign-in-channel";
 import { writesOf } from "./features/writes/write-store";
+import { setPeriodForTests } from "./lib/periods";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -70,9 +71,15 @@ test("the writes held for a tab that went are discarded once whoami says the sig
 // hold stays on and nothing of theirs goes out for `SIGN_OUT_SETTLE_MS`; the read after it still
 // names them, and only then do the writes go on.
 test("the writes held for a tab that went go on once whoami still names the person", async () => {
+  const settleMs = 337;
+  setPeriodForTests("signOutSettle", settleMs);
   jest.useFakeTimers();
+  let signInReads = 0;
   const app = renderApp({
-    whoAmI: async () => ({ event_head: "0", kind: "user", login: "alice" }),
+    whoAmI: async () => {
+      signInReads += 1;
+      return { event_head: "0", kind: "user", login: "alice" };
+    },
   });
   const signer = otherTab("tab-2");
   try {
@@ -87,16 +94,21 @@ test("the writes held for a tab that went go on once whoami still names the pers
     signer.say({ signingOut: "alice" });
     await screen.findByText("CORE-1 set to done — Waiting for a sign-out in another tab");
     const held = attempts.length;
+    const readBeforeClosing = signInReads;
     signer.close();
+    await onRealTurns(() => signInReads > readBeforeClosing, "whoami after the other tab went");
 
     // Nothing goes out while the question is open, however the first read answered.
-    await tick(SIGN_OUT_SETTLE_MS - 500);
+    await tick(settleMs - 2);
+    expect(signInReads).toBe(readBeforeClosing + 1);
     expect(attempts).toHaveLength(held);
     expect(
       screen.getByText("CORE-1 set to done — Waiting for a sign-out in another tab")
     ).toBeTruthy();
 
-    await waitFor(() => expect(attempts.length).toBeGreaterThan(held));
+    await tick(0);
+    expect(signInReads).toBe(readBeforeClosing + 2);
+    await onRealTurns(() => attempts.length > held, "alice's held write to resume");
     expect(screen.queryByText(/Waiting for a sign-out in another tab/)).not.toBeInTheDocument();
     expect(
       writesOf(app.queryClient)

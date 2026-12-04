@@ -929,7 +929,11 @@ const server = Bun.serve({
       return Response.json(state.interests);
     }
     if (request.method === "PUT" && url.pathname === "/__fixture/interests") {
-      const interests = (await request.json()) as FakeInterest[];
+      const body = request.json();
+      if (process.env.FAKE_ENVOY_LOG_FIXTURE_ENTER === "1") {
+        console.log(`fake envoy entered ${url.pathname}`);
+      }
+      const interests = (await body) as FakeInterest[];
       state.interests = interests;
       return Response.json({ ok: true });
     }

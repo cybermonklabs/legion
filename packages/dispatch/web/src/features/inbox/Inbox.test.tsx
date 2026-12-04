@@ -1,4 +1,15 @@
-import { afterEach, beforeAll, describe, expect, jest, setSystemTime, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
+import { turn as afterTask } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the row hold's bare pointerover/pointerout with a relatedTarget, the motion hold's bare pointermove and its pointerleave, a blur naming no target, the Enter presses whose survival only fireEvent reports, and the reader's wheel in the reading column, which user-event has no form for.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -15,7 +26,7 @@ import {
   recordCommits,
 } from "../../__tests__/commits";
 import { type FakeEditor, fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
@@ -37,7 +48,7 @@ import {
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
-import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/client";
+import { ApiError, api, createApiClient, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { inboxThreadsQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
@@ -54,12 +65,13 @@ import type {
   MyReplyRow,
 } from "../../api/types";
 import { pressMadeIn } from "../../components/focus-place";
+import { setPeriodForTests } from "../../lib/periods";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { replyRow } from "../threads/replies-fixture";
-import { KEYED_SEND_ATTEMPT_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { Inbox } from "./Inbox";
 import {
@@ -86,12 +98,18 @@ import {
 } from "./inbox-page-fixture";
 import type { InboxRoute } from "./inbox-route";
 import { MARK_ALL_STOPPED_TEXT } from "./mark-all";
+import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 import { SnoozeControl } from "./SnoozeControl";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+});
+
+beforeEach(() => {
+  setPeriodForTests("keepDraft", 60_000);
+  setPeriodForTests("draftPillsDebounce", 60_000);
 });
 
 // A row that pins the clock (`setSystemTime`) and is ended by the command's guard never reaches
@@ -4704,18 +4722,22 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
     await screen.findByText("2 selected");
     const row = document.querySelector<HTMLElement>(`[data-inbox-row="${resting}"]`);
     if (row === null) throw new Error(`${resting} row missing`);
-    await user.hover(row);
+    const holdMs = 400;
+    setPeriodForTests("motionHold", holdMs);
+    jest.useFakeTimers();
+    const moving = userOnFakeClock();
+    await moving.hover(row);
     const before = row.getBoundingClientRect().top;
-    /** The pointer travelling on over the list: the motion hold's own pointermove. */
+    // user-event cannot send the bare pointermove the motion hold reads.
     const travel = () => fireEvent.pointerMove(row);
 
     const trigger = screen.getByRole("button", { name: "Snooze selected asks" });
     act(() => trigger.focus());
-    await user.keyboard("{Enter}");
+    await moving.keyboard("{Enter}");
     travel();
-    await user.keyboard("tom");
+    await moving.keyboard("tom");
     travel();
-    await user.keyboard("{Enter}");
+    await moving.keyboard("{Enter}");
     await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(2));
     travel();
     await act(async () => {
@@ -4729,12 +4751,14 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
     expect(rowIds()).toContain(last);
 
     // The pointer rests, and the rows go.
+    await jump(holdMs);
     await waitFor(() => expect(rowIds()).not.toContain(last));
     expect(rowIds()).not.toContain(marked);
     expect(row.getBoundingClientRect().top).toBe(before - 2 * LAID_ROW_PX);
     expect(window.scrollY).toBe(5 * LAID_ROW_PX);
   } finally {
     unmount();
+    if (jest.isFakeTimers()) realClock();
     laidOut();
     getAsk.mockRestore();
     getInbox.mockRestore();
@@ -5379,17 +5403,13 @@ test("a snooze whose write never answers keeps its row where it was, and the sto
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
-  const snoozeAsk = answerAskSnoozes().mockImplementation(() => {
-    const silent = Promise.withResolvers<{ snoozed_until: string }>();
-    setTimeout(
-      () =>
-        silent.reject(
-          new RequestTimeoutError("/api/v1/me/asks/ask-b/snooze", KEYED_SEND_ATTEMPT_MS)
-        ),
-      KEYED_SEND_ATTEMPT_MS
-    );
-    return silent.promise;
+  const silent = createApiClient((_input, init) => {
+    const { promise, reject } = Promise.withResolvers<Response>();
+    const signal = init?.signal;
+    signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    return promise;
   });
+  const snoozeAsk = spyOn(api, "send").mockImplementation(silent.send.bind(silent));
   const getAsk = mockAskReads(rows);
   const { queryClient, unmount } = renderInbox("/?group=waiting-on", { pane: false });
   try {
@@ -6159,6 +6179,9 @@ test("?item= naming a thread row whose read lands while a pointer moves over the
   const listComments = spyOn(api, "listComments").mockResolvedValue([]);
   const threads = holdThreadsRead();
   const { unmount } = renderInbox("/?item=reply:c1");
+  const holdMs = 53;
+  setPeriodForTests("motionHold", holdMs);
+  jest.useFakeTimers();
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
@@ -6174,6 +6197,7 @@ test("?item= naming a thread row whose read lands while a pointer moves over the
     expect(address()).toBe("/?item=reply:c1");
 
     // Settled, the list draws the thread row, and the address the reader opened selects it.
+    await jump(holdMs);
     await waitFor(() => expect(selectedIds()).toEqual(["reply:c1"]));
     expect(address()).toBe("/?item=reply:c1");
   } finally {
@@ -6184,6 +6208,7 @@ test("?item= naming a thread row whose read lands while a pointer moves over the
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
+    realClock();
   }
 });
 
@@ -8299,7 +8324,8 @@ const SPEC_DOCUMENT: Artifact = {
 };
 
 test("the answer keys act on the selected decision block, not the first one in the document", async () => {
-  const user = userEvent.setup();
+  // A document read may rearm its deadline when its headers arrive after clock restore.
+  setPeriodForTests("requestDeadline", 60_000);
   // Both questions are decision blocks of one document, so the column draws that document and
   // hosts an answerable card for each of them. The selected one is the second card in the DOM.
   const narrow = widenToReadingPane();
@@ -8330,6 +8356,8 @@ test("the answer keys act on the selected decision block, not the first one in t
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue(
     rows.map((row) => ({ ...row, last_reply: null }))
   );
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   const { unmount } = renderInbox("/?item=ask-b", { runtime: fake.runtime });
 
   try {
@@ -8383,6 +8411,7 @@ test("the answer keys act on the selected decision block, not the first one in t
     getInbox.mockRestore();
     getIssue.mockRestore();
     listIssueAsks.mockRestore();
+    realClock();
   }
 });
 
@@ -8449,6 +8478,7 @@ test("the first draw of a question's document puts the column at the start of it
   const rows = [ask];
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const reads = mockDocumentColumnReads(rows);
+  jest.useFakeTimers();
   const { unmount } = renderInbox("/?item=ask-a", { runtime: fake.runtime });
 
   try {
@@ -8467,6 +8497,7 @@ test("the first draw of a question's document puts the column at the start of it
     unmount();
     narrow();
     reads.restore();
+    realClock();
   }
 });
 
@@ -8482,6 +8513,7 @@ test("a question's document lost and read again leaves the column where the read
   const rows = [ask];
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const reads = mockDocumentColumnReads(rows);
+  jest.useFakeTimers();
   const { queryClient, unmount } = renderInbox("/?item=ask-a", { runtime: fake.runtime });
 
   try {
@@ -8528,21 +8560,25 @@ test("a question's document lost and read again leaves the column where the read
     unmount();
     narrow();
     reads.restore();
+    realClock();
   }
 });
 
 test("opening another question arms a placement of its own", async () => {
+  // A document read may rearm its deadline when its headers arrive after clock restore.
+  setPeriodForTests("requestDeadline", 60_000);
   // Two decision blocks of one document, so the column keeps the document it has open and only
   // the row the reader opened changes. The reader's wheel in the column ends the first row's
   // placement first (`pane-placement.ts`), so the column the second row writes is written by
   // the second row's own placement.
-  const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const first = decisionRow("ask-a", "block-a", "Ship behind a flag?");
   const second = decisionRow("ask-b", "block-b", "Rename the flag?");
   const rows = [first, second];
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const reads = mockDocumentColumnReads(rows);
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   const { unmount } = renderInbox("/?item=ask-a", { runtime: fake.runtime });
 
   try {
@@ -8569,6 +8605,7 @@ test("opening another question arms a placement of its own", async () => {
     unmount();
     narrow();
     reads.restore();
+    realClock();
   }
 });
 
@@ -8579,7 +8616,6 @@ test("opening another question arms a placement of its own", async () => {
 // Without it the optimistic `waiting_on_person` drops the row, the column has nothing selected
 // to draw, and the refusal comes back to no card at all.
 test("a refused hand-on from the column's decision block keeps the row, with the reason on that card", async () => {
-  const user = userEvent.setup();
   const narrow = widenToReadingPane();
   // Handed to alice on an issue bob holds, so handing it back to bob takes it out of her list.
   const mine = inboxIssue("ask-mine", "CORE-1", "Ship behind a flag?", {
@@ -8607,6 +8643,8 @@ test("a refused hand-on from the column's decision block keeps the row, with the
   );
   const handOn = Promise.withResolvers<InboxRow>();
   const handAskTo = spyOn(api, "handAskTo").mockImplementation(() => handOn.promise);
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   const { unmount } = renderInbox("/?item=ask-mine", { runtime: fake.runtime });
 
   try {
@@ -8659,6 +8697,7 @@ test("a refused hand-on from the column's decision block keeps the row, with the
     getInbox.mockRestore();
     getIssue.mockRestore();
     listIssueAsks.mockRestore();
+    realClock();
   }
 });
 
@@ -9616,7 +9655,6 @@ async function sendChangeRequest(user: UserEvent, requestChanges: HTMLElement): 
 // up for the row's going and scrolled the column back by the row's height, in Chromium, Firefox
 // and WebKit.
 test("an approval reviewed from the column's head is named leaving from the press until its row goes, so the rows after it move up and the list column does not scroll", async () => {
-  const user = userEvent.setup();
   const narrow = widenToReadingPane();
   let served: readonly InboxRow[] = REVIEWED_ROWS;
   let held: Promise<void> | undefined;
@@ -9630,10 +9668,13 @@ test("an approval reviewed from the column's head is named leaving from the pres
   const anchor = catchListAnchor();
   const laidOut = layListColumnDown();
   const moves = watchMoves();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   const { unmount } = renderInbox("/?group=none&item=ask-c");
   try {
     await waitFor(() => expect(rowIds()).toEqual(REVIEWED_ROWS.map((row) => row.id)));
     const pane = await screen.findByTestId("inbox-pane");
+    await jump(DOCUMENT_SETTLE_MS);
     const requestChanges = await within(pane).findByRole("button", { name: "Request changes" });
     const list = screen.getByTestId("inbox-list");
     act(() => {
@@ -9675,6 +9716,7 @@ test("an approval reviewed from the column's head is named leaving from the pres
     expect(anchor.named("ask-c")).toBe(false);
   } finally {
     unmount();
+    realClock();
     narrow();
     moves.restore();
     laidOut();
@@ -9689,7 +9731,6 @@ test("an approval reviewed from the column's head is named leaving from the pres
 // out of the Inbox's read, stays where the reader saw it, with the column's scroll and the
 // selection where they were.
 test("an approval review from the column's head that Dispatch refuses ends its row's name at the refusal, and the row stays where it is", async () => {
-  const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([...REVIEWED_ROWS]);
   const reads = mockReviewColumnReads();
@@ -9698,10 +9739,13 @@ test("an approval review from the column's head that Dispatch refuses ends its r
   const anchor = catchListAnchor();
   const laidOut = layListColumnDown();
   const moves = watchMoves();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   const { unmount } = renderInbox("/?group=none&item=ask-c");
   try {
     await waitFor(() => expect(rowIds()).toEqual(REVIEWED_ROWS.map((row) => row.id)));
     const pane = await screen.findByTestId("inbox-pane");
+    await jump(DOCUMENT_SETTLE_MS);
     const requestChanges = await within(pane).findByRole("button", { name: "Request changes" });
     const list = screen.getByTestId("inbox-list");
     act(() => {
@@ -9728,6 +9772,7 @@ test("an approval review from the column's head that Dispatch refuses ends its r
     expect(list.scrollTop).toBe(LIST_SCROLLED_PX);
   } finally {
     unmount();
+    realClock();
     narrow();
     moves.restore();
     laidOut();
@@ -10529,24 +10574,19 @@ async function pressFor100ms(
   focus: HTMLElement | null,
   end: "pointercancel" | "pointerup"
 ): Promise<void> {
-  act(() => {
-    target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-    const focused = document.activeElement;
-    if (focus !== null) focus.focus();
-    else if (focused instanceof HTMLElement) focused.blur();
+  await onFakeClock(async () => {
+    act(() => {
+      target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      const focused = document.activeElement;
+      if (focus !== null) focus.focus();
+      else if (focused instanceof HTMLElement) focused.blur();
+    });
+    await tick(100);
+    act(() => {
+      target.dispatchEvent(new PointerEvent(end, { bubbles: true }));
+      if (end === "pointerup" && target instanceof HTMLElement) target.click();
+    });
   });
-  await act(() => Bun.sleep(100));
-  act(() => {
-    target.dispatchEvent(new PointerEvent(end, { bubbles: true }));
-    if (end === "pointerup" && target instanceof HTMLElement) target.click();
-  });
-}
-
-/** Resolves after a task, once a `setTimeout(…, 0)` queued before it has run. */
-function afterTask(): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, 0);
-  return promise;
 }
 
 /** The id of the Inbox row that holds the focus, else null. */
@@ -10955,10 +10995,12 @@ for (const [host, column] of LIST_WIDTHS) {
       [
         "a press held 100 ms is read a task after its pointerup, and its click",
         async (_user, held) => {
-          act(() => {
-            markOf(held.last).dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+          await onFakeClock(async () => {
+            act(() => {
+              markOf(held.last).dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+            });
+            await tick(100);
           });
-          await act(() => Bun.sleep(100));
         },
         async () => {
           act(() => {
@@ -11052,11 +11094,13 @@ for (const [host, column] of LIST_WIDTHS) {
       const user = userEvent.setup();
       const held = await owedDismiss(user);
       const mark = markOf(held.last);
-      act(() => {
-        mark.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
-        mark.blur();
+      await onFakeClock(async () => {
+        act(() => {
+          mark.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+          mark.blur();
+        });
+        await tick(0);
       });
-      await act(afterTask);
       await held.letGo();
       await afterFrameAndTasks();
       await afterFrameAndTasks();

@@ -10,6 +10,7 @@ import type { DisplayTree } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { LabelPill, StatusPill } from "../../components/Pill";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { definePeriod } from "../../lib/periods";
 import { priorityBadge, textPrimaryOnSurface } from "../../theme/classes";
 import {
   card,
@@ -48,6 +49,9 @@ import {
 } from "./routes";
 import { referenceTargetKind } from "./target-id";
 import { type TextSource, textSourceOf } from "./text-references";
+
+const refPreviewOpen = definePeriod("refPreviewOpen", REF_PREVIEW_OPEN_DELAY_MS);
+const refPreviewClose = definePeriod("refPreviewClose", REF_PREVIEW_CLOSE_DELAY_MS);
 
 /** Every hover-card trigger: a Markdown anchor `collectReferenceAnchors` tagged, a Proof link
  * mark (`data-dispatch-href`, the sanitized mark's real target), or a React link that set
@@ -98,10 +102,7 @@ const refPreview = {
   hoverStart(anchor: HTMLElement, route: DispatchReferenceRoute): void {
     const target: PreviewTarget = { anchor, route };
     setState({ phase: "pending", target });
-    openTimer = window.setTimeout(
-      () => setState({ phase: "open", target }),
-      REF_PREVIEW_OPEN_DELAY_MS
-    );
+    openTimer = window.setTimeout(() => setState({ phase: "open", target }), refPreviewOpen());
   },
   /** The pointer left the hover zone: a card that has not opened yet is abandoned, and an open
    * one closes after the bridge delay unless the pointer comes back. */
@@ -117,7 +118,7 @@ const refPreview = {
     // leaving the zone within the delay must leave one close timer, not two, or the first one
     // closes the card under the pointer that came back.
     window.clearTimeout(closeTimer);
-    closeTimer = window.setTimeout(() => setState(undefined), REF_PREVIEW_CLOSE_DELAY_MS);
+    closeTimer = window.setTimeout(() => setState(undefined), refPreviewClose());
   },
   /** The pointer came back into the hover zone before the bridge delay ran out. */
   reenter(): void {

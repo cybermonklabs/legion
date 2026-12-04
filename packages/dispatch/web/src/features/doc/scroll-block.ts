@@ -33,7 +33,7 @@ let disposeRerun: (() => void) | undefined;
 /** Drops the pending re-run, if one waits. It is the dispose `refocusWhenSettled` returned, held
  * here so the one surface that knows its row has changed can call it: the Inbox's reading pane,
  * when the row it shows changes. A **Skip to the answer** in the head leaves a re-run that
- * watches the column's drawn document and lives until the landing watch's limit (`LIMIT_MS`),
+ * watches the column's drawn document and lives until the landing watch's limit (`refocusLimit`),
  * and a row changed by no action of the reader's - the server withdrawing the question, the
  * selection handed on - is no input of the reader's, so it may leave that watch armed to write
  * the next item's column. */

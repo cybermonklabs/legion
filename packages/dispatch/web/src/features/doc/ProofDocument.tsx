@@ -25,6 +25,7 @@ import type { Artifact, AskWithTrees, AuthenticatedUser, Version } from "../../a
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { copyText } from "../../lib/clipboard";
+import { definePeriod, defineSchedule } from "../../lib/periods";
 import { badgeMed, pageFailedText, pageLabelChip, pagePaperBg } from "../../theme/classes";
 import {
   dangerText,
@@ -168,12 +169,12 @@ function admissionBlock(error: unknown): AdmissionBlock {
  * a row precede it. Past the last a refused socket stops reconnecting: the server refuses a socket
  * exactly when that read answers `409 DOC_SCHEMA`, so a refusal is normally followed by the repair
  * message, never by an endless reconnect. */
-const SCHEMA_REFUSAL_DELAYS_MS = [0, 1_000, 2_000, 4_000, 8_000] as const;
+const schemaRefusalDelays = defineSchedule("schemaRefusalDelays", [0, 1_000, 2_000, 4_000, 8_000]);
 
 /** How long a read that found content this build cannot read waits past the last of
- * `SCHEMA_REFUSAL_DELAYS_MS`: a release that rolls out a build reading it takes minutes, and the
+ * `schemaRefusalDelays()`: a release that rolls out a build reading it takes minutes, and the
  * page says it reloads in a minute. */
-const NEWER_CONTENT_RELOAD_MS = 60_000;
+const newerContentReload = definePeriod("newerContentReload", 60_000);
 
 /** What the live editor lets the reader do. A closed issue's document takes comments by quote (the
  * bar's Comment alone): the server admits every socket on a closed issue read-only, so its
@@ -968,7 +969,7 @@ export function ProofDocument({
             setAdmission((previous) =>
               previous?.kind === block.kind && previous.message === block.message ? previous : block
             );
-            const delay = SCHEMA_REFUSAL_DELAYS_MS[newerReads] ?? NEWER_CONTENT_RELOAD_MS;
+            const delay = schemaRefusalDelays()[newerReads] ?? newerContentReload();
             newerReads += 1;
             refusalTimer = window.setTimeout(admit, delay);
             return;
@@ -1000,7 +1001,7 @@ export function ProofDocument({
                 return;
               }
               teardown();
-              const delay = SCHEMA_REFUSAL_DELAYS_MS[refusals];
+              const delay = schemaRefusalDelays()[refusals];
               refusals += 1;
               if (delay === undefined) {
                 reportLoadFailure(

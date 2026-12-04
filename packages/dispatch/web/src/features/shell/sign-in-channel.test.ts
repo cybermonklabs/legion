@@ -1,7 +1,7 @@
 import { expect, jest, test } from "bun:test";
 
+import { setPeriodForTests } from "../../lib/periods";
 import {
-  OTHER_TABS_ANSWER_MS,
   SIGN_OUT_LEASE_MS,
   SIGN_OUT_RENEW_MS,
   SignInChannel,
@@ -120,7 +120,11 @@ async function onFakeClock(body: () => Promise<void> | void): Promise<void> {
 // renewed for 6 s, so a tab that crashes or is killed with its sign-out out holds nothing for
 // good. A tab that went that way said nothing of how its sign-out ended, so the hold ends as a
 // holder gone (`holderGone`), not as a sign-out refused.
-test("with no lock manager a sign-out's hold lapses 6 s after its tab last said so", async () => {
+test("with no lock manager a sign-out renews its hold until the tab goes and the lease lapses", async () => {
+  const renewMs = 137;
+  const leaseMs = 347;
+  setPeriodForTests("signOutRenew", renewMs);
+  setPeriodForTests("signOutLease", leaseMs);
   await onFakeClock(() => {
     const open = browser();
     const signer = tab(open);
@@ -130,17 +134,21 @@ test("with no lock manager a sign-out's hold lapses 6 s after its tab last said 
 
     signer.signIns.signingOut("alice");
     expect(holder.heard).toEqual([["signingOut", "alice"]]);
-    jest.advanceTimersByTime(SIGN_OUT_RENEW_MS * 9);
-    // Said again every 2 s, it holds for as long as the sign-out is out, and is told once.
-    expect(said.filter((data) => Reflect.get(Object(data), "signingOut") === "alice")).toHaveLength(
-      10
-    );
+    const signOuts = () =>
+      said.filter((data) => Reflect.get(Object(data), "signingOut") === "alice");
+    jest.advanceTimersByTime(renewMs - 1);
+    expect(signOuts()).toHaveLength(1);
+    jest.advanceTimersByTime(1);
+    expect(signOuts()).toHaveLength(2);
+    // The other tab keeps the hold across renewals, and is told once.
+    jest.advanceTimersByTime(renewMs * 8);
+    expect(signOuts()).toHaveLength(10);
     expect(holder.heard).toEqual([["signingOut", "alice"]]);
 
     // The signing tab dies without a word, just after its last renewal: nothing it posts reaches
-    // the others any more, and the hold lapses 6 s after that renewal.
+    // the others any more, and the hold lapses one lease after that renewal.
     Object.assign(signer.channel, { postMessage: () => {} });
-    jest.advanceTimersByTime(SIGN_OUT_LEASE_MS - 1);
+    jest.advanceTimersByTime(leaseMs - 1);
     expect(holder.heard).toEqual([["signingOut", "alice"]]);
     jest.advanceTimersByTime(1);
     expect(holder.heard).toEqual([
@@ -317,6 +325,8 @@ test("a hold is its tab's: the person's writes go on once no tab's holds them", 
 // unsent changes in your other Dispatch tabs" for good - until it next speaks: a late answer, or
 // its hello as it comes back from the back/forward cache.
 test("a tab that misses a question is dropped until it next speaks", async () => {
+  const answerMs = 137;
+  setPeriodForTests("otherTabsAnswer", answerMs);
   await onFakeClock(async () => {
     const open = browser();
     const asker = tab(open);
@@ -333,7 +343,14 @@ test("a tab that misses a question is dropped until it next speaks", async () =>
     slow.postMessage({ hello: true, tab: "slow" });
 
     const first = asker.signIns.unsentElsewhere("alice");
-    jest.advanceTimersByTime(OTHER_TABS_ANSWER_MS);
+    const settled = jest.fn();
+    void first.then(settled);
+    jest.advanceTimersByTime(answerMs - 1);
+    await Promise.resolve();
+    expect(settled).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(1);
+    await Promise.resolve();
+    expect(settled).toHaveBeenCalledTimes(1);
     expect(await first).toEqual({ unanswered: true, unsent: [] });
     // Both taken for gone: the next question waits for no one.
     expect(await asker.signIns.unsentElsewhere("alice")).toEqual({
@@ -344,11 +361,11 @@ test("a tab that misses a question is dropped until it next speaks", async () =>
     // The slow tab's late answer is it speaking again, and so is the frozen tab's hello.
     slow.postMessage({ answer: asked[0], tab: "slow", unsent: [] });
     const second = asker.signIns.unsentElsewhere("alice");
-    jest.advanceTimersByTime(OTHER_TABS_ANSWER_MS);
+    jest.advanceTimersByTime(answerMs);
     expect(await second).toEqual({ unanswered: true, unsent: [] });
     page.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
     const third = asker.signIns.unsentElsewhere("alice");
-    jest.advanceTimersByTime(OTHER_TABS_ANSWER_MS);
+    jest.advanceTimersByTime(answerMs);
     expect(await third).toEqual({ unanswered: true, unsent: [] });
     expect(await asker.signIns.unsentElsewhere("alice")).toEqual({
       unanswered: false,

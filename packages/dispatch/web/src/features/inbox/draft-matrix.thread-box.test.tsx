@@ -55,7 +55,7 @@
  * `draft-matrix.thread-box.coverage.ts`, which holds each census item this file answers for to a
  * test above or to one of them.
  */
-import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -66,6 +66,7 @@ import {
   drawInboxColumn,
   HELD,
   type Held,
+  holdDraftPeriods,
   holdInInboxBox,
   inboxBoxField,
   inboxNote,
@@ -97,6 +98,8 @@ import { threadSendKey } from "./ThreadBody";
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+beforeEach(holdDraftPeriods);
 
 installInboxApiMocks();
 

@@ -1,4 +1,5 @@
 import { spyOn } from "bun:test";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { act } from "@testing-library/react";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -12,13 +13,11 @@ import { KEY } from "../decision-card/decision-fixture";
  * `act`.
  */
 
-/** Lets `ms` pass inside `act`, after `first` where given, and React draw what changed by then. */
-export function waitInAct(ms: number, first?: () => void): Promise<void> {
+/** Lets the event loop turn inside `act` after `first`, if given. */
+export function waitInAct(first?: () => void): Promise<void> {
   return act(async () => {
     first?.();
-    const waited = Promise.withResolvers<void>();
-    setTimeout(waited.resolve, ms);
-    await waited.promise;
+    await turn();
   });
 }
 

@@ -457,20 +457,24 @@ itself, whose tests import its sources by relative path.
 
 - A command sets one guard, its `--timeout`. A row or a hook sets no timeout of its own, neither a
   third argument to `test` or `beforeAll` nor a `setDefaultTimeout`, because the shared wait reads
-  the command's guard and not a row's. The exceptions are a row of `packages/dispatch/e2e/__tests__`
-  that states its limit through `bounded-subprocess.ts`'s `rowLimit` or through
-  `outside-path-reach-fixtures.ts`'s `row` and `probingRow`; a row that needs more than the command's
-  guard by design, such as one that starts a cold role pane (5-6 s, more than Bun's 5000 ms default),
-  which calls `@legion/test-fixtures/deadline`'s `useRowGuard(ms)` for the shared wait's deadline and
+  the command's guard and not a row's. Dispatch's `test:harness` rows and hooks that stay in that
+  lane inherit its 60 s guard. Their sequential wait bounds total less than 55 s, counting a
+  group started together by its largest bound. Each bound is at least twice its slowest reading
+  in the two-core pod beside two busy loops and in CI's `dispatch-ui-harness` lane.
+  Dispatch's driver and repeat rows still use `bounded-subprocess.ts`'s `rowLimit` or
+  `outside-path-reach-fixtures.ts`'s `row` and `probingRow`. A row that needs more than the
+  command's guard by design is also an exception. For example, a row that starts a cold role
+  pane (5-6 s, more than Bun's 5000 ms default) calls
+  `@legion/test-fixtures/deadline`'s `useRowGuard(ms)` for the shared wait's deadline and
   passes the same value as `test`'s third argument, which Bun honours as the row's kill under
   `bun test`, `--parallel` and `bun run test` alike, so the two agree in every mode (the guard is
-  forgotten at the next mark, so it belongs to that one row); and if that row's own cleanup runs past
-  the command's guard in raw awaits (no shared wait), its `afterEach` passes the same value as its
-  own hook timeout, which Bun arms a clock of its own for; and a hook or a row whose work is one
-  measured download or one measured process run with no shared wait in it. Such a row takes a guard
-  of its own, at least twice its slowest reading on a machine that runs the suite (CI's, or a dev
-  box's), and the `"//"` note of its package's `package.json`, where the command's guards are
-  written, gives that number with the readings and their runs. A file whose rows need a much larger
+  forgotten at the next mark, so it belongs to that one row). If that row's own cleanup runs
+  past the command's guard in raw awaits (no shared wait), its `afterEach` passes the same value
+  as its own timeout, which Bun arms a separate clock for. A hook or a row whose work is one
+  measured download or process run with no shared wait also takes a guard of its own,
+  at least twice its slowest reading on a machine that runs the suite (CI's, or a dev box's).
+  The `"//"` note in its package's `package.json`, where the command's guards are written,
+  gives that number with the readings and their runs. A file whose rows need a much larger
   guard than the rest runs in a second `bun test` command of the same script, with its own
   `--timeout` and the same preload. Tests written before this rule still set guards of their own
   (`git grep -n setDefaultTimeout -- '*.ts'` lists the files); each moves to its command's guard as
@@ -596,6 +600,20 @@ printed an act message, naming each message with its component and the frames th
   that every reset and restore of the preload still runs after it, so the next row starts with
   nothing that row left.
 
+## Dispatch web unit tests move a fake clock
+
+On the real clock, `web/src/__tests__/setup.ts` holds registered timer periods past the 60-second
+row guard unless the row overrides them. A row that needs a timer installs a fake clock before
+arming it and moves that clock across the period. The fake clock uses production periods unless
+the row overrides them. A period that only compares elapsed time and never arms a timer can
+use `inertOnRealClock: false` to keep its production threshold on both clocks.
+
+`web/src/__tests__/timer-crossings.ts` checks timers when they are armed, not when they fire.
+Arming a product timer on the real clock with a delay above 0 and below 60,000 ms fails the row
+and reports the call site and delay. Zero-delay timers and timers armed by libraries, including
+TanStack Query, do not count. A row that overrides a period but does not need it to elapse can
+set it to 60,000 ms or more instead.
+
 ## A Dispatch unit test runs in random order
 
 `packages/dispatch/bunfig.toml` sets `[test] randomize = true`. Bun reads that file only from the
@@ -636,6 +654,19 @@ under `packages/dispatch`, and each command runs there.
   and the row. `.github/workflows/dispatch-unit-repeat.yaml` runs it weekly, each lane under three
   seeds, under a deadline that sends it that SIGTERM; the step `exec`s `timeout`, so the SIGINT
   that GitHub's runner sends a cancelled step, or one at its budget, reaches it too.
+
+- Before Bun starts its workers, `bun run test:harness` fills the Playwright listing cache
+  for the named test files, or for the whole listing table if given no file or a directory.
+  It first runs one listing alone to fill Playwright's transform cache, then runs at most two
+  at a time. Each has its own subprocess bound. If any fails, the command names it and runs
+  no tests. All test arguments still go to Bun, including the repeat lane's seed and reruns.
+- The harness shares successful JSON listings across files, processes and reruns in
+  `packages/dispatch/node_modules/.cache/dispatch-listings`. The key includes the config path,
+  arguments, extra reporters, child environment, Bun and Playwright versions, and the paths
+  and contents of the listing's suite, source and manifest inputs. Any changed input misses.
+  A wait for another process's key ends with an error if the owner fails to publish the entry;
+  it does not start another listing. Set `DISPATCH_E2E_NO_LISTING_CACHE=1` to skip warming and
+  have the rows run Playwright without reading or writing the listing cache.
 
 - A rerun of a file keeps every module the run before loaded, so a module-level store or cache
   keeps what that run left in it. Where a row needs such state empty, the module exports a reset and

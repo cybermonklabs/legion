@@ -9,6 +9,10 @@ name: Dispatch unit suite repeated
 # harness leg with `--rerun-each=20`, a web-cold leg with `--rerun-each=1`. Each leg draws its own
 # seed. Three legs a lane make nine legs a run.
 #
+# R2 (INFRA-7705) gives the ordinary web lane a seeded sample of issue-draft sequences. The first
+# web leg runs the full sweep once per workflow run, including the weekly schedule, so it still
+# judges all 186,538 sequences. This step costs $0 on the public repository's standard runner.
+#
 # What a leg publishes. Its report goes to the step summary. The leg prints one `::error`
 # annotation for each failure that belongs to no row, then one for each failing row. GitHub keeps
 # at most 10 error annotations a step: its REST "Check runs" page says "GitHub Actions are limited
@@ -34,9 +38,9 @@ name: Dispatch unit suite repeated
 # `gh workflow run dispatch-unit-repeat.yaml --ref <branch>` runs a branch's copy, as
 # dispatch-browser-nightly.yaml says of its own. Until this file is on the default branch, the
 # `pull_request` trigger is the only way to run it. That trigger is filtered to this file, the tool
-# and its progress preload, and the web-cold lane's preload, so it also runs the job on a later
-# change to any of them before the merge, and on no other pull request. Main's ruleset does not
-# require its check, so it gates nothing. The other route was a job in
+# and its progress preload, the web-cold lane's preload and the issue-draft exploration, so it
+# proves those changes before the merge. Main's ruleset does not require its check, so it gates
+# nothing. The other route was a job in
 # dispatch-browser-nightly.yaml. That would need a third cron there and an `if:` on that file's
 # two jobs, since both of its crons start every job. And a dispatch of that file to prove this job
 # would start the eight-runner full browser lane beside it.
@@ -79,8 +83,8 @@ name: Dispatch unit suite repeated
 # docs/testing.md says what it needs.
 #
 # What it costs. One scheduled run a week of nine legs, one run of nine legs on each push to a pull
-# request that changes this file, the tool, its progress preload or the web-cold lane's preload,
-# and any `workflow_dispatch`. Every leg runs on a standard GitHub-hosted runner, and this
+# request that changes an input listed under `pull_request.paths`, and any `workflow_dispatch`.
+# Every leg runs on a standard GitHub-hosted runner, and this
 # repository is public. GitHub's "Billing and usage" page
 # (https://docs.github.com/en/actions/concepts/billing-and-usage, which the runner pricing
 # reference, https://docs.github.com/en/billing/reference/actions-runner-pricing, links) says:
@@ -97,14 +101,14 @@ on:
     # would queue with them for the account's runners. Off the hour, as codeql.yaml's cron is.
     - cron: "23 9 * * 6"
   workflow_dispatch:
-  # This file, the tool and its progress preload, and the web-cold lane's preload alone: the run
-  # that proves a change to any of them before main has it.
+  # Prove changes to the workflow, repeat tool, cold preload or full sweep before main has them.
   pull_request:
     paths:
       - .github/workflows/dispatch-unit-repeat.yaml
       - packages/dispatch/e2e/tools/unit-repeat.ts
       - packages/dispatch/e2e/tools/unit-repeat-progress.ts
       - packages/dispatch/web/src/__tests__/hold-lazy-loads.ts
+      - packages/dispatch/web/src/features/issue/useIssueDrafts.exploration.test.ts
 
 # A newer push to a pull request cancels the older run, waiting or running: its report answers
 # for a head the pull request no longer has. A running scheduled or dispatched run is never
@@ -139,8 +143,8 @@ jobs:
         # slowest leaves out the legs of branches that add harness rows of their own, #4236's and
         # #4790's, as the notes say); and the deadline, the test step's budget and the job's budget
         # set from them, with a margin of twice the slowest, each line's arithmetic beside it. The
-        # job takes the other steps twice too, where dispatch-browser.yaml's rule takes them once:
-        # a margin of this file's own, which the notes measure. The step's 60 s of slack, for the
+        # job adds any separately timed step at its full budget and takes the remaining steps
+        # twice, where dispatch-browser.yaml's rule takes them once. The step's 60 s of slack, for the
         # step's own start around `timeout`, rests on no reading: it sits behind the deadline and
         # the kill-after, so it decides nothing. A budget is a hang guard only, and decides no
         # verdict. The head says why a web or harness leg runs 20 times and a web-cold leg once.
@@ -154,7 +158,7 @@ jobs:
             other_steps_seconds: 37 # run 44751162563, round 3
             deadline_seconds: 3960 # 2 x 1,954 = 3,908 s, up to the next whole minute
             step_minutes: 68 # 3,960 + 60 s kill-after + 60 s of slack = 4,080 s
-            job_minutes: 70 # 68 + 2 x 37 s = 74 s, up to the next whole minute, 2
+            job_minutes: 90 # 68 + 20 for the full sweep + ceil(2 x 37 s / 60) = 90
           - lane: web-cold
             reruns: 1
             slowest_seconds: 175 # run 44956324879, round 3
@@ -175,6 +179,14 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
+      # The full sweep took 383–482 s loaded (INFRA-7705). The 20-minute step leaves room for
+      # Bun's 1,100 s row guard. The web job budget reserves all 20 minutes before the repeat
+      # step so the job timeout cannot stop that step before it writes its deadline report.
+      - name: Run the full issue-draft exploration
+        if: matrix.lane == 'web' && matrix.round == 1
+        timeout-minutes: 20
+        working-directory: packages/dispatch
+        run: DISPATCH_EXPLORATION_FULL=1 bun run test:web --timeout 1100000 web/src/features/issue/useIssueDrafts.exploration.test.ts
       # As ci-job-dispatch-ui.yaml's step of this name, for its reason:
       # e2e/__tests__/outside-path-reach-input.test.ts runs the path-reach driver under zsh, and
       # outside-edge-refusals-input.test.ts the edge-refusal check, each of which must refuse to run
@@ -205,12 +217,8 @@ jobs:
       # workflows uses. It opens a database on this runner that nothing else reaches: the server
       # listens on the loopback alone, and the runner is discarded after the job.
       #
-      # e2e/__tests__/second-global-setup.test.ts stays skipped, as it is in CI. It starts two
-      # whole stacks, each a Postgres with the pgvector extension that migration 0072 needs
-      # (e2e/harness-postgres.ts), a Go server and the fakes, and the hook it drives refuses a
-      # run without Chromium. It runs only where DISPATCH_E2E_PG_BIN or DISPATCH_E2E_PG_IMAGE
-      # names a Postgres, and this job sets neither: the runner's PostgreSQL has no pgvector, and
-      # the job builds no server and installs no browser.
+      # e2e/__tests__/second-global-setup.test.ts uses stand-ins for the harness start and its
+      # Postgres. It needs no database and runs in every harness leg.
       - name: Start PostgreSQL for the harness rows that need a database
         if: matrix.lane == 'harness'
         run: |

@@ -1,0 +1,11 @@
+Error
+    at wrapped (<preload>:54:25)
+    at unknown
+    at setTimeout (<root>/node_modules/.bun/happy-dom@20.14.0/node_modules/happy-dom/lib/window/BrowserWindow.js:1975:26)
+    at <anonymous> (<root>/packages/dispatch/web/src/__tests__/testing-library-fake-timers.test.tsx:12:19)
+    at react_stack_bottom_frame (<root>/node_modules/.bun/react-dom@19.2.8+0f58469d5b3bd39f/node_modules/react-dom/cjs/react-dom-client.development.js:25989:20)
+    at runWithFiberInDEV (<root>/node_modules/.bun/react-dom@19.2.8+0f58469d5b3bd39f/node_modules/react-dom/cjs/react-dom-client.development.js:874:13)
+    at commitHookEffectListMount (<root>/node_modules/.bun/react-dom@19.2.8+0f58469d5b3bd39f/node_modules/react-dom/cjs/react-dom-client.development.js:13249:29)
+    at commitHookPassiveMountEffects (<root>/node_modules/.bun/react-dom@19.2.8+0f58469d5b3bd39f/node_modules/react-dom/cjs/react-dom-client.development.js:13336:11)
+    at commitPassiveMountOnFiber (<root>/node_modules/.bun/react-dom@19.2.8+0f58469d5b3bd39f/node_modules/react-dom/cjs/react-dom-client.development.js:15484:13)
+    at recursivelyTraversePassiveMountEffects (<root>/node_modules/.bun/react-dom@19.2.8+0f58469d5b3bd39f/node_modules/react-dom/cjs/react-dom-client.development.js:15439:11)

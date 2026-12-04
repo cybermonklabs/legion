@@ -26,6 +26,7 @@ import { messageCorrectionFields } from "../__tests__/message-fixture";
 import { stripComments } from "../__tests__/strip-comments";
 import { useMarginItems } from "../features/margin/useMarginItems";
 import { replyRow } from "../features/threads/replies-fixture";
+import { setPeriodForTests } from "../lib/periods";
 import { ApiError, ambiguousItems, api } from "./client";
 import {
   CORRECTED_POST_FAMILIES,
@@ -1510,6 +1511,9 @@ test("references to: a delete writes its mark into an answer a refused prefix re
 // step and the list read again, so the answer the held read composed lands nowhere, and the
 // refetch, which fails here, leaves the mark where it is.
 test("an answer a read out at a delete lands with the post's words keeps the delete's mark, and no body, when the refetch after it fails", async () => {
+  // This row reads the immediate replacement of the cancelled read, before the feed's batch
+  // can ask again. The other correction rows read the batch's refetch.
+  setPeriodForTests("eventBatchWindow", 60_000);
   const list = ["issue-messages", "CORE-1"];
   const read: MessageRead = { message: messageOf(), replies: [] };
   const held = Promise.withResolvers<MessageRead[]>();

@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, test as bunTest, expect, spyOn } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -16,6 +16,7 @@ import type {
   MyReplyRow,
   MyReplyThreadRow,
 } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { OrderPicker } from "../threads/order-picker-fixture";
@@ -41,23 +42,15 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-/**
- * A row of this file: `bun:test`'s own, but its body ends by unmounting the card inside act
- * (`cleanup`), not in `afterEach`. A card's composer reads its draft's pills once the typing rests
- * (`useDraftPills`' `useSettled`), a real timer of 150 ms from the last key, and Bun gives the event
- * loop a turn between a row's body and its `afterEach`: a timer due then fires with the act
- * environment on and no act scope open, and React reports its setState as an update outside act in
- * `MentionComposer` (run 45797205847, job 139830890038, where a loaded runner ended the body
- * before the timer). The unmount clears the timer before that turn.
- */
-const test = (name: string, body: () => Promise<void>): void =>
-  bunTest(name, async () => {
-    try {
-      await body();
-    } finally {
-      cleanup();
-    }
-  });
+// A card's composer reads its draft's pills once the typing rests (`useDraftPills`' `useSettled`),
+// and a row here reads what a card says of its thread and its refused send, not its pills. So the
+// wait is held past every row: a 150 ms timer on the real clock fires inside a row on a loaded
+// machine, with the act environment on and no act scope open, and React reports the setState as an
+// update outside act in `MentionComposer` (run 45797205847, job 139830890038).
+beforeEach(() => {
+  setPeriodForTests("keepDraft", 60_000);
+  setPeriodForTests("draftPillsDebounce", 60_000);
+});
 
 function spy<K extends keyof typeof api>(name: K, value: unknown): void {
   restores.push(spyOn(api, name).mockResolvedValue(value as never));

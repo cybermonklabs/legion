@@ -22,7 +22,7 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { optionValueClasses, valuesTakenAt } from "../playwright-argv";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -43,7 +43,7 @@ interface HelpOption {
 async function helpOptions(): Promise<readonly HelpOption[]> {
   const { code, named, stderr, stdout } = await runBounded({
     argv: ["bunx", "playwright", "test", "--help"],
-    bound: "short",
+    bound: "harnessChild",
     cwd: dispatchPackage,
     from: import.meta.url,
   });
@@ -66,27 +66,23 @@ async function helpOptions(): Promise<readonly HelpOption[]> {
   return options;
 }
 
-test(
-  "every option the help writes with a value is in its own class, in both spellings",
-  async () => {
-    const options = await helpOptions();
-    // A help this read nothing out of would make every assertion below vacuous.
-    expect(options.length).toBeGreaterThan(20);
-    expect(options.flatMap(({ names }) => names)).toContain("--grep");
+test("every option the help writes with a value is in its own class, in both spellings", async () => {
+  const options = await helpOptions();
+  // A help this read nothing out of would make every assertion below vacuous.
+  expect(options.length).toBeGreaterThan(20);
+  expect(options.flatMap(({ names }) => names)).toContain("--grep");
 
-    const spellings = (value: HelpOption["value"]) =>
-      options
-        .filter((option) => option.value === value)
-        .flatMap(({ names }) => names)
-        .sort();
-    // Each class separately: an option the help moved from one to another fails here, where a
-    // single flat set of everything that takes a value would still hold it.
-    expect(spellings("required")).toEqual([...optionValueClasses.required].sort());
-    expect(spellings("optional")).toEqual([...optionValueClasses.optional].sort());
-    expect(spellings("variadic")).toEqual([...optionValueClasses.variadic].sort());
-  },
-  rowLimit("short")
-);
+  const spellings = (value: HelpOption["value"]) =>
+    options
+      .filter((option) => option.value === value)
+      .flatMap(({ names }) => names)
+      .sort();
+  // Each class separately: an option the help moved from one to another fails here, where a
+  // single flat set of everything that takes a value would still hold it.
+  expect(spellings("required")).toEqual([...optionValueClasses.required].sort());
+  expect(spellings("optional")).toEqual([...optionValueClasses.optional].sort());
+  expect(spellings("variadic")).toEqual([...optionValueClasses.variadic].sort());
+});
 
 test("a required-value option takes the next token whatever it looks like", () => {
   expect(valuesTakenAt(["--grep", "--ui", "--list"], 0)).toBe(1);

@@ -2,12 +2,14 @@ import { type Query, type QueryClient, queryOptions, useQuery } from "@tanstack/
 
 import { api } from "../../api/client";
 import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/types";
+import { definePeriod } from "../../lib/periods";
 
 /** How long a credential request may sit unseen on an open tab before the poll below notices it:
  *  short enough that an approver waiting on it never feels the wait, long enough that one GET a
  *  tick, per open tab, is unremarkable broker load (`useAgents.ts` polls its own list at the same
  *  cadence, for the same reason, but the two are independent constants - nothing ties them). */
 export const CREDENTIAL_POLL_INTERVAL_MS = 15_000;
+const credentialPoll = definePeriod("credentialPoll", CREDENTIAL_POLL_INTERVAL_MS);
 
 /** `null` is a Dispatch with no secrets broker; anything else - even an empty list - is one that
  *  answered. `enabled` and `refetchInterval` below both gate on this one fact through this one
@@ -32,7 +34,7 @@ export const credentialPendingQuery = () =>
     enabled: holdsList,
     queryKey: ["credential-pending"],
     queryFn: () => api.getCredentialPending(),
-    refetchInterval: (query) => (holdsList(query) ? CREDENTIAL_POLL_INTERVAL_MS : false),
+    refetchInterval: (query) => (holdsList(query) ? credentialPoll() : false),
   });
 
 /** The event feed's first start after a gap - any reconnect but a 4001 rotation whose next socket

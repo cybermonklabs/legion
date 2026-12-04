@@ -227,8 +227,6 @@ test.each([
 
       pending.resolve({ pending: [] });
       expect(await screen.findByRole("heading", { name: "Live grants" })).toBeDefined();
-      // The settled read's render has run its effects by the time its heading is drawn.
-      await new Promise((resolve) => setTimeout(resolve, 50));
       expect(layout.placements).toEqual([SECTION_TOP]);
     } finally {
       cleanup();

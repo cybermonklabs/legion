@@ -1,0 +1,11 @@
+Error
+    at wrapped (<preload>:54:25)
+    at unknown
+    at resolveWhenComplete (<root>/node_modules/.bun/happy-dom@20.14.0/node_modules/happy-dom/lib/async-task-manager/AsyncTaskManager.js:217:45)
+    at endTimer (<root>/node_modules/.bun/happy-dom@20.14.0/node_modules/happy-dom/lib/async-task-manager/AsyncTaskManager.js:98:18)
+    at clearTimeout (<root>/node_modules/.bun/happy-dom@20.14.0/node_modules/happy-dom/lib/window/BrowserWindow.js:2022:61)
+    at clearTimeout (<root>/node_modules/.bun/@tanstack+query-core@5.102.8/node_modules/@tanstack/query-core/build/modern/timeoutManager.js:37:18)
+    at clearGcTimeout (<root>/node_modules/.bun/@tanstack+query-core@5.102.8/node_modules/@tanstack/query-core/build/modern/removable.js:21:19)
+    at addObserver (<root>/node_modules/.bun/@tanstack+query-core@5.102.8/node_modules/@tanstack/query-core/build/modern/query.js:124:9)
+    at onSubscribe (<root>/node_modules/.bun/@tanstack+query-core@5.102.8/node_modules/@tanstack/query-core/build/modern/queryObserver.js:37:23)
+    at subscribe (<root>/node_modules/.bun/@tanstack+query-core@5.102.8/node_modules/@tanstack/query-core/build/modern/subscribable.js:9:8)

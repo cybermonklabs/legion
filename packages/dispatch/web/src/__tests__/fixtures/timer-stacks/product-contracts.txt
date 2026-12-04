@@ -1,0 +1,10 @@
+Error
+    at wrapped (<preload>:54:25)
+    at unknown
+    at setTimeout (<root>/node_modules/.bun/happy-dom@20.14.0/node_modules/happy-dom/lib/window/BrowserWindow.js:1975:26)
+    at sleep (<root>/packages/contracts/src/dispatch-api-constants.ts:858:17)
+    at wait (<root>/packages/dispatch/web/src/api/client.test.ts:154:21)
+    at retryNoRoute (<root>/packages/contracts/src/dispatch-api-constants.ts:900:11)
+    at async exchange (<root>/packages/dispatch/web/src/api/client.ts:996:36)
+    at toBe (unknown)
+    at <anonymous> (<root>/packages/dispatch/web/src/api/client.test.ts:162:79)

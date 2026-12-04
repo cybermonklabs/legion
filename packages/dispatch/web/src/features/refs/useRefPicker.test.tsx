@@ -1,13 +1,15 @@
-import { afterEach, beforeAll, expect, type Mock, spyOn } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { realClock } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
+import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
 import type {
   Agent,
@@ -41,6 +43,10 @@ const now = Date.now();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+});
+
+beforeEach(() => {
+  jest.useFakeTimers();
 });
 
 /** `[` opens a key descriptor in user-event's keyboard syntax, so each one is doubled to type
@@ -184,6 +190,7 @@ afterEach(() => {
   pane?.unmount();
   pane?.restore();
   pane = undefined;
+  realClock();
 });
 
 /**
@@ -316,7 +323,7 @@ async function field(): Promise<HTMLTextAreaElement> {
 }
 
 test("the mention trigger reads parties only, including people outside the issue", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost();
 
   const comment = await field();
@@ -341,7 +348,7 @@ test("the mention trigger reads parties only, including people outside the issue
 // registry lists holds, live or unresponsive, and a role the issue's collaborators record whose
 // session has stopped, which is offered as not running.
 test("the picker offers a role a listed session holds, unresponsive or not, and the issue's stopped roles", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost({ agents: [planner, { ...worker, roles: ["tester"], state: "unresponsive" }] });
 
   const comment = await field();
@@ -366,7 +373,7 @@ test("the picker offers a role a listed session holds, unresponsive or not, and 
 // the role is offered as not running - the one rule the renderer links it by
 // (`reference-naming.test.tsx`, "a role whose recorded session runs on without it").
 test("the picker offers a recorded role whose session is live and claims no role", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const reviewer = {
     ...worker,
     last_seen: now - 2_000,
@@ -394,7 +401,7 @@ test("the picker offers a recorded role whose session is live and claims no role
 });
 
 test("the issue picker shows keyword results without waiting for whole search", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost();
 
   const comment = await field();
@@ -414,7 +421,7 @@ test("the issue picker shows keyword results without waiting for whole search", 
 });
 
 test("whole search keeps the keyword highlight on the same item when the order changes", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost({
     searchAnswer: async (_query, request) =>
       searchResponse(request?.keywords_only ? hitRows : [...hitRows].reverse()),
@@ -462,7 +469,7 @@ const notesIssueHit: SearchResult = {
 };
 
 test("a whole answer naming a document's block keeps the document's row and highlight, and adds the block's own row", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const whole = Promise.withResolvers<void>();
   renderHost({
     searchAnswer: async (_query, request) => {
@@ -510,7 +517,7 @@ test("a whole answer naming a document's block keeps the document's row and high
 });
 
 test("the matched part of a document-backed ask links to the part, not the document anchor", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const hit: SearchResult = {
     href: "/issues/CORE-2/artifacts/notes-md#b-question",
     id: "ask-1",
@@ -539,7 +546,7 @@ for (const [code, message] of [
   ["SEARCH_TIMEOUT", "Search took too long. Try a narrower query."],
 ] as const) {
   test(`a whole search that returns ${code} reports the failure without hiding keyword results`, async () => {
-    const user = userEvent.setup();
+    const user = userOnFakeClock();
     renderHost({
       searchAnswer: async (_query, request) => {
         if (!request?.keywords_only) {
@@ -558,7 +565,7 @@ for (const [code, message] of [
 }
 
 test("the graph trigger mixes indexed and local matches in one list", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost();
 
   const comment = await field();
@@ -665,7 +672,7 @@ async function openBlocks(user: UserEvent, kind: RefPickerKind) {
 }
 
 test("each row has its own kind's icon in the flat list", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost({ searchAnswer: async () => searchResponse(everyKindHits) });
   const seen: DrawnIcon[] = [];
 
@@ -731,7 +738,7 @@ test("each row has its own kind's icon in the flat list", async () => {
 });
 
 test("the picker filters as the reader types, moves with the arrows and takes the row on Enter", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost();
 
   const comment = await field();
@@ -765,7 +772,7 @@ test("the picker filters as the reader types, moves with the arrows and takes th
 });
 
 test("Tab takes the highlighted row, and a party is written as the mention naming the party", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost();
 
   const comment = await field();
@@ -779,7 +786,7 @@ test("Tab takes the highlighted row, and a party is written as the mention namin
 });
 
 test("a pick keeps the text after the caret", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost();
 
   const comment = await field();
@@ -796,7 +803,7 @@ test("a pick keeps the text after the caret", async () => {
 });
 
 test("Escape closes the picker and leaves the character the reader typed", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost();
 
   const comment = await field();
@@ -815,7 +822,7 @@ test("Escape closes the picker and leaves the character the reader typed", async
 });
 
 test("a space typed before a row is taken closes the picker, leaving a heading a heading", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost();
 
   const comment = await field();
@@ -832,7 +839,7 @@ test("a space typed before a row is taken closes the picker, leaving a heading a
 // The rows an earlier answer drew stand in while a query typed on from it waits for its own
 // answer, which is what keeps the list painted between the words of one trigger.
 test("a query typed on past a space keeps its first word's rows until its own answer comes", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost();
 
   const comment = await field();
@@ -846,7 +853,7 @@ test("a query typed on past a space keeps its first word's rows until its own an
 });
 
 test("Enter cannot insert a held first-word result over the rest of the sentence", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const later = Promise.withResolvers<void>();
   renderHost({
     searchAnswer: async (query) => {
@@ -869,7 +876,7 @@ test("Enter cannot insert a held first-word result over the rest of the sentence
 });
 
 test("Enter cannot take the old issue while a longer key is still in flight", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const later = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();
   renderHost({
@@ -897,7 +904,7 @@ test("Enter cannot take the old issue while a longer key is still in flight", as
 });
 
 test("a current local component can be picked while the server answer is held", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const answer = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();
   renderHost({
@@ -927,7 +934,7 @@ test("a current local component can be picked while the server answer is held", 
 // An answer of the trigger the reader already picked from is no row of the next one: shown
 // while the next query's answer is out, it would be what Tab takes.
 test("a new trigger shows no row of the trigger before it while its own answer is out", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost();
 
   const comment = await field();
@@ -945,7 +952,7 @@ test("a new trigger shows no row of the trigger before it while its own answer i
 });
 
 test("a trigger that is not at a word boundary opens nothing", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost();
 
   const comment = await field();
@@ -956,7 +963,7 @@ test("a trigger that is not at a word boundary opens nothing", async () => {
 });
 
 test("a node's row lists its blocks from its part_of backlinks, and a block pick is the bare address", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost();
 
   const comment = await field();
@@ -983,7 +990,7 @@ test("a node's row lists its blocks from its part_of backlinks, and a block pick
 });
 
 test("an agent's row lists its conversation's documents, and a document pick is its address", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost();
 
   const comment = await field();
@@ -1011,7 +1018,7 @@ test("an agent's row lists its conversation's documents, and a document pick is 
 });
 
 test("ArrowRight on an agent's row lists its documents, and Enter takes one", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost();
 
   const comment = await field();
@@ -1035,7 +1042,7 @@ test("ArrowRight on an agent's row lists its documents, and Enter takes one", as
 // row that lists none says so, rather than reading as a control that did nothing. ArrowLeft
 // closes the opened row, and the note with it.
 test("an agent whose conversation holds no file says so when its documents are opened", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost();
   page.listAgentArtifacts.mockResolvedValue([]);
 
@@ -1060,7 +1067,7 @@ test("an agent whose conversation holds no file says so when its documents are o
 });
 
 test("a box with no issue offers everyone who has signed in", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost({ noIssue: true });
 
   const comment = await field();
@@ -1073,7 +1080,7 @@ test("a box with no issue offers everyone who has signed in", async () => {
 });
 
 test("the list says it is loading, that nothing matches, and that Dispatch is unreachable", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const slow = Promise.withResolvers<SearchResponse>();
   const page = renderHost({ agents: [], searchAnswer: () => slow.promise });
   page.getIssueCollaborators.mockResolvedValue({ ...collaborators, agents: [], people: [] });
@@ -1107,7 +1114,7 @@ test("the list says it is loading, that nothing matches, and that Dispatch is un
 // live list answers with no agent and the picker holds those roles alone, as not running. It must
 // not say that nothing matches under the rows it is showing.
 test("a picker holding only stopped roles does not say no agent matches", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost({ agents: [] });
   page.getIssueCollaborators.mockResolvedValue({ ...collaborators, people: [] });
   page.listUsers.mockResolvedValue([]);
@@ -1130,7 +1137,7 @@ test("a picker holding only stopped roles does not say no agent matches", async 
 // offers none of the roles the issue records, and says the list could not load where the agent
 // and role rows would be.
 test("the picker adds no stopped option while the live agents list failed", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost();
   page.listAgents.mockRejectedValue(new Error("listener down"));
 
@@ -1155,7 +1162,7 @@ test("the picker adds no stopped option while the live agents list failed", asyn
 // suggestions it replaced drew the listener's line alone. A Dispatch read that fails beside it
 // still says so.
 test("an agent list that failed is said by its own line alone, never as Dispatch unreachable", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost();
   page.listAgents.mockRejectedValue(new Error("listener down"));
 
@@ -1191,7 +1198,7 @@ test("an agent list that failed is said by its own line alone, never as Dispatch
 // matches: it says the list is refilling instead, where the agent and role rows are read from,
 // under a query that matches no row as under none.
 test("mention suggestions say the agent list is refilling instead of that no agent matches", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost();
   const comment = await field();
   await user.click(comment);
@@ -1225,7 +1232,7 @@ test("mention suggestions say the agent list is refilling instead of that no age
 // A row is an option inside a listbox, which owns only options, so the agent in it is drawn with
 // its running state and no link: a session's row by its name, and a role's row by its holder.
 test("the mention picker draws each agent with its state and no link", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   renderHost();
   const comment = await field();
   await user.click(comment);
@@ -1244,7 +1251,7 @@ test("the mention picker draws each agent with its state and no link", async () 
 // form `session:<8>…` that two sessions may share, so the row carries the session's full id as
 // its tooltip and accessible description. A role's row is named by its role, and carries none.
 test("a session's row has its full id as its title and description, and a role's row has none", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const twins = ["twin-session-one", "twin-session-two"];
   renderHost({
     agents: twins.map((session_id, index) => ({
@@ -1341,7 +1348,7 @@ function commentRowId(index: number): string {
 // own text draws that text's plain words from the tree the server read it into: its formatting
 // gone, and a mention read as the party's current name rather than as its Markdown.
 test("a hit's row reads its snippet as its plain words", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const snippet = "I saw **the relay** drop [@Old](dispatch://agent/planner-session)";
   renderHost({
     searchAnswer: async () => searchResponse([commentHit(1, snippet, displayTree(snippet))]),
@@ -1356,7 +1363,7 @@ test("a hit's row reads its snippet as its plain words", async () => {
 // The head of a block, which its node's `part_of` backlink carries with its tree, is drawn the
 // same way.
 test("a block's row reads its excerpt as its plain words", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const page = renderHost();
   const text = "Ask *the planner*: [@Old](dispatch://agent/planner-session)";
   const [edge] = blocks.edges ?? [];
@@ -1379,7 +1386,7 @@ test("a block's row reads its excerpt as its plain words", async () => {
 // bare key moves back to its start, so the row never ends in half of one. A snippet that holds
 // none is cut by length, as it always was.
 test("a hit's row drawn as written is cut where no reference crosses the cut", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   // 108 characters, so a reference written after them crosses the 120th.
   const lead = "relay ".repeat(18);
   const plain = "relay ".repeat(30).trim();
@@ -1412,7 +1419,7 @@ test("a hit's row drawn as written is cut where no reference crosses the cut", a
 // of it; a hit with no tree drops the footer through proof-editor's own rule. A document hit
 // keeps its name.
 test("a comment or message hit's label drops Legion's footer, and a document hit keeps its name", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const labels = new Map<string, string>();
   const documentHit: SearchResult = {
     artifact: { name: "notes.md", slug: "notes-md" },
@@ -1469,7 +1476,7 @@ test("a comment or message hit's label drops Legion's footer, and a document hit
 // A `<!--` in a code span is the characters a body shows, so it opens no comment in a label
 // either; a comment outside code still drops.
 test("a comment hit whose snippet holds `<!--` in a code span keeps the words after it in its label", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const labels = new Map<string, string>();
   renderHost({
     onRows: (rows) => {
@@ -1495,7 +1502,7 @@ test("a comment hit whose snippet holds `<!--` in a code span keeps the words af
 // Inline raw HTML other than a comment reads as its literal characters in a body, so a comment
 // hit's label keeps it: the body-mode tree holds the tag as an `html` node's `attrs.value`.
 test("a comment hit with a tree keeps inline raw HTML in its label", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const labels = new Map<string, string>();
   renderHost({
     onRows: (rows) => {
@@ -1515,7 +1522,7 @@ test("a comment hit with a tree keeps inline raw HTML in its label", async () =>
 // comment drops with the comment, and a backtick inside a dropped comment does not pair with one
 // after it.
 test("a comment hit whose snippet holds a code span inside an HTML comment drops the whole comment", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const labels = new Map<string, string>();
   renderHost({
     onRows: (rows) => {
@@ -1563,7 +1570,7 @@ const BODY_LABELS: readonly (readonly [string, string])[] = [
 // a list item - and a `<!--` the body mode keeps as characters stays: in code, unclosed, or ended
 // by `--!>`, which closes no comment inside a paragraph.
 test("a comment hit's label is the words of its body-mode tree: no comment the body drops, every `<!--` it keeps", async () => {
-  const user = userEvent.setup();
+  const user = userOnFakeClock();
   const labels = new Map<string, string>();
   renderHost({
     onRows: (rows) => {

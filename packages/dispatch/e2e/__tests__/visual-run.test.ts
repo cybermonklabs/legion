@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 // What e2e/visual-run.sh tells a reader of a failed run: where a failed row's shots are, if a row
 // ran and failed; that it never says shots exist, since it cannot tell that a row ran; and that
@@ -54,7 +54,7 @@ chmodSync(join(stubs, "docker"), 0o755);
 function visualRun(status: number, args: readonly string[]) {
   return runBounded({
     argv: ["sh", "e2e/visual-run.sh", ...args],
-    bound: "short",
+    bound: "harnessChild",
     cwd: dispatchPackage,
     env: {
       HOME: process.env.HOME,
@@ -71,129 +71,97 @@ function visualRun(status: number, args: readonly string[]) {
 const shotsUnder = (directory: string) =>
   `the run failed. If a row ran and failed, its shots (-actual.png, -expected.png, -diff.png) are under ${directory}/.`;
 
-test(
-  "a failed run names Playwright's own results directory",
-  async () => {
-    const run = await visualRun(1, []);
-    expect(run.code).toBe(1);
-    expect(run.stderr).toContain(shotsUnder("packages/dispatch/e2e/test-results"));
-  },
-  rowLimit("short")
-);
+test("a failed run names Playwright's own results directory", async () => {
+  const run = await visualRun(1, []);
+  expect(run.code).toBe(1);
+  expect(run.stderr).toContain(shotsUnder("packages/dispatch/e2e/test-results"));
+});
 
-test(
-  "--output given as two words names its directory too, and an absolute one is printed as given",
-  async () => {
-    const relative = await visualRun(1, ["--output", "./e2e/elsewhere"]);
-    expect(relative.code).toBe(1);
-    expect(relative.stderr).toContain(shotsUnder("packages/dispatch/e2e/elsewhere"));
-    const absolute = await visualRun(1, [`--output=${stubs}/results`]);
-    expect(absolute.code).toBe(1);
-    expect(absolute.stderr).toContain(shotsUnder(`${stubs}/results`));
-  },
-  rowLimit("short", "short")
-);
+test("--output given as two words names its directory too, and an absolute one is printed as given", async () => {
+  const relative = await visualRun(1, ["--output", "./e2e/elsewhere"]);
+  expect(relative.code).toBe(1);
+  expect(relative.stderr).toContain(shotsUnder("packages/dispatch/e2e/elsewhere"));
+  const absolute = await visualRun(1, [`--output=${stubs}/results`]);
+  expect(absolute.code).toBe(1);
+  expect(absolute.stderr).toContain(shotsUnder(`${stubs}/results`));
+});
 
 // Playwright keeps its own directory for an empty `--output=` or `--output ""` (an unset variable
 // passed as the value) and reads a word after `--` as no option, so the line names Playwright's
 // directory for each rather than one Playwright never used.
-test(
-  "an empty --output in either form and an --output after -- leave Playwright's own directory named",
-  async () => {
-    for (const args of [["--output="], ["--output", ""], ["--", "--output=e2e/elsewhere"]]) {
-      const run = await visualRun(1, args);
-      expect(run.code).toBe(1);
-      expect(run.stderr).toContain(shotsUnder("packages/dispatch/e2e/test-results"));
-    }
-  },
-  rowLimit("short", "short", "short")
-);
-
-test(
-  "the last --output names the directory, as Playwright reads the last one",
-  async () => {
-    const run = await visualRun(1, ["--output=e2e/a", "--output", "e2e/b"]);
+test("an empty --output in either form and an --output after -- leave Playwright's own directory named", async () => {
+  for (const args of [["--output="], ["--output", ""], ["--", "--output=e2e/elsewhere"]]) {
+    const run = await visualRun(1, args);
     expect(run.code).toBe(1);
-    expect(run.stderr).toContain(shotsUnder("packages/dispatch/e2e/b"));
-  },
-  rowLimit("short")
-);
+    expect(run.stderr).toContain(shotsUnder("packages/dispatch/e2e/test-results"));
+  }
+});
+
+test("the last --output names the directory, as Playwright reads the last one", async () => {
+  const run = await visualRun(1, ["--output=e2e/a", "--output", "e2e/b"]);
+  expect(run.code).toBe(1);
+  expect(run.stderr).toContain(shotsUnder("packages/dispatch/e2e/b"));
+});
 
 // The line names the directory as given: a backslash in it is printed as written, where an `echo`
 // in dash would read `\t` as a tab.
-test(
-  "a directory with a backslash in it is printed as written",
-  async () => {
-    const run = await visualRun(1, ["--output=e2e/a\\tb"]);
-    expect(run.code).toBe(1);
-    expect(run.stderr).toContain(shotsUnder("packages/dispatch/e2e/a\\tb"));
-  },
-  rowLimit("short")
-);
+test("a directory with a backslash in it is printed as written", async () => {
+  const run = await visualRun(1, ["--output=e2e/a\\tb"]);
+  expect(run.code).toBe(1);
+  expect(run.stderr).toContain(shotsUnder("packages/dispatch/e2e/a\\tb"));
+});
 
 // A directory given with a trailing slash is named once with it, as `e2e/x/.`, not `e2e/x//.`.
-test(
-  "a directory given with a trailing slash is named with one slash before the dot",
-  async () => {
-    const run = await visualRun(1, ["--output=e2e/x/"]);
-    expect(run.code).toBe(1);
-    expect(run.stderr).toContain(shotsUnder("packages/dispatch/e2e/x"));
-    expect(run.stderr).not.toContain("e2e/x//.");
-  },
-  rowLimit("short")
-);
+test("a directory given with a trailing slash is named with one slash before the dot", async () => {
+  const run = await visualRun(1, ["--output=e2e/x/"]);
+  expect(run.code).toBe(1);
+  expect(run.stderr).toContain(shotsUnder("packages/dispatch/e2e/x"));
+  expect(run.stderr).not.toContain("e2e/x//.");
+});
 
 // Playwright reads the word after an option that takes a value as that value, whatever it looks
 // like, so an `--output=` there names no directory; written as `--grep-invert=x`, or as a short
 // option with its value in its cluster, the option takes no next word and the `--output` counts.
-test(
-  "an --output that another option takes as its value names no directory, as Playwright reads it",
-  async () => {
-    const value = "--output=e2e/not-output";
-    for (const taken of [
-      ["--grep-invert", value],
-      ["-G", value],
-      ["-xG", value],
-    ]) {
-      const run = await visualRun(1, taken);
-      expect(run.code).toBe(1);
-      expect(run.stderr).toContain(shotsUnder("packages/dispatch/e2e/test-results"));
-    }
-    for (const counted of [
-      ["--grep-invert=x", "--output=e2e/is-output"],
-      ["-Gx", "--output=e2e/is-output"],
-    ]) {
-      const run = await visualRun(1, counted);
-      expect(run.code).toBe(1);
-      expect(run.stderr).toContain(shotsUnder("packages/dispatch/e2e/is-output"));
-    }
-  },
-  rowLimit("short", "short", "short", "short", "short")
-);
+test("an --output that another option takes as its value names no directory, as Playwright reads it", async () => {
+  const value = "--output=e2e/not-output";
+  for (const taken of [
+    ["--grep-invert", value],
+    ["-G", value],
+    ["-xG", value],
+  ]) {
+    const run = await visualRun(1, taken);
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain(shotsUnder("packages/dispatch/e2e/test-results"));
+  }
+  for (const counted of [
+    ["--grep-invert=x", "--output=e2e/is-output"],
+    ["-Gx", "--output=e2e/is-output"],
+  ]) {
+    const run = await visualRun(1, counted);
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain(shotsUnder("packages/dispatch/e2e/is-output"));
+  }
+});
 
 // Playwright refuses an argument it cannot read before it runs a row, and exits 1 as a failed row
 // does: `-uG`, whose `G` is no `--update-snapshots` mode, and an option it does not know are two
 // such lists. The script cannot tell that run from one whose rows failed, so no line it prints
 // says that shots exist: the line naming the directory says what holds if a row ran and failed.
-test(
-  "no line of a failed run says shots exist, as when Playwright refuses its arguments and runs no row",
-  async () => {
-    for (const refused of [
-      ["-uG", "--output=e2e/x"],
-      ["--output=e2e/x", "--no-such-option"],
-    ]) {
-      const run = await visualRun(1, refused);
-      expect(run.code).toBe(1);
-      const claims = run.stderr
-        .split("\n")
-        .filter((line) => /shots/.test(line))
-        .filter((line) => !line.includes("If a row ran and failed"));
-      expect(claims).toEqual([]);
-      expect(run.stderr).toContain(shotsUnder("packages/dispatch/e2e/x"));
-    }
-  },
-  rowLimit("short", "short")
-);
+test("no line of a failed run says shots exist, as when Playwright refuses its arguments and runs no row", async () => {
+  for (const refused of [
+    ["-uG", "--output=e2e/x"],
+    ["--output=e2e/x", "--no-such-option"],
+  ]) {
+    const run = await visualRun(1, refused);
+    expect(run.code).toBe(1);
+    const claims = run.stderr
+      .split("\n")
+      .filter((line) => /shots/.test(line))
+      .filter((line) => !line.includes("If a row ran and failed"));
+    expect(claims).toEqual([]);
+    expect(run.stderr).toContain(shotsUnder("packages/dispatch/e2e/x"));
+  }
+});
 
 /** The option names of one of visual-run.sh's two lists, sorted. */
 function listed(script: string, name: string): string[] {
@@ -205,69 +173,57 @@ function listed(script: string, name: string): string[] {
 // The script's two lists are the value-taking options of `playwright test` at the version the run
 // uses, copied from its help; a Playwright that gains or drops one makes this row fail until the
 // lists follow. The help is the one Playwright prints, read here through the tree's own package.
-test(
-  "the options visual-run.sh reads a value after are the pinned Playwright's",
-  async () => {
-    const help = await runBounded({
-      argv: [process.execPath, "node_modules/@playwright/test/cli.js", "test", "--help"],
-      bound: "short",
-      cwd: dispatchPackage,
-      from: import.meta.url,
-    });
-    expect(help.code).toBe(0);
-    const required: string[] = [];
-    const optional: string[] = [];
-    for (const match of help.stdout.matchAll(/^ {2}(?:(-\w), )?(--[\w-]+|-\w)(?: ([<[]))?/gm)) {
-      const [, short, name, value] = match;
-      const names = short === undefined ? [name] : [short, name];
-      if (value === "<") required.push(...names);
-      if (value === "[") optional.push(...names);
-    }
-    expect(required).toContain("--output");
-    const script = readFileSync(join(dispatchPackage, "e2e/visual-run.sh"), "utf8");
-    expect(listed(script, "playwright_value_options")).toEqual(required.sort());
-    expect(listed(script, "playwright_optional_options")).toEqual(optional.sort());
-  },
-  rowLimit("short")
-);
+test("the options visual-run.sh reads a value after are the pinned Playwright's", async () => {
+  const help = await runBounded({
+    argv: [process.execPath, "node_modules/@playwright/test/cli.js", "test", "--help"],
+    bound: "harnessChild",
+    cwd: dispatchPackage,
+    from: import.meta.url,
+  });
+  expect(help.code).toBe(0);
+  const required: string[] = [];
+  const optional: string[] = [];
+  for (const match of help.stdout.matchAll(/^ {2}(?:(-\w), )?(--[\w-]+|-\w)(?: ([<[]))?/gm)) {
+    const [, short, name, value] = match;
+    const names = short === undefined ? [name] : [short, name];
+    if (value === "<") required.push(...names);
+    if (value === "[") optional.push(...names);
+  }
+  expect(required).toContain("--output");
+  const script = readFileSync(join(dispatchPackage, "e2e/visual-run.sh"), "utf8");
+  expect(listed(script, "playwright_value_options")).toEqual(required.sort());
+  expect(listed(script, "playwright_optional_options")).toEqual(optional.sort());
+});
 
-test(
-  "a run that passed says nothing of a failure, on either stream",
-  async () => {
-    const run = await visualRun(0, ["--output=e2e/x"]);
-    expect(run.code).toBe(0);
-    for (const stream of [run.stderr, run.stdout]) {
-      expect(stream).not.toContain("the run failed");
-    }
-  },
-  rowLimit("short")
-);
+test("a run that passed says nothing of a failure, on either stream", async () => {
+  const run = await visualRun(0, ["--output=e2e/x"]);
+  expect(run.code).toBe(0);
+  for (const stream of [run.stderr, run.stdout]) {
+    expect(stream).not.toContain("the run failed");
+  }
+});
 
 // The status is the container's, and the stack stops, even when the lines cannot be written: a
 // closed stderr makes the write fail, and under `set -e` an unguarded write would end the script
 // with the write's status instead.
-test(
-  "a failed run whose stderr is closed still exits with the container's status and stops its stack",
-  async () => {
-    const dir = mkdtempSync(join(stubs, "closed-"));
-    await runBounded({
-      argv: [
-        "sh",
-        "-c",
-        `sh e2e/visual-run.sh "$@" 2>&-; echo $? > "$TMPDIR/status"; ${stackAfter}`,
-        "visual-run",
-        "--output=e2e/x",
-      ],
-      bound: "short",
-      cwd: dispatchPackage,
-      env: heldRun(dir, 130, undefined),
-      from: import.meta.url,
-    });
-    expect(read(dir, "status")).toBe("130");
-    expect(read(dir, "stack-after")).toBe("down");
-  },
-  rowLimit("short")
-);
+test("a failed run whose stderr is closed still exits with the container's status and stops its stack", async () => {
+  const dir = mkdtempSync(join(stubs, "closed-"));
+  await runBounded({
+    argv: [
+      "sh",
+      "-c",
+      `sh e2e/visual-run.sh "$@" 2>&-; echo $? > "$TMPDIR/status"; ${stackAfter}`,
+      "visual-run",
+      "--output=e2e/x",
+    ],
+    bound: "harnessChild",
+    cwd: dispatchPackage,
+    env: heldRun(dir, 130, undefined),
+    from: import.meta.url,
+  });
+  expect(read(dir, "status")).toBe("130");
+  expect(read(dir, "stack-after")).toBe("down");
+});
 
 /** The environment of a run whose stack writes its pid to `STUB_STACK_PID`, and whose container
  *  writes its own to `STUB_DOCKER_STARTED`, holds `hold` seconds and exits with `status`. */
@@ -296,30 +252,26 @@ const read = (dir: string, name: string) => readFileSync(join(dir, name), "utf8"
 // pager quit early - leaves stderr a pipe with no reader, and a write to it raises SIGPIPE. Were
 // the signal not ignored, it would end the script before its EXIT trap stopped the stack. The
 // pipe here has no reader from the start: opened read-write on a fifo, then its read end closed.
-test(
-  "a failed run whose stderr reader has gone exits with the container's status and stops its stack",
-  async () => {
-    const dir = mkdtempSync(join(stubs, "pipe-"));
-    await runBounded({
-      argv: [
-        "sh",
-        "-c",
-        'mkfifo "$1/err" && exec 4<>"$1/err" && exec 2>"$1/err" && exec 4<&- && shift && ' +
-          `sh e2e/visual-run.sh "$@"; echo $? > "$TMPDIR/status"; ${stackAfter}`,
-        "visual-run",
-        dir,
-        "--output=e2e/x",
-      ],
-      bound: "short",
-      cwd: dispatchPackage,
-      env: heldRun(dir, 1, undefined),
-      from: import.meta.url,
-    });
-    expect(read(dir, "status")).toBe("1");
-    expect(read(dir, "stack-after")).toBe("down");
-  },
-  rowLimit("short")
-);
+test("a failed run whose stderr reader has gone exits with the container's status and stops its stack", async () => {
+  const dir = mkdtempSync(join(stubs, "pipe-"));
+  await runBounded({
+    argv: [
+      "sh",
+      "-c",
+      'mkfifo "$1/err" && exec 4<>"$1/err" && exec 2>"$1/err" && exec 4<&- && shift && ' +
+        `sh e2e/visual-run.sh "$@"; echo $? > "$TMPDIR/status"; ${stackAfter}`,
+      "visual-run",
+      dir,
+      "--output=e2e/x",
+    ],
+    bound: "harnessChild",
+    cwd: dispatchPackage,
+    env: heldRun(dir, 1, undefined),
+    from: import.meta.url,
+  });
+  expect(read(dir, "status")).toBe("1");
+  expect(read(dir, "stack-after")).toBe("down");
+});
 
 // A Ctrl-C reaches the run's whole process group: the container stops at once, and the stand-in
 // stack - a job the script started in the background, which a non-interactive shell starts with
@@ -333,62 +285,54 @@ test(
 // with a dash, and that is a directory there, in a copy of the script under a tree of its own: a
 // command of the script that took that name as an option would fail, and under `set -e` end the
 // script with its own status in place of 130.
-test(
-  "a Ctrl-C to a running run stops its stack and exits 130, with an --output that starts with a dash too",
-  async () => {
-    const dashed = join(mkdtempSync(join(stubs, "tree-")), "packages/dispatch");
-    mkdirSync(join(dashed, "e2e"), { recursive: true });
-    mkdirSync(join(dashed, "-x"));
-    copyFileSync(join(dispatchPackage, "e2e/visual-run.sh"), join(dashed, "e2e/visual-run.sh"));
-    for (const [cwd, args] of [
-      [dispatchPackage, []],
-      [dashed, ["--output=-x"]],
-    ] as const) {
-      const dir = mkdtempSync(join(stubs, "int-"));
-      const run = await runBounded({
-        argv: [
-          "sh",
-          "-c",
-          '(until [ -s "$STUB_DOCKER_STARTED" ]; do sleep 0.05; done; ' +
-            '/usr/bin/kill -s INT -- "-$(ps -o pgid= -p "$(cat "$STUB_DOCKER_STARTED")" | tr -d " ")") & ' +
-            `setsid --wait sh e2e/visual-run.sh "$@"; status=$?; ${stackAfter}; exit "$status"`,
-          "visual-run",
-          ...args,
-        ],
-        bound: "short",
-        cwd,
-        env: heldRun(dir, 0, "30"),
-        from: import.meta.url,
-      });
-      expect(run.code).toBe(130);
-      expect(read(dir, "stack-after")).toBe("down");
-    }
-  },
-  rowLimit("short", "short")
-);
-
-// A supervisor's stop sends SIGTERM to the script alone. The script's TERM trap runs once the
-// container has returned, and its exit stops the stack.
-test(
-  "a SIGTERM to a running run stops its stack and exits 143",
-  async () => {
-    const dir = mkdtempSync(join(stubs, "term-"));
+test("a Ctrl-C to a running run stops its stack and exits 130, with an --output that starts with a dash too", async () => {
+  const dashed = join(mkdtempSync(join(stubs, "tree-")), "packages/dispatch");
+  mkdirSync(join(dashed, "e2e"), { recursive: true });
+  mkdirSync(join(dashed, "-x"));
+  copyFileSync(join(dispatchPackage, "e2e/visual-run.sh"), join(dashed, "e2e/visual-run.sh"));
+  for (const [cwd, args] of [
+    [dispatchPackage, []],
+    [dashed, ["--output=-x"]],
+  ] as const) {
+    const dir = mkdtempSync(join(stubs, "int-"));
     const run = await runBounded({
       argv: [
         "sh",
         "-c",
-        'sh e2e/visual-run.sh "$@" & run=$!; ' +
-          '(until [ -s "$STUB_DOCKER_STARTED" ]; do sleep 0.05; done; kill -TERM "$run") & ' +
-          `wait "$run"; status=$?; ${stackAfter}; exit "$status"`,
+        '(until [ -s "$STUB_DOCKER_STARTED" ]; do sleep 0.05; done; ' +
+          '/usr/bin/kill -s INT -- "-$(ps -o pgid= -p "$(cat "$STUB_DOCKER_STARTED")" | tr -d " ")") & ' +
+          `setsid --wait sh e2e/visual-run.sh "$@"; status=$?; ${stackAfter}; exit "$status"`,
         "visual-run",
+        ...args,
       ],
-      bound: "short",
-      cwd: dispatchPackage,
-      env: heldRun(dir, 1, "1"),
+      bound: "harnessChild",
+      cwd,
+      env: heldRun(dir, 0, "30"),
       from: import.meta.url,
     });
-    expect(run.code).toBe(143);
+    expect(run.code).toBe(130);
     expect(read(dir, "stack-after")).toBe("down");
-  },
-  rowLimit("short")
-);
+  }
+});
+
+// A supervisor's stop sends SIGTERM to the script alone. The script's TERM trap runs once the
+// container has returned, and its exit stops the stack.
+test("a SIGTERM to a running run stops its stack and exits 143", async () => {
+  const dir = mkdtempSync(join(stubs, "term-"));
+  const run = await runBounded({
+    argv: [
+      "sh",
+      "-c",
+      'sh e2e/visual-run.sh "$@" & run=$!; ' +
+        '(until [ -s "$STUB_DOCKER_STARTED" ]; do sleep 0.05; done; kill -TERM "$run") & ' +
+        `wait "$run"; status=$?; ${stackAfter}; exit "$status"`,
+      "visual-run",
+    ],
+    bound: "harnessChild",
+    cwd: dispatchPackage,
+    env: heldRun(dir, 1, "1"),
+    from: import.meta.url,
+  });
+  expect(run.code).toBe(143);
+  expect(read(dir, "stack-after")).toBe("down");
+});

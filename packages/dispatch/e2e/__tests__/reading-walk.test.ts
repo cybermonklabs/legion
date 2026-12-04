@@ -7,8 +7,8 @@ import * as ts from "typescript";
 
 import { type ListedRow, rowsOfListing } from "../configurations";
 import { referencesLaneFiles } from "../reference-lane";
-import { rowLimit } from "./bounded-subprocess";
-import { listing, projectArguments, retained } from "./playwright-listing";
+import { listings, readHarnessListing } from "./harness-listings";
+import { retained } from "./playwright-listing";
 
 /**
  * The gate of the reading list's walk (`e2e/reading-rows.ts`): every rendered
@@ -35,12 +35,6 @@ import { listing, projectArguments, retained } from "./playwright-listing";
  * one its file declares and runs. The source test is what says which rows draw the projection
  * and fails one that names no proof (`web/src/features/refs/surface-lists.test.ts`).
  */
-
-/** The project the references lane runs the reading specs in (the `references)` arm of
- *  `.github/scripts/dispatch-browser-shard-suite.sh`), and the file filter that names those specs
- *  and no other: Playwright matches it against each spec's path, where `inbox-reading-pane.e2e.ts`
- *  holds `reading-` but not `e2e/reading-`. */
-const READING_LISTING_ARGUMENTS = [...projectArguments(["chromium"]), "e2e/reading-"];
 
 /** What a driver drives: the id its title starts with, before the colon - a row's surface, or a
  *  surface, a `/` and one of its arms (`DispatchReadingArm`). A row of a reading spec whose title
@@ -86,20 +80,16 @@ function driversOf(rows: readonly ListedRow[]): Driver[] {
 // rather than in the first test that awaits it, and its rejection waits for that test rather
 // than being reported as unhandled before it runs (`retained`).
 const drivers = retained(
-  listing(import.meta.url, "e2e/playwright.config.ts", {}, READING_LISTING_ARGUMENTS).then(
-    (report) => driversOf(rowsOfListing(report))
+  readHarnessListing(import.meta.url, listings.reading).then((report) =>
+    driversOf(rowsOfListing(report))
   )
 );
 
 // A listing that read no reading spec would leave every rule below over nothing: the rendered
 // rows would each report no driver, but the rules that read the drivers would pass.
-test(
-  "the listing reads the reading specs",
-  async () => {
-    expect((await drivers).length).toBeGreaterThan(0);
-  },
-  rowLimit("listing")
-);
+test("the listing reads the reading specs", async () => {
+  expect((await drivers).length).toBeGreaterThan(0);
+});
 
 test.each(DRIVEN_IDS.map((driven) => [driven] as const))(
   "the rendered surface %s has one driver",
@@ -112,33 +102,24 @@ test.each(DRIVEN_IDS.map((driven) => [driven] as const))(
         ? driven
         : `${driven} has ${files.length} drivers in the reading specs: ${files.join(", ") || "none"}`
     ).toBe(driven);
-  },
-  rowLimit("listing")
+  }
 );
 
-test(
-  "every driver names a rendered row of the reading list",
-  async () => {
-    const stray = (await drivers)
-      .filter((driver) => !DRIVEN_IDS.includes(driver.drives))
-      .map((driver) => `${driver.file}: ${driver.title}`);
-    expect(stray).toEqual([]);
-  },
-  rowLimit("listing")
-);
+test("every driver names a rendered row of the reading list", async () => {
+  const stray = (await drivers)
+    .filter((driver) => !DRIVEN_IDS.includes(driver.drives))
+    .map((driver) => `${driver.file}: ${driver.title}`);
+  expect(stray).toEqual([]);
+});
 
-test(
-  "Playwright runs every driver",
-  async () => {
-    // A driver marked `fixme` or `skip` is listed and never run, and one marked `fail` passes
-    // only while its surface is wrong: none of them reads its surface.
-    const unrun = (await drivers)
-      .filter((driver) => driver.expectedStatus !== "passed")
-      .map((driver) => `${driver.file}: ${driver.title} (expected ${driver.expectedStatus})`);
-    expect(unrun).toEqual([]);
-  },
-  rowLimit("listing")
-);
+test("Playwright runs every driver", async () => {
+  // A driver marked `fixme` or `skip` is listed and never run, and one marked `fail` passes
+  // only while its surface is wrong: none of them reads its surface.
+  const unrun = (await drivers)
+    .filter((driver) => driver.expectedStatus !== "passed")
+    .map((driver) => `${driver.file}: ${driver.title} (expected ${driver.expectedStatus})`);
+  expect(unrun).toEqual([]);
+});
 
 test("every row the list does not render says why", () => {
   const silent = DISPATCH_READING_SURFACES.filter(
@@ -280,14 +261,10 @@ test("a proof is held to a test its file declares and runs", () => {
   );
 });
 
-test(
-  "the references lane runs every reading spec",
-  async () => {
-    const lane = new Set(referencesLaneFiles());
-    const unrun = [...new Set((await drivers).map((driver) => `e2e/${driver.file}`))].filter(
-      (file) => !lane.has(file)
-    );
-    expect(unrun).toEqual([]);
-  },
-  rowLimit("listing")
-);
+test("the references lane runs every reading spec", async () => {
+  const lane = new Set(referencesLaneFiles());
+  const unrun = [...new Set((await drivers).map((driver) => `e2e/${driver.file}`))].filter(
+    (file) => !lane.has(file)
+  );
+  expect(unrun).toEqual([]);
+});

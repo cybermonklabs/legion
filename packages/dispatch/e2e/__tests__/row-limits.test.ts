@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { minimumReasonWords } from "../fixed-waits";
 import { limitsOfFiles, refusedLimits, testFiles, type WallClockLimit } from "../row-limits";
@@ -11,12 +12,13 @@ import { limitsOfFiles, refusedLimits, testFiles, type WallClockLimit } from "..
 // Playwright config: it reads this directory from its own source, so the whole file is a parse
 // of the directory's test files and states no limit of its own.
 const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
+const laneDirectory = temporaryDirectories("row-limits-lanes");
 
 const scannedFiles = testFiles(e2eDirectory);
 const realLimits = limitsOfFiles(e2eDirectory, scannedFiles);
 // The rule is run over the directory once, here, because two tests below read the result: the
 // one that asserts it and the one that prints the evidence line only when it held.
-const realRefused = refusedLimits(realLimits);
+const realRefused = refusedLimits(realLimits, e2eDirectory);
 
 /** The planted controls, read by name rather than by pointing `testFiles` at their directory:
  *  they are no test of this directory, and all but seven of them are written to be refused. */
@@ -30,29 +32,19 @@ function planted(line: number): WallClockLimit {
   return found;
 }
 
-// A scan that found nothing would satisfy the rule below without reading a limit, so this is
-// asserted once here rather than again in each test that reads `realLimits`. Each of the two
-// shapes the directory writes is read on a real file: a `rowLimit` call, and a hook's second
-// argument under a reason; and so is a row that waits for a bounded child, which states its
-// limit as a `rowLimit` call. No real row writes a `timeout` option or a reason, so those are
-// read on the planted rows below.
+// Check both kinds of real files so a scan that reads nothing cannot pass.
 test("the scan reads files and limits of the real directory", () => {
   expect(scannedFiles.length).toBeGreaterThan(0);
   expect(realLimits.length).toBeGreaterThan(0);
   expect(realLimits.filter((limit) => limit.stated?.fromBounds).length).toBeGreaterThan(0);
-  expect(
-    realLimits.some(
-      (limit) =>
-        limit.kind === "hook" && limit.stated?.fromBounds === false && limit.stated.reason !== ""
-    )
-  ).toBe(true);
+  expect(realLimits.some((limit) => limit.bound === "harnessChild" && !limit.stated)).toBe(true);
   expect(realLimits.some((limit) => limit.waitsFor.length > 0 && limit.stated?.fromBounds)).toBe(
     true
   );
 });
 
 /** The extensions `bun test` 1.4.4 collects a test file under, in any case, measured on
- *  2026-11-12 as `collectedTestFile` of `e2e/row-limits.ts` records. */
+ *  2026-11-12 as `collectedTestFile` in `e2e/source-files.ts` records. */
 const collectedExtensions = new Set(["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"]);
 
 /** The endings of a name, before its extension, that make it a test file under that measure. */
@@ -236,11 +228,95 @@ test("a number that is no row's or hook's own limit is read nowhere", () => {
   expect(limits.map((limit) => limit.stated?.text)).not.toContain("2_000");
   expect(limits.map((limit) => limit.stated?.text)).not.toContain("100");
   expect(limits.filter((limit) => limit.file === files[0])).toEqual([]);
-  expect(refusedLimits(limits)).toEqual([]);
+  expect(refusedLimits(limits, e2eDirectory)).toEqual([]);
 });
 
-test("every wall-clock limit of the directory is derived or says what it drives", () => {
+test("the harness inherits its guard and each remaining guard is derived or says what it drives", () => {
   expect(realRefused.map((refusal) => refusal.why)).toEqual([]);
+});
+
+test("a STAYS row that waits with no guard of its own passes, and a driver row's guard is still held to its bounds", () => {
+  const scratch = laneDirectory();
+  const directory = join(scratch, "e2e");
+  const stays = "__tests__/harness.test.ts";
+  const driver = "__tests__/driver.test.ts";
+  mkdirSync(join(directory, "__tests__"), { recursive: true });
+  const imports = [
+    'import { beforeAll, jest, setDefaultTimeout, test } from "bun:test";',
+    'import { eventually, rowLimit, runBounded, whether } from "./bounded-subprocess";',
+    'import { listing } from "./playwright-listing";',
+  ];
+  writeFileSync(
+    join(directory, stays),
+    [
+      ...imports,
+      'test("waits for a child", () => runBounded({ bound: "harnessChild" }));',
+      'test("polls for a state", () => whether(() => true, "harnessChild"));',
+      'test("polls with an exit check", () => whether(() => true, () => false, "harnessChild"));',
+      'test("awaits a state", () => eventually("state", () => true, "harnessChild"));',
+      'test("lists a fixture", () => listing("", "", {}, [], [], "fixturePlaywright"));',
+      'test("uses a derived guard", () => {}, rowLimit("harnessChild"));',
+      'test("uses a numeric guard", () => {}, 60_000);',
+      'test("uses an options guard", () => {}, { timeout: 60_000 });',
+      "beforeAll(() => {}, 60_000);",
+      "setDefaultTimeout(60_000);",
+      "jest.setTimeout(60_000);",
+    ].join("\n")
+  );
+  writeFileSync(
+    join(directory, driver),
+    [
+      ...imports,
+      `const script = "e2e/${"acceptance"}/driver.sh";`,
+      'test("guard covers the poll", () => whether(() => true), rowLimit("short"));',
+      'test("guard is too short", () => eventually("state", () => true, "short"), rowLimit("harnessChild"));',
+    ].join("\n")
+  );
+  const limits = limitsOfFiles(directory, [stays, driver]);
+  expect(
+    limits.filter(({ file, stated }) => file === stays && !stated).map(({ bound }) => bound)
+  ).toEqual(["harnessChild", "harnessChild", "harnessChild", "harnessChild", "fixturePlaywright"]);
+  const refused = refusedLimits(limits, directory);
+  expect(refused.map(({ limit }) => `${limit.file}:${limit.line}`)).toEqual([
+    `${stays}:9`,
+    `${stays}:10`,
+    `${stays}:11`,
+    `${stays}:12`,
+    `${stays}:13`,
+    `${stays}:14`,
+    `${driver}:6`,
+  ]);
+  expect(refused.at(-1)?.why).toContain('the row needs `rowLimit("short")`, 90000 ms');
+});
+
+test("a STAYS row waiting on short (60 s) or a larger bound with no guard is refused", () => {
+  const scratch = laneDirectory();
+  const directory = join(scratch, "e2e");
+  const stays = "__tests__/stays-short.test.ts";
+  mkdirSync(join(directory, "__tests__"), { recursive: true });
+  writeFileSync(
+    join(directory, stays),
+    [
+      'import { test } from "bun:test";',
+      'import { eventually, runBounded, whether } from "./bounded-subprocess";',
+      'test("waits on short child", () => runBounded({ bound: "short" }));',
+      'test("polls on default short bound", () => whether(() => true));',
+      'test("eventually on default short bound", () => eventually("ready", () => true));',
+      'test("waits on edgeRun", () => runBounded({ bound: "edgeRun" }));',
+      'test("waits on harnessChild", () => runBounded({ bound: "harnessChild" }));',
+      'test("waits on listing", () => runBounded({ bound: "listing" }));',
+    ].join("\n")
+  );
+  const limits = limitsOfFiles(directory, [stays]);
+  const refused = refusedLimits(limits, directory);
+  expect(refused.map(({ limit }) => `${limit.file}:${limit.line}`)).toEqual([
+    `${stays}:3`,
+    `${stays}:4`,
+    `${stays}:5`,
+    `${stays}:6`,
+  ]);
+  expect(refused[0]?.why).toContain("`short` bound of 60000 ms");
+  expect(refused[0]?.why).toContain("below 55 000 ms");
 });
 
 // Each limit of this fixture is written in a spelling `bun test` honours beyond a bare `test`,
@@ -330,7 +406,7 @@ test("a limit stated through a modifier of `test` is read like any other row's",
 // The one way out that needs no prose, planted both ways: a call of the name this fixture binds
 // `rowLimit` to is a limit read from the bounds, and the fixture's own `rowLimit`, which that
 // import does not bind, is no such call at all. The alias here is `boundedBy` rather than the
-// `rowLimit` every test file uses, so this row fails on a reading that matched the word.
+// exported `rowLimit` name, so this row fails on a reading that matched the word.
 test("a rowLimit is read from the import, and a same-named local function is not", () => {
   expect(planted(79).stated?.text).toBe('boundedBy("short")');
   expect(planted(79).stated?.fromBounds).toBe(true);
@@ -363,12 +439,9 @@ test("a reason is read on the line above the limit, and only where it says enoug
   expect(refused[2].why).toContain("has no reason on the line above it");
 });
 
-// A row that waits for a bounded child and states no limit runs under the lane's `--timeout
-// 60000`, which ties with the `short` bound and falls below every other, so the row's clock can
-// fire first and the failure names no child. The fixture plants a row that waits through a
-// function of its own and states no limit, a hook that calls `runBounded` itself and states
-// none, a row that waits under a number and a reason, and a row that states `rowLimit`, which is
-// the one of the four that passes: a reason is the way out for a row that drives a process.
+// A driver row or hook waiting for a child must name its bound. The fixture plants
+// two waits with no guard (one row and one hook), a row with a numeric guard and a
+// reason, and a row with a `rowLimit` guard. Only the last passes.
 test("a row or hook that waits for a bounded child states its limit as a rowLimit call", () => {
   expect(planted(89).stated).toBeUndefined();
   expect(planted(89).waitsFor).toEqual(["`startsAChild` (which waits for `runBounded`)"]);
@@ -400,8 +473,8 @@ test("a row or hook that waits for a bounded child states its limit as a rowLimi
 // one and states no limit runs under the lane's `--timeout 60000`, which ties with that bound,
 // and the row's clock can fire first and the failure names no state. The fixture plants a row
 // that calls each and states no limit, both refused, and one under `rowLimit("short")`, which
-// passes. No real row that polls is refused, whether its own `rowLimit` or its file's covers it.
-test("a row that polls with whether or eventually states a rowLimit of the short bound", () => {
+// passes. The actual harness handles both command-guarded and driver polls.
+test("a driver row that polls with whether or eventually may use rowLimit of the default bound", () => {
   expect(planted(171).waitsFor).toEqual(["`eventually`"]);
   expect(planted(171).bound).toBe("short");
   expect(planted(175).waitsFor).toEqual(["`whether`"]);
@@ -540,7 +613,7 @@ test("a row that awaits a name bound to a listing waits for that listing", () =>
 // `listing` itself, so it waits for that listing and states `rowLimit("listing")`, and the name
 // it writes to is no wait of its. A row that awaits the assigned name waits for the listing as a
 // row that awaits a bound one does: under no limit it is refused, under `rowLimit("listing")` it
-// passes, and under `rowLimit("short")` it falls short of the `listing` bound.
+// passes, and under `rowLimit("harnessChild")` it falls short of the `listing` bound.
 test("a row that awaits a name assigned to a listing waits for that listing", () => {
   const waits = ["`assigned` (which waits for `listing`)"];
   expect(planted(149).kind).toBe("hook");
@@ -559,15 +632,14 @@ test("a row that awaits a name assigned to a listing waits for that listing", ()
       "for `assigned` (which waits for `listing`) and states no limit"
   );
   expect(refused[1].why).toStartWith(
-    `${fixture}:168 the row "a row that awaits an assigned listing under the short bound" stops ` +
-      'at boundedBy("short"), 90000 ms, and waits for `assigned` (which waits for `listing`), ' +
-      'under the `listing` bound of 360000 ms: the row needs `rowLimit("listing")`'
+    `${fixture}:168 the row "a row that awaits an assigned listing under the harnessChild bound" stops ` +
+      'at boundedBy("harnessChild"), 40000 ms, and waits for `assigned` (which waits for `listing`), ' +
+      'under the `listing` bound of 54100 ms: the row needs `rowLimit("listing")`'
   );
 });
 
-// The listing files of this directory are the incident's own shape, so the reading above is held
-// over them too: each row of theirs that states a `rowLimit` awaits a listing started at module
-// load, and each is read as waiting for it, under the `listing` bound.
+// Some listings start at module load and others start in the waiting row. The scan must
+// recognize both forms without requiring a guard in any of these STAYS files.
 test("the rows of the listing files are read as waiting for their listings", () => {
   const listingFiles = [
     "__tests__/no-browser-rows.test.ts",
@@ -575,9 +647,10 @@ test("the rows of the listing files are read as waiting for their listings", () 
     "__tests__/row-configurations.test.ts",
   ];
   const rows = realLimits.filter(
-    (limit) => listingFiles.includes(limit.file) && limit.stated?.fromBounds
+    (limit) => listingFiles.includes(limit.file) && limit.bound === "listing"
   );
   expect(rows.map((limit) => limit.file)).toEqual([
+    "__tests__/no-browser-rows.test.ts",
     "__tests__/no-browser-rows.test.ts",
     "__tests__/pull-request-lane.test.ts",
     "__tests__/pull-request-lane.test.ts",
@@ -590,19 +663,21 @@ test("the rows of the listing files are read as waiting for their listings", () 
   for (const row of rows) {
     expect(row.kind).toBe("row");
     expect(row.bound).toBe("listing");
-    expect(row.waitsFor.length).toBeGreaterThan(0);
-    for (const wait of row.waitsFor) expect(wait).toEndWith("(which waits for `listing`)");
+    expect(row.stated).toBeUndefined();
+    expect(
+      row.waitsFor.some((wait) => wait.endsWith("`listing`") || wait.endsWith("`listing`)"))
+    ).toBe(true);
   }
 });
 
 // A `rowLimit` is held to the bound of what its row waits for, where the scan reads that bound:
 // the fixture plants a `listing` call and a `runBounded` naming the `listing` bound, each under
-// `rowLimit("short")`, which falls short of it, beside the row under `rowLimit("short")` that
-// waits for a `short` child and the row under `rowLimit("listing")` that awaits a listing.
+// `rowLimit("harnessChild")`, which falls short of it. The control rows take `short` for a
+// `short` child and `listing` for a listing.
 test("a rowLimit below the bound of what its row waits for is refused", () => {
   expect(planted(122).waitsFor).toEqual(["`listing`"]);
   expect(planted(122).bound).toBe("listing");
-  expect(planted(122).stated?.total).toBe(90_000);
+  expect(planted(122).stated?.total).toBe(40_000);
   expect(planted(129).bound).toBe("listing");
   expect(planted(99).bound).toBe("short");
 
@@ -610,17 +685,17 @@ test("a rowLimit below the bound of what its row waits for is refused", () => {
   expect(refused.map((refusal) => refusal.limit.line)).toEqual([122, 129]);
   // Whole, so a claim of which clock fires first cannot come back after the needed total.
   const needs =
-    'the row needs `rowLimit("listing")`, 390000 ms, at the least. Name in `rowLimit(...)` ' +
+    'the row needs `rowLimit("listing")`, 84100 ms, at the least. Name in `rowLimit(...)` ' +
     "every bounded child and every poll the row waits for, so the limit is read from their bounds.";
   expect(refused[0].why).toBe(
-    `${fixture}:122 the row "a row that calls a listing under the short bound" stops at ` +
-      'boundedBy("short"), 90000 ms, and waits for `listing`, under the `listing` bound of ' +
-      `360000 ms: ${needs}`
+    `${fixture}:122 the row "a row that calls a listing under the harnessChild bound" stops at ` +
+      'boundedBy("harnessChild"), 40000 ms, and waits for `listing`, under the `listing` bound of ' +
+      `54100 ms: ${needs}`
   );
   expect(refused[1].why).toBe(
     `${fixture}:129 the row "a row whose runBounded names a bound its rowLimit falls short of" ` +
-      'stops at boundedBy("short"), 90000 ms, and waits for `runBounded`, under the `listing` ' +
-      `bound of 360000 ms: ${needs}`
+      'stops at boundedBy("harnessChild"), 40000 ms, and waits for `runBounded`, under the `listing` ' +
+      `bound of 54100 ms: ${needs}`
   );
 });
 
@@ -645,7 +720,7 @@ test("a file's own rowLimit is held to the bound of each waiting row it stands f
       return file;
     };
     const awaiting = ['test("awaits", async () => {', "  await lane;", "});"];
-    const short = plant("short", ['setDefaultTimeout(rowLimit("short"));', ...awaiting]);
+    const short = plant("short", ['setDefaultTimeout(rowLimit("harnessChild"));', ...awaiting]);
     const long = plant("long", ['setDefaultTimeout(rowLimit("listing"));', ...awaiting]);
     const unread = plant("unread", [
       'test("spread", () => lane, rowLimit(...(["short"] as const)));',
@@ -660,9 +735,9 @@ test("a file's own rowLimit is held to the bound of each waiting row it stands f
     ]);
     expect(refused[0].why).toBe(
       `${short}:6 the row "awaits" states no limit of its own, so the file's own ` +
-        'setDefaultTimeout on line 5 stops it at rowLimit("short"), 90000 ms, and waits for ' +
-        "`lane` (which waits for `listing`), under the `listing` bound of 360000 ms: the row " +
-        'needs `rowLimit("listing")`, 390000 ms, at the least. Name in `rowLimit(...)` every ' +
+        'setDefaultTimeout on line 5 stops it at rowLimit("harnessChild"), 40000 ms, and waits for ' +
+        "`lane` (which waits for `listing`), under the `listing` bound of 54100 ms: the row " +
+        'needs `rowLimit("listing")`, 84100 ms, at the least. Name in `rowLimit(...)` every ' +
         "bounded child and every poll the row waits for, so the limit is read from their bounds."
     );
   } finally {

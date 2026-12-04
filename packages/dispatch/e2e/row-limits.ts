@@ -2,28 +2,20 @@
  *  stops at - read from the source of its test files, so a limit that says nothing about where
  *  it came from can be named, and so can a row that waits for a bounded child and states none.
  *
- * A wall-clock limit is two different things wearing one face. It is the bound of the work when
- * the row waits for the subprocesses this directory starts: the limit is then read from the
- * bounds of those children, so the row's own clock fires after theirs and the failure a reader
- * gets names the child that hung. It is a guess when it is a number someone measured once, from
- * one file run alone: the suite grows a slower shape, the number fires first, and the run fails
- * for no defect of the product. The two are told apart by one thing only - whether the limit was
- * derived or chosen - and this module is that rule's machine check.
- * `e2e/__tests__/row-limits.test.ts` is what runs it over the directory.
+ * THE RULE. A STAYS row or hook inherits `test:harness`'s 60 s guard; neither it nor
+ * its file states another guard. The source inventory that identifies those files is
+ * `staysHarnessFiles`.
  *
- * THE RULE. A wall-clock limit is a call of `rowLimit` from
- * `e2e/__tests__/bounded-subprocess.ts`, or any other expression under a reason: a comment that
- * ends on the line directly above the line the limit begins on and runs to at least
- * `minimumReasonWords` words. A row or hook that waits for a bounded child states its limit,
- * and states it as a call of `rowLimit`: WHAT A ROW WAITS FOR below.
+ * For the remaining driver and repeat files, a guard is a call of the shared `rowLimit`,
+ * or an expression under a reason. The reason is a comment that ends directly above the
+ * guard and runs to at least `minimumReasonWords` words. A row or hook in these files
+ * that waits for a bounded child uses `rowLimit`; the bound then fails first and names
+ * the child. `e2e/__tests__/row-limits.test.ts` runs both rules over the directory.
  *
  * - `rowLimit(...)` is the way out for a row that WAITS for bounded children. It takes the names
  *   of bounds, never a number: one for each child the row waits for, and one for each wait the
- *   row ends at a bound itself, such as an `eventually` of that module, which the short bound
- *   ends. So the limit moves when a bound moves, and a name that is not a bound is a compiler
- *   error rather than a red run. A row that drives a process may state it too, when every wait
- *   of that row ends at a bound: the interrupted-runner row of `bounded-subprocess.test.ts`
- *   drives a runner and states `rowLimit("short", "short", "short")` for its three polls.
+ *   row ends at a bound itself, such as an `eventually` call. So the limit moves when a
+ *   bound moves, and a name that is not a bound is a compiler error rather than a red run.
  * - The reason is the way out for the other rows and hooks that DRIVE a process rather than wait
  *   for one: a row that starts a server and stops it itself, a hook that calls a helper whose
  *   child is bounded nowhere. Nothing can derive those, so the writer says what the row drives
@@ -86,33 +78,27 @@
  * are read whatever a file binds, because `bun test` declares them as globals and a file that
  * imports nothing still writes them. This is the shape `waitNames` of `e2e/fixed-waits.ts` reads
  * `node:timers/promises` by. `importedNames` below reads `rowLimit`, `runBounded`, `whether`,
- * `eventually` and `listing` the same two ways: from import declarations, and from a variable at
+ * `eventually`, `listing` and `readHarnessListing` from static imports and from a variable at
  * any scope bound to an `import()` or a `require` of their module, as a namespace or
- * destructured - `const { listing } = await import("./playwright-listing")`. Those modules are
- * this directory's own, so a bare spelling of their exports stands for nothing.
+ * destructured - `const { listing } = await import("./playwright-listing")`. A bare spelling of
+ * their exports stands for nothing.
  *
  * WHAT A ROW WAITS FOR. A row or hook waits for a bounded child when its body calls `runBounded`
- * of `e2e/__tests__/bounded-subprocess.ts` or `listing` of `e2e/__tests__/playwright-listing.ts`,
- * each read from the file's imports as `rowLimit` is, or calls a function of the file's own that
- * waits: a function declaration, or a variable bound to an arrow or a function expression, at
- * any scope, whose body calls one of those two or another such function. A call of `whether` or
- * `eventually` of `e2e/__tests__/bounded-subprocess.ts` is read the same way, as a wait under the
- * `short` bound: each reads a state another process reaches until that bound has passed, so a
- * row that makes one states `rowLimit("short")` or more, as for a `short` child. It waits as well
- * when its body refers to a name the file binds or assigns, at any scope, to such a call: the
+ * of `e2e/__tests__/bounded-subprocess.ts`, `listing` of `e2e/__tests__/playwright-listing.ts`,
+ * or `readHarnessListing` of `e2e/__tests__/harness-listings.ts`. Each is read from the file's
+ * imports as `rowLimit` is. A function declaration or a variable bound to an arrow or a
+ * function expression waits if its body calls one of these or another waiting function.
+ * A call of `whether` or `eventually` is read at the bound it names, or `short` when none
+ * is passed. A row or hook waits as well when its body refers to
+ * a name the file binds or assigns, at any scope, to such a call: the
  * `const lane = retained(listing(...))` a listing file starts at module load and awaits in a row,
  * or the `lane = retained(listing(...))` a hook assigns to a `let lane` of the file's, referred to
  * in an `await lane`, or alike in a `lane.then(...)`, an argument or a destructuring; and a
  * function whose body refers to such a name waits too. A name the body declares itself is its
  * own and not that one. The name an assignment writes to is written there rather than read, so
- * the hook that assigns `lane` waits for the `listing` it calls and not for `lane`. Such a row or
- * hook states a limit: its own, or the file's through `setDefaultTimeout` or `jest.setTimeout`,
- * which Bun applies to every row and hook registered after the call. A row that states none runs
- * under the lane's `--timeout 60000`, which ties with the `short` bound and falls below every
- * other one, so the row's clock fires first and the failure names no child. The limit it states
- * is a call of `rowLimit` naming the children it waits for, never a number under a reason,
- * because the reason is the way out for a row that drives a process and this row waits for one;
- * a file's own limit counts for its rows and hooks only where it is such a call.
+ * the hook that assigns `lane` waits for the `listing` it calls and not for `lane`.
+ * A waiting driver or repeat row states a `rowLimit`: its own, or the file's through
+ * `setDefaultTimeout` or `jest.setTimeout`. A STAYS row accepts no such guard.
  *
  * THE SHAPES THE SCAN READS. The scan is held to reading the shapes below: where a limit stands
  * and how it is spelled, what is a wait for a bounded child, and which files are read. Beside
@@ -224,17 +210,18 @@
  * any of those three ways.
  *
  * WHAT A ROWLIMIT COVERS. A `rowLimit` call is checked against the bounds of what its row waits
- * for wherever the scan reads them: a `listing` call is the `listing` bound, a `runBounded` call
- * whose options object writes `bound:` as a string literal is that bound, a function of the
- * file's own is the largest bound read among the calls it waits for, and a name bound to any of
- * those is the same. The total the call states is computed by `rowLimit` itself from its
+ * for wherever the scan reads them: a `listing`, `whether` or `eventually` call names its bound
+ * or uses the default, a `runBounded` call whose options write `bound:` as a string literal
+ * is read under that bound, and a table listing is read under the largest listing bound
+ * registered for its file. Functions and names bound to waiting calls take the largest bound
+ * they reach. The total the call states is computed by `rowLimit` itself from its
  * arguments as written, and it must reach `rowLimit` of the largest of those bounds: the largest
  * single child the row waits for, plus the headroom every row gets. That is the reading taken
  * rather than a sum of the calls, because the scan cannot tell calls one after another from
  * calls started together or from one call in a loop, and a sum would refuse
- * `rowLimit({ atOnce: [...] })` over listings started at once. So `rowLimit("short")` over a
- * `listing` is refused, and so is a file's `setDefaultTimeout(rowLimit("short"))` for each of
- * its rows that states no limit of its own and waits for a `listing`. Where the scan reads no
+ * `rowLimit({ atOnce: [...] })` over listings started at once. So `rowLimit("harnessChild")` over a
+ * `listing` is refused, and so is a file's `setDefaultTimeout(rowLimit("harnessChild"))` for each
+ * waiting row without its own limit. Where the scan reads no
  * bound - a `bound:` the call computes, options passed by name - or no total - an argument that
  * is no bound's name and no `{ atOnce: [...] }` of names, such as
  * `rowLimit(...list.map(...))` - the names are not checked and the limit is taken as stated.
@@ -249,9 +236,9 @@
  *
  * WHAT IS READ. Every file under `e2e/__tests__`, at any depth, that the lane's
  * `bun test e2e/__tests__` collects there, and no other: `collectedTestFile` and
- * `collectedDirectory` below say which names those are and how that was measured. That is more
- * than `*.test.ts`: a `*.spec.ts`, a `*_test.ts`, a `*_spec.ts` and a `*.test.tsx` run on the
- * lane like any other test file, so each is read like one, and each is parsed as what its
+ * `collectedDirectory` in `e2e/source-files.ts` say which names those are and how that was
+ * measured. That is more than `*.test.ts`: `.spec.ts`, `_test.ts`, `_spec.ts` and `.test.tsx`
+ * all run on the lane, so each is read and parsed as what its
  * extension says - JSX in a `.tsx` or a `.jsx`, JavaScript in a `.js` - which
  * `ts.createSourceFile` reads off the file's name. Every directory below is read but the ones
  * `bun test` skips itself, `fixtures/` included: a test file planted there runs like any other.
@@ -271,8 +258,8 @@
  * written in brackets is not read at all (THE SHAPES THE SCAN READS). No type checker is needed
  * for that, so the scan parses files and builds no program.
  *
- * `testFiles` and `limitsOfFiles` read the file system and everything else here is pure over its
- * arguments: no environment, no network, no database and no server, so any process may call it.
+ * `testFiles` and `limitsOfFiles` read source from disk; the listing table supplies the bounds
+ * registered for each file. The scan runs no children, network, database or server.
  * The bounds and `rowLimit` are imported from `e2e/__tests__/bounded-subprocess.ts` itself, so a
  * total is computed by the one rule that states it; loading that module starts no child, and
  * the exit and signal listeners it adds stop only children it started.
@@ -281,10 +268,11 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import * as ts from "typescript";
-
 import { type BoundName, bounds, rowLimit } from "./__tests__/bounded-subprocess";
+import { harnessListings } from "./__tests__/harness-listings";
 import { reasonEndingAbove, shortReason } from "./fixed-waits";
-import { sourceFiles } from "./source-files";
+import { staysHarnessFiles } from "./harness-lane-files";
+import { collectedDirectory, collectedTestFile, sourceFiles } from "./source-files";
 
 /** What states a limit: a row, a hook, or the file itself through `setDefaultTimeout`. */
 export type LimitKind = "row" | "hook" | "file";
@@ -351,27 +339,6 @@ export type RefusedLimit = {
 /** The directory this rule is about, under the `e2e` directory every path here is read against. */
 const testsDirectory = "__tests__";
 
-/** The names `bun test <directory>` collects as test files: a name that ends `.test`, `_test`,
- *  `.spec` or `_spec` and then one of the extensions `ts`, `tsx`, `js`, `jsx`, `mjs`, `cjs`, `mts`
- *  and `cts`, in any case.
- *
- *  Measured with bun 1.4.4 on 2026-11-12: a scratch directory held one trivial row per name, and
- *  `bun test <directory> --reporter=junit` listed the files that ran. All 32 of those four
- *  endings crossed with those eight extensions ran; so did `m.TEST.ts`, `m.Test.ts`,
- *  `m.SPEC.ts`, `m_TEST.ts`, `m.Spec.Ts` and `m.test.TS`, and `.test.ts` and `_test.ts`, whose
- *  name is the token alone. None of `m.fixture.ts`, `test.ts`, `spec.ts`, `xtest.ts`,
- *  `m20test.ts`, `m.tests.ts`, `m.specs.ts`, `m-test.ts`, `m.testx.ts`, `test.m.ts`,
- *  `spec_m.ts`, `m.test.foo.ts`, `m.test.d.ts`, `m.test.ts.bak`, `m.test`, `m.test.json` or
- *  `m.test.mtsx` ran. */
-const collectedTestFile = /[._](?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/i;
-
-/** Whether `bun test <directory>` goes down a directory of this name. The measurement of
- *  `collectedTestFile` ran a `*.test.ts` in `fixtures/`, `sub/deeper/`, `dist/`, `build/` and
- *  `__snapshots__/`, and none in `node_modules/`, `.git/` or `.hidden/`. */
-function collectedDirectory(name: string): boolean {
-  return name !== "node_modules" && !name.startsWith(".");
-}
-
 /** Every file under `e2e/__tests__` that `bun test` collects, at any depth, relative to
  *  `directory` and sorted: what the lane's `bun test e2e/__tests__` runs there. Every directory
  *  below it that `bun test` goes down is walked, `fixtures/` included, because a test file
@@ -432,23 +399,59 @@ function larger(
   return bounds[second] > bounds[first] ? second : first;
 }
 
+const listingBounds = new Map<string, BoundName>();
+for (const { bound, readers } of harnessListings) {
+  for (const reader of readers) {
+    const previous = listingBounds.get(reader);
+    if (previous === undefined || bounds[bound] > bounds[previous]) {
+      listingBounds.set(reader, bound);
+    }
+  }
+}
+
 /** An export a call of which waits for a bounded child, or for a state until a bound has passed:
  *  the module it is read from, and the bound a call of it stops at, where the scan can read it. */
 type BoundedCall = {
   readonly module: string;
   readonly exported: string;
-  readonly boundOf: (call: ts.CallExpression) => BoundName | undefined;
+  readonly reached?: string;
+  readonly boundOf: (call: ts.CallExpression, file: string) => BoundName | undefined;
 };
 
-/** The exports a call of which waits for a bounded child or ends at a bound. `listing` runs its
- *  one child under the `listing` bound whatever its caller passes, `runBounded` under the bound
- *  its options name, and `whether` and `eventually` read a state until the `short` bound has
- *  passed. */
+function boundArgument(
+  call: ts.CallExpression,
+  index: number,
+  fallback: BoundName
+): BoundName | undefined {
+  const argument = call.arguments[index];
+  return argument === undefined ? fallback : boundNamed(argument);
+}
+
+/** `whether` takes a bound in the second position, or an exit check followed by a bound. */
+function whetherBound(call: ts.CallExpression): BoundName | undefined {
+  const second = call.arguments[1];
+  if (second && ts.isStringLiteralLike(unwrapped(second))) return boundNamed(second);
+  return boundArgument(call, 2, "short");
+}
 const boundedCalls: readonly BoundedCall[] = [
   { module: boundsModule, exported: "runBounded", boundOf: boundOption },
-  { module: listingModule, exported: "listing", boundOf: () => "listing" },
-  { module: boundsModule, exported: "whether", boundOf: () => "short" },
-  { module: boundsModule, exported: "eventually", boundOf: () => "short" },
+  {
+    module: listingModule,
+    exported: "listing",
+    boundOf: (call) => boundArgument(call, 5, "listing"),
+  },
+  {
+    module: `${testsDirectory}/harness-listings`,
+    exported: "readHarnessListing",
+    reached: "listing",
+    boundOf: (_call, file) => listingBounds.get(`e2e/${file}`),
+  },
+  { module: boundsModule, exported: "whether", boundOf: whetherBound },
+  {
+    module: boundsModule,
+    exported: "eventually",
+    boundOf: (call) => boundArgument(call, 2, "short"),
+  },
 ];
 
 /** The names a file calls one export of this directory's own modules by, read from its imports:
@@ -750,6 +753,7 @@ type Reach = { readonly reached: string; readonly bound: BoundName | undefined }
 /** What a file waits for bounded children by: the names it imports each bounded export under,
  *  every function of its own, and every name it binds to a call that waits. */
 type WaitingNames = {
+  readonly file: string;
   readonly imports: readonly (BoundedCall & { readonly names: ImportedNames })[];
   /** The file's own functions, by the name each is declared under, at any scope: a function
    *  declaration, an arrow or a function expression. */
@@ -769,8 +773,10 @@ type WaitingNames = {
  *  under its imported name, and what a function of the file's own reaches where it calls one of
  *  those. */
 function reachOf(call: ts.CallExpression, waiting: WaitingNames): Reach | undefined {
-  for (const { exported, names, boundOf } of waiting.imports) {
-    if (callsImport(call, names, exported)) return { reached: exported, bound: boundOf(call) };
+  for (const { exported, names, boundOf, reached } of waiting.imports) {
+    if (callsImport(call, names, exported)) {
+      return { reached: reached ?? exported, bound: boundOf(call, waiting.file) };
+    }
   }
   return ts.isIdentifier(call.expression) ? waiting.helpers.get(call.expression.text) : undefined;
 }
@@ -866,7 +872,7 @@ const assignments: ReadonlySet<ts.SyntaxKind> = new Set([
  *  `listing` waits, a name bound to a call of such a function is a waiting name, and a function
  *  that awaits such a name waits too. A name bound to a waiting name is not read: WHAT A ROW
  *  WAITS FOR. */
-function waitingNames(sourceFile: ts.SourceFile, directory: string): WaitingNames {
+function waitingNames(sourceFile: ts.SourceFile, directory: string, file: string): WaitingNames {
   const imports = boundedCalls.map((call) => ({
     ...call,
     names: importedNames(sourceFile, join(directory, call.module), call.exported),
@@ -913,7 +919,7 @@ function waitingNames(sourceFile: ts.SourceFile, directory: string): WaitingName
 
   const helpers = new Map<string, Reach>();
   const values = new Map<string, Reach>();
-  const waiting: WaitingNames = { imports, functions, helpers, values };
+  const waiting: WaitingNames = { file, imports, functions, helpers, values };
   // A name is settled once it waits and changes after that only to a larger bound, so every
   // pass either reads more than the pass before or ends the loop.
   let grew = true;
@@ -967,8 +973,8 @@ function waitsOf(
       continue;
     }
     const callee = `\`${node.expression.getText()}\``;
-    const direct = waiting.imports.some(({ exported, names }) =>
-      callsImport(node, names, exported)
+    const direct = waiting.imports.some(
+      ({ exported, names }) => reach.reached === exported && callsImport(node, names, exported)
     );
     named.add(direct ? callee : `${callee} (which waits for \`${reach.reached}\`)`);
   }
@@ -1106,7 +1112,12 @@ function totalOf(call: ts.CallExpression): number | undefined {
  * The walk is over the syntax tree rather than the text, because the text cannot tell a row from
  * the word in a comment or in a string - `check-slow-rows.test.ts` holds whole spec files inside
  * template literals - and because the comment above a limit is trivia the parser already has. */
-export function limitsOfFiles(directory: string, files: readonly string[]): WallClockLimit[] {
+export function limitsOfFiles(
+  directory: string,
+  files: readonly string[],
+  readSource = (path: string) =>
+    ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true)
+): WallClockLimit[] {
   const boundsPath = join(directory, boundsModule);
   const limits: WallClockLimit[] = [];
   for (const file of files) {
@@ -1115,15 +1126,10 @@ export function limitsOfFiles(directory: string, files: readonly string[]): Wall
     // for `.tsx`, JSX for `.jsx`, JS for `.js`, `.mjs` and `.cjs`, and TS for `.ts`, `.mts` and
     // `.cts` (`ensureScriptKind` of typescript 5.9.3), so a JSX element in a `*.test.tsx` row
     // parses as one.
-    const sourceFile = ts.createSourceFile(
-      path,
-      readFileSync(path, "utf8"),
-      ts.ScriptTarget.Latest,
-      true
-    );
+    const sourceFile = readSource(path);
     const derived = importedNames(sourceFile, boundsPath, boundsExport);
     const names = testNames(sourceFile);
-    const waiting = waitingNames(sourceFile, directory);
+    const waiting = waitingNames(sourceFile, directory, file);
     const lineOf = (node: ts.Node): number =>
       sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line;
     const record = (call: ts.CallExpression): void => {
@@ -1281,9 +1287,7 @@ function unstatedRefusal(
         ? ""
         : `; it waits under the \`${limit.bound}\` bound of ${bounds[limit.bound]} ms, and ` +
           `\`rowLimit("${limit.bound}")\` is ${rowLimit(limit.bound)} ms`;
-    return (
-      `${at} waits for ${waits} and states no limit, so ${clock}${reads}: ` + waitingRemedy(limit)
-    );
+    return `${at} waits for ${waits} and states no limit, so ${clock}${reads}: ${waitingRemedy(limit)}`;
   }
   let widest = fileLimits[0];
   for (const fileLimit of fileLimits) {
@@ -1299,14 +1303,43 @@ function unstatedRefusal(
   );
 }
 
-/** The limits the rule refuses, each with the sentence a reader of the failure acts on: which
- *  file and line, which row or hook, what the limit says or that it states none, what it waits
- *  for and the bound it needs, what stands above it, and the ways out. `limits` is read whole, so
- *  a file's own `rowLimit` is read for each of its rows that states none. */
-export function refusedLimits(limits: readonly WallClockLimit[]): RefusedLimit[] {
+/** A STAYS row or hook inherits test:harness's 60 s guard and keeps at least 5 s of margin
+ *  before it, so no bound it waits for may reach 55 000 ms (`short` 60 s and larger). */
+const STAYS_BOUND_LIMIT_MS = 55_000;
+
+/** The guards each lane refuses. Pass the `e2e` directory to classify actual harness test files.
+ *  The legacy rule can also read planted driver controls on their own, with no directory. */
+export function refusedLimits(
+  limits: readonly WallClockLimit[],
+  directory?: string
+): RefusedLimit[] {
+  const stays =
+    directory === undefined
+      ? new Set<string>()
+      : new Set(
+          staysHarnessFiles(resolve(directory, "..")).map((file) => file.slice("e2e/".length))
+        );
   const refused: RefusedLimit[] = [];
   for (const limit of limits) {
     const stated = limit.stated;
+    if (stays.has(limit.file)) {
+      if (stated !== undefined) {
+        refused.push({
+          limit,
+          why: `${limit.file}:${limit.line} ${statedBy(limit)} states ${stated.text}: remove the guard and use test:harness's 60 s timeout`,
+        });
+      } else if (limit.bound !== undefined && bounds[limit.bound] >= STAYS_BOUND_LIMIT_MS) {
+        refused.push({
+          limit,
+          why:
+            `${limit.file}:${limit.line} ${statedBy(limit)} waits for ${limit.waitsFor.join(" and ")} ` +
+            `under the \`${limit.bound}\` bound of ${bounds[limit.bound]} ms: a test:harness row ` +
+            "may wait only on bounds below 55 000 ms (harnessChild, fixturePlaywright, listing, " +
+            "generation, stuckOnPurpose), so the child's bound fires before the 60 s command guard",
+        });
+      }
+      continue;
+    }
     if (stated === undefined) {
       const why = unstatedRefusal(limit, limits);
       if (why !== undefined) refused.push({ limit, why });

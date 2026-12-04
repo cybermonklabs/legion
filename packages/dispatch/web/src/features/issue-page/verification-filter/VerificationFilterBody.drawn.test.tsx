@@ -1,4 +1,5 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -1948,7 +1949,7 @@ test("the view's own reads of the coverage and the results send no request when 
   try {
     const pressed = renderHook(() => useVerificationReads(ISSUE_KEY), { wrapper });
     try {
-      await act(() => Bun.sleep(20));
+      await act(turn);
       expect(pressed.result.current.reads).toEqual({ state: "answered" });
       expect(coverageRead, "the view read the coverage again").toHaveBeenCalledTimes(0);
       expect(resultsRead, "the view read the results again").toHaveBeenCalledTimes(0);
@@ -1989,7 +1990,7 @@ async function retried(
     const failed = before.state === "failed" ? before.failed : undefined;
     expect(Object.keys(failed ?? {})).toEqual([refused]);
     act(() => failed?.[refused]?.retry());
-    await act(() => Bun.sleep(20));
+    await waitFor(() => expect(hook.result.current.reads.state).toBe("answered"));
     return {
       asked: {
         blocks: blocksRead.mock.calls.length,
@@ -2033,6 +2034,7 @@ test("the Retry of a refused results read asks the results read again and no oth
 
 /** The view's reads as `refusedCoverage` mounts them, its coverage read refused once. */
 interface RefusedCoverage {
+  readonly client: QueryClient;
   /** The coverage read's spy: refused once, then answering `NO_COVERAGE`, unless a case queues
    *  another answer on it, which its next request takes. */
   readonly coverageRead: Mock<typeof api.getIssueCoverage>;
@@ -2070,7 +2072,7 @@ async function refusedCoverage(): Promise<RefusedCoverage> {
     restore();
     throw error;
   }
-  return { coverageRead, hook, restore };
+  return { client, coverageRead, hook, restore };
 }
 
 // TanStack Query puts a read that holds no answer back to `pending` while it runs again, so a
@@ -2124,12 +2126,17 @@ test("a refused read asked again reads as failed, with its Retry running, while 
 // nothing while the browser is offline, and reads as answered once the browser is back and the
 // read answers.
 test("a refused read asked again while the browser is offline still reads as failed, and as answered once the browser is back and the read answers", async () => {
-  const { coverageRead, hook, restore } = await refusedCoverage();
+  const { client, coverageRead, hook, restore } = await refusedCoverage();
   try {
     const refused = hook.result.current.reads;
     act(() => onlineManager.setOnline(false));
     act(() => (refused.state === "failed" ? refused.failed.coverage?.retry() : undefined));
-    await act(() => Bun.sleep(20));
+    await waitFor(() =>
+      expect(client.getQueryState(issueCoverageQuery(ISSUE_KEY).queryKey)?.fetchStatus).toBe(
+        "paused"
+      )
+    );
+    await act(turn);
     expect(
       hook.result.current.reads,
       "the coverage read asked again while the browser is offline does not still read as failed"

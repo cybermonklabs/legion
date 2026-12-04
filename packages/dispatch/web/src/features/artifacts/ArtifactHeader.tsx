@@ -6,6 +6,7 @@ import type { Artifact, Version } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { useAddressNavigate } from "../../lib/page-address";
+import { definePeriod } from "../../lib/periods";
 import { highlightRing, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -36,6 +37,8 @@ import {
   RemoveDocument,
   removalIsOffered,
 } from "./DocumentWayBack";
+
+const artifactHighlight = definePeriod("artifactHighlight", 2_000);
 
 export function artifactVersionUrl(
   artifactID: string,
@@ -126,7 +129,7 @@ export function ArtifactHeader({
       return;
     }
     setHighlighted(true);
-    const timeout = window.setTimeout(() => setHighlighted(false), 2000);
+    const timeout = window.setTimeout(() => setHighlighted(false), artifactHighlight());
     return () => window.clearTimeout(timeout);
   }, [highlight]);
 

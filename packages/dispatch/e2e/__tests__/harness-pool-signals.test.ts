@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { skipWithoutIgnoreMasks } from "@legion/test-fixtures/held-process";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded, watch, whether } from "./bounded-subprocess";
+import { runBounded, watch, whether } from "./bounded-subprocess";
 
 // What e2e/harness-pool.ts does with a signal no Playwright runner handles, once its stack is up:
 // a SIGTERM, a closing terminal's SIGHUP, or its quit key's SIGQUIT. Each stops the stack, once,
@@ -18,7 +18,18 @@ import { rowLimit, runBounded, watch, whether } from "./bounded-subprocess";
 // that signal is handled, and prints a line. The script starts one stack on a DATABASE_URL it names,
 // so no Postgres starts, says whether it still ignores SIGHUP, and then sends itself UP_SIGNAL. It
 // runs under a shell that sets the core size to 0, so a SIGQUIT that meets its default action
-// writes no core into the tree. Where a row names a signal it ignores, the shell ignores that one
+// writes no core into the tree.
+//
+// That limit is not enough on its own. The kernel enforces a core size of 0 only on a dump to a
+// file: where `/proc/sys/kernel/core_pattern` pipes the dump to a program, as an Ubuntu runner's
+// apport or systemd-coredump does, it still writes the whole core to that program (fs/coredump.c
+// skips a piped dump for a limit of 1 alone; core(5), "Piping core dumps to a program"), and the
+// process ends only once the dump is written. Under the harness lane's parallel reruns those dumps
+// held a SIGQUIT run 23 to 60 s, past its bound (job 139962547817). So on Linux the script makes
+// itself not dumpable, `prctl(PR_SET_DUMPABLE, 0)`, which the kernel checks before any dump, piped
+// or not, reads the flag back, and prints it beside the core pattern, before it raises UP_SIGNAL.
+//
+// Where a row names a signal it ignores, the shell ignores that one
 // first, as `nohup` ignores SIGHUP for the command it runs; it stays ignored once the stack is up,
 // where a listener for it would have cleared the ignore and ended the run on the signal it was
 // started to outlive. Where the mask that says what a process ignores cannot be read (gVisor, a
@@ -73,11 +84,28 @@ plugin({
   );
   writeFileSync(
     script,
-    `import { ignoresSignal } from ${JSON.stringify(fileURLToPath(import.meta.resolve("@legion/test-fixtures/held-process")))};
+    `import { dlopen, FFIType } from "bun:ffi";
+import { readFileSync } from "node:fs";
+import { ignoresSignal } from ${JSON.stringify(fileURLToPath(import.meta.resolve("@legion/test-fixtures/held-process")))};
 import { startStacks } from ${JSON.stringify(join(dispatchPackage, "e2e/harness-pool.ts"))};
 await startStacks(1, { env: { DATABASE_URL: "postgres://stand-in.invalid/none" } });
 console.log("stand-in: stack up");
 console.log(\`stand-in: ignores SIGHUP \${ignoresSignal(process.pid, "SIGHUP")}\`);
+if (process.platform === "linux") {
+  const { symbols } = dlopen("libc.so.6", {
+    prctl: { args: [FFIType.i32, FFIType.u64, FFIType.u64, FFIType.u64, FFIType.u64], returns: FFIType.i32 },
+  });
+  const PR_GET_DUMPABLE = 3;
+  const PR_SET_DUMPABLE = 4;
+  if (symbols.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) !== 0) throw new Error("prctl(PR_SET_DUMPABLE, 0) failed");
+  console.log(\`stand-in: dumpable \${symbols.prctl(PR_GET_DUMPABLE, 0, 0, 0, 0)}\`);
+  // gVisor has no /proc/sys/kernel/core_pattern; the pattern is only evidence for a failure message.
+  let pattern = "unreadable";
+  try {
+    pattern = readFileSync("/proc/sys/kernel/core_pattern", "utf8").trim();
+  } catch {}
+  console.log(\`stand-in: core pattern \${pattern}\`);
+}
 process.kill(process.pid, process.env.UP_SIGNAL as NodeJS.Signals);
 await new Promise(() => {});
 `
@@ -110,7 +138,7 @@ for (const row of [
           preload,
           script,
         ],
-        bound: "short",
+        bound: "harnessChild",
         cwd: dispatchPackage,
         env: {
           HOME: process.env.HOME,
@@ -122,6 +150,11 @@ for (const row of [
         from: import.meta.url,
       });
       expect(run.stdout, `${run.named}:\n${run.stderr}`).toContain("stand-in: stack up");
+      if (process.platform === "linux") {
+        expect(run.stdout, `${run.named} left itself dumpable:\n${run.stderr}`).toContain(
+          "stand-in: dumpable 0"
+        );
+      }
       if (ignored !== undefined) {
         expect(
           run.stdout,
@@ -132,11 +165,10 @@ for (const row of [
         run.stdout.split("\n").filter((line) => line === "stand-in harness: stopped"),
         `${run.named} did not stop the stack exactly once:\n${run.stderr}`
       ).toHaveLength(1);
-      expect(run.code, `${run.named} ended ${run.code}:\n${run.stderr}`).toBe(
+      expect(run.code, `${run.named} ended ${run.code}:\n${run.stdout}\n${run.stderr}`).toBe(
         128 + constants.signals[row.up]
       );
-    },
-    rowLimit("short")
+    }
   );
 }
 
@@ -193,11 +225,18 @@ for (const signal of ["SIGHUP", "SIGQUIT"] as const) {
           }
         })();
         expect(
-          await whether(() => stdout.includes("export DISPATCH_E2E_REUSE_SERVERS=1\n"), ended),
+          await whether(
+            () => stdout.includes("export DISPATCH_E2E_REUSE_SERVERS=1\n"),
+            ended,
+            "harnessChild"
+          ),
           `the stack never came up; harness-up printed:\n${stdout}`
         ).toBe(true);
         run.kill(signal);
-        expect(await whether(ended), `harness-up still ran after its ${signal}`).toBe(true);
+        expect(
+          await whether(ended, "harnessChild"),
+          `harness-up still ran after its ${signal}`
+        ).toBe(true);
         await drained;
         expect(
           stdout.split("\n").filter((line) => line === "stand-in harness: stopped"),
@@ -210,7 +249,6 @@ for (const signal of ["SIGHUP", "SIGQUIT"] as const) {
       } finally {
         if (!ended()) run.kill("SIGKILL");
       }
-    },
-    rowLimit("short", "short")
+    }
   );
 }

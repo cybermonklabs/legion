@@ -1,10 +1,12 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 
+import { jump, onFakeClock } from "../../../__tests__/fake-clock";
 import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
   ArchitectureTreeIssue,
 } from "../../../api/types";
+import { setPeriodForTests } from "../../../lib/periods";
 import {
   componentPath,
   componentTone,
@@ -119,19 +121,25 @@ describe("source state (spec item 6)", () => {
       )
     ).toBe("never-synced");
   });
-  test("fresh within two ticker intervals, stale after", () => {
-    const fresh = {
-      branch: "main",
-      last_commit: "abc",
-      last_error: null,
-      last_sync_at: "2026-09-17T11:51:00Z",
-      repo: "r",
-    };
-    expect(sourceState(fresh, now)).toBe("fresh");
-    expect(distrustedSources([fresh], now).has("r")).toBe(false);
-    const stale = { ...fresh, last_sync_at: "2026-09-17T11:49:59Z" };
-    expect(sourceState(stale, now)).toBe("stale");
-    expect(distrustedSources([stale], now).has("r")).toBe(true);
+  test("the source and its components go stale only after the injected age", async () => {
+    const staleMs = 71;
+    setPeriodForTests("architectureStaleAfter", staleMs);
+    await onFakeClock(async () => {
+      jest.setSystemTime(now);
+      const source = {
+        branch: "main",
+        last_commit: "abc",
+        last_error: null,
+        last_sync_at: new Date(now).toISOString(),
+        repo: "r",
+      };
+      await jump(staleMs - 1);
+      expect(sourceState(source, Date.now())).toBe("fresh");
+      expect(distrustedSources([source], Date.now()).has("r")).toBe(false);
+      await jump(0);
+      expect(sourceState(source, Date.now())).toBe("stale");
+      expect(distrustedSources([source], Date.now()).has("r")).toBe(true);
+    });
   });
   test("a failed import distrusts that source's model even when fresh, and no other source's", () => {
     const healthy = {

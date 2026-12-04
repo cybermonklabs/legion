@@ -5,6 +5,7 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { jump, onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import type { HandoffBodies } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { HandoffBodyLoader, handoffBodyKey, handoffBodyQuery } from "./handoff-body-loader";
 
 // The bodies' loader of the issue's history (the plan's D13): told which handoff entries are in
@@ -128,7 +129,9 @@ describe("the loader asks as its table says", () => {
     });
   });
 
-  test("B4: an answer leaves 2 ids: they are sent at the next scroll, or 2 seconds after the answer is drawn", async () => {
+  test("B4: an answer leaves 2 ids: they are sent at the next scroll, or after the wait from drawing the answer", async () => {
+    const leftMs = 237;
+    setPeriodForTests("leftWait", leftMs);
     await withLoader(async ({ asked, idsOf, loader }) => {
       loader.band(handoffIds(6));
       loader.landed();
@@ -143,9 +146,9 @@ describe("the loader asks as its table says", () => {
       loader.landed();
       await asked[0]?.answer(["h5", "h6"]);
       loader.drawn();
-      await tick(1_900);
-      expect(asked, "the ids left were asked for sooner than 2 s").toHaveLength(1);
-      await tick(200);
+      await jump(leftMs - 2);
+      expect(asked, "the ids left were asked for before the wait ended").toHaveLength(1);
+      await jump(0);
       expect(idsOf(1)).toEqual(["h5", "h6"]);
     });
   });

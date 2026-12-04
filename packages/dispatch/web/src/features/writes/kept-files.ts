@@ -10,7 +10,7 @@
  * and a tab closed with an upload still kept leaves its row behind), are deleted as the page
  * resumes.
  */
-import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
+import { idempotencyKeyTtl } from "./keyed-write";
 
 const DATABASE = "dispatch-kept-files";
 const STORE = "files";
@@ -171,7 +171,7 @@ export function indexedDbFiles(): KeptFiles {
       // What this sweep takes out: a file of another person, or one older than the day a key
       // lives. One rule, asked of the rows and of the puts still on their way.
       const sweeps = (file: { readonly at: number; readonly login: string }): boolean =>
-        file.login !== login || now - file.at > IDEMPOTENCY_KEY_TTL_MS;
+        file.login !== login || idempotencyKeyTtl.exceeded(now - file.at);
       await run("readwrite", async (store) => {
         // Both shapes name the three fields this reads, so a row of either answers for them.
         const rows = (await settled(store.getAll())) as Pick<KeptFileRow, "at" | "key" | "login">[];

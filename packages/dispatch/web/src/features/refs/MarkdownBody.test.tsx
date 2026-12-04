@@ -1,12 +1,13 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the `error` events below are a picture failing to load, which user-event has no form for.
 import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { jump, onFakeClock, onRealTurns, realClock } from "../../__tests__/fake-clock";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
@@ -15,6 +16,7 @@ import type {
   IssueReferenceSummary,
   IssueReferenceSummaryDocument,
 } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { TextAskBlockCard } from "../doc/AskBlockCard";
 import { MarkdownBody } from "./MarkdownBody";
 import { TextAskCard } from "./markdown-cards";
@@ -26,6 +28,8 @@ import {
   installFakeParseWorker,
   restoreParseWorker,
 } from "./parse-worker-fixture";
+import { type SliceYield, useRenderedMarkdown } from "./useRenderedMarkdown";
+import { useTextReferences } from "./useTextReferences";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -1507,6 +1511,57 @@ function paragraphBody(lead: string): string {
   return `${lead}\n\n${"x\n\n".repeat(paragraphs)}`;
 }
 
+test.each([
+  { piecesBeforeYield: 2, sliceMs: 14 },
+  { piecesBeforeYield: 3, sliceMs: 15 },
+])(
+  "off-page Markdown paint yields when its $sliceMs ms slice is spent",
+  async ({ piecesBeforeYield, sliceMs }) => {
+    const markdown = paragraphBody("A body that takes more than one slice to build");
+    const tree = displayTree(markdown);
+    setPeriodForTests("markdownPaintSlice", sliceMs);
+    await onFakeClock(async () => {
+      let now = 0;
+      const reading = spyOn(performance, "now").mockImplementation(() => now);
+      const finished = jest.fn();
+      const pieces: number[] = [];
+      function* paintInSlices(element: HTMLElement): Generator<SliceYield> {
+        for (let piece = 1; piece <= 4; piece += 1) {
+          now += 7;
+          pieces.push(piece);
+          yield undefined;
+        }
+        element.textContent = "Painted in slices.";
+        yield "page";
+      }
+      const paint = jest.fn();
+      function Surface() {
+        const root = useRef<HTMLDivElement>(null);
+        const references = useTextReferences(markdown);
+        useRenderedMarkdown(root, markdown, tree, paint, {
+          onRendered: finished,
+          paintInSlices,
+          references,
+        });
+        return <div ref={root} />;
+      }
+      const view = render(<Surface />);
+      try {
+        expect(pieces).toEqual([1, 2, 3].slice(0, piecesBeforeYield));
+        expect(finished).not.toHaveBeenCalled();
+        for (let task = 0; task < 3; task += 1) await jump(0);
+        expect(pieces).toEqual([1, 2, 3, 4]);
+        expect(paint).not.toHaveBeenCalled();
+        expect(finished).toHaveBeenCalledTimes(1);
+        expect(view.getByText("Painted in slices.")).toBeInTheDocument();
+      } finally {
+        view.unmount();
+        reading.mockRestore();
+      }
+    });
+  }
+);
+
 /** The body's own paragraphs, the lead one included. */
 function topParagraphs(container: HTMLElement): HTMLElement[] {
   return Array.from(markdownElement(container).querySelectorAll<HTMLElement>(":scope > p"));
@@ -1519,22 +1574,6 @@ function looseText(container: HTMLElement): string {
     .filter((node) => node.nodeName === "#text")
     .map((node) => node.textContent ?? "")
     .join("");
-}
-
-/** The next task, so a row reads what one slice of a paint left in the element: the task that
- *  slice queued is ahead of this one, so exactly one of them has run when it resolves.
- *
- *  This one stays on the real clock (INFRA-1505). A paint fills one task until its budget runs
- *  out, and that budget is read from `performance.now()` (`useRenderedMarkdown`,
- *  `paintAcrossTasks`), which `jest.useFakeTimers()` freezes: under a fake clock one task
- *  paints the whole body, so the rows below - which read what a single slice left in the
- *  element - would have nothing to read. The rows also drive the parse worker through
- *  `parse-worker-fixture.ts`, whose own `tick` is a zero-delay `setTimeout` that a fake clock
- *  leaves waiting for an advance nothing makes. */
-function nextTask(): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, 0);
-  return promise;
 }
 
 /** Every count of the body's own paragraphs the element passes through from the call on, in
@@ -1905,6 +1944,7 @@ describe("A long body parsed in the worker", () => {
   // of the batches still arriving behind it, and that is what the reader would read until that
   // frame's answer and its whole paint landed (sjawhar/legion#2519).
   test("writes no text beside a paint filling a freshly mounted element when a frame arrives", async () => {
+    jest.useFakeTimers();
     const worker = installFakeParseWorker();
     const first = paragraphBody("A turn a reader opened while it streamed");
     const grown = `${first}${"y\n\n".repeat(50)}`;
@@ -1920,7 +1960,7 @@ describe("A long body parsed in the worker", () => {
       await act(() => worker.answer(0));
       // One task at a time up to the first batch, which is where the paint replaces that text.
       for (let task = 0; task < 50 && topParagraphs(view.container).length === 0; task += 1) {
-        await act(nextTask);
+        await jump(0);
       }
       const landed = topParagraphs(view.container).length;
       expect(landed).toBeGreaterThan(0);
@@ -1947,6 +1987,7 @@ describe("A long body parsed in the worker", () => {
       expect(fallbackMark(view.container)).toBeNull();
     } finally {
       view.unmount();
+      realClock();
     }
   });
 
@@ -1957,6 +1998,7 @@ describe("A long body parsed in the worker", () => {
   // paragraphs the stopped one had put in. Every task of this row leaves the element holding
   // all of that body or a growing part of the new one (sjawhar/legion#2519).
   test("holds none or all of the body it was reading while a part-built paint is replaced", async () => {
+    jest.useFakeTimers();
     const worker = installFakeParseWorker();
     const first = paragraphBody("A body a reader is reading");
     const edited = `${first}${"y\n\n".repeat(50)}`;
@@ -1989,7 +2031,7 @@ describe("A long body parsed in the worker", () => {
         if (seen.at(-1) === paragraphs + 101) {
           break;
         }
-        await act(nextTask);
+        await jump(0);
       }
       expect(seen.at(-1)).toBe(paragraphs + 101);
       const filling = seen.findIndex((count) => count !== paragraphs + 1);
@@ -1999,6 +2041,7 @@ describe("A long body parsed in the worker", () => {
       expect(heldWhenEmptied(changes())).toBe(paragraphs + 1);
     } finally {
       view.unmount();
+      realClock();
     }
   });
 
@@ -2109,29 +2152,38 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // Nothing ever answers this body. The engine's deadline ends with the body parsed on the page;
-  // this row shortens it through `setParseDeadline`, the seam `resetMermaidDiagrams` is for the
-  // diagram renderer's own limit, so it proves what the deadline ends in without waiting out the
-  // page's own 10 s: nothing in the row runs out on the real clock but that 50 ms. What the wait
-  // below then waits for is the long body's own parse on the page's thread, which is work rather
-  // than a timer, so it waits as every wait of this suite does: inside the budget `setup.ts`
-  // gives it from the row's deadline.
+  const workerDeadlineMs = 50;
+
+  // The worker's ready message is a zero-delay task; wait for it without crossing the deadline.
+  const waitForPostedBody = (worker: InstalledParseWorker) =>
+    onRealTurns(() => worker.requests.length > 0, "the worker to take the body", {
+      each: () => jest.advanceTimersByTime(0),
+    });
+
+  // Nothing answers this body. Cross the worker's deadline, then let the page format it.
   test("ends formatted on the page's own thread when the worker misses its deadline", async () => {
     const worker = installFakeParseWorker();
-    setParseDeadline(50);
-    const view = render(<MarkdownBody markdown={longBody("A worker that never answers")} />);
+    setPeriodForTests("parseDeadline", workerDeadlineMs);
+    await onFakeClock(async () => {
+      const view = render(<MarkdownBody markdown={longBody("A worker that never answers")} />);
+      const { container } = view;
+      try {
+        await waitForPostedBody(worker);
+        await jump(workerDeadlineMs - 2);
+        expect(worker.workers[0]?.terminated).toBe(false);
+        expect(pendingMark(container)).toBe("true");
+        await jump(0);
+        expect(worker.workers[0]?.terminated).toBe(true);
 
-    try {
-      await worker.waitForRequests(1);
-      await waitFor(() => expect(topItems(view.container)).toHaveLength(longItems), {
-        interval: 250,
-      });
-      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
-      expect(fallbackMark(view.container)).toBeNull();
-    } finally {
-      setParseDeadline();
-      view.unmount();
-    }
+        // The deadline queues the fallback's paint on this clock. Finish its tasks before
+        // putting the clock back, or whatever was not painted yet can never appear.
+        await waitFor(() => expect(topItems(container)).toHaveLength(longItems));
+        await waitFor(() => expect(pendingMark(container)).toBeNull());
+        expect(fallbackMark(container)).toBeNull();
+      } finally {
+        view.unmount();
+      }
+    });
   });
 
   // The other end of the same deadline. An element keeps its place on the parse the worker is
@@ -2144,34 +2196,34 @@ describe("A long body parsed in the worker", () => {
   // the page parsed nothing.
   test("parses nothing on the page when the deadline passes for a body its reader left", async () => {
     const worker = installFakeParseWorker();
-    setParseDeadline(50);
+    setParseDeadline(workerDeadlineMs);
     const markdown = longBody("A body left with the worker");
-    const left = render(<MarkdownBody markdown={markdown} />);
-    try {
-      await worker.waitForRequests(1);
-    } finally {
-      left.unmount();
-    }
-    // The deadline fires with the element gone and its place still on the job, and stopping the
-    // worker it was holding is what it does: that, rather than a wait of the test's, is what
-    // says it has passed.
-    await waitFor(() => expect(worker.workers[0]?.terminated).toBe(true));
+    await onFakeClock(async () => {
+      const left = render(<MarkdownBody markdown={markdown} />);
+      try {
+        await waitForPostedBody(worker);
+      } finally {
+        left.unmount();
+      }
+      // Terminating the worker says the deadline passed while the element was gone.
+      await jump(workerDeadlineMs);
+      expect(worker.workers[0]?.terminated).toBe(true);
 
-    const back = render(<MarkdownBody markdown={markdown} />);
-    try {
-      await worker.waitForRequests(2);
-      expect(worker.requests[1]?.markdown).toBe(markdown);
-      expect(worker.workers).toHaveLength(2);
-      expect(pendingMark(back.container)).toBe("true");
+      const back = render(<MarkdownBody markdown={markdown} />);
+      try {
+        await worker.waitForRequests(2);
+        expect(worker.requests[1]?.markdown).toBe(markdown);
+        expect(worker.workers).toHaveLength(2);
+        expect(pendingMark(back.container)).toBe("true");
 
-      await act(() => worker.answer(1));
-      await waitFor(() => expect(topItems(back.container)).toHaveLength(longItems));
-      await waitFor(() => expect(pendingMark(back.container)).toBeNull());
-      expect(fallbackMark(back.container)).toBeNull();
-    } finally {
-      setParseDeadline();
-      back.unmount();
-    }
+        await act(() => worker.answer(1));
+        await waitFor(() => expect(topItems(back.container)).toHaveLength(longItems));
+        await waitFor(() => expect(pendingMark(back.container)).toBeNull());
+        expect(fallbackMark(back.container)).toBeNull();
+      } finally {
+        back.unmount();
+      }
+    });
   });
 
   // Every paint recomputes the ask hosts, so a body whose decision card arrives late draws it

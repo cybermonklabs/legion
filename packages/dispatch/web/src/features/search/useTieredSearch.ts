@@ -4,12 +4,14 @@ import { useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
 import type { SearchResponse } from "../../api/types";
+import { definePeriod } from "../../lib/periods";
 import type { SearchRequest } from "./search-filters";
 
 /** How long the bar waits after a keystroke before it searches the words alone. Short enough
  *  that the list answers the letter just typed, long enough that a fast typist sends one search
  *  for a word rather than one for each of its letters. */
 export const KEYSTROKE_DEBOUNCE_MS = 150;
+const keystrokeDebounce = definePeriod("keystrokeDebounce", KEYSTROKE_DEBOUNCE_MS);
 /** How long the bar waits after the last keystroke before it searches by meaning as well as by
  *  words. It has to be clearly longer than the keystroke's wait, or every burst of typing would
  *  pay for an embedding; and short enough that the re-ranked list still reads as part of typing
@@ -17,6 +19,7 @@ export const KEYSTROKE_DEBOUNCE_MS = 150;
  *  the keystroke's wait, and longer than the gap between the letters of a word typed at any
  *  speed a person types at, so a reader who is still typing never pays for it. */
 export const MEANING_PAUSE_MS = 500;
+const meaningPause = definePeriod("meaningPause", MEANING_PAUSE_MS);
 
 /** The one search the list reads, and where the words in the box stand against it. */
 export interface TieredSearch {
@@ -86,8 +89,8 @@ export function useTieredSearch({
       setDebouncedQuery("");
       return;
     }
-    const keystroke = window.setTimeout(() => setDebouncedQuery(words), KEYSTROKE_DEBOUNCE_MS);
-    const pause = window.setTimeout(() => setRestedQuery(words), MEANING_PAUSE_MS);
+    const keystroke = window.setTimeout(() => setDebouncedQuery(words), keystrokeDebounce());
+    const pause = window.setTimeout(() => setRestedQuery(words), meaningPause());
     return () => {
       window.clearTimeout(keystroke);
       window.clearTimeout(pause);

@@ -41,6 +41,7 @@ import type {
   Message,
 } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
+import { setPeriodForTests } from "../../lib/periods";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -260,6 +261,11 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  // A row that reads pills or persisted drafts installs its own clock and period.
+  setPeriodForTests("keepDraft", 60_000);
+  setPeriodForTests("draftPillsDebounce", 60_000);
+  // The mocked writes report the attempt deadline without arming a request timer.
+  setPeriodForTests("keyedSendAttempt", KEYED_SEND_ATTEMPT_MS);
   collaboratorsRead = spyOn(api, "getIssueCollaborators").mockResolvedValue(issueCollaborators());
   usersRead = spyOn(api, "listUsers").mockResolvedValue([]);
   architectureRead = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
@@ -410,6 +416,34 @@ function pillsDrawn(pills: HTMLElement): { href: string | null; name: string }[]
     .map((pill) => ({ href: pill.getAttribute("href"), name: linkName(pill) }));
 }
 
+const draftPillsMs = 37;
+
+function clockDraftPills(): void {
+  setPeriodForTests("draftPillsDebounce", draftPillsMs);
+  jest.useFakeTimers();
+}
+
+test("the draft's pills read the text once the injected pause passes, not before", async () => {
+  clockDraftPills();
+  const { view } = renderComposer();
+  try {
+    const field = screen.getByLabelText("Comment");
+    await userOnFakeClock().click(field);
+    // One change event starts the debounce without user-event advancing the fake clock.
+    fireEvent.change(field, { target: { value: "See CORE-2" } });
+    await jump(draftPillsMs - 2);
+    expect(summaryRead).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "References" })).toBeNull();
+    await jump(0);
+    expect(summaryRead.mock.calls.map(([key]) => key)).toEqual(["CORE-2"]);
+    const pills = await screen.findByRole("region", { name: "References" });
+    await waitFor(() => expect(pillsDrawn(pills)).toEqual([CORE_2]));
+  } finally {
+    view.unmount();
+    realClock();
+  }
+});
+
 /** CORE-2's bare pill and link, by the name its element carries. */
 const CORE_2 = { href: "/issues/CORE-2", name: "CORE-2, Todo, Warm the cache" };
 
@@ -418,7 +452,8 @@ const CORE_2 = { href: "/issues/CORE-2", name: "CORE-2, Todo, Warm the cache" };
 // record will. A person has no page, so the draft that names one shows no pill for them: an
 // empty `href` navigates to this very page, which would drop the draft the reader is writing.
 test("a person named in the draft gets no pill, and a reference with a page gets one", async () => {
-  const user = userEvent.setup();
+  clockDraftPills();
+  const user = userOnFakeClock();
   const { view } = renderComposer();
 
   try {
@@ -426,6 +461,7 @@ test("a person named in the draft gets no pill, and a reference with a page gets
     await user.click(field);
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("[@Alice](dispatch://person/alice@example.com) and dispatch://CORE-2");
+    await settleRefPickerSearch();
     const pills = await screen.findByRole("region", { name: "References" });
     await waitFor(() => expect(pillsDrawn(pills)).toEqual([CORE_2]));
     // The pill draws the issue's status mark and its key, and its title only in its name.
@@ -434,19 +470,22 @@ test("a person named in the draft gets no pill, and a reference with a page gets
     expect(pill.textContent?.trim()).toBe("CORE-2");
   } finally {
     view.unmount();
+    realClock();
   }
 });
 
 // A picture is drawn as the picture in the stored record, never as a link to its document, so
 // the draft shows no pill for it either; a reference beside it still gets one.
 test("a picture in the draft gets no pill", async () => {
-  const user = userEvent.setup();
+  clockDraftPills();
+  const user = userOnFakeClock();
   const { view } = renderComposer();
 
   try {
     const field = screen.getByLabelText("Comment");
     await user.click(field);
     await user.paste("![shot.png](dispatch://CORE-1/artifact/shot-png@v1) and dispatch://CORE-2");
+    await settleRefPickerSearch();
     const pills = await screen.findByRole("region", { name: "References" });
     await waitFor(() => expect(pillsDrawn(pills)).toEqual([CORE_2]));
     // No pill at all for the picture, not even one that lost its link: its document is not one
@@ -454,6 +493,7 @@ test("a picture in the draft gets no pill", async () => {
     expect(pills.querySelectorAll("a")).toHaveLength(1);
   } finally {
     view.unmount();
+    realClock();
   }
 });
 
@@ -461,7 +501,7 @@ test("a picture in the draft gets no pill", async () => {
 // `CORE-1` and `CORE-12` on its way to `CORE-123`, and only the key the reader stopped at is read.
 // The clock is the test's, so no keystroke can fall behind the rest by chance.
 test("a key typed letter by letter reads only the summary of the key the typing rested on", async () => {
-  jest.useFakeTimers();
+  clockDraftPills();
   const user = userOnFakeClock();
   const { view } = renderComposer();
 
@@ -469,7 +509,7 @@ test("a key typed letter by letter reads only the summary of the key the typing 
     const field = screen.getByLabelText("Comment");
     await user.click(field);
     await user.keyboard("See CORE-123");
-    await settleRefPickerSearch("fake");
+    await settleRefPickerSearch();
     await tick(20);
     expect(summaryRead.mock.calls.map(([key]) => key)).toEqual(["CORE-123"]);
     expect(pillsDrawn(screen.getByRole("region", { name: "References" }))).toEqual([
@@ -484,7 +524,7 @@ test("a key typed letter by letter reads only the summary of the key the typing 
 // A draft emptied takes its pills with it at once, rather than once the typing rests: the clock
 // does not move between the clear and the check.
 test("an emptied draft takes its pills with it at once", async () => {
-  jest.useFakeTimers();
+  clockDraftPills();
   const user = userOnFakeClock();
   const { view } = renderComposer();
 
@@ -492,7 +532,7 @@ test("an emptied draft takes its pills with it at once", async () => {
     const field = screen.getByLabelText("Comment");
     await user.click(field);
     await user.paste("See CORE-2");
-    await settleRefPickerSearch("fake");
+    await settleRefPickerSearch();
     await tick(20);
     expect(pillsDrawn(screen.getByRole("region", { name: "References" }))).toEqual([CORE_2]);
     await user.clear(field);
@@ -508,7 +548,8 @@ test("an emptied draft takes its pills with it at once", async () => {
 // issue's spec. So a bare key whose issue exists and a `#id` the spec declares get the pills the
 // stored comment's links are, named alike, and a key no issue holds gets none, as it gets no link.
 test("a draft's bare key and #id get the titled pills a reader of the stored text sees", async () => {
-  const user = userEvent.setup();
+  clockDraftPills();
+  const user = userOnFakeClock();
   summaryRead.mockImplementation((key) =>
     key === "CORE-9"
       ? Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such issue" }))
@@ -538,6 +579,7 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
     const field = screen.getByLabelText("Comment");
     await user.click(field);
     await user.paste(text);
+    await settleRefPickerSearch();
     const pills = await screen.findByRole("region", { name: "References" });
     const titled = [CORE_2, { href: "/issues/CORE-1/asks/ask-2", name: "Which way round?" }];
     await waitFor(() => expect(pillsDrawn(pills)).toEqual(titled));
@@ -556,6 +598,7 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
     stored.unmount();
     getReferenceQuestions.mockRestore();
     getAsk.mockRestore();
+    realClock();
   }
 });
 
@@ -564,7 +607,8 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
 // `#q2` gets the pill that scope declares, never the one the issue's spec would. The reply's
 // source names its document, `notes-1`, whose map the draft then reads (`useQuestionMap`).
 test("a reply's #id gets the pill its parent comment's scope declares, not the spec's", async () => {
-  const user = userEvent.setup();
+  clockDraftPills();
+  const user = userOnFakeClock();
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
     async (kind, id) =>
       (kind === "comment" && id === "comment-9") || (kind === "artifact" && id === "notes-1")
@@ -586,6 +630,7 @@ test("a reply's #id gets the pill its parent comment's scope declares, not the s
     const field = screen.getByLabelText("Comment");
     await user.click(field);
     await user.paste("See #q2 here.");
+    await settleRefPickerSearch();
     const pills = await screen.findByRole("region", { name: "References" });
     await waitFor(() =>
       expect(pillsDrawn(pills)).toEqual([
@@ -600,6 +645,7 @@ test("a reply's #id gets the pill its parent comment's scope declares, not the s
     view.unmount();
     getReferenceQuestions.mockRestore();
     getAsk.mockRestore();
+    realClock();
   }
 });
 
@@ -625,7 +671,8 @@ async function expectPillsAsStored(
   text: string,
   expected: { href: string; name: string }[]
 ): Promise<void> {
-  const user = userEvent.setup();
+  clockDraftPills();
+  const user = userOnFakeClock();
   const { view } = renderComposer();
   const stored = render(
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
@@ -643,12 +690,14 @@ async function expectPillsAsStored(
   try {
     await user.click(screen.getByLabelText("Comment"));
     await user.paste(text);
+    await settleRefPickerSearch();
     const pills = await screen.findByRole("region", { name: "References" });
     await waitFor(() => expect(pillsDrawn(pills)).toEqual(expected));
     await waitFor(() => expect(storedLinks(stored.container)).toEqual(expected));
   } finally {
     view.unmount();
     stored.unmount();
+    realClock();
   }
 }
 
@@ -671,6 +720,7 @@ test("a key that is the words of a reference's link gets no pill of its own", as
 // R4: a seeded mention's pill reads as `@` and the party's current name, as the stored record
 // will, though the draft wrote the name the session had when the channel seeded it.
 test("a mention's pill reads as @ and the party's current name", async () => {
+  clockDraftPills();
   // The registry the pill reads names the session as it is called now.
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([
     { ...planner, title: "Planner renamed" },
@@ -683,6 +733,7 @@ test("a mention's pill reads as @ and the party's current name", async () => {
   try {
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
     await waitFor(() => expect(field.value).toBe("[@Planner](dispatch://agent/A) "));
+    await tick(draftPillsMs);
     const pills = await screen.findByRole("region", { name: "References" });
     await waitFor(() =>
       expect(pillsDrawn(pills)).toEqual([{ href: "/agents/A/live", name: "@Planner renamed" }])
@@ -690,6 +741,7 @@ test("a mention's pill reads as @ and the party's current name", async () => {
   } finally {
     view.unmount();
     listAgents.mockRestore();
+    realClock();
   }
 });
 
@@ -1688,11 +1740,12 @@ test("the mention picker shows a session's last activity as a relative timestamp
 // The folder stays in the text the filter reads once the detail line splits the time out of it:
 // typing a session's directory still finds that session and nothing else.
 test("typing a session's folder finds it in the mention picker", async () => {
-  const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner, worker]);
   const { view } = renderComposer({ agents: [planner, worker] });
+  jest.useFakeTimers();
 
   try {
+    const user = userOnFakeClock();
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
     await user.click(field);
     await user.paste("@/workspaces/worker");
@@ -1708,6 +1761,7 @@ test("typing a session's folder finds it in the mention picker", async () => {
   } finally {
     view.unmount();
     listAgents.mockRestore();
+    realClock();
   }
 });
 
@@ -4295,11 +4349,13 @@ test("a stopped reply the reader cancels is sent anew from there, saying the fir
 });
 
 // The composer writes what the reader types over a refusal into its held send a short wait after
-// each edit (`KEEP_DRAFT_MS`, 300 ms). A host that moves a composer with no look - the
+// each edit (the `keepDraft` period). A host that moves a composer with no look - the
 // Conversation tab's reply - off the refused reply to one that keeps nothing writes the field into
 // the held send as it goes, and the field holds it as the reader left it: the words typed since
 // the last keep stay, where the held send's last kept draft would lose them.
 test("a refused reply the host moves to another reply keeps the words typed since its last keep", async () => {
+  const keepMs = 37;
+  setPeriodForTests("keepDraft", keepMs);
   const createComment = spyOn(api, "createComment").mockRejectedValue(commentRefused);
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -4319,7 +4375,7 @@ test("a refused reply the host moves to another reply keeps the words typed sinc
     await user.click(field);
     await user.paste(" and the logs");
     // The keep wait runs out, and the held send keeps the field as it stands.
-    await tick(300);
+    await tick(keepMs);
     await user.paste(" too");
     rerender({
       mutationKey: hostKey,
@@ -4974,13 +5030,15 @@ function renderLeavableComposer(mutationKey?: MutationKey) {
 // once it has failed, a composer that mounts again with the draft that asked for it reads the
 // failure that is there. The draft comes back with the composer because its send was refused.
 test("a spec summary read that failed is not asked again when the composer mounts again with its draft", async () => {
-  const user = userEvent.setup();
+  clockDraftPills();
+  const user = userOnFakeClock();
   const createComment = spyOn(api, "createComment").mockRejectedValue(commentRefused);
   const { specRead, view } = renderLeavableComposer(remountedDraftKey);
 
   try {
     await user.click(screen.getByLabelText("Comment"));
     await user.paste("See #q2 here.");
+    await settleRefPickerSearch();
     await waitFor(() => expect(specRead()?.status).toBe("error"));
     expect(summaryRead).toHaveBeenCalledTimes(1);
     await user.click(screen.getByRole("button", { name: "Send" }));
@@ -4996,6 +5054,7 @@ test("a spec summary read that failed is not asked again when the composer mount
   } finally {
     view.unmount();
     createComment.mockRestore();
+    realClock();
   }
 });
 
@@ -5004,7 +5063,7 @@ test("a spec summary read that failed is not asked again when the composer mount
 async function draftRested(user: UserEvent, draft: string): Promise<void> {
   await user.click(screen.getByLabelText("Comment"));
   await user.paste(draft);
-  await settleRefPickerSearch("fake");
+  await settleRefPickerSearch();
   await tick(20);
 }
 
@@ -5012,7 +5071,7 @@ async function draftRested(user: UserEvent, draft: string): Promise<void> {
 // wanted. Here it is the same composer's draft, which loses its `#id` and names one again: the
 // read that failed is not asked again.
 test("a draft that names a #id again does not ask a failed spec summary read again", async () => {
-  jest.useFakeTimers();
+  clockDraftPills();
   const user = userOnFakeClock();
   const { specRead, view } = renderLeavableComposer();
 
@@ -5032,7 +5091,7 @@ test("a draft that names a #id again does not ask a failed spec summary read aga
 // And here it is a new composer's draft, empty when it mounts, which names a `#id` once the
 // reader types it: the read that failed for the composer before it is not asked again.
 test("a new composer's draft that comes to name a #id does not ask a failed spec summary read again", async () => {
-  jest.useFakeTimers();
+  clockDraftPills();
   const user = userOnFakeClock();
   const { specRead, view } = renderLeavableComposer();
 

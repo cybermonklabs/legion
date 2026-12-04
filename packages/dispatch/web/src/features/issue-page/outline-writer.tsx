@@ -12,6 +12,7 @@ import {
 
 import { issueAsksQuery } from "../../api/queries";
 import type { Actor, Comment, IssueDetails, MessageDelivery, MessageRead } from "../../api/types";
+import { definePeriod } from "../../lib/periods";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { deliveryMode } from "../conversation/delivery";
@@ -184,6 +185,7 @@ export interface HeldLanding extends Landing {
  *  not going to. The outline then takes the reader to their newest node where it looked
  *  (`IssueTree.tsx`), and the history gives the landing up (`history-landing.ts`). */
 export const LANDING_WAIT_MS = 10_000;
+export const landingWait = definePeriod("landingWait", LANDING_WAIT_MS);
 
 /** What a `newest` landing found under what its write was made under as it first looked
  *  (`newOwnNode`): each node there, by its id, and the landing it looked for, so that the next

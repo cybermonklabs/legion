@@ -22,101 +22,84 @@
 import { expect, test } from "bun:test";
 
 import {
-  type ListedRow,
   pullRequestLaneProjects,
   rowsOfListing,
   stubProjectNames,
   tagged,
 } from "../configurations";
+import { rowKey } from "../leg-rows";
+import config from "../playwright.config";
 import { laneArm, laneProjects, laneValue } from "../reference-lane";
-import { rowLimit } from "./bounded-subprocess";
-import { listing, projectArguments, retained } from "./playwright-listing";
+import { fullArm, fullProjects, listings, readHarnessListing } from "./harness-listings";
+import { retained } from "./playwright-listing";
 
-/** Three listings read one config: the pull-request rows, the default selection for the stubbed
- *  rows, and the full lane's actual projects. Start them here so collection runs concurrently.
- *  Both stubbed projects are in the default selection. The full listing also holds the rows
- *  that the full lane runs instead of a second copy of the pull-request lane. */
-const lane = retained(
-  listing(import.meta.url, "e2e/playwright.config.ts", {}, [
-    ...projectArguments(pullRequestLaneProjects),
-    "--grep",
-    tagged("pr").source,
-  ])
-);
-const defaultSelection = retained(listing(import.meta.url, "e2e/playwright.config.ts", {}));
+/** The pull-request lane and the full lane list the same config side by side. */
+const lane = retained(readHarnessListing(import.meta.url, listings.pullRequest));
 
 // Hold both arms to the selections compared below, not a second list that can miss a script change.
-const fullArm = laneArm("full");
 const pullRequestArm = laneArm("pull-request");
 const pullRequestProjects = laneProjects(pullRequestArm);
 const pullRequestGrep = laneValue(pullRequestArm, "lane_grep");
-const fullProjects = laneProjects(fullArm);
-const fullSelection = retained(
-  listing(import.meta.url, "e2e/playwright.config.ts", {}, projectArguments(fullProjects))
-);
+const fullSelection = retained(readHarnessListing(import.meta.url, listings.full));
 
-test(
-  "the full lane includes every row of the pull-request lane it replaces",
-  async () => {
-    expect(fullProjects.length).toBeGreaterThan(0);
-    expect(pullRequestProjects).toEqual([...pullRequestLaneProjects]);
-    expect(pullRequestGrep).toBe(`--grep=${tagged("pr").source}`);
-    expect(laneValue(pullRequestArm, "lane_files")).toBe("");
-    expect(laneValue(fullArm, "lane_grep")).toBe("");
-    expect(laneValue(fullArm, "lane_files")).toBe("");
-    const key = (row: Pick<ListedRow, "project" | "file" | "title">) =>
-      JSON.stringify([row.project, row.file, row.title]);
-    const subset = rowsOfListing(await lane);
-    const full = new Set(rowsOfListing(await fullSelection).map(key));
-    expect(subset.length).toBeGreaterThan(0);
-    expect(subset.filter((row) => !full.has(key(row))).map(key)).toEqual([]);
-  },
-  rowLimit("listing")
-);
+test("the full lane includes every row of the pull-request lane it replaces", async () => {
+  expect(fullProjects.length).toBeGreaterThan(0);
+  expect(pullRequestProjects).toEqual([...pullRequestLaneProjects]);
+  expect(pullRequestGrep).toBe(`--grep=${tagged("pr").source}`);
+  expect(laneValue(pullRequestArm, "lane_files")).toBe("");
+  expect(laneValue(fullArm, "lane_grep")).toBe("");
+  expect(laneValue(fullArm, "lane_files")).toBe("");
+  const subset = rowsOfListing(await lane);
+  const full = new Set(rowsOfListing(await fullSelection).map(rowKey));
+  expect(subset.length).toBeGreaterThan(0);
+  expect(subset.filter((row) => !full.has(rowKey(row))).map(rowKey)).toEqual([]);
+});
 
 /** The number of rows the pull-request lane may schedule (dispatch://INFRA-1407's R1). */
 const laneBudget = 350;
 /** Of those, the number that may drive the real stack. */
 const realStackBudget = 150;
 
-test(
-  "the pull-request lane stays inside its budget, and inside its real-stack share",
-  async () => {
-    const rows = rowsOfListing(await lane);
-    const realStack = rows.filter((row) => !stubProjectNames.includes(row.project));
-    expect(
-      rows.length,
-      `The pull-request lane schedules ${rows.length} rows, and its budget is ${laneBudget}, ` +
-        "dispatch://INFRA-1407's R1. Take the `@pr` tag off the rows this lane " +
-        "answers least, which leaves them running on the full lane at the merge queue and the " +
-        "nightly."
-    ).toBeLessThanOrEqual(laneBudget);
-    expect(
-      realStack.length,
-      `${realStack.length} rows of the pull-request lane drive the real stack, and the budget ` +
-        `is ${realStackBudget}: a real-stack row pays a Go server, a Postgres, three fakes, a ` +
-        "sign-in and a database reset. Move the row to the stubbed layer " +
-        '(packages/dispatch/README.md, "The stubbed layer") or take its `@pr` tag off.'
-    ).toBeLessThanOrEqual(realStackBudget);
-  },
-  rowLimit("listing")
-);
+test("the pull-request lane stays inside its budget, and inside its real-stack share", async () => {
+  const rows = rowsOfListing(await lane);
+  const realStack = rows.filter((row) => !stubProjectNames.includes(row.project));
+  expect(
+    rows.length,
+    `The pull-request lane schedules ${rows.length} rows, and its budget is ${laneBudget}, ` +
+      "dispatch://INFRA-1407's R1. Take the `@pr` tag off the rows this lane " +
+      "answers least, which leaves them running on the full lane at the merge queue and the " +
+      "nightly."
+  ).toBeLessThanOrEqual(laneBudget);
+  expect(
+    realStack.length,
+    `${realStack.length} rows of the pull-request lane drive the real stack, and the budget ` +
+      `is ${realStackBudget}: a real-stack row pays a Go server, a Postgres, three fakes, a ` +
+      "sign-in and a database reset. Move the row to the stubbed layer " +
+      '(packages/dispatch/README.md, "The stubbed layer") or take its `@pr` tag off.'
+  ).toBeLessThanOrEqual(realStackBudget);
+});
 
-test(
-  "every stubbed row carries the tag, so none of them is left off the pull-request lane",
-  async () => {
-    // The stubbed layer exists to answer a pull request, so a stubbed row that the lane does not
-    // schedule is a row whose cost was paid and whose feedback was given away.
-    const stubbed = rowsOfListing(await defaultSelection).filter((row) =>
-      stubProjectNames.includes(row.project)
-    );
-    const untagged = stubbed.filter((row) => !tagged("pr").test(row.title));
-    expect(
-      untagged.map((row) => `${row.file} › ${row.title}`),
-      "A stubbed row with no `@pr` tag runs on the full lane alone, which is the one lane it was " +
-        "never written for. Append ` @pr` to its title."
-    ).toEqual([]);
-    expect(stubbed.length).toBeGreaterThan(0);
-  },
-  rowLimit("listing")
-);
+test("every stubbed row carries the tag, so none of them is left off the pull-request lane", async () => {
+  // The stubbed layer exists to answer a pull request, so a stubbed row that the lane does not
+  // schedule is a row whose cost was paid and whose feedback was given away.
+  const stubbed = rowsOfListing(await fullSelection).filter((row) =>
+    stubProjectNames.includes(row.project)
+  );
+  const untagged = stubbed.filter((row) => !tagged("pr").test(row.title));
+  expect(
+    untagged.map((row) => `${row.file} › ${row.title}`),
+    "A stubbed row with no `@pr` tag runs on the full lane alone, which is the one lane it was " +
+      "never written for. Append ` @pr` to its title."
+  ).toEqual([]);
+  expect(stubbed.length).toBeGreaterThan(0);
+});
+
+test("both stubbed projects are in the default selection and the full lane", () => {
+  const defaults = (config.projects ?? [])
+    .filter((project) => project.default !== false)
+    .map((project) => project.name);
+  for (const project of stubProjectNames) {
+    expect(defaults).toContain(project);
+    expect(fullProjects).toContain(project);
+  }
+});

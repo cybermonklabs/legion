@@ -4009,13 +4009,22 @@ function labelGridBrief(line: LabelGridLine): string {
   return `${line.shown.length} shown${cut}, count ${line.count ?? "none"} ${line.place}, box row ${line.boxRow}${visibility}`;
 }
 
+const labelGridBeforeRooms = [
+  [30, 45, 60, 75],
+  [90, 115, 150],
+  [200, 260, 330],
+  [430, 480, 600],
+];
+const labelGridRooms = labelGridBeforeRooms.flat();
+
 async function labelGrid(
   client: QueryClient,
   drive: LabelGridDrive,
-  sets: Record<string, readonly string[]>,
-  narrowWhenDrawn = 0
+  name: string,
+  labels: readonly string[],
+  narrowWhenDrawn: number,
+  beforeRooms: readonly number[]
 ) {
-  const rooms = [30, 45, 60, 75, 90, 115, 150, 200, 260, 330, 430, 480, 600];
   const countWords = (left: number) =>
     left === 0 ? null : `+${left} label${left === 1 ? "" : "s"}`;
   const emptyBelow = (line: LabelGridLine) => line.shown.length === 0 && line.place === "below";
@@ -4026,92 +4035,94 @@ async function labelGrid(
   // The depth drive already notifies the box after the fit's draw.
   const ownMoves = drive === "stub" ? [true, false] : [true];
   let states = 0;
-  for (const [name, labels] of Object.entries(sets)) {
-    const freshFits = new Map<number, LabelGridLine>();
-    for (const room of rooms) {
-      freshFits.set(
-        room,
-        (await driveLabelGrid(client, drive, labels, room, room, true, narrowWhenDrawn)).settled
-      );
-    }
-    for (const before of rooms) {
-      for (const [after, fresh] of freshFits) {
-        if (before === after) continue;
-        for (const ownMove of ownMoves) {
-          states += 1;
-          const { read, changed, between, settled, breaksRule, afterReading, settledAt, final } =
-            await driveLabelGrid(client, drive, labels, before, after, ownMove, narrowWhenDrawn);
-          const fail = (kind: string) => {
-            kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
-            const variant = ownMove ? "" : " (no own-move notification)";
-            failures.push(
-              `${drive} | ${kind} | ${name} ${before}->${after}${variant}, ${narrowWhenDrawn} px drawn-only narrowing | read ${labelGridBrief(read)}; changed ${labelGridBrief(changed)}; between ${labelGridBrief(between)}; settled ${labelGridBrief(settled)}; fresh ${labelGridBrief(fresh)}; readings ${afterReading}/${settledAt}/${final}`
-            );
-          };
-          for (const [line, phase] of [
-            [changed, "before paint"],
-            [between, "in the next frame"],
-            [settled, "once settled"],
-          ] as const) {
-            if (!line.boxInvisible && line.hidden.length > 0) {
-              fail(phase === "once settled" ? "settled cut" : `cut ${phase}`);
-            }
-            if (!line.countInvisible) {
-              const visible = line.boxInvisible ? 0 : line.shown.length - line.hidden.length;
-              if (line.count !== countWords(labels.length - visible)) fail(`count wrong ${phase}`);
-            }
-            if (line.boxInvisible !== line.countInvisible) fail(`partly hidden ${phase}`);
+  const freshFits = new Map<number, LabelGridLine>();
+  for (const room of labelGridRooms) {
+    freshFits.set(
+      room,
+      (await driveLabelGrid(client, drive, labels, room, room, true, narrowWhenDrawn)).settled
+    );
+  }
+  for (const before of beforeRooms) {
+    for (const [after, fresh] of freshFits) {
+      if (before === after) continue;
+      for (const ownMove of ownMoves) {
+        states += 1;
+        const { read, changed, between, settled, breaksRule, afterReading, settledAt, final } =
+          await driveLabelGrid(client, drive, labels, before, after, ownMove, narrowWhenDrawn);
+        const fail = (kind: string) => {
+          kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+          const variant = ownMove ? "" : " (no own-move notification)";
+          failures.push(
+            `${drive} | ${kind} | ${name} ${before}->${after}${variant}, ${narrowWhenDrawn} px drawn-only narrowing | read ${labelGridBrief(read)}; changed ${labelGridBrief(changed)}; between ${labelGridBrief(between)}; settled ${labelGridBrief(settled)}; fresh ${labelGridBrief(fresh)}; readings ${afterReading}/${settledAt}/${final}`
+          );
+        };
+        for (const [line, phase] of [
+          [changed, "before paint"],
+          [between, "in the next frame"],
+          [settled, "once settled"],
+        ] as const) {
+          if (!line.boxInvisible && line.hidden.length > 0) {
+            fail(phase === "once settled" ? "settled cut" : `cut ${phase}`);
           }
-          if (breaksRule && !changed.boxInvisible) fail("visible while a reading is owed");
-          if (settled.boxInvisible) fail("still hidden once settled");
-          const trimmedEmptyBelow = narrowWhenDrawn > 0 && settledAt === afterReading + 1;
-          if (emptyBelow(settled) && !trimmedEmptyBelow) {
-            fail(
-              changed.shown.length < read.shown.length
-                ? "empty box, count below"
-                : "empty box, count below, no chip taken out"
-            );
+          if (!line.countInvisible) {
+            const visible = line.boxInvisible ? 0 : line.shown.length - line.hidden.length;
+            if (line.count !== countWords(labels.length - visible)) fail(`count wrong ${phase}`);
           }
-          if (breaksRule && fit(settled) !== fit(fresh)) fail("differs from a fresh reading");
-          if (breaksRule && settledAt === afterReading) fail("missing reading after a broken fit");
-          if (final - afterReading > 1) fail("more than one reading after the fit's own");
-          if (final !== settledAt) fail("a reading after the line settled");
+          if (line.boxInvisible !== line.countInvisible) fail(`partly hidden ${phase}`);
         }
+        if (breaksRule && !changed.boxInvisible) fail("visible while a reading is owed");
+        if (settled.boxInvisible) fail("still hidden once settled");
+        const trimmedEmptyBelow = narrowWhenDrawn > 0 && settledAt === afterReading + 1;
+        if (emptyBelow(settled) && !trimmedEmptyBelow) {
+          fail(
+            changed.shown.length < read.shown.length
+              ? "empty box, count below"
+              : "empty box, count below, no chip taken out"
+          );
+        }
+        if (breaksRule && fit(settled) !== fit(fresh)) fail("differs from a fresh reading");
+        if (breaksRule && settledAt === afterReading) fail("missing reading after a broken fit");
+        if (final - afterReading > 1) fail("more than one reading after the fit's own");
+        if (final !== settledAt) fail("a reading after the line settled");
       }
     }
   }
   return { states, failures, kinds };
 }
 
-async function expectLabelGrid(client: QueryClient) {
-  const sets = { one: ["api"], three: ["api", "web", "docs"], twenty: TWENTY_LABELS };
-  const wide = { wide: WIDE_FIRST_LABELS };
-  const failures: string[] = [];
-  for (const drive of ["stub", "depth"] as const) {
-    const grids = [
-      await labelGrid(client, drive, sets),
-      await labelGrid(client, drive, wide),
-      await labelGrid(client, drive, { ...sets, ...wide }, 40),
-    ];
-    let states = 0;
-    let failureCount = 0;
-    const kinds = new Map<string, number>();
-    for (const grid of grids) {
-      states += grid.states;
-      failureCount += grid.failures.length;
-      failures.push(...grid.failures);
-      for (const [kind, count] of grid.kinds) {
-        kinds.set(kind, (kinds.get(kind) ?? 0) + count);
+// Split the starting widths across rows so each row fits the command's guard under load.
+// Reuse one client within each row; creating one per render leaves the preload clearing an
+// IndexedDB transaction per render (`driveLabelGrid`).
+const labelGridSets = {
+  one: ["api"],
+  three: ["api", "web", "docs"],
+  twenty: TWENTY_LABELS,
+  wide: WIDE_FIRST_LABELS,
+};
+for (const drive of ["stub", "depth"] as const) {
+  for (const narrowWhenDrawn of [0, 40]) {
+    for (const [name, labels] of Object.entries(labelGridSets)) {
+      for (const beforeRooms of labelGridBeforeRooms) {
+        test(`the ${drive} label grid fits ${name} with ${narrowWhenDrawn} px drawn-only narrowing from ${beforeRooms.join(", ")} px`, async () => {
+          const { states, failures, kinds } = await labelGrid(
+            headerClient(),
+            drive,
+            name,
+            labels,
+            narrowWhenDrawn,
+            beforeRooms
+          );
+          console.log(
+            `GRID ${drive} ${name} ${narrowWhenDrawn} px from ${beforeRooms.join(", ")} px: ${states} states, ${failures.length} failures: ${JSON.stringify(Object.fromEntries(kinds))}`
+          );
+          expect(
+            failures.length,
+            `${failures.length} grid failures\n${failures.slice(0, 20).join("\n")}`
+          ).toBe(0);
+        });
       }
     }
-    console.log(
-      `GRID ${drive}: ${states} states, ${failureCount} failures: ${JSON.stringify(Object.fromEntries(kinds))}`
-    );
   }
-  expect(
-    failures.length,
-    `${failures.length} grid failures\n${failures.slice(0, 20).join("\n")}`
-  ).toBe(0);
 }
 
 async function expectWideMovedBox(client: QueryClient) {
@@ -4367,17 +4378,12 @@ async function expectLabelsFitAfterInFrameChange() {
     sizes.restore();
     performance.clearMeasures(LABELS_MEASURE);
   }
-  // One client for every drive of the grid, which each drive empties as it ends
-  // (`driveLabelGrid` says why).
-  const gridClient = headerClient();
-  await expectWideMovedBox(gridClient);
-  await expectLabelGrid(gridClient);
+  await expectWideMovedBox(headerClient());
 }
 
 test(
   "a box that narrows in the frame of a reading draws no chip it hides, and its count names every chip left out",
-  expectLabelsFitAfterInFrameChange,
-  300_000
+  expectLabelsFitAfterInFrameChange
 );
 
 // Each full reading has one measure and reads each chip once. A notification in that frame can

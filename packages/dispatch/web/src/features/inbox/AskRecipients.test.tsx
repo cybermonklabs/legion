@@ -4,12 +4,13 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { AGENT_LIST_REFILLING, ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, AskFollower, Subscriber } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { AskRecipients, type AskRecipientsProps, reachLabel, reachRows } from "./AskRecipients";
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
@@ -29,6 +30,50 @@ function agent(sessionId: string, title: string): Agent {
     title,
   };
 }
+
+test("the recipients are read again once their injected staleness passes, not before", async () => {
+  const staleMs = 73;
+  setPeriodForTests("askRecipientsStale", staleMs);
+  await onFakeClock(async () => {
+    const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+    const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+    const tree = (key: number) => (
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <AskRecipients
+            askId="ask-1"
+            claimant={null}
+            followers={followers}
+            key={key}
+            owner={{ artifact_id: null, issue_key: "CORE-1" }}
+            route={null}
+            routeHolder={null}
+            routeStatus={null}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const view = render(tree(0));
+    try {
+      await act(settle);
+      expect(getIssueSubscribers).toHaveBeenCalledWith("CORE-1");
+      await jump(staleMs - 2);
+      view.rerender(tree(1));
+      expect(getIssueSubscribers).toHaveBeenCalledTimes(1);
+      await jump(0);
+      view.rerender(tree(2));
+      expect(getIssueSubscribers).toHaveBeenCalledTimes(2);
+      await act(settle);
+    } finally {
+      view.unmount();
+      client.clear();
+      getIssueSubscribers.mockRestore();
+      listAgents.mockRestore();
+    }
+  });
+});
 
 test("AskRecipients folds its routing list at rest and still names the count", async () => {
   const user = userEvent.setup();

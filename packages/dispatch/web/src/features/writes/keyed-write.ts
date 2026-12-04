@@ -17,6 +17,7 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { onReachable, type Reachable, routeOf } from "../../api/reachability";
+import { definePeriod } from "../../lib/periods";
 import { keyMintedAt } from "../../lib/send-key";
 import {
   EXPIRED_RETRY_WORDS,
@@ -32,6 +33,8 @@ import {
  * server never answers would hold them for good.
  */
 export const SEND_DEADLINE_MS = 30_000;
+export const sendDeadline = definePeriod("sendDeadline", SEND_DEADLINE_MS);
+export const idempotencyKeyTtl = definePeriod("idempotencyKeyTtl", IDEMPOTENCY_KEY_TTL_MS);
 
 /** How long one attempt of a write may go silent - no piece of its body sent, no piece of its
  *  answer received - before it is given up and made again under the same key. A write that keeps
@@ -39,6 +42,7 @@ export const SEND_DEADLINE_MS = 30_000;
  *  attempt was given up, so the attempt after it is answered `409 KEY_IN_FLIGHT`, then with the
  *  first's answer. */
 export const KEYED_SEND_ATTEMPT_MS = 15_000;
+export const keyedSendAttempt = definePeriod("keyedSendAttempt", KEYED_SEND_ATTEMPT_MS);
 
 /** The wait before a write's first retry, doubling after each attempt that ends without Dispatch's
  *  verdict, up to `MAX_BACKOFF_MS`; it starts over only once the page learns Dispatch can be
@@ -46,6 +50,8 @@ export const KEYED_SEND_ATTEMPT_MS = 15_000;
  *  something else meanwhile. */
 export const FIRST_BACKOFF_MS = 1_000;
 export const MAX_BACKOFF_MS = 30_000;
+const firstBackoff = definePeriod("firstBackoff", FIRST_BACKOFF_MS);
+const maxBackoff = definePeriod("maxBackoff", MAX_BACKOFF_MS);
 
 /**
  * What a Retry under a write's own key promises, and where that promise ends: Dispatch keeps a key
@@ -82,7 +88,7 @@ export function expiredRetryNote(made: string): string {
  */
 export function keyExpired(key: string, now: number): boolean {
   const minted = keyMintedAt(key);
-  return minted !== undefined && now - minted >= IDEMPOTENCY_KEY_TTL_MS;
+  return minted !== undefined && idempotencyKeyTtl.reached(now - minted);
 }
 
 /**
@@ -285,7 +291,7 @@ function retryAfter(
     busyRetryAfterMs(error) !== undefined ||
     isKeyInFlight(error)
   ) {
-    return { grows: false, ms: error.retryAfterMs ?? FIRST_BACKOFF_MS, wakes: false };
+    return { grows: false, ms: error.retryAfterMs ?? firstBackoff(), wakes: false };
   }
   return { grows: true, ms: backoff, wakes: true };
 }
@@ -321,7 +327,7 @@ function pause(
     ? onReachable((how, route) => {
         if (!regained(how, route)) return;
         clearTimeout(timer);
-        const floor = Math.min(ms, FIRST_BACKOFF_MS) - (Date.now() - startedAt);
+        const floor = Math.min(ms, firstBackoff()) - (Date.now() - startedAt);
         timer = setTimeout(() => end(true), Math.max(0, floor));
       })
     : () => {};
@@ -399,7 +405,7 @@ export async function writeUnderKey<T>(
   key: string,
   { carried, failed, login, planned, sent, signal, unauthorized, uploading }: KeyedWriteOptions
 ): Promise<T | null> {
-  let backoff = FIRST_BACKOFF_MS;
+  let backoff = firstBackoff();
   let first: WriteRequest | undefined = planned;
   // What has gone out under this write's key: what the caller knows went out before this call,
   // and then this call's own attempts, each told as it goes out. A request told here may not
@@ -442,7 +448,7 @@ export async function writeUnderKey<T>(
       if (keySpent(underKey, key, Date.now())) throw new SendExpiredError();
       try {
         return await attempt({
-          deadlineMs: KEYED_SEND_ATTEMPT_MS,
+          deadlineMs: keyedSendAttempt(),
           key,
           login,
           progress: uploading,
@@ -454,7 +460,7 @@ export async function writeUnderKey<T>(
         if (gone && unanswered && first?.method === "DELETE") return null;
         if (regained) {
           regained = false;
-          backoff = FIRST_BACKOFF_MS;
+          backoff = firstBackoff();
         }
         const wait = retryAfter(error, backoff);
         if (wait === undefined) throw endingAfter(error, unanswered || carried !== null);
@@ -470,7 +476,7 @@ export async function writeUnderKey<T>(
         failed?.();
         unanswered ||= !(error instanceof ApiError) || mayHaveReachedServer(error.status);
         if (!(await pause(wait.ms, wait.wakes, signal, ownRoute))) throw new SendStoppedError();
-        if (wait.grows) backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
+        if (wait.grows) backoff = Math.min(backoff * 2, maxBackoff());
       }
     }
   } finally {

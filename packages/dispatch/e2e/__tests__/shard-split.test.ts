@@ -1,48 +1,13 @@
-/** The split of a sharded run by measured row time (`e2e/shard-split.ts`), as the placement
- *  itself and as `e2e/shard-reporter.ts` applies it to the real config and to a fixture config.
- *
- *  The second half is what the shard job rests on. Each of its legs computes the placement on its
- *  own machine, and a leg that placed a row differently from the others would run it twice or
- *  leave it to nobody. So each selection is listed whole and then leg by leg through the reporter,
- *  at the leg count the shard job runs (`shardLegs`), and two things are held: every row of the whole listing is on exactly
- *  one leg (`legRowFaults`, e2e/leg-rows.ts, which names each row that is on none or on two), and
- *  each leg holds exactly the rows the placement of the whole listing gives it. The first catches
- *  a reporter that drops or doubles a row whichever leg it is placed on; the second is what tells
- *  this split from Playwright's own, whose count split is a partition too. Every row of the real
- *  config is a unit of its own (`groupOf`, e2e/shard-reporter.ts), so its placement is computed
- *  here row by row; the fixture config holds the rows the reporter must keep together, which the
- *  real config has none of. That computation keys each row by its title in the listing, and the
- *  reporter by its own (`rowOf`, e2e/shard-reporter.ts, which `preprocess` places every row as),
- *  so a second fixture config holds the two keys against each other in shapes the real config has
- *  none of either: a `describe` with no title, one inside it, and a title that holds a newline.
- *  Its reporter writes each row as `rowOf` builds it, so the keys held there are the ones
- *  `preprocess` places by.
- *
- *  The listings of a selection run one after the other, and the two selections side by side, so
- *  the file holds at most two at once: a listing of the full config is a `node` of about 300 to
- *  500 MiB, and this file once started ten at once, four of which a Legion pod's memory guard
- *  killed at 6.8 to 7.1 of its 8 GiB. `bun test` runs the file's tests one at a time, in a random
- *  order drawn from its seed (packages/dispatch/bunfig.toml sets `randomize`), so a fixture's test
- *  may run while both selections are still listing. Each of the two fixture tests therefore waits
- *  for both selections to end, fulfilled or rejected, before it starts a listing of its own, and
- *  its own listings run one after the other. A selection that fails fails its own test and no
- *  fixture's.
+/** The split of a sharded run by measured row time (`e2e/shard-split.ts`), and what the
+ *  reporter gives each leg of the real config. Both selections' whole listings start together.
+ *  Each leg test starts only its own shard listing, beside the whole listing it compares to.
+ *  Every row of the real config is its own unit. `shard-split-fixtures.test.ts` covers grouping
+ *  and title shapes the real config does not have.
  */
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
 
-import {
-  busProjectNames,
-  busSpecPattern,
-  type Listing,
-  pullRequestLaneProjects,
-  rowsOfListing,
-  tagged,
-  titleSeparator,
-} from "../configurations";
+import { busProjectNames, busSpecPattern, rowsOfListing } from "../configurations";
 import { legRowFaults } from "../leg-rows";
 import {
   dependencyProjects,
@@ -54,56 +19,18 @@ import {
   type Unit,
   unitKey,
 } from "../shard-split";
-import { rowLimit } from "./bounded-subprocess";
-import { listing, projectArguments, retained } from "./playwright-listing";
+import {
+  browserWorkflow,
+  legs,
+  readHarnessListing,
+  shardLegs,
+  shardSelections,
+} from "./harness-listings";
+import { retained } from "./playwright-listing";
 
 const weights = JSON.parse(
   readFileSync(new URL("../shard-weights.json", import.meta.url), "utf8")
 ) as ShardWeights;
-
-const browserWorkflowPath = fileURLToPath(
-  new URL("../../../../.github/workflows/dispatch-browser.yaml", import.meta.url)
-);
-
-/** The part of `.github/workflows/dispatch-browser.yaml` the leg count is read from: a part the
- *  file lacks reads as undefined, which `shardLegs` names. */
-type BrowserWorkflow = {
-  jobs?: { shard?: { strategy?: { matrix?: Record<string, unknown> | null } } };
-} | null;
-
-/** How many legs the shard job runs, read from its matrix. That is the count only while the
- *  matrix holds the one key `shard` listing 1 to N in order: an `include`, an `exclude` or a
- *  second key changes how many legs GitHub starts without changing the list, and a list with a
- *  hole leaves rows to a leg no job runs, since `--shard=N/M` numbers the legs 1 to M. Any other
- *  matrix is refused here rather than proved. */
-function shardLegs(workflow: BrowserWorkflow): number {
-  const matrix = workflow?.jobs?.shard?.strategy?.matrix;
-  if (typeof matrix !== "object" || matrix === null) {
-    throw new Error(`no jobs.shard.strategy.matrix in ${browserWorkflowPath}`);
-  }
-  const keys = Object.keys(matrix);
-  if (keys.length !== 1 || keys[0] !== "shard") {
-    throw new Error(
-      `the shard job's matrix in ${browserWorkflowPath} holds ${keys.join(", ")}, not the one key shard`
-    );
-  }
-  const listed = matrix.shard;
-  if (
-    !Array.isArray(listed) ||
-    listed.length === 0 ||
-    listed.some((leg, index) => leg !== index + 1)
-  ) {
-    throw new Error(
-      `the shard matrix of ${browserWorkflowPath} is ${JSON.stringify(listed)}, not 1 to N`
-    );
-  }
-  return listed.length;
-}
-
-const browserWorkflow = Bun.YAML.parse(
-  readFileSync(browserWorkflowPath, "utf8")
-) as BrowserWorkflow;
-const legs = shardLegs(browserWorkflow);
 
 test("the leg count is the shard matrix's one list of 1 to N", () => {
   // The controls: each plants one fault in a parsed copy of the workflow. An `include` or a second
@@ -282,61 +209,26 @@ test("a project another names as a dependency or teardown is a setup project, an
 const rowKey = (row: Pick<Row, "project" | "file" | "title">) =>
   `${row.project} › ${row.file} › ${row.title}`;
 
-/** One selection of `config` listed whole and then each of its legs through the reporter, one
- *  listing after another. */
-async function listedLegs(config: string, selection: readonly string[]) {
-  const whole = await listing(import.meta.url, config, {}, selection);
-  const sharded: Listing[] = [];
-  for (let leg = 1; leg <= legs; leg += 1) {
-    sharded.push(
-      await listing(
-        import.meta.url,
-        config,
-        {},
-        [...selection, `--shard=${leg}/${legs}`],
-        ["./e2e/shard-reporter.ts"]
-      )
-    );
-  }
-  return { sharded, whole };
-}
+const selections = shardSelections.map(({ name, whole, shards }) => ({
+  name,
+  shards,
+  whole: retained(readHarnessListing(import.meta.url, whole)),
+}));
 
-/** Each leg's rows as listed, and by `rowKey`, sorted; and the faults of the legs against the
- *  whole listing, which a partition of it has none of. */
-function legsOf(listed: { sharded: readonly Listing[]; whole: Listing }) {
-  const whole = rowsOfListing(listed.whole);
-  const selection = whole.map(rowKey);
-  const legRows = listed.sharded.map((leg) => rowsOfListing(leg));
-  const perLeg = legRows.map((rows) => rows.map(rowKey).sort());
-  const faults = legRowFaults(
-    perLeg.map((ran, index) => ({ leg: `shard-${index + 1}`, ran, selection }))
-  );
-  return { faults, legRows, perLeg, whole };
-}
-
-/** Both selections start here, before any test, and run side by side; the fixture tests list
- *  only once both have ended, so the file holds at most two listings at once. */
-const selections = {
-  "the default selection": retained(listedLegs("e2e/playwright.config.ts", [])),
-  "the pull-request lane": retained(
-    listedLegs("e2e/playwright.config.ts", [
-      ...projectArguments(pullRequestLaneProjects),
-      "--grep",
-      tagged("pr").source,
-    ])
-  ),
-};
-
-for (const [name, listed] of Object.entries(selections)) {
-  test(
-    `the ${legs} legs of ${name} hold each of its rows once, each leg the rows the placement gives it`,
-    async () => {
-      const { faults, perLeg, whole } = legsOf(await listed);
-      expect(whole.length).toBeGreaterThan(0);
-      // Every row on exactly one leg, the faults naming each row that is not.
-      expect(faults, `the ${legs} legs of ${name} against its whole listing`).toEqual([]);
+for (const { name, shards, whole } of selections) {
+  for (const [index, shard] of shards.entries()) {
+    const leg = index + 1;
+    test(`leg ${leg} of ${legs} of ${name} holds the rows the placement gives it`, async () => {
+      const [wholeReport, legReport] = await Promise.all([
+        whole,
+        readHarnessListing(import.meta.url, shard),
+      ]);
+      const rows = rowsOfListing(wholeReport);
+      expect(rows.length).toBeGreaterThan(0);
+      const selection = rows.map(rowKey);
+      expect(new Set(selection).size, `${name} has duplicate row keys`).toBe(selection.length);
       const { placed } = placeUnits(
-        whole.map((row) =>
+        rows.map((row) =>
           rowUnit({
             file: row.file,
             project: row.project,
@@ -347,17 +239,32 @@ for (const [name, listed] of Object.entries(selections)) {
         weights,
         legs
       );
-      for (let leg = 1; leg <= legs; leg += 1) {
-        const expected = placed
-          .filter((unit) => unit.shard === leg)
-          .flatMap((unit) => unit.rows)
-          .map(rowKey)
-          .sort();
-        expect(perLeg[leg - 1], `leg ${leg} of ${name} against its placement`).toEqual(expected);
+      expect(
+        placed.flatMap((unit) => unit.rows.map(rowKey)).sort(),
+        `the placement partitions ${name}`
+      ).toEqual(selection.slice().sort());
+      expect(
+        placed.every(({ shard }) => Number.isInteger(shard) && shard >= 1 && shard <= legs)
+      ).toBe(true);
+
+      const expected: string[] = [];
+      const otherLegs: string[] = [];
+      for (const unit of placed) {
+        for (const row of unit.rows) (unit.shard === leg ? expected : otherLegs).push(rowKey(row));
       }
-    },
-    rowLimit(...Array.from({ length: legs + 1 }, () => "listing" as const))
-  );
+      const ran = rowsOfListing(legReport).map(rowKey).sort();
+      expect(new Set(ran).size, `duplicates on leg ${leg} of ${name}`).toBe(ran.length);
+      // Account for the other legs by their placement, so the partition check reports only
+      // rows this leg omitted, added or took from another leg.
+      expect(
+        legRowFaults([
+          { leg: `shard-${leg}`, selection, ran },
+          { leg: "other legs (expected)", selection, ran: otherLegs },
+        ])
+      ).toEqual([]);
+      expect(ran).toEqual(expected.sort());
+    });
+  }
 }
 
 /** The shard job's browser step's script, which this file holds to naming no bus project. */
@@ -373,116 +280,22 @@ const shardSuiteScript = readFileSync(
 // would see a bus file ignores it (`busSpecPattern`), and it runs on a leg of its own, the alone
 // job's `chromium-bus`; neither selection the legs above split holds a row of it or of its files,
 // and no lane of the shard job's script names it.
-test(
-  "no leg of the shard job holds a row of the bus project or of a bus file",
-  async () => {
-    for (const project of busProjectNames) {
-      expect(
-        shardSuiteScript.includes(`--project=${project}`),
-        `.github/scripts/dispatch-browser-shard-suite.sh names --project=${project}`
-      ).toBe(false);
-    }
-    for (const [name, listed] of Object.entries(selections)) {
-      const { whole } = await listed;
-      const rows = rowsOfListing(whole);
-      expect(rows.length).toBeGreaterThan(0);
-      expect(
-        rows
-          .filter((row) => busProjectNames.includes(row.project) || busSpecPattern.test(row.file))
-          .map(rowKey),
-        `the rows of ${name} that are the bus project's or in a bus file`
-      ).toEqual([]);
-    }
-  },
-  // Both selections, started together above, each a listing per leg after its whole one.
-  rowLimit(...Array.from({ length: legs + 1 }, () => "listing" as const))
-);
-
-test(
-  "a serial describe, a default-mode describe and a file of a project that is not fully parallel each stay on one leg, two serial describes of one title are placed apart, and free rows spread",
-  async () => {
-    // The full config's listings end first, whichever way (the file's header says why).
-    await Promise.allSettled(Object.values(selections));
-    const { faults, legRows, whole } = legsOf(
-      await listedLegs("e2e/__tests__/fixtures/shard-groups.config.ts", [])
-    );
-    expect(whole).toHaveLength(44);
-    expect(faults, `the ${legs} legs of the fixture against its whole listing`).toEqual([]);
-    const legsHolding = (project: string, match: (title: string) => boolean) =>
-      legRows.flatMap((rows, index) =>
-        rows.some((row) => row.project === project && match(row.title)) ? [index + 1] : []
-      );
+test("no leg of the shard job holds a row of the bus project or of a bus file", async () => {
+  for (const project of busProjectNames) {
     expect(
-      legsHolding("parallel", (title) => title.startsWith(`serial rows${titleSeparator}`))
-    ).toHaveLength(1);
+      shardSuiteScript.includes(`--project=${project}`),
+      `.github/scripts/dispatch-browser-shard-suite.sh names --project=${project}`
+    ).toBe(false);
+  }
+  const reports = await Promise.all(selections.map(({ whole }) => whole));
+  for (const [index, { name }] of selections.entries()) {
+    const rows = rowsOfListing(reports[index]);
+    expect(rows.length).toBeGreaterThan(0);
     expect(
-      legsHolding("parallel", (title) => title.startsWith(`default-mode rows${titleSeparator}`))
-    ).toHaveLength(1);
-    expect(legsHolding("sequential", () => true)).toHaveLength(1);
-    // Two `serial` describes of one title, which share one unit key: each is a unit of its own,
-    // so each stays on one leg. After the sequential project's file they are the two heaviest
-    // units, so at more than two legs each goes onto a leg that is still empty, and the two land
-    // on two legs. A placement looked up by key would put both on the leg of the later one.
-    const first = legsHolding("parallel", (title) =>
-      title.startsWith(`twin rows${titleSeparator}first twin row `)
-    );
-    const second = legsHolding("parallel", (title) =>
-      title.startsWith(`twin rows${titleSeparator}second twin row `)
-    );
-    expect(first).toHaveLength(1);
-    expect(second).toHaveLength(1);
-    expect(first).not.toEqual(second);
-    // The eight free rows of the fully parallel project, each a unit of its own, are spread:
-    // the old split by file put all of them on one leg.
-    const free = legsHolding("parallel", (title) => title.startsWith("free row "));
-    expect(free.length).toBeGreaterThan(1);
-  },
-  rowLimit(
-    // Both selections, side by side: the longer of two runs of `legs + 1` listings each.
-    ...Array.from({ length: legs + 1 }, () => "listing" as const),
-    // Then the fixture listed whole and leg by leg, one listing after another.
-    ...Array.from({ length: legs + 1 }, () => "listing" as const)
-  )
-);
-
-test(
-  "the reporter keys each row as the listing does, inside a describe with no title and with a newline in its title too",
-  async () => {
-    // The full config's listings end first, whichever way (the file's header says why).
-    await Promise.allSettled(Object.values(selections));
-    const output = mkdtempSync(join(tmpdir(), "row-keys-"));
-    try {
-      const keys = join(output, "keys.json");
-      const listed = await listing(
-        import.meta.url,
-        "e2e/__tests__/fixtures/row-keys.config.ts",
-        { ROW_KEYS_OUTPUT: keys },
-        [],
-        ["./e2e/__tests__/fixtures/row-keys.reporter.ts"]
-      );
-      const listedRows = rowsOfListing(listed);
-      // The listing keeps a `describe` with no title as a suite titled "", as a merged report does
-      // (`rowTimes`, e2e/tools/shard-weights.ts), so a row inside one starts with the separator.
-      expect(listedRows.map((row) => row.title)).toEqual([
-        "a top-level row",
-        "a row of\ntwo lines",
-        `a titled describe${titleSeparator}a row in a titled describe`,
-        `${titleSeparator}a row in an untitled describe`,
-        `${titleSeparator}a titled describe in an untitled one${titleSeparator}a row two describes down`,
-      ]);
-      const reported = JSON.parse(readFileSync(keys, "utf8")) as Pick<
-        Row,
-        "project" | "file" | "title"
-      >[];
-      expect(reported.map(rowKey).sort()).toEqual(listedRows.map(rowKey).sort());
-    } finally {
-      rmSync(output, { force: true, recursive: true });
-    }
-  },
-  rowLimit(
-    // Both selections, side by side: the longer of two runs of `legs + 1` listings each.
-    ...Array.from({ length: legs + 1 }, () => "listing" as const),
-    // Then the fixture's one listing.
-    "listing"
-  )
-);
+      rows
+        .filter((row) => busProjectNames.includes(row.project) || busSpecPattern.test(row.file))
+        .map(rowKey),
+      `the rows of ${name} that are the bus project's or in a bus file`
+    ).toEqual([]);
+  }
+});

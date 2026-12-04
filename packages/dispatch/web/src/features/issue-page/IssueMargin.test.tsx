@@ -1,4 +1,4 @@
-import { expect, jest, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts";
 import {
   type InfiniteData,
@@ -14,7 +14,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
-import { realClock } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, realClock } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
@@ -43,6 +43,7 @@ import type {
   ReferenceTargets,
   UserState,
 } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { pageFailedText, pageHeaderControl } from "../../theme/classes";
 import { linkText, pageInkText } from "../../theme/shell-classes";
 import { assigneeControlName } from "../issue/AssigneeControl";
@@ -67,7 +68,7 @@ import { buildDispatchReference } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { userPreferenceStorageKey } from "../shell/userPreference";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { blockedByControlName, referencedByControlName } from "./details-names";
 import { emptyDetailsReads } from "./details-reads-fixture";
@@ -209,6 +210,30 @@ const OPEN_DRAWER: MarginDrawer = {
 /** The same drawer, shut. */
 const SHUT_DRAWER: MarginDrawer = { ...OPEN_DRAWER, open: false };
 
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+beforeEach(() => {
+  // Even after subtracting elapsed time, a background refresh should wait past the row.
+  setPeriodForTests("minRefetchInterval", 3_600_000);
+  // Held writes in the real-clock rows do not need to reach the store's late state.
+  setPeriodForTests("sendDeadline", 60 * 60_000);
+});
+
+async function refreshBlocks(queryClient: QueryClient, event: DispatchEvent): Promise<void> {
+  const refreshMs = 47;
+  setPeriodForTests("minRefetchInterval", refreshMs);
+  try {
+    await onFakeClock(async () => {
+      act(() => refreshQueries(queryClient, eventRefreshTargets(event, "alice")));
+      await jump(refreshMs);
+    });
+  } finally {
+    setPeriodForTests("minRefetchInterval", 3_600_000);
+  }
+}
+
 /** The page's words the labels control, the components picker and the Repository row's text
  *  control are named from inside `NoTooltips` (`labelsControlName`, `componentsControlName`,
  *  `repoTextControlName`). */
@@ -262,7 +287,10 @@ function renderDetails(
   return {
     queryClient,
     redraw: (inDrawer: MarginDrawer) => view.rerender(tree(inDrawer)),
-    unmount: view.unmount,
+    unmount: () => {
+      view.unmount();
+      queryClient.clear();
+    },
   };
 }
 
@@ -526,6 +554,7 @@ test("a blocked-by save the reader stopped says it may have been saved, and Save
     await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
     await user.paste("CORE-9");
     jest.useFakeTimers();
+    setPeriodForTests("sendDeadline", SEND_DEADLINE_MS);
     const held = userOnFakeClock();
     await held.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
     await stopTheLateWrite(queryClient);
@@ -1305,9 +1334,9 @@ test("Details' Blocks is read again when another issue starts waiting on this on
     // CORE-5 starts waiting on CORE-1, and its event is what the feed hands the refresh, as
     // `__tests__/event-feed.test.ts` drives a blocker change.
     edges = [waitingEdge("CORE-5", "Ship the release")];
-    refreshQueries(
+    await refreshBlocks(
       queryClient,
-      eventRefreshTargets(waiterUpdated("CORE-5", "Ship the release", ["blocked_by"], 4), "alice")
+      waiterUpdated("CORE-5", "Ship the release", ["blocked_by"], 4)
     );
 
     await waitFor(() =>
@@ -1359,10 +1388,7 @@ test("Details' Blocks draws the new title of an issue that waits on this one onc
     // moved, and the issues it waits on named in `references_changed`, since the excerpt of
     // each edge into them moved (`issueEdgeChanges`).
     title = "Ship the second release";
-    refreshQueries(
-      queryClient,
-      eventRefreshTargets(waiterUpdated("CORE-5", title, ["title"], 5), "alice")
-    );
+    await refreshBlocks(queryClient, waiterUpdated("CORE-5", title, ["title"], 5));
 
     await waitFor(() =>
       expect(row, "Blocks keeps the old title of CORE-5 after its rename").toHaveTextContent(
@@ -1407,10 +1433,7 @@ test("Details' Blocks keeps the titles it drew while the names read of a changed
 
     // CORE-6 starts waiting on CORE-1 too, and the names read of the two is held out.
     edges = [...edges, waitingEdge("CORE-6", "Write the notes")];
-    refreshQueries(
-      queryClient,
-      eventRefreshTargets(waiterUpdated("CORE-6", "Write the notes", ["blocked_by"], 4), "alice")
-    );
+    await refreshBlocks(queryClient, waiterUpdated("CORE-6", "Write the notes", ["blocked_by"], 4));
     await blocksRow().findByRole("link", { name: "CORE-6" });
     await waitFor(() => expect(titleReads(titles, newcomer)).toBe(1));
     expect(
@@ -5671,6 +5694,7 @@ test("a stopped repository pick offers its Retry while the issue is open, and sa
     await user.click(await screen.findByRole("combobox", { name: repoControlName("CORE-1") }));
     await user.paste("acme/web");
     jest.useFakeTimers();
+    setPeriodForTests("sendDeadline", SEND_DEADLINE_MS);
     await userOnFakeClock().keyboard("{Enter}");
     await stopTheLateWrite(queryClient);
     const row = detailsRow(PROPERTY_LABELS.repository);
@@ -6645,6 +6669,7 @@ test("a stopped parent save says it can be saved anew while the issue is open, a
     await user.click(await screen.findByLabelText(PROPERTY_LABELS.parent));
     await user.paste("CORE-9");
     jest.useFakeTimers();
+    setPeriodForTests("sendDeadline", SEND_DEADLINE_MS);
     await userOnFakeClock().click(screen.getByRole("button", { name: CONTROL_LABELS.save_parent }));
     await stopTheLateWrite(queryClient);
     const line = () =>
@@ -6734,6 +6759,7 @@ test("a route save the reader stopped says in its row that it may have been save
     await user.click(await screen.findByLabelText(PROPERTY_LABELS.route));
     await user.paste(route);
     jest.useFakeTimers();
+    setPeriodForTests("sendDeadline", SEND_DEADLINE_MS);
     await userOnFakeClock().click(screen.getByRole("button", { name: CONTROL_LABELS.save_route }));
     await stopTheLateWrite(queryClient);
     expect(within(rowAt("route")).getByRole("alert").textContent).toBe(

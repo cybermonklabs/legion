@@ -7,6 +7,7 @@ import {
   type FakeDispatchServer,
   startFakeDispatch,
 } from "@legion/envoy-client/test/fake-dispatch";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import type { ServerWebSocket } from "bun";
 
 import after from "../../../contracts/fixtures/live/after.json";
@@ -41,7 +42,6 @@ import {
   bounds,
   named,
   pastDeadline,
-  rowLimit,
   runBounded,
   watch,
   whether,
@@ -84,6 +84,7 @@ interface Run {
   readonly ended: () => boolean;
   /** Sends the probe `signal`, as a Ctrl-C does. */
   kill(signal: NodeJS.Signals): void;
+  advanceClock(ms: number): void;
   /** The exit code, once both output streams are read to their end. */
   exited(): Promise<number>;
 }
@@ -137,15 +138,15 @@ async function readLines(
   if (pending !== "") onLine(pending);
 }
 
-/** The probe as the seven rows that drive it start it: a process of its own, which the row reads
- *  line by line and signals itself, so it is no bounded child, since a bound would kill a process
- *  the row still uses. Each of those rows waits for the line it needs through `lineBy` and for the
- *  probe's exit through `exitAfter`, and each of those waits ends at the short bound, failing with
- *  the name of what it waited for. `afterEach` kills the probe after every row. */
-function runProbe(args: readonly string[]): Run {
-  const argv = [process.execPath, probe, ...args];
+/** Ten rows start the probe directly so they can drive it without a child timeout killing it
+ *  mid-test. Nine use `lineBy` and `exitAfter`, each under the `harnessChild` bound. The late
+ *  socket row drives the probe's clock over IPC and waits for it to exit on its own.
+ *  `afterEach` kills any probe still running. */
+function runProbe(args: readonly string[], clock?: { preload: string; onTick: () => void }): Run {
+  const argv = [process.execPath, ...(clock ? ["--preload", clock.preload] : []), probe, ...args];
   const child = Bun.spawn(argv, {
     cwd: dispatchPackage,
+    ...(clock ? { ipc: clock.onTick } : {}),
     stderr: "pipe",
     stdin: "ignore",
     stdout: "pipe",
@@ -162,6 +163,7 @@ function runProbe(args: readonly string[]): Run {
     ended: watch(exit),
     exited: () => exit,
     kill: (signal) => child.kill(signal),
+    advanceClock: (ms) => child.send(ms),
     lines,
     named: named({ argv, from: import.meta.url }),
     stderr,
@@ -174,10 +176,10 @@ function wroteSoFar(run: Run): string {
 }
 
 /** Waits, as `whether` does, until `holds` answers true for `run`. Where the probe ends first, or
- *  the short bound passes first, it fails naming `what`, the line the row waits for, beside the
+ *  the `harnessChild` bound passes first, it fails naming `what` beside the
  *  lines the probe wrote so far. */
 async function lineBy(run: Run, what: string, holds: () => boolean): Promise<void> {
-  if (await whether(holds, run.ended)) return;
+  if (await whether(holds, run.ended, "harnessChild")) return;
   const wrote = wroteSoFar(run);
   if (run.ended()) {
     throw new Error(
@@ -185,20 +187,19 @@ async function lineBy(run: Run, what: string, holds: () => boolean): Promise<voi
     );
   }
   throw new Error(
-    `waited the short bound of ${bounds.short} ms for the probe's ${what}, and it never came: ` +
-      wrote
+    `waited ${bounds.harnessChild} ms for the probe's ${what}, and it never came: ${wrote}`
   );
 }
 
 /** Sends the probe `signal`, as a Ctrl-C does, and answers its exit code once it has exited and
- *  both its output streams have ended. It waits for that as `whether` does, and where the short
- *  bound passes first it fails naming the probe, its argv, the signal it was sent and the bound,
+ *  both its output streams have ended. If the `harnessChild` bound passes first, it fails naming
+ *  the probe, its argv, the signal it was sent and the bound,
  *  beside the lines the probe wrote so far. */
 async function exitAfter(run: Run, signal: NodeJS.Signals): Promise<number> {
   run.kill(signal);
-  if (!(await whether(run.ended))) {
+  if (!(await whether(run.ended, "harnessChild"))) {
     throw new Error(
-      `the probe ${run.named} did not exit inside the short bound of ${bounds.short} ms after ` +
+      `the probe ${run.named} did not exit inside ${bounds.harnessChild} ms after ` +
         `${signal}: ${wroteSoFar(run)}`
     );
   }
@@ -212,7 +213,7 @@ async function exitAfter(run: Run, signal: NodeJS.Signals): Promise<number> {
 function runProbeToEnd(args: readonly string[]) {
   return runBounded({
     argv: [process.execPath, probe, ...args],
-    bound: "short",
+    bound: "harnessChild",
     cwd: dispatchPackage,
     from: import.meta.url,
   });
@@ -238,7 +239,7 @@ function endsOf(stdout: string): ProbeEndLine[] {
 
 /** An hour: longer than any row of this file lasts, so the watch of a probe a row drives ends only
  *  on the SIGINT the row sends, and a probe that ignores it fails the row's wait for its exit by
- *  name at the short bound rather than ending its watch on its own at `--minutes`. */
+ *  name at the `harnessChild` bound rather than ending its watch on its own at `--minutes`. */
 const WATCH_MINUTES = "60";
 
 function args(
@@ -284,196 +285,186 @@ const nothing = {
   set: null,
 };
 
-test(
-  "the probe writes one line per frame and holds what the page would after them",
-  async () => {
-    const sent: string[] = [];
-    const dispatch = probeDispatch({
-      onSubscribe(socket, sub) {
-        for (const text of [
-          forSub(snapshot, sub),
-          forSub(delta, sub),
-          JSON.stringify(heartbeat),
-          forSub(error, sub),
-        ]) {
-          sent.push(text);
-          socket.send(text);
-        }
-      },
-      routes: {
-        "/api/v1/delivery/measures": nextBody.measures,
-        "/api/v1/delivery/timeline": nextBody,
-      },
-    });
-    const bodyFile = join(scratch(), "body.json");
-    const run = runProbe([...args(dispatch), "--compare", "--body-file", bodyFile]);
-    await lineBy(run, "error line", () => run.lines.some((line) => line.type === "error"));
-    expect(await exitAfter(run, "SIGINT")).toBe(0);
+test("the probe writes one line per frame and holds what the page would after them", async () => {
+  const sent: string[] = [];
+  const dispatch = probeDispatch({
+    onSubscribe(socket, sub) {
+      for (const text of [
+        forSub(snapshot, sub),
+        forSub(delta, sub),
+        JSON.stringify(heartbeat),
+        forSub(error, sub),
+      ]) {
+        sent.push(text);
+        socket.send(text);
+      }
+    },
+    routes: {
+      "/api/v1/delivery/measures": nextBody.measures,
+      "/api/v1/delivery/timeline": nextBody,
+    },
+  });
+  const bodyFile = join(scratch(), "body.json");
+  const run = runProbe([...args(dispatch), "--compare", "--body-file", bodyFile]);
+  await lineBy(run, "error line", () => run.lines.some((line) => line.type === "error"));
+  expect(await exitAfter(run, "SIGINT")).toBe(0);
 
-    expect(dispatch.upgrades).toEqual([`Bearer ${TOKEN}`]);
-    expect(dispatch.received).toEqual([{ sub: "probe", type: "subscribe", view }]);
-    const bytes = sent.map((text) => Buffer.byteLength(text));
-    const prsChange = change.items.prs;
-    const runsChange = change.items.runs;
-    if (prsChange === undefined || runsChange === undefined) {
-      throw new Error("delta.json changes the pull requests and the runs");
-    }
-    expect(
-      run.lines.filter((line) => line.type !== "compare").map(({ at: _at, ...line }) => line)
-    ).toEqual([
-      { resume: null, type: "open" },
-      {
-        ...nothing,
-        bytes: bytes[0],
-        changed_at: held.changed_at,
-        counts: {
-          color_counts: sizes(heldBody.color_counts ?? {}),
-          facet_counts: sizes(heldBody.facet_counts ?? {}),
+  expect(dispatch.upgrades).toEqual([`Bearer ${TOKEN}`]);
+  expect(dispatch.received).toEqual([{ sub: "probe", type: "subscribe", view }]);
+  const bytes = sent.map((text) => Buffer.byteLength(text));
+  const prsChange = change.items.prs;
+  const runsChange = change.items.runs;
+  if (prsChange === undefined || runsChange === undefined) {
+    throw new Error("delta.json changes the pull requests and the runs");
+  }
+  expect(
+    run.lines.filter((line) => line.type !== "compare").map(({ at: _at, ...line }) => line)
+  ).toEqual([
+    { resume: null, type: "open" },
+    {
+      ...nothing,
+      bytes: bytes[0],
+      changed_at: held.changed_at,
+      counts: {
+        color_counts: sizes(heldBody.color_counts ?? {}),
+        facet_counts: sizes(heldBody.facet_counts ?? {}),
+      },
+      maps: {
+        components: Object.keys(heldBody.components ?? {}).length,
+        issue_titles: Object.keys(heldBody.issue_titles ?? {}).length,
+        session_pr_counts: Object.keys(heldBody.session_pr_counts ?? {}).length,
+        session_titles: Object.keys(heldBody.session_titles ?? {}).length,
+      },
+      prs: (heldBody.prs ?? []).length,
+      runs: (heldBody.runs ?? []).length,
+      seq: held.seq,
+      session_groups: (heldBody.session_groups ?? []).length,
+      type: "snapshot",
+    },
+    {
+      ...nothing,
+      bytes: bytes[1],
+      changed_at: change.changed_at,
+      counts: {
+        color_counts: names(change.counts.color_counts ?? {}),
+        facet_counts: names(change.counts.facet_counts ?? {}),
+      },
+      maps: names(change.maps),
+      prs: { remove: prsChange.remove, upsert: ids(prsChange.upsert) },
+      runs: { remove: runsChange.remove, upsert: ids(runsChange.upsert) },
+      seq: change.seq,
+      set: Object.keys(change.set),
+      type: "delta",
+    },
+    { ...nothing, bytes: bytes[2], type: "heartbeat" },
+    {
+      ...nothing,
+      bytes: bytes[3],
+      code: "DELIVERY_NOT_CONFIGURED",
+      message: error.message,
+      type: "error",
+    },
+  ]);
+  // The delta names the deploy's run, the merge and the two pull requests that left.
+  expect(prsChange.remove).toEqual(["acme/widgets#1", "acme/widgets#2"]);
+  expect(ids(runsChange.upsert)).toEqual([42]);
+
+  // What the probe holds is the snapshot a page subscribing afterwards gets. A delta never
+  // carries freshness, which has its own frame, so it is the one field the two may differ in.
+  const applied = (await Bun.file(bodyFile).json()) as ProbeHeld;
+  const { freshness: _applied, ...appliedBody } = applied.body as DeliveryTimelineWithMeasures;
+  const { freshness: _next, ...expectedBody } = nextBody;
+  expect(appliedBody).toEqual(expectedBody);
+  expect(applied.revs).toEqual(next.revs);
+  expect(applied.seq).toBe(change.seq);
+  expect(applied.changed_at).toBe(change.changed_at);
+
+  // --compare reads both routes for the window the delta moved to, with the view's own query.
+  expect(
+    dispatch.reads.map((url) => [
+      url.pathname,
+      url.searchParams.get("from"),
+      url.searchParams.get("to"),
+      url.searchParams.get("repo"),
+    ])
+  ).toEqual([
+    ["/api/v1/delivery/timeline", nextBody.window.from, nextBody.window.to, "acme/widgets"],
+    ["/api/v1/delivery/measures", nextBody.window.from, nextBody.window.to, "acme/widgets"],
+  ]);
+  const same = { equal: true, extra: [], missing: [] };
+  const allEqual = { differ: [], equal: true };
+  expect(
+    comparisons(run.lines).map(({ at: _at, route, ...line }) => ({
+      ...line,
+      route: route.split("?")[0],
+    }))
+  ).toEqual([
+    {
+      equal: true,
+      measures: allEqual,
+      prs: same,
+      route: "/api/v1/delivery/timeline",
+      runs: same,
+      status: 200,
+      type: "compare",
+    },
+    {
+      equal: true,
+      measures: allEqual,
+      prs: null,
+      route: "/api/v1/delivery/measures",
+      runs: null,
+      status: 200,
+      type: "compare",
+    },
+  ]);
+});
+
+test("--compare names each pull request, run and measure a GET answer differs in, and exits 1", async () => {
+  const [firstPR] = nextBody.prs ?? [];
+  const [firstRun] = nextBody.runs ?? [];
+  if (firstPR === undefined || firstRun === undefined) {
+    throw new Error("after.json holds a pull request and a run");
+  }
+  const dispatch = probeDispatch({
+    onSubscribe(socket, sub) {
+      socket.send(forSub(snapshot, sub));
+      socket.send(forSub(delta, sub));
+    },
+    routes: {
+      "/api/v1/delivery/measures": nextBody.measures,
+      "/api/v1/delivery/timeline": {
+        ...nextBody,
+        measures: {
+          ...nextBody.measures,
+          measures: { ...nextBody.measures.measures, rework_share: 0.99 },
         },
-        maps: {
-          components: Object.keys(heldBody.components ?? {}).length,
-          issue_titles: Object.keys(heldBody.issue_titles ?? {}).length,
-          session_pr_counts: Object.keys(heldBody.session_pr_counts ?? {}).length,
-          session_titles: Object.keys(heldBody.session_titles ?? {}).length,
-        },
-        prs: (heldBody.prs ?? []).length,
-        runs: (heldBody.runs ?? []).length,
-        seq: held.seq,
-        session_groups: (heldBody.session_groups ?? []).length,
-        type: "snapshot",
+        prs: (nextBody.prs ?? []).slice(1),
+        runs: [...(nextBody.runs ?? []), { ...firstRun, id: 99 }],
       },
-      {
-        ...nothing,
-        bytes: bytes[1],
-        changed_at: change.changed_at,
-        counts: {
-          color_counts: names(change.counts.color_counts ?? {}),
-          facet_counts: names(change.counts.facet_counts ?? {}),
-        },
-        maps: names(change.maps),
-        prs: { remove: prsChange.remove, upsert: ids(prsChange.upsert) },
-        runs: { remove: runsChange.remove, upsert: ids(runsChange.upsert) },
-        seq: change.seq,
-        set: Object.keys(change.set),
-        type: "delta",
-      },
-      { ...nothing, bytes: bytes[2], type: "heartbeat" },
-      {
-        ...nothing,
-        bytes: bytes[3],
-        code: "DELIVERY_NOT_CONFIGURED",
-        message: error.message,
-        type: "error",
-      },
-    ]);
-    // The delta names the deploy's run, the merge and the two pull requests that left.
-    expect(prsChange.remove).toEqual(["acme/widgets#1", "acme/widgets#2"]);
-    expect(ids(runsChange.upsert)).toEqual([42]);
+    },
+  });
+  const run = runProbe([...args(dispatch), "--compare"]);
+  await lineBy(run, "delta line", () => run.lines.some((line) => line.type === "delta"));
+  expect(await exitAfter(run, "SIGINT")).toBe(1);
 
-    // What the probe holds is the snapshot a page subscribing afterwards gets. A delta never
-    // carries freshness, which has its own frame, so it is the one field the two may differ in.
-    const applied = (await Bun.file(bodyFile).json()) as ProbeHeld;
-    const { freshness: _applied, ...appliedBody } = applied.body as DeliveryTimelineWithMeasures;
-    const { freshness: _next, ...expectedBody } = nextBody;
-    expect(appliedBody).toEqual(expectedBody);
-    expect(applied.revs).toEqual(next.revs);
-    expect(applied.seq).toBe(change.seq);
-    expect(applied.changed_at).toBe(change.changed_at);
-
-    // --compare reads both routes for the window the delta moved to, with the view's own query.
-    expect(
-      dispatch.reads.map((url) => [
-        url.pathname,
-        url.searchParams.get("from"),
-        url.searchParams.get("to"),
-        url.searchParams.get("repo"),
-      ])
-    ).toEqual([
-      ["/api/v1/delivery/timeline", nextBody.window.from, nextBody.window.to, "acme/widgets"],
-      ["/api/v1/delivery/measures", nextBody.window.from, nextBody.window.to, "acme/widgets"],
-    ]);
-    const same = { equal: true, extra: [], missing: [] };
-    const allEqual = { differ: [], equal: true };
-    expect(
-      comparisons(run.lines).map(({ at: _at, route, ...line }) => ({
-        ...line,
-        route: route.split("?")[0],
-      }))
-    ).toEqual([
-      {
-        equal: true,
-        measures: allEqual,
-        prs: same,
-        route: "/api/v1/delivery/timeline",
-        runs: same,
-        status: 200,
-        type: "compare",
-      },
-      {
-        equal: true,
-        measures: allEqual,
-        prs: null,
-        route: "/api/v1/delivery/measures",
-        runs: null,
-        status: 200,
-        type: "compare",
-      },
-    ]);
-  },
-  // The wait for the error line, then the wait for the exit after SIGINT.
-  rowLimit("short", "short")
-);
-
-test(
-  "--compare names each pull request, run and measure a GET answer differs in, and exits 1",
-  async () => {
-    const [firstPR] = nextBody.prs ?? [];
-    const [firstRun] = nextBody.runs ?? [];
-    if (firstPR === undefined || firstRun === undefined) {
-      throw new Error("after.json holds a pull request and a run");
-    }
-    const dispatch = probeDispatch({
-      onSubscribe(socket, sub) {
-        socket.send(forSub(snapshot, sub));
-        socket.send(forSub(delta, sub));
-      },
-      routes: {
-        "/api/v1/delivery/measures": nextBody.measures,
-        "/api/v1/delivery/timeline": {
-          ...nextBody,
-          measures: {
-            ...nextBody.measures,
-            measures: { ...nextBody.measures.measures, rework_share: 0.99 },
-          },
-          prs: (nextBody.prs ?? []).slice(1),
-          runs: [...(nextBody.runs ?? []), { ...firstRun, id: 99 }],
-        },
-      },
-    });
-    const run = runProbe([...args(dispatch), "--compare"]);
-    await lineBy(run, "delta line", () => run.lines.some((line) => line.type === "delta"));
-    expect(await exitAfter(run, "SIGINT")).toBe(1);
-
-    expect(
-      comparisons(run.lines).map(({ equal, measures, prs, runs }) => ({
-        equal,
-        measures,
-        prs,
-        runs,
-      }))
-    ).toEqual([
-      {
-        equal: false,
-        measures: { differ: ["measures.rework_share"], equal: false },
-        prs: { equal: false, extra: [firstPR.id], missing: [] },
-        runs: { equal: false, extra: [], missing: ["99"] },
-      },
-      { equal: true, measures: { differ: [], equal: true }, prs: null, runs: null },
-    ]);
-  },
-  // The wait for the delta line, then the wait for the exit after SIGINT.
-  rowLimit("short", "short")
-);
+  expect(
+    comparisons(run.lines).map(({ equal, measures, prs, runs }) => ({
+      equal,
+      measures,
+      prs,
+      runs,
+    }))
+  ).toEqual([
+    {
+      equal: false,
+      measures: { differ: ["measures.rework_share"], equal: false },
+      prs: { equal: false, extra: [firstPR.id], missing: [] },
+      runs: { equal: false, extra: [], missing: ["99"] },
+    },
+    { equal: true, measures: { differ: [], equal: true }, prs: null, runs: null },
+  ]);
+});
 
 const legionView: DeliveryLiveView = { kind: "legion", project: "ACME" };
 const legionTarget = "/api/v1/projects/ACME/legion/board";
@@ -519,63 +510,53 @@ function legionRead(childWorkHours = 7) {
   };
 }
 
-test(
-  "a legion view's --compare grows each issues entry of the push and of the GET to one moment and finds them equal",
-  async () => {
-    const dispatch = probeDispatch({
-      onSubscribe: sendLegionFrames,
-      routes: { [legionTarget]: legionRead() },
-    });
-    const run = runProbe([...legionArgs(dispatch), "--compare"]);
-    await lineBy(run, "delta line", () => run.lines.some((line) => line.type === "delta"));
-    expect(await exitAfter(run, "SIGINT")).toBe(0);
+test("a legion view's --compare grows each issues entry of the push and of the GET to one moment and finds them equal", async () => {
+  const dispatch = probeDispatch({
+    onSubscribe: sendLegionFrames,
+    routes: { [legionTarget]: legionRead() },
+  });
+  const run = runProbe([...legionArgs(dispatch), "--compare"]);
+  await lineBy(run, "delta line", () => run.lines.some((line) => line.type === "delta"));
+  expect(await exitAfter(run, "SIGINT")).toBe(0);
 
-    expect(dispatch.received).toEqual([{ sub: "probe", type: "subscribe", view: legionView }]);
-    // The snapshot counts the board's one map, and the delta names the entry it sends.
-    const frames = run.lines.filter(
-      (line): line is ProbeFrameLine => line.type === "snapshot" || line.type === "delta"
-    );
-    expect(frames.map((line) => [line.type, line.maps])).toEqual([
-      ["snapshot", { issues: 4 }],
-      ["delta", { issues: ["ACME-3", "ACME-4"] }],
-    ]);
-    expect(dispatch.reads.map((url) => url.pathname)).toEqual([legionTarget]);
-    expect(
-      comparisons(run.lines).map(({ equal, measures, prs, runs }) => ({
-        equal,
-        measures,
-        prs,
-        runs,
-      }))
-    ).toEqual([{ equal: true, measures: { differ: [], equal: true }, prs: null, runs: null }]);
-  },
-  // The wait for the delta line, then the wait for the exit after SIGINT.
-  rowLimit("short", "short")
-);
+  expect(dispatch.received).toEqual([{ sub: "probe", type: "subscribe", view: legionView }]);
+  // The snapshot counts the board's one map, and the delta names the entry it sends.
+  const frames = run.lines.filter(
+    (line): line is ProbeFrameLine => line.type === "snapshot" || line.type === "delta"
+  );
+  expect(frames.map((line) => [line.type, line.maps])).toEqual([
+    ["snapshot", { issues: 4 }],
+    ["delta", { issues: ["ACME-3", "ACME-4"] }],
+  ]);
+  expect(dispatch.reads.map((url) => url.pathname)).toEqual([legionTarget]);
+  expect(
+    comparisons(run.lines).map(({ equal, measures, prs, runs }) => ({
+      equal,
+      measures,
+      prs,
+      runs,
+    }))
+  ).toEqual([{ equal: true, measures: { differ: [], equal: true }, prs: null, runs: null }]);
+});
 
-test(
-  "a legion view's --compare names an issues value that differs past 0.001 hour at one moment, and exits 1",
-  async () => {
-    const dispatch = probeDispatch({
-      onSubscribe: sendLegionFrames,
-      routes: { [legionTarget]: legionRead(7.02) },
-    });
-    const run = runProbe([...legionArgs(dispatch), "--compare"]);
-    await lineBy(run, "delta line", () => run.lines.some((line) => line.type === "delta"));
-    expect(await exitAfter(run, "SIGINT")).toBe(1);
+test("a legion view's --compare names an issues value that differs past 0.001 hour at one moment, and exits 1", async () => {
+  const dispatch = probeDispatch({
+    onSubscribe: sendLegionFrames,
+    routes: { [legionTarget]: legionRead(7.02) },
+  });
+  const run = runProbe([...legionArgs(dispatch), "--compare"]);
+  await lineBy(run, "delta line", () => run.lines.some((line) => line.type === "delta"));
+  expect(await exitAfter(run, "SIGINT")).toBe(1);
 
-    expect(comparisons(run.lines).map(({ equal, measures }) => ({ equal, measures }))).toEqual([
-      { equal: false, measures: { differ: ["issues.ACME-2.work_hours"], equal: false } },
-    ]);
-  },
-  // The wait for the delta line, then the wait for the exit after SIGINT.
-  rowLimit("short", "short")
-);
+  expect(comparisons(run.lines).map(({ equal, measures }) => ({ equal, measures }))).toEqual([
+    { equal: false, measures: { differ: ["issues.ACME-2.work_hours"], equal: false } },
+  ]);
+});
 
 /** The probe's `MAX_TIMER_DELAY_MS`, the longest wait a timer keeps, 2^31-1 ms or about 24.8
  *  days, which is the largest spread the probe takes: far above the rotation row's wait for its
- *  second subscribe, which ends at the short bound, so a reopen on a timer drawn from it reaches
- *  that subscribe inside the bound on at most about one draw in 35 800 (60 s over 24.8 days). */
+ *  second subscribe, so a reopen on a timer drawn from it reaches that subscribe inside the
+ *  10 s bound on at most about one draw in 214,000. */
 const NO_TIMER_SPREAD_MS = MAX_TIMER_DELAY_MS;
 
 // Once the first connection has opened, Dispatch's rotation (4001) is the one close the probe
@@ -587,75 +568,23 @@ const NO_TIMER_SPREAD_MS = MAX_TIMER_DELAY_MS;
 // Two checks tell a rotation answered at once from one answered on the reconnect timer. The close
 // line's `wait_ms`: the probe's timer path (`lost` in `delivery-live-probe.ts`) writes the wait it
 // computed and the rotation branch writes null, so a probe that took the timer and reports it fails
-// the line assertion whenever it reopens inside the short bound. And the spread,
+// the line assertion whenever it reopens inside the bound. And the spread,
 // `NO_TIMER_SPREAD_MS`: a probe that writes null but still reopens on a timer drawn from it fails
-// at the short bound, naming the second subscribe, on all but at most about one draw in 35 800.
+// at the bound, naming the second subscribe, on all but at most about one draw in 214,000.
 // That rate is that probe's alone: one that reports the wait it drew fails on every draw, at the
 // bound or on its line. A probe that is right arms no reconnect timer, so the spread costs it
 // nothing, and the second subscribe is the fact that the reconnect happened.
 for (const [code, reason, what] of [[4001, "max age", "rotation"]] as const) {
-  test(
-    `after a ${what} close the probe reconnects at once and resumes with the change and revisions it holds`,
-    async () => {
-      const dispatch = probeDispatch({
-        onSubscribe(socket, sub, count) {
-          if (count > 1) return;
-          socket.send(forSub(snapshot, sub));
-          socket.send(forSub(delta, sub));
-          socket.close(code, reason);
-        },
-      });
-      const run = runProbe([
-        ...args(dispatch),
-        "--reconnect-spread-ms",
-        String(NO_TIMER_SPREAD_MS),
-      ]);
-      await lineBy(run, "second subscribe", () => dispatch.received.length === 2);
-      expect(await exitAfter(run, "SIGINT")).toBe(0);
-
-      expect(dispatch.received).toEqual([
-        { sub: "probe", type: "subscribe", view },
-        { resume: { revs: next.revs, seq: change.seq }, sub: "probe", type: "subscribe", view },
-      ]);
-      expect(
-        run.lines.map((line) => {
-          if (line.type === "open") return `open ${line.resume}`;
-          if (line.type === "close") return `close ${line.code} wait ${line.wait_ms}`;
-          return line.type;
-        })
-      ).toEqual([
-        "open null",
-        "snapshot",
-        "delta",
-        `close ${code} wait null`,
-        `open ${change.seq}`,
-      ]);
-    },
-    // The wait for the second subscribe, then the wait for the exit after SIGINT.
-    rowLimit("short", "short")
-  );
-}
-
-test(
-  "after a restart close the probe reconnects within the spread and resumes with the change and revisions it holds",
-  async () => {
+  test(`after a ${what} close the probe reconnects at once and resumes with the change and revisions it holds`, async () => {
     const dispatch = probeDispatch({
       onSubscribe(socket, sub, count) {
         if (count > 1) return;
         socket.send(forSub(snapshot, sub));
         socket.send(forSub(delta, sub));
-        socket.close(1012, "service restart");
+        socket.close(code, reason);
       },
     });
-    // A 50 ms spread, pinned by the option, so the wait is the probe's own draw from [0, 50) ms
-    // and this row stays quick. The close line reports the wait the probe computed, so the row
-    // holds that wait inside the spread by the probe's own report and not by a clock: a probe
-    // that answered the restart at once, which writes null, or on a later attempt's backoff, at
-    // least a second, fails it on every run. The backoff's own shape is held by its unit row ("the
-    // first reconnect is spread over [0, 2 s); later ones back off within [d/2, d), capped at
-    // 30 s", web/src/api/live-socket.test.ts), and the resume's content and order by the
-    // assertions here.
-    const run = runProbe([...args(dispatch), "--reconnect-spread-ms", "50"]);
+    const run = runProbe([...args(dispatch), "--reconnect-spread-ms", String(NO_TIMER_SPREAD_MS)]);
     await lineBy(run, "second subscribe", () => dispatch.received.length === 2);
     expect(await exitAfter(run, "SIGINT")).toBe(0);
 
@@ -666,15 +595,47 @@ test(
     expect(
       run.lines.map((line) => {
         if (line.type === "open") return `open ${line.resume}`;
-        if (line.type === "close") return `close ${line.code}`;
+        if (line.type === "close") return `close ${line.code} wait ${line.wait_ms}`;
         return line.type;
       })
-    ).toEqual(["open null", "snapshot", "delta", "close 1012", `open ${change.seq}`]);
-    expect(closes(run.lines)[0].wait_ms).toBeWithin(0, 50);
-  },
-  // The wait for the second subscribe, then the wait for the exit after SIGINT.
-  rowLimit("short", "short")
-);
+    ).toEqual(["open null", "snapshot", "delta", `close ${code} wait null`, `open ${change.seq}`]);
+  });
+}
+
+test("after a restart close the probe reconnects within the spread and resumes with the change and revisions it holds", async () => {
+  const dispatch = probeDispatch({
+    onSubscribe(socket, sub, count) {
+      if (count > 1) return;
+      socket.send(forSub(snapshot, sub));
+      socket.send(forSub(delta, sub));
+      socket.close(1012, "service restart");
+    },
+  });
+  // A 50 ms spread, pinned by the option, so the wait is the probe's own draw from [0, 50) ms
+  // and this row stays quick. The close line reports the wait the probe computed, so the row
+  // holds that wait inside the spread by the probe's own report and not by a clock: a probe
+  // that answered the restart at once, which writes null, or on a later attempt's backoff, at
+  // least a second, fails it on every run. The backoff's own shape is held by its unit row ("the
+  // first reconnect is spread over [0, 2 s); later ones back off within [d/2, d), capped at
+  // 30 s", web/src/api/live-socket.test.ts), and the resume's content and order by the
+  // assertions here.
+  const run = runProbe([...args(dispatch), "--reconnect-spread-ms", "50"]);
+  await lineBy(run, "second subscribe", () => dispatch.received.length === 2);
+  expect(await exitAfter(run, "SIGINT")).toBe(0);
+
+  expect(dispatch.received).toEqual([
+    { sub: "probe", type: "subscribe", view },
+    { resume: { revs: next.revs, seq: change.seq }, sub: "probe", type: "subscribe", view },
+  ]);
+  expect(
+    run.lines.map((line) => {
+      if (line.type === "open") return `open ${line.resume}`;
+      if (line.type === "close") return `close ${line.code}`;
+      return line.type;
+    })
+  ).toEqual(["open null", "snapshot", "delta", "close 1012", `open ${change.seq}`]);
+  expect(closes(run.lines)[0].wait_ms).toBeWithin(0, 50);
+});
 
 // The two steps that decide a reconnect's wait, which this row holds on every run: the
 // `--reconnect-spread-ms` the probe parsed reaching `reconnectWaitMs`, and a restart close setting
@@ -685,160 +646,164 @@ test(
 // tells the three apart. It takes two closes: the first lands on attempt 0 whatever the restart
 // does with the counter, so the second is the counter's own, and the server sends no frame, since
 // a frame resets that counter too.
-test(
-  "each close line reports the wait, which --reconnect-spread-ms 0 makes zero after a restart",
-  async () => {
-    const dispatch = probeDispatch({
-      onSubscribe(socket, _sub, count) {
-        if (count <= 2) socket.close(1012, "service restart");
-      },
-    });
-    const run = runProbe([...args(dispatch), "--reconnect-spread-ms", "0"]);
-    await lineBy(run, "second close line", () => closes(run.lines).length === 2);
-    expect(await exitAfter(run, "SIGINT")).toBe(0);
+test("each close line reports the wait, which --reconnect-spread-ms 0 makes zero after a restart", async () => {
+  const dispatch = probeDispatch({
+    onSubscribe(socket, _sub, count) {
+      if (count <= 2) socket.close(1012, "service restart");
+    },
+  });
+  const run = runProbe([...args(dispatch), "--reconnect-spread-ms", "0"]);
+  await lineBy(run, "second close line", () => closes(run.lines).length === 2);
+  expect(await exitAfter(run, "SIGINT")).toBe(0);
 
-    expect(closes(run.lines).map((line) => ({ code: line.code, wait_ms: line.wait_ms }))).toEqual([
-      { code: 1012, wait_ms: 0 },
-      { code: 1012, wait_ms: 0 },
-    ]);
-  },
-  // The wait for the second close line, then the wait for the exit after SIGINT.
-  rowLimit("short", "short")
-);
+  expect(closes(run.lines).map((line) => ({ code: line.code, wait_ms: line.wait_ms }))).toEqual([
+    { code: 1012, wait_ms: 0 },
+    { code: 1012, wait_ms: 0 },
+  ]);
+});
 
-test(
-  "a refused upgrade ends the probe with exit 1, naming the refusal",
-  async () => {
-    const dispatch = probeDispatch({ onSubscribe() {} });
-    const run = await runProbeToEnd(args(dispatch, "not-the-token"));
-    expect(run.code).toBe(1);
-    expect(dispatch.upgrades).toEqual(["Bearer not-the-token"]);
-    expect(run.stderr).toContain("Dispatch refused the connection to ws://127.0.0.1:");
-    expect(
-      endsOf(run.stdout),
-      "the probe wrote an end line when Dispatch refused its connection"
-    ).toEqual([]);
-    // A first connection Dispatch refuses writes one line, its close line, and no open line; that
-    // line's wait_ms is null because the close ends the watch rather than starting a wait.
-    expect(linesOf(run.stdout).map(({ at: _at, ...line }) => line)).toEqual([
-      { code: 1006, reason: "", type: "close", wait_ms: null },
-    ]);
-  },
-  rowLimit("short")
-);
+test("a refused upgrade ends the probe with exit 1, naming the refusal", async () => {
+  const dispatch = probeDispatch({ onSubscribe() {} });
+  const run = await runProbeToEnd(args(dispatch, "not-the-token"));
+  expect(run.code).toBe(1);
+  expect(dispatch.upgrades).toEqual(["Bearer not-the-token"]);
+  expect(run.stderr).toContain("Dispatch refused the connection to ws://127.0.0.1:");
+  expect(
+    endsOf(run.stdout),
+    "the probe wrote an end line when Dispatch refused its connection"
+  ).toEqual([]);
+  // A first connection Dispatch refuses writes one line, its close line, and no open line; that
+  // line's wait_ms is null because the close ends the watch rather than starting a wait.
+  expect(linesOf(run.stdout).map(({ at: _at, ...line }) => line)).toEqual([
+    { code: 1006, reason: "", type: "close", wait_ms: null },
+  ]);
+});
 
-test(
-  "a refused view ends the watch with exit 1, naming the code",
-  async () => {
-    const dispatch = probeDispatch({
-      onSubscribe(socket, sub) {
-        socket.send(
-          JSON.stringify({
-            code: "INVALID_QUERY",
-            message: "window is wider than 84 days",
-            sub,
-            type: "error",
-          })
-        );
-      },
-    });
-    const run = await runProbeToEnd(args(dispatch));
-    expect(run.code).toBe(1);
-    expect(run.stderr).toContain(
-      "Dispatch refused the view: INVALID_QUERY: window is wider than 84 days"
-    );
-    expect(
-      endsOf(run.stdout),
-      "the probe wrote an end line when Dispatch refused its view"
-    ).toEqual([]);
-  },
-  rowLimit("short")
-);
+test("a refused view ends the watch with exit 1, naming the code", async () => {
+  const dispatch = probeDispatch({
+    onSubscribe(socket, sub) {
+      socket.send(
+        JSON.stringify({
+          code: "INVALID_QUERY",
+          message: "window is wider than 84 days",
+          sub,
+          type: "error",
+        })
+      );
+    },
+  });
+  const run = await runProbeToEnd(args(dispatch));
+  expect(run.code).toBe(1);
+  expect(run.stderr).toContain(
+    "Dispatch refused the view: INVALID_QUERY: window is wider than 84 days"
+  );
+  expect(endsOf(run.stdout), "the probe wrote an end line when Dispatch refused its view").toEqual(
+    []
+  );
+});
 
 // `--minutes` counts from the first open, and the row reads the probe's own `open` and `end` lines.
-test(
-  "the probe's own end line comes no sooner than --minutes after its open",
-  async () => {
-    const dispatch = probeDispatch({ onSubscribe() {} });
-    const run = await runProbeToEnd(args(dispatch, TOKEN, "0.01"));
-    expect(run.code).toBe(0);
-    const opens = opensOf(run.stdout);
-    const ends = endsOf(run.stdout);
-    expect(
-      opens,
-      "the probe wrote no open line, or more than one, for its one connection"
-    ).toHaveLength(1);
-    expect(ends, "the probe wrote no end line when its watch stopped").toHaveLength(1);
-    expect(
-      Date.parse(ends[0].at) - Date.parse(opens[0].at),
-      "the probe's own clock says its watch ended before 600 ms had passed since its open"
-    ).toBeGreaterThanOrEqual(600);
-    expect(dispatch.received).toEqual([{ sub: "probe", type: "subscribe", view }]);
-  },
-  rowLimit("short")
-);
+test("the probe's own end line comes no sooner than --minutes after its open", async () => {
+  const dispatch = probeDispatch({ onSubscribe() {} });
+  const run = await runProbeToEnd(args(dispatch, TOKEN, "0.01"));
+  expect(run.code).toBe(0);
+  const opens = opensOf(run.stdout);
+  const ends = endsOf(run.stdout);
+  expect(
+    opens,
+    "the probe wrote no open line, or more than one, for its one connection"
+  ).toHaveLength(1);
+  expect(ends, "the probe wrote no end line when its watch stopped").toHaveLength(1);
+  expect(
+    Date.parse(ends[0].at) - Date.parse(opens[0].at),
+    "the probe's own clock says its watch ended before 600 ms had passed since its open"
+  ).toBeGreaterThanOrEqual(600);
+  expect(dispatch.received).toEqual([{ sub: "probe", type: "subscribe", view }]);
+});
 
-/** A Dispatch on a loopback port of its own that holds each `/ws/live` upgrade for `holdMs`,
- *  counted from the moment the probe asks for it, as a loaded pod can answer late, and then takes
- *  it. It records the moment it let each upgrade go, and every frame the probe sent, parsed. */
-function heldDispatch(holdMs: number) {
-  const released: number[] = [];
-  const received: LiveClientFrame[] = [];
+/** A Dispatch that takes the upgrade only when the row releases it. */
+function heldDispatch() {
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const subscribed = Promise.withResolvers<LiveClientFrame>();
   const server = Bun.serve({
     async fetch(request, srv) {
       if (new URL(request.url).pathname !== "/ws/live") {
         return new Response("not found", { status: 404 });
       }
-      // Real time, since the probe is a process of its own whose clock no fake timer here
-      // reaches; the row reads the order of this release and the probe's open, not this length.
-      await Bun.sleep(holdMs);
-      released.push(Date.now());
+      requested.resolve();
+      await release.promise;
       return srv.upgrade(request) ? undefined : new Response("upgrade failed", { status: 400 });
     },
     hostname: "127.0.0.1",
     port: 0,
     websocket: {
       message(_socket, raw) {
-        received.push(JSON.parse(String(raw)) as LiveClientFrame);
+        subscribed.resolve(JSON.parse(String(raw)) as LiveClientFrame);
       },
     },
   });
-  kills.push(() => server.stop(true));
-  return { received, released, url: `http://127.0.0.1:${server.port}` };
+  kills.push(() => {
+    release.resolve();
+    server.stop(true);
+  });
+  return {
+    release: release.resolve,
+    requested: requested.promise,
+    subscribed: subscribed.promise,
+    url: `http://127.0.0.1:${server.port}`,
+  };
 }
 
-// `--minutes` counts from the socket's first open, not from the dial, so a socket that opens late
-// still gets its whole watch. The Dispatch here holds the upgrade for 2.5 s from the moment the
-// probe asks for it, so the open comes at least 2.5 s after the dial, well past the 600 ms of
-// `--minutes 0.01`, however fast the pod runs the probe. The row reads from the probe's own
-// `open` line that the open came after the hold was let go, and from its `end` line that the
-// watch ran at least 600 ms past that open; and it proves the watch still subscribes, and still
-// ends on its own with exit 0.
-test(
-  "the watch subscribes and ends on its own when its socket opens late",
-  async () => {
-    const dispatch = heldDispatch(2_500);
-    const run = await runProbeToEnd(args(dispatch, TOKEN, "0.01"));
-    expect(run.code).toBe(0);
-    const opens = opensOf(run.stdout);
-    const ends = endsOf(run.stdout);
-    expect(dispatch.released, "the held Dispatch let no upgrade go, or more than one").toHaveLength(
-      1
+// Move the child clock past the 600 ms watch while the upgrade is held. A watch timed
+// from the dial ends before it can subscribe. A watch timed from the first open gets
+// a full 600 ms after the upgrade, regardless of scheduling in either process.
+test("the watch subscribes and ends on its own when its socket opens late", async () => {
+  const preload = join(scratch(), "watch-clock.ts");
+  writeFileSync(
+    preload,
+    `import { jest } from "bun:test";
+jest.useFakeTimers();
+process.on("message", (ms) => {
+  jest.advanceTimersByTime(Number(ms));
+  process.send?.("advanced");
+});
+`
+  );
+  const dispatch = heldDispatch();
+  const advanced = Promise.withResolvers<void>();
+  const run = runProbe(args(dispatch, TOKEN, "0.01"), { preload, onTick: advanced.resolve });
+  const deadline = performance.now() + bounds.harnessChild;
+  async function beforeExit<T>(promise: Promise<T>, what: string): Promise<T> {
+    const answer = await beforeDeadline(
+      Promise.race([promise.then((value) => ({ value })), run.exited().then(() => null)]),
+      deadline
     );
-    expect(
-      opens,
-      "the probe wrote no open line, or more than one, for its one connection"
-    ).toHaveLength(1);
-    expect(Date.parse(opens[0].at)).toBeGreaterThanOrEqual(dispatch.released[0]);
-    expect(ends, "the probe wrote no end line when its late-opening watch stopped").toHaveLength(1);
-    expect(
-      Date.parse(ends[0].at) - Date.parse(opens[0].at),
-      "the probe's own clock says its late-opening watch ended before 600 ms had passed since its open"
-    ).toBeGreaterThanOrEqual(600);
-    expect(dispatch.received).toEqual([{ sub: "probe", type: "subscribe", view }]);
-  },
-  rowLimit("short")
-);
+    if (answer === null || answer === pastDeadline) {
+      throw new Error(
+        `the probe ${answer === null ? "ended" : "timed out"} before ${what}: ${wroteSoFar(run)}`
+      );
+    }
+    return answer.value;
+  }
+
+  await beforeExit(dispatch.requested, "asking for the upgrade");
+  run.advanceClock(1_200);
+  await beforeExit(advanced.promise, "advancing the clock before the upgrade");
+  dispatch.release();
+  expect(await beforeExit(dispatch.subscribed, "subscribing")).toEqual({
+    sub: "probe",
+    type: "subscribe",
+    view,
+  });
+  run.advanceClock(600);
+  expect(await beforeDeadline(run.exited(), deadline), wroteSoFar(run)).toBe(0);
+  const opens = run.lines.filter((line): line is ProbeOpenLine => line.type === "open");
+  const ends = run.lines.filter((line): line is ProbeEndLine => line.type === "end");
+  expect(opens).toHaveLength(1);
+  expect(ends).toHaveLength(1);
+  expect(Date.parse(ends[0].at) - Date.parse(opens[0].at)).toBe(600);
+});
 
 // The other half of counting `--minutes` from the first open: a watch whose socket never opens
 // still ends. The server here accepts the connection and never answers the upgrade, so the open
@@ -865,82 +830,73 @@ test(
 // 1 s, which held 1 987-2 029 ms.
 const heldUnderMs = 3_400;
 
-test(
-  "a watch whose socket never opens ends on its own, and not as a clean watch",
-  async () => {
-    const accepted: number[] = [];
-    const closed = Promise.withResolvers<number>();
-    const silent = Bun.listen({
-      hostname: "127.0.0.1",
-      port: 0,
-      // Accepts every connection and never answers it: an upgrade that hangs.
-      socket: {
-        close() {
-          closed.resolve(performance.now());
-        },
-        data() {},
-        open() {
-          accepted.push(performance.now());
-        },
+test("a watch whose socket never opens ends on its own, and not as a clean watch", async () => {
+  const accepted: number[] = [];
+  const closed = Promise.withResolvers<number>();
+  const silent = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    // Accepts every connection and never answers it: an upgrade that hangs.
+    socket: {
+      close() {
+        closed.resolve(performance.now());
       },
-    });
-    try {
-      const openWithinMs = 1_000;
-      const argv = args({ url: `http://127.0.0.1:${silent.port}` }, TOKEN, "0.01");
-      argv.push("--open-within", `${openWithinMs / 1_000}`);
-      const run = await runProbeToEnd(argv);
-      expect(run.code).toBe(1);
-      expect(
-        run.stderr,
-        "the probe's stderr does not say the socket missed the 1 s that --open-within gave it"
-      ).toContain("did not open within 1 s (--open-within)");
-      expect(
-        endsOf(run.stdout),
-        "the probe wrote an end line when its socket never opened"
-      ).toEqual([]);
-      expect(
-        accepted,
-        "the silent server accepted no connection from the probe, or more than one"
-      ).toHaveLength(1);
-      // The probe has exited, so its connection is closed, and the close is on its way here; a
-      // close that never comes fails by name rather than on the row's own clock.
-      const close = await beforeDeadline(closed.promise, performance.now() + heldUnderMs);
-      if (close === pastDeadline) {
-        throw new Error(
-          `the silent server saw no close of the probe's connection within ${heldUnderMs} ms of ` +
-            "the probe's exit"
-        );
-      }
-      const held = close - accepted[0];
-      expect(
-        held,
-        `the probe gave up on its connection before ${openWithinMs / 2} ms, half the ` +
-          `${openWithinMs} ms that --open-within gave it`
-      ).toBeGreaterThanOrEqual(openWithinMs / 2);
-      expect(
-        held,
-        `the probe held its connection for ${heldUnderMs} ms or longer, more than three times the ` +
-          `largest hold, 1 123.0 ms, that a correct ${openWithinMs} ms timer showed under load, in ` +
-          `30 runs of this row alone, against the ${openWithinMs} ms that --open-within gave it`
-      ).toBeLessThan(heldUnderMs);
-    } finally {
-      silent.stop(true);
+      data() {},
+      open() {
+        accepted.push(performance.now());
+      },
+    },
+  });
+  try {
+    const openWithinMs = 1_000;
+    const argv = args({ url: `http://127.0.0.1:${silent.port}` }, TOKEN, "0.01");
+    argv.push("--open-within", `${openWithinMs / 1_000}`);
+    const run = await runProbeToEnd(argv);
+    expect(run.code).toBe(1);
+    expect(
+      run.stderr,
+      "the probe's stderr does not say the socket missed the 1 s that --open-within gave it"
+    ).toContain("did not open within 1 s (--open-within)");
+    expect(endsOf(run.stdout), "the probe wrote an end line when its socket never opened").toEqual(
+      []
+    );
+    expect(
+      accepted,
+      "the silent server accepted no connection from the probe, or more than one"
+    ).toHaveLength(1);
+    // The probe has exited, so its connection is closed, and the close is on its way here; a
+    // close that never comes fails by name rather than on the row's own clock.
+    const close = await beforeDeadline(closed.promise, performance.now() + heldUnderMs);
+    if (close === pastDeadline) {
+      throw new Error(
+        `the silent server saw no close of the probe's connection within ${heldUnderMs} ms of ` +
+          "the probe's exit"
+      );
     }
-  },
-  rowLimit("short")
-);
+    const held = close - accepted[0];
+    expect(
+      held,
+      `the probe gave up on its connection before ${openWithinMs / 2} ms, half the ` +
+        `${openWithinMs} ms that --open-within gave it`
+    ).toBeGreaterThanOrEqual(openWithinMs / 2);
+    expect(
+      held,
+      `the probe held its connection for ${heldUnderMs} ms or longer, more than three times the ` +
+        `largest hold, 1 123.0 ms, that a correct ${openWithinMs} ms timer showed under load, in ` +
+        `30 runs of this row alone, against the ${openWithinMs} ms that --open-within gave it`
+    ).toBeLessThan(heldUnderMs);
+  } finally {
+    silent.stop(true);
+  }
+});
 
-test(
-  "a missing flag is a usage error, exit 2",
-  async () => {
-    const dispatch = probeDispatch({ onSubscribe() {} });
-    const run = await runProbeToEnd(args(dispatch).slice(0, 4));
-    expect(run.code).toBe(2);
-    expect(run.stderr).toContain("--minutes is required");
-    expect(dispatch.upgrades).toEqual([]);
-  },
-  rowLimit("short")
-);
+test("a missing flag is a usage error, exit 2", async () => {
+  const dispatch = probeDispatch({ onSubscribe() {} });
+  const run = await runProbeToEnd(args(dispatch).slice(0, 4));
+  expect(run.code).toBe(2);
+  expect(run.stderr).toContain("--minutes is required");
+  expect(dispatch.upgrades).toEqual([]);
+});
 
 /** A Dispatch on a loopback port of its own that sends each subscribe the fixture snapshot and
  *  answers each GET with `answer`, and the paths read. Bun.serve closes a connection silent for
@@ -982,67 +938,52 @@ function compareArgs(url: string, readWithin: string): string[] {
 // and the time it ran out of, where without that bound the probe waits on the read for good. The
 // read starts once SIGINT ends the watch, so the probe exits by itself after SIGINT only where the
 // read gives up, and its stderr names the route and the 1 s the read was given. A probe whose read
-// never gives up fails the row's wait for its exit by name, at the short bound. The timer's own
+// never gives up fails the row's wait for its exit by name. The timer's own
 // value against `--read-within` is `silence-read.test.ts`'s, on Bun's fake clock.
-test(
-  "a --compare read that receives nothing ends the probe by itself after SIGINT with exit 1, naming the route",
-  async () => {
-    // Takes every GET and never answers it.
-    const dispatch = slowDispatch(() => new Promise<Response>(() => {}));
-    const run = runProbe(compareArgs(dispatch.url, "1"));
-    await lineBy(run, "snapshot line", () => run.lines.some((line) => line.type === "snapshot"));
-    expect(await exitAfter(run, "SIGINT")).toBe(1);
-    expect(dispatch.reads).toEqual(["/api/v1/delivery/timeline"]);
-    const stderr = run.stderr.join("\n");
-    expect(stderr).toContain("the read of /api/v1/delivery/timeline?");
-    expect(stderr).toContain("received nothing for 1 s (--read-within)");
-  },
-  // The wait for the snapshot line, then the wait for the exit after SIGINT.
-  rowLimit("short", "short")
-);
+test("a --compare read that receives nothing ends the probe by itself after SIGINT with exit 1, naming the route", async () => {
+  // Takes every GET and never answers it.
+  const dispatch = slowDispatch(() => new Promise<Response>(() => {}));
+  const run = runProbe(compareArgs(dispatch.url, "1"));
+  await lineBy(run, "snapshot line", () => run.lines.some((line) => line.type === "snapshot"));
+  expect(await exitAfter(run, "SIGINT")).toBe(1);
+  expect(dispatch.reads).toEqual(["/api/v1/delivery/timeline"]);
+  const stderr = run.stderr.join("\n");
+  expect(stderr).toContain("the read of /api/v1/delivery/timeline?");
+  expect(stderr).toContain("received nothing for 1 s (--read-within)");
+});
 
-// A body that arrives in 16 pieces, 0.25 s apart, is read whole and compared. The read gets the
-// page's own deadline, `REQUEST_DEADLINE_MS`, so no stall of the pod between two pieces turns
-// the verdict. That the deadline starts over on the headers and on each piece, so a body longer
-// than the deadline is read whole, is `silence-read.test.ts`'s, on Bun's fake timers.
-test(
-  "a --compare read whose body keeps arriving is read whole, however long it takes",
-  async () => {
-    const text = JSON.stringify(heldBody);
-    const count = 16;
-    const pieces = Array.from({ length: count }, (_, index) =>
-      text.slice((index * text.length) / count, ((index + 1) * text.length) / count)
-    );
-    const dispatch = slowDispatch((url) => {
-      if (url.pathname === "/api/v1/delivery/measures") return Response.json(heldBody.measures);
-      let sent = 0;
-      const encoder = new TextEncoder();
-      const body = new ReadableStream<Uint8Array>({
-        async pull(controller) {
-          // A real gap between pieces, so the body reaches the probe, a process of its own, as
-          // pieces; no verdict here reads how long the gap took.
-          if (sent > 0) await Bun.sleep(250);
-          controller.enqueue(encoder.encode(pieces[sent] ?? ""));
-          sent += 1;
-          if (sent === pieces.length) controller.close();
-        },
-      });
-      return new Response(body, { headers: { "content-type": "application/json" } });
+// A body sent in 16 pieces on separate event loop turns is read whole and compared.
+// The read gets the page's own deadline, `REQUEST_DEADLINE_MS`. `silence-read.test.ts`
+// proves on a fake clock that the deadline starts over on the headers and each piece.
+test("a --compare read whose body arrives in pieces is read whole", async () => {
+  const text = JSON.stringify(heldBody);
+  const count = 16;
+  const pieces = Array.from({ length: count }, (_, index) =>
+    text.slice((index * text.length) / count, ((index + 1) * text.length) / count)
+  );
+  const dispatch = slowDispatch((url) => {
+    if (url.pathname === "/api/v1/delivery/measures") return Response.json(heldBody.measures);
+    let sent = 0;
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (sent > 0) await turn();
+        controller.enqueue(encoder.encode(pieces[sent] ?? ""));
+        sent += 1;
+        if (sent === pieces.length) controller.close();
+      },
     });
-    const run = runProbe(compareArgs(dispatch.url, String(REQUEST_DEADLINE_MS / 1000)));
-    await lineBy(run, "snapshot line", () => run.lines.some((line) => line.type === "snapshot"));
-    expect(await exitAfter(run, "SIGINT"), run.stderr.join("\n")).toBe(0);
-    expect(dispatch.reads).toEqual(["/api/v1/delivery/timeline", "/api/v1/delivery/measures"]);
-    expect(comparisons(run.lines).map((line) => [line.route.split("?")[0], line.equal])).toEqual([
-      ["/api/v1/delivery/timeline", true],
-      ["/api/v1/delivery/measures", true],
-    ]);
-  },
-  // The wait for the snapshot line, then the wait for the exit after SIGINT, which covers the
-  // read: about 4 s of pieces, in which any silence fails the probe by name at its 30 s
-  // `--read-within`, inside the short bound.
-  rowLimit("short", "short")
-);
+    return new Response(body, { headers: { "content-type": "application/json" } });
+  });
+  const run = runProbe(compareArgs(dispatch.url, String(REQUEST_DEADLINE_MS / 1000)));
+  await lineBy(run, "snapshot line", () => run.lines.some((line) => line.type === "snapshot"));
+  expect(await exitAfter(run, "SIGINT"), run.stderr.join("\n")).toBe(0);
+  expect(dispatch.reads).toEqual(["/api/v1/delivery/timeline", "/api/v1/delivery/measures"]);
+  expect(comparisons(run.lines).map((line) => [line.route.split("?")[0], line.equal])).toEqual([
+    ["/api/v1/delivery/timeline", true],
+    ["/api/v1/delivery/measures", true],
+  ]);
+});
 
 // A delay longer than 2^31-1 ms does not fit `setTimeout`'s 32-bit field, and bun sets it to
 // 1 ms, which would end a watch at once. Each flag that sets a timer refuses a value that long
@@ -1052,59 +993,47 @@ for (const [flag, value, refusal] of [
   ["--open-within", "3000000", "--open-within is at most 2147483.647 seconds"],
   ["--read-within", "3000000", "--read-within is at most 2147483.647 seconds"],
 ] as const) {
-  test(
-    `${flag} longer than a timer keeps is a usage error, exit 2`,
-    async () => {
-      const dispatch = probeDispatch({ onSubscribe() {} });
-      const argv =
-        flag === "--minutes" ? args(dispatch, TOKEN, value) : [...args(dispatch), flag, value];
-      const run = await runProbeToEnd(argv);
-      expect(run.code).toBe(2);
-      expect(run.stderr).toContain(refusal);
-      expect(dispatch.upgrades).toEqual([]);
-    },
-    rowLimit("short")
-  );
+  test(`${flag} longer than a timer keeps is a usage error, exit 2`, async () => {
+    const dispatch = probeDispatch({ onSubscribe() {} });
+    const argv =
+      flag === "--minutes" ? args(dispatch, TOKEN, value) : [...args(dispatch), flag, value];
+    const run = await runProbeToEnd(argv);
+    expect(run.code).toBe(2);
+    expect(run.stderr).toContain(refusal);
+    expect(dispatch.upgrades).toEqual([]);
+  });
 }
 
-test(
-  "a --reconnect-spread-ms no timer can hold is a usage error, exit 2",
-  async () => {
-    const dispatch = probeDispatch({ onSubscribe() {} });
-    // A wait of more than 2^31-1 ms does not fit a timer: the runtime clamps it to 1 ms, so a
-    // spread whose draws pass that bound makes the probe reopen at once, the opposite of what the
-    // option says. The probe refuses such a value rather than honouring it silently as its
-    // opposite.
-    const run = await runProbeToEnd([
-      ...args(dispatch, TOKEN, "0.01"),
-      "--reconnect-spread-ms",
-      String(2 ** 31),
-    ]);
-    expect(run.code).toBe(2);
-    expect(run.stderr).toContain("--reconnect-spread-ms");
-    expect(dispatch.upgrades).toEqual([]);
-  },
-  rowLimit("short")
-);
+test("a --reconnect-spread-ms no timer can hold is a usage error, exit 2", async () => {
+  const dispatch = probeDispatch({ onSubscribe() {} });
+  // A wait of more than 2^31-1 ms does not fit a timer: the runtime clamps it to 1 ms, so a
+  // spread whose draws pass that bound makes the probe reopen at once, the opposite of what the
+  // option says. The probe refuses such a value rather than honouring it silently as its
+  // opposite.
+  const run = await runProbeToEnd([
+    ...args(dispatch, TOKEN, "0.01"),
+    "--reconnect-spread-ms",
+    String(2 ** 31),
+  ]);
+  expect(run.code).toBe(2);
+  expect(run.stderr).toContain("--reconnect-spread-ms");
+  expect(dispatch.upgrades).toEqual([]);
+});
 
-test(
-  "a blank --reconnect-spread-ms is a usage error, exit 2",
-  async () => {
-    const dispatch = probeDispatch({ onSubscribe() {} });
-    // `Number("  ")` is 0, and finite: without the guard's trim a blank value reads as a zero
-    // spread, which means reopen at once — the option silently honoured as something the caller
-    // never asked for.
-    const run = await runProbeToEnd([
-      ...args(dispatch, TOKEN, "0.01"),
-      "--reconnect-spread-ms",
-      "  ",
-    ]);
-    expect(run.code).toBe(2);
-    expect(run.stderr).toContain("--reconnect-spread-ms");
-    expect(dispatch.upgrades).toEqual([]);
-  },
-  rowLimit("short")
-);
+test("a blank --reconnect-spread-ms is a usage error, exit 2", async () => {
+  const dispatch = probeDispatch({ onSubscribe() {} });
+  // `Number("  ")` is 0, and finite: without the guard's trim a blank value reads as a zero
+  // spread, which means reopen at once — the option silently honoured as something the caller
+  // never asked for.
+  const run = await runProbeToEnd([
+    ...args(dispatch, TOKEN, "0.01"),
+    "--reconnect-spread-ms",
+    "  ",
+  ]);
+  expect(run.code).toBe(2);
+  expect(run.stderr).toContain("--reconnect-spread-ms");
+  expect(dispatch.upgrades).toEqual([]);
+});
 
 // What the probe's own `reconnectWaitMs` promises for whatever spread it is handed and for a later
 // attempt; the close-line row above observes the parsed option reaching it, at a spread of 0.

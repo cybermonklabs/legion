@@ -2,6 +2,7 @@ import { afterEach, expect, jest, test } from "bun:test";
 import { act, type RenderHookResult, renderHook } from "@testing-library/react";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import type { Message, MessageDelivery, MessageRead } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import {
   type SessionSwitch,
@@ -207,14 +208,16 @@ test("a delivery Dispatch later fails itself ends the switch, saying no answer c
   expect(hook.result.current.pending).toBe(false);
 });
 
-test("no answer in 30 seconds from the send's answer ends the switch; a late reply replaces it", async () => {
+test("the answer deadline ends a switch with no reply; a late reply replaces it", async () => {
+  const answerMs = 347;
+  setPeriodForTests("switchAnswerDeadline", answerMs);
   jest.useFakeTimers();
   const hook = renderSwitch();
   const sent = switchMessage("s1", "/model anthropic/model-b");
   await pick(hook, MODEL_B, sent);
 
   act(() => {
-    jest.advanceTimersByTime(29_999);
+    jest.advanceTimersByTime(answerMs - 1);
   });
   expect(hook.result.current.pending).toBe(true);
   act(() => {

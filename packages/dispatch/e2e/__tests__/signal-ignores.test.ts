@@ -6,7 +6,7 @@ import { skipWithoutIgnoreMasks } from "@legion/test-fixtures/held-process";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
 import { ignoreMask } from "../signal-ignores";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 // What e2e/signal-ignores.ts reads of the signals this process was started with ignored, and
 // which stop listeners the harness arms from it (`armsStopListener`). Each process row runs a
@@ -69,7 +69,7 @@ async function readIn(ignores: string, preload?: string) {
       ...(preload ? ["--preload", preload] : []),
       script,
     ],
-    bound: "short",
+    bound: "harnessChild",
     env: { PATH: process.env.PATH ?? "", TMPDIR: stubs },
     from: import.meta.url,
   });
@@ -80,59 +80,43 @@ async function readIn(ignores: string, preload?: string) {
 const not = (armed: boolean) => ({ ignored: false, armed });
 
 describe.skipIf(withoutMasks)("where the mask can be read", () => {
-  test(
-    "a process started ignoring SIGHUP and SIGQUIT reads both as ignored and arms no listener for them",
-    async () => {
-      expect(await readIn("HUP QUIT")).toEqual({
-        SIGHUP: { ignored: true, armed: false },
-        SIGINT: not(true),
-        SIGQUIT: { ignored: true, armed: false },
-        SIGTERM: not(true),
-      });
-    },
-    rowLimit("short")
-  );
+  test("a process started ignoring SIGHUP and SIGQUIT reads both as ignored and arms no listener for them", async () => {
+    expect(await readIn("HUP QUIT")).toEqual({
+      SIGHUP: { ignored: true, armed: false },
+      SIGINT: not(true),
+      SIGQUIT: { ignored: true, armed: false },
+      SIGTERM: not(true),
+    });
+  });
 
   // A non-interactive shell's `&` job is started with SIGINT and SIGQUIT ignored, as
   // e2e/visual-run.sh and e2e/acceptance/with-harness.sh start e2e/harness-up.ts.
-  test(
-    "a process started ignoring SIGINT arms no SIGINT listener",
-    async () => {
-      expect((await readIn("INT")).SIGINT).toEqual({ ignored: true, armed: false });
-    },
-    rowLimit("short")
-  );
+  test("a process started ignoring SIGINT arms no SIGINT listener", async () => {
+    expect((await readIn("INT")).SIGINT).toEqual({ ignored: true, armed: false });
+  });
 
-  test(
-    "a process started ignoring nothing reads nothing as ignored and arms every listener",
-    async () => {
-      expect(await readIn("")).toEqual({
-        SIGHUP: not(true),
-        SIGINT: not(true),
-        SIGQUIT: not(true),
-        SIGTERM: not(true),
-      });
-    },
-    rowLimit("short")
-  );
+  test("a process started ignoring nothing reads nothing as ignored and arms every listener", async () => {
+    expect(await readIn("")).toEqual({
+      SIGHUP: not(true),
+      SIGINT: not(true),
+      SIGQUIT: not(true),
+      SIGTERM: not(true),
+    });
+  });
 });
 
 // Where the mask cannot be read, the harness arms what it armed before it read the mask at all:
 // SIGINT and SIGTERM, and no SIGHUP or SIGQUIT listener. So `nohup`'s SIGHUP ignore holds there,
 // and of a non-interactive shell's `&` job's two ignores, SIGQUIT's holds and SIGINT's does not.
-test(
-  "where the mask cannot be read, every signal is unknown and only SIGINT and SIGTERM are armed",
-  async () => {
-    const unknown = (armed: boolean) => ({ ignored: "unknown" as const, armed });
-    expect(await readIn("HUP QUIT", unreadable)).toEqual({
-      SIGHUP: unknown(false),
-      SIGINT: unknown(true),
-      SIGQUIT: unknown(false),
-      SIGTERM: unknown(true),
-    });
-  },
-  rowLimit("short")
-);
+test("where the mask cannot be read, every signal is unknown and only SIGINT and SIGTERM are armed", async () => {
+  const unknown = (armed: boolean) => ({ ignored: "unknown" as const, armed });
+  expect(await readIn("HUP QUIT", unreadable)).toEqual({
+    SIGHUP: unknown(false),
+    SIGINT: unknown(true),
+    SIGQUIT: unknown(false),
+    SIGTERM: unknown(true),
+  });
+});
 
 test("the mask is read from a SigIgn line, and is unknown without one", () => {
   expect(ignoreMask("Name:\tbun\nSigIgn:\t0000000000000003\nSigCgt:\t0\n")).toBe(3n);

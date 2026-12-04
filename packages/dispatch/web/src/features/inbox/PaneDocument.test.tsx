@@ -7,6 +7,7 @@ import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import type { Artifact, IssueDetails, MyReplyThreadRow } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -253,14 +254,16 @@ test("a row left within the settle time reads no document", async () => {
 });
 
 test("a settled row reads its document once", async () => {
+  const settleMs = 137;
+  setPeriodForTests("documentSettle", settleMs);
   jest.useFakeTimers();
   const held = Promise.withResolvers<Artifact>();
   getArtifact.mockImplementation(() => held.promise);
   const { view } = renderPane(issueThread());
   try {
-    await tick(DOCUMENT_SETTLE_MS - 50);
+    await tick(settleMs - 2);
     expect(getArtifact).not.toHaveBeenCalled();
-    await tick(DOCUMENT_SETTLE_MS);
+    await tick(0);
     expect(getArtifact.mock.calls).toEqual([["artifact-1"]]);
     // While the read is out, the pane says which document it is opening: the issue's, since the
     // anchor names no document.
@@ -269,7 +272,7 @@ test("a settled row reads its document once", async () => {
       held.resolve(spec("artifact-1"));
       await held.promise;
     });
-    await tick(DOCUMENT_SETTLE_MS * 2);
+    await tick(settleMs * 2);
     expect(screen.queryByRole("status", { name: "Opening CORE-1's document" })).toBeNull();
     expect(getArtifact.mock.calls).toEqual([["artifact-1"]]);
   } finally {
@@ -281,9 +284,11 @@ test("a settled row reads its document once", async () => {
 test("the mark comes into view after the section is placed", async () => {
   const active: string[][] = [];
   const restoreLayout = layOutColumn();
+  jest.useFakeTimers();
   const { runtime, view } = renderPane(issueThread(), drawDocument(active));
   try {
     const writes = recordScrollWrites(screen.getByTestId("inbox-pane-scroller"));
+    await tick(DOCUMENT_SETTLE_MS);
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
     await waitFor(() => expect(writes.length).toBeGreaterThanOrEqual(2));
@@ -304,17 +309,20 @@ test("the mark comes into view after the section is placed", async () => {
   } finally {
     view.unmount();
     restoreLayout();
+    realClock();
   }
 });
 
 test("bringing the mark into view moves no focus", async () => {
   const restoreLayout = layOutColumn();
+  jest.useFakeTimers();
   const { runtime, view } = renderPane(issueThread(), drawDocument([]));
   try {
     const row = screen.getByRole("button", { name: "The selected row" });
     act(() => row.focus());
     expect(document.activeElement).toBe(row);
     const writes = recordScrollWrites(screen.getByTestId("inbox-pane-scroller"));
+    await tick(DOCUMENT_SETTLE_MS);
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
     await waitFor(() => expect(writes).toContain(MARK_AT + MARK_HEIGHT - COLUMN_HEIGHT));
@@ -322,5 +330,6 @@ test("bringing the mark into view moves no focus", async () => {
   } finally {
     view.unmount();
     restoreLayout();
+    realClock();
   }
 });

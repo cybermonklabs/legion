@@ -16,62 +16,23 @@ import {
 } from "../configurations";
 import { harnessProcessCount } from "../harness-processes";
 import realConfig from "../playwright.config";
-import { rowLimit } from "./bounded-subprocess";
 import doubledConfig, { doubledProject, doubledSpec } from "./fixtures/doubled-project.config";
-import { listing, projectArguments, retained } from "./playwright-listing";
+import { listings, readHarnessListing } from "./harness-listings";
+import { retained } from "./playwright-listing";
 
 // This file reads e2e/playwright.config.ts for its projects' `use` and starts nothing. Importing
 // it costs nothing but the read: the config starts no server of its own and refuses no run for
 // the harness's sake - `globalSetup` starts the stacks, and nothing here runs it
 // (e2e/global-setup.ts).
 
-// The process count reaches the listings below: that is what chooses the project list (the
-// config's `projects:`, e2e/playwright.config.ts), and the configurations below are read from
-// the config this process imported with the same environment. Nothing else of this shell's
-// environment reaches them.
-const ambientProcessCount: Record<string, string> =
-  process.env.DISPATCH_E2E_PROCESSES === undefined
-    ? {}
-    : { DISPATCH_E2E_PROCESSES: process.env.DISPATCH_E2E_PROCESSES };
-
-// The three listings are read-only subprocesses, so they start here rather than in their tests:
-// the second and third collect while the first does, which is most of this file's cost on a
-// two-core runner.
-//
-// The third names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts),
-// which carry `default: false` since dispatch://INFRA-1280, and the bus project beside them
-// (`busProjectNames`, the same module), which carries it too. A listing that names no project
-// holds no row of theirs, so without this one the accounting below would read the suite with
-// `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts`, `nested-directive.e2e.ts` and
-// `answer-parties.bus.e2e.ts` missing: the 51 rows this head's wall-clock listing holds, and the
-// bus project's. One listing for both lists rather than one each, since a listing of the full
-// config is a `node` of 300 to 500 MiB (e2e/__tests__/shard-split.test.ts).
-//
-// It is taken only where the run has one Dispatch process, because the ambient count reaches
-// these listings and two-process mode declares one project, the multiprocess one: measured at
-// this head, `--project=chromium-alone --project=firefox-alone --project=webkit-alone
-// --project=chromium-bus --list` under DISPATCH_E2E_PROCESSES=2 exits 1 with `Error: Project(s)
-// "chromium-alone", "firefox-alone", "webkit-alone", "chromium-bus" not found. Available
-// projects: "chromium"`. Each test that reads it holds in that mode without it: the one project
-// that mode declares owns rows of the real listing, it declares no wall-clock or bus project to
-// hold to its settings, and the real listing holds no row of a bus file.
-const realListing = retained(
-  listing(import.meta.url, "e2e/playwright.config.ts", ambientProcessCount)
-);
-const doubledListing = retained(
-  listing(import.meta.url, "e2e/__tests__/fixtures/doubled-project.config.ts", ambientProcessCount)
-);
+const realListing = retained(readHarnessListing(import.meta.url, listings.configurationDefault));
+const doubledListing = retained(readHarnessListing(import.meta.url, listings.configurationDoubled));
+// The default selection omits the wall-clock and bus projects. In two-process mode
+// those projects are not declared at all, so there is no second selection to read.
 const outOfDefaultListing =
-  harnessProcessCount === 1
-    ? retained(
-        listing(
-          import.meta.url,
-          "e2e/playwright.config.ts",
-          ambientProcessCount,
-          projectArguments([...clockProjectNames, ...busProjectNames])
-        )
-      )
-    : undefined;
+  listings.configurationClockAndBus === undefined
+    ? undefined
+    : retained(readHarnessListing(import.meta.url, listings.configurationClockAndBus));
 
 /** The configuration each row runs in. A project the map holds no key for gets a configuration of
  *  its own, so its rows are never read as repeats of another project's; the assertion on
@@ -115,83 +76,75 @@ function selectsAClockSpec(
   );
 }
 
-test(
-  "no row runs twice in one configuration, and every project has a configuration and rows",
-  async () => {
-    const report = await realListing;
-    // The rows of the projects out of the default selection are read beside the default
-    // listing's, because the two together are the suite: a listing that names no project holds
-    // no row of those projects.
-    const rows = [
-      ...rowsOfListing(report),
-      ...(outOfDefaultListing === undefined ? [] : rowsOfListing(await outOfDefaultListing)),
-    ];
-    expect(rows.length).toBeGreaterThan(0);
-    const configurations = projectConfigurations(realConfig, harnessProcessCount);
+test("no row runs twice in one configuration, and every project has a configuration and rows", async () => {
+  const report = await realListing;
+  // The rows of the projects out of the default selection are read beside the default
+  // listing's, because the two together are the suite: a listing that names no project holds
+  // no row of those projects.
+  const rows = [
+    ...rowsOfListing(report),
+    ...(outOfDefaultListing === undefined ? [] : rowsOfListing(await outOfDefaultListing)),
+  ];
+  expect(rows.length).toBeGreaterThan(0);
+  const configurations = projectConfigurations(realConfig, harnessProcessCount);
 
-    // A project whose configuration cannot be read fails here rather than passing quietly: its
-    // rows would be compared against no other project's.
-    expect(listedProjects(report).filter((name) => !configurations.has(name))).toEqual([]);
+  // A project whose configuration cannot be read fails here rather than passing quietly: its
+  // rows would be compared against no other project's.
+  expect(listedProjects(report).filter((name) => !configurations.has(name))).toEqual([]);
 
-    // Every project of the configuration owns at least one row of those listings. The question
-    // is asked of the rows and never of `listedProjects(report)`: Playwright reports every
-    // project of the resolved configuration whatever the command selected - this head's
-    // wall-clock listing names three projects and reports all fifteen - so an assertion over
-    // the project list could not fail, and would pass with the wall-clock listing missing
-    // altogether. Measured at this head, the two listings hold 1,427 rows and every project
-    // owns some: the smallest is `firefox-download-navigation` with one, and the wall-clock
-    // three hold 23, 14 and 17.
-    const projectsWithRows = new Set(rows.map((row) => row.project));
-    const namedProjects = (realConfig.projects ?? [])
-      .map((project) => project.name)
-      .filter((name): name is string => name !== undefined);
-    expect(
-      namedProjects.filter((name) => !projectsWithRows.has(name)),
-      "These projects of the configuration own no row of the listings this file reads, so " +
-        "nothing here accounts for what they run. A project out of the default selection " +
-        "(`default: false`) is listed only where a command names it, and the names this file " +
-        "passes are `clockProjectNames`' and `busProjectNames`' (e2e/configurations.ts): write " +
-        "the project's name in the one its rows belong to. Otherwise its selectors match no file."
-    ).toEqual([]);
+  // Every project of the configuration owns at least one row of those listings. The question
+  // is asked of the rows and never of `listedProjects(report)`: Playwright reports every
+  // project of the resolved configuration whatever the command selected - this head's
+  // wall-clock listing names three projects and reports all fifteen - so an assertion over
+  // the project list could not fail, and would pass with the wall-clock listing missing
+  // altogether. Measured at this head, the two listings hold 1,427 rows and every project
+  // owns some: the smallest is `firefox-download-navigation` with one, and the wall-clock
+  // three hold 23, 14 and 17.
+  const projectsWithRows = new Set(rows.map((row) => row.project));
+  const namedProjects = (realConfig.projects ?? [])
+    .map((project) => project.name)
+    .filter((name): name is string => name !== undefined);
+  expect(
+    namedProjects.filter((name) => !projectsWithRows.has(name)),
+    "These projects of the configuration own no row of the listings this file reads, so " +
+      "nothing here accounts for what they run. A project out of the default selection " +
+      "(`default: false`) is listed only where a command names it, and the names this file " +
+      "passes are `clockProjectNames`' and `busProjectNames`' (e2e/configurations.ts): write " +
+      "the project's name in the one its rows belong to. Otherwise its selectors match no file."
+  ).toEqual([]);
 
-    // The config as it stands has no repeat - that is what this run found when it was first
-    // written - so this assertion proves nothing about the change that brought it. It is the
-    // guard for the project someone adds later in a configuration that already runs the same
-    // file: `e2e/__tests__/fixtures/doubled-project.config.ts` is that project, and the test
-    // below shows this assertion catches it.
-    expect(duplicateRows(rows, keyOfRow(configurations))).toEqual([]);
-  },
-  rowLimit({ atOnce: ["listing", "listing"] })
-);
+  // The config as it stands has no repeat - that is what this run found when it was first
+  // written - so this assertion proves nothing about the change that brought it. It is the
+  // guard for the project someone adds later in a configuration that already runs the same
+  // file: `e2e/__tests__/fixtures/doubled-project.config.ts` is that project, and the test
+  // below shows this assertion catches it.
+  expect(duplicateRows(rows, keyOfRow(configurations))).toEqual([]);
+});
 
-test(
-  "a project that repeats another's rows in its configuration is caught",
-  async () => {
-    const report = await doubledListing;
-    const rows = rowsOfListing(report);
-    const configurations = projectConfigurations(doubledConfig, harnessProcessCount);
-    expect(configurations.get(doubledProject)).toBe(configurations.get("chromium"));
+test("a project that repeats another's rows in its configuration is caught", async () => {
+  const report = await doubledListing;
+  const rows = rowsOfListing(report);
+  const configurations = projectConfigurations(doubledConfig, harnessProcessCount);
+  expect(configurations.get(doubledProject)).toBe(configurations.get("chromium"));
 
-    const repeated = rows.filter((row) => row.file === doubledSpec && row.project === "chromium");
-    if (repeated.length === 0) {
-      throw new Error(
-        `The listing holds no \`chromium\` row of ${doubledSpec}, so the added project repeats ` +
-          "nothing and this control shows nothing. DISPATCH_E2E_PROCESSES is " +
-          `${process.env.DISPATCH_E2E_PROCESSES ?? "unset"}: at 2 the config selects the ` +
-          "two-process project list, whose one project runs the multiprocess specs alone, not " +
-          `${doubledSpec}. Unset DISPATCH_E2E_PROCESSES to run this test.`
-      );
-    }
-    const duplicates = duplicateRows(rows, keyOfRow(configurations));
-    expect(duplicates.map((duplicate) => `${duplicate.file} ${duplicate.title}`).sort()).toEqual(
-      repeated.map((row) => `${row.file} ${row.title}`).sort()
+  const repeated = rows.filter((row) => row.file === doubledSpec && row.project === "chromium");
+  if (repeated.length === 0) {
+    throw new Error(
+      `The listing holds no \`chromium\` row of ${doubledSpec}, so the added project repeats ` +
+        "nothing and this control shows nothing. DISPATCH_E2E_PROCESSES is " +
+        `${process.env.DISPATCH_E2E_PROCESSES ?? "unset"}: at 2 the config selects the ` +
+        "two-process project list, whose one project runs the multiprocess specs alone, not " +
+        `${doubledSpec}. Unset DISPATCH_E2E_PROCESSES to run this test.`
     );
-    for (const duplicate of duplicates) {
-      expect([...duplicate.projects].sort()).toEqual(["chromium", doubledProject].sort());
-    }
-  },
-  rowLimit("listing")
-);
+  }
+  const duplicates = duplicateRows(rows, keyOfRow(configurations));
+  expect(duplicates.map((duplicate) => `${duplicate.file} ${duplicate.title}`).sort()).toEqual(
+    repeated.map((row) => `${row.file} ${row.title}`).sort()
+  );
+  for (const duplicate of duplicates) {
+    expect([...duplicate.projects].sort()).toEqual(["chromium", doubledProject].sort());
+  }
+});
 
 // The four fields that give a wall-clock row its quiet machine and keep it out of a bare run,
 // and the list that is how every accounting of this suite finds those rows at all. Nothing else
@@ -285,38 +238,32 @@ test("`bun run e2e:clock` names every wall-clock project, in the list's order", 
 // which no other row is written for. Read of the listings rather than of the config's
 // `testIgnore`, so a project added later with selectors of its own is caught by the rows it
 // lists.
-test(
-  "the bus project runs the rows of the bus files, and no other project runs one",
-  async () => {
-    const inABusFile = (row: ListedRow) => busSpecPattern.test(row.file);
-    const named = (rows: readonly ListedRow[]) =>
-      rows.map((row) => `${row.project} runs ${row.file} › ${row.title}`).sort();
-    const listed = rowsOfListing(await realListing);
-    expect(listed.length, "the default selection's listing holds no row").toBeGreaterThan(0);
-    expect(
-      named(listed.filter(inABusFile)),
-      "A project of the default selection lists a row of a bus file (`busSpecPattern`, " +
-        "e2e/configurations.ts). Those rows read the frames a stack's bus carried, and only a " +
-        "bus project's stack has one: name `busSpecPattern` in that project's `testIgnore`."
-    ).toEqual([]);
-    if (outOfDefaultListing === undefined) return;
-    const outOfDefault = rowsOfListing(await outOfDefaultListing);
-    const busRows = outOfDefault.filter((row) => busProjectNames.includes(row.project));
-    expect(busRows.length, "the bus projects' rows in their own listing").toBeGreaterThan(0);
-    expect(
-      named(busRows.filter((row) => !inABusFile(row))),
-      "A bus project lists a row of a file that is no bus file: it would run against a server " +
-        "whose outbox publishes, which that row is not written for."
-    ).toEqual([]);
-    expect(
-      named(
-        outOfDefault.filter((row) => inABusFile(row) && !busProjectNames.includes(row.project))
-      ),
-      "A project out of the default selection that is no bus project lists a row of a bus file."
-    ).toEqual([]);
-  },
-  rowLimit({ atOnce: ["listing", "listing"] })
-);
+test("the bus project runs the rows of the bus files, and no other project runs one", async () => {
+  const inABusFile = (row: ListedRow) => busSpecPattern.test(row.file);
+  const named = (rows: readonly ListedRow[]) =>
+    rows.map((row) => `${row.project} runs ${row.file} › ${row.title}`).sort();
+  const listed = rowsOfListing(await realListing);
+  expect(listed.length, "the default selection's listing holds no row").toBeGreaterThan(0);
+  expect(
+    named(listed.filter(inABusFile)),
+    "A project of the default selection lists a row of a bus file (`busSpecPattern`, " +
+      "e2e/configurations.ts). Those rows read the frames a stack's bus carried, and only a " +
+      "bus project's stack has one: name `busSpecPattern` in that project's `testIgnore`."
+  ).toEqual([]);
+  if (outOfDefaultListing === undefined) return;
+  const outOfDefault = rowsOfListing(await outOfDefaultListing);
+  const busRows = outOfDefault.filter((row) => busProjectNames.includes(row.project));
+  expect(busRows.length, "the bus projects' rows in their own listing").toBeGreaterThan(0);
+  expect(
+    named(busRows.filter((row) => !inABusFile(row))),
+    "A bus project lists a row of a file that is no bus file: it would run against a server " +
+      "whose outbox publishes, which that row is not written for."
+  ).toEqual([]);
+  expect(
+    named(outOfDefault.filter((row) => inABusFile(row) && !busProjectNames.includes(row.project))),
+    "A project out of the default selection that is no bus project lists a row of a bus file."
+  ).toEqual([]);
+});
 
 // The fields that keep the bus project's rows on a stack of their own and out of a bare run:
 // `default: false`, since a bus run is one the hook refuses to mix with any other project

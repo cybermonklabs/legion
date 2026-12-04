@@ -1,4 +1,5 @@
 import { expect, jest, mock, test } from "bun:test";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -179,12 +180,8 @@ function expectDrawn(layout: Layout, day: string | null): void {
 
 /** Lets every write a press made reach the store and every render after it land. */
 async function settleWrites(): Promise<void> {
-  for (let turn = 0; turn < 5; turn += 1) {
-    await act(async () => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 0);
-      await promise;
-    });
+  for (let step = 0; step < 5; step += 1) {
+    await act(turn);
   }
 }
 

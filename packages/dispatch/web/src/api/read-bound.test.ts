@@ -9,6 +9,7 @@ import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { onFakeClock, realClock, settle, tick } from "../__tests__/fake-clock";
+import { setPeriodForTests } from "../lib/periods";
 import { REQUEST_DEADLINE_MS } from "./client";
 import { DispatchQueryClient, waitingForPausedReads } from "./query-client";
 import { readWithinBound, useListReadBound, useReadBound } from "./read-bound";
@@ -87,21 +88,22 @@ async function pauseIssuesRead(queryClient: DispatchQueryClient): Promise<void> 
 // `DispatchQueryClient` answers an invalidation of an idle query with the query's own fetch, which
 // TanStack pauses while the browser is offline: that fetch does not settle until the network
 // returns, and no request deadline runs while it is paused. The bound is the wait's own timer, so
-// the wait ends at the request deadline (`REQUEST_DEADLINE_MS`) all the same, and says the network
-// is why.
+// the wait ends at the request deadline all the same, and says the network is why.
 test("an invalidation paused offline is let go at the request deadline, saying Dispatch could not be reached", async () => {
+  const deadlineMs = 237;
+  setPeriodForTests("requestDeadline", deadlineMs);
   await onOfflineIssues(async (queryClient) => {
     const invalidation = queryClient.invalidateQueries({ queryKey: ["issues"] });
     const invalidated = watch(invalidation);
     const answer = watch(readWithinBound(invalidation));
-    await tick(REQUEST_DEADLINE_MS - 2);
+    await tick(deadlineMs - 2);
     expect({
       answer: answer(),
       fetch: queryClient.getQueryState(["issues"])?.fetchStatus,
       invalidation: invalidated(),
     }).toEqual({ answer: "waiting", fetch: "paused", invalidation: "waiting" });
 
-    await tick(1);
+    await tick(0);
     expect({ answer: answer(), invalidation: invalidated() }).toEqual({
       answer: "Dispatch could not be reached",
       invalidation: "waiting",

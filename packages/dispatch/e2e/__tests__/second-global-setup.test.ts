@@ -15,97 +15,126 @@
  *  leaves in ONE process's environment across two runs, so the process has to be a fresh one
  *  whose environment this file controls, and it must be gone again afterwards. The child below
  *  is that process, and the reading is the one the finding is about: the second start's own
- *  Postgres, on a port of its own.
- *
- *  WHY IT IS SKIPPED WITHOUT A POSTGRES PROVIDER. It starts two whole stacks, each with a
- *  Postgres, a Go server and the fakes, which is minutes of work and needs
- *  `DISPATCH_E2E_PG_BIN` or `DISPATCH_E2E_PG_IMAGE` to make the databases at all
- *  (`e2e/harness-postgres.ts`). Without one it would prove nothing, so it is skipped and says
- *  so, as `e2e/__tests__/psql-session.test.ts`'s cases are. */
-
+ *  Postgres, represented by a fresh socket URL. Only the process starters are replaced.
+ *  The real setup, teardown, and pool run in the child, including the browser check and
+ *  the preflight HTTP requests.
+ */
 import { expect, test } from "bun:test";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import type { FakeSession } from "../agents";
 import { stacksVariable } from "../harness-ports";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
+const scratch = temporaryDirectories("second-global-setup");
 
-const pgProvider = ["DISPATCH_E2E_PG_BIN", "DISPATCH_E2E_PG_IMAGE"].filter(
-  (variable) => (process.env[variable] ?? "").trim() !== ""
-);
-const withoutPostgres = pgProvider.length === 0;
-if (withoutPostgres) {
-  console.error(
-    "e2e/__tests__/second-global-setup.test.ts: skipped, since neither DISPATCH_E2E_PG_BIN nor " +
-      "DISPATCH_E2E_PG_IMAGE names a Postgres this run can make two stacks' databases with."
+const script = `
+  import { mkdirSync, writeFileSync } from "node:fs";
+  import { dirname } from "node:path";
+  import { chromium } from "@playwright/test";
+  import setup from "./e2e/global-setup.ts";
+  import teardown from "./e2e/global-teardown.ts";
+  import { stacksVariable } from "./e2e/harness-ports.ts";
+  import { startedUrls, stoppedUrls } from "./e2e/harness-postgres.ts";
+
+  const executable = chromium.executablePath();
+  mkdirSync(dirname(executable), { recursive: true });
+  writeFileSync(executable, "", { mode: 0o755 });
+  const config = { filteredProjects: [{ name: "chromium" }], workers: 1 };
+  const urls = () => JSON.parse(process.env[stacksVariable]).map((s) => s.DATABASE_URL);
+  await setup(config);
+  const first = urls();
+  const plainAfterSetup = process.env.DATABASE_URL ?? null;
+  await teardown();
+  const manifestAfterTeardown = process.env[stacksVariable] ?? null;
+  await setup(config);
+  const second = urls();
+  await teardown();
+  console.log(JSON.stringify({
+    first, second, plainAfterSetup, manifestAfterTeardown, startedUrls, stoppedUrls,
+  }));
+`;
+
+test("a second globalSetup starts a Postgres of its own rather than reading the first's", async () => {
+  const directory = scratch();
+  const preload = join(directory, "preload.ts");
+  writeFileSync(
+    preload,
+    `import { plugin } from "bun";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const fixtures = ${JSON.stringify(join(import.meta.dir, "fixtures"))};
+plugin({
+  name: "global setup process stand-ins",
+  setup(build) {
+    build.onLoad({ filter: /\\/e2e\\/harness-(start|postgres)\\.ts$/ }, ({ path }) => ({
+      contents: readFileSync(join(fixtures, path.split("/").at(-1).replace(/\\.ts$/, ".stand-in.ts")), "utf8"),
+      loader: "ts",
+    }));
+  },
+});
+`
   );
-}
-
-test.skipIf(withoutPostgres)(
-  "a second globalSetup starts a Postgres of its own rather than reading the first's",
-  async () => {
-    // `filteredProjects` names one Chromium project, so the hook's browser refusal asks for
-    // Chromium alone rather than for every engine of the mode, and `workers: 1` is one stack.
-    const script =
-      'const setup = (await import("./e2e/global-setup.ts")).default;' +
-      'const teardown = (await import("./e2e/global-teardown.ts")).default;' +
-      'const { stacksVariable } = await import("./e2e/harness-ports.ts");' +
-      'const config = { filteredProjects: [{ name: "chromium" }], workers: 1 };' +
-      "const urls = () => JSON.parse(process.env[stacksVariable]).map((s) => s.DATABASE_URL);" +
-      "await setup(config);" +
-      "const first = urls();" +
-      "const plainAfterSetup = process.env.DATABASE_URL ?? null;" +
-      "await teardown();" +
-      "const manifestAfterTeardown = process.env[stacksVariable] ?? null;" +
-      "await setup(config);" +
-      "const second = urls();" +
-      "await teardown();" +
-      "console.log(JSON.stringify({ first, second, plainAfterSetup, manifestAfterTeardown }));";
+  let sessions: FakeSession[] = [];
+  const fakeEnvoy = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (request.method !== "PUT") return new Response(null, { status: 405 });
+      if (path === "/__fixture/sessions") sessions = (await request.json()) as FakeSession[];
+      else if (path === "/__fixture/reset") sessions = [];
+      else return new Response(null, { status: 404 });
+      return new Response(null, { status: 204 });
+    },
+  });
+  const dispatch = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      if (request.method === "GET" && new URL(request.url).pathname === "/api/v1/agents") {
+        return Response.json(sessions);
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  try {
     const { code, named, stderr, stdout } = await runBounded({
-      argv: ["bun", "--eval", script],
-      bound: "twoStackBuild",
+      argv: [process.execPath, "--preload", preload, "--eval", script],
+      bound: "harnessChild",
       cwd: dispatchPackage,
       env: {
         PATH: process.env.PATH ?? "",
-        // The caller's own HOME, unlike every other child in this directory: the stack builds
-        // the Go server, and a home of its own would be a cold build cache and ten minutes.
         HOME: process.env.HOME ?? "",
-        TMPDIR: tmpdir(),
-        // Where this machine keeps its browsers, when it keeps them anywhere but under HOME:
-        // the hook refuses a run whose engines are not downloaded before it starts anything,
-        // and the child would otherwise be refused for browsers it can see perfectly well.
-        // Playwright reads both of these - its registry takes `XDG_CACHE_HOME` over
-        // `~/.cache` - so both travel when they are set.
-        ...Object.fromEntries(
-          ["PLAYWRIGHT_BROWSERS_PATH", "XDG_CACHE_HOME"]
-            .filter((variable) => process.env[variable] !== undefined)
-            .map((variable) => [variable, process.env[variable]])
-        ),
-        ...Object.fromEntries(pgProvider.map((variable) => [variable, process.env[variable]])),
+        TMPDIR: directory,
+        PLAYWRIGHT_BROWSERS_PATH: join(directory, "browsers"),
+        PREFLIGHT_DISPATCH_PORT: String(dispatch.port),
+        PREFLIGHT_FAKE_ENVOY_PORT: String(fakeEnvoy.port),
       },
       from: import.meta.url,
     });
     expect(code, `${named} exited ${code}:\n${stderr}`).toBe(0);
     const read = JSON.parse(stdout) as {
-      first: (string | undefined)[];
-      second: (string | undefined)[];
+      first: string[];
+      second: string[];
       plainAfterSetup: string | null;
       manifestAfterTeardown: string | null;
+      startedUrls: string[];
+      stoppedUrls: string[];
     };
-
-    // The finding itself: the second start made a database of its own. Had it read the first
-    // stack's URL out of `process.env`, it would have started no Postgres and the two would be
-    // the same string - the one naming a database the teardown had already dropped.
-    expect(read.first[0], stderr).toMatch(/^postgres:\/\//);
-    expect(read.second[0], stderr).not.toBe(read.first[0]);
-
-    // Why it is clean: the hook writes the manifest and nothing else, and the teardown removes
-    // the manifest. The child was given no `DATABASE_URL`, so a value under that plain name
-    // could only have come from the hook.
+    expect(read.first).toEqual([expect.stringMatching(/^postgres:\/\//)]);
+    expect(read.second).toEqual([expect.stringMatching(/^postgres:\/\//)]);
+    expect(read.second).not.toEqual(read.first);
+    const expected = [...read.first, ...read.second];
+    expect(read.startedUrls).toEqual(expected);
+    expect(read.stoppedUrls).toEqual(expected);
     expect(read.plainAfterSetup).toBeNull();
     expect(read.manifestAfterTeardown, `${stacksVariable} outlived the teardown`).toBeNull();
-  },
-  rowLimit("twoStackBuild")
-);
+  } finally {
+    await Promise.all([dispatch.stop(true), fakeEnvoy.stop(true)]);
+  }
+});

@@ -8,6 +8,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -45,6 +46,7 @@ import type {
   MessageRead,
   StepRecord,
 } from "../../api/types";
+import { setPeriodForTests } from "../../lib/periods";
 import { linkText, pageInkText } from "../../theme/shell-classes";
 import { dateKey, dayLabel } from "../activity/activity-model";
 import * as readersPlace from "../doc/readers-place";
@@ -82,7 +84,12 @@ const KEY = "CORE-1";
 // `setSystemTime` holds `Date` alone; the timers the cases wait on (React Query's, `waitFor`'s,
 // the animation frames) run on the real clock as before.
 const NOON = new Date(2026, 10, 19, 12, 0, 0, 0);
-beforeEach(() => setSystemTime(NOON));
+beforeEach(() => {
+  setSystemTime(NOON);
+  // Even after subtracting elapsed time, the background refresh should wait past the row.
+  setPeriodForTests("minRefetchInterval", 3_600_000);
+  setPeriodForTests("catchUpReads", [60_000]);
+});
 afterEach(() => setSystemTime());
 
 // The history reads the issue's runs, each an entry, through the Steps tab's catch-up while
@@ -748,7 +755,13 @@ function drawHistory(
     </MemoryRouter>,
     container === undefined ? {} : { container }
   );
-  return { queryClient, unmount };
+  return {
+    queryClient,
+    unmount: () => {
+      unmount();
+      queryClient.clear();
+    },
+  };
 }
 
 /** Where a case that draws the history under the page's writer (`drawHistory`) holds it. */
@@ -4633,6 +4646,8 @@ describe("the history is the issue's one timeline", () => {
   // once its line goes, never to the page. The catch-up's next read, 2 s after the first, is
   // refused too, and the runs the read before it drew stay drawn with no failure said over them.
   test("T3: runs that did not read: the failure line with Retry, and every other entry stays", async () => {
+    setPeriodForTests("minRefetchInterval", 1_000);
+    setPeriodForTests("catchUpReads", [2_000]);
     await onFakeClock(async () => {
       setSystemTime(NOON);
       const user = userOnFakeClock();
@@ -5006,6 +5021,7 @@ describe("the history is the issue's one timeline", () => {
       const drawn = drawHistory(undefined);
       unmount = drawn.unmount;
       await waitFor(() => expect(drawnIds()).toEqual(["handoff:first", "event:1"]));
+      setPeriodForTests("minRefetchInterval", 1_000);
       expect(handoffsRead()).toHaveBeenCalledTimes(1);
 
       // The handoff is recorded two seconds on: the held `Date` never lets the refresh
@@ -5573,12 +5589,8 @@ function handoffFold(id: string): HTMLElement {
 /** Lets the reads a draw started answer, and the effects of what they drew run, so a row can say
  *  that the page sent no other read. */
 async function settle(): Promise<void> {
-  for (let turn = 0; turn < 5; turn += 1) {
-    await act(() => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 10);
-      return promise;
-    });
+  for (let step = 0; step < 5; step += 1) {
+    await act(turn);
   }
 }
 

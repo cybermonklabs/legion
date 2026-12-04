@@ -25,7 +25,7 @@ import { fileURLToPath } from "node:url";
 
 import { movedRowNotes, unchangedByTheMove } from "../stub/moved-row-notes";
 import { headerReasons } from "../stub/real-stack-reasons";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 import { retained } from "./playwright-listing";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
@@ -37,9 +37,14 @@ const generation = retained(
     argv: ["bun", "e2e/tools/row-map.ts"],
     bound: "generation",
     cwd: dispatchPackage,
-    // The generation lists the config in a subprocess of its own, and a listing runs no
-    // `globalSetup`, so it starts no stack and nothing of this shell's environment reaches it.
-    env: { HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "" },
+    // Forward the harness's cache bypass to the tool, not the Playwright children it starts.
+    env: {
+      HOME: process.env.HOME ?? "",
+      PATH: process.env.PATH ?? "",
+      ...(process.env.DISPATCH_E2E_NO_LISTING_CACHE === undefined
+        ? {}
+        : { DISPATCH_E2E_NO_LISTING_CACHE: process.env.DISPATCH_E2E_NO_LISTING_CACHE }),
+    },
     from: import.meta.url,
     // The two listings are bounded children of the generation, so their cost lines are in its
     // stderr. This brings them up to the reader rather than losing them with the rest of it.
@@ -49,45 +54,37 @@ const generation = retained(
 
 /** Each refusal of the tool stops it with a non-zero code and its reason on stderr, so this row
  *  fails on each refusal and shows the reason. */
-test(
-  "a fresh generation of the row map refuses nothing",
-  async () => {
-    const { code, named, stderr } = await generation;
-    expect(code, `the generation ${named} exited ${code}:\n${stderr}`).toBe(0);
-  },
-  rowLimit("generation")
-);
+test("a fresh generation of the row map refuses nothing", async () => {
+  const { code, named, stderr } = await generation;
+  expect(code, `the generation ${named} exited ${code}:\n${stderr}`).toBe(0);
+});
 
 /** A row the map says is unchanged is a row no reviewer looks at, so a row whose assertions
  *  did move must carry its own note and not that sentence. The generation writes one or the
  *  other. This row holds the map that the generation prints to that rule, which is the half a
  *  reader of k2 depends on. */
-test(
-  "a row with a note carries it in the map, and is not called unchanged",
-  async () => {
-    const { code, named, stderr, stdout } = await generation;
-    expect(code, `the generation ${named} exited ${code}:\n${stderr}`).toBe(0);
-    const lines = stdout.split("\n").filter((line) => line.startsWith("| `e2e/"));
-    expect(lines.length, "the map's moved table is empty").toBeGreaterThan(0);
-    for (const [key, note] of Object.entries(movedRowNotes)) {
-      // The first separator only: a row inside a `describe` carries more of them in its title.
-      const separator = key.indexOf(" › ");
-      const file = key.slice(0, separator);
-      const title = key.slice(separator + " › ".length);
-      const row = lines.find(
-        (line) => line.startsWith(`| \`e2e/${file}\` | ${title} |`) && !line.includes(" | --- |")
-      );
-      expect(row, `the map holds no moved row for ${key}`).toBeDefined();
-      expect(row, `${key}: the map does not carry this row's note`).toContain(note);
-      expect(
-        row?.includes(unchangedByTheMove),
-        `${key}: the map calls this row unchanged while e2e/stub/moved-row-notes.ts says its ` +
-          "assertions moved"
-      ).toBe(false);
-    }
-  },
-  rowLimit("generation")
-);
+test("a row with a note carries it in the map, and is not called unchanged", async () => {
+  const { code, named, stderr, stdout } = await generation;
+  expect(code, `the generation ${named} exited ${code}:\n${stderr}`).toBe(0);
+  const lines = stdout.split("\n").filter((line) => line.startsWith("| `e2e/"));
+  expect(lines.length, "the map's moved table is empty").toBeGreaterThan(0);
+  for (const [key, note] of Object.entries(movedRowNotes)) {
+    // The first separator only: a row inside a `describe` carries more of them in its title.
+    const separator = key.indexOf(" › ");
+    const file = key.slice(0, separator);
+    const title = key.slice(separator + " › ".length);
+    const row = lines.find(
+      (line) => line.startsWith(`| \`e2e/${file}\` | ${title} |`) && !line.includes(" | --- |")
+    );
+    expect(row, `the map holds no moved row for ${key}`).toBeDefined();
+    expect(row, `${key}: the map does not carry this row's note`).toContain(note);
+    expect(
+      row?.includes(unchangedByTheMove),
+      `${key}: the map calls this row unchanged while e2e/stub/moved-row-notes.ts says its ` +
+        "assertions moved"
+    ).toBe(false);
+  }
+});
 
 /** One file of the header case: its path under the directory, its text, and the reason that
  *  `headerReasons` gives for it. A file with no `reason` gives none. */

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { ignoresSignal, skipWithoutIgnoreMasks } from "@legion/test-fixtures/held-process";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, watch, whether } from "./bounded-subprocess";
+import { watch, whether } from "./bounded-subprocess";
 
 // What e2e/harness-up.ts over the stack pool does with a Ctrl-C followed by a SIGTERM, which is
 // what e2e/visual-run.sh and e2e/acceptance/with-harness.sh send it on a person's Ctrl-C: the
@@ -103,94 +103,95 @@ for (const row of [
     keepsSigint: true,
   },
 ]) {
-  test.skipIf(withoutMasks && row.keepsSigint)(
-    row.name,
-    async () => {
-      const run = Bun.spawn(
-        [
-          "/bin/sh",
-          "-c",
-          row.shell,
-          "sh",
-          process.execPath,
-          "--preload",
-          preload,
-          "e2e/harness-up.ts",
-        ],
-        {
-          cwd: dispatchPackage,
-          env: {
-            DATABASE_URL: "postgres://stand-in.invalid/none",
-            HOME: process.env.HOME,
-            PATH: process.env.PATH,
-            TMPDIR: stubs,
-          },
-          stdout: "pipe",
-          stderr: "pipe",
+  test.skipIf(withoutMasks && row.keepsSigint)(row.name, async () => {
+    const run = Bun.spawn(
+      [
+        "/bin/sh",
+        "-c",
+        row.shell,
+        "sh",
+        process.execPath,
+        "--preload",
+        preload,
+        "e2e/harness-up.ts",
+      ],
+      {
+        cwd: dispatchPackage,
+        env: {
+          DATABASE_URL: "postgres://stand-in.invalid/none",
+          HOME: process.env.HOME,
+          PATH: process.env.PATH,
+          TMPDIR: stubs,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
+    const ended = watch(run.exited);
+    let pid: number | undefined;
+    try {
+      // stderr is read whole only once harness-up has ended; stdout as it comes, as
+      // e2e/visual-run.sh reads it through its fifo.
+      const stderr = new Response(run.stderr).text();
+      const reader = run.stdout.getReader();
+      const decoder = new TextDecoder();
+      let stdout = "";
+      const drained = (async () => {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) return;
+          stdout += decoder.decode(value);
         }
-      );
-      const ended = watch(run.exited);
-      let pid: number | undefined;
-      try {
-        // stderr is read whole only once harness-up has ended; stdout as it comes, as
-        // e2e/visual-run.sh reads it through its fifo.
-        const stderr = new Response(run.stderr).text();
-        const reader = run.stdout.getReader();
-        const decoder = new TextDecoder();
-        let stdout = "";
-        const drained = (async () => {
-          for (;;) {
-            const { value, done } = await reader.read();
-            if (done) return;
-            stdout += decoder.decode(value);
-          }
-        })();
+      })();
+      expect(
+        await whether(
+          () => stdout.includes("export DISPATCH_E2E_REUSE_SERVERS=1\n"),
+          ended,
+          "harnessChild"
+        ),
+        `the stack never came up; harness-up printed:\n${stdout}`
+      ).toBe(true);
+      pid = Number(/^export STAND_IN_PID=(\d+)$/m.exec(stdout)?.[1]);
+      expect(Number.isInteger(pid) && pid > 0, `no pid in:\n${stdout}`).toBe(true);
+      if (row.keepsSigint) {
         expect(
-          await whether(() => stdout.includes("export DISPATCH_E2E_REUSE_SERVERS=1\n"), ended),
-          `the stack never came up; harness-up printed:\n${stdout}`
+          ignoresSignal(pid, "SIGINT"),
+          "harness-up, started with SIGINT ignored, armed a listener for it, which undid the ignore"
         ).toBe(true);
-        pid = Number(/^export STAND_IN_PID=(\d+)$/m.exec(stdout)?.[1]);
-        expect(Number.isInteger(pid) && pid > 0, `no pid in:\n${stdout}`).toBe(true);
-        if (row.keepsSigint) {
-          expect(
-            ignoresSignal(pid, "SIGINT"),
-            "harness-up, started with SIGINT ignored, armed a listener for it, which undid the ignore"
-          ).toBe(true);
-        }
-        process.kill(pid, "SIGINT");
-        process.kill(pid, "SIGTERM");
-        process.kill(pid, "SIGUSR2");
-        expect(await whether(ended), "harness-up still ran after its Ctrl-C and SIGTERM").toBe(
-          true
-        );
-        await drained;
-        const lines = stdout.split("\n");
-        expect(
-          {
-            begun: lines.filter((line) => line === "stand-in harness: stop begun").length,
-            stopped: lines.filter((line) => line === "stand-in harness: stopped").length,
-          },
-          `harness-up did not stop its stack exactly once:\n${stdout}\n${await stderr}`
-        ).toEqual({ begun: 1, stopped: 1 });
-        // A shell that waited for harness-up reports the signal that ended it as 128 plus its
-        // number; where harness-up took the shell's place (`exec`), Bun reports the signal itself.
-        const end: string | number =
-          run.signalCode ?? (run.exitCode === 143 ? "SIGTERM" : (run.exitCode ?? -1));
-        expect(
-          row.ended as readonly (string | number)[],
-          `harness-up ended ${run.exitCode} (signal ${run.signalCode})`
-        ).toContain(end);
-      } finally {
-        if (!ended()) run.kill("SIGKILL");
-        if (pid !== undefined && !ended()) {
-          try {
-            process.kill(pid, "SIGKILL");
-          } catch {
-            // gone already
-          }
+      }
+      process.kill(pid, "SIGINT");
+      process.kill(pid, "SIGTERM");
+      process.kill(pid, "SIGUSR2");
+      expect(
+        await whether(ended, "harnessChild"),
+        "harness-up still ran after its Ctrl-C and SIGTERM"
+      ).toBe(true);
+      await drained;
+      const lines = stdout.split("\n");
+      expect(
+        {
+          begun: lines.filter((line) => line === "stand-in harness: stop begun").length,
+          stopped: lines.filter((line) => line === "stand-in harness: stopped").length,
+        },
+        `harness-up did not stop its stack exactly once:\n${stdout}\n${await stderr}`
+      ).toEqual({ begun: 1, stopped: 1 });
+      // A shell that waited for harness-up reports the signal that ended it as 128 plus its
+      // number; where harness-up took the shell's place (`exec`), Bun reports the signal itself.
+      const end: string | number =
+        run.signalCode ?? (run.exitCode === 143 ? "SIGTERM" : (run.exitCode ?? -1));
+      expect(
+        row.ended as readonly (string | number)[],
+        `harness-up ended ${run.exitCode} (signal ${run.signalCode})`
+      ).toContain(end);
+    } finally {
+      if (!ended()) run.kill("SIGKILL");
+      if (pid !== undefined && !ended()) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // gone already
         }
       }
-    },
-    rowLimit("short", "short")
-  );
+    }
+  });
 }

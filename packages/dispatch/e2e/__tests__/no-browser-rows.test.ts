@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { busProjectNames, clockProjectNames, type Listing, rowsOfListing } from "../configurations";
+import { type Listing, rowsOfListing } from "../configurations";
 import {
   type Exemption,
   exemptions,
@@ -11,52 +12,69 @@ import {
   staleExemptions,
   unexplainedRows,
 } from "../no-browser-rows";
-import { rowLimit } from "./bounded-subprocess";
-import { listing, projectArguments, retained } from "./playwright-listing";
+import { runBounded } from "./bounded-subprocess";
+import { listings, readHarnessListing } from "./harness-listings";
 
 // Unlike e2e/__tests__/row-configurations.test.ts, this file imports no Playwright config: it
 // reads the suite from the specs' own source and the listings from subprocesses.
 const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 
-// All four listings are read-only subprocesses, so they start here rather than in the test that
-// awaits them: the second, third and fourth collect while the first does, and the two scans
-// below run while all four do, which is most of this file's cost. All four are needed. The
-// default run ignores every `*.multiprocess.e2e.ts`; the two-process run takes those and ignores
-// `signin.multiprocess.e2e.ts`; and only DISPATCH_E2E_SIGNIN=oidc with DISPATCH_E2E_PROCESSES=2
-// lists that last spec, whose servers sign people in through the dev OIDC issuer alone
-// (e2e/playwright.config.ts's project lists, e2e/harness-signin.ts:20-40). The fourth names the
-// three wall-clock projects (`clockProjectNames`, e2e/configurations.ts) and the bus project
-// (`busProjectNames`, the same module): they carry `default: false`, the first three since
-// dispatch://INFRA-1280, so a listing that names no project holds no row of theirs, and
-// `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts` and `nested-directive.e2e.ts` - 51 rows
-// in this head's wall-clock listing - and every row of `answer-parties.bus.e2e.ts` reach the
-// union below from it alone.
-//
-// Each listing names its own DISPATCH_E2E_PROCESSES and DISPATCH_E2E_SIGNIN and never the
-// ambient ones, so this file reads the same suite wherever it runs. That is also what lets the
-// fourth be taken unconditionally: it names no process count, so it is a one-process run, and
-// two-process mode - whose project list declares the multiprocess project alone - would refuse
-// it. Measured at this head, that listing under DISPATCH_E2E_PROCESSES=2 exits 1 with
-// `Error: Project(s) "chromium-alone", "firefox-alone", "webkit-alone", "chromium-bus" not
-// found. Available projects: "chromium"`.
-const defaultListing = retained(listing(import.meta.url, "e2e/playwright.config.ts", {}));
-const multiprocessListing = retained(
-  listing(import.meta.url, "e2e/playwright.config.ts", { DISPATCH_E2E_PROCESSES: "2" })
-);
-const signInListing = retained(
-  listing(import.meta.url, "e2e/playwright.config.ts", {
-    DISPATCH_E2E_PROCESSES: "2",
-    DISPATCH_E2E_SIGNIN: "oidc",
-  })
-);
-const clockListing = retained(
-  listing(
-    import.meta.url,
-    "e2e/playwright.config.ts",
-    {},
-    projectArguments([...clockProjectNames, ...busProjectNames])
-  )
-);
+const configPath = listings.default.configPath;
+const dispatchPackage = resolve(e2eDirectory, "..");
+const twoProcesses = listings.twoProcess.environment;
+const oidc = listings.twoProcessOidc.environment;
+
+type Pattern = string | { source: string; flags: string };
+type FileSelection = { match: Pattern[]; ignore: Pattern[] };
+
+async function configSelections(environment: Record<string, string>): Promise<FileSelection[]> {
+  const script = `
+    const { default: config } = await import("./${configPath}");
+    const array = (value) => value === undefined ? [] : Array.isArray(value) ? value : [value];
+    const selections = config.projects.map((project) => ({
+      match: array(project.testMatch ?? config.testMatch),
+      ignore: array(project.testIgnore ?? config.testIgnore),
+    }));
+    console.log(JSON.stringify(selections, (_, value) =>
+      value instanceof RegExp ? { source: value.source, flags: value.flags } : value
+    ));
+  `;
+  const { code, named, stderr, stdout } = await runBounded({
+    argv: [process.execPath, "--eval", script],
+    bound: "harnessChild",
+    cwd: dispatchPackage,
+    env: { HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "", ...environment },
+    from: import.meta.url,
+  });
+  if (code !== 0) throw new Error(`reading the config ${named} exited ${code}:\n${stderr}`);
+  return JSON.parse(stdout) as FileSelection[];
+}
+
+function fileMatcher(pattern: Pattern): (file: string) => boolean {
+  if (typeof pattern === "string") {
+    const glob = new Bun.Glob(pattern.startsWith("**/") ? pattern : `**/${pattern}`);
+    return (file) => glob.match(file);
+  }
+  const regex = new RegExp(pattern.source, pattern.flags);
+  return (file) => {
+    regex.lastIndex = 0;
+    return regex.test(file);
+  };
+}
+
+function matchingScannedFiles(selections: readonly FileSelection[]): string[] {
+  const patterns = selections.map(({ match, ignore }) => ({
+    match: match.map(fileMatcher),
+    ignore: ignore.map(fileMatcher),
+  }));
+  return scannedFiles.filter((file) => {
+    const absolute = resolve(e2eDirectory, file);
+    return patterns.some(
+      ({ match, ignore }) =>
+        match.some((matches) => matches(absolute)) && !ignore.some((matches) => matches(absolute))
+    );
+  });
+}
 
 const scannedFiles = specFiles(e2eDirectory);
 const realRows = rowsOfFiles(e2eDirectory, scannedFiles);
@@ -125,49 +143,71 @@ test("no exemption names a row the suite lost or a row that drives a browser", (
   expect(realStale).toEqual([]);
 });
 
-test(
-  "the scanned files are exactly the files the four Playwright listings run",
-  async () => {
-    const [plain, multiprocess, signIn, clock] = await Promise.all([
-      defaultListing,
-      multiprocessListing,
-      signInListing,
-      clockListing,
-    ]);
-    const filesOf = (report: Listing): string[] =>
-      [...new Set(rowsOfListing(report).map((row) => row.file))].sort();
-    const plainFiles = filesOf(plain);
-    const multiprocessFiles = filesOf(multiprocess);
-    const signInFiles = filesOf(signIn);
-    const clockFiles = filesOf(clock);
+function filesOf(report: Listing): Set<string> {
+  return new Set(rowsOfListing(report).map((row) => row.file));
+}
 
-    // A listing that collected nothing would leave the union to the other three and hide that
-    // this run reads a different suite from the one Playwright runs.
-    expect(plainFiles.length).toBeGreaterThan(0);
-    expect(multiprocessFiles.length).toBeGreaterThan(0);
-    expect(signInFiles.length).toBeGreaterThan(0);
-    expect(clockFiles.length).toBeGreaterThan(0);
+// Each test records evidence only after all its assertions pass. Either can run last.
+const evidence: { defaultAndClock?: [number, number]; twoProcess?: [number, number] } = {};
 
-    const listed = [
-      ...new Set([...plainFiles, ...multiprocessFiles, ...signInFiles, ...clockFiles]),
-    ].sort();
-    expect(listed).toEqual(scannedFiles);
+function reportEvidence() {
+  if (
+    !evidence.defaultAndClock ||
+    !evidence.twoProcess ||
+    realUnexplained.length ||
+    realStale.length
+  )
+    return;
+  const [plain, clock] = evidence.defaultAndClock;
+  const [multiprocess, signIn] = evidence.twoProcess;
+  // The assertions in both rows prove the union is scannedFiles.
+  console.log(
+    "no-browser rows: read the default, DISPATCH_E2E_PROCESSES=2, DISPATCH_E2E_SIGNIN=oidc " +
+      "DISPATCH_E2E_PROCESSES=2 and wall-clock- and bus-project listings " +
+      `(${plain}, ${multiprocess}, ${signIn} and ${clock} files, ${scannedFiles.length} together); scanned ` +
+      `${scannedFiles.length} files and ${realRows.length} rows; found no unexplained ` +
+      "no-browser row and no stale exemption."
+  );
+}
 
-    // The evidence a reader of CI records for this check. It prints the two results the tests
-    // above assert, so the line is there only when all three rules held in this run.
-    if (realUnexplained.length === 0 && realStale.length === 0) {
-      console.log(
-        "no-browser rows: read the default, DISPATCH_E2E_PROCESSES=2, DISPATCH_E2E_SIGNIN=oidc " +
-          "DISPATCH_E2E_PROCESSES=2 and wall-clock- and bus-project listings " +
-          `(${plainFiles.length}, ${multiprocessFiles.length}, ${signInFiles.length} and ` +
-          `${clockFiles.length} files, ${listed.length} together); scanned ` +
-          `${scannedFiles.length} files and ${realRows.length} rows; found no unexplained ` +
-          "no-browser row and no stale exemption."
-      );
-    }
-  },
-  rowLimit({ atOnce: ["listing", "listing", "listing", "listing"] })
-);
+test("each file the default and the clock-and-bus listings run is scanned, and each scanned file that neither two-process mode matches is run by one of them", async () => {
+  const [plain, clock, multiConfig, oidcConfig] = await Promise.all([
+    readHarnessListing(import.meta.url, listings.default),
+    readHarnessListing(import.meta.url, listings.clockAndBus),
+    configSelections(twoProcesses),
+    configSelections(oidc),
+  ]);
+  const plainFiles = filesOf(plain);
+  const clockFiles = filesOf(clock);
+  expect(plainFiles.size).toBeGreaterThan(0);
+  expect(clockFiles.size).toBeGreaterThan(0);
+  const listed = new Set([...plainFiles, ...clockFiles]);
+  const scanned = new Set(scannedFiles);
+  const twoProcessMatches = new Set(matchingScannedFiles([...multiConfig, ...oidcConfig]));
+  expect([...listed].filter((file) => !scanned.has(file))).toEqual([]);
+  expect(scannedFiles.filter((file) => !twoProcessMatches.has(file) && !listed.has(file))).toEqual(
+    []
+  );
+  evidence.defaultAndClock = [plainFiles.size, clockFiles.size];
+  reportEvidence();
+});
+
+test("the two two-process listings run exactly the scanned files that a two-process mode matches", async () => {
+  const [multiprocess, signIn, multiConfig, oidcConfig] = await Promise.all([
+    readHarnessListing(import.meta.url, listings.twoProcess),
+    readHarnessListing(import.meta.url, listings.twoProcessOidc),
+    configSelections(twoProcesses),
+    configSelections(oidc),
+  ]);
+  const multiprocessFiles = filesOf(multiprocess);
+  const signInFiles = filesOf(signIn);
+  expect(multiprocessFiles.size).toBeGreaterThan(0);
+  expect(signInFiles.size).toBeGreaterThan(0);
+  const listed = [...new Set([...multiprocessFiles, ...signInFiles])].sort();
+  expect(listed).toEqual(matchingScannedFiles([...multiConfig, ...oidcConfig]));
+  evidence.twoProcess = [multiprocessFiles.size, signInFiles.size];
+  reportEvidence();
+});
 
 test("a planted row that drives no browser is named, and one that drives a browser is not", () => {
   expect(browserFixtureRows).toEqual([

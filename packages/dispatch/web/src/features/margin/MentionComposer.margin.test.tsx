@@ -1,4 +1,4 @@
-import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a drop of files, and a press on a keystroke React has not rendered, neither of which user-event has a form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -6,17 +6,19 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
+import { setPeriodForTests } from "../../lib/periods";
 import type { ComposerAnchor, ComposerKind } from "../conversation/composer-model";
 import { MentionComposer } from "../conversation/MentionComposer";
 import type { RecordMarkPlacement } from "../doc/editor";
+import { createPendingWaiter } from "../doc/pending-waiter";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { Margin } from "./Margin";
 import {
-  BRIDGE_BIND_WAIT_MS,
   type DocumentBridge,
   MarginProvider,
   REANCHOR_IN_PROGRESS,
@@ -29,6 +31,11 @@ import type { MarginOwner } from "./useMarginItems";
 // random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+});
+
+beforeEach(() => {
+  // These rows check what the composer sends, not the draft's reference pills.
+  setPeriodForTests("draftPillsDebounce", 120_000);
 });
 
 function Composer({
@@ -713,6 +720,46 @@ test("the composer never shows the server's words between the re-mark and the re
   }
 });
 
+test("a re-anchored send retries at the pending-edit deadline when the document reports nothing", async () => {
+  const sendWaitMs = 337;
+  setPeriodForTests("reanchorSendWait", sendWaitMs);
+  await onFakeClock(async () => {
+    const pending = createPendingWaiter();
+    const bridge = stubDocumentBridge(specArtifact.id, {
+      remarkMark: (_markId, _kind, quote, placement) => ({ markId: "m-2", placement, quote }),
+      whenSent: (timeoutMs) => pending.whenSent(specArtifact.id, timeoutMs),
+    });
+    const refusal = Promise.withResolvers<never>();
+    const accepted = Promise.withResolvers<never>();
+    const createComment = spyOn(api, "createComment")
+      .mockReturnValueOnce(refusal.promise)
+      .mockReturnValueOnce(accepted.promise);
+    const view = renderMarginCompose(bridge);
+    try {
+      const user = userOnFakeClock();
+      await user.click(screen.getByRole("button", { name: "Compose on the selection" }));
+      const composer = screen.getByRole("form", { name: "Comment composer" });
+      await user.click(within(composer).getByLabelText("Comment"));
+      await user.paste("Please revise.");
+      await user.click(within(composer).getByRole("button", { name: "Send" }));
+      await act(async () => refusal.reject(ANCHOR_MISSING));
+      await jump(sendWaitMs - 2);
+      expect(createComment).toHaveBeenCalledTimes(1);
+      expect(within(composer).getByText(REANCHOR_IN_PROGRESS("comment"))).toBeInTheDocument();
+      await jump(0);
+      expect(createComment).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        accepted.resolve(undefined as never);
+        await accepted.promise;
+      });
+      expect(screen.queryByText(REANCHOR_IN_PROGRESS("comment"))).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+      createComment.mockRestore();
+    }
+  });
+});
+
 test("a refused re-anchor tells the reader the words are gone and keeps the draft", async () => {
   const user = userEvent.setup();
   const bridge = stubDocumentBridge(specArtifact.id, {
@@ -878,9 +925,11 @@ test("a Retry pressed while the document is still binding leaves one written mar
 });
 
 // The reader is on no document at all - a page that registers no bridge - so nothing can be
-// read about their words from here. The wait ends at `BRIDGE_BIND_WAIT_MS` with the refusal
-// they can act on: opening the document the draft belongs to (dispatch://INFRA-727).
+// read about their words from here. The wait ends with the refusal they can act on: opening
+// the document the draft belongs to (dispatch://INFRA-727).
 test("a refusal no document binds for ends at the wait's bound, telling the reader to open that document", async () => {
+  const bindMs = 247;
+  setPeriodForTests("bridgeBindWait", bindMs);
   const remarked: string[] = [];
   const bridge = stubDocumentBridge(specArtifact.id, {
     remarkMark(markId) {
@@ -909,7 +958,11 @@ test("a refusal no document binds for ends at the wait's bound, telling the read
     expect(within(composer).queryByText(/is not open/)).toBeNull();
 
     await act(async () => {
-      jest.advanceTimersByTime(BRIDGE_BIND_WAIT_MS);
+      jest.advanceTimersByTime(bindMs - 1);
+    });
+    expect(within(composer).queryByText(/is not open/)).toBeNull();
+    await act(async () => {
+      jest.advanceTimersByTime(1);
     });
     expect(
       within(composer).getByText(
@@ -1125,7 +1178,7 @@ test("edit Composer saves the text in the field at Save time, not the text of th
 });
 
 // The composer writes what the reader types into the held-send store a keystroke's wait later
-// (`KEEP_DRAFT_MS`), and the margin's own re-send carries what that store holds. So a reader who
+// (the `keepDraft` period), and the margin's own re-send carries what that store holds. So a reader who
 // goes on typing while the margin waits for its new mark to reach the server would have that text
 // sent nowhere and then cleared off the screen by the send that lands. The margin asks the
 // composer for its draft first; this is the row that fails without that.

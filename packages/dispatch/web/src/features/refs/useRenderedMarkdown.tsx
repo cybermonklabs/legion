@@ -10,6 +10,7 @@ import {
 import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
+import { definePeriod } from "../../lib/periods";
 import { keepTheReadersPlace } from "../doc/readers-place";
 import { type AskBlockHost, applyAskBlockShell, askShellSlots } from "../doc/typed-block-drawing";
 import { registerBodyReferences } from "./copy-references";
@@ -113,8 +114,8 @@ export type DecorateMarkdown = (element: HTMLElement) => void;
 /**
  * What one piece of a sliced paint yields: `"page"` where the work it has just done reached the
  * page - a batch of the body put into the element - so the task ends there whatever is left of
- * `SLICE_MS`, and the engine styles and lays out that batch before the next one adds to it;
- * nothing where the work was off the page, where `SLICE_MS` alone decides when the thread goes
+ * `markdownPaintSlice()`, and the engine styles and lays out that batch before the next one adds
+ * to it; nothing where the work was off the page, where `markdownPaintSlice()` alone decides when the thread goes
  * back. A painter yields `"page"` because the cost of attaching is not its own: it is paid by
  * the engine in the rendering update after the task, which no clock in the painter can measure.
  */
@@ -136,7 +137,7 @@ export type PaintMarkdownInSlices = (
 ) => Generator<SliceYield>;
 
 /** How long one slice of off-page work may hold the page's thread before it hands it back. */
-const SLICE_MS = 50;
+const markdownPaintSlice = definePeriod("markdownPaintSlice", 50);
 
 /**
  * How many nodes of the built body one task puts into the page. What an engine spends on a batch
@@ -198,7 +199,7 @@ interface SlicedPaintSteps {
 }
 
 /**
- * Runs `slices` across tasks: each task does at most `SLICE_MS` of off-page work and ends at
+ * Runs `slices` across tasks: each task does at most `markdownPaintSlice()` of off-page work and ends at
  * once on a piece that reached the page (`SliceYield`), so neither the building of the 16,000
  * elements of an 8,000-item list nor the engine's styling and layout of them ever falls into one
  * task.
@@ -215,7 +216,7 @@ function paintAcrossTasks(
 ): () => void {
   let timer: number | undefined;
   const nextSlice = (): void => {
-    const until = performance.now() + SLICE_MS;
+    const until = performance.now() + markdownPaintSlice();
     let last = false;
     let reachedThePage = false;
     // A piece whose work reached the page ends the task where it stands: what it costs is the
@@ -416,7 +417,7 @@ export function onMarkdownLatePaint(listener: LatePaintListener): () => void {
  *
  * A body of more nodes than one task puts into the page (`paintsAcrossTasks`), where the surface
  * gave a `paintInSlices`, is built a piece at a time and put into the page a batch at a time:
- * each task does at most `SLICE_MS` of off-page work, and ends at once on a piece that reached
+ * each task does at most `markdownPaintSlice()` of off-page work, and ends at once on a piece that reached
  * the page (`SliceYield`), so neither the building of the 16,000 elements of an 8,000-item list
  * nor the engine's styling and layout of them ever falls into one task. The reader sees the body
  * fill over those tasks - where their own text was for a body the worker parsed, and from

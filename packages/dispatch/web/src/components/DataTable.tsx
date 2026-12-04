@@ -28,6 +28,7 @@ import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import { Fragment, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { putTheBoxAt } from "../features/doc/readers-place";
 import { ViewportAnchor } from "../features/shell/ViewportAnchor";
+import { definePeriod } from "../lib/periods";
 import { tableResizeActive, tableResizeHover, textMutedOnCanvas } from "../theme/classes";
 import {
   borderDefault,
@@ -53,6 +54,7 @@ export { flexRender };
 const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SELECTION: RowSelectionState = {};
 const NONE_UNLOADED: readonly string[] = [];
+const scrollEndReset = definePeriod("scrollEndReset", 150);
 
 /** The attribute that marks an element as a container of its own for a component's focus
  *  hand-off (`useFocusPlace`) where the caller's row attribute names no row: a group's heading
@@ -311,6 +313,7 @@ export function useDataTable<Row>({
   const virtualizer = useVirtualizer({
     count: displayRows.length,
     getScrollElement: () => layout.scrollRef.current,
+    isScrollingResetDelay: scrollEndReset(),
     estimateSize: (index) => (displayRows[index]?.row.getIsGrouped() ? 48 : rowHeight),
     getItemKey: (index) =>
       `${displayRows[index]?.continued ? "continued-" : ""}${displayRows[index]?.row.id}`,

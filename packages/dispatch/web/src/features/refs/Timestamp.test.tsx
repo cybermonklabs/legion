@@ -1,6 +1,8 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { render } from "@testing-library/react";
 
+import { jump, onFakeClock } from "../../__tests__/fake-clock";
+import { setPeriodForTests } from "../../lib/periods";
 import { relativeTimeLabel } from "./relative-time";
 import { Timestamp } from "./Timestamp";
 
@@ -38,6 +40,26 @@ test("Timestamp reflects a future time as 'in N minutes'", () => {
 const NOW = Date.parse("2026-09-10T12:00:00.000Z");
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
+
+test("a timestamp redraws once its injected tick passes, not before", async () => {
+  const tickMs = 79;
+  setPeriodForTests("timestampTick", tickMs);
+  await onFakeClock(async () => {
+    jest.setSystemTime(NOW);
+    const at = new Date(NOW - (MINUTE - tickMs));
+    const view = render(<Timestamp at={at.toISOString()} />);
+    try {
+      await jump(tickMs - 2);
+      expect(view.getByText("just now")).toBeInTheDocument();
+      await jump(0);
+      const label = relativeTimeLabel(at, NOW + tickMs);
+      if (label === undefined) throw new Error("the valid timestamp has no relative label");
+      expect(view.getByText(label)).toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+});
 
 /** The ages the forms are read at, each with the value and unit `Intl.RelativeTimeFormat` says
  *  it in: two-digit minutes and hours, one day back (25 hours, which rounds to a day), one week

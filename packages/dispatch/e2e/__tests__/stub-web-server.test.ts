@@ -23,7 +23,7 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -38,7 +38,7 @@ async function webServerCommand(argv: readonly string[]): Promise<string | null>
     "console.log(JSON.stringify(declared === null ? null : declared.command));";
   const { code, named, stderr, stdout } = await runBounded({
     argv: ["bun", "--eval", script, "--", ...argv],
-    bound: "short",
+    bound: "harnessChild",
     cwd: dispatchPackage,
     env: { HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "" },
     from: import.meta.url,
@@ -49,30 +49,22 @@ async function webServerCommand(argv: readonly string[]): Promise<string | null>
   return JSON.parse(stdout) as string | null;
 }
 
-test(
-  "a run that selects no stub project is given no web server to start",
-  async () => {
-    expect(
-      await webServerCommand(["--project=visual", "--project=visual-phone"]),
-      "The containerised `visual` job runs this config with no bun on its PATH, so a `webServer` " +
-        "declared for a run that holds no stubbed row kills the full lane with exit 127 before " +
-        "its first row. Declare the stubbed layer's static file server for the runs that select " +
-        "a stub project, and for no other run."
-    ).toBeNull();
-  },
-  rowLimit("short")
-);
+test("a run that selects no stub project is given no web server to start", async () => {
+  expect(
+    await webServerCommand(["--project=visual", "--project=visual-phone"]),
+    "The containerised `visual` job runs this config with no bun on its PATH, so a `webServer` " +
+      "declared for a run that holds no stubbed row kills the full lane with exit 127 before " +
+      "its first row. Declare the stubbed layer's static file server for the runs that select " +
+      "a stub project, and for no other run."
+  ).toBeNull();
+});
 
-test(
-  "a run of the stubbed layer is given the static file server",
-  async () => {
-    // The other direction, so the rule above is not met by declaring no server at all: a stub
-    // row replays its API from a recording and loads the build under test from this server.
-    expect(
-      await webServerCommand(["--project=stub", "--project=stub-phone"]),
-      "A stub row has no page without `e2e/stub/static-server.ts`: the recording answers " +
-        "/api/v1/** and /auth/whoami and nothing else."
-    ).toBe("bun e2e/stub/static-server.ts");
-  },
-  rowLimit("short")
-);
+test("a run of the stubbed layer is given the static file server", async () => {
+  // The other direction, so the rule above is not met by declaring no server at all: a stub
+  // row replays its API from a recording and loads the build under test from this server.
+  expect(
+    await webServerCommand(["--project=stub", "--project=stub-phone"]),
+    "A stub row has no page without `e2e/stub/static-server.ts`: the recording answers " +
+      "/api/v1/** and /auth/whoami and nothing else."
+  ).toBe("bun e2e/stub/static-server.ts");
+});

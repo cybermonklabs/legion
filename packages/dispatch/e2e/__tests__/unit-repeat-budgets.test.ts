@@ -6,7 +6,8 @@
  *  - `deadline_seconds`: twice `slowest_seconds`, up to the next whole minute;
  *  - `step_minutes`: the deadline, the 60 s of `timeout --kill-after` and 60 s of slack, in whole
  *    minutes, up;
- *  - `job_minutes`: `step_minutes`, and twice `other_steps_seconds`, in whole minutes, up.
+ *  - `job_minutes`: `step_minutes`, the full exploration budget in the web lane, and twice
+ *    `other_steps_seconds`, in whole minutes, up.
  *
  *  This file reads no Bun run: it parses the workflow and holds each budget to exactly its rule,
  *  so a budget raised or cut with no new measurement fails, and so does a measurement written
@@ -24,6 +25,7 @@ interface MeasuredLeg {
   readonly lane: string;
   readonly slowest: number;
   readonly otherSteps: number;
+  readonly explorationMinutes: number;
   readonly deadline: number;
   readonly stepMinutes: number;
   readonly jobMinutes: number;
@@ -44,6 +46,7 @@ type BudgetRule =
   | "job-timeout"
   | "step-timeout"
   | "step-run"
+  | "exploration-step"
   | "unread"
   | "deadline"
   | "step"
@@ -90,16 +93,24 @@ function testStep(workflow: RepeatWorkflow | null): WorkflowEntry | undefined {
     : undefined;
 }
 
+function explorationStep(workflow: RepeatWorkflow | null): WorkflowEntry | undefined {
+  const steps = workflow?.jobs?.repeat?.steps;
+  return Array.isArray(steps)
+    ? steps.find((each: WorkflowEntry) => each?.name === "Run the full issue-draft exploration")
+    : undefined;
+}
+
 /** What the test step's `run:` holds: test:repeat under `timeout` at the matrix's deadline. */
 const DEADLINE_RUN = `timeout --foreground --signal=TERM --kill-after=${KILL_AFTER} \${{ matrix.deadline_seconds }} bun run test:repeat `;
 
 /** Each budget of `leg` by its rule, from the value the rule takes as it is written: the deadline
- *  from the slowest leg, the step from the deadline, the job from the step and the other steps. */
+ *  from the slowest leg, the step from the deadline, the job from both steps and the other steps. */
 function byRule(leg: MeasuredLeg): { deadline: number; stepMinutes: number; jobMinutes: number } {
   return {
     deadline: Math.ceil((MARGIN * leg.slowest) / 60) * 60,
     stepMinutes: Math.ceil((leg.deadline + KILL_AFTER + STEP_SLACK) / 60),
-    jobMinutes: Math.ceil((leg.stepMinutes * 60 + MARGIN * leg.otherSteps) / 60),
+    jobMinutes:
+      leg.stepMinutes + leg.explorationMinutes + Math.ceil((MARGIN * leg.otherSteps) / 60),
   };
 }
 
@@ -143,6 +154,20 @@ function budgetProblems(workflow: RepeatWorkflow | null): {
       text: `the test step does not run test:repeat under timeout at the matrix's deadline_seconds with --kill-after=${KILL_AFTER}`,
     });
   }
+  const exploration = explorationStep(workflow);
+  const explorationMinutes = exploration?.["timeout-minutes"];
+  if (
+    exploration?.if !== "matrix.lane == 'web' && matrix.round == 1" ||
+    typeof explorationMinutes !== "number" ||
+    !Number.isInteger(explorationMinutes) ||
+    explorationMinutes <= 0
+  ) {
+    problems.push({
+      lane: null,
+      rule: "exploration-step",
+      text: "the full exploration must run in web round 1 with its own positive timeout-minutes",
+    });
+  }
   for (const row of matrixRows(workflow)) {
     const number = (key: string) => {
       const value = row[key];
@@ -154,6 +179,8 @@ function budgetProblems(workflow: RepeatWorkflow | null): {
       otherSteps: number("other_steps_seconds"),
       deadline: number("deadline_seconds"),
       stepMinutes: number("step_minutes"),
+      explorationMinutes:
+        row.lane === "web" && typeof explorationMinutes === "number" ? explorationMinutes : 0,
       jobMinutes: number("job_minutes"),
     };
     legs.push(leg);
@@ -185,7 +212,7 @@ function budgetProblems(workflow: RepeatWorkflow | null): {
       problems.push({
         lane,
         rule: "job",
-        text: `${lane}: job_minutes ${leg.jobMinutes} is not step_minutes and ${MARGIN} x the other steps' ${leg.otherSteps} s up to the next whole minute, ${rule.jobMinutes}`,
+        text: `${lane}: job_minutes ${leg.jobMinutes} is not step_minutes plus ${leg.explorationMinutes} exploration minutes and ${MARGIN} x the other steps' ${leg.otherSteps} s up to the next whole minute, ${rule.jobMinutes}`,
       });
     }
   }
@@ -252,17 +279,19 @@ test(
       // rule, and the job set from that step.
       expect(at("step_minutes", (leg) => leg.stepMinutes - 1)).toEqual(fails("step", "job"));
       expect(at("step_minutes", (leg) => leg.stepMinutes + 1)).toEqual(fails("step", "job"));
-      // The job a minute under or over the step and twice the other steps: the job rule.
+      // The job a minute under or over the repeat, exploration and other steps: the job rule.
       expect(at("job_minutes", (leg) => leg.jobMinutes - 1)).toEqual(fails("job"));
       expect(at("job_minutes", (leg) => leg.jobMinutes + 1)).toEqual(fails("job"));
       // Other steps a new reading makes too long for the job, or so short that the job was set
       // from more: the job rule. The bounds of the other steps the job holds pass.
       const otherCeiling = (leg: MeasuredLeg) =>
-        Math.floor((leg.jobMinutes * 60 - leg.stepMinutes * 60) / MARGIN);
+        Math.floor(((leg.jobMinutes - leg.stepMinutes - leg.explorationMinutes) * 60) / MARGIN);
       expect(at("other_steps_seconds", (leg) => otherCeiling(leg) + 1)).toEqual(fails("job"));
       expect(at("other_steps_seconds", otherCeiling)).toEqual([]);
       const otherFloor = (leg: MeasuredLeg) =>
-        Math.floor(((leg.jobMinutes - 1) * 60 - leg.stepMinutes * 60) / MARGIN) + 1;
+        Math.floor(
+          ((leg.jobMinutes - 1 - leg.stepMinutes - leg.explorationMinutes) * 60) / MARGIN
+        ) + 1;
       expect(at("other_steps_seconds", (leg) => otherFloor(leg) - 1)).toEqual(fails("job"));
       expect(at("other_steps_seconds", otherFloor)).toEqual([]);
       // A row whose measurement is gone reads as no number, not as a pass.
@@ -295,6 +324,12 @@ test(
         }
       })
     ).toEqual([{ lane: null, rule: "step-run" }]);
+    expect(
+      broken((copy) => {
+        const step = explorationStep(copy);
+        if (step !== undefined) step["timeout-minutes"] = Number(step["timeout-minutes"]) + 1;
+      })
+    ).toEqual([{ lane: "web", rule: "job" }]);
   },
   rowLimit()
 );
