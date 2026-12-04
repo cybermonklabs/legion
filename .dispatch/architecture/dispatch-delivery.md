@@ -69,3 +69,6 @@ Each pass counts every GitHub request it makes for a repository, by endpoint, re
 A pass whose check-token mint fails logs its line too, with the requests the mint made.
 It stores each published verdict in `merge_window_verdicts`.
 With no repository in `DISPATCH_MERGE_WINDOW_REPOS`, neither `WindowReconcile` nor `Evaluator` runs, so the window reads nothing from GitHub and posts no check run.
+
+The citation reader (`citedIssues`, through `githubIssuePath` and `citesGitHubIssue`) is held to the table that Dispatch's web app reads a GitHub address by: `TestSharedGitHubAddressTable` reads `testdata/github-addresses.json`, the JSON copy of `GITHUB_ADDRESSES` in `@legion/contracts`, and requires the reader to credit each issue row as that issue's address and to credit nothing for a pull-request row or a refused row.
+The reader reads citations in prose, so it credits forms that the web app's parser refuses, such as an issue path with no scheme; the table holds only whole addresses that both read alike.
