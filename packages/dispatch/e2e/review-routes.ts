@@ -19,12 +19,13 @@
  *  on the test's own page. The visual review runs in a container that carries no `psql` binary,
  *  and a bun unit test imports this module, so it imports only modules that reach no `./psql`,
  *  `./seed` or `./delivery-seed`: `@playwright/test` - its types and `expect`, which
- *  `waitForRouteSettled` and the states assert with - `./two-builds-routes`'s route paths, and the
- *  Inbox's locators of `./inbox-pane`, which reads `./settled` and `./reading-pane`. A state's
- *  writes to the server go through `ReviewWrites`, which `e2e/review-state-open.ts` implements,
- *  so no module that writes is imported here. */
+ *  `waitForRouteSettled` and the states assert with - `./two-builds-routes`'s route paths,
+ *  `./board-drag`'s mouse drag, and the Inbox's locators of `./inbox-pane`, which reads
+ *  `./settled` and `./reading-pane`. A state's writes to the server go through `ReviewWrites`,
+ *  which `e2e/review-state-open.ts` implements, so no module that writes is imported here. */
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
+import { mouseDrag } from "./board-drag";
 import { inboxList, inboxPane, inboxRow, paneScroller, selectedRow } from "./inbox-pane";
 import type { WalkRoutePath } from "./two-builds-routes";
 
@@ -492,6 +493,863 @@ const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
     opens: [],
   },
 ];
+/** The `MultiSelect` panel id a state opened on each page, read from the trigger's `aria-controls`
+ *  so the state's witness locates that exact portalled `AnchoredPanel` on `document.body`. */
+const openMultiSelectIds = new WeakMap<Page, string>();
+
+/** Opens a `MultiSelect` from `trigger` and remembers the panel id its `aria-controls` names. */
+async function openMultiSelect(page: Page, trigger: Locator): Promise<void> {
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await expect(trigger).toHaveAttribute("aria-controls", /.+/);
+  const panelId = (await trigger.getAttribute("aria-controls")) ?? "";
+  openMultiSelectIds.set(page, panelId);
+}
+
+/** The `MultiSelect` panel `openMultiSelect` opened on `page`. */
+function openedMultiSelectPanel(page: Page, stateName: string): Locator {
+  const panelId = openMultiSelectIds.get(page);
+  if (panelId === undefined) {
+    throw new Error(`${stateName}: no MultiSelect panel was opened on this page`);
+  }
+  return page.locator(`[id="${panelId}"]`);
+}
+
+/** The rail's Search button (`app.tsx`, `RailButton`), carrying `aria-haspopup="dialog"`. */
+function railSearchButton(page: Page): Locator {
+  return page
+    .getByTestId("app-shell")
+    .locator('aside button[aria-keyshortcuts="Control+K Meta+K"]');
+}
+
+/** The rail's New issue button (`app.tsx`, `RailButton`), carrying `aria-haspopup="dialog"`. */
+function railNewIssueButton(page: Page): Locator {
+  return page.getByTestId("app-shell").locator('aside button[aria-keyshortcuts="C"]');
+}
+
+/** The rail's Peek button beside Inbox (`Sidebar.tsx`), carrying `aria-haspopup="dialog"`. */
+function railPeekButton(page: Page): Locator {
+  return page
+    .getByRole("navigation", { name: "Navigation" })
+    .getByRole("button", { exact: true, name: "Peek at the inbox without leaving this page" });
+}
+
+/** The Inbox drawer (`InboxDrawer.tsx`). */
+function inboxDrawer(page: Page): Locator {
+  return page.getByTestId("inbox-drawer");
+}
+
+/** Opens the Inbox drawer from the rail's Peek button and waits for its rows to be drawn. */
+async function openInboxDrawer(page: Page): Promise<Locator> {
+  await pressTrigger(railPeekButton(page));
+  const drawer = inboxDrawer(page);
+  await expect(drawer).toBeVisible();
+  await expect(drawer.locator("[data-inbox-row]").first()).toBeVisible();
+  return drawer;
+}
+
+/** The band toggle `project-issues/drawer-band-folded` folded on each page, by exact name. */
+const foldedDrawerBands = new WeakMap<Page, string>();
+
+/** The folded band toggle in the Inbox drawer. */
+function foldedDrawerBandToggle(page: Page): Locator {
+  const name = foldedDrawerBands.get(page);
+  if (name === undefined) {
+    throw new Error("project-issues/drawer-band-folded: no band was folded on this page");
+  }
+  return inboxDrawer(page)
+    .getByTestId("inbox-list")
+    .getByRole("button", { exact: true, expanded: false, name });
+}
+
+/** The Filters trigger in `#project-issues-panel` (shared by List and Board control rows). */
+function projectFiltersButton(page: Page): Locator {
+  return page
+    .locator(
+      '#project-issues-panel [data-control="control-row"] button[data-control="panel-trigger"]'
+    )
+    .first();
+}
+
+/** The issues table's View trigger (`DisplayMenu.tsx`). */
+function issuesViewButton(page: Page): Locator {
+  return page.locator('#project-issues-panel button[data-control="display-menu"]');
+}
+
+/** Groups the issues table by `choice` via the View menu and closes the menu. */
+async function groupIssuesBy(page: Page, choice: string): Promise<void> {
+  await pressTrigger(issuesViewButton(page));
+  const menu = page.getByRole("dialog", { exact: true, name: "View" });
+  await expect(menu).toBeVisible();
+  await menu.getByRole("radio", { exact: true, name: choice }).check();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+}
+
+/** Selects `inWorkKey` (in progress, `workspace.ts`) and the first other visible row so the
+ *  selection bar opens with two selected issues. */
+async function selectTwoIssues(page: Page, inWorkKey: string): Promise<Locator> {
+  const table = page.locator("#project-issues-panel");
+  const inWorkRow = table.locator(`tr[data-issue-row="${inWorkKey}"]`);
+  await inWorkRow.getByRole("checkbox").check();
+  const otherRow = table.locator(`tr[data-issue-row]:not([data-issue-row="${inWorkKey}"])`).first();
+  await otherRow.getByRole("checkbox").check();
+  const bar = page.getByRole("toolbar", { exact: true, name: "Selected issues" });
+  await expect(bar).toBeVisible();
+  await expect(bar).toContainText("2 selected");
+  return bar;
+}
+
+/** The "Source epic" group row's "Epic actions ▾" trigger (`issues-table-rows.tsx`). */
+function sourceEpicActionsButton(page: Page): Locator {
+  return page
+    .locator("#project-issues-panel")
+    .getByRole("row")
+    .filter({ has: page.getByRole("button", { name: /Source epic/ }) })
+    .getByRole("button", { exact: true, name: "Epic actions ▾" });
+}
+
+/** Groups the issues table by Epic and opens "Source epic"'s Epic actions panel. */
+async function openSourceEpicActions(page: Page): Promise<Locator> {
+  await groupIssuesBy(page, "Epic");
+  const trigger = sourceEpicActionsButton(page);
+  await pressTrigger(trigger);
+  const panel = page.getByRole("dialog", { exact: true, name: "Epic actions ▾" });
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
+/** Switches `project-issues` to the Board view and waits for the board region. */
+async function openBoardView(page: Page): Promise<Locator> {
+  await page.getByRole("button", { exact: true, name: "Board" }).click();
+  const board = page.getByRole("region", { exact: true, name: "Project board" });
+  await expect(board).toBeVisible();
+  return board;
+}
+
+/** Opens the reference picker in `field` by focusing it and typing ` @`, leaving nothing
+ *  submitted. */
+async function openRefPickerByTyping(field: Locator): Promise<void> {
+  await expect(field).toBeVisible();
+  await field.focus();
+  await field.pressSequentially(" @");
+}
+
+/** The other three issues-table pages whose Filters and View dialogs are the same as
+ *  `project-issues`'s (W2, table 1). */
+const OTHER_ISSUES_TABLES: readonly string[] = [
+  "priorities-in-flight",
+  "priorities-backlog",
+  "priority",
+];
+
+/** The table pages that draw the same `Pager` component as `project-issues` (W2, table 1). */
+const OTHER_PAGED_TABLES: readonly string[] = [...OTHER_ISSUES_TABLES, "priorities"];
+
+/** The `project-issues` states: host of the shell's shared parts (`coversOn: "every-route"`),
+ *  host of the issues table's Filters, View and Pager, this page's own palette, shortcut list,
+ *  columns, grouping, selection, epic flows, board states and reference pickers (W2). */
+const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
+  // --- Shell (`coversOn: "every-route"`) ---
+  {
+    // The rail's "New issue c" button on every page (`app.tsx`, `RailButton`).
+    covers: ['[data-testid="app-shell"] aside button[aria-keyshortcuts="C"]'],
+    coversOn: "every-route",
+    name: "create-issue-open",
+    open: async (page) => {
+      await pressTrigger(railNewIssueButton(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Create issue" }),
+    opens: ["features/issue/CreateIssueDialog.tsx"],
+    trigger: railNewIssueButton,
+  },
+  {
+    // The rail's Peek button on every page that draws it (`Sidebar.tsx`; `inbox` draws none).
+    covers: [
+      'nav[aria-label="Navigation"] button[aria-label="Peek at the inbox without leaving this page"]',
+    ],
+    coversOn: "every-route",
+    name: "inbox-drawer-open",
+    open: async (page) => {
+      await openInboxDrawer(page);
+    },
+    opened: inboxDrawer,
+    opens: ["features/inbox/InboxDrawer.tsx"],
+    trigger: railPeekButton,
+  },
+  {
+    // The Filter disclosure inside the Inbox drawer (`InboxBar.tsx`).
+    covers: ['[data-testid="inbox-drawer"] button[data-inbox-filter]'],
+    coversOn: "every-route",
+    name: "drawer-filter-open",
+    open: async (page) => {
+      const drawer = await openInboxDrawer(page);
+      await drawer.locator("button[data-inbox-filter]").click();
+    },
+    opened: (page) => inboxDrawer(page).locator("[data-inbox-filter-fields]"),
+    opens: [],
+  },
+  {
+    covers: [
+      // Every filter MultiSelect in the drawer's Filter row (Type, Urgency, Priority, Project,
+      // State, Assignee) is the same `MultiSelect` component (`InboxBar.tsx`, `AssigneeFilter.tsx`).
+      '[data-testid="inbox-drawer"] [data-inbox-filter-fields] button[aria-haspopup="listbox"]',
+      // The search combobox inside any open `MultiSelect` panel (`MultiSelect.tsx`): rendered
+      // with `aria-expanded="true"` only while its listbox is already open, never a separate
+      // popup opener.
+      'input[role="combobox"][aria-autocomplete="list"][aria-expanded="true"]',
+    ],
+    coversOn: "every-route",
+    name: "drawer-filter-picker-open",
+    open: async (page) => {
+      const drawer = await openInboxDrawer(page);
+      await drawer.locator("button[data-inbox-filter]").click();
+      await openMultiSelect(
+        page,
+        drawer.locator('[data-inbox-filter-fields] button[aria-haspopup="listbox"]').first()
+      );
+    },
+    opened: (page) => openedMultiSelectPanel(page, "project-issues/drawer-filter-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
+    // The View menu trigger inside the Inbox drawer (`ViewMenu.tsx`).
+    covers: ['[data-testid="inbox-drawer"] button[data-inbox-view]'],
+    coversOn: "every-route",
+    name: "drawer-view-menu-open",
+    open: async (page) => {
+      const drawer = await openInboxDrawer(page);
+      await drawer.locator("button[data-inbox-view]").click();
+    },
+    opened: (page) => inboxDrawer(page).getByRole("menu", { exact: true, name: "View" }),
+    opens: ["features/inbox/ViewMenu.tsx"],
+  },
+  {
+    // Every band toggle inside the Inbox drawer is the same `DisclosureToggle` (`InboxGroups.tsx`).
+    covers: ['[data-testid="inbox-drawer"] [data-testid="inbox-list"] h2 button[aria-expanded]'],
+    coversOn: "every-route",
+    name: "drawer-band-folded",
+    open: async (page) => {
+      const drawer = await openInboxDrawer(page);
+      const list = drawer.getByTestId("inbox-list");
+      const toggle = list.locator('h2 button[aria-expanded="true"]').first();
+      await expect(toggle).toBeVisible();
+      const name = ((await toggle.textContent()) ?? "").trim();
+      foldedDrawerBands.set(page, name);
+      await list.getByRole("button", { exact: true, name }).press("Enter");
+    },
+    opened: foldedDrawerBandToggle,
+    opens: [],
+  },
+  {
+    // Every ask card's "Reaches N" toggle inside the Inbox drawer is `AskRecipients.tsx`.
+    covers: [
+      '[data-testid="inbox-drawer"] section[aria-label="Recipients"] > button[aria-expanded]',
+    ],
+    coversOn: "every-route",
+    name: "drawer-recipients-open",
+    open: async (page) => {
+      const drawer = await openInboxDrawer(page);
+      await drawer
+        .locator('section[aria-label="Recipients"] > button[aria-expanded]')
+        .first()
+        .click();
+    },
+    opened: (page) =>
+      inboxDrawer(page)
+        .locator('section[aria-label="Recipients"]:has(> button[aria-expanded="true"]) ul')
+        .first(),
+    opens: [],
+  },
+  {
+    // Every session ask card's asker toggle inside the Inbox drawer is `AskCard.tsx`'s
+    // `askerControl`.
+    covers: ['[data-testid="inbox-drawer"] [data-ask-card-row] button[aria-expanded]'],
+    coversOn: "every-route",
+    name: "drawer-askers-open",
+    open: async (page) => {
+      const drawer = await openInboxDrawer(page);
+      await drawer.locator("[data-ask-card-row] button[aria-expanded]").first().click();
+    },
+    opened: (page) =>
+      inboxDrawer(page)
+        .getByRole("button", { name: /^Copy session ID/ })
+        .first(),
+    opens: [],
+  },
+  {
+    // Every open ask card's "Decline to answer" trigger inside the Inbox drawer
+    // (`DeclineControl.tsx`), excluding the Recipients list's Unfollow / Unsubscribe triggers.
+    covers: [
+      '[data-testid="inbox-drawer"] article button[aria-haspopup="dialog"]:not(section[aria-label="Recipients"] *)',
+    ],
+    coversOn: "every-route",
+    name: "drawer-decline-open",
+    open: async (page) => {
+      const drawer = await openInboxDrawer(page);
+      await pressTrigger(
+        drawer.getByRole("button", { exact: true, name: "Decline to answer" }).first()
+      );
+    },
+    opened: (page) =>
+      inboxDrawer(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
+    opens: ["features/ask-body/DeclineControl.tsx"],
+    trigger: (page) =>
+      inboxDrawer(page).getByRole("button", { exact: true, name: "Decline to answer" }).first(),
+  },
+  {
+    // Every session follower's "Unfollow" trigger inside an ask card's Recipients list in the
+    // Inbox drawer (`AskRecipients.tsx`, `UnsubscribeDialog.tsx`).
+    covers: [
+      '[data-testid="inbox-drawer"] section[aria-label="Recipients"] ul[aria-label="Followers"] button[aria-haspopup="dialog"]',
+    ],
+    coversOn: "every-route",
+    name: "drawer-unfollow-open",
+    open: async (page) => {
+      const drawer = await openInboxDrawer(page);
+      const card = drawer.locator("[data-inbox-row]").filter({ hasText: ROTATION_QUESTION });
+      await expect(card).toBeVisible();
+      await card.locator('section[aria-label="Recipients"] > button[aria-expanded]').click();
+      await pressTrigger(
+        card
+          .getByRole("list", { exact: true, name: "Followers" })
+          .getByRole("button", { exact: true, name: "Unfollow" })
+          .first()
+      );
+    },
+    opened: (page) => inboxDrawer(page).getByRole("dialog", { exact: true, name: "Unfollow" }),
+    opens: ["features/issue/UnsubscribeDialog.tsx"],
+    trigger: (page) =>
+      inboxDrawer(page)
+        .locator("[data-inbox-row]")
+        .filter({ hasText: ROTATION_QUESTION })
+        .getByRole("list", { exact: true, name: "Followers" })
+        .getByRole("button", { exact: true, name: "Unfollow" })
+        .first(),
+  },
+  {
+    // The rail's pinned-agents disclosure on every page (`Sidebar.tsx`,
+    // `aria-controls="rail-pinned-agents"`).
+    covers: ['nav[aria-label="Navigation"] button[aria-controls="rail-pinned-agents"]'],
+    coversOn: "every-route",
+    name: "pinned-agents-folded",
+    open: async (page) => {
+      await page
+        .getByRole("navigation", { name: "Navigation" })
+        .getByRole("button", { exact: true, name: "Hide pinned agents" })
+        .click();
+    },
+    opened: (page) =>
+      page
+        .getByRole("navigation", { name: "Navigation" })
+        .getByRole("button", { exact: true, expanded: false, name: "Show pinned agents" }),
+    opens: [],
+  },
+  {
+    // The rail's Hide sidebar button and collapsed rail's Show sidebar button (`Sidebar.tsx`,
+    // `app.tsx`).
+    covers: ['button[aria-label="Hide sidebar"]', 'button[aria-label="Show sidebar"]'],
+    coversOn: "every-route",
+    name: "sidebar-hidden",
+    open: async (page) => {
+      await page.getByRole("button", { exact: true, name: "Hide sidebar" }).click();
+    },
+    opened: (page) => page.getByRole("button", { exact: true, name: "Show sidebar" }),
+    opens: [],
+  },
+  {
+    // The Search palette's Filter trigger on every page (`SearchPalette.tsx`, `PanelTrigger`).
+    covers: ['[role="dialog"][aria-label="Search"] button[data-control="panel-trigger"]'],
+    coversOn: "every-route",
+    name: "search-filter-open",
+    open: async (page) => {
+      await pressTrigger(railSearchButton(page));
+      const palette = page.getByRole("dialog", { exact: true, name: "Search" });
+      await expect(palette).toBeVisible();
+      await pressTrigger(palette.getByRole("button", { exact: true, name: "Filter" }));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Filter" }),
+    opens: ["components/PanelTrigger.tsx"],
+    trigger: (page) =>
+      page
+        .getByRole("dialog", { exact: true, name: "Search" })
+        .getByRole("button", { exact: true, name: "Filter" }),
+  },
+  {
+    // Both MultiSelect triggers inside the Search palette's Filter dialog (Project and Status,
+    // `SearchPalette.tsx`) are the same `MultiSelect` component.
+    covers: ['[role="dialog"][aria-label="Filter"] button[aria-haspopup="listbox"]'],
+    coversOn: "every-route",
+    name: "search-filter-picker-open",
+    open: async (page) => {
+      await pressTrigger(railSearchButton(page));
+      const palette = page.getByRole("dialog", { exact: true, name: "Search" });
+      await expect(palette).toBeVisible();
+      await pressTrigger(palette.getByRole("button", { exact: true, name: "Filter" }));
+      const filterDialog = page.getByRole("dialog", { exact: true, name: "Filter" });
+      await expect(filterDialog).toBeVisible();
+      await openMultiSelect(page, filterDialog.locator('button[aria-haspopup="listbox"]').first());
+    },
+    opened: (page) => openedMultiSelectPanel(page, "project-issues/search-filter-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
+    covers: {
+      none: "Opened by a window focus event after the builds endpoint reports another live build; no element of the page is pressed.",
+    },
+    coversOn: "every-route",
+    name: "update-notice-shown",
+    open: async (page, { writes }) => {
+      await writes.anotherBuildLive(page);
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    },
+    opened: (page) => page.getByRole("status", { name: "A new version is available" }),
+    opens: [],
+  },
+
+  // --- Reference pickers in the shell (`coversOn: "every-route"`) ---
+  {
+    // Every open ask card's "Your answer" field inside the Inbox drawer (`AskBody.tsx`,
+    // `MentionField.tsx`).
+    covers: [
+      '[data-testid="inbox-drawer"] textarea[aria-label="Your answer"][data-picker-field~="references"]',
+    ],
+    coversOn: "every-route",
+    focusInWitness: true,
+    name: "drawer-answer-ref-picker-open",
+    open: async (page) => {
+      const drawer = await openInboxDrawer(page);
+      await openRefPickerByTyping(
+        drawer
+          .locator('textarea[aria-label="Your answer"][data-picker-field~="references"]')
+          .first()
+      );
+    },
+    opened: (page) =>
+      page.locator(
+        'html:has([role="listbox"][aria-label="References"]) [data-testid="inbox-drawer"] textarea[aria-label="Your answer"][data-picker-field~="references"]:focus'
+      ),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+  {
+    // The decline dialog's "Note (optional)" field inside the Inbox drawer (`DeclineControl.tsx`,
+    // `MentionField.tsx`).
+    covers: [
+      '[data-testid="inbox-drawer"] [role="dialog"][aria-label="Decline to answer"] textarea[data-picker-field~="references"]',
+    ],
+    coversOn: "every-route",
+    focusInWitness: true,
+    name: "drawer-decline-ref-picker-open",
+    open: async (page) => {
+      const drawer = await openInboxDrawer(page);
+      await pressTrigger(
+        drawer.getByRole("button", { exact: true, name: "Decline to answer" }).first()
+      );
+      const dialog = drawer.getByRole("dialog", { exact: true, name: "Decline to answer" });
+      await expect(dialog).toBeVisible();
+      await openRefPickerByTyping(dialog.locator('textarea[data-picker-field~="references"]'));
+    },
+    opened: (page) =>
+      page.locator(
+        'html:has([role="listbox"][aria-label="References"]) [data-testid="inbox-drawer"] [role="dialog"][aria-label="Decline to answer"] textarea[data-picker-field~="references"]:focus'
+      ),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+  {
+    // The Reply field on every thread card inside the Inbox drawer (`ThreadRowCard.tsx`,
+    // `ThreadBody.tsx`, `MentionComposer.tsx`).
+    covers: [
+      '[data-testid="inbox-drawer"] [data-inbox-thread-card] textarea[data-picker-field~="references"]',
+    ],
+    coversOn: "every-route",
+    focusInWitness: true,
+    name: "drawer-thread-reply-ref-picker-open",
+    open: async (page) => {
+      const drawer = await openInboxDrawer(page);
+      await openRefPickerByTyping(
+        drawer.locator('[data-inbox-thread-card] textarea[data-picker-field~="references"]').first()
+      );
+    },
+    opened: (page) =>
+      page.locator(
+        'html:has([role="listbox"][aria-label="References"]) [data-testid="inbox-drawer"] [data-inbox-thread-card] textarea[data-picker-field~="references"]:focus'
+      ),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+  {
+    // The Create issue dialog's "Spec (optional)" field (`CreateIssueDialog.tsx`,
+    // `MentionField.tsx`).
+    covers: [
+      '[role="dialog"][aria-label="Create issue"] textarea[data-picker-field~="references"]',
+    ],
+    coversOn: "every-route",
+    focusInWitness: true,
+    name: "create-issue-ref-picker-open",
+    open: async (page) => {
+      await pressTrigger(railNewIssueButton(page));
+      const dialog = page.getByRole("dialog", { exact: true, name: "Create issue" });
+      await expect(dialog).toBeVisible();
+      await openRefPickerByTyping(dialog.locator('textarea[data-picker-field~="references"]'));
+    },
+    opened: (page) =>
+      page.locator(
+        'html:has([role="listbox"][aria-label="References"]) [role="dialog"][aria-label="Create issue"] textarea[data-picker-field~="references"]:focus'
+      ),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+
+  // --- Palette and shortcut list as `project-issues` draws them (W2, table 2) ---
+  {
+    covers: [
+      // The rail's Search button on `project-issues` (`app.tsx`, `RailButton`).
+      '[data-testid="app-shell"] aside button[aria-keyshortcuts="Control+K Meta+K"]',
+      // The Search palette's own combobox input (`SearchPalette.tsx`), expanded while the palette
+      // shows rows rather than opening a second popup.
+      '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
+    ],
+    name: "search-open",
+    open: async (page) => {
+      await pressTrigger(railSearchButton(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
+    opens: ["features/search/SearchPalette.tsx"],
+    trigger: railSearchButton,
+  },
+  {
+    covers: {
+      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
+    },
+    name: "shortcuts-open",
+    open: async (page) => {
+      await page.keyboard.press("?");
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Keyboard shortcuts" }),
+    opens: ["features/shell/ShortcutHelp.tsx"],
+  },
+
+  // --- Shared issues table controls (W2, table 1) ---
+  {
+    // The issues table's "Filters · N" trigger (`issues-table-page.tsx`, `PanelTrigger`).
+    covers: [
+      '[data-table-frame] [data-control="control-row"] button[data-control="panel-trigger"]',
+    ],
+    coversOn: OTHER_ISSUES_TABLES,
+    name: "filters-open",
+    open: async (page) => {
+      await pressTrigger(projectFiltersButton(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Filters" }),
+    opens: ["components/PanelTrigger.tsx"],
+    trigger: projectFiltersButton,
+  },
+  {
+    // The issues table's "View" trigger (`DisplayMenu.tsx`, `PanelTrigger`).
+    covers: ['[data-table-frame] button[data-control="display-menu"]'],
+    coversOn: OTHER_ISSUES_TABLES,
+    name: "view-open",
+    open: async (page) => {
+      await pressTrigger(issuesViewButton(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "View" }),
+    opens: ["components/PanelTrigger.tsx"],
+    trigger: issuesViewButton,
+  },
+  {
+    // The pager's "N per page" single-choice `MultiSelect` (`Pager.tsx`).
+    covers: ['[data-control="pager"] button[aria-haspopup="listbox"]'],
+    coversOn: OTHER_PAGED_TABLES,
+    name: "page-size-open",
+    open: async (page) => {
+      await openMultiSelect(
+        page,
+        page.locator('#project-issues-panel [data-control="pager"] button[aria-haspopup="listbox"]')
+      );
+    },
+    opened: (page) => openedMultiSelectPanel(page, "project-issues/page-size-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+
+  // --- `project-issues`'s own columns (W2, table 2) ---
+  {
+    // The table's "Columns" trigger (`ColumnsMenu.tsx`, `PanelTrigger`).
+    covers: ['#project-issues-panel button[data-control="columns-menu"]'],
+    name: "columns-open",
+    open: async (page) => {
+      await pressTrigger(page.locator('#project-issues-panel button[data-control="columns-menu"]'));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Columns" }),
+    opens: ["components/PanelTrigger.tsx"],
+    trigger: (page) => page.locator('#project-issues-panel button[data-control="columns-menu"]'),
+  },
+  {
+    // Every text-column filter funnel in `project-issues` (Key, Title) is the same `PanelTrigger`
+    // (`ColumnFilter.tsx`).
+    covers: ['#project-issues-panel button[data-control="column-filter"][aria-haspopup="dialog"]'],
+    name: "column-filter-dialog-open",
+    open: async (page) => {
+      await pressTrigger(
+        page
+          .locator(
+            '#project-issues-panel button[data-control="column-filter"][aria-haspopup="dialog"]'
+          )
+          .first()
+      );
+    },
+    opened: (page) => page.getByRole("dialog", { name: /^Filter / }),
+    opens: ["components/PanelTrigger.tsx"],
+    trigger: (page) =>
+      page
+        .locator(
+          '#project-issues-panel button[data-control="column-filter"][aria-haspopup="dialog"]'
+        )
+        .first(),
+  },
+  {
+    // Every multi-select column filter funnel in `project-issues` (Priority, Queue, Status, Epic,
+    // Assignee, Created by, Labels, Claimed by, Open asks, Created) is the same `MultiSelect`
+    // (`ColumnFilter.tsx`).
+    covers: ['#project-issues-panel button[data-control="column-filter"][aria-haspopup="listbox"]'],
+    name: "column-filter-listbox-open",
+    open: async (page) => {
+      await openMultiSelect(
+        page,
+        page
+          .locator(
+            '#project-issues-panel button[data-control="column-filter"][aria-haspopup="listbox"]'
+          )
+          .first()
+      );
+    },
+    opened: (page) => openedMultiSelectPanel(page, "project-issues/column-filter-listbox-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+
+  // --- `project-issues`'s own grouping, selection, epic and board states ---
+  {
+    // Every group row toggle in the table is `DataTableGroupRow` (`DataTable.tsx`).
+    covers: [
+      '#project-issues-panel [data-control="data-table"] tr[data-index] td button[aria-expanded]',
+    ],
+    name: "group-row-folded",
+    open: async (page) => {
+      await groupIssuesBy(page, "Status");
+      const toggle = page
+        .locator(
+          '#project-issues-panel [data-control="data-table"] tr[data-index] td button[aria-expanded="true"]'
+        )
+        .first();
+      await expect(toggle).toBeVisible();
+      await toggle.click();
+    },
+    opened: (page) =>
+      page
+        .locator(
+          '#project-issues-panel [data-control="data-table"] tr[data-index] td button[aria-expanded="false"]'
+        )
+        .first(),
+    opens: [],
+  },
+  {
+    covers: {
+      none: "Opened by ticking two row checkboxes (`IssuesTable.tsx`), which press no opener element.",
+    },
+    name: "rows-selected",
+    open: async (page, { seed }) => {
+      await selectTwoIssues(page, seed.issue);
+    },
+    opened: (page) =>
+      page
+        .getByRole("toolbar", { exact: true, name: "Selected issues" })
+        .filter({ hasText: "2 selected" }),
+    opens: [],
+  },
+  {
+    // The selection bar's "Move to epic" single-choice `MultiSelect` (`issues-table-page.tsx`).
+    covers: ['[data-control="selection-bar"] button[aria-haspopup="listbox"]'],
+    name: "epic-picker-open",
+    open: async (page, { seed }) => {
+      const bar = await selectTwoIssues(page, seed.issue);
+      await openMultiSelect(page, bar.locator('button[aria-haspopup="listbox"]'));
+    },
+    opened: (page) => openedMultiSelectPanel(page, "project-issues/epic-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
+    covers: [
+      // The selection bar's "Move" trigger, immediately after "Move to epic"
+      // (`issues-table-page.tsx`).
+      '[data-control="selection-bar"] button[aria-haspopup="listbox"] + button[aria-haspopup="dialog"]',
+      // The selection bar's "Start next" trigger (`issues-table-page.tsx`): same `ConfirmDialog`
+      // mount in `IssuesTable.tsx`.
+      '[data-control="selection-bar"] > div > button[aria-haspopup="dialog"]',
+      // The create call's "Create epic" submit inside `EpicNameDialog` (`IssuesTable.tsx`): same
+      // `ConfirmDialog` mount when a selected issue is in work.
+      'form[role="dialog"][aria-label="Name the new epic"] button[type="submit"][aria-haspopup="dialog"]',
+      // The interrupted-action "Finish" and duplicate-epic "Create anyway" triggers
+      // (`IssuesTable.tsx`): same `ConfirmDialog` mount.
+      'section[aria-label="Interrupted table action"] button[aria-haspopup="dialog"]',
+      '#project-issues-panel [role="alert"] button[aria-haspopup="dialog"]',
+    ],
+    name: "move-to-epic-open",
+    open: async (page, { seed }) => {
+      const bar = await selectTwoIssues(page, seed.issue);
+      await openMultiSelect(page, bar.locator('button[aria-haspopup="listbox"]'));
+      await page.getByRole("option", { exact: true, name: "Target epic" }).click();
+      await pressTrigger(bar.getByRole("button", { exact: true, name: "Move" }));
+    },
+    opened: (page) => page.getByRole("dialog", { name: /^Move [A-Z]+-\d+ into work too\?$/ }),
+    opens: ["features/project/ConfirmDialog.tsx"],
+    prepare: (writes, seed) => writes.epics(seed),
+    trigger: (page) =>
+      page
+        .getByRole("toolbar", { exact: true, name: "Selected issues" })
+        .getByRole("button", { exact: true, name: "Move" }),
+  },
+  {
+    // The selection bar's "New epic from these" trigger, right after "Take out of epic"
+    // (`issues-table-page.tsx`).
+    covers: [
+      '[data-control="selection-bar"] span > button:not([aria-haspopup]) + button[aria-haspopup="dialog"]',
+    ],
+    name: "new-epic-open",
+    open: async (page, { seed }) => {
+      const bar = await selectTwoIssues(page, seed.issue);
+      await pressTrigger(bar.getByRole("button", { exact: true, name: "New epic from these" }));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Name the new epic" }),
+    opens: ["features/project/EpicNameDialog.tsx"],
+    trigger: (page) =>
+      page
+        .getByRole("toolbar", { exact: true, name: "Selected issues" })
+        .getByRole("button", { exact: true, name: "New epic from these" }),
+  },
+  {
+    // Every epic group row's "Epic actions ▾" trigger (`issues-table-rows.tsx`, `PanelTrigger`).
+    covers: [
+      '#project-issues-panel [data-control="data-table"] tr[data-index] td button[data-control="panel-trigger"]',
+    ],
+    name: "epic-actions-open",
+    open: async (page) => {
+      await openSourceEpicActions(page);
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Epic actions ▾" }),
+    opens: ["components/PanelTrigger.tsx"],
+    prepare: (writes, seed) => writes.epics(seed),
+    trigger: sourceEpicActionsButton,
+  },
+  {
+    // The "Merge into another epic" `MultiSelect` inside the Epic actions panel
+    // (`issues-table-rows.tsx`).
+    covers: ['[role="dialog"][aria-label="Epic actions ▾"] button[aria-haspopup="listbox"]'],
+    name: "merge-target-picker-open",
+    open: async (page) => {
+      const panel = await openSourceEpicActions(page);
+      await openMultiSelect(page, panel.locator('button[aria-haspopup="listbox"]'));
+    },
+    opened: (page) => openedMultiSelectPanel(page, "project-issues/merge-target-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
+    prepare: (writes, seed) => writes.epics(seed),
+  },
+  {
+    // The "Rename" button inside the Epic actions panel (`issues-table-rows.tsx`, first dialog
+    // button in that panel).
+    covers: [
+      '[role="dialog"][aria-label="Epic actions ▾"] > .contents > button[aria-haspopup="dialog"]:first-of-type',
+    ],
+    name: "rename-epic-open",
+    open: async (page) => {
+      const panel = await openSourceEpicActions(page);
+      await pressTrigger(panel.getByRole("button", { exact: true, name: "Rename" }));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Rename the epic" }),
+    opens: ["features/project/EpicNameDialog.tsx"],
+    prepare: (writes, seed) => writes.epics(seed),
+    trigger: (page) =>
+      page
+        .getByRole("dialog", { exact: true, name: "Epic actions ▾" })
+        .getByRole("button", { exact: true, name: "Rename" }),
+  },
+  {
+    // The "Merge…" button inside the Epic actions panel (`issues-table-rows.tsx`, last dialog
+    // button in that panel).
+    covers: [
+      '[role="dialog"][aria-label="Epic actions ▾"] > .contents > button[aria-haspopup="dialog"]:last-of-type',
+    ],
+    name: "merge-epic-confirm-open",
+    open: async (page) => {
+      const panel = await openSourceEpicActions(page);
+      await openMultiSelect(page, panel.locator('button[aria-haspopup="listbox"]'));
+      await page.getByRole("option", { exact: true, name: "Target epic" }).click();
+      await pressTrigger(panel.getByRole("button", { exact: true, name: "Merge…" }));
+    },
+    opened: (page) =>
+      page.getByRole("dialog", {
+        name: /^(?:Merge this epic\?|Move [A-Z]+-\d+ into work too\?)$/,
+      }),
+    opens: ["features/project/ConfirmDialog.tsx"],
+    prepare: (writes, seed) => writes.epics(seed),
+    trigger: (page) =>
+      page
+        .getByRole("dialog", { exact: true, name: "Epic actions ▾" })
+        .getByRole("button", { exact: true, name: "Merge…" }),
+  },
+  {
+    covers: {
+      none: "Opened by pressing the List/Board toggle (`aria-pressed`, `ProjectPage.tsx`), which is not an opener element.",
+    },
+    name: "board-view",
+    open: async (page) => {
+      await openBoardView(page);
+    },
+    opened: (page) => page.getByRole("region", { exact: true, name: "Project board" }),
+    opens: [],
+  },
+  {
+    // The board's "Filters · N" trigger (`IssueBoard.tsx`, `PanelTrigger`).
+    covers: [
+      '#project-issues-panel > [data-control="control-row"] button[data-control="panel-trigger"]',
+    ],
+    name: "board-filters-open",
+    open: async (page) => {
+      await openBoardView(page);
+      await pressTrigger(projectFiltersButton(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Filters" }),
+    opens: ["components/PanelTrigger.tsx"],
+    trigger: projectFiltersButton,
+  },
+  {
+    // The "Labels" `MultiSelect` inside the board's Filters panel (`IssueBoard.tsx`).
+    covers: ['[role="dialog"][aria-label="Filters"] button[aria-haspopup="listbox"]'],
+    name: "board-labels-picker-open",
+    open: async (page) => {
+      await openBoardView(page);
+      await pressTrigger(projectFiltersButton(page));
+      const panel = page.getByRole("dialog", { exact: true, name: "Filters" });
+      await expect(panel).toBeVisible();
+      await openMultiSelect(page, panel.locator('button[aria-haspopup="listbox"]'));
+    },
+    opened: (page) => openedMultiSelectPanel(page, "project-issues/board-labels-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
+    covers: {
+      none: "Opened by dragging a parent card to Done (`IssueBoard.tsx`), which presses no opener element.",
+    },
+    name: "board-parent-status-open",
+    open: async (page, { seed }) => {
+      await openBoardView(page);
+      const inProgress = page.getByRole("region", { exact: true, name: "In progress" });
+      const parentCard = inProgress.getByRole("article", {
+        name: `${seed.issue} Local testing workflow for Dispatch`,
+      });
+      await mouseDrag(page, parentCard, page.getByRole("region", { name: "Done (collapsed)" }));
+    },
+    opened: (page) => page.getByRole("dialog", { name: /^Move [A-Z]+-\d+ to Done\?$/ }),
+    opens: ["features/issue/parent-status/ParentStatusDialog.tsx"],
+  },
+];
 
 /** Which entries' states stand for the shared parts a page with no opener of its own draws: the
  *  shell, the generic palette and the generic shortcut list (W2, "Where each shared part's
@@ -890,7 +1748,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     path: (seed) => `/projects/${seed.project}/issues`,
     pattern: "/projects/:key/issues",
     ready: (page) => [page.locator("#project-issues-panel tr[data-issue-row]").first()],
-    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
+    states: projectIssuesStates,
   },
   {
     kind: "reviewed",
