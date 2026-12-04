@@ -273,9 +273,6 @@ func (s *Set) nestProblems() []Problem {
 // whatever it holds, as the inventory does; without, it reads no test file and refuses a directory
 // only where it holds a non-test .go file, as OrderProblems does.
 func (s *Set) treeProblems(tests bool) []Problem {
-	if s.repo == nil {
-		return nil
-	}
 	ignore, err := readIgnoreLines(s.repo)
 	if err != nil {
 		return []Problem{{EnvoyTree + "/go.mod", fmt.Sprintf("%s/go.mod: %v", EnvoyTree, err)}}

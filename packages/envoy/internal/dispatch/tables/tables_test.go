@@ -28,7 +28,7 @@ func TestTheMostSpecificClaimWins(t *testing.T) {
 	putNote(repo, "alpha-child", "dispatch-alpha")
 	putNote(repo, "alpha-grandchild", "alpha-child", "distant")
 	putNote(repo, "dispatch-beta", "dispatch-server", "code/deep", "code/glob*.go", literal, brackets, "code/cistore/read.go")
-	for _, name := range []string{literal, brackets, "distant/pkg/main.go", "code/deep/main.go", "code/graphstore/io.go", "code/cistore/read.go", "code/cistore/write.go", "code/route_kx.go", "code/globbed.go"} {
+	for _, name := range []string{literal, brackets, "distant/pkg/main.go", "code/deep/main.go", "code/cistore/read.go", "code/cistore/write.go", "code/route_kx.go", "code/globbed.go"} {
 		repo[name] = &fstest.MapFile{}
 	}
 	set, err := ReadModules(repo)

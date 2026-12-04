@@ -12,10 +12,12 @@
 # build of cmd/dispatch-modules, and for what golangci-lint loads, a build of the packages of
 # lint-packages.txt without their tests, which run.tests false leaves out, nothing run. The gate
 # reads every input of the step's commands that can change a refusal: the configuration, the pin
-# file, the module notes, the list, cmd/dispatch-modules with its baseline, internal/dispatch/tables
-# (the module reader that dispatch-modules' check and prove use), the mode script,
+# file, the module notes, the list, cmd/dispatch-modules with its baseline, the mode script,
 # fetch-depth-if-shallow.sh, which the mode script runs, and every non-test Go file, so a change to
-# any selects it. It reads no move map under tools/moves/registry: a map changes no refusal, and the
+# any selects it. The build Run of cmd/dispatch-modules reads the files beside the source of each
+# package it builds, so it reads internal/dispatch/tables, the module reader that check and prove
+# use; a read of that directory's tree would add only its tests and their testdata, no input of the
+# step. It reads no move map under tools/moves/registry: a map changes no refusal, and the
 # mode script reads it only to choose check over check --exact for a change to an output, which this
 # gate reads, while a move's Go files are reads of `**/*.go`
 # (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages).
@@ -43,7 +45,6 @@ GATE = gate("go_notices", "lint", step=NOTICES_STEP, runs=go_notices_runs() + [
     (".dispatch/architecture/**", f"{at('lint', BOUNDARY_STEP)}: dispatch-modules' check and prove read the module notes"),
     (f"{ENVOY}/{BOUNDARY_PACKAGE_FILE}", f"{at('lint', BOUNDARY_STEP)}: dispatch-modules' check holds it to the notes and its patterns print the lint's packages"),
     (f"{ENVOY}/cmd/dispatch-modules/**", f"{at('lint', BOUNDARY_STEP)} runs dispatch-modules, and its check and prove read baseline.txt"),
-    (f"{ENVOY}/internal/dispatch/tables/**", f"{at('lint', BOUNDARY_STEP)}: dispatch-modules' check and prove read the notes, the source tree and the list through this module reader"),
     (DISPATCH_MODULES_MODE, f"{at('lint', BOUNDARY_STEP)} runs it first to choose check or check --exact"),
     (f"{SCRIPTS}/fetch-depth-if-shallow.sh", f"{DISPATCH_MODULES_MODE} runs it to fetch the first parent"),
 ))

@@ -81,14 +81,6 @@ func readArchitectureNotes(repo fs.FS) (notes.Model, error) {
 	return model, nil
 }
 
-func (s *Set) readModules(repo fs.FS) error {
-	model, err := readArchitectureNotes(repo)
-	if err != nil {
-		return err
-	}
-	return s.setModules(repo, model)
-}
-
 // setModules reads the modules and their claims. It returns every claim conflict and unreadable
 // claim, each named with its notes, and keeps every other claim, so a reader of the set can name
 // every other problem too.

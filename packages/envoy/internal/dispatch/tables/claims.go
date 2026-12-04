@@ -31,11 +31,15 @@ type ModuleClaim struct {
 	Kind ClaimKind
 }
 
-// ReadModules reads the module notes of the repository and their claims. It
-// fails, naming each, on a note it cannot read and on two notes that claim one path.
+// ReadModules reads the module notes of the repository and their claims. It fails, naming each, on
+// a note it cannot read and on two notes that claim one path.
 func ReadModules(repo fs.FS) (*Set, error) {
+	model, err := readArchitectureNotes(repo)
+	if err != nil {
+		return nil, err
+	}
 	set := &Set{}
-	if err := set.readModules(repo); err != nil {
+	if err := set.setModules(repo, model); err != nil {
 		return nil, err
 	}
 	return set, nil

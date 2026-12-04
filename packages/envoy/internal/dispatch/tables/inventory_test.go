@@ -468,7 +468,7 @@ func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
 		notWalked []string // Packages walks none
 		exact     bool     // the inventory and OrderProblems name nothing else
 	}{
-		{name: "the fixture alone", exact: true, walked: []string{D + "/asks", EnvoyTree + "/sqlcheck"}},
+		{name: "the fixture alone", exact: true, walked: []string{D + "/asks", EnvoyTree + "/zzclaimed"}},
 		{name: "a package with no claim", files: map[string]string{D + "/zzorphan/orphan.go": "package zzorphan\n"},
 			inventory: []named{{D + "/zzorphan", "no Dispatch module claim"}}, exact: true},
 		{name: "a package whose one file a build constraint excludes", files: map[string]string{D + "/zzbuilt/built.go": "//go:build ignore\n\npackage zzbuilt\n"},
@@ -517,8 +517,8 @@ func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
 			},
 			inventory: []named{{D + "/asks/_part_test.go", `starts with "_"`}, {D + "/asks/.part_test.go", `starts with "."`}, {D + "/asks/zzcgo_test.go", `imports "C"`}, {D + "/asks/part_windows_s390x_test.go", "windows/s390x"}},
 			notOrder:  []string{D + "/asks/_part_test.go", D + "/asks/.part_test.go", D + "/asks/zzcgo_test.go", D + "/asks/part_windows_s390x_test.go"}},
-		{name: "a package under a claimed directory outside the fixed roots", files: map[string]string{EnvoyTree + "/sqlcheck/sub/sub.go": "package sub\n"},
-			walked: []string{EnvoyTree + "/sqlcheck/sub"}, exact: true},
+		{name: "a package under a claimed directory outside the fixed roots", files: map[string]string{EnvoyTree + "/zzclaimed/sub/sub.go": "package sub\n"},
+			walked: []string{EnvoyTree + "/zzclaimed/sub"}, exact: true},
 		{name: "a directory under a fixed root with a go.mod of its own",
 			files:     map[string]string{D + "/zznested/go.mod": "module example.com/nested\n\ngo 1.26\n", D + "/zznested/nested.go": "package nested\n"},
 			notWalked: []string{D + "/zznested"}, exact: true},
@@ -614,11 +614,11 @@ func inventoryFixture() map[string]string {
 		ArchitectureDir + "/dispatch-server.md":        serverNote(EnvoyTree + "/internal/pglisten"),
 		ArchitectureDir + "/dispatch-lib.md":           noteText("dispatch-server", nil, WireRoot),
 		ArchitectureDir + "/dispatch-asks.md":          noteText("dispatch-server", nil, dispatchDir+"/asks"),
-		ArchitectureDir + "/dispatch-platform.md":      noteText("dispatch-server", nil, EnvoyTree+"/sqlcheck"),
+		ArchitectureDir + "/dispatch-platform.md":      noteText("dispatch-server", nil, EnvoyTree+"/zzclaimed"),
 		ArchitectureDir + "/dispatch-deploys.md":       noteText("dispatch-server", nil, EnvoyTree+"/internal/cistore/reader.go"),
 		EnvoyTree + "/go.mod":                          "module example.com/fixture\n\ngo 1.26\n",
 		dispatchDir + "/asks/asks.go":                  "package asks\n",
-		EnvoyTree + "/sqlcheck/sqlcheck.go":            "package sqlcheck\n",
+		EnvoyTree + "/zzclaimed/zzclaimed.go":          "package zzclaimed\n",
 		EnvoyTree + "/internal/pglisten/p.go":          "package pglisten\n",
 		EnvoyTree + "/internal/cistore/reader.go":      "package cistore\n",
 		EnvoyTree + "/internal/cistore/cistore.go":     "package cistore\n",
