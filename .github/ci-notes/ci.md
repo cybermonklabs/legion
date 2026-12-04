@@ -318,9 +318,8 @@ tests read outside the daemon: the contracts fixtures `packages/daemon/internal/
 `packages/daemon/internal/api/state_golden_test.go#golden`,
 `packages/daemon/internal/intake/intake_test.go#TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer` and `packages/daemon/internal/intake/intake_test.go#TestAWorkflowRunEnvelopeIsNoFact`
 read, the agents `packages/daemon/internal/prompts/roles_test.go#TestEveryTaskAgentARolePromptDispatchesIsShipped`
-stats, the GitHub App helper
-`packages/daemon/internal/api/real_github_test.go#runGitHubAppsLib` sources, and the examples and
-docs its tests hold to the code (`packages/daemon/cmd/legion/config_example_test.go#stageShippedExample`,
+stats, and the examples and docs its tests hold to the code
+(`packages/daemon/cmd/legion/config_example_test.go#stageShippedExample`,
 `packages/daemon/internal/config/controller_test.go#TestLoadControllerReadsTheShippedExample`,
 `packages/daemon/internal/config/kubernetes_test.go#operatorRoutePod`).
 It also names the forced-order steps' script, packages/envoy/scripts/forced-order.sh,

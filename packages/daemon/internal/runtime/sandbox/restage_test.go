@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -1081,20 +1082,43 @@ func TestAClaimMidLaunchWithAStaleStreamIsReported(t *testing.T) {
 	}
 }
 
-// Recording a generation's addresses costs one API write per role start: a role started in a
-// running issue pod sends the Sandbox one patch, of that role's annotation alone, and nothing else.
-func TestARoleStartedInARunningPodWritesOnlyItsAddressRecord(t *testing.T) {
+// A first start in a running pod patches only its address record on the Sandbox and adds its
+// launch record to the slot's Secret. A later start of the same role writes only the patch.
+// When the credential is current, both launches leave the Secret's data unchanged.
+func TestAFirstStartWritesItsAddressAndLaunchRecordsAndALaterStartWritesOnlyItsAddress(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	g.spawn(rootSpec(t))
+	slot := roleSecretName(SandboxName(workerToken), claim.RoleTester)
+	before := g.secret(slot).DeepCopy()
 	g.clearActions()
-	g.spawn(workerSpec(t))
+	spec := workerSpec(t)
+	g.spawn(spec)
 	writes := g.writes()
-	if len(writes) != 1 || writes[0].verb != "patch" || writes[0].resource != "sandboxes" || writes[0].name != SandboxName(workerToken) {
-		t.Fatalf("a start in a running pod wrote %v, want one patch of its Sandbox", writes)
+	if len(writes) != 2 || writes[0].verb != "patch" || writes[0].resource != "sandboxes" || writes[0].name != SandboxName(workerToken) ||
+		writes[1].verb != "update" || writes[1].resource != "secrets" || writes[1].name != slot {
+		t.Fatalf("a first start wrote %v, want one Sandbox patch and one slot Secret update", writes)
 	}
 	if body := writes[0].patch; !strings.Contains(body, addressesAnnotation(claim.RoleTester)) || strings.Contains(body, addressesAnnotation(claim.RoleArchitect)) {
 		t.Errorf("the patch %s is not the tester's record alone", body)
 	}
-	t.Logf("one role start: %d write, %d bytes of patch body", len(writes), len(writes[0].patch))
+	after := g.secret(slot).DeepCopy()
+	if want := launchedRecord(spec.Generation, claim.RoleTester); !maps.EqualFunc(after.Data, before.Data, slices.Equal) || after.Annotations[launchedRoleAnnotation] != want {
+		t.Errorf("launch annotation = %q, want %q and unchanged Secret data", after.Annotations[launchedRoleAnnotation], want)
+	}
+	delete(after.Annotations, launchedRoleAnnotation)
+	delete(before.Annotations, launchedRoleAnnotation)
+	if !maps.Equal(after.Annotations, before.Annotations) {
+		t.Errorf("other annotations = %v, want %v", after.Annotations, before.Annotations)
+	}
+	first := writes
+	g.clearActions()
+	spec.Generation++
+	g.spawn(spec)
+	writes = g.writes()
+	if len(writes) != 1 || writes[0].verb != "patch" || writes[0].resource != "sandboxes" || writes[0].name != SandboxName(workerToken) {
+		t.Fatalf("a later start wrote %v, want only its Sandbox patch", writes)
+	}
+	t.Logf("first start: %d writes (address patch of %d bytes and slot launch record); later start: %d write (address patch of %d bytes)",
+		len(first), len(first[0].patch), len(writes), len(writes[0].patch))
 }

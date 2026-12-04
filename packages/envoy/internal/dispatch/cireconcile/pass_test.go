@@ -133,9 +133,9 @@ func (r *readRecorder) take() []recordedRead {
 // Beside a listener that marks records (besideAListenerThatMarksRecords), an open head an event
 // moved, which no webhook reached, is read once its grace has run out and settles: the pass finds
 // no record in the CI bucket, reads GitHub's own listings of the head, and records the completed
-// run and the completed suite. No webhook writes that record, so the head is left unread for a
-// read after a wait, and the pass after it, inside the wait, holds it and reads nothing. The
-// control is a pass that forgets the wait, which reads the head again at once.
+// runs and the completed Actions suite, but not another App's suite. No webhook writes that record,
+// so the head is left unread for a read after a wait, and the pass after it, inside the wait, holds
+// it and reads nothing. The control is a pass that forgets the wait, which reads the head again at once.
 func TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -146,7 +146,8 @@ func TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles(t *testing.T) {
 		checkRun(2, "pr-title", "completed", "success", otherApp, "2026-11-05T03:01:10Z"),
 	)
 	h.github.setCheckSuites(gitHubRepository, headSHA,
-		checkSuite(900, "completed", "failure", otherApp, "2026-11-05T03:01:20Z"),
+		checkSuite(900, "completed", "failure", githubActionsApp, "2026-11-05T03:01:20Z"),
+		checkSuite(901, "completed", "success", otherApp, "2026-11-05T03:01:30Z"),
 	)
 	settlements := h.subscribe()
 
@@ -159,6 +160,7 @@ func TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles(t *testing.T) {
 	if settled.Failed.Count != 1 || len(settled.FailingChecks) != 1 || settled.FailingChecks[0].Name != "ci-ok" {
 		t.Fatalf("settlement = %+v, want ci-ok among its failing checks", settled)
 	}
+	requireActionsSuiteOnly(t, h, "900", "901")
 	if read := h.ciReadSHA(gitHubRepository, 7); read != "" {
 		t.Fatalf("a head whose record no webhook writes is stamped read at %q", read)
 	}
@@ -268,10 +270,10 @@ func TestAPassTakesUpAnOpenHeadOnlyOnceItsGraceHasRunOutAndOnlyAtANewCommit(t *t
 }
 
 // A read of an unread head records by the record's own rules, which every read shares (record):
-// a run GitHub has not finished is recorded and holds the head, so it does not settle; a suite
-// that has not completed is not recorded; a verdict check another App created is not recorded;
-// and the head's commit statuses are recorded where the token holds Commit statuses. No webhook
-// writes the record, so the head is left unread for the pass's next read, counted waiting.
+// a run GitHub has not finished holds the head. The read records completed Actions suites,
+// not queued suites or suites of another App. It drops untrusted verdict checks and records
+// commit statuses if the token can read them. No webhook writes the record, so the head
+// stays unread for the next pass and the pass counts it as waiting.
 func TestAReadOfAnUnreadHeadKeepsTheRecordsRules(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -283,8 +285,9 @@ func TestAReadOfAnUnreadHeadKeepsTheRecordsRules(t *testing.T) {
 		checkRun(3, "tester", "completed", "success", otherApp, "2026-11-05T03:03:00Z"),
 	)
 	h.github.setCheckSuites(gitHubRepository, headSHA,
-		checkSuite(900, "queued", "", otherApp, "2026-11-05T03:00:00Z"),
-		checkSuite(901, "completed", "success", otherApp, "2026-11-05T03:01:05Z"),
+		checkSuite(900, "queued", "", githubActionsApp, "2026-11-05T03:00:00Z"),
+		checkSuite(901, "completed", "success", githubActionsApp, "2026-11-05T03:01:05Z"),
+		checkSuite(902, "completed", "success", otherApp, "2026-11-05T03:01:10Z"),
 	)
 	h.github.setStatuses(gitHubRepository, headSHA,
 		object{"context": "ci", "state": "failure", "created_at": "2026-11-05T03:01:30Z", "target_url": "https://example.invalid/ci", "description": "red"},
@@ -308,7 +311,10 @@ func TestAReadOfAnUnreadHeadKeepsTheRecordsRules(t *testing.T) {
 		t.Fatalf("the record holds the suite that has not completed: %+v", state.Suites)
 	}
 	if _, held := state.Suites["901"]; !held {
-		t.Fatalf("the record lacks the completed suite: %+v", state.Suites)
+		t.Fatalf("the record lacks the completed Actions suite: %+v", state.Suites)
+	}
+	if _, held := state.Suites["902"]; held {
+		t.Fatalf("the record holds a completed suite of another App: %+v", state.Suites)
 	}
 	if got := state.Statuses["ci"]; got.State != "failure" {
 		t.Fatalf("the record holds the ci status as %+v, want failure", got)
@@ -336,7 +342,10 @@ func TestARunWriteThatDidNotLandLeavesTheHeadUnread(t *testing.T) {
 	advance := h.clockAt(time.Now())
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
-	h.github.setCheckSuites(gitHubRepository, headSHA, checkSuite(900, "completed", "success", otherApp, "2026-11-05T03:01:05Z"))
+	h.github.setCheckSuites(gitHubRepository, headSHA,
+		checkSuite(900, "completed", "success", githubActionsApp, "2026-11-05T03:01:05Z"),
+		checkSuite(901, "completed", "success", otherApp, "2026-11-05T03:01:10Z"),
+	)
 	h.failWrites(1)
 
 	h.pass()
@@ -360,8 +369,23 @@ func TestARunWriteThatDidNotLandLeavesTheHeadUnread(t *testing.T) {
 	advance(verifyRetryAfter(1))
 	h.pass()
 	h.settlement(settlements, "after the pass whose write landed")
+	requireActionsSuiteOnly(t, h, "900", "901")
 	if line := h.passLine(); number(t, line, "heads_failed") != 0 || number(t, line, "records") != 1 {
 		t.Fatalf("the pass whose write landed is %v, want the head's record written and nothing failed", line)
+	}
+}
+
+func requireActionsSuiteOnly(t *testing.T, h *harness, actions, other string) {
+	t.Helper()
+	state, _, ok := h.record()
+	if !ok {
+		t.Fatal("the pass left no record")
+	}
+	if _, held := state.Suites[actions]; !held {
+		t.Fatalf("the record lacks the completed Actions suite %s: %+v", actions, state.Suites)
+	}
+	if _, held := state.Suites[other]; held {
+		t.Fatalf("the record holds completed suite %s of another App: %+v", other, state.Suites)
 	}
 }
 

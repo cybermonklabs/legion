@@ -178,6 +178,9 @@ type AppContextOptions struct {
 	// Lifetime is the process context the API's background work runs on, which New passes to
 	// api.Register as its lifetime; required, since api.Register refuses a nil one.
 	Lifetime context.Context
+	// MergeWindowRepos is the repositories the merge window runs for, none where it does not run;
+	// see api.DepsInput.
+	MergeWindowRepos []string
 	// AgentSecretsURL/AgentSecretsTokenFile configure the credential-request UI's secrets broker
 	// client; empty URL means the feature is off. See api.DepsInput.
 	AgentSecretsURL       string
@@ -286,6 +289,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Embedder:               opts.Embedder,
 		Answerer:               opts.Answerer,
 		Events:                 opts.Events,
+		MergeWindowRepos:       opts.MergeWindowRepos,
 		App:                    opts.App,
 		GitHubAPIBase:          opts.GitHubAPIBase,
 		GitHubRate:             opts.GitHubRate,

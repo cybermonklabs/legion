@@ -601,8 +601,10 @@ func resolvedCandidatesQuery() string {
 // the heads an issue's results are compared with, its linked pull requests' included
 // (linked_pull_requests.go). NewAttributor builds its statements once. cmd/dispatch's main builds
 // one Attributor and gives it to the delivery reconcile (NewReconcile) and the intakes
-// (StartIntakes). The API builds its own (api.NewDeps).
+// (StartIntakes). The API builds its own (api.NewDeps). mergeWindow is the repositories the merge
+// window runs for (WithMergeWindow), none by default.
 type Attributor struct {
+	mergeWindow     []string
 	candidatesQuery string
 	batchQuery      string
 	resolvedQuery   string
@@ -625,6 +627,16 @@ func NewAttributor() *Attributor {
 	}
 }
 
+// WithMergeWindow gives a the repositories the merge window runs for: the boot's
+// DISPATCH_MERGE_WINDOW_REPOS, each `owner/name` lowercased, where the window runs, and none where
+// it does not. They are the one list that says which open pull requests a link change owes the
+// window a read of (QueueLinkedReads), so the API's Attributor and the process's own are given the
+// same list (cmd/dispatch's main, api.NewDeps). It answers a.
+func (a *Attributor) WithMergeWindow(repos []string) *Attributor {
+	a.mergeWindow = slices.Clone(repos)
+	return a
+}
+
 // attributionCandidate is one issue the first source that names an issue names: the key, the
 // source that named it, and whether it resolves to the repository the pull request is in. Only a
 // held candidate may be the pull request's issue; the unheld ones above it are what a caller names
@@ -639,8 +651,8 @@ type attributionCandidate struct {
 // stored inputs of the pull request at url, in repo, best first, each marked held or not: the
 // whole ranked list of that source, so a caller that must skip a candidate can take the next
 // rather than make a second read.
-func (a *Attributor) resolveAttributionCandidates(ctx context.Context, pool *store.Pool, repo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
-	rows, err := pool.Query(ctx, a.candidatesQuery,
+func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db Querier, repo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
+	rows, err := db.Query(ctx, a.candidatesQuery,
 		url, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, repo,
 		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys)
 	if err != nil {

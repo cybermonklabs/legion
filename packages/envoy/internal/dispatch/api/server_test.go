@@ -143,6 +143,9 @@ type testServerOptions struct {
 	// store is the database the server runs on; nil opens one of its own (storetest.Open). A
 	// test that counts a read's round trips passes a traced store (storetest.Traced).
 	store *store.Store
+	// mergeWindowRepos is the repositories the merge window runs for (DepsInput.MergeWindowRepos);
+	// nil is the window off, as every test but the merge window's runs.
+	mergeWindowRepos []string
 	// app and githubAPIBase wire the GitHub App access-check client at a fake
 	// GitHub; both nil/empty leaves the client in its "no app credentials"
 	// state (every check answers ErrNoAppKey).
@@ -491,6 +494,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		FormerOrigins:    options.formerOrigins,
 		Docs:             documentService,
 		Events:           broker,
+		MergeWindowRepos: options.mergeWindowRepos,
 		App:              options.app,
 		GitHubAPIBase:    options.githubAPIBase,
 		TestHooksEnabled: options.testHooks,
