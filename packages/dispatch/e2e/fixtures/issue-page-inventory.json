@@ -1,7 +1,7 @@
 {
-  "commit": "6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1",
-  "recordedAtHead": "6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1",
-  "recordedAt": "2026-12-04T04:26:38.224Z",
+  "commit": "37a578d5d7d3f84ed6abb1e633bd4513e7e8e0c0",
+  "recordedAtHead": "37a578d5d7d3f84ed6abb1e633bd4513e7e8e0c0",
+  "recordedAt": "2026-12-04T18:24:34.149Z",
   "open-1440": [
     {
       "name": "1 references on block",
@@ -17,6 +17,10 @@
     },
     {
       "name": "Ask back",
+      "role": "button"
+    },
+    {
+      "name": "Assignee of LAY-2 alice",
       "role": "button"
     },
     {
@@ -37,10 +41,6 @@
     },
     {
       "name": "Clear priorities",
-      "role": "button"
-    },
-    {
-      "name": "Clear the repository of LAY-2",
       "role": "button"
     },
     {
@@ -124,7 +124,15 @@
       "role": "button"
     },
     {
+      "name": "Edit title",
+      "role": "button"
+    },
+    {
       "name": "Expand thread",
+      "role": "button"
+    },
+    {
+      "name": "Hand this question to Asked of alice",
       "role": "button"
     },
     {
@@ -172,6 +180,10 @@
       "role": "button"
     },
     {
+      "name": "Priority of LAY-2 P1",
+      "role": "button"
+    },
+    {
       "name": "Questions waiting on others 0 / 1 0",
       "role": "button"
     },
@@ -204,6 +216,10 @@
       "role": "button"
     },
     {
+      "name": "Repository of LAY-2 acme/issue-layout-<run>",
+      "role": "button"
+    },
+    {
       "name": "Search Ctrl K",
       "role": "button"
     },
@@ -221,6 +237,10 @@
     },
     {
       "name": "Statements met 0 / 13 0",
+      "role": "button"
+    },
+    {
+      "name": "Status In progress",
       "role": "button"
     },
     {
@@ -256,35 +276,15 @@
       "role": "button"
     },
     {
+      "name": "Version Current version",
+      "role": "button"
+    },
+    {
       "name": "Write a reply",
       "role": "button"
     },
     {
-      "name": "Assignee of LAY-2",
-      "role": "combobox"
-    },
-    {
-      "name": "Hand this question to",
-      "role": "combobox"
-    },
-    {
-      "name": "Priority of LAY-2",
-      "role": "combobox"
-    },
-    {
       "name": "Priority to advance",
-      "role": "combobox"
-    },
-    {
-      "name": "Repository of LAY-2",
-      "role": "combobox"
-    },
-    {
-      "name": "Status",
-      "role": "combobox"
-    },
-    {
-      "name": "Version",
       "role": "combobox"
     },
     {
@@ -600,86 +600,6 @@
       "role": "option"
     },
     {
-      "name": "alice",
-      "role": "option"
-    },
-    {
-      "name": "alice (the issue's assignee)",
-      "role": "option"
-    },
-    {
-      "name": "Backlog",
-      "role": "option"
-    },
-    {
-      "name": "Current version",
-      "role": "option"
-    },
-    {
-      "name": "Icebox",
-      "role": "option"
-    },
-    {
-      "name": "In progress",
-      "role": "option"
-    },
-    {
-      "name": "Needs review",
-      "role": "option"
-    },
-    {
-      "name": "Nobody",
-      "role": "option"
-    },
-    {
-      "name": "P0",
-      "role": "option"
-    },
-    {
-      "name": "P1",
-      "role": "option"
-    },
-    {
-      "name": "P2",
-      "role": "option"
-    },
-    {
-      "name": "P3",
-      "role": "option"
-    },
-    {
-      "name": "Retro",
-      "role": "option"
-    },
-    {
-      "name": "Testing",
-      "role": "option"
-    },
-    {
-      "name": "Todo",
-      "role": "option"
-    },
-    {
-      "name": "Triage",
-      "role": "option"
-    },
-    {
-      "name": "Unassigned",
-      "role": "option"
-    },
-    {
-      "name": "Unset",
-      "role": "option"
-    },
-    {
-      "name": "Version 1",
-      "role": "option"
-    },
-    {
-      "name": "Version 2",
-      "role": "option"
-    },
-    {
       "name": "1024 px the phone layout begins there anyway.",
       "role": "radio"
     },
@@ -854,6 +774,10 @@
       "role": "button"
     },
     {
+      "name": "Assignee of LAY-2 alice",
+      "role": "button"
+    },
+    {
       "name": "Change",
       "role": "button"
     },
@@ -871,10 +795,6 @@
     },
     {
       "name": "Clear priorities",
-      "role": "button"
-    },
-    {
-      "name": "Clear the repository of LAY-2",
       "role": "button"
     },
     {
@@ -958,7 +878,15 @@
       "role": "button"
     },
     {
+      "name": "Edit title",
+      "role": "button"
+    },
+    {
       "name": "Expand thread",
+      "role": "button"
+    },
+    {
+      "name": "Hand this question to Asked of alice",
       "role": "button"
     },
     {
@@ -998,6 +926,10 @@
       "role": "button"
     },
     {
+      "name": "Priority of LAY-2 P1",
+      "role": "button"
+    },
+    {
       "name": "Questions waiting on others 0 / 1 0",
       "role": "button"
     },
@@ -1030,6 +962,10 @@
       "role": "button"
     },
     {
+      "name": "Repository of LAY-2 acme/issue-layout-<run>",
+      "role": "button"
+    },
+    {
       "name": "Send",
       "role": "button"
     },
@@ -1039,6 +975,10 @@
     },
     {
       "name": "Statements met 0 / 13 0",
+      "role": "button"
+    },
+    {
+      "name": "Status In progress",
       "role": "button"
     },
     {
@@ -1074,35 +1014,15 @@
       "role": "button"
     },
     {
+      "name": "Version Current version",
+      "role": "button"
+    },
+    {
       "name": "Write a reply",
       "role": "button"
     },
     {
-      "name": "Assignee of LAY-2",
-      "role": "combobox"
-    },
-    {
-      "name": "Hand this question to",
-      "role": "combobox"
-    },
-    {
-      "name": "Priority of LAY-2",
-      "role": "combobox"
-    },
-    {
       "name": "Priority to advance",
-      "role": "combobox"
-    },
-    {
-      "name": "Repository of LAY-2",
-      "role": "combobox"
-    },
-    {
-      "name": "Status",
-      "role": "combobox"
-    },
-    {
-      "name": "Version",
       "role": "combobox"
     },
     {
@@ -1362,82 +1282,6 @@
       "role": "option"
     },
     {
-      "name": "alice",
-      "role": "option"
-    },
-    {
-      "name": "Backlog",
-      "role": "option"
-    },
-    {
-      "name": "Current version",
-      "role": "option"
-    },
-    {
-      "name": "Icebox",
-      "role": "option"
-    },
-    {
-      "name": "In progress",
-      "role": "option"
-    },
-    {
-      "name": "Needs review",
-      "role": "option"
-    },
-    {
-      "name": "Nobody",
-      "role": "option"
-    },
-    {
-      "name": "P0",
-      "role": "option"
-    },
-    {
-      "name": "P1",
-      "role": "option"
-    },
-    {
-      "name": "P2",
-      "role": "option"
-    },
-    {
-      "name": "P3",
-      "role": "option"
-    },
-    {
-      "name": "Retro",
-      "role": "option"
-    },
-    {
-      "name": "Testing",
-      "role": "option"
-    },
-    {
-      "name": "Todo",
-      "role": "option"
-    },
-    {
-      "name": "Triage",
-      "role": "option"
-    },
-    {
-      "name": "Unassigned",
-      "role": "option"
-    },
-    {
-      "name": "Unset",
-      "role": "option"
-    },
-    {
-      "name": "Version 1",
-      "role": "option"
-    },
-    {
-      "name": "Version 2",
-      "role": "option"
-    },
-    {
       "name": "1024 px the phone layout begins there anyway.",
       "role": "radio"
     },
@@ -1576,6 +1420,10 @@
       "role": "button"
     },
     {
+      "name": "Assignee of LAY-2 alice",
+      "role": "button"
+    },
+    {
       "name": "Change answer",
       "role": "button"
     },
@@ -1585,10 +1433,6 @@
     },
     {
       "name": "Children done 1 / 7 1",
-      "role": "button"
-    },
-    {
-      "name": "Clear the repository of LAY-2",
       "role": "button"
     },
     {
@@ -1708,6 +1552,10 @@
       "role": "button"
     },
     {
+      "name": "Priority of LAY-2 P1",
+      "role": "button"
+    },
+    {
       "name": "Questions waiting on others 0 / 0 0",
       "role": "button"
     },
@@ -1736,6 +1584,10 @@
       "role": "button"
     },
     {
+      "name": "Repository of LAY-2 acme/issue-layout-<run>",
+      "role": "button"
+    },
+    {
       "name": "Search Ctrl K",
       "role": "button"
     },
@@ -1753,6 +1605,10 @@
     },
     {
       "name": "Statements met 0 / 13 0",
+      "role": "button"
+    },
+    {
+      "name": "Status Done",
       "role": "button"
     },
     {
@@ -1788,28 +1644,12 @@
       "role": "button"
     },
     {
-      "name": "Write a reply",
+      "name": "Version Current version",
       "role": "button"
     },
     {
-      "name": "Assignee of LAY-2",
-      "role": "combobox"
-    },
-    {
-      "name": "Priority of LAY-2",
-      "role": "combobox"
-    },
-    {
-      "name": "Repository of LAY-2",
-      "role": "combobox"
-    },
-    {
-      "name": "Status",
-      "role": "combobox"
-    },
-    {
-      "name": "Version",
-      "role": "combobox"
+      "name": "Write a reply",
+      "role": "button"
     },
     {
       "name": "Block references",
@@ -2112,86 +1952,6 @@
       "role": "navigation"
     },
     {
-      "name": "alice",
-      "role": "option"
-    },
-    {
-      "name": "Backlog",
-      "role": "option"
-    },
-    {
-      "name": "Current version",
-      "role": "option"
-    },
-    {
-      "name": "Done",
-      "role": "option"
-    },
-    {
-      "name": "Icebox",
-      "role": "option"
-    },
-    {
-      "name": "In progress",
-      "role": "option"
-    },
-    {
-      "name": "Needs review",
-      "role": "option"
-    },
-    {
-      "name": "P0",
-      "role": "option"
-    },
-    {
-      "name": "P1",
-      "role": "option"
-    },
-    {
-      "name": "P2",
-      "role": "option"
-    },
-    {
-      "name": "P3",
-      "role": "option"
-    },
-    {
-      "name": "Retro",
-      "role": "option"
-    },
-    {
-      "name": "Testing",
-      "role": "option"
-    },
-    {
-      "name": "Todo",
-      "role": "option"
-    },
-    {
-      "name": "Triage",
-      "role": "option"
-    },
-    {
-      "name": "Unassigned",
-      "role": "option"
-    },
-    {
-      "name": "Unset",
-      "role": "option"
-    },
-    {
-      "name": "Version 1",
-      "role": "option"
-    },
-    {
-      "name": "Version 2",
-      "role": "option"
-    },
-    {
-      "name": "Version 3",
-      "role": "option"
-    },
-    {
       "name": "Activity",
       "role": "region"
     },
@@ -2334,6 +2094,10 @@
       "role": "button"
     },
     {
+      "name": "Assignee of LAY-2 alice",
+      "role": "button"
+    },
+    {
       "name": "Change answer",
       "role": "button"
     },
@@ -2343,10 +2107,6 @@
     },
     {
       "name": "Children done 1 / 7 1",
-      "role": "button"
-    },
-    {
-      "name": "Clear the repository of LAY-2",
       "role": "button"
     },
     {
@@ -2458,6 +2218,10 @@
       "role": "button"
     },
     {
+      "name": "Priority of LAY-2 P1",
+      "role": "button"
+    },
+    {
       "name": "Questions waiting on others 0 / 0 0",
       "role": "button"
     },
@@ -2486,6 +2250,10 @@
       "role": "button"
     },
     {
+      "name": "Repository of LAY-2 acme/issue-layout-<run>",
+      "role": "button"
+    },
+    {
       "name": "Send",
       "role": "button"
     },
@@ -2495,6 +2263,10 @@
     },
     {
       "name": "Statements met 0 / 13 0",
+      "role": "button"
+    },
+    {
+      "name": "Status Done",
       "role": "button"
     },
     {
@@ -2530,28 +2302,12 @@
       "role": "button"
     },
     {
-      "name": "Write a reply",
+      "name": "Version Current version",
       "role": "button"
     },
     {
-      "name": "Assignee of LAY-2",
-      "role": "combobox"
-    },
-    {
-      "name": "Priority of LAY-2",
-      "role": "combobox"
-    },
-    {
-      "name": "Repository of LAY-2",
-      "role": "combobox"
-    },
-    {
-      "name": "Status",
-      "role": "combobox"
-    },
-    {
-      "name": "Version",
-      "role": "combobox"
+      "name": "Write a reply",
+      "role": "button"
     },
     {
       "name": "Block references",
@@ -2796,86 +2552,6 @@
     {
       "name": "",
       "role": "main"
-    },
-    {
-      "name": "alice",
-      "role": "option"
-    },
-    {
-      "name": "Backlog",
-      "role": "option"
-    },
-    {
-      "name": "Current version",
-      "role": "option"
-    },
-    {
-      "name": "Done",
-      "role": "option"
-    },
-    {
-      "name": "Icebox",
-      "role": "option"
-    },
-    {
-      "name": "In progress",
-      "role": "option"
-    },
-    {
-      "name": "Needs review",
-      "role": "option"
-    },
-    {
-      "name": "P0",
-      "role": "option"
-    },
-    {
-      "name": "P1",
-      "role": "option"
-    },
-    {
-      "name": "P2",
-      "role": "option"
-    },
-    {
-      "name": "P3",
-      "role": "option"
-    },
-    {
-      "name": "Retro",
-      "role": "option"
-    },
-    {
-      "name": "Testing",
-      "role": "option"
-    },
-    {
-      "name": "Todo",
-      "role": "option"
-    },
-    {
-      "name": "Triage",
-      "role": "option"
-    },
-    {
-      "name": "Unassigned",
-      "role": "option"
-    },
-    {
-      "name": "Unset",
-      "role": "option"
-    },
-    {
-      "name": "Version 1",
-      "role": "option"
-    },
-    {
-      "name": "Version 2",
-      "role": "option"
-    },
-    {
-      "name": "Version 3",
-      "role": "option"
     },
     {
       "name": "Activity",
