@@ -1772,7 +1772,9 @@
         "the first node starts on the first screen, with six nodes in full at 1440 px @phone": 12.42,
         "the page draws no internal word and no helper text @phone": 82.52,
         "the page never scrolls in two dimensions @phone": 127.07,
-        "the view row draws every control whole with a view on and long counts": 303.3,
+        "the view row draws every control whole with a view on and long counts › with no view on, at 1280 px": 325.0,
+        "the view row draws every control whole with a view on and long counts › with no view on, at 1440 px": 326.0,
+        "the view row draws every control whole with a view on and long counts › with the Spec view on and with a document opened from Documents' list, at 1440 and 1280 px": 105.0,
         "the view row draws no More where every control fits": 5.88,
         "the view row's controls stand with one equal gap and each is as wide as what it draws": 54.72
       },

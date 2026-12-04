@@ -905,6 +905,218 @@ async function drawnAs(page: Page, control: string): Promise<string> {
   return words === "" ? control : `${control} ${words}`;
 }
 
+/** The two widths the view row is read at from 1280 px: the desktop's and the row's least. */
+const VIEW_ROW_WIDTHS = [DESKTOP.width, 1280] as const;
+
+/** The readings of the view row on `page` that its rows below share: `readRow` reads the row as
+ *  drawn with a view on and its tools at its end, `pressFilterInMore` opens the words box from
+ *  More's menu, and `walkMore` walks More by keyboard alone. */
+function viewRowReadings(page: Page): {
+  readonly pressFilterInMore: (where: string) => Promise<void>;
+  readonly readRow: (where: string, active: Preset, tools: readonly RowTool[]) => Promise<string[]>;
+  readonly walkMore: (where: string) => Promise<void>;
+} {
+  /** Reads the box of the row and of its toolbar, and each control the row draws, logging every
+   *  control's box, and reads that each is whole and the row one line. Answers the controls. */
+  const readDrawn = async (where: string): Promise<DrawnControl[]> => {
+    // The reading is of the row as a reader presses it, and above 760 px the row scrolls away
+    // with the header: a view's load can leave the page scrolled past it, where no point of a
+    // control is on the screen to read what is drawn there. So it is brought on screen first.
+    await filterRow(page).scrollIntoViewIfNeeded();
+    await nextFrames(page);
+    // The caller waited for every count, each tool and the face, and the frames above for the
+    // scroll, so this box is the row's settled one.
+    const row = await filterRow(page).boundingBox();
+    // The toolbar is settled for the same reason: nothing it holds waits for a read any more.
+    const toolbar = await presetToolbar(page).boundingBox();
+    if (row === null || toolbar === null) throw new Error(`${where}: the view row draws no box`);
+    const controls = await drawnRowControls(page);
+    const boxes = controls.map((control) => `${control.name} ${spanOf(control.box)}`).join(", ");
+    const measured = `row ${spanOf(row)}, toolbar ${spanOf(toolbar)}: ${boxes}`;
+    console.log(`view row ${where}: ${measured}`);
+    test.info().annotations.push({ description: `${where}: ${measured}`, type: "view-row" });
+    expect
+      .soft(notWhole(controls, row, toolbar), `${where}: a control of the view row is not whole`)
+      .toEqual([]);
+    expect.soft(notOneLine(controls), `${where}: the view row is not one line`).toEqual([]);
+    return controls;
+  };
+  /** Reads the row as drawn `where`, with `active` on and `tools` at its end, once every count
+   *  is four digits, the page's typeface has loaded and each of `tools` is drawn, on the row or
+   *  in More. Answers the controls in More, by name. */
+  const readRow = async (
+    where: string,
+    active: Preset,
+    tools: readonly RowTool[]
+  ): Promise<string[]> => {
+    for (const preset of PRESET_ORDER.filter((one) => one === "threads" || isFilter(one))) {
+      // A load draws each count only once the read it comes from has answered with the entries
+      // `fourDigitCounts` adds - for the filters, the tree's read of the added nodes - and in CI
+      // under load that took longer than the default 15000 ms: the retry of run 46355649459, at
+      // dbbcef6d, failed in 1.0 minute on Spec's count not showing four digits within it. The
+      // wait is eight times that default.
+      await expect(
+        presetCount(page, preset),
+        `${where}: ${PRESET_NAMES[preset]} draws no count of four digits`
+      ).toHaveText(/^\d{4}$/u, { timeout: 120_000 });
+    }
+    for (const tool of tools) {
+      await expect(
+        filterRow(page).locator(`[${ROW_CONTROL_ATTRIBUTE}="${tool}"]`),
+        `${where}: the view row draws no ${CONTROL_LABELS[tool]}`
+      ).toBeAttached();
+    }
+    await expect
+      .poll(() => typefaceStatuses(page), {
+        message: `${where}: the ${TYPEFACE} face did not load`,
+      })
+      .toEqual(["loaded"]);
+    await nextFrames(page);
+    // The counts, the tools and the face have all answered above, so the row is settled.
+    const controls = await readDrawn(where);
+    const order = [
+      ...PRESET_ORDER.map((preset) => PRESET_NAMES[preset]),
+      ...tools.map((tool) => CONTROL_LABELS[tool]),
+    ];
+    const onRow = [...controls]
+      .sort((one, other) => one.box.x - other.box.x)
+      .map(({ name }) => name)
+      .filter((name) => name !== CONTROL_LABELS.more);
+    expect
+      .soft(onRow, `${where}: the order of the controls left on the row is not the row's own`)
+      .toEqual(order.slice(0, onRow.length));
+    // More is drawn where a control is in it; where none is, the row's last control is drawn
+    // on the row, since the controls move into More from the row's end.
+    const more = await settledState(`${where}: More or the row's last control`, [
+      ["drawn", moreControl(page)],
+      ["not drawn", filterRow(page).locator(`[${ROW_CONTROL_ATTRIBUTE}="${tools.at(-1)}"]`)],
+    ]);
+    let inMore: MoreItem[] = [];
+    if (more === "drawn") {
+      await moreControl(page).click();
+      await expect(openMenu(page), `${where}: More opens no menu`).toBeVisible();
+      // The menu was read drawn just above, and it draws every item in the commit that opens
+      // it, so one read finds each of them.
+      inMore = await moreMenuItems(page);
+      await page.keyboard.press("Escape");
+      await expect(openMenu(page), `${where}: Escape leaves More's menu open`).toBeHidden();
+    }
+    expect
+      .soft(
+        [...onRow, ...inMore.map(({ control }) => control)],
+        `${where}: the controls on the row and then in More's menu are not the row's controls in their fixed order`
+      )
+      .toEqual(order);
+    for (const item of inMore) {
+      expect
+        .soft(
+          item.name,
+          `${where}: More's menu does not draw ${item.control} with its count and its words`
+        )
+        .toBe(await drawnAs(page, item.control));
+    }
+    const name = PRESET_NAMES[active];
+    if (onRow.includes(name)) {
+      await expect
+        .soft(presetToggle(page, active), `${where}: ${name} is not pressed on the row`)
+        .toHaveAttribute("aria-pressed", "true");
+    } else {
+      expect
+        .soft(
+          inMore.find(({ control }) => control === name)?.checked,
+          `${where}: ${name}, in More, is not checked in its menu`
+        )
+        .toBe(true);
+    }
+    return inMore.map(({ control }) => control);
+  };
+  /** Presses Filter in More's menu `where` it is in it, and reads that the words box opens with
+   *  the caret in it, at the row's end before More, every control of the row whole. */
+  const pressFilterInMore = async (where: string): Promise<void> => {
+    await moreControl(page).click();
+    await openMenu(page)
+      .getByRole("menuitem", { exact: true, name: CONTROL_LABELS.filter })
+      .click();
+    await expect(
+      filterBox(page),
+      `${where}: Filter in More's menu does not open the words box with the caret in it`
+    ).toBeFocused();
+    await nextFrames(page);
+    const controls = await readDrawn(`${where}, the words box open`);
+    expect
+      .soft(
+        [...controls]
+          .sort((one, other) => one.box.x - other.box.x)
+          .map(({ name }) => name)
+          .slice(-2),
+        `${where}: the open words box does not stand at the row's end before More`
+      )
+      .toEqual([CONTROL_LABELS.filter, CONTROL_LABELS.more]);
+  };
+  /** Walks More `where` by keyboard alone (root R11): Tab reaches it from the toolbar's one tab
+   *  stop; Enter, and then, the menu shut again, Space each open its menu with the focus on its
+   *  first item; Down moves the focus through its items in their order, and from the last to
+   *  the first; Enter on Filter opens the words box with the caret in it; and, the menu opened
+   *  again from More, which Tab reaches from the box, Escape shuts it and gives More the focus. */
+  const walkMore = async (where: string): Promise<void> => {
+    const walk = `${where}, the keyboard walk of More`;
+    const more = moreControl(page);
+    const items = openMenu(page).locator('[role^="menuitem"]');
+    const holdsFocus = (control: Locator) =>
+      control.evaluate((element) => element === document.activeElement);
+    await presetToolbar(page).locator('button[tabindex="0"]').focus();
+    // Through the small controls drawn on the row after the toolbar, at most three, to More.
+    for (let presses = 0; presses < 4 && !(await holdsFocus(more)); presses += 1) {
+      await page.keyboard.press("Tab");
+    }
+    await expect(more, `${walk}: Tab does not reach More`).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(
+      items.first(),
+      `${walk}: Enter on More does not open its menu with the focus on its first item`
+    ).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(openMenu(page), `${walk}: Escape leaves More's menu open`).toBeHidden();
+    await expect(more, `${walk}: Escape leaves the focus off More`).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect(
+      items.first(),
+      `${walk}: Space on More does not open its menu with the focus on its first item`
+    ).toBeFocused();
+    // The menu's first item holds the focus just above, and the menu draws every item in the
+    // commit that opens it, so one read finds each of them.
+    const names = (await moreMenuItems(page)).map(({ control }) => control);
+    for (const [at, name] of names.entries()) {
+      if (at > 0) await page.keyboard.press("ArrowDown");
+      await expect(
+        items.nth(at),
+        `${walk}: the arrow keys do not move the focus to ${name}, item ${at + 1} of More's menu`
+      ).toBeFocused();
+    }
+    await page.keyboard.press("ArrowDown");
+    await expect(
+      items.first(),
+      `${walk}: Down on More's last item does not move the focus to its first`
+    ).toBeFocused();
+    const filterAt = names.indexOf(CONTROL_LABELS.filter);
+    expect(filterAt, `${walk}: Filter is not in More's menu`).toBeGreaterThanOrEqual(0);
+    for (let at = 0; at < filterAt; at += 1) await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(
+      filterBox(page),
+      `${walk}: Enter on Filter does not open the words box with the caret in it`
+    ).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(more, `${walk}: Tab from the words box does not reach More`).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(openMenu(page), `${walk}: Enter on More does not open its menu`).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(openMenu(page), `${walk}: Escape does not shut More's menu`).toBeHidden();
+    await expect(more, `${walk}: Escape does not return the focus to More`).toBeFocused();
+  };
+  return { pressFilterInMore, readRow, walkMore };
+}
+
 // Part N's R4 under root R2's rule (`#b-r-view-row`, root spec version 185, c-row-fit): from
 // 1280 px the view row draws each control that fits whole, with its count and its words, and the
 // controls that do not fit move, from the row's end, into More at its end, whose menu draws each
@@ -912,8 +1124,8 @@ async function drawnAs(page: Page, control: string): Promise<string> {
 // signal, as a large issue's does: every count is four digits (`fourDigitCounts`) on the
 // long-count seed (`seedLongCounts`). At 1440 x 900 and at 1280 px, each with Details shut and
 // open, with the Spec view on and then with a document opened from Documents' list, each loaded
-// in each of those four states, and with no view on, whose Conversation is loaded once and read
-// at both widths and both Details states, each control drawn on the row is whole - inside the
+// in each of those four states, and with no view on, whose Conversation is loaded once at each
+// width and read with Details shut and open, each control drawn on the row is whole - inside the
 // row's box, a control of the toolbar inside the toolbar's, overlapping no other control, and the
 // topmost element at its left edge, its centre and its right edge is its own, so a press there
 // lands on it (`notWhole`) - and the row is one line; the controls on the row, from its start,
@@ -923,303 +1135,101 @@ async function drawnAs(page: Page, control: string): Promise<string> {
 // view on, Filter in More's menu opens the words box with the caret in it, at the row's end
 // before More; and at 1280 px with Details open More is walked by keyboard alone (root R11). Each
 // reading of a drawn row is soft, and each logs every control's box.
-// SLOW(>=2s): R7's seed with fifteen answered remarks and every count at four digits; at each of
-// two widths, Details shut and open, a load of the Spec view and of Documents' list and a
-// document opened from it; once more the Spec view for the keyboard walk; and one load with no
-// view on, whose Conversation draws the thousands of added nodes, read at both widths and both
-// Details states.
-test("the view row draws every control whole with a view on and long counts", async ({
-  browser,
-}) => {
-  // Conversation, which draws the thousands of nodes `fourDigitCounts` adds, is loaded once and
-  // read at both widths and both Details states; the Spec view and Documents' list are loaded in
-  // each of the four. In CI's `dispatch-browser / shard (2)` at dbbcef6d (run 46355649459), when
-  // the row still loaded Conversation in each state, its first attempt hit the 600000 ms bound it
-  // had then, at the 1280 px cycle: each load with no view on took about 2.5 minutes from the
-  // reading before it, and one cycle of a width and a Details state about 3.5 minutes, which
-  // leaves about 1 minute a cycle for its Spec and document loads and readings. At c5275af3 (run
-  // 46302965324) the first attempt also timed out at 10.0 minutes, and the retry passed in 2.6
-  // minutes; in a builds Job at dbbcef6d (2 CPUs, one worker) the whole row passed in 5.1
-  // minutes. At CI's pace the row is now about 1 minute for the seed, about 4 for the four
-  // cycles' Spec and document readings and half a minute for the keyboard walk's, and about 2.5
-  // for the one Conversation draw, with its four readings: about 8 minutes. The bound is 12
-  // minutes, about 1.5 times that, so that the row fails by its own deadline inside the 18
-  // minutes the shard's browser step has for its whole leg (`timeout-minutes: 18`,
-  // `.github/workflows/dispatch-browser.yaml`), which twice 8 minutes would all but use up.
-  test.setTimeout(720_000);
-  await phase(browser, seedLongCounts, async (page, seeded) => {
-    await fourDigitCounts(page, seeded.key);
-    const notes = ((await getIssue(seeded.key)).artifacts ?? []).find(
-      (one) => one.slug === seeded.documents.cited
-    );
-    if (notes === undefined) throw new Error(`${seeded.key} holds no ${seeded.documents.cited}`);
-    /** Reads the box of the row and of its toolbar, and each control the row draws, logging every
-     *  control's box, and reads that each is whole and the row one line. Answers the controls. */
-    const readDrawn = async (where: string): Promise<DrawnControl[]> => {
-      // The reading is of the row as a reader presses it, and above 760 px the row scrolls away
-      // with the header: a view's load can leave the page scrolled past it, where no point of a
-      // control is on the screen to read what is drawn there. So it is brought on screen first.
-      await filterRow(page).scrollIntoViewIfNeeded();
-      await nextFrames(page);
-      // The caller waited for every count, each tool and the face, and the frames above for the
-      // scroll, so this box is the row's settled one.
-      const row = await filterRow(page).boundingBox();
-      // The toolbar is settled for the same reason: nothing it holds waits for a read any more.
-      const toolbar = await presetToolbar(page).boundingBox();
-      if (row === null || toolbar === null) throw new Error(`${where}: the view row draws no box`);
-      const controls = await drawnRowControls(page);
-      const boxes = controls.map((control) => `${control.name} ${spanOf(control.box)}`).join(", ");
-      const measured = `row ${spanOf(row)}, toolbar ${spanOf(toolbar)}: ${boxes}`;
-      console.log(`view row ${where}: ${measured}`);
-      test.info().annotations.push({ description: `${where}: ${measured}`, type: "view-row" });
-      expect
-        .soft(notWhole(controls, row, toolbar), `${where}: a control of the view row is not whole`)
-        .toEqual([]);
-      expect.soft(notOneLine(controls), `${where}: the view row is not one line`).toEqual([]);
-      return controls;
-    };
-    /** Reads the row as drawn `where`, with `active` on and `tools` at its end, once every count
-     *  is four digits, the page's typeface has loaded and each of `tools` is drawn, on the row or
-     *  in More. Answers the controls in More, by name. */
-    const readRow = async (
-      where: string,
-      active: Preset,
-      tools: readonly RowTool[]
-    ): Promise<string[]> => {
-      for (const preset of PRESET_ORDER.filter((one) => one === "threads" || isFilter(one))) {
-        // A load draws each count only once the read it comes from has answered with the entries
-        // `fourDigitCounts` adds - for the filters, the tree's read of the added nodes - and in CI
-        // under load that took longer than the default 15000 ms: the retry of run 46355649459, at
-        // dbbcef6d, failed in 1.0 minute on Spec's count not showing four digits within it. The
-        // wait is eight times that default.
-        await expect(
-          presetCount(page, preset),
-          `${where}: ${PRESET_NAMES[preset]} draws no count of four digits`
-        ).toHaveText(/^\d{4}$/u, { timeout: 120_000 });
-      }
-      for (const tool of tools) {
-        await expect(
-          filterRow(page).locator(`[${ROW_CONTROL_ATTRIBUTE}="${tool}"]`),
-          `${where}: the view row draws no ${CONTROL_LABELS[tool]}`
-        ).toBeAttached();
-      }
-      await expect
-        .poll(() => typefaceStatuses(page), {
-          message: `${where}: the ${TYPEFACE} face did not load`,
-        })
-        .toEqual(["loaded"]);
-      await nextFrames(page);
-      // The counts, the tools and the face have all answered above, so the row is settled.
-      const controls = await readDrawn(where);
-      const order = [
-        ...PRESET_ORDER.map((preset) => PRESET_NAMES[preset]),
-        ...tools.map((tool) => CONTROL_LABELS[tool]),
-      ];
-      const onRow = [...controls]
-        .sort((one, other) => one.box.x - other.box.x)
-        .map(({ name }) => name)
-        .filter((name) => name !== CONTROL_LABELS.more);
-      expect
-        .soft(onRow, `${where}: the order of the controls left on the row is not the row's own`)
-        .toEqual(order.slice(0, onRow.length));
-      // More is drawn where a control is in it; where none is, the row's last control is drawn
-      // on the row, since the controls move into More from the row's end.
-      const more = await settledState(`${where}: More or the row's last control`, [
-        ["drawn", moreControl(page)],
-        ["not drawn", filterRow(page).locator(`[${ROW_CONTROL_ATTRIBUTE}="${tools.at(-1)}"]`)],
-      ]);
-      let inMore: MoreItem[] = [];
-      if (more === "drawn") {
-        await moreControl(page).click();
-        await expect(openMenu(page), `${where}: More opens no menu`).toBeVisible();
-        // The menu was read drawn just above, and it draws every item in the commit that opens
-        // it, so one read finds each of them.
-        inMore = await moreMenuItems(page);
-        await page.keyboard.press("Escape");
-        await expect(openMenu(page), `${where}: Escape leaves More's menu open`).toBeHidden();
-      }
-      expect
-        .soft(
-          [...onRow, ...inMore.map(({ control }) => control)],
-          `${where}: the controls on the row and then in More's menu are not the row's controls in their fixed order`
-        )
-        .toEqual(order);
-      for (const item of inMore) {
-        expect
-          .soft(
-            item.name,
-            `${where}: More's menu does not draw ${item.control} with its count and its words`
-          )
-          .toBe(await drawnAs(page, item.control));
-      }
-      const name = PRESET_NAMES[active];
-      if (onRow.includes(name)) {
-        await expect
-          .soft(presetToggle(page, active), `${where}: ${name} is not pressed on the row`)
-          .toHaveAttribute("aria-pressed", "true");
-      } else {
-        expect
-          .soft(
-            inMore.find(({ control }) => control === name)?.checked,
-            `${where}: ${name}, in More, is not checked in its menu`
-          )
-          .toBe(true);
-      }
-      return inMore.map(({ control }) => control);
-    };
-    /** Presses Filter in More's menu `where` it is in it, and reads that the words box opens with
-     *  the caret in it, at the row's end before More, every control of the row whole. */
-    const pressFilterInMore = async (where: string): Promise<void> => {
-      await moreControl(page).click();
-      await openMenu(page)
-        .getByRole("menuitem", { exact: true, name: CONTROL_LABELS.filter })
-        .click();
-      await expect(
-        filterBox(page),
-        `${where}: Filter in More's menu does not open the words box with the caret in it`
-      ).toBeFocused();
-      await nextFrames(page);
-      const controls = await readDrawn(`${where}, the words box open`);
-      expect
-        .soft(
-          [...controls]
-            .sort((one, other) => one.box.x - other.box.x)
-            .map(({ name }) => name)
-            .slice(-2),
-          `${where}: the open words box does not stand at the row's end before More`
-        )
-        .toEqual([CONTROL_LABELS.filter, CONTROL_LABELS.more]);
-    };
-    /** Walks More `where` by keyboard alone (root R11): Tab reaches it from the toolbar's one tab
-     *  stop; Enter, and then, the menu shut again, Space each open its menu with the focus on its
-     *  first item; Down moves the focus through its items in their order, and from the last to
-     *  the first; Enter on Filter opens the words box with the caret in it; and, the menu opened
-     *  again from More, which Tab reaches from the box, Escape shuts it and gives More the focus. */
-    const walkMore = async (where: string): Promise<void> => {
-      const walk = `${where}, the keyboard walk of More`;
-      const more = moreControl(page);
-      const items = openMenu(page).locator('[role^="menuitem"]');
-      const holdsFocus = (control: Locator) =>
-        control.evaluate((element) => element === document.activeElement);
-      await presetToolbar(page).locator('button[tabindex="0"]').focus();
-      // Through the small controls drawn on the row after the toolbar, at most three, to More.
-      for (let presses = 0; presses < 4 && !(await holdsFocus(more)); presses += 1) {
-        await page.keyboard.press("Tab");
-      }
-      await expect(more, `${walk}: Tab does not reach More`).toBeFocused();
-      await page.keyboard.press("Enter");
-      await expect(
-        items.first(),
-        `${walk}: Enter on More does not open its menu with the focus on its first item`
-      ).toBeFocused();
-      await page.keyboard.press("Escape");
-      await expect(openMenu(page), `${walk}: Escape leaves More's menu open`).toBeHidden();
-      await expect(more, `${walk}: Escape leaves the focus off More`).toBeFocused();
-      await page.keyboard.press("Space");
-      await expect(
-        items.first(),
-        `${walk}: Space on More does not open its menu with the focus on its first item`
-      ).toBeFocused();
-      // The menu's first item holds the focus just above, and the menu draws every item in the
-      // commit that opens it, so one read finds each of them.
-      const names = (await moreMenuItems(page)).map(({ control }) => control);
-      for (const [at, name] of names.entries()) {
-        if (at > 0) await page.keyboard.press("ArrowDown");
-        await expect(
-          items.nth(at),
-          `${walk}: the arrow keys do not move the focus to ${name}, item ${at + 1} of More's menu`
-        ).toBeFocused();
-      }
-      await page.keyboard.press("ArrowDown");
-      await expect(
-        items.first(),
-        `${walk}: Down on More's last item does not move the focus to its first`
-      ).toBeFocused();
-      const filterAt = names.indexOf(CONTROL_LABELS.filter);
-      expect(filterAt, `${walk}: Filter is not in More's menu`).toBeGreaterThanOrEqual(0);
-      for (let at = 0; at < filterAt; at += 1) await page.keyboard.press("ArrowDown");
-      await page.keyboard.press("Enter");
-      await expect(
-        filterBox(page),
-        `${walk}: Enter on Filter does not open the words box with the caret in it`
-      ).toBeFocused();
-      await page.keyboard.press("Tab");
-      await expect(more, `${walk}: Tab from the words box does not reach More`).toBeFocused();
-      await page.keyboard.press("Enter");
-      await expect(openMenu(page), `${walk}: Enter on More does not open its menu`).toBeVisible();
-      await page.keyboard.press("Escape");
-      await expect(openMenu(page), `${walk}: Escape does not shut More's menu`).toBeHidden();
-      await expect(more, `${walk}: Escape does not return the focus to More`).toBeFocused();
-    };
-    const widths = [DESKTOP.width, 1280];
-    for (const width of widths) {
-      await page.setViewportSize(viewportAt(width));
-      for (const details of ["shut", "open"] as const) {
-        const at = `at ${width} px with Details ${details}`;
-        // Every load draws Details shut.
-        const load = async (path: string): Promise<void> => {
-          await gotoIssue(page, path);
-          if (details === "open") await openDetails(page);
-        };
+// The readings are three rows, each on a seed of its own, so that each stays well inside its
+// bound beside the shard's other workers and the shard table weighs each: the views at both
+// widths, and Conversation with no view on at each width. As one row, alone on 4 CPUs with one
+// worker (builds Job e2e-rows-z6cqn), they took 193 s: 37 s for the views, then 10 s to load
+// Conversation and 26 to 43 s for each of its four readings, 16 to 21 s of each the reading of the
+// drawn row, which reads each control's box and the points another element covers one call at a
+// time on a page of thousands of rows. In CI beside the shard's other workers that row ran four to
+// five times slower, and once past its bound (run 47214105341).
+// SLOW(>=2s): R7's seed with fifteen answered remarks and every count at four digits, in each row;
+// and the loads and readings each row names.
+test.describe("the view row draws every control whole with a view on and long counts", () => {
+  test("with the Spec view on and with a document opened from Documents' list, at 1440 and 1280 px", async ({
+    browser,
+  }) => {
+    test.setTimeout(720_000);
+    await phase(browser, seedLongCounts, async (page, seeded) => {
+      await fourDigitCounts(page, seeded.key);
+      const notes = ((await getIssue(seeded.key)).artifacts ?? []).find(
+        (one) => one.slug === seeded.documents.cited
+      );
+      if (notes === undefined) throw new Error(`${seeded.key} holds no ${seeded.documents.cited}`);
+      const { pressFilterInMore, readRow, walkMore } = viewRowReadings(page);
+      for (const width of VIEW_ROW_WIDTHS) {
+        await page.setViewportSize(viewportAt(width));
+        for (const details of ["shut", "open"] as const) {
+          const at = `at ${width} px with Details ${details}`;
+          // Every load draws Details shut.
+          const load = async (path: string): Promise<void> => {
+            await gotoIssue(page, path);
+            if (details === "open") await openDetails(page);
+          };
 
-        // The Spec view on: its version control, Filter and Keys are the row's last controls.
-        await load(presetPath(seeded.key, "spec"));
-        const specMore = await readRow(`${at} with the Spec view on`, "spec", [
-          "version",
-          "filter",
-          "keys",
-        ]);
-        if (specMore.includes(CONTROL_LABELS.filter)) {
-          await pressFilterInMore(`${at} with the Spec view on`);
-        }
-        if (width === 1280 && details === "open") {
+          // The Spec view on: its version control, Filter and Keys are the row's last controls.
           await load(presetPath(seeded.key, "spec"));
-          await readRow(`${at} with the Spec view on, for the keyboard walk`, "spec", [
+          const specMore = await readRow(`${at} with the Spec view on`, "spec", [
             "version",
             "filter",
             "keys",
           ]);
-          await walkMore(`${at} with the Spec view on`);
+          if (specMore.includes(CONTROL_LABELS.filter)) {
+            await pressFilterInMore(`${at} with the Spec view on`);
+          }
+          if (width === 1280 && details === "open") {
+            await load(presetPath(seeded.key, "spec"));
+            await readRow(`${at} with the Spec view on, for the keyboard walk`, "spec", [
+              "version",
+              "filter",
+              "keys",
+            ]);
+            await walkMore(`${at} with the Spec view on`);
+          }
+
+          // A document opened from Documents' list: Documents is on, and the document's version
+          // control is among the row's controls. The list is loaded at its address, not pressed
+          // open: Documents may stand in More.
+          await gotoIssue(page, presetPath(seeded.key, "documents"));
+          await documentLink(page, notes.name).click();
+          await expect(
+            openedArtifact(page).getByRole("heading", { exact: true, level: 2, name: notes.name }),
+            `Documents' list does not open ${notes.name} ${at}`
+          ).toBeVisible();
+          await expect(openedEditor(page)).toContainText(
+            "The measurements behind the first requirement."
+          );
+          if (details === "open") await openDetails(page);
+          await readRow(`${at} with ${notes.name} opened from Documents' list`, "documents", [
+            "version",
+            "keys",
+          ]);
         }
-
-        // A document opened from Documents' list: Documents is on, and the document's version
-        // control is among the row's controls. The list is loaded at its address, not pressed
-        // open: Documents may stand in More.
-        await gotoIssue(page, presetPath(seeded.key, "documents"));
-        await documentLink(page, notes.name).click();
-        await expect(
-          openedArtifact(page).getByRole("heading", { exact: true, level: 2, name: notes.name }),
-          `Documents' list does not open ${notes.name} ${at}`
-        ).toBeVisible();
-        await expect(openedEditor(page)).toContainText(
-          "The measurements behind the first requirement."
-        );
-        if (details === "open") await openDetails(page);
-        await readRow(`${at} with ${notes.name} opened from Documents' list`, "documents", [
-          "version",
-          "keys",
-        ]);
       }
-    }
-
-    // No view on: the filter by words is among the row's controls, and no version control. Its
-    // Conversation draws the thousands of nodes `fourDigitCounts` adds, which took about 2.5
-    // minutes a load in CI, so it is loaded once, at 1440 px with Details shut as every load
-    // draws it, and each other state is reached on that page by a press of Details or a change
-    // of width. After either, `readRow` waits two frames before it reads, within which the page
-    // has drawn what a press or a viewport change gave it (`nextFrames`).
-    await page.setViewportSize(viewportAt(DESKTOP.width));
-    await gotoIssue(page, presetPath(seeded.key, "conversation"));
-    for (const width of widths) {
-      await closeDetails(page);
-      await page.setViewportSize(viewportAt(width));
-      for (const details of ["shut", "open"] as const) {
-        const at = `at ${width} px with Details ${details}`;
-        if (details === "open") await openDetails(page);
-        await readRow(`${at} with no view on`, "conversation", ["filter", "keys"]);
-      }
-    }
+    });
   });
+
+  for (const width of VIEW_ROW_WIDTHS) {
+    // No view on: the filter by words is among the row's controls, and no version control. Its
+    // Conversation draws the thousands of nodes `fourDigitCounts` adds, so it is loaded once, with
+    // Details shut as every load draws it, and read again with Details opened by a press. After
+    // the press, `readRow` waits two frames before it reads, within which the page has drawn what
+    // the press gave it (`nextFrames`).
+    test(`with no view on, at ${width} px`, async ({ browser }) => {
+      test.setTimeout(720_000);
+      await phase(browser, seedLongCounts, async (page, seeded) => {
+        await fourDigitCounts(page, seeded.key);
+        const { readRow } = viewRowReadings(page);
+        await page.setViewportSize(viewportAt(width));
+        await gotoIssue(page, presetPath(seeded.key, "conversation"));
+        for (const details of ["shut", "open"] as const) {
+          const at = `at ${width} px with Details ${details}`;
+          if (details === "open") await openDetails(page);
+          await readRow(`${at} with no view on`, "conversation", ["filter", "keys"]);
+        }
+      });
+    });
+  }
 });
 
 // Part N's R4 under root R2's rule (c-row-fit): where every control fits, nothing moves into
