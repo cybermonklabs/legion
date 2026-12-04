@@ -28,12 +28,18 @@ import { customEntries } from "./custom-entries";
  * continuation and publishes the same end again without `willContinue`, so a stamp made at the
  * first end would silence them too. An end that does not go on therefore drops the commit, taken
  * or not, and a run's start drops one no end took. Nor is a taken commit proof: the host can still
- * cancel the continuation before its run starts (Esc, `/new`, a session reset, `/btw`), and then
- * publishes no further end. Every such cancellation aborts the signal the host handed the pass, so
- * that abort drops the commit too, while the commit is still that pass's. The stamp is a
- * transcript entry (`STALE_ASKS_PROMPTED_ENTRY`) naming the session it was made for, read from
- * every branch of the session file, so a resume and a move along the session tree keep it, while a
- * `/fork`, which mints a new session id, inherits none of it.
+ * cancel the continuation before its run starts, and then publishes no further end, so the next
+ * run's start would stamp a reminder the agent never saw. Esc, `/new`, a switch to another
+ * session, a session reset and `/btw` cancel it by aborting the signal the host handed the pass,
+ * so that abort drops the commit, while the commit is still that pass's. A move along the session
+ * tree aborts nothing and keeps the session id: it raises the host's prompt generation, so the
+ * continuation's setup gives up and the host clears the hidden end without publishing it again,
+ * and its `session_tree` drops the commit instead. A `/fork` and a branch into a new session give
+ * up the setup without the abort too, but they move to a new session id: only a run of the old id
+ * writes the old id's commit, and the way back to that id is a session switch, which aborts first.
+ * The stamp is a transcript entry (`STALE_ASKS_PROMPTED_ENTRY`) naming the session it was made
+ * for, read from every branch of the session file, so a resume and a move along the session tree
+ * keep it, while a `/fork`, which mints a new session id, inherits none of it.
  *
  * A pane can load two copies of this plugin (a checkout's and an installed one), and the host
  * hands each copy's handler the same event object in turn. The copies agree through one record
@@ -94,7 +100,8 @@ interface SharedState {
   /** The `session_stop` events a copy has claimed. */
   readonly claimed: WeakSet<object>;
   /** The commit each session's last reminder waits on, by session id, until a run's start writes
-   *  or drops it, an end that does not go on drops it, or its pass's signal aborts. */
+   *  or drops it, or an end that does not go on, a move along the session tree or its pass's
+   *  aborted signal drops it. */
   readonly pending: Map<string, PendingCommit>;
   /** The ledger of each session's last reminder the host took, by session id: what a session
    *  keeps in this process where its transcript entry could not be written. */
@@ -127,7 +134,8 @@ function settlePending(state: SharedState, sessionID: string): PendingCommit | u
   return pending;
 }
 
-/** Registers the check's three handlers on `pi`: `session_stop`, `agent_end` and `agent_start`. */
+/** Registers the check's four handlers on `pi`: `session_stop`, `agent_end`, `session_tree` and
+ *  `agent_start`. */
 export function registerStaleAsksStop(pi: PiApi, deps: StaleAsksStopDeps): void {
   // The sessions whose failed read this instance has logged since their last read that answered,
   // so a Dispatch that stays down is logged once per session, as the self-check's is.
@@ -193,11 +201,13 @@ export function registerStaleAsksStop(pi: PiApi, deps: StaleAsksStopDeps): void 
     settlePending(state, sessionID);
     const prompted = evaluation.nextLedger.prompted;
     const { signal } = event;
-    // Every way the host cancels the continuation before its run starts (Esc, `/new`, a session
-    // reset, `/btw`) aborts this pass's signal and publishes no further end, so that abort drops
-    // the commit; the continuation's run starting and a new prompt abort nothing. It drops only
-    // this pass's commit, known by its `prompted`, since an end that goes on replaces the entry
-    // object but keeps its `prompted`, and a later pass's commit is not this abort's to drop.
+    // Esc, `/new`, a switch to another session, a session reset and `/btw` cancel the
+    // continuation before its run starts by aborting this pass's signal, and the host then
+    // publishes no further end, so that abort drops the commit. A move along the session tree
+    // cancels it without the abort, and `session_tree` below drops the commit then. The
+    // continuation's run starting and a new prompt abort nothing. The abort drops only this pass's
+    // commit, known by its `prompted`, since an end that goes on replaces the entry object but
+    // keeps its `prompted`, and a later pass's commit is not this abort's to drop.
     const drop = (): void => {
       if (state.pending.get(sessionID)?.prompted === prompted) state.pending.delete(sessionID);
     };
@@ -228,11 +238,24 @@ export function registerStaleAsksStop(pi: PiApi, deps: StaleAsksStopDeps): void 
     }
   });
 
+  // A move along the session tree raises the host's prompt generation, so a continuation whose
+  // run has not started gives up in its setup and the host clears its hidden end without
+  // publishing it again. The move aborts no signal and keeps the session id, so the next run's
+  // start would write the commit that end took for a reminder the agent never saw: the move drops
+  // the commit, taken or not, and its asks stay due. A move after the continuation's run started
+  // finds nothing to drop, since that start settled the commit.
+  pi.on("session_tree", async (_event, context) => {
+    if (context.agent?.kind === "sub") return;
+    settlePending(sharedState(), context.sessionManager.getSessionId());
+  });
+
   // A run's start is where a commit an end took is written, since this run carries the
-  // continuation: every way the host cancels a continuation before its run starts aborts the
-  // pass's signal, which has dropped the commit first. A run's start is also where a commit no end
-  // took, handed to the host and never settled, is dropped unstamped, and where a session that
-  // answered `ready_for_update` is free to be continued again.
+  // continuation: a cancellation of the continuation before its run starts has dropped the commit
+  // first, through the pass's aborted signal or `session_tree`, except a `/fork` or a branch into a
+  // new session, which leaves it under the old session id, where no run of the new id looks. A
+  // run's start is also where a commit no end took, handed to the host and never settled, is
+  // dropped unstamped, and where a session that answered `ready_for_update` is free to be
+  // continued again.
   pi.on("agent_start", async (_event, context) => {
     if (context.agent?.kind === "sub") return;
     const sessionID = context.sessionManager.getSessionId();

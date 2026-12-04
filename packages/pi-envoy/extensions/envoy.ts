@@ -1131,8 +1131,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // The turn-end stale-ask check (`../src/stale-asks-stop`): at each settled turn of the main
   // agent it reads the asks the session authored, as that session and within the bound of the
   // self-check's reads, and continues the turn once where one is old and due. It is registered
-  // ahead of this extension's own `agent_start` and `agent_end` handlers, which a test host that
-  // keeps one handler per event then keeps in its place (`test/stand-in-host.ts`).
+  // ahead of this extension's own `agent_start`, `agent_end` and `session_tree` handlers, which a
+  // test host that keeps one handler per event then keeps in its place (`test/stand-in-host.ts`).
   registerStaleAsksStop(pi, {
     readOpenAsks: async (session, signal) => {
       const dispatch = await sessionDispatchClient(

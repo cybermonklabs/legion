@@ -162,6 +162,8 @@ function host(sessionID: string, options: HostOptions = {}) {
       emit("session_stop", { signal: new AbortController().signal, ...fields }),
     end: (fields: Record<string, unknown> = {}) => emit("agent_end", fields),
     start: () => emit("agent_start", {}),
+    /** A move along the session tree, which keeps the session id. */
+    tree: () => emit("session_tree", {}),
   };
 }
 
@@ -318,6 +320,23 @@ test("a continuation the host cancels before its run starts aborts the pass's si
   // it handed the pass, drops the continuation and publishes no further end.
   pass.abort(new Error("the user pressed Esc"));
   // The user's next run.
+  await session.start();
+  expect(session.appended).toEqual([]);
+
+  reminder(await session.stop());
+});
+
+test("a move along the session tree before the continuation's run starts drops the commit an end took unstamped, and the next stop prompts again", async () => {
+  const session = host("ses-tree", { respond: () => snapshot(T, 25 * HOUR_SECONDS) });
+  const pass = new AbortController();
+
+  reminder(await session.stop({ signal: pass.signal }));
+  await session.end({ willContinue: true });
+  // The move raises the host's prompt generation, so the hidden turn's setup gives up and the host
+  // clears the end it took without publishing it again. It aborts nothing and keeps the session id.
+  await session.tree();
+  expect(getEventListeners(pass.signal, "abort")).toEqual([]);
+  // The user's next run, under the same session id.
   await session.start();
   expect(session.appended).toEqual([]);
 
