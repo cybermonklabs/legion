@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
-	"log/slog"
 	"os"
 	"runtime"
 	"slices"
@@ -758,18 +757,15 @@ func cmExplore(t *testing.T, v cmVariant, periods int) cmResult {
 // claim to lapse and the sweep to hand its send back, and CI guards what only they reach with
 // TestALostRefreshNeverRevivesALapsedClaim and TestAHandOffDuringASendsTryIsTriedAgainUnderItsClaim
 // on the database and TestAHandOffAfterTheRetryCheckIsNotDropped on a sender with stub statements.
+// Its runs search side by side, each in a parallel subtest, and the test itself is parallel, since
+// the sender logs to the logger it is built with (cmLogs) and no run sets the process's default
+// logger.
 func TestTheMentionSenderClaimModel(t *testing.T) {
-	// Not parallel: it swaps the default logger (slog.SetDefault).
+	t.Parallel()
 	if model.DeliveryClaimLapse != cmLapsePeriods*mentionClaimRefresh {
 		t.Fatalf("the model counts a claim's lease as %d refresh periods; model.DeliveryClaimLapse is %v and mentionClaimRefresh %v",
 			cmLapsePeriods, model.DeliveryClaimLapse, mentionClaimRefresh)
 	}
-	// The sender logs every lost answer and failed read at ERROR, which the model makes by the
-	// thousand. A handler that is never enabled drops each record before slog builds it; a text
-	// handler writing to io.Discard formatted every one first.
-	logs := slog.Default()
-	slog.SetDefault(slog.New(slog.DiscardHandler))
-	t.Cleanup(func() { slog.SetDefault(logs) })
 	type modelRun struct {
 		v       cmVariant
 		periods int
@@ -792,25 +788,28 @@ func TestTheMentionSenderClaimModel(t *testing.T) {
 	t.Logf("start %s", time.Now().UTC().Format(time.RFC3339Nano))
 	t.Logf("| sender | periods | states | longest run | stale claims | dropped sends | A-2 before A-1 | sent twice | held behind event 0 | A-2 first after the sweep took a lapsed claim | time |")
 	t.Logf("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+	t.Cleanup(func() { t.Logf("end %s", time.Now().UTC().Format(time.RFC3339Nano)) })
 	for _, run := range runs {
-		result := cmExplore(t, run.v, run.periods)
-		t.Logf("%s", result)
-		if run.breaks == nil {
-			for _, kind := range cmChecks {
-				if trace := result.first[kind]; trace != nil {
-					t.Errorf("%s: the %s check broke in %d states; first:\n\t%s", run.v.name, kind, result.found[kind],
-						strings.Join(trace, "\n\t"))
+		t.Run(run.v.name, func(t *testing.T) {
+			t.Parallel()
+			result := cmExplore(t, run.v, run.periods)
+			t.Logf("%s", result)
+			if run.breaks == nil {
+				for _, kind := range cmChecks {
+					if trace := result.first[kind]; trace != nil {
+						t.Errorf("%s: the %s check broke in %d states; first:\n\t%s", run.v.name, kind, result.found[kind],
+							strings.Join(trace, "\n\t"))
+					}
+				}
+				return
+			}
+			for _, kind := range run.breaks {
+				if result.found[kind] == 0 {
+					t.Errorf("the model is blind: %s broke no %s check", run.v.name, kind)
+				} else {
+					t.Logf("%s, first %s:\n\t%s", run.v.name, kind, strings.Join(result.first[kind], "\n\t"))
 				}
 			}
-			continue
-		}
-		for _, kind := range run.breaks {
-			if result.found[kind] == 0 {
-				t.Errorf("the model is blind: %s broke no %s check", run.v.name, kind)
-			} else {
-				t.Logf("%s, first %s:\n\t%s", run.v.name, kind, strings.Join(result.first[kind], "\n\t"))
-			}
-		}
+		})
 	}
-	t.Logf("end %s", time.Now().UTC().Format(time.RFC3339Nano))
 }
