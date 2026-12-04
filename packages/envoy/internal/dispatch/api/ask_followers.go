@@ -259,15 +259,14 @@ func (s *server) readFollowerBack(w http.ResponseWriter, r *http.Request, tx que
 // needs the `person` scope; the route's caller rule has refused every other credential 403
 // FOLLOWER_FORBIDDEN (callerFollower, gateCallerRuleLate).
 func (s *server) followerActor(w http.ResponseWriter, r *http.Request, sessionID string) (model.Actor, bool) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return model.Actor{}, false
 	}
-	// A person at a browser writes as themselves: the credential optionalActor resolved is the
+	// A person at a browser writes as themselves: the credential the caller gate admitted is the
 	// request's, not the record's, and the bearer paths below take their actor from
 	// bearerSessionActor and actingPerson, which record none either.
-	actor = actor.Recorded()
+	actor := caller.Recorded()
 	if human {
 		return actor, true
 	}
@@ -276,7 +275,7 @@ func (s *server) followerActor(w http.ResponseWriter, r *http.Request, sessionID
 	// to name, so the body is required of it exactly as it always was. A person's own
 	// credential may send none: it acts as the person, and the body only names the agent
 	// beside them.
-	person := s.callerHoldsScope(r, model.ScopePerson)
+	person := caller.Credential.Holds(model.ScopePerson)
 	if person {
 		if !s.decodeOptionalJSON(w, r, &input) {
 			return model.Actor{}, false

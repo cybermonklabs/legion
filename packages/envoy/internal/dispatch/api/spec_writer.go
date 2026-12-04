@@ -90,11 +90,11 @@ type specWriter struct {
 	person bool
 }
 
-// specWriterOf is the writer of r, recorded as actor. It resolves the request's credential
-// (callerHoldsScope), which reads the store, so a handler calls it before it opens its
-// transaction: the pool refuses a second connection inside one (store.ErrNestedAcquire).
-func (s *server) specWriterOf(r *http.Request, actor model.Actor) specWriter {
-	return specWriter{actor: actor, person: s.callerHoldsScope(r, model.ScopePerson)}
+// specWriterOf is the writer of r, recorded as actor, whose credential is the one of the caller the
+// route's caller gate admitted (callerHoldsScope), and ok is false once that has written its 500.
+func (s *server) specWriterOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (specWriter, bool) {
+	person, ok := s.callerHoldsScope(w, r, model.ScopePerson)
+	return specWriter{actor: actor, person: person}, ok
 }
 
 // specWriter is the check's writer of an issue write (writeIssue, a status change's plan): a person

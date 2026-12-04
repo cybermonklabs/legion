@@ -259,7 +259,11 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	}
 	arguments = append(arguments, query.Limit, query.Offset)
 	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := s.readEventRows(r.Context(), s.deps.Store.Pool, s.requestReader(r), statement, arguments...)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
+	events, err := s.readEventRows(r.Context(), s.deps.Store.Pool, who, statement, arguments...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -391,7 +395,11 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	if answered {
 		return
 	}
-	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), issueOwner(key), read)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
+	events, err := s.readOwnerEventsV2(r.Context(), who, issueOwner(key), read)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -431,7 +439,11 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	events, err := s.readOwnerEventsV2(r.Context(), s.requestReader(r), owner, read)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
+	events, err := s.readOwnerEventsV2(r.Context(), who, owner, read)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -445,9 +457,8 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 // listReferencesV2 answers GET /api/v2/references: the read GET /api/v1/references makes
 // (readReferences), its since read as after, its edges kept below a before, ordered and paged.
 func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[referencesV2Query](r)

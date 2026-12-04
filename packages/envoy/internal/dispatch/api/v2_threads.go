@@ -354,14 +354,18 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCommentV2(w, r, id) {
 		return
 	}
-	read, err := s.readCommentThread(r.Context(), s.requestReader(r), id, wantsDisplayTrees(r))
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
+	read, err := s.readCommentThread(r.Context(), who, id, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	answer := commentReadV2{shapedComment: read.Comment, Replies: read.Replies}
 	if slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks") {
-		blocks, err := s.itemBlocks(r.Context(), s.requestReader(r), refs.ItemComment, id)
+		blocks, err := s.itemBlocks(r.Context(), who, refs.ItemComment, id)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -475,9 +479,8 @@ func readCorrectionPosition(name string, raw *string) (*postHistoryPosition, err
 // createCommentDeliveryV2 answers POST /api/v2/comments/{id}/deliveries: the retry POST
 // /api/v1/comments/{id}/deliveries makes (retryCommentMention).
 func (s *server) createCommentDeliveryV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	if !s.requireCommentV2(w, r, r.PathValue("id")) {
@@ -485,6 +488,7 @@ func (s *server) createCommentDeliveryV2(w http.ResponseWriter, r *http.Request)
 	}
 	input := v2Body[createCommentDeliveryInput](r)
 	if !human {
+		var err error
 		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -705,7 +709,11 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := messageReadV2{messageThreadV2: messageThreadOf(read)}
 	if slices.Contains(v2Query[messageReadV2Query](r).Include, "blocks") {
-		blocks, err := s.itemBlocks(r.Context(), s.requestReader(r), refs.ItemMessage, id)
+		who, ok := s.requestReader(w, r)
+		if !ok {
+			return
+		}
+		blocks, err := s.itemBlocks(r.Context(), who, refs.ItemMessage, id)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -760,9 +768,8 @@ func (s *server) listMessageCorrectionsV2(w http.ResponseWriter, r *http.Request
 // createMessageDeliveryV2 answers POST /api/v2/messages/{id}/deliveries: the retry POST
 // /api/v1/messages/{id}/deliveries makes (retryMessageDelivery).
 func (s *server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	if !s.requireMessageV2(w, r, r.PathValue("id")) {
@@ -770,6 +777,7 @@ func (s *server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request)
 	}
 	input := v2Body[createDeliveryInput](r)
 	if !human {
+		var err error
 		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -865,7 +873,11 @@ func (s *server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	listed := pageOf(roots, query)
-	reads, err := s.hydrateMessageThreads(r.Context(), s.requestReader(r), listed.Items, wantsDisplayTrees(r))
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
+	reads, err := s.hydrateMessageThreads(r.Context(), who, listed.Items, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -880,9 +892,8 @@ func (s *server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
 // createIssueMessageV2 answers POST /api/v2/issues/{key}/messages: the message POST
 // /api/v1/issues/{key}/messages posts (postIssueMessage).
 func (s *server) createIssueMessageV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	if !s.requireIssueV2(w, r, r.PathValue("key")) {
@@ -1074,7 +1085,10 @@ func (s *server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 // body. The route's caller rule holds the caller to a bearer credential before the issue is read,
 // as /api/v1's holds it (callerBearer, gateCallerRule).
 func (s *server) createIssueHandoffV2(w http.ResponseWriter, r *http.Request) {
-	actor, _, _ := s.optionalActor(r)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return
+	}
 	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}

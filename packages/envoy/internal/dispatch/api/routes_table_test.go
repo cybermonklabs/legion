@@ -175,8 +175,8 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 			t.Fatalf("route %q has no handler", key)
 		}
 		switch route.Caller.Kind {
-		case callerNone, callerSignedIn, callerBearer, callerBrowser, callerPerson, callerPersonApprove, callerOwnSession, callerLegionDaemon,
-			callerResultsToken, callerAuthor, callerFollower:
+		case callerNone, callerSignedIn, callerBearer, callerPerson, callerPersonApprove, callerOwnSession, callerLegionDaemon,
+			callerRoleHolderDaemon, callerResultsToken, callerAuthor, callerFollower:
 		default:
 			t.Fatalf("route %q has caller rule %s", key, route.Caller.Kind)
 		}
@@ -735,20 +735,21 @@ func (c admittedCallers) admit(t *testing.T, route apiRoute, request *http.Reque
 
 // refusesAPersonAtABrowser reports whether route's rule refuses a person at a browser in the early
 // part of the caller gate, before any layer that reads the request's query, body or path runs
-// (callerBearer, callerLegionDaemon, gateCallerRule).
+// (callerBearer, callerLegionDaemon, callerRoleHolderDaemon, gateCallerRule).
 func refusesAPersonAtABrowser(route apiRoute) bool {
 	switch route.Caller.Kind {
-	case callerBearer, callerLegionDaemon:
+	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon:
 		return true
 	}
 	return false
 }
 
 // admittedBody is body with its actor the session of the Legion daemon of the issue key on a route
-// whose rule is callerLegionDaemon, the one writer the shared token writes an issue's records as
-// (isIssueDaemon, gateCallerRuleLate), and body as it is on every other route.
+// whose rule is a Legion daemon's, callerLegionDaemon or callerRoleHolderDaemon, the one writer the
+// shared token writes an issue's records as (isIssueDaemon, gateCallerRuleLate), and body as it is
+// on every other route.
 func admittedBody(route apiRoute, key, body string) string {
-	if route.Caller.Kind != callerLegionDaemon {
+	if route.Caller.Kind != callerLegionDaemon && route.Caller.Kind != callerRoleHolderDaemon {
 		return body
 	}
 	members := map[string]any{}

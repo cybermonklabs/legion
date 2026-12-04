@@ -55,7 +55,10 @@ type createHandoffInput struct {
 // transaction. A handoff gets no write advice and no reference edges, and its event notifies no
 // one (events.Broker.Notify wakes on a person's writes only).
 func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
-	actor, _, _ := s.optionalActor(r)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return
+	}
 	phase := r.PathValue("phase")
 	if !handoffPhasePattern.MatchString(phase) {
 		writeHandoffPhaseError(w, r, phase)

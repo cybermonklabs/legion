@@ -274,7 +274,10 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
-	who := s.requestReader(r)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
 	read, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -569,7 +572,10 @@ func (s *server) freshComment(ctx context.Context, who model.Actor, id string) (
 // comment as it stands now, read for the caller the repeat answers (freshComment), shaped as those
 // routes shape it, an accept's lost kept from the first answer.
 func (s *server) rereadComment(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
-	who := s.requestReader(r)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
 	comment, err := s.freshComment(r.Context(), who, id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -596,7 +602,10 @@ func (s *server) rereadCommentReply(w http.ResponseWriter, r *http.Request, id s
 // for the caller the repeat answers (freshComment). /api/v1 keys no DELETE (keyedMethod), so its
 // route rereads nothing. rereadCommentReply answers a stored reply by it too.
 func (s *server) rereadDeletedComment(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
-	who := s.requestReader(r)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
 	comment, err := s.freshComment(r.Context(), who, id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

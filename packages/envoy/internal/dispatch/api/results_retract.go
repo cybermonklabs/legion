@@ -87,11 +87,12 @@ func (s *server) retractCheckResultAs(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, resultID, reason string,
 	unchanged func(model.CheckResultRetracted) bool,
 ) (model.CheckResultRetraction, bool) {
-	// Asked before the transaction opens, because a cookie caller's credential is read through
-	// the pool (identity), and a caller that already holds a connection of the pool is refused
-	// a second one (store/pool.go): inside the transaction every person would read as holding
-	// no scope, which is the refusal this route must not make.
-	person := s.callerHoldsScope(r, model.ScopePerson)
+	// Read from the caller the route's caller gate admitted (callerHoldsScope), before the
+	// transaction opens.
+	person, ok := s.callerHoldsScope(w, r, model.ScopePerson)
+	if !ok {
+		return model.CheckResultRetraction{}, false
+	}
 	// The one project the credential names, empty for a credential that names none, read before
 	// the transaction opens, as the person scope above is. The check's issue, which the retraction
 	// is appended to, can be of another project than the result's own, reached through a parent of
@@ -203,7 +204,7 @@ func (s *server) retractCheckResultAs(
 //
 // person is whether the request's own credential holds model.ScopePerson, which the handler
 // read before it opened its transaction. It is read off the credential (callerHoldsScope) and
-// not off actor: actorFrom drops the credential from the actor a handler records, and
+// not off actor: recordedActor drops the credential from the actor a handler records, and
 // s.actingPerson writes a refusal of its own, which would answer a session this route admits.
 func (s *server) refuseRetractionBy(
 	ctx context.Context, q queryer, actor model.Actor, person bool, result retractedResult,

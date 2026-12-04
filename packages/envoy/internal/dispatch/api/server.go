@@ -1875,10 +1875,10 @@ func parseQueryBool(query url.Values, field string, trim, readFirst bool) (value
 // place, so a retry goes out on the new cookie before this tab knows. A request whose caller is
 // another person, or no person at all (a bearer), is answered 409 LOGIN_CHANGED before anything
 // runs - before its Idempotency-Key is read, so its key is untouched. A caller that resolves to
-// nobody (a lapsed cookie) is passed on to the 401 written further in - the keyed layer's for a
-// keyed write, the handler's for any other - so a write a session lapsed under waits for the
-// sign-in that follows. A request without the header - the dispatch command, an agent, a script -
-// is not checked. Logins are compared as model.CanonicalLogin compares them.
+// nobody (a lapsed cookie) never reaches it: the caller gate, further out, has answered it
+// (gateCallerRule), so a write a session lapsed under waits for the sign-in that follows. A
+// request without the header - the dispatch command, an agent, a script - is not checked. Logins
+// are compared as model.CanonicalLogin compares them.
 func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		pressed := r.Header.Values(contracts.DispatchLoginHeader)
@@ -1886,13 +1886,10 @@ func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 			handler(w, r)
 			return
 		}
-		actor, human, err := s.optionalActor(r)
-		if err != nil {
-			handler(w, r)
+		actor, human, ok := s.admittedCaller(w, r)
+		if !ok {
 			return
 		}
-		// The caller is resolved once a request: the key layer and the handler read this.
-		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
 		login := strings.TrimSpace(pressed[0])
 		if len(pressed) == 1 && login != "" && human && model.CanonicalLogin(actor.ID) == model.CanonicalLogin(login) {
 			handler(w, r)
@@ -2044,21 +2041,11 @@ func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 	return model.Actor{Service: &claims.Subject, Credential: scopelessCredential}, false, nil
 }
 
-// actorFrom is the actor a write records: the caller optionalActor resolved, or, for a bearer
-// that proves no session of its own, the session its body names. The request's credential stops
-// here (model.Actor.Recorded): a handler stores this actor and compares it with a stored one,
-// which carries none.
-func (s *server) actorFrom(r *http.Request, supplied *model.Actor) (model.Actor, error) {
-	actor, present, err := s.optionalActor(r)
-	if err != nil {
-		return model.Actor{}, err
-	}
-	return recordedActor(r, actor, present, supplied)
-}
-
-// recordedActor is actorFrom for a caller that optionalActor already resolved: the caller, when
-// present says the caller is a person at a browser, else the session that bearerSessionActor
-// resolves, with no credential.
+// recordedActor is the actor a write records for caller, the caller the route's caller gate
+// admitted (admittedCaller): the caller itself where present says it is a person at a browser,
+// else, for a bearer, the session bearerSessionActor resolves. The request's credential stops here
+// (model.Actor.Recorded): a handler stores this actor and compares it with a stored one, which
+// carries none.
 func recordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
 	if !present {
 		var err error
@@ -2164,7 +2151,7 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 		Service: authenticated.Service,
 		// No Credential: this actor is one a handler records and compares, and a stored actor
 		// was decoded from JSON, which carries none (model.Actor.Recorded). A layer that needs
-		// the request's own credential reads it from optionalActor (callerHoldsScope).
+		// the request's own credential reads the caller the gate admitted (admittedCaller).
 		// Not Proven: the body named this session and the credential proved none.
 	}, nil
 }
@@ -2184,17 +2171,20 @@ func (s *server) writeAuthenticationError(w http.ResponseWriter, r *http.Request
 	s.writeHandlerError(w, r, err)
 }
 
-// requireActor is the actor a write records (actorFrom): the caller the route's caller gate
-// admitted, or, for a bearer that proves no session of its own, the session its body names
-// (bearerSessionActor). It refuses what building that actor refuses, as writeAuthenticationError
-// answers it: 400 ACTOR_KIND for a bearer whose body names no session, and 403
-// ACTOR_SESSION_MISMATCH for a body naming another writer than the session the credential proved.
-// A caller that resolves to nobody never reaches it: the caller gate has refused it
-// (gateCallerRule).
+// requireActor is the actor a write records (recordedActor): the caller the route's caller gate
+// admitted (admittedCaller), or, for a bearer that proves no session of its own, the session its
+// body names (bearerSessionActor). It refuses what building that actor refuses: 400 ACTOR_KIND for
+// a bearer whose body names no session, and 403 ACTOR_SESSION_MISMATCH for a body naming another
+// writer than the session the credential proved. A caller that resolves to nobody never reaches
+// it: the caller gate has refused it (gateCallerRule).
 func (s *server) requireActor(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
-	actor, err := s.actorFrom(r, supplied)
+	caller, human, ok := s.admittedCaller(w, r)
+	if !ok {
+		return model.Actor{}, false
+	}
+	actor, err := recordedActor(r, caller, human, supplied)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
 	return actor, true
@@ -2570,12 +2560,13 @@ func queryNamesAsOf(raw string) bool {
 }
 
 // actingPerson answers the person a request acts for, for a caller whose credential holds the
-// `person` scope: on a route whose caller rule admits no other (callerPerson,
-// callerPersonApprove), the caller gate has held the request to the scope before any layer of the
-// route ran (gateCallerRule), and on a route whose rule does not, the handler has held it to the
-// scope itself for the value of the request that needs it (requireActingPerson, or its own read of
-// the scope, as askFollowerActor and correctionActor read it). It refuses nothing for the route's
-// rule, which the table states and the gate enforces, so no handler restates it.
+// `person` scope: the caller the route's caller gate admitted (admittedCaller). On a route whose
+// caller rule admits no other (callerPerson, callerPersonApprove), the caller gate has held the
+// request to the scope before any layer of the route ran (gateCallerRule), and on a route whose
+// rule does not, the handler has held it to the scope itself for the value of the request that
+// needs it (requireActingPerson, or its own read of the scope, as askFollowerActor and
+// correctionActor read it). It refuses nothing for the route's rule, which the table states and the
+// gate enforces, so no handler restates it.
 //
 // The actor it hands back is the person and not the agent beside them. Every route this opens
 // reads the person from actor.ID (inbox.go, agent_tokens.go, ask_transitions.go), and three
@@ -2597,8 +2588,11 @@ func queryNamesAsOf(raw string) bool {
 // parameter is the one the decoder read (requestSession, R4); on every other route it is read off
 // the raw query, as it always was.
 func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil || !actor.Credential.Holds(model.ScopePerson) {
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return model.Actor{}, false
+	}
+	if !actor.Credential.Holds(model.ScopePerson) {
 		// The route's caller gate, or the handler's own check of the value that needs the scope
 		// (requireActingPerson), admits no other caller: reaching here with one is the server's
 		// own mistake, answered 500, and never a refusal a caller could act on.
@@ -2649,7 +2643,11 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 // OAUTH_SCOPE_REQUIRED under the challenge RFC 6750 section 3.1 gives it (refuseMissingScope), the
 // refusal the caller gate gives on a route whose rule implies the scope.
 func (s *server) requireActingPerson(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	if !s.callerHoldsScope(r, model.ScopePerson) {
+	holds, ok := s.callerHoldsScope(w, r, model.ScopePerson)
+	if !ok {
+		return model.Actor{}, false
+	}
+	if !holds {
 		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
 			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
 		return model.Actor{}, false
@@ -2697,20 +2695,17 @@ func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Acto
 	return actor, true
 }
 
-// callerHoldsScope reports whether this request's credential holds one OAuth scope. It is the
+// callerHoldsScope reports whether the credential of the caller the route's caller gate admitted
+// (admittedCaller) holds one OAuth scope, and ok is false once that has written its 500. It is the
 // question every check inside a handler asks that a person's own credential must pass as the
 // person at a browser passes it: taking a live holder's claim and releasing anyone's claim
 // (issue_claim.go), following or unfollowing an ask for any session (ask_followers.go),
 // rewording any ask (asks.go) and reading any direct conversation (messages.go). None of them
 // can read it off the actor they hold: a bearer's recorded actor is the session it acts for,
-// and actorFrom drops the credential from what it hands back (model.Actor.Recorded). A caller
-// that does not resolve at all holds nothing, and the route's own gate answers it.
-func (s *server) callerHoldsScope(r *http.Request, scope string) bool {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		return false
-	}
-	return actor.Credential.Holds(scope)
+// and recordedActor drops the credential from what it hands back (model.Actor.Recorded).
+func (s *server) callerHoldsScope(w http.ResponseWriter, r *http.Request, scope string) (holds, ok bool) {
+	caller, _, ok := s.admittedCaller(w, r)
+	return ok && caller.Credential.Holds(scope), ok
 }
 
 // requireCallerScope refuses a request whose credential does not hold one scope, for a field
@@ -2719,12 +2714,11 @@ func (s *server) callerHoldsScope(r *http.Request, scope string) bool {
 // passes a caller it lacks the scope for rather than refusing it, callerHoldsScope above is the
 // predicate to read instead.
 func (s *server) requireCallerScope(w http.ResponseWriter, r *http.Request, scope string) bool {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	holds, ok := s.callerHoldsScope(w, r, scope)
+	if !ok {
 		return false
 	}
-	if !actor.Credential.Holds(scope) {
+	if !holds {
 		refuseMissingScope(w, r, scope, fmt.Sprintf(
 			"this request's credential does not hold the %s scope, which this field requires", scope))
 		return false

@@ -92,17 +92,17 @@ func (s *server) createGoingRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 // goingAsker is who asks a question of either version of the route, recorded as a row holds an
-// actor, or false once it has written the refusal of a caller that resolves to nobody. The route's
-// caller rule has refused a credential that names no author before the handler runs (callerAuthor,
-// gateCallerRule), so no run is stored for a caller no reader of it would ever be served.
+// actor: the caller the route's caller gate admitted (admittedCaller), or false once that has
+// written its 500. The route's caller rule has refused a credential that names no author before
+// the handler runs (callerAuthor, gateCallerRule), so no run is stored for a caller no reader of it
+// would ever be served.
 func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	// The caller's own credential names the writer: this route takes no `actor`, so a question
 	// is recorded for whoever asked it - the person at the browser, the session a broker-issued
 	// token proved, or the person a personal token belongs to - and the stream compares the
 	// reader with it. Recorded, as every actor a row holds is (model.Actor.Recorded).
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return model.Actor{}, false
 	}
 	return caller.Recorded(), true
@@ -300,12 +300,10 @@ func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit
 // gone: nothing else would ever store that run's ending until the sweep ran. A run given a post
 // that has since been deleted is written goingWithdrawal's frame and nothing else.
 func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
-	// Resolved once, as the caller gate resolved it (resolvedCallerKey): the actor is what this
-	// route compares the run's author with, and a credential resolves at a cost - a token row,
-	// the sign-in issuer's confirmation - worth paying once.
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	// The caller the gate admitted (admittedCaller): the actor is what this route compares the
+	// run's author with.
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	id := r.PathValue("id")

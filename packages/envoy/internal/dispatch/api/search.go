@@ -1813,7 +1813,10 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	record := s.startSearchRecord(w, r)
 	defer record.finish()
 	w, r = &record.writer, record.request
-	who := s.requestReader(r)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
 	// Once the caller is resolved, since the origin names the caller the authentication layer
 	// noted on the request's line (accesslog.Caller).
 	origin := searchorigin.FromRoute(r, searchRouteOf(r))

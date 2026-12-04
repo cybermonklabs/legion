@@ -211,7 +211,11 @@ func (s *server) changeIssueStatus(w http.ResponseWriter, r *http.Request) {
 // recovery point (resumedStatusChange).
 func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, input statusChangeInput) {
 	none := []statusChangeEntry{}
-	writer, err := s.requestWriter(r, input.Actor)
+	caller, human, ok := s.admittedCaller(w, r)
+	if !ok {
+		return
+	}
+	writer, err := s.requestWriter(r, caller, human, input.Actor)
 	if err != nil {
 		s.writeStatusChangeRefusal(w, r, err, none)
 		return

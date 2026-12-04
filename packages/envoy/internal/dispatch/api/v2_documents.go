@@ -553,7 +553,10 @@ func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 	if !s.requireArtifactV2(w, r, r.PathValue("id")) {
 		return
 	}
-	written := s.newWrittenAskV2(r)
+	written, ok := s.newWrittenAskV2(w, r)
+	if !ok {
+		return
+	}
 	status, answer, answered := s.requestApproval(w, r, v2Body[approvalRequestInput](r), written.readBack)
 	if !answered {
 		return
@@ -621,7 +624,11 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.completeAsksV2(r.Context(), r, rows, include.thread, false); err != nil {
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
+	if err := s.completeAsksV2(r.Context(), r, who, rows, include.thread, false); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -636,7 +643,10 @@ func (s *server) createArtifactAskV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	written := s.newWrittenAskV2(r)
+	written, ok := s.newWrittenAskV2(w, r)
+	if !ok {
+		return
+	}
 	_, advice, suggestions, ok := s.openAsk(w, r, owner, v2Body[createAskInput](r), written.readBack)
 	if !ok {
 		return
@@ -799,9 +809,13 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 		return
 	}
 	query := v2Query[artifactReferencesV2Query](r)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
 	var items []artifactReferenceV2
 	if query.Direction == "out" {
-		outgoing, err := refs.Outgoing(r.Context(), s.deps.Store.Pool, s.requestReader(r), artifact.ID)
+		outgoing, err := refs.Outgoing(r.Context(), s.deps.Store.Pool, who, artifact.ID)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -815,7 +829,7 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 			}
 		}
 	} else {
-		referencedBy, err := refs.ReferencedBy(r.Context(), s.deps.Store.Pool, s.requestReader(r), artifact.RefKey, s.deps.Origins)
+		referencedBy, err := refs.ReferencedBy(r.Context(), s.deps.Store.Pool, who, artifact.RefKey, s.deps.Origins)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

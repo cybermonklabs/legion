@@ -87,9 +87,8 @@ const referencesSinceWait = time.Second
 // prefix names a row only within some set, and the set the reference itself names is the one
 // its writer meant and the only one that can be answered without guessing.
 func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	who := actor.Recorded()
@@ -545,9 +544,8 @@ const sourceQuestionsVary = "Cookie"
 // (refs.ScopeOf, canonicalUUID), which is the one place it is canonicalized, so this route
 // hands on what it was given and `urn:uuid:<uuid>` answers as the canonical id answers.
 func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	who := actor.Recorded()
@@ -996,7 +994,10 @@ func (s *server) documentMentionExcerpts(ctx context.Context, who model.Actor, q
 // under its own ETag; absent, empty or all is the full answer. A repeated versions is refused
 // rather than read by its first value.
 func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
-	who := s.requestReader(r)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
 	versionsValues := r.URL.Query()["versions"]
 	if len(versionsValues) > 1 {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "versions must be given once, as all or latest"))
@@ -1205,7 +1206,10 @@ func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey str
 }
 
 func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
-	who := s.requestReader(r)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
 	artifact, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)

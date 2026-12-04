@@ -1369,7 +1369,10 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 // a statement of its own for the listener's stored answer (storedRouteRoster), and a shared listener
 // fetch only when that answer is stale, so a routed issue's read is one round trip more.
 func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
-	who := s.requestReader(r)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
 	trees := wantsDisplayTrees(r)
 	read, err := s.readIssue(r.Context(), who, r.PathValue("key"), trees)
 	if err != nil {

@@ -74,24 +74,26 @@ func TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin(t *testi
 
 // referencesInStatement is the in statement of the references read of seed's issue as the server
 // builds and binds it, for the acting reader of the route's test request
-// (issueReferencesQueryRequest's X-Dispatch-User: alice) as the server's requestReader resolves
-// it, with the context that carries the viewer the server's withViewer resolves for that request:
-// refs.Closure runs on request, seed's request store, under that viewer, through
-// explaintest.RecordedTx, in a transaction it rolls back, and the in statement is the one statement
-// it sent that holds `targets (kind, id)`.
+// (issueReferencesQueryRequest's X-Dispatch-User: alice) as the server's requestReader reads it,
+// with the context that carries the viewer the server's withViewer resolves for that request: the
+// reader is read behind withViewer, which carries the caller it resolved as the caller gate
+// carries it (resolvedCallerKey). refs.Closure runs on request, seed's request store, under that
+// viewer, through explaintest.RecordedTx, in a transaction it rolls back, and the in statement is
+// the one statement it sent that holds `targets (kind, id)`.
 func referencesInStatement(t *testing.T, seed linkedIntoSeed, request *store.Store) (context.Context, explaintest.Statement) {
 	t.Helper()
 	httpRequest := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+seed.issue.Key+"/references", nil)
 	httpRequest.Header.Set("X-Dispatch-User", "alice")
-	who := seed.server.requestReader(httpRequest)
+	var who model.Actor
+	var viewer model.Viewer
+	resolved := false
+	viewed(seed.server, func(w http.ResponseWriter, r *http.Request) {
+		viewer, resolved = store.ViewerFrom(r.Context())
+		who, _ = seed.server.requestReader(w, r)
+	})(httptest.NewRecorder(), httpRequest)
 	if who.ID == "" {
 		t.Fatalf("the references request resolved no reader: %+v", who)
 	}
-	var viewer model.Viewer
-	resolved := false
-	viewed(seed.server, func(_ http.ResponseWriter, r *http.Request) {
-		viewer, resolved = store.ViewerFrom(r.Context())
-	})(httptest.NewRecorder(), httpRequest)
 	if !resolved {
 		t.Fatalf("the server resolved no viewer for the references request")
 	}

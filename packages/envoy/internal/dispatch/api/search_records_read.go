@@ -329,9 +329,8 @@ func positionRefusalCode(r *http.Request) apicode.Code {
 // list the record; and the policy of search_records, which passes a record to the request role
 // only for the viewer who made it, would hide every other caller's record and its opened hits.
 func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[searchRecordsQuery](r)

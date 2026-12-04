@@ -67,9 +67,8 @@ type specCheckResults struct {
 // again (githubUnanswered). The project check of the path is withinProjectScope's, which register
 // puts in front of this handler.
 func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	run := *actor.Credential.CI

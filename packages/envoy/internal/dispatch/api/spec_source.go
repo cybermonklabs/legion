@@ -94,9 +94,12 @@ func (s *server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	repo := owner + "/" + name
-	// Read off the credential before the transaction opens, as every read of the caller is: a
-	// sign-in's read takes a connection of the pool, which a held transaction's would deadlock.
-	person := s.callerHoldsScope(r, model.ScopePerson)
+	// Read from the caller the route's caller gate admitted (callerHoldsScope), before the
+	// transaction opens.
+	person, ok := s.callerHoldsScope(w, r, model.ScopePerson)
+	if !ok {
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

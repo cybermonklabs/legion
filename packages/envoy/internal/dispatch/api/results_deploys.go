@@ -69,11 +69,8 @@ func (s *server) deployRepository(value string) (string, error) {
 // createDeploy is POST /api/v1/deploys: the record recordDeploy makes of the body, answered
 // {deploy}.
 func (s *server) createDeploy(w http.ResponseWriter, r *http.Request) {
-	// The caller is resolved before the body is read, so a request with no credential is refused
-	// whatever it sends.
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	var input deployInput
@@ -92,9 +89,8 @@ func (s *server) createDeploy(w http.ResponseWriter, r *http.Request) {
 // createDeployV2 is POST /api/v2/deploys: the record POST /api/v1/deploys makes (recordDeploy) of
 // the body the row's decoder read, answered as the deploy itself.
 func (s *server) createDeployV2(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	deploy, created, err := s.recordDeploy(r.Context(), actor, v2Body[deployInput](r))

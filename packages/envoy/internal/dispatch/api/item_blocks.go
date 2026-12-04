@@ -35,7 +35,10 @@ func (s *server) getMessageBlocks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
-	who := s.requestReader(r)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
 	answer, err := s.itemBlocks(r.Context(), who, kind, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -66,9 +66,9 @@ var parentStatusRuleActor = model.Actor{Kind: "system", ID: "parent-status-rule"
 
 // issueWriter is who makes a write of an issue, as refuseIssueWritePlan judges it.
 type issueWriter struct {
-	// actor is the actor the write records (actorFrom).
+	// actor is the actor the write records (recordedActor).
 	actor model.Actor
-	// credential is the credential of the caller that optionalActor resolved, which actor no
+	// credential is the credential of the caller the route's caller gate admitted, which actor no
 	// longer carries (model.Actor.Recorded). It is nil for the fix, which has no request.
 	credential *model.Credential
 	// callerProject is the one project the request's credential names (callerProject), empty
@@ -79,20 +79,17 @@ type issueWriter struct {
 	// (seenConflictIssues, seenForeignChildren).
 	callerProject string
 	// human is true only for a request that presents no token and that the browser identity
-	// names: a person at a browser (optionalActor's second answer).
+	// names: a person at a browser (admittedCaller's second answer).
 	human bool
 	// system is true only for R25's fix (parentStatusFixWriter). No request sets it.
 	system bool
 }
 
-// requestWriter is the writer of a request: the actor that actorFrom records, the credential of
-// the caller that optionalActor resolved, the one project that credential names, and whether that
-// caller is a person at a browser. It resolves the caller once and refuses what actorFrom refuses.
-func (s *server) requestWriter(r *http.Request, supplied *model.Actor) (issueWriter, error) {
-	caller, human, err := s.optionalActor(r)
-	if err != nil {
-		return issueWriter{}, err
-	}
+// requestWriter is the writer of a request whose caller the route's caller gate admitted (caller,
+// and human, whether it is a person at a browser; admittedCaller): the actor recordedActor
+// records, the caller's credential, the one project that credential names, and whether the caller
+// is a person at a browser. It refuses what recordedActor refuses.
+func (s *server) requestWriter(r *http.Request, caller model.Actor, human bool, supplied *model.Actor) (issueWriter, error) {
 	actor, err := recordedActor(r, caller, human, supplied)
 	if err != nil {
 		return issueWriter{}, err

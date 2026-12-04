@@ -601,14 +601,14 @@ func (socket *liveSocket) writeFrame(frame any) bool {
 
 // serveLiveSocket serves GET /ws/live to a signed-in person or an agent's bearer, keeping what
 // that caller's credential may do: a frame carries no credential, so the credential the caller
-// proved here is what each of its views is answered against (liveSocket.credential). It keeps the
-// caller and the viewer withViewer resolved for it, which it resolves again for as long as it is
-// open (watchSight). The upgrade keeps gorilla's same-origin check, so another site's page cannot
-// open the socket with a person's cookie.
+// proved here is what each of its views is answered against (liveSocket.credential). The caller is
+// the one the socket's caller gate admitted (socketGate, admittedCaller). It keeps the caller and
+// the viewer withViewer resolved for it, which it resolves again for as long as it is open
+// (watchSight). The upgrade keeps gorilla's same-origin check, so another site's page cannot open
+// the socket with a person's cookie.
 func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	live, retired, err := s.retiredBuild(r.Context(), r.URL.Query().Get(contracts.LiveSocketWebBuildParam))

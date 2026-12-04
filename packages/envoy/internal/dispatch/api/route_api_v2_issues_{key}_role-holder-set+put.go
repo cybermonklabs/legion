@@ -10,7 +10,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Caller: callerRule{Kind: callerLegionDaemon, Refusal: apicode.RoleHolderForbidden}, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Caller: callerRule{Kind: callerRoleHolderDaemon, Refusal: apicode.RoleHolderForbidden}, Versions: onlyV2,
 		OwnerRules: []store.OwnerRule{store.OwnerSessionProject},
 		Description: fmt.Sprintf("Publish the session that holds each role of this issue, a "+
 			"bearer naming its session in actor: role one of architect, planner, "+

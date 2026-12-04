@@ -114,8 +114,10 @@ import (
 // without resolving anything: a browser cookie, a personal agent token, a Kubernetes
 // service-account token and the shared token each name no project and prove no session, so a
 // request presenting no DPoP-bound token is outside both checks. A credential that does not
-// resolve is outside them too: its refusal is written further in, by the keyed layer for a keyed
-// write and by the handler for any other.
+// resolve is outside them too: the route's caller gate refuses it (gateCallerRule). The gate's own
+// check of the session a path names reads this before the gate admits the caller
+// (refusesSessionOtherThanProved), so it reads the caller as optionalActor resolves it, which is
+// decideBrokerToken's decision for every token it answers for, and not as the gate admitted it.
 func (s *server) brokerCredentialActor(r *http.Request) (model.Actor, bool) {
 	if _, presented := ciphertoken.Presented(r); !presented {
 		return model.Actor{}, false
@@ -589,7 +591,7 @@ func (s *server) writeNeedsASignedInPerson(handler http.HandlerFunc) http.Handle
 // and names a service and no person, and whose project scope is not one under which such a token
 // writes as its service (writesAsItsService), which is a machine nobody has signed in on, and the
 // service that token names. Every other caller answers false: a credential that is no broker
-// token, one that did not resolve (its refusal is written further in), one that names a person, a
+// token, one that did not resolve (the route's caller gate refuses it), one that names a person, a
 // job's token and an account entry's token naming no person, whose writes are recorded under
 // their service, and a read-only token, whatever it names. A read-only token writes nothing
 // whoever signs in: the read-only gate answers its every write 403 READ_ONLY_TOKEN before

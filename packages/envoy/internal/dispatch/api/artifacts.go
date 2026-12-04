@@ -159,11 +159,10 @@ const issueUploadRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts"
 // refused. The body is still read off the connection, and discarded, before the refusal is written
 // (drainBeforeAnswer), so a client that sends it whole before it reads the answer gets the
 // answer. register mounts it ahead of the keyed layer, so the refusal claims no key. The handler's
-// locked check still decides an issue that closes meanwhile; this one only spares the spool. A
-// caller that resolves to nobody is left to the 401 written further in (the keyed layer's for a
-// keyed upload, the handler's for an unkeyed one), and a malformed Idempotency-Key to the keyed
-// layer's 400, which spools no body either and refuses the request's form before anything is
-// looked up.
+// locked check still decides an issue that closes meanwhile; this one only spares the spool. Its
+// caller is the one the route's caller gate admitted (admittedCaller), which refused a caller that
+// resolves to nobody further out, and a malformed Idempotency-Key is left to the keyed layer's 400,
+// which spools no body either and refuses the request's form before anything is looked up.
 //
 // The refusal stands in for the handler, so it answers only a request whose handler would run. A
 // repeat under a key the keyed layer answers itself (requestKeyAnswersItself) - its first upload's
@@ -178,13 +177,10 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 			handler(w, r)
 			return
 		}
-		actor, human, err := s.optionalActor(r)
-		if err != nil {
-			handler(w, r)
+		actor, human, ok := s.admittedCaller(w, r)
+		if !ok {
 			return
 		}
-		// The caller is resolved once a request: the key layer and the handler read this.
-		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
 		refusal := s.refuseOwnerBeforeResolving(r.Context(), issueOwner(r.PathValue("key")), refusedWhenClosed)
 		if refusal == nil {
 			handler(w, r)
@@ -378,7 +374,9 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 	// a session reads nothing for it.
 	writer := specWriter{actor: actor}
 	if target.IssueKey != nil {
-		writer = s.specWriterOf(r, actor)
+		if writer, ok = s.specWriterOf(w, r, actor); !ok {
+			return
+		}
 	}
 	s.storeArtifact(w, r, input, writer, kind, target, answer)
 }
@@ -1741,7 +1739,10 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 		return
 	}
 	// Read before the transaction opens (specWriterOf), for the check below.
-	writer := s.specWriterOf(r, actor)
+	writer, ok := s.specWriterOf(w, r, actor)
+	if !ok {
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1950,7 +1951,9 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	// the check holds: the check passes every other document without reading the writer.
 	writer := specWriter{actor: actor}
 	if _, held := specWriterDocumentName(artifact); held {
-		writer = s.specWriterOf(r, actor)
+		if writer, ok = s.specWriterOf(w, r, actor); !ok {
+			return
+		}
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {

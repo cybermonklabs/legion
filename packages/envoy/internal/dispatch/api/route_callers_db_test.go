@@ -1048,14 +1048,14 @@ func (mount callerMount) refusalName(code apicode.Code) string {
 
 // ownersSend is whether pass (d) sends kind to the mount on server: each route whose rule is
 // callerOwnSession or callerFollower as its own session, another session and a personal token, which proves none,
-// on a server with Deps.LegionStatusScope off; and each route whose rule is callerLegionDaemon as
-// its project's daemon, another project's daemon, a person's token and the shared token, with the
-// setting off and on.
+// on a server with Deps.LegionStatusScope off; and each route whose rule is callerLegionDaemon or
+// callerRoleHolderDaemon as its project's daemon, another project's daemon, a person's token and
+// the shared token, with the setting off and on.
 func (mount callerMount) ownersSend(server callerServer, kind capturedCaller) bool {
 	switch mount.rule().Kind {
 	case callerOwnSession, callerFollower:
 		return !server.legionStatusScope && slices.Contains([]string{"session-own", "session-other", "personal-person"}, kind.id)
-	case callerLegionDaemon:
+	case callerLegionDaemon, callerRoleHolderDaemon:
 		return slices.Contains([]string{"daemon", "daemon-other", "personal-person", "shared"}, kind.id)
 	}
 	return false
@@ -1284,7 +1284,7 @@ func (run *callerRun) judgeOwners(where string, server callerServer, mount calle
 	case kind.id == "personal-person":
 		verdict = "refused by the early part with the rule's code, since it holds person"
 		ok = !gate && !handler && refused(rule.Refusal)
-	case server.legionStatusScope && rule.Refusal == apicode.RoleHolderForbidden:
+	case server.legionStatusScope && rule.Kind == callerRoleHolderDaemon:
 		verdict = "refused by the late part, 403 ROLE_HOLDER_FORBIDDEN: with the setting on only a daemon's own broker token publishes"
 		ok = gate && body && !handler && refused(rule.Refusal)
 	default:

@@ -452,7 +452,10 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 		return model.Ask{}, false
 	}
 	// Read before closeAsk opens its transaction (specWriterOf), for the check in Apply.
-	writer := s.specWriterOf(r, actor)
+	writer, ok := s.specWriterOf(w, r, actor)
+	if !ok {
+		return model.Ask{}, false
+	}
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {

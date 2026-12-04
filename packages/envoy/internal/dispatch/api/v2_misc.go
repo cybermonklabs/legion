@@ -178,7 +178,10 @@ type blockLinksV2 struct {
 // answers whole, a document that does not exist answered with its own 404.
 func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[blockLinksV2Query](r)
-	who := s.requestReader(r)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
 	documents, err := s.blockLinkDocuments(r.Context(), who, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -208,8 +211,12 @@ type referenceTargetsV2Query struct {
 // because the tag hashes them.
 func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[referenceTargetsV2Query](r)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	targets, err := s.referenceTargets(r.Context(), s.requestReader(r), query.Ref, trees)
+	targets, err := s.referenceTargets(r.Context(), who, query.Ref, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -307,7 +314,10 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	record := s.startSearchRecord(w, r)
 	defer record.finish()
 	w, r = &record.writer, record.request
-	who := s.requestReader(r)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
 	// Once the caller is resolved, since the origin names the caller the authentication layer
 	// noted on the request's line (accesslog.Caller).
 	origin := searchorigin.FromRoute(r, searchorigin.V2SearchResults)

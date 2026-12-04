@@ -12,7 +12,10 @@ func (s *server) documentOwnerForHandler(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
-	who := s.requestReader(r)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
 	owner, ok := s.documentOwnerForHandler(w, r)
 	if !ok {
 		return
@@ -67,7 +70,10 @@ func (s *server) createArtifactComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
-	who := s.requestReader(r)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
 	owner, ok := s.documentOwnerForHandler(w, r)
 	if !ok {
 		return

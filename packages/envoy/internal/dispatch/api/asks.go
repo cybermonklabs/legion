@@ -540,13 +540,15 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 			return model.Ask{}, false
 		}
 	}
-	// The person this credential acts for, where it holds the `person` scope, resolved here and
-	// not at the author check below: resolving a credential reads the store, and the pool
-	// refuses a second connection inside the transaction the next line opens
-	// (store.ErrNestedAcquire). It is nil for every credential that is nobody's person. The same
-	// read is the writer the check of who writes an issue's spec or Verification document judges.
+	// The person this credential acts for, where it holds the `person` scope, read from the caller
+	// the route's caller gate admitted (actingPerson) before the transaction the next lines open.
+	// It is nil for every credential that is nobody's person. The same read is the writer the check
+	// of who writes an issue's spec or Verification document judges.
 	var asThePerson *model.Actor
-	writer := s.specWriterOf(r, actor)
+	writer, ok := s.specWriterOf(w, r, actor)
+	if !ok {
+		return model.Ask{}, false
+	}
 	if writer.person {
 		person, held := s.actingPerson(w, r)
 		if !held {
@@ -976,7 +978,10 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	who := s.requestReader(r)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
 	if page != nil {
 		result, err := s.readAskThreadPage(r.Context(), who, r.PathValue("key"), state, *page, withThread, wantsDisplayTrees(r))
 		if err != nil {
@@ -1067,7 +1072,10 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	if !requireUUIDPath(w, r, "ask", apicode.AskIDInput) {
 		return
 	}
-	who := s.requestReader(r)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
 	ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -226,9 +226,8 @@ type whoamiAgent struct {
 // read GET /auth/whoami, and it reads a dashboard link at any of them as the reference its path
 // names.
 func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	scopes := whoamiScopes(actor.Credential)

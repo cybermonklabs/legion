@@ -708,7 +708,11 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[issueReadV2Query](r)
 	wants := func(member string) bool { return slices.Contains(query.Include, member) }
 	readsArtifacts := !slices.Contains(query.Exclude, "artifacts")
-	parts, err := s.readIssueParts(r.Context(), s.requestReader(r), key, issueReadParts{
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
+	parts, err := s.readIssueParts(r.Context(), who, key, issueReadParts{
 		artifacts: readsArtifacts, blocks: wants("blocks"), children: wants("children"),
 		commentCount: wants("comment_count"), designGates: wants("design_gates"),
 		referencedByCount: wants("referenced_by_count"),
@@ -747,7 +751,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.ReferencedByCount = &parts.referencedByCount
 	}
 	if wants("open_asks") {
-		asks, err := s.openIssueAsksV2(r.Context(), r, key, "")
+		asks, err := s.openIssueAsksV2(r.Context(), r, who, key, "")
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -782,9 +786,9 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // openIssueAsksV2 is every open ask of the issue key, oldest first, each as a /api/v2 read of
-// asks answers it (askV2), those whose block is in the document inDocument alone where it is not
-// "".
-func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]askV2, error) {
+// asks answers it to who (askV2), those whose block is in the document inDocument alone where it
+// is not "".
+func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, who model.Actor, key, inDocument string) ([]askV2, error) {
 	read := askV2Read{order: "a.created_at, a.id"}
 	read.where("a.issue_key = " + read.argument(key))
 	read.where(askStateCondition("open", false))
@@ -795,7 +799,7 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	if err != nil {
 		return nil, err
 	}
-	if err := s.completeAsksV2(ctx, r, rows, false, false); err != nil {
+	if err := s.completeAsksV2(ctx, r, who, rows, false, false); err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -835,15 +839,15 @@ func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 // releaseIssueClaimV2 answers DELETE /api/v2/issues/{key}/claim: the release DELETE
 // /api/v1/issues/{key}/claim makes (releaseIssueClaimAs), a bearer naming its session in actor.
 func (s *server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	if !human {
+		var err error
 		if actor, err = bearerSessionActor(r, actor, v2Body[actorInput](r).Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -899,8 +903,12 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	coverage, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, s.requestReader(r), key, trees)
+	coverage, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, who, key, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -923,8 +931,12 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	document, decisions, err := s.issueDecisionsOf(r.Context(), s.requestReader(r), key, spec, specFound, reader)
+	document, decisions, err := s.issueDecisionsOf(r.Context(), who, key, spec, specFound, reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -934,7 +946,7 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	if slices.Contains(query.Include, "open_questions") {
 		questions := []askV2{}
 		if specFound {
-			if questions, err = s.openIssueAsksV2(r.Context(), r, key, spec.ID); err != nil {
+			if questions, err = s.openIssueAsksV2(r.Context(), r, who, key, spec.ID); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -1024,7 +1036,11 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[issueReferencesV2Query](r)
-	links, err := s.issueReferenceRowsV2(r.Context(), s.requestReader(r), key, query.Relation)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
+	links, err := s.issueReferenceRowsV2(r.Context(), who, key, query.Relation)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

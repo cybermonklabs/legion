@@ -176,11 +176,13 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 
 // TestRegisterRefusesARouteWithNoCallerRule: a route or a socket that states no caller rule is one
 // nobody has said who may call, so register refuses a table that holds one, naming it
-// (callerRuleRefusals, plan B3 of INFRA-7328): a route file's declaration, a row file's row at
-// both of its versions, a test hook at both of its paths on a server that mounts the hooks, and a
-// socket, each planted with no rule, and a bearer rule, a Legion daemon's rule, a results token's
-// rule, an author's rule and a follower's rule planted with no Refusal. With every plant at once, the one refusal names each of them. The table as it stands
-// is refused nothing, with the test hooks off and on.
+// (callerRuleRefusals): a route file's declaration, a row file's row at both of its versions, a
+// test hook at both of its paths on a server that mounts the hooks, and a socket, each planted with
+// no rule; a bearer rule, a Legion daemon's rule, a results token's rule, an author's rule and a
+// follower's rule planted with no Refusal; a Legion daemon's rule planted with no Record, the
+// record its refusal names; and a route of the table planted with callerBrowser, which only a
+// socket's gate serves. With every plant at once, the one refusal names each of them. The table as
+// it stands is refused nothing, with the test hooks off and on.
 func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 	// Not parallel: it writes the package variables routeRegistry, rowRegistry and socketMounts,
 	// the declarations every server of the package reads at register (plantedRefusal,
@@ -197,12 +199,16 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		hook    = "POST /api/v1/writes/_test/slow"
 		bearer  = "POST /api/v1/comments/{id}/reply"
 		daemon  = "PUT /api/v1/issues/{key}/steps/{id}"
+		plan    = "PUT /api/v1/issues/{key}/plans/{id}"
 		results = "POST /api/v1/projects/{key}/results"
 		author  = "POST /api/v1/going/requests"
 		follow  = "PUT /api/v1/asks/{id}/followers/{session_id}"
+		browser = "GET /api/v1/whoami"
 	)
 	undeclared := func(route *routeDecl) { route.Caller = callerRule{} }
 	unrefused := func(route *routeDecl) { route.Caller.Refusal = apicode.Code{} }
+	unrecorded := func(route *routeDecl) { route.Caller.Record = "" }
+	atABrowser := func(route *routeDecl) { route.Caller = callerRule{Kind: callerBrowser} }
 	plants := []callerRulePlant{
 		{why: "a route file's declaration with no rule", declarations: []routeChange{{fileRow, undeclared}}, named: []string{fileRow}},
 		{why: "a row file's row with no rule", row: row,
@@ -212,9 +218,11 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		{why: "a socket with no rule", socket: true, named: []string{"the socket GET " + liveSocketPattern}},
 		{why: "a bearer rule with no refusal", declarations: []routeChange{{bearer, unrefused}}, named: []string{bearer}},
 		{why: "a Legion daemon's rule with no refusal", declarations: []routeChange{{daemon, unrefused}}, named: []string{daemon}},
+		{why: "a Legion daemon's rule with no record", declarations: []routeChange{{plan, unrecorded}}, named: []string{plan}},
 		{why: "a results token's rule with no refusal", declarations: []routeChange{{results, unrefused}}, named: []string{results}},
 		{why: "an author's rule with no refusal", declarations: []routeChange{{author, unrefused}}, named: []string{author}},
 		{why: "a follower's rule with no refusal", declarations: []routeChange{{follow, unrefused}}, named: []string{follow}},
+		{why: "a route of the table whose rule is callerBrowser", declarations: []routeChange{{browser, atABrowser}}, named: []string{browser}},
 	}
 	for _, plant := range plants {
 		t.Run(plant.why, func(t *testing.T) { requireCallerRuleRefusals(t, plant) })

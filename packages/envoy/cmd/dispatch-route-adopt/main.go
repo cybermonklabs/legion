@@ -21,8 +21,9 @@
 // caller it refuses, which was its handler's to know: register refuses to start, naming the route,
 // until its declaration states one. The auth column could not say that a route is the caller's own
 // session's, the Legion daemon's, a results token's, an author's or a follower's, which the handler
-// checked itself, so such a route takes its rule by hand (callerOwnSession, callerLegionDaemon,
-// callerResultsToken, callerAuthor, callerFollower), as it takes the owner rules its handler needs (OwnerRules),
+// checked itself, so such a route takes its rule by hand (callerOwnSession, callerLegionDaemon with
+// the Record its refusal names, callerRoleHolderDaemon, callerResultsToken, callerAuthor,
+// callerFollower), as it takes the owner rules its handler needs (OwnerRules),
 // which the old layout stated nowhere. Two tests of package api name each route the adopted branch
 // must look at: the declaration test (TestEveryRouteDeclaresWhoMayCallIt) each route that states
 // no caller rule or reaches an owner operation its declaration does not name, and the router test

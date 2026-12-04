@@ -418,10 +418,11 @@ type DispatchArgs struct {
 	// Turning this on opens Dispatch to every workload that can get a token for that audience
 	// under that issuer: such a caller reaches, as a service actor, every one of Dispatch's routes
 	// whose caller rule a bearer token with no scope passes (callerSignedIn, callerBearer,
-	// callerAuthor, callerOwnSession for any session, and callerLegionDaemon where the body names an
-	// issue's daemon session), the writes among them (an issue's create and status, a message), and
-	// a service actor holds no scope and no subject list, so Dispatch admits whatever subject
-	// the token names (serviceTokenActor, internal/dispatch/api/server.go). Only the
+	// callerAuthor, callerOwnSession for any session, callerLegionDaemon where the body names an
+	// issue's daemon session, and callerRoleHolderDaemon there too while
+	// DISPATCH_LEGION_STATUS_SCOPE is off), the writes among them (an issue's create and status, a
+	// message), and a service actor holds no scope and no subject list, so Dispatch admits
+	// whatever subject the token names (serviceTokenActor, internal/dispatch/api/server.go). Only the
 	// audience bounds it. Pick one no other workload of the cluster asks the kubelet for, and
 	// leave it unset where no caller needs it.
 	OidcAudience string `pulumi:"oidcAudience,optional"`

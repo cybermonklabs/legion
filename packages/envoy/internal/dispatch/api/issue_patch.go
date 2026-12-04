@@ -84,9 +84,13 @@ func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
 // parent the caller may not read answers null, though the write keeps it stored where the body
 // does not name parent (issue_parent_sight.go).
 func (s *server) patchIssueAs(w http.ResponseWriter, r *http.Request, input updateIssueInput, gates []issueDesignGate) {
-	writer, err := s.requestWriter(r, input.Actor)
+	caller, human, ok := s.admittedCaller(w, r)
+	if !ok {
+		return
+	}
+	writer, err := s.requestWriter(r, caller, human, input.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	written, err := s.writeIssue(r.Context(), issueWriteCall{

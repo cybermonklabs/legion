@@ -13,16 +13,16 @@ import (
 // reader who is anybody else, such a node is one the graph does not hold (refs' visibility
 // registry).
 //
-// It refuses nothing: the route's caller gate (gateCallerRule) has refused a caller its rule does
-// not admit before any handler reads the graph, so a request that reaches it has a caller. A
-// credential that does not resolve reads as the zero actor, which proves no author
-// (graphstore.ProvesAuthor) and so reads no author-private node.
-func (s *server) requestReader(r *http.Request) model.Actor {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		return model.Actor{}
+// It is the caller the route's caller gate admitted (admittedCaller): every route that reads the
+// graph states a rule that mounts the gate, and the four that state callerNone (the two route
+// indexes and the two block schemas) read no graph. ok is false once admittedCaller has written
+// its 500 for a request that carries no admitted caller.
+func (s *server) requestReader(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return model.Actor{}, false
 	}
-	return actor.Recorded()
+	return actor.Recorded(), true
 }
 
 // everyReader is who a read of the graph answers for when what it reads is kept or sent where

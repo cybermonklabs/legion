@@ -328,7 +328,10 @@ type broadcastRecovery struct {
 // the send was, while sendOwedBroadcastRecipients puts every recipient it still owes on its way
 // behind the answer.
 func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point broadcastRecovery, _ []byte) {
-	who := s.requestReader(r)
+	who, ok := s.requestReader(w, r)
+	if !ok {
+		return
+	}
 	ctx := r.Context()
 	read, err := s.readBroadcast(ctx, who, point.BroadcastID, wantsDisplayTrees(r))
 	if err != nil {

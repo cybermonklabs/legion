@@ -86,12 +86,12 @@ func addressesSessions(body requestBody) bool {
 // (sessionAddressing). register wraps it after the decoder has read the query and
 // the body, and outside the keyed layer, so a refused write claims no idempotency key: the person
 // who ticks the scope back is not answered the stored refusal under the same key. A missing scope
-// is 403 OAUTH_SCOPE_REQUIRED naming the scope, under the challenge refuseMissingScope gives it; a
-// session other than the one the credential proved is 403 SESSION_SCOPE naming both; and a caller
-// that does not resolve at all is answered through writeAuthenticationError, as at the route's own
-// gate. A route that declares no rule and whose body names no session is returned unwrapped and
-// pays nothing. The states an approve-only token may send are held outside this gate, just before
-// it runs and in the same place in the chain (gateApproveOnlyStates).
+// is 403 OAUTH_SCOPE_REQUIRED naming the scope, under the challenge refuseMissingScope gives it; and
+// a session other than the one the credential proved is 403 SESSION_SCOPE naming both. The
+// caller is the one the route's caller gate admitted (admittedCaller). A route that declares no
+// rule and whose body names no session is returned unwrapped and pays nothing. The states an
+// approve-only token may send are held outside this gate, just before it runs and in the same
+// place in the chain (gateApproveOnlyStates).
 func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	rules, sessions := route.Authorities, addressesSessions(route.Body)
 	if len(rules) == 0 && !sessions {
@@ -113,9 +113,8 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 			if !rule.holdsFor(decoded) {
 				continue
 			}
-			actor, _, err := s.optionalActor(r)
-			if err != nil {
-				s.writeAuthenticationError(w, r, err)
+			actor, _, ok := s.admittedCaller(w, r)
+			if !ok {
 				return
 			}
 			for _, scope := range rule.Scopes {

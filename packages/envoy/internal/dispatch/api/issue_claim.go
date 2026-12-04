@@ -841,9 +841,8 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 // human releases anyone's claim, or anyone clears a claim whose session is gone. Releasing
 // never moves the status — the work stays where it got to.
 func (s *server) releaseIssueClaim(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	if !human {
@@ -853,6 +852,7 @@ func (s *server) releaseIssueClaim(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		var err error
 		actor, err = bearerSessionActor(r, actor, input.Actor)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -870,7 +870,11 @@ func (s *server) releaseIssueClaimAs(w http.ResponseWriter, r *http.Request, act
 	// route has no force to point a refused caller at. The scope is read from the request's own
 	// credential rather than from the actor the release records, which for a bearer is the
 	// session it acts for.
-	rule := personRule{override: s.callerHoldsScope(r, model.ScopePerson)}
+	person, ok := s.callerHoldsScope(w, r, model.ScopePerson)
+	if !ok {
+		return
+	}
+	rule := personRule{override: person}
 	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged judgement) (claimChange, error) {
 		if before.Claim == nil {
 			// Nothing to release, including on a closed issue, whose close already cleared

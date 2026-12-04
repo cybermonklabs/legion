@@ -126,7 +126,8 @@ type tourMissing struct {
 func (missing tourMissing) naming(route apiRoute, request tourRequest) tourRequest {
 	request.Path = maps.Clone(request.Path)
 	request.Path[missing.Param] = missing.Value
-	if body, ok := request.Body.(map[string]any); ok && route.Caller.Kind == callerLegionDaemon && missing.Param == "key" {
+	daemon := route.Caller.Kind == callerLegionDaemon || route.Caller.Kind == callerRoleHolderDaemon
+	if body, ok := request.Body.(map[string]any); ok && daemon && missing.Param == "key" {
 		body = maps.Clone(body)
 		body["actor"] = map[string]any{"kind": "session", "id": legionDaemonSessionOf(missing.Value)}
 		request.Body = body

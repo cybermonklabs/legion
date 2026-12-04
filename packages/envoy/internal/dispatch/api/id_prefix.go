@@ -101,9 +101,8 @@ func canonicalizeUUIDPath(r *http.Request, name string) {
 // where this differs from a whole id on a request that is malformed besides: the whole id would
 // reach the handler and be refused for that other reason first, and the prefix is refused here.
 //
-// Nothing is read for a caller that did not authenticate: every route with an id in its path is
-// an authenticated one, and its refusal is written further in, by the keyed layer for a keyed
-// write and by the handler for any other.
+// The caller who asks is the one the route's caller gate admitted (admittedCaller): the gate runs
+// further out, so a caller that did not authenticate is refused before this layer reads anything.
 func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	if route.IDs == nil {
 		return handler
@@ -130,13 +129,10 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			handler(w, r)
 			return
 		}
-		actor, human, err := s.optionalActor(r)
-		if err != nil {
-			handler(w, r)
+		actor, human, ok := s.admittedCaller(w, r)
+		if !ok {
 			return
 		}
-		// The caller is resolved once a request: every layer below and the handler read this.
-		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
 		// Who asks: the acting person decides which items a prefix may name at all, since an
 		// item reserved for another author is no candidate (refs.ResolvePrefix), and whether
 		// a direct message's first line is listed among the candidates: a person reads any,
