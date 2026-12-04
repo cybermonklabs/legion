@@ -169,7 +169,9 @@ func flagRefusal(err error) string {
 var flagNameShape = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
 
 // Options are one run of the seed: the database it fills, how much of the full data set it writes
-// (Scale), whether it brings the database to the current schema itself, and where it reports.
+// (Scale), or the resolved counts file of the named shape it writes in its place (CountsPath, which
+// takes no Scale) and the file it writes that shape's subjects to (SubjectsPath, empty for none),
+// whether it brings the database to the current schema itself, and where it reports.
 type Options struct {
 	DatabaseURL  string
 	Scale        float64
@@ -179,12 +181,13 @@ type Options struct {
 	Out          io.Writer
 }
 
-// Seed fills the database Options names and reports every row count, distribution and measurement
-// subject it wrote. It migrates the database with store.Migrate, the way cmd/dispatch's own
-// subcommands do (openMigrated), rather than by booting a server, whose loops would write to the
-// data set it is building. --no-migrate leaves that to the caller, which is what the two-commit
-// measurement needs: the "before" side migrates from the release before this one and seeds with
-// this tool.
+// Seed fills the database Options names. Of the default data set it reports every row count,
+// distribution and measurement subject it wrote (report); of a shape (CountsPath) it writes a line
+// for each step and the subjects file instead (seedCounts). It migrates the database with
+// store.Migrate, the way cmd/dispatch's own subcommands do (openMigrated), rather than by booting a
+// server, whose loops would write to the data set it is building. --no-migrate leaves that to the
+// caller, which is what the two-commit measurement needs: the "before" side migrates from the
+// release before this one and seeds with this tool.
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this

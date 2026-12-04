@@ -450,14 +450,11 @@ func TestTheEventPublishHook(t *testing.T) {
 		issue := createPlainIssue(t, rig.handler, "ACME")
 		ask := createIssueAsk(t, rig.handler, issue, "Which build ships?")
 		fixtures := eventPayloadFixtures(t)
-		askStates := map[string]bool{}
-		for _, kind := range asof.AskStateTypes() {
-			askStates[kind] = true
-		}
 
-		// The ask.opened names an ask no asks row holds, as the measure's Inbox line publishes one
-		// (D1): an ask.opened is its own ask's first event, so every read of it, and every event
-		// published after it, still reaches the feed.
+		// The ask.opened names an ask no asks row holds, as the measure's Inbox line publishes one:
+		// no write opens an ask that the reader's Inbox answer holds no row of, so the measure makes
+		// that line's ask.opened with the hook alone. An ask.opened is its own ask's first event, so
+		// every read of it, and every event published after it, still reaches the feed.
 		freshAsk := uuid.NewString()
 		var freshOpened int64
 
@@ -477,7 +474,7 @@ func TestTheEventPublishHook(t *testing.T) {
 			case eventType == "ask.opened":
 				payload = payloadNamingAsk(t, payload, freshAsk)
 				skip = askReadMembers
-			case askStates[eventType]:
+			case askEventKinds[eventType]:
 				payload = payloadNamingAsk(t, payload, ask)
 				skip = askReadMembers
 			}

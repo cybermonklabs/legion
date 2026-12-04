@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rank"
 )
 
 // SubjectIssueCounts are the counts of the subject issue A in a resolved shape.
@@ -25,11 +25,12 @@ type SubjectIssueCounts struct {
 }
 
 // ShapeCounts are the resolved counts of one named shape, as `bun run shapes:counts` writes them
-// (packages/dispatch/e2e/shapes.ts, the one writer of them): the names of the JSON fields are
-// that module's, and --counts decodes a file strictly, refusing a field it does not name.
-// InboxOpenAsks is the open asks the seeded Inbox read answers: A's asks and block asks and
-// OtherOpenAsks. RosterAgents is the count of session ids the subjects file holds: the roster
-// lives in the fake Envoy listener, not in a table of Dispatch.
+// (packages/dispatch/e2e/shapes/counts.ts, from the shapes of e2e/shapes.ts): the names of the
+// JSON fields are e2e/shapes.ts's, and --counts decodes a file strictly, refusing a field it does
+// not name. ReaderWaitingAsks is how many of the OtherOpenAsks are handed to the reader, so at
+// most OtherOpenAsks. InboxOpenAsks is the open asks the seeded Inbox read answers: A's asks and
+// block asks and OtherOpenAsks. RosterAgents is the count of session ids the subjects file holds:
+// the roster lives in the fake Envoy listener, not in a table of Dispatch.
 type ShapeCounts struct {
 	SubjectIssue      SubjectIssueCounts `json:"subject_issue"`
 	ProjectIssues     int                `json:"project_issues"`
@@ -40,12 +41,12 @@ type ShapeCounts struct {
 }
 
 // ShapeSubjects are the rows of a seeded shape that a measurement binds, as --subjects writes them:
-// the people, the projects, the issues, A's spec and its question blocks, two asks, A's pull
-// request and the card comment's URL, and the session ids of the roster. Nothing in it comes from
-// a draw of the run: every value is a function of the counts, so two seeds of one counts file write
-// one file, except the ask ids of A's block asks, which the document service mints and the file
-// leaves out (the blocks' ids name them). At the `empty` shape Empty is true and every other field
-// is empty.
+// the people, the projects, the issues, A's spec and its question blocks, A's first open ask, A's
+// pull request and the card comment's URL, and the session ids of the roster. Nothing in it comes
+// from a draw of the run: every value is a function of the counts, so two seeds of one counts file
+// write one file, except the ask ids of A's block asks, which the document service mints and the
+// file leaves out (the blocks' ids name them). At the `empty` shape Empty is true and every other
+// field is empty.
 type ShapeSubjects struct {
 	Empty bool `json:"empty"`
 	// Reader is the person whose pages are measured, and OtherPerson the one the open asks of A
@@ -87,11 +88,10 @@ const (
 	shapeGitHubCardURL  = "https://github.com/acme/widgets/issues/42"
 	// shapeSpecFiller is the prose of A's spec, the FILLER of question-map-load.e2e.ts.
 	shapeSpecFiller = "the ledger and the mirror each keep a clock of their own, and a reader compares the two. "
-	// shapeRankAlphabet and shapeRankWidth make the ranks of P's issues: a fixed-width base-62 key
-	// grows with the issue's number, where rank.Between's append grows a key a digit for every 32
-	// issues, which is 2,000 digits at 63,690.
-	shapeRankAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-	shapeRankWidth    = 6
+	// shapeRankWidth makes the ranks of P's issues: a fixed-width key of rank.Alphabet's base-62
+	// digits grows with the issue's number, where rank.Between's append grows a key a digit for
+	// every 32 issues, which is 2,000 digits at 63,690.
+	shapeRankWidth = 6
 )
 
 var (
@@ -136,8 +136,9 @@ func (c ShapeCounts) validate() error {
 	if c.SubjectIssue.Candidates > c.SubjectIssue.Comments {
 		return fmt.Errorf("subject_issue.candidates is %d and subject_issue.comments %d", c.SubjectIssue.Candidates, c.SubjectIssue.Comments)
 	}
-	if handable := c.SubjectIssue.Asks + c.OtherOpenAsks; c.ReaderWaitingAsks > handable {
-		return fmt.Errorf("reader_waiting_asks is %d and the asks that can be handed to the reader are %d", c.ReaderWaitingAsks, handable)
+	// The reader is handed other issues' asks alone: A's wait on bob (newShapePlan).
+	if c.ReaderWaitingAsks > c.OtherOpenAsks {
+		return fmt.Errorf("reader_waiting_asks is %d and other_open_asks %d: the asks handed to the reader are the other open asks, since A's wait on bob", c.ReaderWaitingAsks, c.OtherOpenAsks)
 	}
 	if want := c.SubjectIssue.Asks + c.SubjectIssue.BlockAsks + c.OtherOpenAsks; c.InboxOpenAsks != want {
 		return fmt.Errorf("inbox_open_asks is %d, and the open asks the counts write are %d (subject_issue.asks, subject_issue.block_asks and other_open_asks)", c.InboxOpenAsks, want)
@@ -177,17 +178,16 @@ func emptySubjects() ShapeSubjects {
 type shapePlan struct {
 	counts   ShapeCounts
 	plan     *seedPlan
-	specID   string
 	subjects ShapeSubjects
 }
 
 // newShapePlan settles every key, uuid and time of a shape that holds a row: project P with its
 // issues, A the first of them and B the second, project M with its one issue, A's spec (written
-// through documents), the open asks, and A's comments. The asks of A come first, waiting on the
-// project's default assignee unless the reader is handed them; the other open asks are on the
-// issues of P after A, one on each in turn; and the first reader_waiting_asks of the asks that can
-// be handed on are, other issues' first.
-func newShapePlan(counts ShapeCounts, documents *docs.Service) (*shapePlan, error) {
+// through the document service), the open asks, and A's comments. The asks of A come first,
+// waiting on the project's default assignee, bob; the other open asks are on the issues of P
+// after A, one on each in turn, and the first reader_waiting_asks of them are handed to the
+// reader.
+func newShapePlan(counts ShapeCounts) (*shapePlan, error) {
 	blockIDs := make([]string, counts.SubjectIssue.BlockAsks)
 	for index := range blockIDs {
 		blockIDs[index] = fmt.Sprintf("q%d", index+1)
@@ -231,13 +231,11 @@ func newShapePlan(counts ShapeCounts, documents *docs.Service) (*shapePlan, erro
 	documentPlans := []documentPlan{{
 		ID: specID, Issue: 0, Project: 0, Slug: shapeSpecSlug, RefKey: subject + "/" + shapeSpecSlug,
 		Versions: 1, Primary: true, Chain: -1,
-		LiveSpec: &liveSpecPlan{Service: documents, Actor: shapeReaderActor, Markdown: specText},
+		LiveSpec: &liveSpecPlan{Actor: shapeReaderActor, Markdown: specText},
 	}}
 
-	// The asks the reader is handed are the other issues' first, so A's asks keep waiting on
-	// bob.
-	onOthers := min(counts.ReaderWaitingAsks, counts.OtherOpenAsks)
-	onSubject := counts.ReaderWaitingAsks - onOthers
+	// The reader is handed the other issues' asks alone (validate holds reader_waiting_asks to
+	// other_open_asks), so A's asks keep waiting on bob.
 	askPlans := make([]askPlan, 0, counts.SubjectIssue.Asks+counts.OtherOpenAsks)
 	subjectAsk := ""
 	open := func(id string, issue, number int, question string, handed bool) askPlan {
@@ -257,27 +255,40 @@ func newShapePlan(counts ShapeCounts, documents *docs.Service) (*shapePlan, erro
 			subjectAsk = id
 		}
 		askPlans = append(askPlans, open(id, 0, index,
-			fmt.Sprintf("Subject question %d: which path settles this work?", index+1), index < onSubject))
+			fmt.Sprintf("Subject question %d: which path settles this work?", index+1), false))
 	}
 	for index := range counts.OtherOpenAsks {
 		issue := 1 + index%(counts.ProjectIssues-1)
 		askPlans = append(askPlans, open(uuidFor("shape other ask", index), issue, counts.SubjectIssue.Asks+index,
-			fmt.Sprintf("Project question %d on %s: ready to proceed?", index+1, issues[issue].Key), index < onOthers))
+			fmt.Sprintf("Project question %d on %s: ready to proceed?", index+1, issues[issue].Key), index < counts.ReaderWaitingAsks))
 	}
 
 	// A's comments alternate alice and bob. `candidates` of them hold a `#` candidate, in the
-	// rule of question-map-load.e2e.ts's commentBody; the first of the others holds a GitHub issue
-	// URL and nothing else, which the issue page draws as a card.
+	// rule of question-map-load.e2e.ts's commentBody. The first of the others holds a GitHub issue
+	// URL and nothing else, which the issue page draws as a card, and the second cites P's third
+	// issue, or B where P has no third, so the issue page reads that issue's summary as it loads.
+	// Where P has a third issue no comment cites B, so the measure's comment.created, which cites
+	// B, adds a reference the page did not hold.
+	companion := second
+	if counts.ProjectIssues > 2 {
+		companion = issues[2].Key
+	}
 	comments := make([]commentPlan, 0, counts.SubjectIssue.Comments)
-	carded := false
+	others := 0
 	for index := range counts.SubjectIssue.Comments {
 		author := &shapeReaderActor
 		if index%2 == 1 {
 			author = &shapeOtherActor
 		}
 		body, candidate := shapeCommentBody(counts.SubjectIssue.Comments, counts.SubjectIssue.Candidates, blockIDs, index)
-		if !candidate && !carded {
-			body, carded = shapeGitHubCardURL, true
+		if !candidate {
+			switch {
+			case others == 0:
+				body = shapeGitHubCardURL
+			case others == 1 && companion != "":
+				body = fmt.Sprintf("See %s for the companion issue.", companion)
+			}
+			others++
 		}
 		comments = append(comments, commentPlan{
 			ID: uuidFor("shape comment", index), Issue: 0, Document: -1, ReplyTo: -1, Ask: -1, RepliesTo: -1,
@@ -288,7 +299,6 @@ func newShapePlan(counts ShapeCounts, documents *docs.Service) (*shapePlan, erro
 
 	return &shapePlan{
 		counts: counts,
-		specID: specID,
 		plan: &seedPlan{
 			vocabulary: newVocabulary(), random: newRandom(), hub: -1,
 			projects: projects, issues: issues, documents: documentPlans, asks: askPlans, comments: comments,
@@ -310,8 +320,8 @@ func newShapePlan(counts ShapeCounts, documents *docs.Service) (*shapePlan, erro
 func shapeRank(n int) string {
 	var digits [shapeRankWidth]byte
 	for position := shapeRankWidth - 1; position >= 0; position-- {
-		digits[position] = shapeRankAlphabet[n%len(shapeRankAlphabet)]
-		n /= len(shapeRankAlphabet)
+		digits[position] = rank.Alphabet[n%len(rank.Alphabet)]
+		n /= len(rank.Alphabet)
 	}
 	return string(digits[:])
 }

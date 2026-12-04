@@ -144,9 +144,6 @@ func payloadRefusalLeaves(refused *jsonschema.ValidationError) []*jsonschema.Val
 	return leaves
 }
 
-// pointerToken writes a token of a JSON pointer as RFC 6901 writes it.
-var pointerToken = strings.NewReplacer("~", "~0", "/", "~1")
-
 // lockPublishedOwner takes the owner lock of the issue or the project input names and reads its row
 // under it, as every writer of an owner does before it appends (store.LockOwnerAndRead): an issue
 // or a project no row holds is 404 ISSUE_NOT_FOUND or PROJECT_NOT_FOUND. An event with no owner

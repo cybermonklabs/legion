@@ -124,6 +124,27 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 			t.Errorf("GitHub card comments on %s = %d, want 1", subj.SubjectIssue, cardComments)
 		}
 
+		// The second comment that holds no candidate cites P's third issue, so the issue page reads
+		// that issue's summary as it loads; no comment of A cites B, so the measure's
+		// comment.created, which cites B, adds a reference the page did not hold.
+		companion := shapeProjectKey + "-3"
+		var companionComments, companionRefs, secondRefs int
+		if err := first.Pool.QueryRow(ctx, `
+			select (select count(*) from comments where issue_key = $1 and body ~ ('\m' || $2 || '\M')),
+			       (select count(distinct r.from_id) from refs r join comments c on c.id::text = r.from_id
+			        where r.from_kind = 'comment' and r.to_kind = 'issue' and r.to_id = $2 and c.issue_key = $1),
+			       (select count(*) from refs r join comments c on c.id::text = r.from_id
+			        where r.from_kind = 'comment' and r.to_kind = 'issue' and r.to_id = $3 and c.issue_key = $1)
+		`, subj.SubjectIssue, companion, subj.SecondIssue).Scan(&companionComments, &companionRefs, &secondRefs); err != nil {
+			t.Fatalf("count the comments on %s that cite %s and %s: %v", subj.SubjectIssue, companion, subj.SecondIssue, err)
+		}
+		if companionComments != 1 || companionRefs != 1 {
+			t.Errorf("comments on %s citing %s = %d, indexed as a reference to it = %d, want 1 and 1", subj.SubjectIssue, companion, companionComments, companionRefs)
+		}
+		if secondRefs != 0 {
+			t.Errorf("references from comments on %s to %s = %d, want 0", subj.SubjectIssue, subj.SecondIssue, secondRefs)
+		}
+
 		var regularAsks, blockAsks int
 		if err := first.Pool.QueryRow(ctx, `
 			select count(*) filter (where block_id is null),
@@ -321,8 +342,25 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 			t.Errorf("readShapeCounts accepted an unknown field")
 		}
 
+		// More asks handed to the reader than other open asks is refused: A's asks wait on bob, so
+		// the reader is handed the other issues' asks alone.
+		handed := ciCounts
+		handed.ReaderWaitingAsks = handed.OtherOpenAsks + 1
+		handedJSON, err := json.Marshal(handed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		handedPath := filepath.Join(t.TempDir(), "handed-counts.json")
+		if err := os.WriteFile(handedPath, handedJSON, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readShapeCounts(handedPath); err == nil || !strings.Contains(err.Error(), "reader_waiting_asks") {
+			t.Errorf("readShapeCounts(reader_waiting_asks %d, other_open_asks %d) = %v, want a refusal naming reader_waiting_asks",
+				handed.ReaderWaitingAsks, handed.OtherOpenAsks, err)
+		}
+
 		// A database that already holds rows is refused before migrating or writing.
-		err := Seed(ctx, Options{
+		err = Seed(ctx, Options{
 			DatabaseURL: databaseURLOf(t, first),
 			CountsPath:  ciPath,
 			Migrate:     true,

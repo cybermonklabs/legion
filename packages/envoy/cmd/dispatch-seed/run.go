@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -37,6 +38,41 @@ type seedRun struct {
 
 	// subjects are the named rows the measurements take: filled as the run writes them.
 	subject subjects
+
+	// documents is the document service a --counts shape writes its subject spec through
+	// (writeLiveSpec), settles it with and drains its block index with; nil for the default data
+	// set, whose documents go in as rows.
+	documents *docs.Service
+
+	// actorJSONs is each actor the run has encoded, as the model encodes it, by its kind and id
+	// (actorJSON).
+	actorJSONs map[[2]string]string
+}
+
+// newRunRandom is the text source of a run (seedRun.random), seeded apart from the plan's
+// (newRandom).
+func newRunRandom() *rand.Rand {
+	return rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
+}
+
+// runStep is one step of a run: its name, which its report line and its failure carry, and what
+// it writes.
+type runStep struct {
+	name string
+	run  func(context.Context) error
+}
+
+// runSteps runs steps in order, reporting how long each took, and stops at the first that fails,
+// naming it.
+func (r *seedRun) runSteps(ctx context.Context, steps []runStep) error {
+	for _, step := range steps {
+		started := time.Now()
+		if err := step.run(ctx); err != nil {
+			return fmt.Errorf("%s: %w", step.name, err)
+		}
+		fmt.Fprintf(r.out, "%s: done in %s\n", step.name, time.Since(started).Round(time.Millisecond))
+	}
+	return nil
 }
 
 // subjects are the named rows a measurement binds that the run alone knows, which the command
@@ -69,7 +105,7 @@ const (
 // issue keys.
 func (r *seedRun) do(ctx context.Context) error {
 	r.bands = map[string]int{}
-	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
+	r.random = newRunRandom()
 
 	planned := time.Now()
 	r.plan = newPlan(r.sizes)
@@ -77,10 +113,7 @@ func (r *seedRun) do(ctx context.Context) error {
 		len(r.plan.issues), len(r.plan.documents), len(r.plan.asks), len(r.plan.comments),
 		len(r.plan.messages), time.Since(planned).Round(time.Millisecond))
 
-	steps := []struct {
-		name string
-		run  func(context.Context) error
-	}{
+	if err := r.runSteps(ctx, []runStep{
 		{"projects", r.writeProjects},
 		{"architecture", r.writeArchitecture},
 		{"issues", r.writeIssues},
@@ -98,13 +131,8 @@ func (r *seedRun) do(ctx context.Context) error {
 		{"embeddings", r.writeEmbeddings},
 		{"term statistics", r.buildTermStatistics},
 		{"vacuum", r.vacuum},
-	}
-	for _, step := range steps {
-		started := time.Now()
-		if err := step.run(ctx); err != nil {
-			return fmt.Errorf("%s: %w", step.name, err)
-		}
-		fmt.Fprintf(r.out, "%s: done in %s\n", step.name, time.Since(started).Round(time.Millisecond))
+	}); err != nil {
+		return err
 	}
 	return r.report(ctx)
 }

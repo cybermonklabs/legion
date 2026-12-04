@@ -5,7 +5,6 @@ import (
 	"math/rand/v2"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/fold"
@@ -88,15 +87,15 @@ type documentPlan struct {
 	// Chain is the document this one's text mentions, for the chains main's eight-hop closure
 	// statement walked (mainClosureQuery in refs/closure_test.go), or -1.
 	Chain int
-	// LiveSpec, when non-nil, writes the document through docs.Service so it carries live ygo
-	// state; only a --counts shape's subject spec sets it.
+	// LiveSpec, when non-nil, is written through docs.Service so it carries live ygo state
+	// (writeLiveSpec), and never by writeDocument; only a --counts shape's subject spec sets it.
 	LiveSpec *liveSpecPlan
 }
 
-// liveSpecPlan carries what writeDocument needs to write a spec through docs.Service: the
-// service, the author the issue-create steps credit, and the markdown seeded as the document.
+// liveSpecPlan carries what writeLiveSpec writes a spec through the run's document service with
+// (seedRun.documents): the author the issue-create steps credit, and the markdown seeded as the
+// document.
 type liveSpecPlan struct {
-	Service  *docs.Service
 	Actor    model.Actor
 	Markdown string
 }

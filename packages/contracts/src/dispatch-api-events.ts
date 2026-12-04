@@ -19,6 +19,7 @@ import type {
   DisplayTree,
   PriorityUpdatedEventPayload,
   ProjectAccessChangedEventPayload,
+  ProjectControllerChangedEventPayload,
   ProjectDefaultAssigneeUpdatedEventPayload,
   RepoProjectUpdatedEventPayload,
   SpecSourceUpdatedEventPayload,
@@ -174,11 +175,7 @@ export type DispatchEvent =
     })
   | (DispatchEventBase & {
       readonly type: "project.controller_changed";
-      readonly payload: {
-        readonly previous_session: string | null;
-        readonly session: string | null;
-        readonly written_at: string;
-      };
+      readonly payload: ProjectControllerChangedEventPayload;
     })
   | (DispatchEventBase & { readonly type: "issue.created"; readonly payload: IssueEventPayload })
   | (DispatchEventBase & { readonly type: "issue.updated"; readonly payload: IssueEventPayload })

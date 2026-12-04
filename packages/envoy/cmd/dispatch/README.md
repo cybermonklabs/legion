@@ -101,7 +101,7 @@ Each item below names a variable, then its purpose.
   It takes exactly one of `issue` and `project`, the event's owner, or neither for `priority.updated`, `user_agent_state.updated` and the message events addressed to a session, which the server writes with no owner, and a payload that its type's contract reads (`packages/contracts/schemas/dispatch-event-payloads.schema.json`, which the server embeds).
   It refuses a type outside the list with `400 EVENT_TYPE_INPUT`, an owner the type does not take with `400 EVENT_OWNER_INPUT`, a payload the contract does not read with `400 EVENT_PAYLOAD_INPUT`, which names the first place that fails, and an issue or a project that does not exist with `404 ISSUE_NOT_FOUND` or `404 PROJECT_NOT_FOUND`.
   An ask event's `id` is a uuid, and every ask event but `ask.opened` names an ask that an event of the log already opens: each read of an ask event reads the ask's first event, so the hook refuses any other with `400 EVENT_PAYLOAD_INPUT`, naming the id, while an `ask.opened` may open an ask that no row holds.
-  It changes no row but the event, the owner's event bookkeeping that the event's insert writes (`last_seq`, `last_event_at`, `last_event_at_seq`, `updated_at`) and the display trees the server stores for the event's texts, and it writes on the process the call reached alone, since every process carries an event of the shared log to its own sockets.
+  It changes no row but the event, the owner's event bookkeeping that the event's insert writes (an issue's `last_seq`, `last_event_at`, `last_event_at_seq` and `updated_at`, and a project's `last_seq` alone) and the display trees the server stores for the event's texts, and it writes on the process the call reached alone, since every process carries an event of the shared log to its own sockets.
   A hook answers at its `/api/v1` path and at `/api/v2/_test/` followed by that path without `/api/v1` and without its `/_test` segment (`POST /api/v2/_test/live/disconnect`, `POST /api/v2/_test/artifacts/{id}/outside-schema`), mounted only with this flag, and the `/api/v1` path ends with `/api/v1` (`DISPATCH_API_V1_END`, above).
   Leave unset in every real deployment.
 
@@ -1452,8 +1452,10 @@ A's spec is `subject_issue.spec_bytes` bytes of markdown with `subject_issue.blo
 It is written through the document service as an issue's create writes it (`docs.New`, `Join`, `SeedText`, `QueueVersion`, `IndexDocumentReferences`), so it carries its document state and reads back whole, which the documents of the default data set do not (below).
 The service then settles it at once, so the question blocks are asks, and the block index tick (`ReconcileBlockIndex`) drains what that leaves owed.
 A holds `subject_issue.comments` comments by `alice` and `bob` in turn, `subject_issue.candidates` of them with a `#` candidate in the rule of `commentBody` in `e2e/question-map-load.e2e.ts`, one comment that holds a GitHub issue URL alone, which the page draws as a card, and a link to one pull request.
+The next comment without a candidate cites `SHAPE-3`, or `SHAPE-2` where `SHAPE` has two issues, so the issue page reads that issue's summary as it loads.
+Where `SHAPE` has a third issue no comment of A cites `SHAPE-2`, so the measure's own comment that cites it adds a reference the page did not hold.
 A holds `subject_issue.asks` open asks, which wait on `bob`.
-`other_open_asks` more open asks are on other issues of `SHAPE`, and `reader_waiting_asks` of all the open asks are handed to `alice`, so the Inbox read answers `inbox_open_asks` rows.
+`other_open_asks` more open asks are on other issues of `SHAPE`, and the first `reader_waiting_asks` of those, at most `other_open_asks`, are handed to `alice`, so the Inbox read answers `inbox_open_asks` rows.
 No other issue of the shape holds a document.
 Every row goes through the writers and the server's own indexers of the default data set, every event is already published, and the owed work is settled as the default data set's is.
 The rows the document service writes carry the database's clock and the ids it mints for A's block asks, which two seeds of one counts file do not share.
@@ -6644,7 +6646,7 @@ Each item below names a path with its method and identity, then its purpose.
   `payload` is read by its type's contract (`packages/contracts/schemas/dispatch-event-payloads.schema.json`), and `actor` names the session a bearer that proves none writes as, as on every write.
   `400 EVENT_TYPE_INPUT` for a type outside the list, `400 EVENT_OWNER_INPUT` for an owner the type does not take, `400 EVENT_PAYLOAD_INPUT` for a payload the contract does not read, naming the first place that fails, and `404 ISSUE_NOT_FOUND` or `404 PROJECT_NOT_FOUND` for an owner that does not exist.
   An ask event whose `id` is no uuid, or, but for `ask.opened`, names an ask no event of the log opens is `400 EVENT_PAYLOAD_INPUT` too, naming the id: each read of an ask event reads the ask's first event.
-  It changes no row but the event, the owner's event bookkeeping and the display trees of the event's texts, and it writes on the process the call reached alone.
+  It changes no row but the event, the owner's event bookkeeping (an issue's `last_seq`, `last_event_at`, `last_event_at_seq` and `updated_at`, a project's `last_seq` alone) and the display trees of the event's texts, and it writes on the process the call reached alone.
   Not mounted otherwise.
 
 - `/api/v1/writes/_test/slow` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)

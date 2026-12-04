@@ -1,4 +1,4 @@
-import { z } from "zod";
+import type { z } from "zod";
 import type { components } from "./dispatch-api.generated";
 import {
   AskAnsweredEventPayloadSchema,
@@ -18,6 +18,7 @@ import {
   ArchitectureSyncFailedEventPayloadSchema,
   PriorityUpdatedEventPayloadSchema,
   ProjectAccessChangedEventPayloadSchema,
+  ProjectControllerChangedEventPayloadSchema,
   ProjectDefaultAssigneeUpdatedEventPayloadSchema,
   RepoProjectUpdatedEventPayloadSchema,
   SpecSourceUpdatedEventPayloadSchema,
@@ -100,17 +101,6 @@ type OpenApiPayloadOf<T extends EventType> = {
 export type EventPayloadContract<T extends EventType> =
   | { readonly zod: z.ZodType<PayloadOf<T>> }
   | { readonly openapi: OpenApiPayloadOf<T> };
-
-/** `project.controller_changed`: the project's controller session moved from `previous_session`
- *  to `session`, either null for none, at `written_at` (`projectControllerChange` in the Go
- *  route). */
-const ProjectControllerChangedEventPayloadSchema = z
-  .strictObject({
-    previous_session: z.string().nullable(),
-    session: z.string().nullable(),
-    written_at: z.string(),
-  })
-  .readonly();
 
 /** Each event type's contract. The type holds one entry for every member of `EventType`, so a
  *  type added to the union without a contract fails the type check. */

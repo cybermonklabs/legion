@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -47,52 +46,6 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	}
 	projectKey := r.plan.projects[document.Project].Key
 	created := timeAt(index, len(r.plan.documents))
-	if live := document.LiveSpec; live != nil {
-		actorJSON, err := json.Marshal(live.Actor)
-		if err != nil {
-			return fmt.Errorf("encode spec author: %w", err)
-		}
-		node := graphstore.ArtifactNode(graphstore.ArtifactRefKey(owner, projectKey, "", document.Slug), projectKey, "", live.Actor, created)
-		if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, nil); err != nil {
-			return fmt.Errorf("artifact node: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `
-			insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq)
-			values ($1, $2, $3, $4, 'spec.md', 'doc', true, $5::jsonb, $6, 0)
-		`, document.ID, issueKey, projectKey, document.Slug, string(actorJSON), created); err != nil {
-			return fmt.Errorf("artifact row: %w", err)
-		}
-		documentCtx, ledger := live.Service.Join(ctx, tx)
-		defer ledger.Discard()
-		ledger.RegisterPendingArtifact(document.ID, refs.DocumentAddress{
-			RefKey:   owner + "/" + document.Slug,
-			IssueKey: owner,
-			Ref:      refs.ArtifactRef(issueKey, projectKey, nil, document.Slug, "doc", true),
-			Project:  projectKey,
-		})
-		rendered, err := live.Service.SeedText(documentCtx, document.ID, live.Markdown, live.Actor)
-		if err != nil {
-			return fmt.Errorf("seed spec text: %w", err)
-		}
-		specVersion, err := ledger.QueueVersion(ctx, document.ID, rendered, []model.Actor{live.Actor}, nil)
-		if err != nil {
-			return fmt.Errorf("queue spec version: %w", err)
-		}
-		ledger.WroteVersionText(document.ID, rendered)
-		documentReadBack := ledger.ReadBackOf(document.ID, rendered)
-		if err := docs.RecordWrittenTaskProgress(documentCtx, tx, document.ID, documentReadBack, rendered); err != nil {
-			return fmt.Errorf("record spec task progress: %w", err)
-		}
-		_, specBlocks, err := live.Service.IndexDocumentReferences(documentCtx, document.ID, specVersion.Number, rendered)
-		if err != nil {
-			return fmt.Errorf("index spec references: %w", err)
-		}
-		// CommitReading runs specBlocks's cause statement inside the ledger's transaction right
-		// after the block index's queued writes land, then commits tx.
-		return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			return graphstore.Caused(ctx, tx, specBlocks, graphstore.NoEvent)
-		})
-	}
 	// The document's node goes in before its row, in its project, as the server's upload writes
 	// it (api's storeArtifact); the seed records no event of a document, so what the node write
 	// states carries the sentinel.
@@ -195,6 +148,73 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		}
 	}
 	return nil
+}
+
+// writeLiveSpec writes document index, a --counts shape's subject spec (documentPlan.LiveSpec),
+// in a transaction of its own, through the run's document service as an issue's create writes a
+// spec: the artifact's node and row, then the service's ledger joined to the transaction, which
+// seeds the text, queues its first version, records its task progress, indexes its references
+// and commits the transaction once the block index's queued writes land.
+func (r *seedRun) writeLiveSpec(ctx context.Context, index int) error {
+	document := r.plan.documents[index]
+	live := document.LiveSpec
+	var issueKey *string
+	owner := ""
+	if document.Issue >= 0 {
+		issueKey = &r.plan.issues[document.Issue].Key
+		owner = *issueKey
+	}
+	projectKey := r.plan.projects[document.Project].Key
+	created := timeAt(index, len(r.plan.documents))
+	actorJSON, err := r.actorJSON(live.Actor)
+	if err != nil {
+		return fmt.Errorf("the spec's author: %w", err)
+	}
+	tx, err := r.database.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	node := graphstore.ArtifactNode(graphstore.ArtifactRefKey(owner, projectKey, "", document.Slug), projectKey, "", live.Actor, created)
+	if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, nil); err != nil {
+		return fmt.Errorf("artifact node: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq)
+		values ($1, $2, $3, $4, 'spec.md', 'doc', $5, $6::jsonb, $7, 0)
+	`, document.ID, issueKey, projectKey, document.Slug, document.Primary, actorJSON, created); err != nil {
+		return fmt.Errorf("artifact row: %w", err)
+	}
+	documentCtx, ledger := r.documents.Join(ctx, tx)
+	defer ledger.Discard()
+	ledger.RegisterPendingArtifact(document.ID, refs.DocumentAddress{
+		RefKey:   document.RefKey,
+		IssueKey: owner,
+		Ref:      refs.ArtifactRef(issueKey, projectKey, nil, document.Slug, "doc", document.Primary),
+		Project:  projectKey,
+	})
+	rendered, err := r.documents.SeedText(documentCtx, document.ID, live.Markdown, live.Actor)
+	if err != nil {
+		return fmt.Errorf("seed spec text: %w", err)
+	}
+	specVersion, err := ledger.QueueVersion(ctx, document.ID, rendered, []model.Actor{live.Actor}, nil)
+	if err != nil {
+		return fmt.Errorf("queue spec version: %w", err)
+	}
+	ledger.WroteVersionText(document.ID, rendered)
+	documentReadBack := ledger.ReadBackOf(document.ID, rendered)
+	if err := docs.RecordWrittenTaskProgress(documentCtx, tx, document.ID, documentReadBack, rendered); err != nil {
+		return fmt.Errorf("record spec task progress: %w", err)
+	}
+	_, specBlocks, err := r.documents.IndexDocumentReferences(documentCtx, document.ID, specVersion.Number, rendered)
+	if err != nil {
+		return fmt.Errorf("index spec references: %w", err)
+	}
+	// CommitReading runs specBlocks's cause statement inside the ledger's transaction right
+	// after the block index's queued writes land, then commits tx.
+	return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return graphstore.Caused(ctx, tx, specBlocks, graphstore.NoEvent)
+	})
 }
 
 // versionStep is how far apart two versions of one document are written.

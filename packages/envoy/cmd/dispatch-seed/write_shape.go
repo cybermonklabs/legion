@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -23,9 +22,6 @@ const settleBound = 2 * time.Minute
 // the writes owe, and writes the --subjects file when subjectsPath is not empty. At the `empty`
 // shape nothing is written to the database and the subjects file says so.
 func seedCounts(ctx context.Context, database *store.Store, counts ShapeCounts, subjectsPath string, out io.Writer) error {
-	if out == nil {
-		out = io.Discard
-	}
 	if err := counts.validate(); err != nil {
 		return err
 	}
@@ -45,7 +41,7 @@ func seedCounts(ctx context.Context, database *store.Store, counts ShapeCounts, 
 		}
 	}()
 
-	shape, err := newShapePlan(counts, documents)
+	shape, err := newShapePlan(counts)
 	if err != nil {
 		return err
 	}
@@ -55,22 +51,20 @@ func seedCounts(ctx context.Context, database *store.Store, counts ShapeCounts, 
 		counts.OtherOpenAsks, counts.ReaderWaitingAsks, randomSeed, baseTime.Format(time.RFC3339))
 
 	run := &seedRun{
-		database: database,
-		out:      out,
-		started:  time.Now(),
-		plan:     shape.plan,
-		bands:    map[string]int{},
-		random:   rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d)),
+		database:  database,
+		out:       out,
+		started:   time.Now(),
+		plan:      shape.plan,
+		bands:     map[string]int{},
+		random:    newRunRandom(),
+		documents: documents,
 	}
-	steps := []struct {
-		name string
-		run  func(context.Context) error
-	}{
+	if err := run.runSteps(ctx, []runStep{
 		{"people and projects", run.writeShapeProjects},
 		{"issues", run.writeIssues},
 		{"pull request link", func(ctx context.Context) error { return run.writeShapePullRequest(ctx, shape) }},
 		{"subject spec", func(ctx context.Context) error {
-			if err := run.writeShapeSpec(ctx, shape, documents); err != nil {
+			if err := run.writeShapeSpec(ctx, shape); err != nil {
 				return err
 			}
 			shutDown = true
@@ -88,13 +82,8 @@ func seedCounts(ctx context.Context, database *store.Store, counts ShapeCounts, 
 		{"owed work", run.settleOwedWork},
 		{"term statistics", run.buildTermStatistics},
 		{"vacuum", run.vacuum},
-	}
-	for _, step := range steps {
-		started := time.Now()
-		if err := step.run(ctx); err != nil {
-			return fmt.Errorf("%s: %w", step.name, err)
-		}
-		fmt.Fprintf(out, "%s: done in %s\n", step.name, time.Since(started).Round(time.Millisecond))
+	}); err != nil {
+		return err
 	}
 	if err := writeSubjectsFile(subjectsPath, shape.subjects); err != nil {
 		return err
@@ -138,31 +127,25 @@ func (r *seedRun) writeShapePullRequest(ctx context.Context, shape *shapePlan) e
 	})
 }
 
-// writeShapeSpec writes the subject issue's spec through the document service (writeDocument's
-// live path, the steps of the issue create), has the service settle it now so the spec's question
-// blocks are asks, and drains what that settlement leaves owed to the block index: the spec's and
-// its block asks' index and embedding windows, with the server's own tick.
-func (r *seedRun) writeShapeSpec(ctx context.Context, shape *shapePlan, documents *docs.Service) error {
-	tx, err := r.database.Pool.Begin(ctx)
-	if err != nil {
+// writeShapeSpec writes the subject issue's spec through the document service (writeLiveSpec, the
+// steps of the issue create), has the service settle it now so the spec's question blocks are
+// asks, and drains what that settlement leaves owed to the block index: the spec's and its block
+// asks' index and embedding windows, with the server's own tick.
+func (r *seedRun) writeShapeSpec(ctx context.Context, shape *shapePlan) error {
+	if err := r.writeLiveSpec(ctx, 0); err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	// writeDocument commits tx itself when the document carries a live spec: its ledger's commit
-	// is the transaction's.
-	if err := r.writeDocument(ctx, tx, 0); err != nil {
+	specID := shape.subjects.SpecArtifactID
+	if err := r.settleShapeSpec(ctx, specID); err != nil {
 		return err
 	}
-	if err := r.settleShapeSpec(ctx, documents, shape.specID); err != nil {
-		return err
-	}
-	if err := r.drainBlockIndex(ctx, documents); err != nil {
+	if err := r.drainBlockIndex(ctx); err != nil {
 		return err
 	}
 	var blockAsks int
 	if err := r.database.Pool.QueryRow(ctx, `
 		select count(*) from asks where block_artifact_id = $1::uuid and state = 'open'
-	`, shape.specID).Scan(&blockAsks); err != nil {
+	`, specID).Scan(&blockAsks); err != nil {
 		return fmt.Errorf("count the spec's block asks: %w", err)
 	}
 	if blockAsks != shape.counts.SubjectIssue.BlockAsks {
@@ -175,7 +158,7 @@ func (r *seedRun) writeShapeSpec(ctx context.Context, shape *shapePlan, document
 // settleShapeSpec has the document service settle the spec at once (docs.Service.SettleNow, which
 // the server's own tests use for the same wait) and waits until the pending-settlement row the
 // seeded update wrote is gone.
-func (r *seedRun) settleShapeSpec(ctx context.Context, documents *docs.Service, artifactID string) error {
+func (r *seedRun) settleShapeSpec(ctx context.Context, artifactID string) error {
 	const pending = `select exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)`
 	var owed bool
 	if err := r.database.Pool.QueryRow(ctx, pending, artifactID).Scan(&owed); err != nil {
@@ -184,7 +167,7 @@ func (r *seedRun) settleShapeSpec(ctx context.Context, documents *docs.Service, 
 	if !owed {
 		return nil
 	}
-	documents.SettleNow(artifactID)
+	r.documents.SettleNow(artifactID)
 	return waitFor(ctx, "the spec's settlement", func() (bool, error) {
 		if err := r.database.Pool.QueryRow(ctx, pending, artifactID).Scan(&owed); err != nil {
 			return false, fmt.Errorf("read whether the spec still owes a settlement: %w", err)
@@ -196,10 +179,10 @@ func (r *seedRun) settleShapeSpec(ctx context.Context, documents *docs.Service, 
 // drainBlockIndex runs the block index tick (docs.Service.ReconcileBlockIndex), the server's own
 // pass over what a version write and a settlement leave owed, until a tick finds nothing to do:
 // the spec's blocks, its block asks' parts, and the windows of both.
-func (r *seedRun) drainBlockIndex(ctx context.Context, documents *docs.Service) error {
+func (r *seedRun) drainBlockIndex(ctx context.Context) error {
 	var cursors docs.BlockIndexCursors
 	return waitFor(ctx, "the block index to drain", func() (bool, error) {
-		tick, err := documents.ReconcileBlockIndex(ctx, cursors, nil)
+		tick, err := r.documents.ReconcileBlockIndex(ctx, cursors, nil)
 		if err != nil {
 			return false, fmt.Errorf("run the block index tick: %w", err)
 		}
@@ -255,18 +238,14 @@ func (r *seedRun) numberShapeAskEvents(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("read the issues' newest seqs: %w", err)
 	}
-	last, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]any, error) {
-		var key string
-		var seq int
-		err := row.Scan(&key, &seq)
-		return [2]any{key, seq}, err
-	})
-	if err != nil {
+	seqs := map[string]int{}
+	var issue string
+	var newest int
+	if _, err := pgx.ForEachRow(rows, []any{&issue, &newest}, func() error {
+		seqs[issue] = newest
+		return nil
+	}); err != nil {
 		return fmt.Errorf("read the issues' newest seqs: %w", err)
-	}
-	seqs := make(map[string]int, len(last))
-	for _, held := range last {
-		seqs[held[0].(string)] = held[1].(int)
 	}
 	for index := range r.plan.asks {
 		key := r.plan.issues[r.plan.asks[index].Issue].Key
