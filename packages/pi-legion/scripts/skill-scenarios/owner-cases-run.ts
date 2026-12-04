@@ -19,25 +19,20 @@
 //   bun owner-cases-run.ts gateway-429 <run dir>
 //     Prints the model error the run's transcript ended a turn on, when that error is a 429, and
 //     nothing otherwise (gateway429).
+//   bun owner-cases-run.ts gateway-429 --count [<run dir>...]
+//     Prints how many of the run directories' transcripts ended a turn on a 429. A transcript it
+//     cannot read prints its reason on stderr and counts as none, and the count still exits 0.
 // A refusal of its own prints `skill-scenarios: owner-cases-run.ts: …`, the line rig.sh's
 // scored_attempt names a rig error by. A session that fails prints its own reason, and this tool
 // then prints `owner-cases-run.ts: the owner's session exited <n>`, which leaves that reason the
-// last line of the kind.
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+// last line of the kind. `run` alone loads the replay (rebuild.ts): `gateway-429` reads a
+// transcript, once for each run of a cell.
+import { readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { caseGit, gitEnvironment } from "./case-patch";
-import { type Environment, runStagedCase } from "./rebuild";
-import { type SessionEntry, session } from "./transcript";
-
-/** A case of worlds/owner-cases/cases.json, as far as case.json names it. */
-const OwnerCase = z.looseObject({
-  case: z.string().min(1),
-  issue: z.string().min(1),
-  kind: z.string().min(1),
-  set: z.string().min(1),
-});
-type OwnerCase = z.infer<typeof OwnerCase>;
+import type { Environment } from "./rebuild";
+import { OwnerCase, OwnerCasesRun } from "./scored-runs-contracts";
+import { modelFailure, session } from "./transcript";
 
 /** One captured answer of the staged case (rebuild.ts RecordedRead), kept as it is. */
 const CapturedRead = z.looseObject({ path: z.string(), status: z.number() });
@@ -66,7 +61,7 @@ class SessionFailed extends Error {}
 
 /** The variables the owner's session takes the replay's values from: the replay's Dispatch, the
  * directory of its gh stand-in, its run directory, the case's checkout and the stored task's file. */
-export const REPLAY_VARIABLES = {
+const REPLAY_VARIABLES = {
   dispatch: "SKILL_SCENARIOS_REPLAY_DISPATCH_URL",
   bin: "SKILL_SCENARIOS_REPLAY_BIN",
   run: "SKILL_SCENARIOS_REPLAY_RUN",
@@ -74,16 +69,16 @@ export const REPLAY_VARIABLES = {
   task: "SKILL_SCENARIOS_REPLAY_TASK_FILE",
 } as const;
 
-/** case.json of the run (scored-runs-contracts.ts OwnerCasesRun): the case's name and its first
- * planned issue, its kind and set, the run's arm and family, the turn's start, the commit the case
- * is rebuilt at, and the one fact the rebuilt case changed, null for a case that changed none. */
-export function caseRecord(
+/** case.json of the run (OwnerCasesRun): the case's name and its first planned issue, its kind and
+ * set, the run's arm and family, the turn's start, the commit the case is rebuilt at, and the one
+ * fact the rebuilt case changed, null for a case that changed none. */
+function caseRecord(
   kase: OwnerCase,
   bundle: StagedBundle,
   arm: string,
   family: string
-): Record<string, string | null> {
-  return {
+): OwnerCasesRun {
+  return OwnerCasesRun.parse({
     id: kase.case,
     issue: kase.issue,
     kind: kase.kind,
@@ -93,26 +88,28 @@ export function caseRecord(
     at: bundle.at,
     commit: bundle.commit,
     fact: bundle.world.fact ?? null,
-  };
+  });
 }
 
 const ISSUE_READ = /^\/api\/v1\/issues\/([^/?]+)(?:\/comments|\/artifacts)?$/;
 const DOCUMENT_OR_COMMENT =
   /^\/api\/v1\/(?:artifacts\/[^/?]+\/(?:text|versions\/\d+)|comments\/[^/?]+)$/;
-const PLANS_READ = /^\/api\/v1\/projects\/[^/?]+\/plans(?:\?|$)/;
 
 /** The members of a captured issue read that the ancestor walk follows. */
 const IssueParent = z.looseObject({ parent: z.string().min(1).nullish() });
 
+/** What `run` takes of the replay's modules, which it alone loads: the plans read's route
+ * (rebuild.ts PLANS_ROUTE) and the parse of an answer's JSON (replay-writes.ts parsedJson). */
+interface ReplayReads {
+  plansRoute: RegExp;
+  parsedJson: (text: string) => unknown;
+}
+
 /** The parent an issue read of the bundle names, or undefined. */
-function parentOf(bundle: StagedBundle, key: string): string | undefined {
+function parentOf(bundle: StagedBundle, key: string, replay: ReplayReads): string | undefined {
   const read = bundle.dispatch.find((each) => each.path === `/api/v1/issues/${key}`);
   if (read === undefined || read.status !== 200 || typeof read.body !== "string") return undefined;
-  try {
-    return IssueParent.safeParse(JSON.parse(read.body)).data?.parent ?? undefined;
-  } catch {
-    return undefined;
-  }
+  return IssueParent.safeParse(replay.parsedJson(read.body)).data?.parent ?? undefined;
 }
 
 /** captured-reads.json of the run: the bundle's captured answers the judge's input quotes, each as
@@ -120,14 +117,14 @@ function parentOf(bundle: StagedBundle, key: string): string | undefined {
  * planned issue (`world.plans`, else the case's issue), of the owner's issue (`world.owner`, else
  * the case's issue) and of each of their ancestors (the `parent` chain of the captured issue
  * reads); every read of a document or a comment; and every plans read. */
-export function capturedReads(bundle: StagedBundle): CapturedRead[] {
+function capturedReads(bundle: StagedBundle, replay: ReplayReads): CapturedRead[] {
   const keys = new Set([
     ...(bundle.world.plans ?? [bundle.issue.key]),
     bundle.world.owner ?? bundle.issue.key,
   ]);
   const walk = [...keys];
   for (let key = walk.shift(); key !== undefined; key = walk.shift()) {
-    const parent = parentOf(bundle, key);
+    const parent = parentOf(bundle, key, replay);
     if (parent !== undefined && !keys.has(parent)) {
       keys.add(parent);
       walk.push(parent);
@@ -138,7 +135,7 @@ export function capturedReads(bundle: StagedBundle): CapturedRead[] {
     return (
       (issue !== undefined && keys.has(issue)) ||
       DOCUMENT_OR_COMMENT.test(read.path) ||
-      PLANS_READ.test(read.path)
+      replay.plansRoute.test(read.path)
     );
   });
 }
@@ -168,20 +165,6 @@ async function ownerSession(
   if (status !== 0) throw new SessionFailed(`the owner's session exited ${status}`);
 }
 
-/** The checkout SKILL_SCENARIOS_OWNER_CASES_ORIGIN names (the header), or undefined for
- * runStagedCase's own. */
-function checkoutOf(env: Environment) {
-  const origin = env.SKILL_SCENARIOS_OWNER_CASES_ORIGIN;
-  if (origin === undefined || origin === "") return undefined;
-  const git = { env: { ...gitEnvironment, GIT_ALLOW_PROTOCOL: "file" } };
-  return async (commit: string, directory: string) => {
-    await mkdir(directory);
-    await caseGit(directory, ["init", "--quiet", "--template="], git);
-    await caseGit(directory, ["fetch", "--quiet", "--depth=1", "--no-tags", origin, commit], git);
-    await caseGit(directory, ["checkout", "--quiet", "--detach", commit], git);
-  };
-}
-
 async function runCase(
   bundleFile: string,
   runDir: string,
@@ -204,43 +187,56 @@ async function runCase(
       `the staged case of ${kase.case} holds no stored task for its owner (its world.task is not "stored"), so the run would start with no task`
     );
   }
+  const [{ checkoutFrom, PLANS_ROUTE, runStagedCase }, { parsedJson }, { gitEnvironment }] =
+    await Promise.all([import("./rebuild"), import("./replay-writes"), import("./case-patch")]);
+  // SKILL_SCENARIOS_OWNER_CASES_ORIGIN (the header) is a local repository, which git reads with the
+  // file protocol; unset, runStagedCase fetches from GitHub.
+  const origin = process.env.SKILL_SCENARIOS_OWNER_CASES_ORIGIN;
   await runStagedCase(
     text,
     path.join(runDir, "case"),
     process.env,
     (cwd, replay) => ownerSession(command, cwd, replay),
-    checkoutOf(process.env)
+    origin === undefined || origin === ""
+      ? undefined
+      : checkoutFrom({ origin, env: { ...gitEnvironment, GIT_ALLOW_PROTOCOL: "file" } })
   );
   const json = (value: unknown) => `${JSON.stringify(value)}\n`;
   await writeFile(path.join(runDir, "case.json"), json(caseRecord(kase, bundle, arm, family)));
-  await writeFile(path.join(runDir, "captured-reads.json"), json(capturedReads(bundle)));
+  await writeFile(
+    path.join(runDir, "captured-reads.json"),
+    json(capturedReads(bundle, { plansRoute: PLANS_ROUTE, parsedJson }))
+  );
 }
 
-/** The error of the first turn of the run's transcript that ended on a model error (score.ts's
- * modelFailure: a turn's last assistant message stopped on `stopReason` "error"), when that error
- * names a 429, and undefined otherwise. Oh My Pi writes a request its retries could not get past
- * as such a message, its errorMessage led by the HTTP status (`429 …`), which a rig error of
- * score.ts quotes. */
-export function gateway429(runDir: string): string | undefined {
-  let last: SessionEntry["message"];
-  for (const entry of [...session(runDir), undefined]) {
-    const role = entry?.message?.role;
-    if (role === "assistant") last = entry?.message;
-    if (entry !== undefined && role !== "user") continue;
-    if (last?.stopReason === "error") {
-      const error = last.errorMessage ?? "";
-      return /\b429\b/.test(error) ? error : undefined;
-    }
-    last = undefined;
-  }
-  return undefined;
+/** The error of the first turn of the run's transcript that ended on a model error (transcript.ts
+ * modelFailure, which score.ts's rig errors quote), when that error names a 429, and undefined
+ * otherwise. Oh My Pi writes a request its retries could not get past as such a message, its
+ * errorMessage led by the HTTP status (`429 …`). */
+function gateway429(runDir: string): string | undefined {
+  const error = modelFailure(session(runDir));
+  return error !== undefined && /\b429\b/.test(error) ? error : undefined;
 }
 
 const USAGE =
-  "usage: owner-cases-run.ts run <bundle> <run dir> <case> <arm> <family> -- <session command...> | gateway-429 <run dir>";
+  "usage: owner-cases-run.ts run <bundle> <run dir> <case> <arm> <family> -- <session command...> | gateway-429 <run dir> | gateway-429 --count [<run dir>...]";
 
 async function main(argv: readonly string[]): Promise<void> {
   const [command, ...rest] = argv;
+  if (command === "gateway-429" && rest[0] === "--count") {
+    let count = 0;
+    for (const runDir of rest.slice(1)) {
+      try {
+        if (gateway429(runDir) !== undefined) count += 1;
+      } catch (error) {
+        console.error(
+          `skill-scenarios: owner-cases-run.ts: ${runDir}: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    }
+    console.log(count);
+    return;
+  }
   if (command === "gateway-429" && rest.length === 1) {
     const error = gateway429(rest[0] ?? "");
     if (error !== undefined) console.log(error);

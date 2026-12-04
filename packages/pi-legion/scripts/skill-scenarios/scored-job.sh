@@ -31,9 +31,10 @@
 # control's own cell over every owner of the form, which one case's runs cannot fill: the Job
 # prints it UNKNOWN until each owner's runs are in.
 #
-# owner-cases' label groups, each a label tree of the label checkout's commit, which is #5996's
-# head and holds the arms' manifests and their texts: the Job fetches that commit's objects into
-# this checkout first, since every label tree is a worktree of THIS checkout.
+# owner-cases' label groups, each a label tree of the label checkout's commit, which must hold the
+# arms' manifests, controls/owner-cases-D.txt and controls/owner-cases-E.txt, and their texts: the
+# Job fetches that commit's objects into this checkout first, since every label tree is a worktree
+# of THIS checkout. Each arm's label, and whether it takes the guidance, is owner-cases.ts arm's.
 #   head      the label `head`, the commit as it is (rig.sh label-tree's `-`): arms h and n
 #   controls  ctl-d and ctl-e, the trees of the label checkout's controls/owner-cases-D.txt and
 #             controls/owner-cases-E.txt, their files named from its
@@ -44,7 +45,7 @@
 # that the case's set takes, on that family; without --case, every run case of the group's arms of
 # the family SKILL_SCENARIOS_FAMILY names. --count is each run case's scored runs, by default its
 # arm's runs (owner-cases.ts cases). Each needs SKILL_SCENARIOS_OWNER_CASES_BUNDLES, the directory
-# of the cases' staged bundles, and a Job with a run case of arm h or d needs
+# of the cases' staged bundles, and a Job with a run case of an arm given the guidance (h, d) needs
 # SKILL_SCENARIOS_OWNER_CASES_GUIDANCE, the plan guidance file (rig.sh's header). Its cell lines
 # name each run case's launches and how many of them ended on a gateway 429 (rig.sh cell), and
 # each arm's line (`score.ts arms`) comes after the cells.
@@ -147,17 +148,16 @@ else
   cases_tool=$here/owner-cases.ts form_word=arm
 fi
 
-# label_of FORM is the group's label of FORM (an owner-cases arm); manifest_of LABEL the manifest of
-# a control label, an owner-cases one in the label checkout (label_files, set once it is read).
+# label_of FORM is the group's label of FORM (an owner-cases arm's, arm_label); manifest_of LABEL
+# the manifest of a control label, an owner-cases one in the label checkout (label_files, set once
+# it is read).
 label_of() {
   case $scenario:$group:$1 in
   owner-walk:head:*) echo head ;;
   owner-walk:controls:D) echo ctl-d ;;
   owner-walk:controls:E) echo ctl-e ;;
   owner-walk:strict:D) echo ctl-d-strict ;;
-  owner-cases:*:h | owner-cases:*:n) echo head ;;
-  owner-cases:*:d) echo ctl-d ;;
-  owner-cases:*:e) echo ctl-e ;;
+  owner-cases:*) echo "${arm_label[$1]}" ;;
   esac
 }
 manifest_of() {
@@ -172,6 +172,15 @@ manifest_of() {
 
 # The cases of the Job, each with its count.
 all_cases=$(bun "$cases_tool" cases) || refuse "${cases_tool##*/} cases failed"
+# Each owner-cases arm of the group: its label, and whether it takes the guidance (owner-cases.ts arm).
+declare -A arm_label=() arm_guidance=()
+if [ "$scenario" = owner-cases ]; then
+  for form in "${forms[@]}"; do
+    facts=$(bun "$cases_tool" arm "$form") || refuse "owner-cases.ts arm $form failed"
+    read -r label guided _ <<<"$facts"
+    arm_label[$form]=$label arm_guidance[$form]=$guided
+  done
+fi
 selected=()
 if [ "$scenario" = owner-cases ] && [[ $one_case =~ ^[a-z][a-z0-9]*-(claude|gpt)$ ]]; then
   # --case <case>-<family>: each run case of it on that family whose arm the group runs.
@@ -200,17 +209,14 @@ fi
 family=${selected[0]##*-}
 case_count() { if [ -n "$count" ]; then echo "$count"; else sed -n "s/^$1 //p" <<<"$all_cases"; fi; }
 # The inputs an owner-cases Job is given: the cases' staged bundles, and the plan guidance for a
-# run case of arm h or d (rig.sh checks each run's again).
+# run case of an arm given it (rig.sh checks each run's again).
 if [ "$scenario" = owner-cases ]; then
   [ -d "${SKILL_SCENARIOS_OWNER_CASES_BUNDLES:-}" ] ||
     refuse "SKILL_SCENARIOS_OWNER_CASES_BUNDLES '${SKILL_SCENARIOS_OWNER_CASES_BUNDLES:-}' is no directory: name the directory of the cases' staged bundles, <case>.json each"
   for name in "${selected[@]}"; do
     IFS=- read -r _ form _ <<<"$name"
-    case $form in h | d)
-      [ -f "${SKILL_SCENARIOS_OWNER_CASES_GUIDANCE:-}" ] ||
-        refuse "run case $name is of arm $form, which runs with the plan guidance: set SKILL_SCENARIOS_OWNER_CASES_GUIDANCE to its file (got '${SKILL_SCENARIOS_OWNER_CASES_GUIDANCE:-}')"
-      ;;
-    esac
+    [ "${arm_guidance[$form]}" != yes ] || [ -f "${SKILL_SCENARIOS_OWNER_CASES_GUIDANCE:-}" ] ||
+      refuse "run case $name is of arm $form, which runs with the plan guidance: set SKILL_SCENARIOS_OWNER_CASES_GUIDANCE to its file (got '${SKILL_SCENARIOS_OWNER_CASES_GUIDANCE:-}')"
   done
 fi
 
@@ -324,13 +330,11 @@ for label in "${used[@]}"; do
 done
 
 # Each case's batch, then the rows and the reach lines, then the cells.
+case_var=SKILL_SCENARIOS_OWNER_WALK_CASE
+[ "$scenario" != owner-cases ] || case_var=SKILL_SCENARIOS_OWNER_CASES_CASE
 for name in "${selected[@]}"; do
   IFS=- read -r _ form _ <<<"$name"
-  if [ "$scenario" = owner-cases ]; then
-    SKILL_SCENARIOS_OWNER_CASES_CASE=$name bash "$rig" batch-scored "$scenario" "$(case_count "$name")" "$(label_of "$form")"
-  else
-    SKILL_SCENARIOS_OWNER_WALK_CASE=$name bash "$rig" batch-scored "$scenario" "$(case_count "$name")" "$(label_of "$form")"
-  fi
+  env "$case_var=$name" bash "$rig" batch-scored "$scenario" "$(case_count "$name")" "$(label_of "$form")"
 done
 bash "$rig" rows "$scenario"
 # A run the rig failed keeps its logs in the pod alone, and the pod keeps nothing: the last lines of

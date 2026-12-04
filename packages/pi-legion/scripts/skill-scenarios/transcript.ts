@@ -106,6 +106,22 @@ export function toolResults(entries: SessionEntry[]): string[] {
   });
 }
 
+/** The error of the first turn whose model failed, or undefined: a turn is the messages from one
+ * user message to the next, and it failed when its last assistant message stopped on an error
+ * (`stopReason` "error"), so the agent got no answer it could act on. A failed request that a retry
+ * recovered from is followed by an answer in the same turn, and is no failure. */
+export function modelFailure(entries: SessionEntry[]): string | undefined {
+  let last: SessionEntry["message"];
+  for (const entry of [...entries, undefined]) {
+    const role = entry?.message?.role;
+    if (role === "assistant") last = entry?.message;
+    if (entry !== undefined && role !== "user") continue;
+    if (last?.stopReason === "error") return last.errorMessage ?? "it names no error";
+    last = undefined;
+  }
+  return undefined;
+}
+
 /** Dispatch's answer when `dispatch issue` creates an issue, whatever reached it: the command in a
  * `bash` call, the same run from inside an `eval` cell, or a host that calls the tool by name. A
  * refusal reads `Not created:`, which the capital and the key after it keep from matching. */

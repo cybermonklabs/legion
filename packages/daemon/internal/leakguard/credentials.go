@@ -3,8 +3,6 @@ package leakguard
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"slices"
 	"strings"
@@ -20,13 +18,11 @@ import (
 // list of credential shapes; the release packages/daemon/go.mod pins, which
 // .github/scripts/check-gitleaks-version.sh holds, decides what the set holds.
 //
-// It is compiled as a deployment's rule file is (compileRules): through a viper of this package's
-// own, never the process's, and with the engine's inline `gitleaks:allow` escape turned off, so a
-// text cannot exempt one of its own lines.
+// It is compiled as a deployment's rule file is (LoadRules): through a viper of this package's own,
+// never the process's, and with the engine's inline `gitleaks:allow` escape turned off, so a text
+// cannot exempt one of its own lines.
 func CredentialRules() (*RuleSet, error) {
-	content := []byte(config.DefaultConfig)
-	sum := sha256.Sum256(content)
-	return compileRules(content, hex.EncodeToString(sum[:]))
+	return LoadRules([]byte(config.DefaultConfig))
 }
 
 // CredentialFinding is one match of a rule in a text: the id of the gitleaks rule that matched

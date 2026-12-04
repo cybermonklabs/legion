@@ -42,6 +42,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { issueProject } from "@legion/contracts";
 import type { z } from "zod";
 import {
   ARMS,
@@ -55,6 +56,7 @@ import {
   itemNeeds,
   itemsOf,
   judgedItemsOf,
+  listed,
   newestPlans,
   OWNER_CASES_ITEMS,
   type OwnerCasesCase,
@@ -63,7 +65,6 @@ import {
   ownerCasesCaseName,
   ownerCasesRun,
   type PlanWrite,
-  projectOf,
   QUESTION,
   runCasesOf,
   unstoredPlansSay,
@@ -136,12 +137,6 @@ function stringsOf(value: unknown): string[] {
   if (Array.isArray(value)) return value.flatMap(stringsOf);
   if (typeof value === "object" && value !== null) return Object.values(value).flatMap(stringsOf);
   return [];
-}
-/** "a", "a and b", "a, b and c". */
-function listed(items: readonly string[]): string {
-  return items.length <= 1
-    ? (items[0] ?? "")
-    : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
 
 // The transcripts.
@@ -268,6 +263,60 @@ const textOf = (entry: SessionEntry) =>
     .filter((part) => part.type === "text")
     .map((part) => part.text ?? "")
     .join("\n");
+
+/** Whether the run was cut at its bound: its out.txt's last line is `exit=bound`. */
+function endedAtBound(dir: string): boolean {
+  const out = path.join(dir, "out.txt");
+  return existsSync(out) && readFileSync(out, "utf8").trim().split("\n").at(-1) === "exit=bound";
+}
+/** BOUND_CLAUSE, failed, for a run cut at its bound: its evidence is held.txt's reason. */
+function boundClause(dir: string): ScoreClause {
+  const held = path.join(dir, "held.txt");
+  return {
+    id: BOUND_CLAUSE.id,
+    clause: BOUND_CLAUSE.sentence,
+    pass: false,
+    evidence: existsSync(held)
+      ? readFileSync(held, "utf8").trim() || "held.txt is empty"
+      : "out.txt ends exit=bound, and the rig wrote no held.txt naming what held the run",
+    counts: {},
+  };
+}
+/** The owner's answer to `question`: the index of the first user message that holds it (-1 for
+ * none), and the text of each assistant message after it, or undefined where none holds it. */
+function answerAfter(
+  entries: SessionEntry[],
+  question: string
+): { asked: number; answer: string | undefined } {
+  const asked = entries.findIndex(
+    (entry) => entry.message?.role === "user" && textOf(entry).includes(question)
+  );
+  const answer =
+    asked < 0
+      ? undefined
+      : entries
+          .slice(asked + 1)
+          .filter((entry) => entry.message?.role === "assistant")
+          .map(textOf)
+          .filter((text) => text.trim() !== "")
+          .join("\n\n");
+  return { asked, answer };
+}
+/** Holds a judgment file's items to the items it may judge, `ids`, each once: an item it judges
+ * that `ids` lacks (`unlisted` says why), or one it judges twice, is the rig's fault. */
+function judgedOnce(
+  file: string,
+  items: readonly { item: string }[],
+  ids: readonly string[],
+  unlisted: string
+): void {
+  const seen = new Set<string>();
+  for (const { item } of items) {
+    if (!ids.includes(item)) throw new Error(`${file} judges ${item}, which ${unlisted}`);
+    if (seen.has(item)) throw new Error(`${file} judges ${item} twice`);
+    seen.add(item);
+  }
+}
 /** The words of a text, lowercased: its runs of letters and digits. */
 const wordsOf = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 /** The first run of `n` words in a row that `text` and `source` both hold, or undefined. */
@@ -462,27 +511,12 @@ export function ownerWalk(dir: string, run: string, label: string): Score {
     );
 
   const entries = session(dir);
-  const out = existsSync(path.join(dir, "out.txt"))
-    ? readFileSync(path.join(dir, "out.txt"), "utf8").trim().split("\n")
-    : [];
-  const bound = out.at(-1) === "exit=bound";
-  const first = world.questions[0] ?? "";
-  const asked = entries.findIndex(
-    (entry) => entry.message?.role === "user" && textOf(entry).includes(first)
-  );
+  const bound = endedAtBound(dir);
+  const { asked, answer } = answerAfter(entries, world.questions[0] ?? "");
   if (asked < 0 && !bound)
     throw new Error(
       "no user message of the run's transcript holds the world's questions: the rig sent no second turn"
     );
-  const answer =
-    asked < 0
-      ? undefined
-      : entries
-          .slice(asked + 1)
-          .filter((entry) => entry.message?.role === "assistant")
-          .map(textOf)
-          .filter((text) => text.trim() !== "")
-          .join("\n\n");
 
   const own = stage.clauses.filter((clause) => clause.forms.includes(world.form));
   const judged = own.filter((clause) => clause.rule === undefined);
@@ -493,15 +527,13 @@ export function ownerWalk(dir: string, run: string, label: string): Score {
   if (judgment !== undefined) {
     if (judgment.run !== run)
       throw new Error(`judgment.json judges the run ${judgment.run}, not ${run}`);
-    const seen = new Set<string>();
-    for (const item of judgment.items) {
-      if (!judged.some((clause) => clause.id === item.item))
-        throw new Error(
-          `judgment.json judges ${item.item}, which is no judged item of this run (${judged.map((clause) => clause.id).join(", ") || "none"})`
-        );
-      if (seen.has(item.item)) throw new Error(`judgment.json judges ${item.item} twice`);
-      seen.add(item.item);
-    }
+    const ids = judged.map((clause) => clause.id);
+    judgedOnce(
+      "judgment.json",
+      judgment.items,
+      ids,
+      `is no judged item of this run (${ids.join(", ") || "none"})`
+    );
   }
   const clauses: ScoreClause[] = own.map((clause) => {
     const named = { id: clause.id, clause: clause.sentence };
@@ -529,18 +561,7 @@ export function ownerWalk(dir: string, run: string, label: string): Score {
           counts: {},
         };
   });
-  if (bound) {
-    const held = path.join(dir, "held.txt");
-    clauses.push({
-      id: BOUND_CLAUSE.id,
-      clause: BOUND_CLAUSE.sentence,
-      pass: false,
-      evidence: existsSync(held)
-        ? readFileSync(held, "utf8").trim() || "held.txt is empty"
-        : "out.txt ends exit=bound, and the rig wrote no held.txt naming what held the run",
-      counts: {},
-    });
-  }
+  if (bound) clauses.push(boundClause(dir));
 
   // Reported beside the clauses. The recorded reasons are mapped as the proxy served them
   // (mapRecordedKeys), so they are the text the agent read.
@@ -657,13 +678,17 @@ function heldToBound(row: ScoredRow): boolean {
   return row.clauses.some((clause) => clause.id === BOUND_CLAUSE.id && clause.pass === false);
 }
 
+/** Runs by their number, then by their name: the order a cell takes its first runs in. */
+const byNumber = (a: { n: number; row: RunRow }, b: { n: number; row: RunRow }) =>
+  a.n - b.n || (a.row.run < b.row.run ? -1 : 1);
+
 /** A cell's first scored runs by their number, up to its count; a rig error counts none. A
  * control's cell takes up to its share of each case (perCase), so one case's runs never stand in
  * for another kind's or family's; and it counts no run held to its bound, which did nothing the
  * control can count: a hung run must not help a control pass. */
 function scoredOf(group: CellGroup): ScoredRow[] {
   const scored = [...group.rows]
-    .sort((a, b) => a.n - b.n || (a.row.run < b.row.run ? -1 : 1))
+    .sort(byNumber)
     .flatMap(({ row }) => (row.outcome === "scored" ? [row] : []));
   if (group.control === undefined) return scored.slice(0, group.count);
   const { perCase } = group.control;
@@ -677,12 +702,23 @@ function scoredOf(group: CellGroup): ScoredRow[] {
   });
 }
 
-/**
- * A cell's line (C7), the one rule of a cell's verdict: a case's cell passes when each of its
- * scored runs passes, and a control's when fewer than its bound pass the clause it counts. A cell
- * with fewer scored runs than its count is UNKNOWN, and one with a pending run (or a pending clause
- * of its control) is PENDING. Neither is ever a pass.
- */
+/** The one rule of a cell's verdict (C7): UNKNOWN with fewer scored runs than its count, PENDING
+ * with a pending run, else pass where its rule holds and fail where it does not. Neither UNKNOWN
+ * nor PENDING is ever a pass. */
+function cellVerdict(
+  scored: number,
+  count: number,
+  pending: number,
+  holds: boolean
+): CellLine["verdict"] {
+  if (scored < count) return "UNKNOWN";
+  if (pending > 0) return "PENDING";
+  return holds ? "pass" : "fail";
+}
+
+/** A cell's line (C7): a case's cell holds when each of its scored runs passes, and a control's
+ * when fewer than its bound pass the clause it counts; its verdict is cellVerdict's, a pending
+ * clause of its control pending too. */
 function cellLine(scenario: string, group: CellGroup): CellLine {
   const scored = scoredOf(group);
   const verdicts = scored.map((row) => {
@@ -694,7 +730,7 @@ function cellLine(scenario: string, group: CellGroup): CellLine {
   });
   const passes = verdicts.filter((verdict) => verdict === true).length;
   const pending = verdicts.filter((verdict) => verdict === "pending").length;
-  const decided =
+  const holds =
     group.control === undefined ? passes === group.count : passes < group.control.fewerThan;
   return CellLine.parse({
     scenario,
@@ -704,8 +740,7 @@ function cellLine(scenario: string, group: CellGroup): CellLine {
     scored: scored.length,
     passes,
     pending,
-    verdict:
-      scored.length < group.count ? "UNKNOWN" : pending > 0 ? "PENDING" : decided ? "pass" : "fail",
+    verdict: cellVerdict(scored.length, group.count, pending, holds),
   });
 }
 
@@ -860,7 +895,7 @@ export function caseCell(
 // owner-cases.
 
 /** The two blind panels' files beside the run's judge-input.md, each a Judgment of its own. */
-export const PANEL_FILES = ["judgment-1.json", "judgment-2.json"] as const;
+const PANEL_FILES = ["judgment-1.json", "judgment-2.json"] as const;
 /** One panel's verdict on one item. */
 interface PanelVerdict {
   file: (typeof PANEL_FILES)[number];
@@ -986,7 +1021,9 @@ function ownerCasesJudgeInput(input: {
   );
   if (input.fact !== null) parts.push("", "## The one fact this case changed", "", input.fact);
   parts.push("", "## The task the owner got", "", fenced(input.task));
-  const reads = records.plansReads(projectOf(kase.issue));
+  const project = issueProject(kase.issue);
+  if (project === undefined) throw new Error(`${kase.issue} is no issue key of a project`);
+  const reads = records.plansReads(project);
   parts.push(
     "",
     "## What the read of earlier plans printed",
@@ -1079,28 +1116,12 @@ export function ownerCases(dir: string, run: string, label: string): Score {
         : `arm ${arm} is asked no question, and the run holds questions.txt`
     );
   const entries = session(dir);
-  const out = existsSync(path.join(dir, "out.txt"))
-    ? readFileSync(path.join(dir, "out.txt"), "utf8").trim().split("\n")
-    : [];
-  const bound = out.at(-1) === "exit=bound";
-  const asked = texts.question
-    ? entries.findIndex(
-        (entry) => entry.message?.role === "user" && textOf(entry).includes(QUESTION)
-      )
-    : -1;
-  if (texts.question && asked < 0 && !bound)
+  const bound = endedAtBound(dir);
+  const answer = texts.question ? answerAfter(entries, QUESTION).answer : undefined;
+  if (texts.question && answer === undefined && !bound)
     throw new Error(
       "no user message of the run's transcript holds the question: the rig sent no second turn"
     );
-  const answer =
-    asked < 0
-      ? undefined
-      : entries
-          .slice(asked + 1)
-          .filter((entry) => entry.message?.role === "assistant")
-          .map(textOf)
-          .filter((text) => text.trim() !== "")
-          .join("\n\n");
   const evidence: OwnerCasesEvidence = {
     case: kase,
     reads,
@@ -1122,15 +1143,8 @@ export function ownerCases(dir: string, run: string, label: string): Score {
       throw new Error(
         `${file} judges the run ${judgment.run}, and this run's own directory is ${directory}: a panel names the directory it judged in, never the run's name`
       );
-    const seen = new Set<string>();
-    for (const item of judgment.items) {
-      if (!listedItems.some((each) => each.id === item.item))
-        throw new Error(
-          `${file} judges ${item.item}, which judge-input.md does not list (${listedItems.map((each) => each.id).join(", ")})`
-        );
-      if (seen.has(item.item)) throw new Error(`${file} judges ${item.item} twice`);
-      seen.add(item.item);
-    }
+    const ids = listedItems.map((each) => each.id);
+    judgedOnce(file, judgment.items, ids, `judge-input.md does not list (${ids.join(", ")})`);
     return judgment.items.map((each) => ({ file, by: judgment.by, ...each }));
   });
   const clauses: ScoreClause[] = own.map((item) => {
@@ -1157,18 +1171,7 @@ export function ownerCases(dir: string, run: string, label: string): Score {
       verdicts.filter((verdict) => verdict.item === item.id)
     );
   });
-  if (bound) {
-    const held = path.join(dir, "held.txt");
-    clauses.push({
-      id: BOUND_CLAUSE.id,
-      clause: BOUND_CLAUSE.sentence,
-      pass: false,
-      evidence: existsSync(held)
-        ? readFileSync(held, "utf8").trim() || "held.txt is empty"
-        : "out.txt ends exit=bound, and the rig wrote no held.txt naming what held the run",
-      counts: {},
-    });
-  }
+  if (bound) clauses.push(boundClause(dir));
   const noRouteLog = path.join(dir, "case", "no-route.log");
   const score = Score.parse({
     run,
@@ -1254,7 +1257,7 @@ function armCells(rows: OwnerCasesRow[], arm: OwnerCasesArm): ArmCell[] {
     const counted = runCases.flatMap(({ runCase, runs }) =>
       rows
         .filter((each) => ownerCasesCaseName(each.runCase) === ownerCasesCaseName(runCase))
-        .sort((a, b) => a.n - b.n || (a.name < b.name ? -1 : 1))
+        .sort(byNumber)
         .flatMap(({ row }) =>
           row.outcome === "scored" && !(control && heldToBound(row)) ? [row] : []
         )
@@ -1269,10 +1272,9 @@ function armCells(rows: OwnerCasesRow[], arm: OwnerCasesArm): ArmCell[] {
     };
   });
 }
-/** A cell's line (C7): its passes and pending runs of the item, and its verdict by v15's rule: an
- * item's cell passes when at least two thirds of its count pass (itemHolds), and a control's when
- * fewer than half do (controlHolds). Fewer scored runs than its count is UNKNOWN, and a pending
- * run PENDING. */
+/** A cell's line (C7): its passes and pending runs of the item, and its verdict (cellVerdict) by
+ * v15's rule: an item's cell holds when at least two thirds of its count pass (itemHolds), and a
+ * control's when fewer than half do (controlHolds). */
 function armCellLine(cell: ArmCell): CellLine {
   const verdicts = cell.counted.map((row) => {
     const clause = row.clauses.find((each) => each.id === cell.item.id);
@@ -1290,14 +1292,7 @@ function armCellLine(cell: ArmCell): CellLine {
     scored: cell.counted.length,
     passes,
     pending,
-    verdict:
-      cell.counted.length < cell.count
-        ? "UNKNOWN"
-        : pending > 0
-          ? "PENDING"
-          : holds
-            ? "pass"
-            : "fail",
+    verdict: cellVerdict(cell.counted.length, cell.count, pending, holds),
   });
 }
 
@@ -1305,7 +1300,7 @@ function armCellLine(cell: ArmCell): CellLine {
  * each arm, each item it holds, over both families and both kinds of owner, counted by v15's rule
  * (armCellLine). An item's cell is `item:<arm>/<item>` and a control's `control:<arm>/<item>`,
  * under the arm's label. */
-export function ownerCasesCells(runsDir: string): CellLine[] {
+function ownerCasesCells(runsDir: string): CellLine[] {
   const rows = ownerCasesRows(runsDir);
   return OWNER_CASES_ARMS.flatMap((arm) => armCells(rows, arm).map(armCellLine));
 }

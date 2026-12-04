@@ -26,7 +26,7 @@ import { bodyWasCut, carriedItem } from "@legion/envoy-client/delivery";
 import { isCut } from "@legion/envoy-client/dispatch-config";
 import type { Server } from "bun";
 import { z } from "zod";
-import { applyRebuildPatch, caseGit } from "./case-patch";
+import { applyRebuildPatch, caseGit, gitEnvironment } from "./case-patch";
 import {
   type DispatchCredentials,
   dispatchGet,
@@ -34,8 +34,14 @@ import {
   parseInstant,
   resolveDispatch,
 } from "./production-dispatch";
-import { ReplayWrites } from "./replay-writes";
-import { commitId, GhRoute, issueKey, nonEmpty } from "./scored-runs-contracts";
+import { parsedJson, ReplayWrites, recordedWriteRefusal } from "./replay-writes";
+import {
+  commitId,
+  GhRoute,
+  issueKey,
+  nonEmpty,
+  type ROUND_TRIP_PATHS,
+} from "./scored-runs-contracts";
 import { SessionEntry } from "./transcript";
 
 const REPOSITORY = "cybermonklabs/legion";
@@ -216,9 +222,13 @@ export const RebuildCase = z
     message: "world.plans must hold issue.key",
   })
   .refine(
-    (input) =>
-      !filedPlans(input).has(input.issue.key) ||
-      (input.world.owner !== undefined && !filedPlans(input).has(input.world.owner)),
+    (input) => {
+      const filed = filedPlans(input);
+      return (
+        !filed.has(input.issue.key) ||
+        (input.world.owner !== undefined && !filed.has(input.world.owner))
+      );
+    },
     {
       path: ["world", "owner"],
       message:
@@ -455,14 +465,6 @@ type FollowedIssue = z.infer<typeof FollowedIssue>;
 const EventsPage = z.array(
   z.looseObject({ type: z.string(), issue_key: z.string().nullish(), payload: z.unknown() })
 );
-
-function parsedJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-}
 
 /** The body of the issue read of `route`, or the refusal of a read that holds no issue at the
  * case's time. */
@@ -898,7 +900,7 @@ function recordedBody(bytes: Uint8Array): { body: string } | { bodyBase64: strin
 /** Every plans read's path (`GET /api/v1/projects/{key}/plans`). Its route holds no history
  * (`asOfNoHistory`, packages/envoy/internal/dispatch/api/route_api_v1_projects_{key}_plans+get.go):
  * Dispatch refuses it a token that carries a cut, and an `as_of` too. */
-const PLANS_ROUTE = /^\/api\/v1\/projects\/[^/?]+\/plans(?:\?|$)/;
+export const PLANS_ROUTE = /^\/api\/v1\/projects\/[^/?]+\/plans(?:\?|$)/;
 /** A document's live text (`GET /api/v1/artifacts/{id}/text`), which the dispatch CLI reads with
  * `Dispatch-Asks: 1` (`#liveText`, envoy-client's dispatch-http.ts): the form Dispatch serves
  * depends on it. */
@@ -914,7 +916,7 @@ function fetchWithAsks(url: string, init: RequestInit): Promise<Response> {
 /** How the stage reads Dispatch at the case's time (`SKILL_REBUILD_AS_OF`): `broker`, the default,
  * on the secrets broker's read-only token cut at `at`, or `query`, on the session's own
  * credential with `as_of=<at>` in each read's query. */
-export function captureMode(env: Environment): "broker" | "query" {
+function captureMode(env: Environment): "broker" | "query" {
   const mode = env.SKILL_REBUILD_AS_OF;
   if (mode === undefined || mode === "") return "broker";
   if (mode === "query") return "query";
@@ -1098,27 +1100,39 @@ async function checked(
   if (status !== 0) throw new Error(`${path.basename(args[0] ?? "command")} exited ${status}`);
 }
 
-async function fetchPublic(commits: readonly string[], directory: string): Promise<void> {
+/** Where a case's commit is fetched from: `origin`, GitHub's copy of the case's repository by
+ * default, with git's environment `env`, the pinned `gitEnvironment` by default. */
+type CommitSource = { origin?: string; env?: Readonly<Record<string, string | undefined>> };
+
+async function fetchPublic(
+  commits: readonly string[],
+  directory: string,
+  { origin = `https://github.com/${REPOSITORY}.git`, env = gitEnvironment }: CommitSource = {}
+): Promise<void> {
   await mkdir(directory);
-  await caseGit(directory, ["init", "--quiet", "--template="]);
-  await caseGit(directory, [
-    "fetch",
-    "--quiet",
-    "--depth=1",
-    "--no-tags",
-    `https://github.com/${REPOSITORY}.git`,
-    ...commits,
-  ]);
+  await caseGit(directory, ["init", "--quiet", "--template="], { env });
+  await caseGit(directory, ["fetch", "--quiet", "--depth=1", "--no-tags", origin, ...commits], {
+    env,
+  });
 }
 
-async function checkoutDetached(commit: string, directory: string): Promise<void> {
-  await caseGit(directory, ["checkout", "--quiet", "--detach", commit]);
+async function checkoutDetached(
+  commit: string,
+  directory: string,
+  env: CommitSource["env"] = gitEnvironment
+): Promise<void> {
+  await caseGit(directory, ["checkout", "--quiet", "--detach", commit], { env });
 }
 
-async function checkoutPublic(commit: string, directory: string): Promise<void> {
-  await fetchPublic([commit], directory);
-  await checkoutDetached(commit, directory);
+/** A detached checkout of a commit fetched from `source` (CommitSource), with no remote:
+ * runStagedCase's own, of GitHub, by default. */
+export function checkoutFrom(source: CommitSource = {}): Checkout {
+  return async (commit, directory) => {
+    await fetchPublic([commit], directory, source);
+    await checkoutDetached(commit, directory, source.env);
+  };
 }
+const checkoutPublic = checkoutFrom();
 
 /** Give the checkout an `origin` that keeps each push in the run's record and sends it nowhere:
  * the bare repository `remote.git` of the record directory, whose post-receive hook logs each
@@ -1151,7 +1165,7 @@ type DispatchReplay = { reads: readonly RecordedRead[]; at: string; writes?: Rep
  * (`storedTextCheck`, envoy-client's dispatch-commands/stored-text.ts). The stand-in answers the
  * text as given, and the file's bytes as UTF-8; it makes none of the route's refusals.
  */
-const ROUND_TRIPS: Readonly<Record<string, z.ZodType<string>>> = {
+const ROUND_TRIPS: Readonly<Record<(typeof ROUND_TRIP_PATHS)[number], z.ZodType<string>>> = {
   "/api/v1/markdown/round-trip": z
     .looseObject({ markdown: z.string().default("") })
     .transform(({ markdown }) => markdown),
@@ -1258,7 +1272,9 @@ async function serviceStandIn(directory: string, service: string, replay?: Dispa
       const bytes = new Uint8Array(await request.arrayBuffer());
       const body = new TextDecoder().decode(bytes);
       const roundTrip =
-        replay === undefined || request.method !== "POST" ? undefined : ROUND_TRIPS[pathname];
+        replay === undefined || request.method !== "POST"
+          ? undefined
+          : (ROUND_TRIPS as Partial<Record<string, z.ZodType<string>>>)[pathname];
       const stored = roundTrip?.safeParse(parsedJson(body));
       if (stored?.success) {
         await recordRead(200, true);
@@ -1295,13 +1311,7 @@ async function serviceStandIn(directory: string, service: string, replay?: Dispa
         path: route,
         body,
       });
-      return Response.json(
-        {
-          error: `${service} write recorded locally; not sent`,
-          code: "REBUILD_WRITE_RECORDED",
-        },
-        { status: 403 }
-      );
+      return recordedWriteRefusal(service);
     },
   });
 }

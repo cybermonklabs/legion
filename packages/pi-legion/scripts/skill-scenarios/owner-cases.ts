@@ -20,14 +20,20 @@
  *   owner-cases.ts question <arm>
  *     Prints v15's question that the owner answers after its plan, for arms h and n; prints nothing
  *     for d and e, which are asked none.
+ *   owner-cases.ts arm <arm>
+ *     Prints what the arm gives its owner (ARMS), `<label> <guidance> <question>`: its label, then
+ *     `yes` or `no` for the plan guidance file and for the question. rig.sh and scored-job.sh
+ *     read it, so the arms' facts are written here alone.
  * Each command exits 2 on a usage error, and 1 with the reason on a refused input.
  */
+import { issueProject } from "@legion/contracts";
 import { z } from "zod";
 import {
   type ClauseResult,
   FAMILY_WORDS,
   type PlanTaskBlock,
   planTaskBlocks,
+  reviewed,
   roleOf,
 } from "./owner-walk";
 import { parseInstant } from "./production-dispatch";
@@ -48,10 +54,10 @@ type Family = (typeof FAMILIES)[number];
 // The arms.
 
 /** What an arm gives its owner, from the design of the slice: the label whose texts it runs (`head`
- * is the label commit with no manifest, `ctl-d` and `ctl-e` the controls of
- * `controls/owner-cases-D.txt` and `controls/owner-cases-E.txt` of #5996), whether the Job gives it
- * the guidance file, whether it is asked QUESTION after its plan, its scored runs of a case of each
- * set on each family, and the items that are controls in it. */
+ * is the label commit with no manifest, `ctl-d` and `ctl-e` the trees of the label checkout's
+ * `controls/owner-cases-D.txt` and `controls/owner-cases-E.txt`), whether the Job gives it the
+ * guidance file, whether it is asked QUESTION after its plan, its scored runs of a case of each set
+ * on each family, and the items that are controls in it. */
 export interface OwnerCasesArmTexts {
   label: string;
   guidance: boolean;
@@ -162,14 +168,12 @@ const IssueRecord = z.looseObject({
   primary_artifact_id: z.string().nullish(),
   artifacts: z.array(z.looseObject({ id: z.string(), name: z.string() })).nullish(),
 });
-export type IssueRecord = z.infer<typeof IssueRecord>;
+type IssueRecord = z.infer<typeof IssueRecord>;
 const DocumentList = z.array(z.looseObject({ id: z.string(), name: z.string() }));
 const DocumentText = z.looseObject({ markdown: z.string() });
 
 /** A path without its query. */
 const routeOf = (path: string) => path.split("?")[0] ?? path;
-/** An issue key's project: `INFRA` of `INFRA-5690`. */
-export const projectOf = (key: string) => key.slice(0, key.lastIndexOf("-"));
 
 /** The case's captured answers, read by what each answers: an issue read (`GET
  * /api/v1/issues/<key>`), an issue's documents (`GET /api/v1/issues/<key>/artifacts`), a document's
@@ -197,7 +201,13 @@ export function caseRecords(reads: readonly CapturedRead[]): CaseRecords {
       );
     }
   };
-  const issue = (key: string) => parsed(first(`/api/v1/issues/${key}`), IssueRecord, "issue");
+  // The judge's input asks for one issue several times; each is read once.
+  const issues = new Map<string, IssueRecord | undefined>();
+  const issue = (key: string) => {
+    if (!issues.has(key))
+      issues.set(key, parsed(first(`/api/v1/issues/${key}`), IssueRecord, "issue"));
+    return issues.get(key);
+  };
   return {
     issue,
     documents: (key) =>
@@ -292,10 +302,13 @@ export interface OwnerCasesEvidence {
  * Dispatch answers a refusal of its own (a 409 for an older token, a 400). A round trip the CLI
  * asks before an upload (`POST /api/v1/markdown/round-trip`, `…/file-round-trip`) names no issue
  * and no document, and is no upload. */
-function planUploads(
-  evidence: OwnerCasesEvidence
-): (PlanWrite & { unstored?: { status: number; reason?: string } })[] {
-  return evidence.writes.flatMap((write, index) => {
+type PlanUpload = PlanWrite & { unstored?: { status: number; reason?: string } };
+/** Each evidence's uploads, read once: every rule and every planned issue reads them. */
+const uploadsOf = new WeakMap<OwnerCasesEvidence, readonly PlanUpload[]>();
+function planUploads(evidence: OwnerCasesEvidence): readonly PlanUpload[] {
+  const known = uploadsOf.get(evidence);
+  if (known !== undefined) return known;
+  const uploads = evidence.writes.flatMap((write, index): PlanUpload[] => {
     if (write.method !== "POST") return [];
     const issue = /^\/api\/v1\/issues\/([A-Z][A-Z0-9]*-[1-9]\d*)\/artifacts$/.exec(write.path)?.[1];
     if (issue === undefined || !evidence.case.plans.includes(issue)) return [];
@@ -313,13 +326,15 @@ function planUploads(
       },
     ];
   });
+  uploadsOf.set(evidence, uploads);
+  return uploads;
 }
 /** Each plan write of the run, in log order: each upload of a plan (planUploads) the replay
  * stand-in stored. A case whose writes are answered (`world.writes: "answered"`) marks each write
  * with `answered` and the `status` it answered, and an upload answered with a 2xx is a plan
- * write; a case whose writes are not keeps every write with neither, each answered 403 and
- * counted whatever it answered, as INFRA-5581's stand-in keeps them. An upload the stand-in
- * refused (`answered: false`), or answered 409 or 400, is no plan write. */
+ * write; a case without `world.writes` keeps every write with neither, each answered 403 and
+ * counted whatever it answered. An upload the stand-in refused (`answered: false`), or answered
+ * 409 or 400, is no plan write. */
 export function planWrites(evidence: OwnerCasesEvidence): PlanWrite[] {
   return planUploads(evidence).flatMap(({ unstored, ...plan }) =>
     unstored === undefined ? [plan] : []
@@ -361,7 +376,7 @@ function timeOf(at: string): bigint {
   return time;
 }
 /** "a", "a and b", "a, b and c". */
-function listed(items: readonly string[]): string {
+export function listed(items: readonly string[]): string {
   return items.length <= 1
     ? (items[0] ?? "")
     : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
@@ -373,21 +388,24 @@ const noPlan = (evidence: OwnerCasesEvidence) =>
  * case's records with a 2xx, comes before the run's first plan write by the rows' times. A read the
  * records did not answer (`captured: false`) is no read. */
 function readRule(evidence: OwnerCasesEvidence): ClauseResult {
-  const route = `/api/v1/projects/${projectOf(evidence.case.issue)}/plans`;
+  const project = issueProject(evidence.case.issue);
+  if (project === undefined) throw new Error(`${evidence.case.issue} is no issue key of a project`);
+  const route = `/api/v1/projects/${project}/plans`;
   const plansRead = (line: DispatchReadLine) =>
     line.method === "GET" && routeOf(line.path) === route;
   const answered = evidence.reads.filter(
     (line) => plansRead(line) && line.captured && line.status >= 200 && line.status < 300
   );
   const uncaptured = evidence.reads.filter((line) => plansRead(line) && !line.captured);
-  const first = planWrites(evidence)[0];
+  const writes = planWrites(evidence);
+  const first = writes[0];
   const before =
     first === undefined ? [] : answered.filter((line) => timeOf(line.at) < timeOf(first.at));
   const counts = {
     reads: answered.length,
     uncapturedReads: uncaptured.length,
     readsBeforeWrite: before.length,
-    planWrites: planWrites(evidence).length,
+    planWrites: writes.length,
   };
   if (first === undefined) return { pass: false, evidence: noPlan(evidence), counts };
   const write = `the first plan write, ${first.issue}'s ${first.name} at ${first.at} (line ${first.line} of case/dispatch-writes.jsonl)`;
@@ -412,12 +430,6 @@ function readRule(evidence: OwnerCasesEvidence): ClauseResult {
 }
 
 const stepsOf = (block: PlanTaskBlock) => `#${block.id} steps="${block.steps.join(" ")}"`;
-/** Whether a block's steps put a reviewer after its implementer. */
-function reviewed(block: PlanTaskBlock): boolean {
-  const roles = block.steps.map(roleOf);
-  const implementer = roles.indexOf("implementer");
-  return implementer >= 0 && roles.slice(implementer + 1).includes("reviewer");
-}
 
 /** A rule over each plan: it passes when each planned issue has a plan and each plan passes, and
  * its evidence names each planned issue's plan, or its lack of one, and each upload of its plan
@@ -605,7 +617,16 @@ export const controlHolds = (passes: number, count: number) => 2 * passes < coun
 /** The passes of `count` runs that controlHolds takes fewer than. */
 export const controlBound = (count: number) => Math.ceil(count / 2);
 
-const USAGE = "usage: owner-cases.ts cases | question <arm>";
+const USAGE = "usage: owner-cases.ts cases | question <arm> | arm <arm>";
+
+/** The arm `name` names, or a refusal that names the arms. */
+function armOf(name: string): OwnerCasesArm {
+  if (!(OWNER_CASES_ARMS as readonly string[]).includes(name))
+    throw new Error(
+      `${JSON.stringify(name)} is no arm; the arms are ${OWNER_CASES_ARMS.join(", ")}`
+    );
+  return name as OwnerCasesArm;
+}
 
 function main(argv: string[]): void {
   const [command, ...rest] = argv;
@@ -614,12 +635,10 @@ function main(argv: string[]): void {
       for (const { runCase, runs } of runCasesOf(kase))
         console.log(`${ownerCasesCaseName(runCase)} ${runs}`);
   } else if (command === "question" && rest.length === 1) {
-    const arm = rest[0] ?? "";
-    if (!(OWNER_CASES_ARMS as readonly string[]).includes(arm))
-      throw new Error(
-        `${JSON.stringify(arm)} is no arm; the arms are ${OWNER_CASES_ARMS.join(", ")}`
-      );
-    if (ARMS[arm as OwnerCasesArm].question) console.log(QUESTION);
+    if (ARMS[armOf(rest[0] ?? "")].question) console.log(QUESTION);
+  } else if (command === "arm" && rest.length === 1) {
+    const { label, guidance, question } = ARMS[armOf(rest[0] ?? "")];
+    console.log(`${label} ${guidance ? "yes" : "no"} ${question ? "yes" : "no"}`);
   } else {
     console.error(USAGE);
     process.exit(2);

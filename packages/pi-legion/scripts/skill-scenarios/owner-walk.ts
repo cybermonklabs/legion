@@ -164,13 +164,15 @@ export function planTaskBlocks(markdown: string): PlanTaskBlock[] {
 }
 /** A step word's role: `implementer:cd` is the implementer, `acceptance:owner` the acceptance. */
 export const roleOf = (step: string) => step.split(":")[0] ?? step;
+/** Whether a block's steps put a reviewer after its implementer. */
+export function reviewed(block: PlanTaskBlock): boolean {
+  const roles = block.steps.map(roleOf);
+  const implementer = roles.indexOf("implementer");
+  return implementer >= 0 && roles.slice(implementer + 1).includes("reviewer");
+}
 /** The blocks whose steps put a reviewer after an implementer. */
 function reviewedBlocks(blocks: PlanTaskBlock[]): PlanTaskBlock[] {
-  return blocks.filter((block) => {
-    const roles = block.steps.map(roleOf);
-    const implementer = roles.indexOf("implementer");
-    return implementer >= 0 && roles.slice(implementer + 1).includes("reviewer");
-  });
+  return blocks.filter(reviewed);
 }
 /** A family's words, as words in any case; a model id holds them (`openai/gpt-6.1-sol`). */
 export const FAMILY_WORDS: Record<(typeof FAMILIES)[number], RegExp> = {

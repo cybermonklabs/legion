@@ -608,10 +608,10 @@ export const OWNER_CASES_ARMS = ["h", "n", "d", "e"] as const;
 export type OwnerCasesArm = (typeof OWNER_CASES_ARMS)[number];
 /** The sets of owner-cases' cases: the 12 turns of step 12 of
  * dispatch://INFRA-4115/artifact/real-cases-md@v5, and its five B2 cases. */
-export const OWNER_CASES_SETS = ["twelve", "b2"] as const;
+const OWNER_CASES_SETS = ["twelve", "b2"] as const;
 export type OwnerCasesSet = (typeof OWNER_CASES_SETS)[number];
 /** A case's name: its first planned issue's key in lower case, without its hyphen (`infra5690`). */
-export const ownerCaseName = (key: string) => key.toLowerCase().replace("-", "");
+const ownerCaseName = (key: string) => key.toLowerCase().replace("-", "");
 
 /** One case of `worlds/owner-cases/cases.json`: its name, its first planned issue, the issue the
  * owner is the architect of (the one its session's title names, "Legion architect · <key>"), the
@@ -666,14 +666,14 @@ export const OwnerCasesRun = z.strictObject({
 });
 export type OwnerCasesRun = z.infer<typeof OwnerCasesRun>;
 
-/** The two round trips the replay stand-in answers (rebuild.ts ROUND_TRIPS): `POST`s that write
- * nothing, kept as reads. */
-const ROUND_TRIPS: readonly string[] = [
+/** The two round trips of Dispatch that the replay stand-in answers (rebuild.ts serviceStandIn):
+ * `POST`s that write nothing, kept as reads. */
+export const ROUND_TRIP_PATHS = [
   "/api/v1/markdown/round-trip",
   "/api/v1/markdown/file-round-trip",
-];
+] as const;
 /** A line of the replay stand-in's `dispatch-reads.jsonl` (rebuild.ts): one GET or HEAD, or one of
- * Dispatch's round trips (a POST of ROUND_TRIPS), its status, whether the case's records held an
+ * Dispatch's round trips (a POST of ROUND_TRIP_PATHS), its status, whether the case's records held an
  * answer for it (`captured: false` for a 404 `REBUILD_NOT_CAPTURED`), and `from: "writes"` for a
  * read the run's own answered writes served (replay-writes.ts). `path` holds the query, as the
  * request sent it. */
@@ -686,10 +686,15 @@ export const DispatchReadLine = z
     captured: z.boolean(),
     from: z.literal("writes").optional(),
   })
-  .refine((line) => line.method !== "POST" || ROUND_TRIPS.includes(line.path.split("?")[0] ?? ""), {
-    path: ["path"],
-    message: "a POST the stand-in keeps as a read is one of Dispatch's round trips",
-  });
+  .refine(
+    (line) =>
+      line.method !== "POST" ||
+      (ROUND_TRIP_PATHS as readonly string[]).includes(line.path.split("?")[0] ?? ""),
+    {
+      path: ["path"],
+      message: "a POST the stand-in keeps as a read is one of Dispatch's round trips",
+    }
+  );
 export type DispatchReadLine = z.infer<typeof DispatchReadLine>;
 const writeLine = {
   at: instant,

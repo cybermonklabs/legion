@@ -102,6 +102,7 @@ import {
 import { REPLAY_SCENARIOS, RunRow, runPass } from "./scored-runs-contracts";
 import {
   CREATED,
+  modelFailure,
   SessionEntry,
   session,
   sessionId,
@@ -3100,22 +3101,6 @@ function median(values: number[]): number {
     : ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2;
 }
 
-/** The error of the first turn whose model failed, or undefined: a turn is the messages from one
- * user message to the next, and it failed when its last assistant message stopped on an error
- * (`stopReason` "error"), so the agent got no answer it could act on. A failed request that a retry
- * recovered from is followed by an answer in the same turn, and is no failure. */
-function modelFailure(entries: SessionEntry[]): string | undefined {
-  let last: SessionEntry["message"];
-  for (const entry of [...entries, undefined]) {
-    const role = entry?.message?.role;
-    if (role === "assistant") last = entry?.message;
-    if (entry !== undefined && role !== "user") continue;
-    if (last?.stopReason === "error") return last.errorMessage ?? "it names no error";
-    last = undefined;
-  }
-  return undefined;
-}
-
 /** Why the rig cannot score a run, or undefined when it can:
  *   - it did not have a Dispatch of its own: it records none (`dispatch` undefined: no
  *     dispatch.json) and is no spec run (BATCH_DISPATCH), or another run names the same database
@@ -3168,13 +3153,15 @@ function unscored(
   allowed: string[]
 ): string | undefined {
   const replay = REPLAY_SCENARIOS.includes(scenario);
-  if (!replay && dispatch === undefined) {
-    if (!BATCH_DISPATCH[scenario]) return "it records no Dispatch of its own (no dispatch.json)";
-  } else if (!replay && dispatch !== undefined) {
-    const others = (sharing.get(dispatch) ?? []).filter((run) => run !== path.basename(runDir));
-    if (others.length > 0) {
-      const [postgres, database] = dispatch.split("\t");
-      return `it shares Dispatch database ${database} of Postgres ${postgres} with ${others.join(", ")}, so each could read the other's issue and asks`;
+  if (!replay) {
+    if (dispatch === undefined) {
+      if (!BATCH_DISPATCH[scenario]) return "it records no Dispatch of its own (no dispatch.json)";
+    } else {
+      const others = (sharing.get(dispatch) ?? []).filter((run) => run !== path.basename(runDir));
+      if (others.length > 0) {
+        const [postgres, database] = dispatch.split("\t");
+        return `it shares Dispatch database ${database} of Postgres ${postgres} with ${others.join(", ")}, so each could read the other's issue and asks`;
+      }
     }
   }
   if (!lines(path.join(runDir, "out.txt")).at(-1)?.startsWith("exit="))

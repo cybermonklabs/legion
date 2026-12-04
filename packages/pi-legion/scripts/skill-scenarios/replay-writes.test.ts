@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import {
   answerErrors,
   answersOf,
@@ -6,7 +7,8 @@ import {
   routeOf,
 } from "@legion/envoy-client/test/route-answers";
 import { z } from "zod";
-import { applyOps, type CapturedRead, ReplayWrites, splitBlocks } from "./replay-writes";
+import { applyOps, ReplayWrites, splitBlocks } from "./replay-writes";
+import type { CapturedRead } from "./scored-runs-contracts";
 
 const at = "2026-01-01T00:00:00Z";
 const actor = { kind: "session", id: "ses-owner" };
@@ -89,25 +91,36 @@ const Refusal = z.looseObject({
   answer: z.looseObject({ status: z.number(), body: z.looseObject({ code: z.string() }) }),
 });
 
-type Sent = { status: number; body: unknown; answered: boolean; key: string | null };
+/** What a write's answer was: its status and JSON body, whether the stand-in answered it as
+ *  Dispatch does, the Idempotency-Key it named back, and the one the write sent. */
+type Sent = {
+  status: number;
+  body: unknown;
+  answered: boolean;
+  key: string | null;
+  sentKey: string;
+};
 
-/** `writes` sent one write of `method` to `path`, its body JSON, or the form it is given. */
+/** The writes sent so far, which give each its own Idempotency-Key. */
+let sentWrites = 0;
+
+/** `writes` sent one write of `method` to `path`: `body` as JSON, or a form as multipart. */
 async function send(
   writes: ReplayWrites,
   method: string,
   path: string,
-  body: unknown,
-  form?: FormData
+  body: unknown
 ): Promise<Sent> {
-  const encoded = form === undefined ? undefined : new Response(form);
+  const encoded = body instanceof FormData ? new Response(body) : undefined;
+  sentWrites += 1;
+  const sentKey = `key-${sentWrites}`;
   const headers = new Headers({
-    "Idempotency-Key": `key-${path}`,
-    "content-type":
-      encoded?.headers.get("content-type") ?? (body === undefined ? "" : "application/json"),
+    [IDEMPOTENCY_KEY_HEADER]: sentKey,
+    "content-type": encoded?.headers.get("content-type") ?? "application/json",
   });
   const bytes =
     encoded === undefined
-      ? encoder.encode(body === undefined ? "" : JSON.stringify(body))
+      ? encoder.encode(JSON.stringify(body))
       : new Uint8Array(await encoded.arrayBuffer());
   const outcome = await writes.write({
     method,
@@ -119,7 +132,8 @@ async function send(
     status: outcome.response.status,
     body: await outcome.response.json(),
     answered: outcome.answered,
-    key: outcome.response.headers.get("Idempotency-Key"),
+    key: outcome.response.headers.get(IDEMPOTENCY_KEY_HEADER),
+    sentKey,
   };
 }
 
@@ -127,7 +141,7 @@ async function send(
 function undeclared(
   method: string,
   path: string,
-  { status, body }: Sent | { status: number; body: unknown }
+  { status, body }: { status: number; body: unknown }
 ) {
   const route = routeOf(method, new URL(path, "http://127.0.0.1").pathname);
   if (route === undefined) throw new Error(`Dispatch's document holds no route ${method} ${path}`);
@@ -151,8 +165,8 @@ function served(writes: ReplayWrites, path: string) {
 test("replay writes answer each route of the set in the shape its route declares", async () => {
   const writes = new ReplayWrites(capture, { at, filed: ["DEMO-30"] });
   const answers: [string, string, Sent][] = [];
-  const write = async (method: string, path: string, body: unknown, form?: FormData) => {
-    const sent = await send(writes, method, path, body, form);
+  const write = async (method: string, path: string, body: unknown) => {
+    const sent = await send(writes, method, path, body);
     answers.push([method, path, sent]);
     return sent;
   };
@@ -174,7 +188,7 @@ test("replay writes answer each route of the set in the shape its route declares
   form.set("name", "verification.md");
   form.set("actor", JSON.stringify(actor));
   form.set("file", new Blob(["# Verification\n"], { type: "text/markdown" }), "verification.md");
-  await write("POST", "/api/v1/issues/DEMO-30/artifacts", undefined, form);
+  await write("POST", "/api/v1/issues/DEMO-30/artifacts", form);
   const forced = await write("POST", "/api/v1/issues/DEMO-21/artifacts", {
     name: "spec.md",
     content: "# Spec of DEMO-21\n\nThe first rule.\n\nThe second rule.\n",
@@ -215,7 +229,7 @@ test("replay writes answer each route of the set in the shape its route declares
       method,
       path,
       true,
-      `key-${path}`,
+      sent.sentKey,
       [],
     ]);
   }
@@ -329,7 +343,7 @@ test("replay writes apply doc-edit ops to a document's top-level blocks", () => 
   const twice = blocks("A rule.\n\nA rule again.\n");
   const ambiguous = refusalOf(() => applyOps(twice, [{ op: "delete", find: "A rule" }]));
   expect(ambiguous.status).toBe(409);
-  expect(answerErrors("POST /api/v1/artifacts/{id}/edits", 409, ambiguous.body)).toEqual([]);
+  expect(undeclared("POST", "/api/v1/artifacts/art-1/edits", ambiguous)).toEqual([]);
   expect(ambiguous.body.code).toBe("TARGET_AMBIGUOUS");
   expect(joined(applyOps(twice, [{ op: "delete", find: "A rule", occurrence: 1 }]))).toBe(
     "A rule.\n\n again."
