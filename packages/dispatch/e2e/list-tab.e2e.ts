@@ -358,6 +358,41 @@ for (const [label, key, spec, quote, expected] of [
   });
 }
 
+// ControlOrMeta+A selects the whole editor, which ProseMirror holds as an AllSelection rather than
+// a text selection. In an editor that holds one list, every item is selected, and each one moves
+// one level where it can.
+for (const surface of ["document", "priority description"] as const) {
+  test(`select all and Shift+Tab outdent each nested item: ${surface}`, async ({ page }) => {
+    const markdown = "- Alpha\n  - Bravo\n- Charlie\n";
+    let editor: Locator;
+    if (surface === "document") {
+      editor = await openListSpec(page, markdown, "Charlie");
+      await placeCaret(page, "after", "Alpha");
+    } else {
+      const priority = await createPriority({
+        description: markdown,
+        owner: "alice",
+        title: "Priority select all",
+      });
+      await page.goto(`/priorities/${priority.id}`);
+      editor = page.getByRole("textbox", { exact: true, name: "Description" });
+      await expect(editor).toContainText("Charlie");
+      await placeCaretAtEnd(editor);
+    }
+    await page.keyboard.press("ControlOrMeta+a");
+    expect(await page.evaluate(() => window.getSelection()?.toString() ?? "")).toMatch(
+      /^Alpha\s+Bravo\s+Charlie$/
+    );
+    await page.keyboard.press("Shift+Tab");
+    expect(await listItems(editor)).toEqual([
+      ["Alpha", null],
+      ["Bravo", null],
+      ["Charlie", null],
+    ]);
+    await expect(editor).toBeFocused();
+  });
+}
+
 const nestedTable =
   "- First item\n- Second item\n\n  | Left header | Right header |\n  |---|---|\n  | Left cell | Right cell |\n";
 for (const [text, key, next] of [
