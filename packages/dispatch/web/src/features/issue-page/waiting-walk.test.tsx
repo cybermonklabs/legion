@@ -1,21 +1,19 @@
-import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { whoami } from "../../__tests__/fake-answers/auth";
+import { issueChecks } from "../../__tests__/fake-answers/issues";
+import { serve, serveError, serveHeld } from "../../__tests__/fake-server";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { type FakeLiveSockets, installFakeLiveSockets } from "../../__tests__/live-socket-harness";
-import { answerRequests, emptyPage } from "../../__tests__/network";
-import {
-  artifactRecordHandler,
-  decisionsAndReadMarkHandlers,
-} from "../../__tests__/proof-document";
-import { api } from "../../api/client";
+import { emptyPage } from "../../__tests__/network";
 import { liveSocketFor } from "../../api/live-socket";
+import type { Result } from "../../api/paths";
 import { issueQuery, myRepliesKey } from "../../api/queries";
 import type { AskV2, Comment, IssueCoverage, IssueDetails } from "../../api/types";
 import type { WholeList } from "../../api/whole-list";
@@ -35,7 +33,7 @@ import { DASHBOARD_WORDS } from "./page-words";
 import { HeaderSlot } from "./slots/header";
 import { ProvidersSlot } from "./slots/providers";
 import { StageSlot } from "./slots/stage";
-import { AppProviders, stubReads } from "./slots/stage-fixtures";
+import { AppProviders } from "./slots/stage-fixtures";
 
 /**
  * The count of what waits on the reader (part N's R5, the plan's ST-3), one case per row: the
@@ -63,15 +61,29 @@ interface Store {
 }
 
 /** The captured `/api/v2` reads, as the client answers them: each list read whole, and the
- *  asks' and the comments' reads their rows alone (`api.listIssueAsks`, `api.listComments`). */
+ *  asks' and the comments' reads their rows alone (`api.listIssueAsks`, `api.listComments`). The
+ *  captures predate the issue's `due_date` and the asks' `priority_from` and `resolved_priority`,
+ *  which the routes' contract now holds, so each takes them as an issue and an ask with no due
+ *  date and no priority answer them (`__tests__/fake-answers/issues.ts`). */
 function fixtures(): Store {
+  const unprioritised = <Ask extends object>(ask: Ask) => ({
+    priority_from: null,
+    resolved_priority: null,
+    ...ask,
+  });
+  const asks = (asksOpenBody as unknown as WholeList<"/api/v2/issues/{key}/asks">).items;
+  const issue = issueBody as unknown as IssueDetails;
   return structuredClone({
-    asks: (asksOpenBody as unknown as WholeList<"/api/v2/issues/{key}/asks">).items,
+    asks: asks.map(unprioritised),
     changes: (changesBody as unknown as WholeList<"/api/v2/issues/{key}/comments">)
       .items as unknown as Comment[],
     coverage: coverageBody as unknown as IssueCoverage,
     decisions: decisionsBody as unknown as WholeList<"/api/v2/issues/{key}/decisions">,
-    issue: issueBody as unknown as IssueDetails,
+    issue: {
+      ...issue,
+      due_date: issue.due_date ?? null,
+      open_asks: (issue.open_asks ?? []).map(unprioritised),
+    },
     replies: myRepliesBody as unknown as WholeList<"/api/v2/me/threads">,
   });
 }
@@ -141,7 +153,6 @@ function nothing(): Store {
   return store;
 }
 
-const restoreReads: { mockRestore(): void }[] = [];
 let sockets: FakeLiveSockets | undefined;
 const clients: QueryClient[] = [];
 
@@ -150,7 +161,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  for (const read of restoreReads.splice(0)) read.mockRestore();
   for (const client of clients.splice(0)) {
     liveSocketFor(client).close();
     client.clear();
@@ -158,48 +168,77 @@ afterEach(() => {
   sockets?.restore();
 });
 
-/** The fake client: each read answers what `store` holds when it is made. */
-function serve(store: Store): void {
-  restoreReads.push(
-    ...stubReads(),
-    spyOn(api, "getIssue").mockImplementation(async () => store.issue),
-    spyOn(api, "listIssueAsks").mockImplementation(async () => store.asks),
-    spyOn(api, "getIssueDecisions").mockImplementation(async () => store.decisions),
-    spyOn(api, "listComments").mockImplementation(async () => store.changes as never),
-    spyOn(api, "getIssueCoverage").mockImplementation(async () => store.coverage),
-    spyOn(api, "listEveryMyThread").mockImplementation(async () => store.replies),
-    spyOn(api, "listHandoffs").mockResolvedValue(handoffsBody as never),
-    spyOn(api, "getMyState").mockResolvedValue({}),
-    spyOn(api, "listProjects").mockResolvedValue([]),
-    spyOn(api, "getArtifactText").mockImplementation(async (id) => {
-      const record = store.issue.artifacts?.find((each) => each.id === id);
-      if (record === undefined) throw new Error(`the captured issue holds no document ${id}`);
-      return { ...record, markdown: "The document", token: "sha256:document", unsettled: false };
-    }),
-    spyOn(api, "getComment").mockImplementation(async () => {
-      throw new Error("no thread read here");
-    }),
-    spyOn(api, "getMessage").mockImplementation(async () => {
-      throw new Error("no thread read here");
-    })
+/** The issue's asks as `GET /api/v2/issues/{key}/asks` answers them: every one on one page, in
+ *  the captured page's envelope. */
+function asksPage(store: Store): Result<"/api/v2/issues/{key}/asks", "get"> {
+  return { ...asksOpenBody, items: [...store.asks], total: store.asks.length } as Result<
+    "/api/v2/issues/{key}/asks",
+    "get"
+  >;
+}
+
+/** The fake server's answers: each read answers what `store` holds when it is made, each list on
+ *  one page whose `total` is its rows (a case drops rows from the captured pages, whose `total`
+ *  would ask for a next page), and every other read the page's tree is built from answers as an
+ *  issue that holds none of it does: no check, no reference, no root message and no block in its
+ *  documents. */
+function answerStore(store: Store): void {
+  serve("get", "/auth/whoami", whoami());
+  serve("get", "/api/v2/issues/{key}", () => store.issue);
+  serve("get", "/api/v2/issues/{key}/asks", () => asksPage(store));
+  serve("get", "/api/v2/issues/{key}/decisions", () => ({
+    ...store.decisions,
+    total: store.decisions.items.length,
+  }));
+  serve("get", "/api/v2/issues/{key}/comments", () => ({
+    ...(changesBody as unknown as Result<"/api/v2/issues/{key}/comments", "get">),
+    items: store.changes as unknown as Result<"/api/v2/issues/{key}/comments", "get">["items"],
+  }));
+  serve("get", "/api/v2/issues/{key}/coverage", () => store.coverage);
+  serve("get", "/api/v2/me/threads", () => ({
+    ...store.replies,
+    total: store.replies.items.length,
+  }));
+  serve("get", "/api/v2/issues/{key}/handoffs", {
+    ...emptyPage,
+    items: handoffsBody as unknown as Result<"/api/v2/issues/{key}/handoffs", "get">["items"],
+    total: handoffsBody.length,
+  });
+  serve("get", "/api/v2/issues/{key}/checks", issueChecks({ issue: KEY }));
+  serve("get", "/api/v2/issues/{key}/messages", emptyPage);
+  serve("get", "/api/v2/issues/{key}/references", emptyPage);
+  serve("get", "/api/v2/reference-targets", emptyPage);
+  serve("get", "/api/v2/references", ({ query }) => ({
+    ...emptyPage,
+    node: graphNode({ id: String(query.to ?? ""), kind: "artifact" }),
+  }));
+  // Each of the issue's documents: its record, its text where the read includes it (`include=
+  // text`, `api.getArtifactText`), and no blocks where it includes those (`include=blocks`).
+  serve(
+    "get",
+    "/api/v2/artifacts/{id}",
+    ({ params, query }) => {
+      const included = [query.include ?? []].flat().flatMap((value) => value.split(","));
+      return {
+        ...store.issue.artifacts?.find((each) => each.id === params.id),
+        ...(included.includes("text")
+          ? { markdown: "The document", token: "sha256:document", unsettled: false }
+          : {}),
+        ...(included.includes("blocks") ? { blocks: [] } : {}),
+      } as Result<"/api/v2/artifacts/{id}", "get">;
+    },
+    { when: ({ params }) => (store.issue.artifacts ?? []).some((each) => each.id === params.id) }
   );
-  answerRequests(
-    artifactRecordHandler((id) => store.issue.artifacts?.find((each) => each.id === id)),
-    http.get("/api/v2/issues/:key/references", () => Response.json(emptyPage)),
-    http.get("/api/v2/references", ({ request }) =>
-      Response.json({
-        items: [],
-        limit: 50,
-        node: graphNode({
-          id: new URL(request.url).searchParams.get("to") ?? "",
-          kind: "artifact",
-        }),
-        offset: 0,
-        total: 0,
-      })
-    ),
-    ...decisionsAndReadMarkHandlers()
-  );
+  // A thread item's own thread is no part of the walk: its read is refused as a thread the
+  // server does not hold, and the item draws from the reader's row alone.
+  serveError("get", "/api/v2/comments/{id}", 404, {
+    code: "COMMENT_NOT_FOUND",
+    error: "no thread is read here",
+  });
+  serveError("get", "/api/v2/messages/{id}", 404, {
+    code: "MESSAGE_NOT_FOUND",
+    error: "no thread is read here",
+  });
 }
 
 /** The router's navigation, which a case moves the address with where no reader's act would. */
@@ -229,15 +268,9 @@ function Page(): ReactNode {
   );
 }
 
-/** The page at `address` over `store`, with its query client. `configure` changes a read after
- *  the store is served and before the page asks it. */
-function drawPage(
-  address: string,
-  store: Store,
-  configure: () => void = () => {}
-): RenderResult & { readonly client: QueryClient } {
-  serve(store);
-  configure();
+/** The page at `address` over `store`, with its query client. */
+function drawPage(address: string, store: Store): RenderResult & { readonly client: QueryClient } {
+  answerStore(store);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(client);
   const view = render(
@@ -504,10 +537,9 @@ test("Dashboard's list still loading: a press opens Dashboard, and the focus lan
   const user = userEvent.setup();
   const store = six();
   const keys = keysOf(store);
-  const asks = Promise.withResolvers<AskV2[]>();
-  const view = drawPage(CONVERSATION, store, () => {
-    restoreReads.push(spyOn(api, "listIssueAsks").mockReturnValue(asks.promise));
-  });
+  // The asks' read is held until the case answers it; held answers go before the store's.
+  const asks = serveHeld("get", "/api/v2/issues/{key}/asks");
+  const view = drawPage(CONVERSATION, store);
   try {
     const control = await count();
     await pressCount(user, "pointer");
@@ -516,7 +548,7 @@ test("Dashboard's list still loading: a press opens Dashboard, and the focus lan
     expect(document.activeElement, "the press moved the focus before the list held an item").toBe(
       control
     );
-    await act(async () => asks.resolve([...store.asks]));
+    await act(async () => asks.release(asksPage(store)));
     await focusOn(keys[0] ?? "", "the press did not land on the first item once the list held it");
     await expectCounts(keys.length);
     // It landed once: a read that comes again, the focus where the reader put it, moves nothing.
@@ -533,10 +565,8 @@ test("a press whose list is still loading does not land after the address has le
   const user = userEvent.setup();
   const store = six();
   const keys = keysOf(store);
-  const asks = Promise.withResolvers<AskV2[]>();
-  const view = drawPage(CONVERSATION, store, () => {
-    restoreReads.push(spyOn(api, "listIssueAsks").mockReturnValue(asks.promise));
-  });
+  const asks = serveHeld("get", "/api/v2/issues/{key}/asks");
+  const view = drawPage(CONVERSATION, store);
   try {
     await pressCount(user, "pointer");
     await waitFor(() => expect(address()).toBe(DASHBOARD));
@@ -549,7 +579,7 @@ test("a press whose list is still loading does not land after the address has le
       navigateTo?.(1);
     });
     expect(address()).toBe(DASHBOARD);
-    await act(async () => asks.resolve([...store.asks]));
+    await act(async () => asks.release(asksPage(store)));
     await waitFor(() => expect(drawnItems()).toEqual(keys.slice(0, 5).map(itemId)));
     expect(focusedTestId(), "a press the address left landed on return").not.toMatch(
       /^dashboard-item-/
@@ -563,15 +593,13 @@ test("a press whose list is still loading does not land after the reader's next 
   const user = userEvent.setup();
   const store = six();
   const keys = keysOf(store);
-  const asks = Promise.withResolvers<AskV2[]>();
-  const view = drawPage(CONVERSATION, store, () => {
-    restoreReads.push(spyOn(api, "listIssueAsks").mockReturnValue(asks.promise));
-  });
+  const asks = serveHeld("get", "/api/v2/issues/{key}/asks");
+  const view = drawPage(CONVERSATION, store);
   try {
     await pressCount(user, "pointer");
     await waitFor(() => expect(address()).toBe(DASHBOARD));
     await user.keyboard("{Shift}");
-    await act(async () => asks.resolve([...store.asks]));
+    await act(async () => asks.release(asksPage(store)));
     await waitFor(() => expect(drawnItems()).toEqual(keys.slice(0, 5).map(itemId)));
     expect(focusedTestId(), "the press landed after the reader's own key").not.toMatch(
       /^dashboard-item-/

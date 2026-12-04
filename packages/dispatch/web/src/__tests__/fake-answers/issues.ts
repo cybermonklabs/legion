@@ -5,6 +5,7 @@
  */
 
 import { answerBuilder } from "../fake-server";
+import { emptyPage } from "../network";
 
 /** The members every answer of CORE-1 holds. */
 const core1 = {
@@ -49,3 +50,27 @@ export const createdIssue = answerBuilder("post", "/api/v2/issues", core1);
 
 /** `PATCH /api/v2/issues/{key}`: the issue a field's write left. */
 export const patchedIssue = answerBuilder("patch", "/api/v2/issues/{key}", core1);
+
+/** `GET /api/v2/issues/{key}/coverage`: an issue with no plan, whose spec states nothing. */
+export const issueCoverage = answerBuilder("get", "/api/v2/issues/{key}/coverage", {
+  gaps: [],
+  has_plan: false,
+  issue: "CORE-1",
+  requirements: [],
+  spec_artifact_id: "",
+});
+
+/** `GET /api/v2/issues/{key}/decisions`: an issue with no decisions document, no decision and no
+ *  open question. */
+export const issueDecisions = answerBuilder("get", "/api/v2/issues/{key}/decisions", {
+  ...emptyPage,
+  document: null,
+  open_questions: [],
+});
+
+/** `GET /api/v2/issues/{key}/checks`: an issue with no Verification document and no check. */
+export const issueChecks = answerBuilder("get", "/api/v2/issues/{key}/checks", {
+  ...emptyPage,
+  issue: "CORE-1",
+  verification_artifact_id: "",
+});

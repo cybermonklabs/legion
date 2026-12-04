@@ -1,12 +1,18 @@
-import { beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
+import { beforeAll, describe, expect, test } from "bun:test";
+import { NO_ROUTE_RETRY_DELAYS_MS } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { http } from "msw";
 
-import { answerRequests } from "../../../__tests__/network";
-import { ApiError, api } from "../../../api/client";
+import { onFakeClock } from "../../../__tests__/fake-clock";
+import {
+  received,
+  serve,
+  serveError,
+  serveHeld,
+  serveRouterRefusal,
+} from "../../../__tests__/fake-server";
 import type {
+  AskThreadPage,
   CommentThreadPage,
   MessageReadV2,
   MessageThreadItemV2,
@@ -23,9 +29,10 @@ import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
 import { KEY } from "./thread-fixtures";
 import {
+  agentsRead,
   answerThreads,
   drawThreads,
-  spyOnLookups,
+  lookupsSent,
   stubWindow,
   threadsAt,
 } from "./threads-view-fixture";
@@ -66,11 +73,14 @@ const footField = () =>
     document.querySelector<HTMLElement>('[data-thread-box="foot"]') ?? document.body
   ).getByRole("textbox");
 
-/** How many times each lookup was read, by the route. */
-interface Lookups {
-  asks: number;
-  comments: number;
-  messages: number;
+/** How many times the fake server received each of R12's three lookups, by the route. */
+function lookupsRead(): { asks: number; comments: number; messages: number } {
+  const count = (route: string) => received({ method: "get", route }).length;
+  return {
+    asks: count("/api/v2/asks/{id}"),
+    comments: count("/api/v2/comments/{id}"),
+    messages: count("/api/v2/messages/{id}"),
+  };
 }
 
 /**
@@ -79,42 +89,29 @@ interface Lookups {
  * a thread (its root and its replies), and its `404` for every other id. Agents' page is the
  * server's own, the thread between agents. Every other read is Threads' own (`answerThreads`).
  */
-function answerLookups(): Lookups {
-  const sent: Lookups = { asks: 0, comments: 0, messages: 0 };
-  answerRequests(
-    http.get("/api/v2/asks/:id", () => {
-      sent.asks += 1;
-      return Response.json(ask404Body, { status: 404 });
-    }),
-    http.get("/api/v2/comments/:id", () => {
-      sent.comments += 1;
-      return Response.json(comment404Body, { status: 404 });
-    }),
-    http.get("/api/v2/messages/:id", ({ params }) => {
-      sent.messages += 1;
-      return params.id === AGENTS && AGENTS_ROW !== undefined
-        ? Response.json(messageRead(AGENTS_ROW))
-        : Response.json(message404Body, { status: 404 });
-    }),
-    http.get("/api/v2/issues/:key/message-threads", ({ request }) =>
-      new URL(request.url).searchParams.get("with_person") === "false"
-        ? Response.json(messagesNoneBody)
-        : undefined
-    )
-  );
-  return sent;
+function answerLookups(): void {
+  serveError("get", "/api/v2/asks/{id}", 404, ask404Body);
+  serveError("get", "/api/v2/comments/{id}", 404, comment404Body);
+  serveError("get", "/api/v2/messages/{id}", 404, message404Body);
+  if (AGENTS_ROW !== undefined) {
+    serve("get", "/api/v2/messages/{id}", messageRead(AGENTS_ROW), {
+      when: ({ params }) => params.id === AGENTS,
+    });
+  }
+  serve("get", "/api/v2/issues/{key}/message-threads", messagesNoneBody as MessageThreadPage, {
+    when: agentsRead,
+  });
 }
 
 /** Threads at 1440 px at `path`, every read answered. */
 function drawAt(path: string, { lookups = false } = {}) {
   const window = stubWindow(1440);
   answerThreads();
-  // Answered last, so each runs before Threads' own.
-  const sent = lookups ? answerLookups() : undefined;
+  // Served last, so each answers the requests it takes in place of Threads' own.
+  if (lookups) answerLookups();
   const drawn = drawThreads(path);
   return {
     ...drawn,
-    sent,
     done(): void {
       drawn.done();
       window.restore();
@@ -200,16 +197,14 @@ describe("open, Back and Escape (R12)", () => {
   });
 
   test("a cold load of /threads/<id> that All's first pages hold opens the record with its row drawn, and sends no lookup", async () => {
-    const lookups = spyOnLookups();
     const drawn = drawAt(threadsAt(FIRST));
     try {
       await waitFor(() => expect(record()).toHaveAttribute("data-thread-record", FIRST));
       await waitFor(() => expect(rowIds(), "the list draws no row of the record").toContain(FIRST));
       await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
       expect(choice(THREADS_WORDS.choices.all)).toHaveAttribute("aria-pressed", "true");
-      lookups.expectNone("a record a page holds was looked up");
+      expect(lookupsSent(), "a record a page holds was looked up").toEqual([]);
     } finally {
-      lookups.restore();
       drawn.done();
     }
   });
@@ -218,36 +213,30 @@ describe("open, Back and Escape (R12)", () => {
 describe("lookups in the view: record and line (R12, R15)", () => {
   test("a thread between agents that no page of All holds is looked up once All's first pages answered, once on each route, and opens under Agents with its row", async () => {
     const window = stubWindow(1440);
-    const asks = Promise.withResolvers<void>();
     answerThreads();
-    const sent = answerLookups();
-    answerRequests(
-      http.get("/api/v2/issues/:key/ask-threads", async () => {
-        await asks.promise;
-        return Response.json(asksThreadBody);
-      })
-    );
+    answerLookups();
+    const asks = serveHeld("get", "/api/v2/issues/{key}/ask-threads");
     const drawn = drawThreads(threadsAt(AGENTS));
     try {
       await waitFor(() => expect(document.querySelector("[data-thread-list]")).not.toBeNull());
       await waitFor(() => expect(drawn.client.isFetching(), "a read but the asks' is out").toBe(1));
-      expect(sent, "a lookup went before All's first pages answered").toEqual({
+      expect(lookupsRead(), "a lookup went before All's first pages answered").toEqual({
         asks: 0,
         comments: 0,
         messages: 0,
       });
-      asks.resolve();
+      asks.release(asksThreadBody as AskThreadPage);
       await waitFor(() => expect(record()).toHaveAttribute("data-thread-record", AGENTS));
       expect(choice(THREADS_WORDS.choices.agents)).toHaveAttribute("aria-pressed", "true");
       await waitFor(() => expect(rowIds(), "Agents draws no row of the record").toEqual([AGENTS]));
       await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
-      expect(sent, "a lookup was sent other than once").toEqual({
+      expect(lookupsRead(), "a lookup was sent other than once").toEqual({
         asks: 1,
         comments: 1,
         messages: 1,
       });
     } finally {
-      asks.resolve();
+      asks.release(asksThreadBody as AskThreadPage);
       drawn.done();
       window.restore();
     }
@@ -262,87 +251,88 @@ describe("lookups in the view: record and line (R12, R15)", () => {
         )
       );
       expect(record()).toBeNull();
-      expect(drawn.sent).toEqual({ asks: 1, comments: 1, messages: 1 });
+      expect(lookupsRead()).toEqual({ asks: 1, comments: 1, messages: 1 });
     } finally {
       drawn.done();
     }
   });
 
   test("an id that a build older than the page cannot read draws the older-build sentence, not the line for an address that names no record, and no lookup is sent again", async () => {
-    // The client has sent each read again as often as it does (`isNoRoute`), and rejects with the
-    // rolling-release refusal once its attempts are spent (`api/client.ts`).
-    const olderBuild = () =>
-      new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
-    const lookups = [
-      spyOn(api, "getAsk").mockRejectedValue(olderBuild()),
-      spyOn(api, "getComment").mockRejectedValue(olderBuild()),
-      spyOn(api, "getMessage").mockRejectedValue(olderBuild()),
-    ];
-    const drawn = drawAt(threadsAt(NOBODY));
-    try {
-      await waitFor(() =>
-        expect(main(), "the main column draws no older-build sentence").toHaveTextContent(
-          ANSWER_LINES.threads_older_build
-        )
-      );
-      await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
-      expect(main(), "the older build's answer drew the line for an address").not.toHaveTextContent(
-        ANSWER_LINES.threads_not_found
-      );
-      expect(record()).toBeNull();
-      expect(
-        screen.queryByRole("button", { name: CONTROL_LABELS.retry }),
-        "the older build's answer draws a Retry"
-      ).toBeNull();
-      for (const lookup of lookups) {
-        expect(lookup, "a lookup the older build answered was read again").toHaveBeenCalledTimes(1);
-      }
-    } finally {
-      for (const lookup of lookups) lookup.mockRestore();
-      drawn.done();
+    // A build older than the page serves none of the three lookups' routes: its router answers
+    // each attempt `404 NO_ROUTE`, which the client sends again after each of its waits before it
+    // rejects with the rolling-release refusal (`isNoRoute`, `api/client.ts`). The waits run on
+    // the fake clock, which the case's waits move.
+    for (const route of ["asks", "comments", "messages"]) {
+      serveRouterRefusal("get", `/api/v2/${route}/${NOBODY}`, "NO_ROUTE");
     }
+    await onFakeClock(async () => {
+      const drawn = drawAt(threadsAt(NOBODY));
+      try {
+        await waitFor(() =>
+          expect(main(), "the main column draws no older-build sentence").toHaveTextContent(
+            ANSWER_LINES.threads_older_build
+          )
+        );
+        await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
+        expect(
+          main(),
+          "the older build's answer drew the line for an address"
+        ).not.toHaveTextContent(ANSWER_LINES.threads_not_found);
+        expect(record()).toBeNull();
+        expect(
+          screen.queryByRole("button", { name: CONTROL_LABELS.retry }),
+          "the older build's answer draws a Retry"
+        ).toBeNull();
+        // Each lookup is one read, made of the client's attempts of it.
+        const attempts = NO_ROUTE_RETRY_DELAYS_MS.length + 1;
+        expect(lookupsRead(), "a lookup the older build answered was read again").toEqual({
+          asks: attempts,
+          comments: attempts,
+          messages: attempts,
+        });
+      } finally {
+        drawn.done();
+      }
+    });
   });
 
   test("the line for an address that names no record stays drawn while an event reads the list's pages again, and no lookup is sent again", async () => {
     const drawn = drawAt(threadsAt(NOBODY), { lookups: true });
-    const asks = Promise.withResolvers<void>();
+    // Answers the asks' pages read again, once the case holds them; nothing before.
+    let releaseAsks = () => {};
     // The text of the main column at each moment it drew something other than the line.
     const gone: string[] = [];
     const watch = new MutationObserver(() => {
       const text = main()?.textContent ?? "";
       if (!text.includes(ANSWER_LINES.threads_not_found)) gone.push(text);
     });
+    const asksRead = () => received({ method: "get", route: "/api/v2/issues/{key}/ask-threads" });
     try {
       await waitFor(() => expect(main()).toHaveTextContent(ANSWER_LINES.threads_not_found));
       await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
       // The asks' pages read again are held until the case answers them.
-      let asksRead = 0;
-      answerRequests(
-        http.get("/api/v2/issues/:key/ask-threads", async () => {
-          asksRead += 1;
-          await asks.promise;
-          return Response.json(asksThreadBody);
-        })
-      );
+      const before = asksRead().length;
+      const asks = serveHeld("get", "/api/v2/issues/{key}/ask-threads");
+      releaseAsks = () => asks.release(asksThreadBody as AskThreadPage);
       watch.observe(document.body, { characterData: true, childList: true, subtree: true });
       // An ask event of the issue reads the asks' pages again (`api/event-refresh.ts`).
       await act(async () => {
         void drawn.client.invalidateQueries({ queryKey: ["asks", KEY] });
       });
       await waitFor(() =>
-        expect(asksRead, "the asks' pages were not read again").toBeGreaterThan(0)
+        expect(asksRead().length, "the asks' pages were not read again").toBeGreaterThan(before)
       );
       expect(main(), "the line went while the asks' pages were read again").toHaveTextContent(
         ANSWER_LINES.threads_not_found
       );
-      await act(async () => asks.resolve());
+      await act(async () => releaseAsks());
       await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
       expect(gone, "the main column drew no line for a moment").toEqual([]);
       expect(main()).toHaveTextContent(ANSWER_LINES.threads_not_found);
-      expect(drawn.sent).toEqual({ asks: 1, comments: 1, messages: 1 });
+      expect(lookupsRead()).toEqual({ asks: 1, comments: 1, messages: 1 });
     } finally {
       watch.disconnect();
-      asks.resolve();
+      releaseAsks();
       drawn.done();
     }
   });
@@ -353,7 +343,7 @@ describe("lookups in the view: record and line (R12, R15)", () => {
       await waitFor(() => expect(main()).toHaveTextContent(ANSWER_LINES.threads_not_found));
       await waitFor(() => expect(rows().length).toBe(20));
       await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
-      expect(drawn.sent).toEqual({ asks: 0, comments: 0, messages: 0 });
+      expect(lookupsRead()).toEqual({ asks: 0, comments: 0, messages: 0 });
     } finally {
       drawn.done();
     }

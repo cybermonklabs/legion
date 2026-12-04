@@ -12,11 +12,12 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), and a blur of the window and its focus as the reader comes back.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
+import { issueCoverage, issueDecisions } from "../../__tests__/fake-answers/issues";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { failTransport, received, serve, serveError } from "../../__tests__/fake-server";
 import { nextFrame } from "../../__tests__/frames";
 import {
   COMPOSING,
@@ -25,20 +26,16 @@ import {
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { answerRequests } from "../../__tests__/network";
-import {
-  artifactRecordHandler,
-  decisionsAndReadMarkHandlers,
-} from "../../__tests__/proof-document";
+import { emptyPage } from "../../__tests__/network";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import type { Result } from "../../api/paths";
 import { issueQuery } from "../../api/queries";
 import type {
   ArtifactReview,
-  IssueCoverage,
   IssueDetails,
   MarkV2,
   ProjectV2,
@@ -58,7 +55,6 @@ import { buildDispatchReference, DECISIONS_DOCUMENT_SLUG } from "../refs/routes"
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { ShellNavigationContext } from "../shell/shell-navigation";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ACTION_WORDS } from "./approval-chip-box";
 import { LABELS_MEASURE } from "./IssuePropertiesRow";
@@ -201,6 +197,27 @@ function stubHeader(
   };
 }
 
+/** Serves the header's reads from the fake server, as `stubHeader` answers them through `api`:
+ *  the issue, the reader's state of it, its comments (none) and the projects (the fake server's
+ *  default, none, which gates nothing). */
+function serveHeader(
+  nextIssue: IssueDetails,
+  state: MarkFields = { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 }
+): () => void {
+  stubbedIssue = nextIssue;
+  serve("get", "/api/v2/issues/{key}", nextIssue);
+  serve(
+    "get",
+    "/api/v2/me/marks",
+    { ...emptyPage, items: [markOf("issue", "CORE-1", state)], total: 1 },
+    { when: ({ query }) => query.kind === "issue" }
+  );
+  serve("get", "/api/v2/issues/{key}/comments", emptyPage);
+  return () => {
+    stubbedIssue = issue;
+  };
+}
+
 /** The reader's mark of CORE-1 once a pin of it is saved, as `PATCH /api/v2/me/marks/issue/{key}`
  *  answers it. */
 function pinnedMark(): MarkV2 {
@@ -208,27 +225,60 @@ function pinnedMark(): MarkV2 {
 }
 
 /** The header's other reads, each answered with the API's empty shape: the coverage, whose
- *  statements the count's decisions are read against, the decisions and the document's record;
- *  and the issue's open asks, which the count reads as Dashboard does (`useWaitingItems`,
- *  dispatch://INFRA-5702/spec#b-r-header-count), answered with the open asks of the issue the
- *  file's stub answers for. */
+ *  statements the count's decisions are read against, the decisions, the document's record and
+ *  the reader's read mark of a document; and the issue's open asks, which the count reads as
+ *  Dashboard does (`useWaitingItems`, dispatch://INFRA-5702/spec#b-r-header-count), answered with
+ *  the open asks of the issue the file's stub answers for. */
 function answerHeaderReads(): void {
-  answerRequests(
-    http.get("/api/v2/issues/:key/coverage", ({ params }) =>
-      Response.json({
-        gaps: [],
-        has_plan: false,
-        issue: String(params.key),
-        requirements: [],
-        spec_artifact_id: "",
-      } satisfies IssueCoverage)
-    ),
-    http.get("/api/v2/issues/:key/asks", () => {
-      const open = (stubbedIssue.open_asks ?? []).filter((ask) => ask.state === "open");
-      return Response.json({ items: open, limit: 50, offset: 0, total: open.length });
+  serve("get", "/api/v2/issues/{key}/coverage", ({ params }) =>
+    issueCoverage({ issue: params.key })
+  );
+  serve("get", "/api/v2/issues/{key}/asks", () => {
+    const open = (stubbedIssue.open_asks ?? []).filter((ask) => ask.state === "open");
+    return { ...emptyPage, items: open, total: open.length };
+  });
+  serve("get", "/api/v2/issues/{key}/decisions", issueDecisions());
+  // A document the stub's issue does not carry is one nobody has; one it carries answers its own
+  // record, with no blocks where the read asks for them (`include=blocks`).
+  serveError("get", "/api/v2/artifacts/{id}", 404, {
+    code: "ARTIFACT_NOT_FOUND",
+    error: "no such artifact",
+  });
+  serve(
+    "get",
+    "/api/v2/artifacts/{id}",
+    ({ params, query }) => {
+      const record = (stubbedIssue.artifacts ?? []).find((each) => each.id === params.id);
+      const included = [query.include ?? []].flat().flatMap((value) => value.split(","));
+      return (included.includes("blocks") ? { ...record, blocks: [] } : record) as Result<
+        "/api/v2/artifacts/{id}",
+        "get"
+      >;
+    },
+    {
+      when: ({ params }) => (stubbedIssue.artifacts ?? []).some((each) => each.id === params.id),
+    }
+  );
+  // A document the reader has never read: its mark names no version. Opening it records the
+  // version they are looking at, the page's own write of that mark.
+  serve(
+    "get",
+    "/api/v2/me/marks/{kind}/{id}",
+    ({ params }): MarkV2 => ({ id: params.id, kind: "document" }),
+    {
+      when: ({ params }) => params.kind === "document",
+    }
+  );
+  serve(
+    "patch",
+    "/api/v2/me/marks/{kind}/{id}",
+    ({ body, params }): MarkV2 => ({
+      id: params.id,
+      kind: "document",
+      read_at: "2026-09-09T00:00:00Z",
+      read_version: ("read_version" in body ? body.read_version : undefined) ?? undefined,
     }),
-    artifactRecordHandler((id) => (stubbedIssue.artifacts ?? []).find((each) => each.id === id)),
-    ...decisionsAndReadMarkHandlers()
+    { when: ({ params }) => params.kind === "document" }
   );
 }
 
@@ -452,8 +502,8 @@ function Back(): ReactNode {
 
 /** The issue the count holds an unread thread and a stale approval of, and nothing else: neither is
  *  a question, a decision or a request. */
-function stubThreadAndStaleApproval(): () => void {
-  const restore = stubHeader({
+function serveThreadAndStaleApproval(): () => void {
+  const restore = serveHeader({
     ...issue,
     artifacts: [
       {
@@ -468,46 +518,42 @@ function stubThreadAndStaleApproval(): () => void {
       },
     ],
   });
-  answerRequests(
-    http.get("/api/v2/me/threads", () =>
-      Response.json({
-        as_of: "2026-09-11T00:00:00Z",
-        limit: 50,
-        offset: 0,
-        items: [
-          {
-            issue: { key: "CORE-1", title: issue.title },
-            kind: "comment",
-            priority_from: null,
-            project: "CORE",
-            read_through: "2026-09-10T00:00:00Z",
-            ref: "/issues/CORE-1/comments/comment-thread",
-            reply: {
-              author: { id: "session-1", kind: "session" },
-              created_at: "2026-09-11T00:00:00Z",
-              first_line: "A reply the reader has not read.",
-              id: "comment-reply",
-              kind: "reply",
-            },
-            resolved_priority: null,
-            root_author: { id: "alice", kind: "user" },
-            subject: "A thread the reader began.",
-            thread_id: "comment-thread",
-            unread: true,
-            unread_count: 1,
-            version: 1,
-          },
-        ],
-        total: 1,
-      })
-    )
-  );
+  serve("get", "/api/v2/me/threads", {
+    as_of: "2026-09-11T00:00:00Z",
+    limit: 50,
+    offset: 0,
+    items: [
+      {
+        issue: { key: "CORE-1", title: issue.title },
+        kind: "comment",
+        priority_from: null,
+        project: "CORE",
+        read_through: "2026-09-10T00:00:00Z",
+        ref: "/issues/CORE-1/comments/comment-thread",
+        reply: {
+          author: { id: "session-1", kind: "session" },
+          created_at: "2026-09-11T00:00:00Z",
+          first_line: "A reply the reader has not read.",
+          id: "comment-reply",
+          kind: "reply",
+        },
+        resolved_priority: null,
+        root_author: { id: "alice", kind: "user" },
+        subject: "A thread the reader began.",
+        thread_id: "comment-thread",
+        unread: true,
+        unread_count: 1,
+        version: 1,
+      },
+    ],
+    total: 1,
+  });
   return restore;
 }
 
 /** The header at `path`, with a thread and a stale approval waiting, once its count reads two. */
 async function drawCountOfTwo(path: string) {
-  const restore = stubThreadAndStaleApproval();
+  const restore = serveThreadAndStaleApproval();
   const queryClient = headerClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(
@@ -867,10 +913,9 @@ test("the header marks the issue pin when it is pinned", async () => {
 // them it read "Could not update this issue." or "Could not save pin status.", a refusal
 // Dispatch never gave.
 test("a title save the reader stopped says it may have been saved, not that it failed", async () => {
-  const restore = stubHeader(issue);
-  const patchIssue = answerIssuePatches().mockRejectedValue(
-    new NetworkError("/api/v2/issues/CORE-1", new TypeError("Failed to fetch"))
-  );
+  const restore = serveHeader(issue);
+  // Every attempt of the save meets a lost connection until the reader stops it.
+  failTransport("patch", "/api/v2/issues/{key}", "failed fetch");
   const queryClient = headerClient();
   const view = renderHeader("/issues/CORE-1", queryClient);
 
@@ -882,25 +927,26 @@ test("a title save the reader stopped says it may have been saved, not that it f
     expect(
       within(view.container).getByText(/^Dispatch has not confirmed this change/).textContent
     ).toBe(
-      stoppedWriteNote("this change to the issue", "saved", {
-        anew: "Retry sends what the field holds now as a new write.",
-      })
+      "Dispatch has not confirmed this change to the issue: it may have been saved. Retry sends what the field holds now as a new write."
     );
     expect(within(view.container).queryByText("Could not update this issue.")).toBeNull();
+    expect(
+      received({ method: "patch", route: "/api/v2/issues/{key}" })[0]?.body,
+      "the title's save never went out"
+    ).toEqual(expect.objectContaining({ title: "Review the plan" }));
   } finally {
     realClock();
     view.unmount();
-    patchIssue.mockRestore();
     restore();
   }
 });
 
 test("a pin the reader stopped says it may have been saved, not that it failed", async () => {
-  const restore = stubHeader(issue);
-  const state = spyOn(api, "getMyState").mockResolvedValue({});
-  const putIssueState = spyOn(api, "putIssueState").mockRejectedValue(
-    new NetworkError("/api/v2/me/marks/issue/CORE-1", new TypeError("Failed to fetch"))
-  );
+  const restore = serveHeader(issue);
+  // Every attempt of the pin meets a lost connection until the reader stops it.
+  failTransport("patch", "/api/v2/me/marks/{kind}/{id}", "failed fetch", {
+    when: ({ params }) => params.kind === "issue",
+  });
   const queryClient = headerClient();
   const view = renderHeader("/issues/CORE-1", queryClient);
 
@@ -914,16 +960,18 @@ test("a pin the reader stopped says it may have been saved, not that it failed",
     expect(
       within(view.container).getByText(/^Dispatch has not confirmed the pin status/).textContent
     ).toBe(
-      stoppedWriteNote("the pin status", "saved", {
-        stopped: new SendStoppedError(),
-      })
+      "Dispatch has not confirmed the pin status: it may have been saved. Retry asks again under the same key, so it is saved at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be saved twice."
     );
     expect(within(view.container).queryByText("Could not save pin status.")).toBeNull();
+    expect(
+      received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" }).map(
+        ({ body, params }) => ({ body, id: params.id })
+      )[0],
+      "the pin never went out"
+    ).toEqual({ body: { pinned: true }, id: "CORE-1" });
   } finally {
     realClock();
     view.unmount();
-    putIssueState.mockRestore();
-    state.mockRestore();
     restore();
   }
 });

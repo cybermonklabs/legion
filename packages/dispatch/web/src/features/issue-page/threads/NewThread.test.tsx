@@ -1,13 +1,12 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { http } from "msw";
 
-import { REFUSAL } from "../../../__tests__/draft-matrix-fixture";
-import { answerRequests } from "../../../__tests__/network";
+import { agentsPage } from "../../../__tests__/fake-answers/agents";
+import { received, serve, serveError, serveHeld } from "../../../__tests__/fake-server";
 import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
-import type { CollaboratorV2, MessageWithTrees } from "../../../api/types";
+import type { Agent, CollaboratorV2, MessageWithTrees } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { relativeTimeLabel } from "../../refs/relative-time";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
@@ -16,7 +15,7 @@ import { KEY } from "./thread-fixtures";
 import {
   answerThreads,
   drawThreads,
-  spyOnLookups,
+  lookupsSent,
   stubWindow,
   threadsAt,
 } from "./threads-view-fixture";
@@ -56,6 +55,9 @@ const REVIEWER: CollaboratorV2 = {
 /** Dispatch's `201` to New thread's send. */
 const CREATED = messageCreatedBody as unknown as MessageWithTrees;
 
+/** What Dispatch refuses New thread's send with, and the words the panel shows of it. */
+const REFUSED = "Dispatch refused the message";
+
 const WORDS = "A new thread to the planner.";
 
 const panel = () => document.querySelector<HTMLElement>("[data-new-thread]") ?? undefined;
@@ -76,42 +78,35 @@ function partiesOffered(): (string | null)[] {
     .map((one) => one.getAttribute("data-thread-party"));
 }
 
+/** The registry's page listing `agent`, as `GET /api/v2/agents` answers it. */
+function registryOf(agent: Agent) {
+  return agentsPage({ items: [agent], total: 1 });
+}
+
+/** The sends of New thread the fake server received: each one's issue and body. */
+function sends(): { body: unknown; key: string | undefined }[] {
+  return received({ method: "post", route: "/api/v2/issues/{key}/messages" }).map(
+    ({ body, params }) => ({ body, key: params.key })
+  );
+}
+
 /**
  * Threads at 1440 px, with every read answered: Threads' own with the captured answers, and the
- * picker's two with the planner and the reviewer. `reads` holds the path of each read under `/api/`
- * the page sends once `record()` is called, whichever handler answers it.
+ * picker's two with the planner and the reviewer. A case answers the registry its own way by
+ * serving `GET /api/v2/agents` after this.
  */
 function drawWithParties() {
   const window = stubWindow(1440);
-  const sent = answerThreads();
-  const collaborators = { reads: 0 };
-  answerRequests(
-    http.get("/api/v2/issues/:key/collaborators", () => {
-      collaborators.reads += 1;
-      return Response.json(issueCollaborators({ issue_key: KEY, items: [REVIEWER] }));
-    })
+  answerThreads();
+  serve(
+    "get",
+    "/api/v2/issues/{key}/collaborators",
+    issueCollaborators({ issue_key: KEY, items: [REVIEWER] })
   );
-  const reads: string[] = [];
-  let recording = false;
-  // Answered last, so it runs first: it notes the read and answers nothing, and the read goes on
-  // to the handler that answers it.
-  answerRequests(
-    http.get("/api/v2/*", ({ request }) => {
-      if (recording) reads.push(new URL(request.url).pathname);
-    })
-  );
+  serve("get", "/api/v2/agents", registryOf(plannerAgent()));
   const drawn = drawThreads(threadsAt());
-  const agents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
   return {
-    agents,
-    collaborators,
-    reads,
-    sent,
-    record(): void {
-      recording = true;
-    },
     done(): void {
-      agents.mockRestore();
       drawn.done();
       window.restore();
     },
@@ -136,12 +131,14 @@ describe("New thread (R10, R11, R15)", () => {
     try {
       await waitFor(() => expect(document.querySelector("[data-thread-row]")).toBeTruthy());
       expect(
-        at.agents,
+        received({ method: "get", route: "/api/v2/agents" }),
         "the chooser read the registry before New thread opened"
-      ).not.toHaveBeenCalled();
-      expect(at.collaborators.reads, "the chooser read the collaborators before it opened").toBe(0);
-      const before = { ...at.sent };
-      at.record();
+      ).toEqual([]);
+      expect(
+        received({ method: "get", route: "/api/v2/issues/{key}/collaborators" }),
+        "the chooser read the collaborators before it opened"
+      ).toEqual([]);
+      const before = received().length;
       await user.click(screen.getByRole("button", { name: THREADS_WORDS.new_thread }));
       await waitFor(() =>
         expect(messageField(), "New thread put no caret in its box").toHaveFocus()
@@ -149,11 +146,15 @@ describe("New thread (R10, R11, R15)", () => {
       await waitFor(() =>
         expect(partiesOffered()).toEqual([PLANNER_ROLE, PLANNER_SESSION, STOPPED_ROLE])
       );
-      expect(at.agents).toHaveBeenCalledTimes(1);
-      expect(at.reads, "New thread read what the @ picker does not").toEqual([
-        `/api/v2/issues/${KEY}/collaborators`,
-      ]);
-      expect(at.sent, "New thread read a page of the list again").toEqual(before);
+      // The two reads of the `@` picker, the registry and the issue's collaborators, and no read
+      // of a page of the list.
+      expect(
+        received()
+          .slice(before)
+          .map(({ path }) => path)
+          .sort(),
+        "New thread read what the @ picker does not, or a page of the list again"
+      ).toEqual(["/api/v2/agents", `/api/v2/issues/${KEY}/collaborators`]);
     } finally {
       at.done();
     }
@@ -189,7 +190,7 @@ describe("New thread (R10, R11, R15)", () => {
   test("the chooser shows a live party's last activity after its folder as a relative timestamp", async () => {
     const at = drawWithParties();
     const seen = new Date(Date.now() - 5 * 60_000);
-    at.agents.mockResolvedValue([plannerAgent({ last_seen: seen.getTime() })]);
+    serve("get", "/api/v2/agents", registryOf(plannerAgent({ last_seen: seen.getTime() })));
     const user = userEvent.setup();
     try {
       await openNewThread(user);
@@ -234,7 +235,7 @@ describe("New thread (R10, R11, R15)", () => {
     // The session is live and listed, but its capabilities hold no delivery mode
     // (`deliveryModesOf`), as a session whose plugin cannot reach its conversation advertises.
     // `plainDelivery` then answers steer, which the server records as a failed attempt.
-    at.agents.mockResolvedValue([plannerAgent({ capabilities: [] })]);
+    serve("get", "/api/v2/agents", registryOf(plannerAgent({ capabilities: [] })));
     const user = userEvent.setup();
     try {
       await openNewThread(user);
@@ -252,23 +253,23 @@ describe("New thread (R10, R11, R15)", () => {
   test("sending: a live party's message goes as its session takes a plain message, and the box holds the words with Send busy", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();
-    const answered = Promise.withResolvers<MessageWithTrees>();
-    const create = spyOn(api, "createMessage").mockReturnValue(answered.promise as never);
+    const create = serveHeld("post", "/api/v2/issues/{key}/messages");
     try {
       await openNewThread(user);
       await user.click(option(PLANNER_ROLE) as HTMLElement);
       await user.type(messageField(), WORDS);
       await user.click(sendButton());
-      expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
-        [KEY, { body: WORDS, delivery: "steer", target: PLANNER_ROLE }],
-      ]);
+      await waitFor(() =>
+        expect(sends()).toEqual([
+          { body: { body: WORDS, delivery: "steer", target: PLANNER_ROLE }, key: KEY },
+        ])
+      );
       await waitFor(() => expect(messageField()).toBeDisabled());
       expect(sendButton()).toHaveTextContent(ANSWER_LINES.sending);
       expect(sendButton()).toBeDisabled();
       expect(messageField().value, "the send took the reader's words").toBe(WORDS);
     } finally {
-      await act(async () => answered.resolve(CREATED));
-      create.mockRestore();
+      await act(async () => create.release(CREATED));
       at.done();
     }
   });
@@ -276,24 +277,24 @@ describe("New thread (R10, R11, R15)", () => {
   test("refused: the words stay and Retry sends them again, to a role no live session holds as an aside", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();
-    const create = spyOn(api, "createMessage").mockRejectedValue(REFUSAL);
+    serveError("post", "/api/v2/issues/{key}/messages", 400, {
+      code: "MESSAGE_INPUT",
+      error: REFUSED,
+    });
+    const sent = { body: { body: WORDS, delivery: "aside", target: STOPPED_ROLE }, key: KEY };
     try {
       await openNewThread(user);
       await user.click(option(STOPPED_ROLE) as HTMLElement);
       await user.type(messageField(), WORDS);
       await user.click(sendButton());
-      await inPanel().findByText(REFUSAL.message);
+      await inPanel().findByText(REFUSED);
       expect(messageField().value, "the refusal took the reader's words").toBe(WORDS);
-      expect(create.mock.calls[0]?.[1]).toEqual({
-        body: WORDS,
-        delivery: "aside",
-        target: STOPPED_ROLE,
-      });
+      expect(sends()).toEqual([sent]);
       await user.click(inPanel().getByRole("button", { name: CONTROL_LABELS.retry }));
-      await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
-      expect(create.mock.calls[1]?.[1]).toEqual(create.mock.calls[0]?.[1]);
+      await waitFor(() =>
+        expect(sends(), "Retry did not send the words again").toEqual([sent, sent])
+      );
     } finally {
-      create.mockRestore();
       at.done();
     }
   });
@@ -325,8 +326,7 @@ describe("New thread (R10, R11, R15)", () => {
   test("sent: the new thread opens at its address, drawn from Dispatch's answer with no lookup", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();
-    const create = spyOn(api, "createMessage").mockResolvedValue(CREATED as never);
-    const lookups = spyOnLookups();
+    serve("post", "/api/v2/issues/{key}/messages", CREATED);
     try {
       await openNewThread(user);
       await user.click(option(STOPPED_ROLE) as HTMLElement);
@@ -342,10 +342,9 @@ describe("New thread (R10, R11, R15)", () => {
       const root = document.querySelector<HTMLElement>(`[data-thread-entry="${CREATED.id}"]`);
       expect(root, "the opened thread draws no message").toBeTruthy();
       expect(root?.textContent).toContain(CREATED.body);
-      lookups.expectNone("the sent thread was looked up");
+      expect(sends(), "the send did not reach Dispatch once").toHaveLength(1);
+      expect(lookupsSent(), "the sent thread was looked up").toEqual([]);
     } finally {
-      lookups.restore();
-      create.mockRestore();
       at.done();
     }
   });

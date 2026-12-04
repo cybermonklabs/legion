@@ -144,14 +144,29 @@ export interface ServedRequest<M extends Method, P extends string> {
 /** An answer, or a function of the request that makes one. */
 export type Answered<T, Asked> = T | ((request: Asked) => T | Promise<T>);
 
+/** What an answer's `when` reads of a request: its path parameters and its query, as
+ *  `ReceivedRequest` holds them. */
+export type RequestLine = Pick<ReceivedRequest, "params" | "query">;
+
+/** What an answer's `when` reads of a request of `route`: its path parameters and its query,
+ *  named as the route's operation names them. */
+export type ServedRequestLine<M extends Method, P extends string> = Pick<
+  ServedRequest<M, P>,
+  "params" | "query"
+>;
+
 /** How an answer goes: its status (by default its operation's success status), its response
- *  headers, and whether it answers one request (`once`) or every request of its route until the
- *  test ends. The answers a test served once are given first, in the order they were served; of
- *  the others, the one served last answers. */
-export interface AnswerOptions {
+ *  headers, whether it answers one request (`once`) or every request of its route until the
+ *  test ends, and which requests of its route it takes (`when`, read from their path parameters
+ *  and query; every one where it is left out). The answers a test served once are given first,
+ *  in the order they were served; of the others, the one served last answers. A request no
+ *  served answer takes goes on to the default answers, then to the network, which fails the
+ *  test that sent it. */
+export interface AnswerOptions<Line = RequestLine> {
   headers?: Readonly<Record<string, string>>;
   once?: boolean;
   status?: number;
+  when?: (request: Line) => boolean;
 }
 
 /** One request the server received, as it arrived: its method (upper case), its route (or its
@@ -185,6 +200,8 @@ export interface HeldAnswer {
 interface Served {
   readonly method: string;
   readonly once: boolean;
+  /** Which requests of its route it takes, where it takes only some (`AnswerOptions.when`). */
+  readonly when?: (request: RequestLine) => boolean;
   matches(path: string, route: string | undefined): boolean;
   respond(request: ReceivedRequest, raw: Request): Response | Promise<Response>;
 }
@@ -278,12 +295,13 @@ function sent(
   return answer.body === undefined ? new Response(null, init) : Response.json(answer.body, init);
 }
 
-/** Serves `respond` for `method` on `route`, a route a document holds or the list names; any
- *  other route is recorded as the problem it is, and nothing is served. */
+/** Serves `respond` for `method` on `route`, a route a document holds or the list names, to each
+ *  request `when` takes (once, with `once`); any other route is recorded as the problem it is,
+ *  and nothing is served. */
 function serveOn(
   method: Method,
   route: string,
-  once: boolean,
+  { once, when }: { once: boolean; when?: Served["when"] },
   respond: Served["respond"],
   status = defaultStatus(method, route)
 ): void {
@@ -291,7 +309,13 @@ function serveOn(
     record(checkHeldAnswer({ body: undefined, method, route, status }).problems);
     return;
   }
-  served.push({ matches: (_path, requested) => requested === route, method, once, respond });
+  served.push({
+    matches: (_path, requested) => requested === route,
+    method,
+    once,
+    respond,
+    when,
+  });
 }
 
 async function answerFor<T, Asked>(answer: Answered<T, Asked>, request: Asked): Promise<T> {
@@ -301,18 +325,19 @@ async function answerFor<T, Asked>(answer: Answered<T, Asked>, request: Asked): 
   return make(request);
 }
 
-/** Answers each request of `route` (once, with `once`) with `answer`, or with what it makes of
- *  the request, at `status` - by default the operation's success status. */
-function serveAnswer<M extends Method, T, Asked>(
+/** Answers each request of `route` that `when` takes (once, with `once`) with `answer`, or with
+ *  what it makes of the request, at `status` - by default the operation's success status. */
+function serveAnswer<M extends Method, T, Asked, Line>(
   method: M,
   route: string,
   answer: Answered<T, Asked>,
-  { headers, once = false, status = defaultStatus(method, route) }: AnswerOptions
+  { headers, once = false, status = defaultStatus(method, route), when }: AnswerOptions<Line>
 ): void {
   serveOn(
     method,
     route,
-    once,
+    // `when` reads the request as the route's operation names it; its values are the URL's text.
+    { once, when: when as Served["when"] },
     async (request) => {
       // The request is read as the route's operation names it; its values are the URL's text.
       const typed = request as unknown as Asked;
@@ -328,11 +353,10 @@ export function serve<M extends Method, P extends ServedRoute<M>>(
   method: M,
   route: P,
   answer: Answered<AnswerOf<M, P>, ServedRequest<M, P>>,
-  options: AnswerOptions = {}
+  options: AnswerOptions<ServedRequestLine<M, P>> = {}
 ): void {
   serveAnswer(method, route, answer, options);
 }
-
 type V1PathsOf<M extends Method> = {
   [P in keyof V1Paths]: V1Paths[P] extends { [K in M]: infer O }
     ? O extends never
@@ -368,7 +392,7 @@ export function serveError<M extends Method, P extends ServedRoute<M>>(
   route: P,
   status: number,
   body: RefusalOf<M, P>,
-  options: Omit<AnswerOptions, "status"> = {}
+  options: Omit<AnswerOptions<ServedRequestLine<M, P>>, "status"> = {}
 ): void {
   serveAnswer(method, route, body, { ...options, status });
 }
@@ -381,7 +405,7 @@ export function serveReplay<M extends Method, P extends ServedRoute<M>>(
   route: P,
   status: number,
   body: AnswerOf<M, P> | ErrorBody,
-  options: Omit<AnswerOptions, "status"> = {}
+  options: Omit<AnswerOptions<ServedRequestLine<M, P>>, "status"> = {}
 ): void {
   serveAnswer(method, route, body, {
     ...options,
@@ -403,12 +427,12 @@ export function serveBody<M extends Method, P extends PathsOf<M>>(
     headers,
     once = false,
     status = defaultStatus(method, route),
-  }: { body: BodyInit; contentType: string } & AnswerOptions
+  }: { body: BodyInit; contentType: string } & Omit<AnswerOptions, "when">
 ): void {
   serveOn(
     method,
     route,
-    once,
+    { once },
     () => {
       const problems = /^application\/json\s*(;|$)/i.test(contentType)
         ? [
@@ -450,7 +474,10 @@ export interface StreamedAnswer {
 export function serveStream<M extends Method, P extends PathsOf<M>>(
   method: M,
   route: P,
-  { headers: given, status = defaultStatus(method, route) }: Omit<AnswerOptions, "once"> = {}
+  {
+    headers: given,
+    status = defaultStatus(method, route),
+  }: Omit<AnswerOptions, "once" | "when"> = {}
 ): StreamedAnswer {
   const headers = { "Content-Type": "application/json", ...given };
   const headSent = Promise.withResolvers<void>();
@@ -465,7 +492,7 @@ export function serveStream<M extends Method, P extends PathsOf<M>>(
   serveOn(
     method,
     route,
-    true,
+    { once: true },
     async (_request, raw) => {
       raw.signal.addEventListener("abort", () => body?.error(raw.signal.reason), { once: true });
       await headSent.promise;
@@ -500,7 +527,7 @@ export interface HeldRequest<T> {
   /** The request, once it has come. */
   arrived(): Promise<ReceivedRequest>;
   /** Sends `answer`, checked as `serve`'s is. */
-  release(answer: T, options?: Omit<AnswerOptions, "once">): void;
+  release(answer: T, options?: Omit<AnswerOptions, "once" | "when">): void;
 }
 
 /** Holds the next request of `route` until the test releases its answer, so a test reads the
@@ -512,9 +539,9 @@ export function serveHeld<M extends Method, P extends ServedRoute<M>>(
   const arrival = Promise.withResolvers<ReceivedRequest>();
   const release = Promise.withResolvers<{
     answer: AnswerOf<M, P> | RefusalOf<M, P>;
-    options: Omit<AnswerOptions, "once">;
+    options: Omit<AnswerOptions, "once" | "when">;
   }>();
-  serveOn(method, route, true, async (request) => {
+  serveOn(method, route, { once: true }, async (request) => {
     arrival.resolve(request);
     const { answer, options } = await release.promise;
     return sent({
@@ -541,7 +568,11 @@ export function serveRouterRefusal(
   method: Method,
   path: string,
   code: string,
-  { headers, once = false, status = routerRefusalStatus(code) ?? 500 }: AnswerOptions = {}
+  {
+    headers,
+    once = false,
+    status = routerRefusalStatus(code) ?? 500,
+  }: Omit<AnswerOptions, "when"> = {}
 ): void {
   const pathname = new URL(path, TEST_ORIGIN).pathname;
   served.push({
@@ -561,7 +592,7 @@ export function serveRouterRefusal(
 export function serveGitHub(
   path: string,
   answer: unknown,
-  { headers, once = false, status = 200 }: AnswerOptions = {}
+  { headers, once = false, status = 200 }: Omit<AnswerOptions, "when"> = {}
 ): void {
   served.push({
     matches: (requested) => requested === `${githubPrefix}${path}`,
@@ -587,15 +618,16 @@ export type TransportFault =
   | { contentType?: string; status: number; text: string }
   | { headers?: Readonly<Record<string, string>>; json: unknown; status: number };
 
-/** Answers each request of `route` (once, with `once`) with `fault`, for a row about what the
- *  client does with no Dispatch answer. It is neither checked nor counted. */
-export function failTransport<M extends Method>(
+/** Answers each request of `route` that `when` takes (once, with `once`) with `fault`, for a row
+ *  about what the client does with no Dispatch answer. It is neither checked nor counted. */
+export function failTransport<M extends Method, P extends ServedRoute<M>>(
   method: M,
-  route: ServedRoute<M>,
+  route: P,
   fault: TransportFault,
-  { once = false }: Pick<AnswerOptions, "once"> = {}
+  { once = false, when }: Pick<AnswerOptions<ServedRequestLine<M, P>>, "once" | "when"> = {}
 ): void {
-  serveOn(method, route, once, () => {
+  // `when` reads the request as the route's operation names it; its values are the URL's text.
+  serveOn(method, route, { once, when: when as Served["when"] }, () => {
     if (fault === "failed fetch") return Response.error();
     if ("text" in fault) {
       return new Response(fault.text, {
@@ -755,10 +787,19 @@ function routed(path: string): Routed | undefined {
   return { params, route };
 }
 
-/** The answer the server gives a request: the first answer served once that fits it, else the
- *  last served answer that fits it, else the first default answer that does. */
-function answerOf(method: string, url: URL, route: string | undefined): Served | undefined {
-  const fits = (entry: Served) => entry.method === method && entry.matches(url.pathname, route);
+/** The answer the server gives a request: the first answer served once that takes it, else the
+ *  last served answer that takes it, else the first default answer that does. */
+function answerOf(
+  method: string,
+  url: URL,
+  found: Routed | undefined,
+  query: RequestLine["query"]
+): Served | undefined {
+  const line: RequestLine = { params: found?.params ?? {}, query };
+  const fits = (entry: Served) =>
+    entry.method === method &&
+    entry.matches(url.pathname, found?.route) &&
+    (entry.when?.(line) ?? true);
   const once = served.findIndex((entry) => entry.once && fits(entry));
   if (once !== -1) return served.splice(once, 1)[0];
   for (let index = served.length - 1; index >= 0; index -= 1) {
@@ -766,7 +807,7 @@ function answerOf(method: string, url: URL, route: string | undefined): Served |
     if (entry !== undefined && !entry.once && fits(entry)) return entry;
   }
   const fallback = defaultAnswers.find(
-    (row) => row.method === method && row.route === route && (row.when?.(url) ?? true)
+    (row) => row.method === method && row.route === found?.route && (row.when?.(url) ?? true)
   );
   if (fallback === undefined) return undefined;
   return { matches: () => true, method, once: false, respond: () => sent(fallback) };
@@ -809,7 +850,13 @@ async function bodyOf(request: Request, contentType: string): Promise<unknown> {
  *  as MSW asks whether the server takes the request, and given as it asks for the answer. */
 const taken = new WeakMap<
   Request,
-  { answer: Served; at: number; found: Routed | undefined; url: URL }
+  {
+    answer: Served;
+    at: number;
+    found: Routed | undefined;
+    query: RequestLine["query"];
+    url: URL;
+  }
 >();
 
 /** The server itself: the one handler every test keeps (`network.ts`'s `installFakeServer`). It
@@ -821,9 +868,14 @@ const fakeServer = http.all(
     const url = new URL(request.url);
     if (url.origin !== TEST_ORIGIN) return false;
     const found = routed(url.pathname);
-    const answer = answerOf(request.method.toLowerCase(), url, found?.route);
+    const query: Record<string, string | string[]> = {};
+    for (const name of new Set(url.searchParams.keys())) {
+      const values = url.searchParams.getAll(name);
+      query[name] = values.length === 1 ? (values[0] ?? "") : values;
+    }
+    const answer = answerOf(request.method.toLowerCase(), url, found, query);
     if (answer === undefined) return false;
-    taken.set(request, { answer, at: Date.now(), found, url });
+    taken.set(request, { answer, at: Date.now(), found, query, url });
     return true;
   },
   async ({ request }) => {
@@ -831,14 +883,9 @@ const fakeServer = http.all(
     if (chosen === undefined) {
       throw new Error(`the fake server took ${request.method} ${request.url} with no answer`);
     }
-    const { answer, at, found, url } = chosen;
+    const { answer, at, found, query, url } = chosen;
     const headers: Record<string, string> = {};
     for (const [name, value] of request.headers) headers[name.toLowerCase()] = value;
-    const query: Record<string, string | string[]> = {};
-    for (const name of new Set(url.searchParams.keys())) {
-      const values = url.searchParams.getAll(name);
-      query[name] = values.length === 1 ? (values[0] ?? "") : values;
-    }
     const arrived: ReceivedRequest = {
       at,
       body: await bodyOf(request, headers["content-type"] ?? ""),

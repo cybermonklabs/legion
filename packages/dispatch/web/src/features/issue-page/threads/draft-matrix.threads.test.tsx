@@ -228,6 +228,8 @@ test(`${HOST} · the thread New thread sent, then a page holds it · typed`, asy
   const window = stubWindow(1440);
   const created = messageCreatedBody as unknown as MessageWithTrees;
   const page = messagesInBody as unknown as MessageThreadPage;
+  // The 201 answer carries `advice`, which a thread row of the messages' page does not.
+  const { advice: _advice, ...createdRow } = messageCreatedBody;
   // Once the case says the page holds the new thread, the messages' first page answers it first,
   // as the server orders a page by last activity.
   let held = false;
@@ -237,7 +239,12 @@ test(`${HOST} · the thread New thread sent, then a page holds it · typed`, asy
         ? {
             ...page,
             items: [
-              { ...created, last_activity_at: created.created_at, replies: [], with_person: true },
+              {
+                ...(createdRow as unknown as MessageWithTrees),
+                last_activity_at: created.created_at,
+                replies: [],
+                with_person: true,
+              },
               ...(page.items ?? []),
             ],
           }
