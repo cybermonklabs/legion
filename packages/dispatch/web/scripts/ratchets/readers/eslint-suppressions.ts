@@ -1,6 +1,6 @@
 /**
- * INFRA-7727 (R4): the reader of `packages/dispatch/eslint-suppressions.json` for INFRA-7726's
- * `ratchets` command (its R5), which runs each file of this directory over a pull request's base
+ * INFRA-7727 (R4): the reader of `packages/dispatch/eslint-suppressions.json` for the `ratchets`
+ * command (`../ratchets.ts`), which runs each file of this directory over a pull request's base
  * and head.
  *
  * The file is ESLint's bulk suppressions, which `web/scripts/lint-eslint.ts --suppress-all`
@@ -23,6 +23,7 @@
  */
 import { readFile } from "node:fs/promises";
 import { join, posix } from "node:path";
+import type { RatchetEntry, RatchetReader } from "../ratchets";
 
 /** The file this reader reads, from the root of the tree it reads. */
 const SUPPRESSIONS_FILE = "packages/dispatch/eslint-suppressions.json";
@@ -39,14 +40,6 @@ const PROOF_DOCUMENT = "packages/dispatch/web/src/features/doc/ProofDocument.tsx
 
 /** The words a test file's name may hold; a test file may stand under `__tests__` instead. */
 const TEST_WORDS = [".test.", ".spec.", ".e2e.", "fixture", ".coverage."];
-
-/** One entry of INFRA-7726's reader contract (R5). */
-interface Entry {
-  readonly rule: string;
-  readonly owner: string | null;
-  readonly key: string;
-  readonly size?: number;
-}
 
 /** Whether `value` is a JSON object: not null, and no array. */
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -75,7 +68,7 @@ function ownerOf(path: string, rule: string): string | null {
 
 /** One entry for each breach the suppressions file in `treeRoot` counts, or null where it has
  *  none. */
-async function read(treeRoot: string): Promise<Entry[] | null> {
+async function read(treeRoot: string): Promise<RatchetEntry[] | null> {
   const path = join(treeRoot, SUPPRESSIONS_FILE);
   let text: string;
   try {
@@ -87,7 +80,7 @@ async function read(treeRoot: string): Promise<Entry[] | null> {
   }
   const suppressions = parsed(path, text);
   if (!isObject(suppressions)) throw new Error(`${path} is not an object of paths`);
-  const entries: Entry[] = [];
+  const entries: RatchetEntry[] = [];
   for (const [file, rules] of Object.entries(suppressions)) {
     if (!isObject(rules)) throw new Error(`${path} gives ${file} no object of rule ids`);
     for (const [rule, suppressed] of Object.entries(rules)) {
@@ -104,4 +97,4 @@ async function read(treeRoot: string): Promise<Entry[] | null> {
   return entries;
 }
 
-export default { name: "eslint-suppressions", read };
+export default { name: "eslint-suppressions", read } satisfies RatchetReader;

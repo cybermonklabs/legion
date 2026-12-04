@@ -11,7 +11,7 @@
  *     `.e2e.`, `fixture` or `.coverage.`, or that stands under a `__tests__` directory;
  * (3) with no `--caps-only`, one ceiling for each file over its cap, at its length as Biome counts
  *     it, sorted by path from the repository root. A ceiling may only come down: a file that grows
- *     past it fails the lint, and INFRA-7726's `ratchets` command fails a ceiling that goes up.
+ *     past it fails the lint, and the `ratchets` command fails a ceiling that goes up.
  *
  * It writes the caps alone first, so that no ceiling of the file it replaces hides a file's
  * length, then runs the tree's Biome (this checkout's where the tree has none) at the tree's root

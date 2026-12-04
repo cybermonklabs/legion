@@ -1,5 +1,5 @@
 /** INFRA-7727's two baselines and what reads them: the length file's generator,
- *  `web/scripts/biome-lengths.ts`, and the two readers it adds to INFRA-7726's `ratchets` command,
+ *  `web/scripts/biome-lengths.ts`, and the two readers it adds to the `ratchets` command,
  *  `web/scripts/ratchets/readers/biome-lengths.ts` and `eslint-suppressions.ts` (R4).
  *
  *  A reader reads its file under the tree it is given. Each row writes that file into a tree of its
@@ -11,6 +11,11 @@
  *  the captured Biome report (`fixtures/lint/biome-lengths-report.json`) was read over, and the
  *  generator runs the repository's Biome on them; the other holds a stand-in Biome at its root
  *  that prints that report, so the generator reads the captured report itself.
+ *
+ *  The `ratchets` rows run that command, `web/scripts/ratchets/ratchets.ts`, in a fixture
+ *  repository (`ratchet-repository.ts`) whose readers directory holds copies of the two readers,
+ *  read when the row runs; their `import type` is gone once Bun loads them. The base commit holds
+ *  the base's baseline files, and the row writes the head's into the working tree.
  */
 
 import { expect, test } from "bun:test";
@@ -19,7 +24,15 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
+import type { RatchetEntry as Entry } from "../../web/scripts/ratchets/ratchets";
 import { rowLimit, runBounded } from "./bounded-subprocess";
+import {
+  type Files,
+  failuresOf,
+  ratchetRepository,
+  readersDirectory,
+  tableOf,
+} from "./ratchet-repository";
 
 const dispatchPackage = fileURLToPath(new URL("../../", import.meta.url));
 const repositoryRoot = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -36,14 +49,6 @@ const proofDocument = `${web}/features/doc/ProofDocument.tsx`;
 const complexityRule = "sonarjs/cognitive-complexity";
 const refsRule = "react-hooks/refs";
 const switchRule = "@typescript-eslint/switch-exhaustiveness-check";
-
-/** One entry of INFRA-7726's reader contract (R5). */
-interface Entry {
-  readonly rule: string;
-  readonly owner: string | null;
-  readonly key: string;
-  readonly size?: number;
-}
 
 /** A suppressions file: path, then rule id, then the count of breaches. */
 type Suppressions = Record<string, Record<string, { count: number }>>;
@@ -453,3 +458,184 @@ test("each other hook rule and switch-exhaustiveness-check entry is INFRA-7736's
       .sort(byKey)
   );
 });
+
+/** Copies of the two readers, for a fixture repository's readers directory. */
+function realReaders(): Files {
+  return Object.fromEntries(
+    ["biome-lengths.ts", "eslint-suppressions.ts"].map((name) => [
+      `${readersDirectory}/${name}`,
+      readFileSync(join(dispatchPackage, "web/scripts/ratchets/readers", name), "utf8"),
+    ])
+  );
+}
+
+/** The two baseline files: the length file of the caps and `ceilings` (path, then lines), and the
+ *  suppressions file `suppressions`. A file given as null is absent. */
+function baselines(
+  ceilings: Readonly<Record<string, number>> | null,
+  suppressions: Suppressions | null
+): Files {
+  const overrides = Object.entries(ceilings ?? {}).map(([path, lines]) => ceiling(path, lines));
+  return {
+    [lengthsFile]:
+      ceilings === null
+        ? null
+        : `${JSON.stringify({ overrides: [...capsAt(400, 1000), ...overrides] }, null, 2)}\n`,
+    [suppressionsFile]: suppressions === null ? null : `${JSON.stringify(suppressions, null, 2)}\n`,
+  };
+}
+
+/** A repository whose base commit holds the two readers and the `base` files, and whose working
+ *  tree holds the `head` files. */
+async function baselineRepository(base: Files, head: Files) {
+  const repository = await ratchetRepository(import.meta.url, scratch, {
+    ...realReaders(),
+    ...base,
+  });
+  repository.write(head);
+  return repository;
+}
+
+const issueContents = `${issuePage}/IssueContents.tsx`;
+const issueTree = `${issuePage}/useIssueTree.ts`;
+
+test(
+  "ratchets prints both readers as new when the base has neither file",
+  async () => {
+    const repository = await baselineRepository(
+      baselines(null, null),
+      baselines(
+        { [issueContents]: 430 },
+        {
+          [issueTree]: { [refsRule]: { count: 2 } },
+          [proofDocument]: { [complexityRule]: { count: 1 } },
+        }
+      )
+    );
+    const run = await repository.ratchets();
+    expect([run.code, tableOf(run.stdout), failuresOf(run.stdout)]).toEqual([
+      0,
+      [
+        ["biome-lengths", "biome-lengths", "none", "-", "1", "new"],
+        ["eslint-suppressions", refsRule, "INFRA-7106", "-", "2", "new"],
+        ["eslint-suppressions", complexityRule, "none", "-", "1", "new"],
+      ],
+      [],
+    ]);
+  },
+  rowLimit("short", "short")
+);
+
+test(
+  "ratchets fails a length ceiling raised by one line",
+  async () => {
+    const repository = await baselineRepository(
+      baselines({ [issueContents]: 430 }, null),
+      baselines({ [issueContents]: 431 }, null)
+    );
+    const run = await repository.ratchets();
+    expect([run.code, tableOf(run.stdout), failuresOf(run.stdout)]).toEqual([
+      1,
+      [["biome-lengths", "biome-lengths", "none", "1", "1", "same"]],
+      [
+        `fail (size above the base): biome-lengths | biome-lengths | ${issueContents}: base 430, head 431`,
+      ],
+    ]);
+  },
+  rowLimit("short", "short")
+);
+
+test(
+  "ratchets fails one more counted breach in a file",
+  async () => {
+    const repository = await baselineRepository(
+      baselines(null, { [issueTree]: { [complexityRule]: { count: 1 } } }),
+      baselines(null, { [issueTree]: { [complexityRule]: { count: 2 } } })
+    );
+    const run = await repository.ratchets();
+    expect([run.code, tableOf(run.stdout), failuresOf(run.stdout)]).toEqual([
+      1,
+      [["eslint-suppressions", complexityRule, "none", "1", "2", "more"]],
+      [
+        `fail (count above the base): eslint-suppressions | ${complexityRule} | none: base 1, head 2`,
+        `fail (entry with no equal at the base): eslint-suppressions | ${complexityRule} | ${issueTree}::${complexityRule}#2: base 0, head 1`,
+      ],
+    ]);
+  },
+  rowLimit("short", "short")
+);
+
+test(
+  "ratchets fails an entry for a new file",
+  async () => {
+    const newFile = `${issuePage}/IssueHeader.tsx`;
+    const repository = await baselineRepository(
+      baselines({ [issueContents]: 430 }, { [issueTree]: { [refsRule]: { count: 1 } } }),
+      baselines(
+        { [issueContents]: 430, [newFile]: 420 },
+        { [issueTree]: { [refsRule]: { count: 1 } }, [newFile]: { [refsRule]: { count: 1 } } }
+      )
+    );
+    const run = await repository.ratchets();
+    expect([run.code, failuresOf(run.stdout)]).toEqual([
+      1,
+      [
+        "fail (count above the base): biome-lengths | biome-lengths | none: base 1, head 2",
+        `fail (entry with no equal at the base): biome-lengths | biome-lengths | ${newFile}: base 0, head 1`,
+        `fail (count above the base): eslint-suppressions | ${refsRule} | INFRA-7106: base 1, head 2`,
+        `fail (entry with no equal at the base): eslint-suppressions | ${refsRule} | ${newFile}::${refsRule}#1: base 0, head 1`,
+      ],
+    ]);
+  },
+  rowLimit("short", "short")
+);
+
+test(
+  "ratchets passes a length ceiling lowered toward its file's length",
+  async () => {
+    const repository = await baselineRepository(
+      baselines({ [issueContents]: 430 }, null),
+      baselines({ [issueContents]: 425 }, null)
+    );
+    const run = await repository.ratchets();
+    expect([run.code, tableOf(run.stdout), failuresOf(run.stdout)]).toEqual([
+      0,
+      [["biome-lengths", "biome-lengths", "none", "1", "1", "same"]],
+      [],
+    ]);
+  },
+  rowLimit("short", "short")
+);
+
+test(
+  "ratchets fails a file's entries under a new path outside a move, and passes them on a move whose total count does not grow",
+  async () => {
+    const moved = `${web}/features/issue-contents/IssueContents.tsx`;
+    const repository = await baselineRepository(
+      baselines({ [issueContents]: 430 }, { [issueContents]: { [complexityRule]: { count: 2 } } }),
+      baselines({ [moved]: 430 }, { [moved]: { [complexityRule]: { count: 2 } } })
+    );
+    const outsideMove = await repository.ratchets();
+    repository.write({ "tools/moves/registry/issue-contents/README.md": "The move.\n" });
+    await repository.git("add", "tools/moves/registry/issue-contents/README.md");
+    const onMove = await repository.ratchets();
+    const noEqual = "fail (entry with no equal at the base)";
+    expect([outsideMove.code, failuresOf(outsideMove.stdout)]).toEqual([
+      1,
+      [
+        `${noEqual}: biome-lengths | biome-lengths | ${moved}: base 0, head 1`,
+        `${noEqual}: eslint-suppressions | ${complexityRule} | ${moved}::${complexityRule}#1: base 0, head 1`,
+        `${noEqual}: eslint-suppressions | ${complexityRule} | ${moved}::${complexityRule}#2: base 0, head 1`,
+      ],
+    ]);
+    expect([onMove.code, tableOf(onMove.stdout), failuresOf(onMove.stdout)]).toEqual([
+      0,
+      [
+        ["biome-lengths", "biome-lengths", "none", "1", "1", "same"],
+        ["eslint-suppressions", complexityRule, "none", "2", "2", "same"],
+      ],
+      [],
+    ]);
+  },
+  rowLimit("short", "short", "short", "short")
+);

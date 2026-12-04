@@ -36,7 +36,8 @@
     "e2e:install": "playwright install chromium webkit firefox",
     "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
     "lint": "bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none web/src e2e ../proof-editor && bun web/scripts/lint-eslint.ts",
-    "lint:lengths": "bun web/scripts/biome-lengths.ts"
+    "lint:lengths": "bun web/scripts/biome-lengths.ts",
+    "ratchets": "bun web/scripts/ratchets/ratchets.ts"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",

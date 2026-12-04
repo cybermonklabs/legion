@@ -1,6 +1,6 @@
 /**
- * INFRA-7727 (R4): the reader of `packages/dispatch/biome-lengths.json` for INFRA-7726's `ratchets`
- * command (its R5), which runs each file of this directory over a pull request's base and head.
+ * INFRA-7727 (R4): the reader of `packages/dispatch/biome-lengths.json` for the `ratchets` command
+ * (`../ratchets.ts`), which runs each file of this directory over a pull request's base and head.
  *
  * The file is the baseline `web/scripts/biome-lengths.ts` writes: the 400-line cap of every file
  * of `packages/dispatch` and `packages/proof-editor`, the 1,000-line cap of their test files, then
@@ -19,6 +19,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import type { RatchetEntry, RatchetReader } from "../ratchets";
 
 /** The file this reader reads, from the root of the tree it reads. */
 const LENGTHS_FILE = "packages/dispatch/biome-lengths.json";
@@ -38,14 +39,6 @@ const TEST_FILES = [
 
 /** The keys from an override down to its `maxLines`. */
 const MAX_LINES_AT = ["linter", "rules", "style", "noExcessiveLinesPerFile", "options", "maxLines"];
-
-/** One entry of INFRA-7726's reader contract (R5). */
-interface Entry {
-  readonly rule: string;
-  readonly owner: string | null;
-  readonly key: string;
-  readonly size?: number;
-}
 
 /** One override of the file: the paths `includes` matches, each allowed `maxLines` lines. */
 interface Ceiling {
@@ -114,7 +107,7 @@ function parsed(path: string, text: string): unknown {
 }
 
 /** One entry for each ceiling of the length file in `treeRoot`, or null where it has none. */
-async function read(treeRoot: string): Promise<Entry[] | null> {
+async function read(treeRoot: string): Promise<RatchetEntry[] | null> {
   const path = join(treeRoot, LENGTHS_FILE);
   let text: string;
   try {
@@ -130,7 +123,7 @@ async function read(treeRoot: string): Promise<Entry[] | null> {
   }
   const capsRead = new Set<Cap>();
   const keys = new Set<string>();
-  const entries: Entry[] = [];
+  const entries: RatchetEntry[] = [];
   for (const override of file.overrides) {
     const ceiling = ceilingOf(override);
     if (ceiling === null) {
@@ -162,4 +155,4 @@ async function read(treeRoot: string): Promise<Entry[] | null> {
   return entries;
 }
 
-export default { name: "biome-lengths", read };
+export default { name: "biome-lengths", read } satisfies RatchetReader;
