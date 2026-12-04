@@ -233,14 +233,18 @@ type retentionRig struct {
 }
 
 // newRetentionRig builds a Dispatch on the retention's GitHub, with project, whose default
-// repository is retentionRepo, and its read budgets set past any fixture's pairs unless a test
-// sets its own.
+// repository is retentionRepo, its read budgets set past any fixture's pairs and its deadlines past
+// any run (testwait.PastTheRun), unless a test sets its own. Beside the parallel tests a pass can
+// outlast the production deadlines, which cut its reads and hold what they did not reach; only the
+// deadline tests race them, each with its own short values.
 func newRetentionRig(t *testing.T, project string) *retentionRig {
 	t.Helper()
 	github := newRetentionGitHub(t)
 	handler, database, served := resultsGitHubServed(t, retentionRepos(), nil, "main",
 		github.compare, nil, github.routes()...)
 	served.retentionTestBounds.pairs, served.retentionTestBounds.repositories = 1000, 100
+	served.retentionTestBounds.readTimeout = testwait.PastTheRun
+	served.retentionTestBounds.passTimeout = testwait.PastTheRun
 	rig := &retentionRig{t: t, handler: handler, database: database, served: served, github: github, project: project}
 	issueInRepository(t, handler, project, retentionRepo, "The project's first issue")
 	rig.issues = 1
