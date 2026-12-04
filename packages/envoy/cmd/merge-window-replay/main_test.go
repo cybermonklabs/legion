@@ -15,7 +15,9 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -692,7 +694,7 @@ func TestFlagErrorsNeverPrintDatabaseURLAndSubcommandHelpExitsZero(t *testing.T)
 		})
 	}
 
-	for _, sub := range []string{"record", "collect", "answer", "fold", "replay"} {
+	for _, sub := range []string{"record", "collect", "commits", "answer", "fold", "replay"} {
 		t.Run(sub+" -h", func(t *testing.T) {
 			t.Parallel()
 			code, out, errOut := invoke(sub, "-h")
@@ -945,4 +947,295 @@ exit 2
 		_, err := d.Get(t.Context(), "/api/v1/hang")
 		return err
 	})
+}
+
+// TestAnswerSubcommandSuppressesDefaultLogger verifies that `merge-window-replay answer` never
+// lets conflicts.NewHandler's slog.Default() lines (which name commits, paths and error text such
+// as "not our ref" on missing commits) reach stdout or stderr, both in-process via run() and when
+// running the compiled binary.
+func TestAnswerSubcommandSuppressesDefaultLogger(t *testing.T) {
+	origin := mergewindowtest.NewOrigin(t)
+	cloneDir := origin.Clone(t)
+	base := origin.Commit(t, cloneDir, origin.SHA("main"), "quiet-answer base", map[string]string{
+		"a.txt": fixtureLines("a", nil),
+	})
+	head := origin.Commit(t, cloneDir, base, "quiet-answer head", map[string]string{
+		"a.txt": fixtureLines("a", map[int]string{1: "head-edit"}),
+	})
+	missingQuestionSHA := "e1e2e3e4e5e6e7e8e9e0f1f2f3f4f5f6f7f8f9f0"
+	missingPairSHA := "d1d2d3d4d5d6d7d8d9d0c1c2c3c4c5c6c7c8c9c0"
+	allQuestionSHAs := []string{base, head, missingQuestionSHA, missingPairSHA}
+	hex40 := regexp.MustCompile(`[0-9a-f]{40}`)
+
+	tmp := t.TempDir()
+	neededPath := filepath.Join(tmp, "needed.json.gz")
+	needed := &replay.Needed{
+		Repo: "acme/app",
+		Bases: []replay.NeededBase{{
+			Base: base,
+			Questions: []conflicts.Question{{
+				Head:      head,
+				Protected: missingQuestionSHA,
+			}},
+			Pairs: []conflicts.ForwardMergePair{{
+				From: head,
+				To:   missingPairSHA,
+			}},
+		}},
+	}
+	if err := replay.WriteNeeded(neededPath, needed); err != nil {
+		t.Fatalf("WriteNeeded: %v", err)
+	}
+
+	checkAnswersAndOutputs := func(t *testing.T, answersPath, stdout, stderr, extra string) {
+		t.Helper()
+		ans, err := replay.ReadAnswers(answersPath)
+		if err != nil {
+			t.Fatalf("ReadAnswers: %v", err)
+		}
+		if len(ans.Bases) != 1 || len(ans.Bases[0].Answers) != 1 || len(ans.Bases[0].Pairs) != 1 {
+			t.Fatalf("unexpected answers shape: %+v", ans.Bases)
+		}
+		if got := ans.Bases[0].Answers[0]; got.Verdict != conflicts.VerdictError || got.Error == "" {
+			t.Errorf("conflict answer = %+v, want VerdictError with error text", got)
+		}
+		if got := ans.Bases[0].Pairs[0]; got.Error == "" {
+			t.Errorf("forward-merge answer = %+v, want non-empty error text", got)
+		}
+		if !strings.Contains(stdout, "1 conflict answers (1 errors), 1 forward-merge answers (1 errors)") {
+			t.Errorf("stdout missing error counts: %q", stdout)
+		}
+		if !strings.Contains(stderr, "replay: answer started") || !strings.Contains(stderr, "replay: answer finished") {
+			t.Errorf("stderr missing count-and-time progress logs: %q", stderr)
+		}
+		for label, text := range map[string]string{"stdout": stdout, "stderr": stderr, "slog.Default": extra} {
+			for _, sha := range allQuestionSHAs {
+				if strings.Contains(text, sha) {
+					t.Errorf("%s leaked commit SHA %s:\n%s", label, sha, text)
+				}
+			}
+			if matches := hex40.FindAllString(text, -1); len(matches) > 0 {
+				t.Errorf("%s leaked 40-hex commit SHA(s) %v:\n%s", label, matches, text)
+			}
+			if strings.Contains(strings.ToLower(text), "not our ref") {
+				t.Errorf("%s leaked worker error text 'not our ref':\n%s", label, text)
+			}
+		}
+	}
+
+	wantCommit := strings.Repeat("a", 40)
+
+	t.Run("in-process run with slog.Default pointed at a buffer", func(t *testing.T) {
+		prevCommit := buildCommit
+		buildCommit = func() string { return wantCommit }
+		t.Cleanup(func() { buildCommit = prevCommit })
+
+		var defaultBuf bytes.Buffer
+		prevDefault := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&defaultBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+		t.Cleanup(func() { slog.SetDefault(prevDefault) })
+
+		var stdout, stderr bytes.Buffer
+		outPath := filepath.Join(tmp, "inproc-answers.json.gz")
+		logger := slog.New(slog.NewTextHandler(&stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		code := run(t.Context(), []string{
+			"answer", "--git", cloneDir, "--questions", neededPath, "--out", outPath,
+		}, &stdout, &stderr, logger)
+		if code != 0 {
+			t.Fatalf("run(answer) exited %d, want 0 (stdout=%q stderr=%q)", code, stdout.String(), stderr.String())
+		}
+		checkAnswersAndOutputs(t, outPath, stdout.String(), stderr.String(), defaultBuf.String())
+	})
+
+	t.Run("compiled binary subprocess", func(t *testing.T) {
+		binPath := filepath.Join(tmp, "merge-window-replay")
+		buildCmd := exec.CommandContext(t.Context(), "go", "build",
+			"-ldflags", "-X github.com/sjawhar/envoy/internal/buildversion.commit="+wantCommit,
+			"-o", binPath, ".",
+		)
+		if buildOut, err := buildCmd.CombinedOutput(); err != nil {
+			t.Fatalf("go build merge-window-replay: %v\n%s", err, buildOut)
+		}
+
+		outPath := filepath.Join(tmp, "bin-answers.json.gz")
+		cmd := exec.CommandContext(t.Context(), binPath,
+			"answer", "--git", cloneDir, "--questions", neededPath, "--out", outPath,
+		)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("merge-window-replay answer failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+		}
+		checkAnswersAndOutputs(t, outPath, stdout.String(), stderr.String(), "")
+	})
+}
+
+// TestCommitsSubcommand covers `merge-window-replay commits`: collecting every distinct commit
+// SHA across Base, non-empty Below, Head, Protected, and forward-merge From/To, deduplicating and
+// sorting lexicographically, honoring --shard, printing no 40-hex SHA to stdout, and refusing bad
+// flags without echoing secrets while exiting 0 on -h.
+func TestCommitsSubcommand(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+
+	sha := func(ch string) string { return strings.Repeat(ch, 40) }
+	base0 := sha("f")
+	below0 := sha("b")
+	head0 := sha("2")
+	prot0 := sha("9")
+	pairFrom0 := sha("c")
+	pairTo0 := sha("1")
+
+	base1 := sha("a")
+	head1 := sha("e")
+	prot1 := sha("3")
+	pairFrom1 := sha("7")
+	pairTo1 := sha("4")
+
+	base2 := sha("5")
+	head2 := sha("d")
+	prot2 := sha("6")
+
+	neededPath := filepath.Join(tmp, "needed.json.gz")
+	needed := &replay.Needed{
+		Repo: "acme/app",
+		Bases: []replay.NeededBase{
+			{
+				Base: base0,
+				Questions: []conflicts.Question{
+					{Below: below0, Head: head0, Protected: prot0},
+					// Empty Below must be omitted; repeating head0/prot0 must be deduplicated.
+					{Below: "", Head: head0, Protected: prot0},
+				},
+				Pairs: []conflicts.ForwardMergePair{
+					{From: pairFrom0, To: pairTo0},
+					{From: head0, To: pairTo0},
+				},
+			},
+			{
+				Base: base1,
+				Questions: []conflicts.Question{
+					// Repeat base0 as Below to check deduplication across bases.
+					{Below: "", Head: head1, Protected: prot1},
+					{Below: base0, Head: head1, Protected: prot1},
+				},
+				Pairs: []conflicts.ForwardMergePair{
+					{From: pairFrom1, To: pairTo1},
+				},
+			},
+			{
+				Base: base2,
+				Questions: []conflicts.Question{
+					{Below: "", Head: head2, Protected: prot2},
+				},
+			},
+		},
+	}
+	if err := replay.WriteNeeded(neededPath, needed); err != nil {
+		t.Fatalf("WriteNeeded: %v", err)
+	}
+
+	hex40 := regexp.MustCompile(`[0-9a-f]{40}`)
+	invoke := func(args ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		return run(t.Context(), args, &stdout, &stderr, slog.New(slog.DiscardHandler)), stdout.String(), stderr.String()
+	}
+
+	readLines := func(t *testing.T, path string) []string {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("ReadFile(%s): %v", path, err)
+		}
+		if len(raw) == 0 {
+			return nil
+		}
+		if raw[len(raw)-1] != '\n' {
+			t.Fatalf("%s missing trailing newline: %q", path, string(raw))
+		}
+		return strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	}
+
+	// Full set (no --shard): creates missing parent directories, deduplicates, omits empty Below, sorts.
+	allOut := filepath.Join(tmp, "nested", "all-commits.txt")
+	code, out, errOut := invoke("commits", "--questions", neededPath, "--out", allOut)
+	if code != 0 || errOut != "" {
+		t.Fatalf("commits(all) code=%d stderr=%q stdout=%q", code, errOut, out)
+	}
+	wantAll := []string{pairTo0, head0, prot1, pairTo1, base2, prot2, pairFrom1, prot0, base1, below0, pairFrom0, head2, head1, base0}
+	if got := readLines(t, allOut); !slices.Equal(got, wantAll) {
+		t.Errorf("commits(all) lines = %v, want %v", got, wantAll)
+	}
+	if wantStdout := fmt.Sprintf("Wrote %d commits for acme/app (shard all)\n", len(wantAll)); out != wantStdout {
+		t.Errorf("commits(all) stdout = %q, want %q", out, wantStdout)
+	}
+	if hex40.MatchString(out) {
+		t.Errorf("commits(all) stdout leaked a 40-hex SHA: %q", out)
+	}
+
+	// --shard 0/2 selects base indices 0 and 2.
+	shard0Out := filepath.Join(tmp, "shard0.txt")
+	code, out, errOut = invoke("commits", "--questions", neededPath, "--out", shard0Out, "--shard", "0/2")
+	if code != 0 || errOut != "" {
+		t.Fatalf("commits(0/2) code=%d stderr=%q stdout=%q", code, errOut, out)
+	}
+	wantShard0 := []string{pairTo0, head0, base2, prot2, prot0, below0, pairFrom0, head2, base0}
+	if got := readLines(t, shard0Out); !slices.Equal(got, wantShard0) {
+		t.Errorf("commits(0/2) lines = %v, want %v", got, wantShard0)
+	}
+	if wantStdout := fmt.Sprintf("Wrote %d commits for acme/app (shard 0/2)\n", len(wantShard0)); out != wantStdout {
+		t.Errorf("commits(0/2) stdout = %q, want %q", out, wantStdout)
+	}
+	if hex40.MatchString(out) {
+		t.Errorf("commits(0/2) stdout leaked a 40-hex SHA: %q", out)
+	}
+
+	// --shard 1/2 selects base index 1.
+	shard1Out := filepath.Join(tmp, "shard1.txt")
+	code, out, errOut = invoke("commits", "--questions", neededPath, "--out", shard1Out, "--shard", "1/2")
+	if code != 0 || errOut != "" {
+		t.Fatalf("commits(1/2) code=%d stderr=%q stdout=%q", code, errOut, out)
+	}
+	wantShard1 := []string{prot1, pairTo1, pairFrom1, base1, head1, base0}
+	if got := readLines(t, shard1Out); !slices.Equal(got, wantShard1) {
+		t.Errorf("commits(1/2) lines = %v, want %v", got, wantShard1)
+	}
+	if wantStdout := fmt.Sprintf("Wrote %d commits for acme/app (shard 1/2)\n", len(wantShard1)); out != wantStdout {
+		t.Errorf("commits(1/2) stdout = %q, want %q", out, wantStdout)
+	}
+	if hex40.MatchString(out) {
+		t.Errorf("commits(1/2) stdout leaked a 40-hex SHA: %q", out)
+	}
+
+	// Empty shard (index 3 of 4 when only 3 bases exist) writes an empty file.
+	emptyOut := filepath.Join(tmp, "empty.txt")
+	code, out, errOut = invoke("commits", "--questions", neededPath, "--out", emptyOut, "--shard", "3/4")
+	if code != 0 || errOut != "" {
+		t.Fatalf("commits(3/4) code=%d stderr=%q stdout=%q", code, errOut, out)
+	}
+	if got := readLines(t, emptyOut); len(got) != 0 {
+		t.Errorf("commits(3/4) lines = %v, want empty", got)
+	}
+	if wantStdout := "Wrote 0 commits for acme/app (shard 3/4)\n"; out != wantStdout {
+		t.Errorf("commits(3/4) stdout = %q, want %q", out, wantStdout)
+	}
+
+	// Flag errors and -h.
+	if code, _, errOut := invoke("commits", "--questions", neededPath); code != 1 || !strings.Contains(errOut, "--questions and --out") {
+		t.Errorf("commits missing --out: code=%d stderr=%q", code, errOut)
+	}
+	if code, _, errOut := invoke("commits", "--out", allOut); code != 1 || !strings.Contains(errOut, "--questions and --out") {
+		t.Errorf("commits missing --questions: code=%d stderr=%q", code, errOut)
+	}
+	if code, _, errOut := invoke("commits", "--questions", neededPath, "--out", allOut, "--shard", "2/2"); code != 1 || !strings.Contains(errOut, "parse --shard") {
+		t.Errorf("commits bad --shard: code=%d stderr=%q", code, errOut)
+	}
+	const secret = "s3cr3t-commits-flag-value"
+	if code, out, errOut := invoke("commits", "---bad="+secret); code != 1 || strings.Contains(out, secret) || strings.Contains(errOut, secret) {
+		t.Errorf("commits bad flag leaked secret or wrong exit: code=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+	if code, out, errOut := invoke("commits", "-h"); code != 0 || errOut != "" || !strings.Contains(out, "Usage: merge-window-replay commits") {
+		t.Errorf("commits -h: code=%d stdout=%q stderr=%q", code, out, errOut)
+	}
 }

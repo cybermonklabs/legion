@@ -7,6 +7,7 @@
 //	         [--reserve 0.4] [--gh-owners-dir <dir>] [--concurrency 8] [--dispatch-concurrency 2]
 //	         [--dispatch-pace 250ms] [--read-timeout 2m] [--cache <dir>]
 //	collect  --record <file> --database <url> --out <needed.json.gz>
+//	commits  --questions <needed.json.gz> --out <file> [--shard i/n]
 //	answer   [--repo <owner/name>] (--git <clone> | --origin <url>) --questions <needed.json.gz>
 //	         --out <answers.json.gz> [--shard i/n] [--parallel GOMAXPROCS] [--requests 4]
 //	fold     --record <file> --answers <file>... --out <file>
@@ -64,6 +65,7 @@ const usageText = `Usage: merge-window-replay <subcommand> [flags]
 Subcommands:
   record   --repo <owner/name> --from <RFC3339> --to <RFC3339> --out <file.json.gz> [--reserve 0.4] [--gh-owners-dir <dir>] [--concurrency 8] [--dispatch-concurrency 2] [--dispatch-pace 250ms] [--read-timeout 2m] [--cache <dir>]
   collect  --record <file> --database <url> --out <needed.json.gz>
+  commits  --questions <needed.json.gz> --out <file> [--shard i/n]
   answer   [--repo <owner/name>] (--git <clone> | --origin <url>) --questions <needed.json.gz> --out <answers.json.gz> [--shard i/n] [--parallel GOMAXPROCS] [--requests 4]
   fold     --record <file> --answers <file>... --out <file>
   replay   --record <file> --database <url> [--report <file>] [--window <from>/<to>]
@@ -80,10 +82,13 @@ var buildCommit = func() string {
 }
 
 func main() {
-	slog.SetDefault(slog.New(logging.NewCloudHandler(os.Stderr)))
+	// Discard slog.Default() so libraries that log through the default logger (such as
+	// conflicts.NewHandler) never write commits, paths, or error text to stdout or stderr.
+	slog.SetDefault(slog.New(slog.DiscardHandler))
+	log := slog.New(logging.NewCloudHandler(os.Stderr))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr, slog.Default()))
+	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr, log))
 }
 
 // run executes one CLI invocation and returns the process exit status (0 or 1).
@@ -106,6 +111,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, log *slog
 		err = runRecord(ctx, rest, stdout, log)
 	case "collect":
 		err = runCollect(ctx, rest, stdout, log)
+	case "commits":
+		err = runCommits(ctx, rest, stdout)
 	case "answer":
 		err = runAnswer(ctx, rest, stdout, log)
 	case "fold":
@@ -352,6 +359,69 @@ func runCollect(ctx context.Context, args []string, stdout io.Writer, log *slog.
 	return nil
 }
 
+func runCommits(ctx context.Context, args []string, stdout io.Writer) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("commits", flag.ContinueOnError)
+	var questionsPath, outPath, shardRaw string
+	fs.StringVar(&questionsPath, "questions", "", "input needed-questions path (required)")
+	fs.StringVar(&outPath, "out", "", "output commit list path (required)")
+	fs.StringVar(&shardRaw, "shard", "", "shard slice i/n (0 <= i < n)")
+	if err := parseFlags(fs, args, stdout); err != nil {
+		return err
+	}
+	if questionsPath == "" || outPath == "" {
+		return errors.New("commits requires --questions and --out")
+	}
+	shard, err := replay.ParseShard(shardRaw)
+	if err != nil {
+		return fmt.Errorf("parse --shard: %w", err)
+	}
+
+	needed, err := replay.ReadNeeded(questionsPath)
+	if err != nil {
+		return err
+	}
+
+	seen := map[string]struct{}{}
+	for i, b := range needed.Bases {
+		if !shard.Includes(i) {
+			continue
+		}
+		seen[b.Base] = struct{}{}
+		for _, q := range b.Questions {
+			if q.Below != "" {
+				seen[q.Below] = struct{}{}
+			}
+			seen[q.Head] = struct{}{}
+			seen[q.Protected] = struct{}{}
+		}
+		for _, p := range b.Pairs {
+			seen[p.From] = struct{}{}
+			seen[p.To] = struct{}{}
+		}
+	}
+	commits := slices.Sorted(maps.Keys(seen))
+
+	var buf strings.Builder
+	buf.Grow(len(commits) * 41)
+	for _, c := range commits {
+		buf.WriteString(c)
+		buf.WriteByte('\n')
+	}
+	if err := writeFileAtomic(outPath, []byte(buf.String())); err != nil {
+		return fmt.Errorf("write commits %s: %w", outPath, err)
+	}
+
+	shardLabel := shard.String()
+	if shardLabel == "" {
+		shardLabel = "all"
+	}
+	_, _ = fmt.Fprintf(stdout, "Wrote %d commits for %s (shard %s)\n", len(commits), needed.Repo, shardLabel)
+	return nil
+}
+
 func runAnswer(ctx context.Context, args []string, stdout io.Writer, log *slog.Logger) error {
 	fs := flag.NewFlagSet("answer", flag.ContinueOnError)
 	var repo, gitDir, origin, questionsPath, shardRaw, outPath string
@@ -396,6 +466,10 @@ func runAnswer(ctx context.Context, args []string, stdout io.Writer, log *slog.L
 	if commit == "" {
 		return errors.New(`this binary names no build commit; build from a checkout with no change or stamp one with -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=<40-hex commit>"`)
 	}
+
+	prevDefault := slog.Default()
+	slog.SetDefault(slog.New(slog.DiscardHandler))
+	defer slog.SetDefault(prevDefault)
 
 	answers, err := replay.AnswerNeeded(ctx, needed, replay.AnswerOptions{
 		Commit:   commit,
@@ -619,6 +693,34 @@ func ensureParentDir(path string) error {
 		return nil
 	}
 	return os.MkdirAll(dir, 0o755)
+}
+
+func writeFileAtomic(path string, data []byte) (retErr error) {
+	if err := ensureParentDir(path); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".merge-window-replay-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer func() {
+		if retErr != nil {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
 }
 
 var lastDBStamp atomic.Int64

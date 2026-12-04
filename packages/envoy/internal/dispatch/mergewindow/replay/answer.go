@@ -203,7 +203,8 @@ type AnswerOptions struct {
 // lacks) are kept as given. Its own logs (opt.Log) record counts and elapsed times only, never a
 // commit, path or question; the conflict worker it runs logs as it does in Dispatch, through
 // slog.Default(), which names the base and the commits of each question or pair it could not
-// answer.
+// answer, so callers that must not write commits to logs (such as cmd/merge-window-replay)
+// discard slog.Default().
 func AnswerNeeded(ctx context.Context, needed *Needed, opt AnswerOptions) (*Answers, error) {
 	if err := needed.Validate(); err != nil {
 		return nil, err
