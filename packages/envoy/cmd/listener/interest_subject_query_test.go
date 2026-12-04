@@ -142,7 +142,7 @@ func TestTheInterestsQueryForASubjectEqualsTheMatchOverAllInterests(t *testing.T
 				}
 			}
 			item.Topics = topics
-			row := listenerwire.InterestRow{Interest: item}
+			row := listenerwire.InterestRow{Interest: item.Wire()}
 			if item.SessionID == ownSession {
 				row.LastSeen = entry.UpdatedAt
 			}

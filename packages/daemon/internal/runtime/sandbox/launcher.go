@@ -694,8 +694,10 @@ func (d *launchers) earlierRestoreReport(s *launcherSession, report shimwire.Lau
 // launcher reported it on the connection of the role whose process it was
 // (shimwire.LauncherMemoryKill). The launcher sends it unasked, and only on a connection whose
 // acknowledgement carried guard settings (a gVisor pod's launcher) or KernelKills (a microVM
-// pod's), which is a daemon that knows the frame and its cause. The report goes on whole, its
-// cause included, which chooses the note the role is told (workflow's memoryGuardKill).
+// pod's), which is a daemon that knows the frame and its cause, and a report of the role's own
+// agent the guard ended (shimwire.MemoryKillCauseGuardAgent) only where it carried AgentKills too.
+// The report goes on whole, its cause included, which chooses the note the role is told (workflow's
+// memoryGuardKill); no cause the frame's own rule takes is filtered here.
 //
 // The issue, the role and the pod the kill is credited to are the session's own, as the hello's
 // authentication bound them (launcherCredential), and never anything the frame says: a launcher
