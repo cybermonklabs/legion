@@ -265,11 +265,10 @@ type IdleDecision struct {
 
 // TurnsOnKeptVolume is whether a decision UnownedPodRelease made with pods.IdleView.KeptVolume
 // false is one the kept volume changes, so the daemon asks the runtime whether the issue's Sandbox
-// keeps one and decides again (internal/daemon's releaseUnownedPod): a release that reads the disk
-// it deletes (Read), and a pod held because the read of that disk failed
-// (IdleHoldUnownedWorkspaceUnread). A kept volume the issue's next pod mounts is not deleted, so
-// the release owes it no read and a failed read holds nothing (noRoleDiskHold). No other decision
-// turns on it.
+// keeps one and decides again: a release that reads the disk it deletes (Read), and a pod held
+// because the read of that disk failed (IdleHoldUnownedWorkspaceUnread). A kept volume the
+// issue's next pod mounts is not deleted, so the release owes it no read and a failed read holds
+// nothing (NoRoleDiskHold). No other decision turns on it.
 func (d IdleDecision) TurnsOnKeptVolume() bool {
 	return d.Read || d.Hold == IdleHoldUnownedWorkspaceUnread
 }
@@ -518,7 +517,7 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 //     that work, and its claim then stopped, or the pod's launcher read it. The pod is kept as the
 //     release of a pod no claim owns keeps such a pod (IdleHoldUnownedUnpushedWork), and so is a
 //     pod whose launcher could not read its disk while that decline stands
-//     (IdleHoldUnownedWorkspaceUnread, noRoleDiskHold).
+//     (IdleHoldUnownedWorkspaceUnread, NoRoleDiskHold).
 //
 // A close deletes a disk, so it reads that disk first, as the idle release does. With a live claim
 // the decision names the live roles, and the daemon queues the workspace check alone
@@ -555,14 +554,14 @@ func LeftPodClose(view pods.IdleView, now time.Time, idle time.Duration) IdleDec
 		}
 		return decision
 	}
-	if hold := noRoleDiskHold(view, now); hold != IdleHoldNone {
+	if hold := NoRoleDiskHold(view, now); hold != IdleHoldNone {
 		return IdleDecision{Hold: hold}
 	}
 	decision.Read = true
 	return decision
 }
 
-// noRoleDiskHold is the hold the decline on record puts on a pod in which no role process runs,
+// NoRoleDiskHold is the hold the decline on record puts on a pod in which no role process runs,
 // and IdleHoldNone where it puts none: the release of a pod no claim owns and the close of a left
 // pod with no live claim read it before they ask the pod's launcher for a read of their own. A
 // decline that says this pod's disk holds work keeps the pod (pods.IdleDecline.HoldsUnpushedWork,
@@ -573,7 +572,7 @@ func LeftPodClose(view pods.IdleView, now time.Time, idle time.Duration) IdleDec
 // unless the issue's Sandbox keeps a volume the issue's next pod mounts (pods.IdleView.KeptVolume),
 // which only the release of a pod no claim owns keeps and reads: a close deletes the Sandbox with
 // any volume it holds, and its view never carries it.
-func noRoleDiskHold(view pods.IdleView, now time.Time) IdleHold {
+func NoRoleDiskHold(view pods.IdleView, now time.Time) IdleHold {
 	if view.Declined.HoldsUnpushedWork(view) {
 		return IdleHoldUnownedUnpushedWork
 	}
@@ -759,7 +758,7 @@ func leftUnderRunningTree(view pods.IdleView) bool {
 //     the release then reads the disk again before it deletes it (Read);
 //
 //   - where the release deletes the disk, no decline whose read failed stands
-//     (IdleHoldUnownedWorkspaceUnread, noRoleDiskHold): the pod's launcher could not read the disk,
+//     (IdleHoldUnownedWorkspaceUnread, NoRoleDiskHold): the pod's launcher could not read the disk,
 //     so nothing shows it clean, and it is asked again only after a start, another pod or
 //     pods.DeclineUnreadRetry;
 //
@@ -818,7 +817,7 @@ func UnownedPodRelease(view pods.IdleView, now time.Time, idle time.Duration, sa
 	if since, ok := view.QuietSince(); !ok || now.Sub(since) < idle {
 		return IdleDecision{Hold: IdleHoldUnownedNotIdle}
 	}
-	if hold := noRoleDiskHold(view, now); hold != IdleHoldNone {
+	if hold := NoRoleDiskHold(view, now); hold != IdleHoldNone {
 		return IdleDecision{Hold: hold}
 	}
 	if view.Paused {
