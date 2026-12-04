@@ -2267,7 +2267,8 @@ describe("A long body parsed in the worker", () => {
     );
   }
 
-  // Step the page's zero-delay tasks, including paint batches.
+  // With the engine warm, stored trees supply the parse answer synchronously, so stepping page
+  // timers alone advances their paint.
   function stepPageTasks() {
     const tasks = new Map<number, () => void>();
     let nextId = -1;

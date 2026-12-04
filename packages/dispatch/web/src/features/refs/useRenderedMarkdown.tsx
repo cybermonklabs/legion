@@ -691,7 +691,7 @@ export function useRenderedMarkdown(
      *  element marked pending through a paint of an older one. */
     const owed = (): boolean => render !== renders.current;
 
-    function setAnchors(anchors = portalAnchors(element, decorate, references, host)): void {
+    function setAnchors(anchors: PortalAnchors): void {
       setReferenceAnchors(anchors.references);
       setPictureAnchors(anchors.pictures);
     }
@@ -699,7 +699,7 @@ export function useRenderedMarkdown(
     function showSource(): void {
       element.replaceChildren(document.createTextNode(markdown));
       setAskHosts(NO_ASK_HOSTS);
-      setAnchors();
+      setAnchors(portalAnchors(element, decorate, references, host));
     }
 
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
@@ -714,7 +714,7 @@ export function useRenderedMarkdown(
         releaseTheirPlace = undefined;
         release?.();
       };
-      const settlePending = (): void => {
+      const settlePending = (): boolean => {
         if (releaseTheirPlace !== undefined) {
           // The keeper's mutation callback must see the last batch before we disconnect it.
           queueMicrotask(releasePlace);
@@ -722,6 +722,7 @@ export function useRenderedMarkdown(
         const pending = owed();
         if (runner !== undefined) wasPending.current = pending;
         setIsPending(pending);
+        return pending;
       };
       const notifyRendered = (): void => {
         if (replacesPending) {
@@ -749,7 +750,7 @@ export function useRenderedMarkdown(
           prepared?.asks ??
             (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument))
         );
-        setAnchors(prepared);
+        setAnchors(prepared ?? portalAnchors(element, decorate, references, host));
         drawing.current = drawMermaidDiagrams(
           element,
           parsed,
@@ -843,9 +844,7 @@ export function useRenderedMarkdown(
           releasePlace();
         } finally {
           if (failed && preservingPaint.current === runner) {
-            const pending = owed();
-            wasPending.current = pending;
-            setIsPending(pending);
+            const pending = settlePending();
             if (reconciling) {
               // There is no rollback for a preserving paint. Detach the partial body whole so
               // React can unmount its portals, and do not borrow it for the next reconciliation.
