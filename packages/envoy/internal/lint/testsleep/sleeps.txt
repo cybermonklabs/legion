@@ -36,7 +36,6 @@ internal/dispatch/api/projection_store_test.go 1
 internal/dispatch/api/search_items_test.go 1
 internal/dispatch/api/search_meaning_bound_test.go 1
 internal/dispatch/api/store_writer_lock_steps_test.go 1
-internal/dispatch/architecture/importer_test.go 2
 internal/dispatch/cireconcile/verify_test.go 1
 internal/dispatch/delivery/github_prs_test.go 2
 internal/dispatch/delivery/github_runs_test.go 2
@@ -99,6 +98,7 @@ internal/dispatch/docs/xid_window_test.go 2
 internal/dispatch/embedqueue/pace_claim_test.go 1
 internal/dispatch/events/horizon_test.go 1
 internal/dispatch/githubapp/limit_record_context_test.go 2
+internal/dispatch/graphcensus/priority_members_test.go 1
 internal/dispatch/horizontest/horizontest.go 1
 internal/dispatch/legion/crowded_test.go 1
 internal/dispatch/legion/hold_takeover_test.go 6
@@ -124,4 +124,4 @@ internal/dispatch/store/storetest/past_end_test.go 1
 internal/dispatch/store/storetest/storetest.go 2
 internal/dispatch/store/storetest/traced.go 2
 internal/dispatch/store/storetest/xidwindow_measure.go 1
-internal/dispatch/store/storetest/xidwindow_tracepages_linux_test.go 3
+internal/dispatch/store/storetest/xidwindow_tracepages_linux_test.go 1
