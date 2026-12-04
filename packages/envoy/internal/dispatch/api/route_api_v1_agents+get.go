@@ -10,7 +10,8 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/agents",
 	Auth:    authAny,
-	Description: "Live sessions with roles, capabilities, open asks, and last activity, from Dispatch's copy of the Envoy listener's session list, at most 5 s old." +
+	Description: fmt.Sprintf("Live sessions with roles, capabilities, open asks, and last activity, from Dispatch's copy of the Envoy listener's session list, at most %d s old.",
+		routeRosterTTL/time.Second) +
 		" The response includes live and unresponsive Envoy sessions. Each row has session_id, title, dir, " +
 		"machine_id, roles, capabilities, and last_seen. Rows sort by latest heartbeat first, then by " +
 		fmt.Sprintf("session_id. Dispatch uses its shared copy of the listener's list, which is at most %d seconds old. If "+

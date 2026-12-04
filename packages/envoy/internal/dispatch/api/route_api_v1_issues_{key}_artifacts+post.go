@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -43,14 +44,7 @@ var _ = declareRoute(routeDecl{
 		"An ask block must have one or more paragraphs followed by at most one final bullet list. A new "+
 		"version checks the asks it creates or changes. An invalid ask block gives 400 INVALID_ASK_BLOCK. A "+
 		"check block that breaks a ci_check rule gives 400 INVALID_CI_CHECK.\n\n"+
-		"An upload gives 413 CAP_EXCEEDED above %d MiB for Markdown or 25 MiB for a file. It also refuses more "+
-		"than 65,536 weighted Markdown elements and reports the line that exceeds the bound. A replacement "+
-		"above the stored Markdown byte or element limit is refused if it also grows that measure. Formatting "+
-		"above 1,048,576 items in one update gives 413 CAP_EXCEEDED and names the item count.\n\n"+
-		"ygo can decode up to 1,048,576 items in an update. A live document retains items deleted by prior "+
-		"versions, so repeated uploads can reach the limit even with small text. When the replacement would "+
-		"exceed it and no process may hold its room, Dispatch replaces the stored history with a single "+
-		"update. It keeps saved versions, block IDs, anchors and margin records.\n\n"+
+		"%s"+
 		"If a process may hold an open room, Dispatch instead gives 413 CAP_EXCEEDED and gives the cause and "+
 		"next step. Close the document in all browsers and wait two minutes if a room is open. Wait two "+
 		"minutes if a live process did not answer or could not be asked. Wait for deployment to finish if "+
@@ -64,7 +58,7 @@ var _ = declareRoute(routeDecl{
 		"or committed without returning its answer, the key decides the response regardless of issue status. "+
 		"A successful upload replay still answers 201 after the issue closes. A malformed Idempotency-Key "+
 		"gives 400 KEY_INVALID first.",
-		maxNewArtifactKeyBytes, pmdoc.MaxDocumentBytes>>20,
+		maxNewArtifactKeyBytes, artifactUploadLimitsDescription,
 	),
 	Handler:    (*server).uploadArtifact,
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/artifacts"),
@@ -74,3 +68,15 @@ var _ = declareRoute(routeDecl{
 		Request: jsonArtifactUpload{}, Multipart: true, Advice: writeAdvice{},
 	},
 })
+
+var artifactUploadLimitsDescription = routeDescriptionNumbers.Sprintf(
+	"An upload gives 413 CAP_EXCEEDED above %d MiB for Markdown or %d MiB for a file. It also refuses more "+
+		"than %d weighted Markdown elements and reports the line that exceeds the bound. A replacement "+
+		"above the stored Markdown byte or element limit is refused if it also grows that measure. Formatting "+
+		"above %[4]d items in one update gives 413 CAP_EXCEEDED and names the item count.\n\n"+
+		"ygo can decode up to %[4]d items in an update. A live document retains items deleted by prior "+
+		"versions, so repeated uploads can reach the limit even with small text. When the replacement would "+
+		"exceed it and no process may hold its room, Dispatch replaces the stored history with a single "+
+		"update. It keeps saved versions, block IDs, anchors and margin records.\n\n",
+	pmdoc.MaxDocumentBytes>>20, maxArtifactBlobSize>>20, pmdoc.MaxDocumentElements, docs.MaxUpdateItems(),
+)

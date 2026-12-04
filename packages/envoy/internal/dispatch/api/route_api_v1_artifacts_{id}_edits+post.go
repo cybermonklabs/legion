@@ -20,11 +20,12 @@ var _ = declareRoute(routeDecl{
 		"concurrent browser deletion removes the edit before Dispatch renders the version, the whole batch " +
 		"returns 409 EDIT_LOST_TO_CONCURRENT_CHANGE and writes nothing. If Dispatch detects the loss after " +
 		"commit when it publishes the edit, the batch returns 200 with the lost operation indexes in " +
-		"lost_ops. Dispatch refuses a batch if its combined insert and replacement Markdown exceeds 65,536 " +
-		fmt.Sprintf("weighted elements. It refuses an edit if the Markdown that GET .../text returns would exceed %d MiB ",
-			pmdoc.MaxDocumentBytes>>20) +
+		routeDescriptionNumbers.Sprintf("lost_ops. Dispatch refuses a batch if its combined insert and replacement Markdown exceeds %d weighted elements. ",
+			pmdoc.MaxDocumentElements) +
+		fmt.Sprintf("It refuses an edit if the Markdown that GET .../text returns would exceed %d MiB ", pmdoc.MaxDocumentBytes>>20) +
 		"and be longer than before. It also refuses an increase in rendered Markdown weight if the result " +
-		"exceeds 65,536 weighted elements. A live state that ygo cannot decode as one update is refused. Each " +
+		routeDescriptionNumbers.Sprintf("exceeds %d weighted elements. A live state that ygo cannot decode as one update is refused. Each ",
+			pmdoc.MaxDocumentElements) +
 		"refusal returns 413 CAP_EXCEEDED, puts the reason in error and writes nothing.",
 	Handler:    (*server).editArtifact,
 	Successor:  successorIs(http.MethodPost, "/artifacts/{id}/edits"),

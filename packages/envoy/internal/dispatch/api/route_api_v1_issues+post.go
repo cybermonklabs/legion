@@ -26,7 +26,7 @@ var _ = declareRoute(routeDecl{
 		"document is empty. repo sets the issue’s own repository, independent of the project’s default. A "+
 		"repo value that is not owner/name returns 400 INVALID_ISSUE. POST /api/v2/issues uses the same "+
 		"due_date rules. An invalid due_date returns 400 DUE_DATE_INPUT without creating an issue. parent can "+
-		"name an issue in another project. A missing parent returns 400 PARENT_INPUT. A chain more than 32 "+
+		"name an issue in another project. A missing parent returns 400 PARENT_INPUT. A chain more than %d "+
 		"links deep returns 409 PARENT_INPUT. The check counts links across projects. A project-scoped "+
 		"credential gets the same 400 PARENT_INPUT for a parent in a private project it does not name as for "+
 		"a missing parent. A parent in another project does not pass down its repository, components, "+
@@ -41,14 +41,15 @@ var _ = declareRoute(routeDecl{
 		"import skips the duplicate check. A missing project on an import returns project is required when "+
 		"external is set and writes nothing. A forced create records the candidates it bypassed in "+
 		"forced.past on issue.created. An ask block must contain one or more paragraphs, optionally followed "+
-		"by one bullet list. An invalid ask block returns 400 INVALID_ASK_BLOCK. Markdown above 65,536 "+
+		"by one bullet list. An invalid ask block returns 400 INVALID_ASK_BLOCK. Markdown above %[4]s "+
 		"weighted elements returns 413 CAP_EXCEEDED with the line where it exceeds the limit. The stored "+
-		"Markdown must fit within %d MiB and 65,536 weighted elements. If it does not, the route returns 413 "+
+		"Markdown must fit within %[5]d MiB and %[4]s weighted elements. If it does not, the route returns 413 "+
 		"CAP_EXCEEDED. A check block that does not satisfy its ci_check rules returns 400 INVALID_CI_CHECK. "+
 		"With the parent status rule on, creation under a parent and closing that parent both lock the parent "+
 		"row. The operation that reaches the row second is refused. No server setting selects the project for "+
 		"an import.",
-		contracts.IssueTitleMax, contracts.MaxIssueAdvances, pmdoc.MaxDocumentBytes>>20,
+		contracts.IssueTitleMax, contracts.MaxIssueAdvances, parentDepthCap,
+		routeDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements), pmdoc.MaxDocumentBytes>>20,
 	),
 	Handler:   (*server).createIssue,
 	Successor: successorIs(http.MethodPost, "/issues"),

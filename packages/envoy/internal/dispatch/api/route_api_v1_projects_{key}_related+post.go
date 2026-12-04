@@ -12,13 +12,13 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/projects/{key}/related",
 	Auth:    authAny,
-	Description: fmt.Sprintf("The GET form of this route with its fields in a JSON body {title, text, exclude_issue, exclude_issues, keywords_only}, exclude_issues a list of issue keys: the related-item check over a title and a text as long as an issue's spec (the body's 1 MiB bound; a title over %d characters is 400 CAP_EXCEEDED), writing nothing and waiting at most 5 seconds. The two forms do not answer alike. This one is the check an agent runs to ask a question, so it answers other_projects beside related: at most 2 answered question asks of other projects, each with its ask state, its answer and the project it stands in (owner.project), ranked by meaning alone and offered with no claim that they answer the question. The GET form answers none."+
+	Description: fmt.Sprintf("The GET form of this route with its fields in a JSON body {title, text, exclude_issue, exclude_issues, keywords_only}, exclude_issues a list of issue keys: the related-item check over a title and a text as long as an issue's spec (the body's %[1]d MiB bound; a title over %[2]d characters is 400 CAP_EXCEEDED), writing nothing and waiting at most 5 seconds. The two forms do not answer alike. This one is the check an agent runs to ask a question, so it answers other_projects beside related: at most 2 answered question asks of other projects, each with its ask state, its answer and the project it stands in (owner.project), ranked by meaning alone and offered with no claim that they answer the question. The GET form answers none."+
 		" POST reads {title, text, exclude_issue, exclude_issues, keywords_only} from a JSON body. The title "+
-		"limit is 1,000 UTF-16 code units. text can use the remaining space in the 1 MiB JSON body. An "+
+		"limit is %[3]s UTF-16 code units. text can use the remaining space in the %[1]d MiB JSON body. An "+
 		"invalid project key returns 400 INVALID_PROJECT. An unknown project returns 404 PROJECT_NOT_FOUND. "+
 		"The v2 successor is POST /api/v2/projects/{key}/related-searches. It takes the same fields in its "+
 		"JSON body.",
-		contracts.IssueTitleMax,
+		maxJSONRequestBytes>>20, contracts.IssueTitleMax, routeDescriptionNumbers.Sprintf("%d", contracts.IssueTitleMax),
 	),
 	Handler:   (*server).postRelated,
 	Successor: successorIs(http.MethodPost, "/projects/{key}/related-searches"),

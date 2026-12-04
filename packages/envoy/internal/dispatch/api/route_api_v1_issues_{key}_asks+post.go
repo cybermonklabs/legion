@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 var _ = declareRoute(routeDecl{
@@ -12,7 +14,7 @@ var _ = declareRoute(routeDecl{
 		" A new ask can carry an anchor. Use {artifact, quote, occurrence?} for a new quote mark or " +
 		"{artifact, mark_id} for an existing browser mark. The server writes the ask ID and author on a quote " +
 		"mark. The marks are part of the live document, not its rendered Markdown. A quote mark that " +
-		"increases the total size of comment, suggestion and ask mark IDs and authors past 1 MiB returns 413 " +
+		"increases the total size of comment, suggestion and ask mark IDs and authors past " + docs.MaxAnchorSizeText() + " returns 413 " +
 		"CAP_EXCEEDED with the limit and both sizes.",
 	Handler:    (*server).createAsk,
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/asks"),

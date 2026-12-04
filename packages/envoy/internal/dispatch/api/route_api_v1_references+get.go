@@ -2,6 +2,9 @@ package api
 
 import (
 	"net/http"
+	"strconv"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var _ = declareRoute(routeDecl{
@@ -30,7 +33,7 @@ var _ = declareRoute(routeDecl{
 		"removed_version and returns no edges. An invalid reference returns 400 INVALID_REFERENCE. A message " +
 		"block cannot have a version pin and returns the same error if it has one. An invalid since returns " +
 		"400 INVALID_SINCE. Dispatch returns 404 for a missing node, an unpinned block that does not exist " +
-		"now or a document block ID longer than 256 UTF-8 bytes. An absent or unindexed document version, a " +
+		"now or a document block ID longer than " + strconv.Itoa(text.MaxBlockIDBytes) + " UTF-8 bytes. An absent or unindexed document version, a " +
 		"revision past the current revision, or a pin that did not contain the block also returns 404. The " +
 		"error calls an ask block a part.",
 	Handler:   (*server).getReferences,

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"fmt"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -26,7 +25,7 @@ var _ = declareRoute(routeDecl{
 		"Supplied Markdown for a closed issue gives 409 ISSUE_CLOSED. Supplied Markdown is subject to a new " +
 		"document's Markdown byte and weighted element limits. If it exceeds them, Dispatch gives 413 " +
 		"CAP_EXCEEDED. " +
-		fmt.Sprintf("Dispatch allows at most %[1]d weighted elements in the supplied and stored Markdown. The stored Markdown can be at most %[2]d MiB. ",
+		routeDescriptionNumbers.Sprintf("Dispatch allows at most %d weighted elements in the supplied and stored Markdown. The stored Markdown can be at most %d MiB. ",
 			pmdoc.MaxDocumentElements, pmdoc.MaxDocumentBytes>>20) +
 		"An invalid ci_check gives 400 INVALID_CI_CHECK. The latest saved version is not " +
 		"subject to new-document size or element limits. From either source, more than " +

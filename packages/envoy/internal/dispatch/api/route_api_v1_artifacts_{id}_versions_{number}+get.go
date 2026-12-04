@@ -10,7 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/artifacts/{id}/versions/{number}",
 	Auth:    authAny,
-	Description: "One version of a document, a file or an image. A named or settled document version answers as JSON; a file or an image version answers its bytes under its own content type, with Content-Disposition: attachment naming the artifact's name, -v<number> before the extension for an older version (report-v2.pdf), and Cache-Control: private, max-age=31536000, immutable. With ?download=true every kind answers Content-Disposition: attachment with that name and Cache-Control: private, no-cache, and a document answers its Markdown as text/markdown, its name ending in .md when the stored name has no Markdown extension. {number} is a version from 1 to 2147483647 (the largest the store holds), and any other is 400 INVALID_VERSION. A version's author carries proven: true only when the credential of every write that author made to the version proved it. With ?blocks=true a document version's JSON carries that version's typed blocks, each under the id its opening line writes, with byte ranges into the markdown of the same answer: the version as this build renders it." +
+	Description: "One version of a document, a file or an image. A named or settled document version answers as JSON; a file or an image version answers its bytes under its own content type, with Content-Disposition: attachment naming the artifact's name, -v<number> before the extension for an older version (report-v2.pdf), and Cache-Control: " + versionCacheControl + ". With ?download=true every kind answers Content-Disposition: attachment with that name and Cache-Control: private, no-cache, and a document answers its Markdown as text/markdown, its name ending in .md when the stored name has no Markdown extension. {number} is a version from 1 to 2147483647 (the largest the store holds), and any other is 400 INVALID_VERSION. A version's author carries proven: true only when the credential of every write that author made to the version proved it. With ?blocks=true a document version's JSON carries that version's typed blocks, each under the id its opening line writes, with byte ranges into the markdown of the same answer: the version as this build renders it." +
 		"\n\n" +
 		"For a version stored in the bucket, a failed bucket read gives 502 FILE_STORE_UNAVAILABLE. With no " +
 		"configured bucket the v1 route gives 503 FILE_STORE_UNAVAILABLE.\n\n" +
@@ -18,8 +18,8 @@ var _ = declareRoute(routeDecl{
 		"older version, Dispatch adds -v<number> before the last extension, as in report-v2.pdf. If the name " +
 		"has no period after its first character, Dispatch adds the suffix at the end, as in Makefile-v1 or " +
 		".env-v1.\n\n" +
-		"For file or image bytes without ?download=true, Dispatch sends Cache-Control: private, " +
-		"max-age=31536000, immutable and the bytes' SHA-256 as ETag. The bytes of a version do not change and " +
+		"For file or image bytes without ?download=true, Dispatch sends Cache-Control: " + versionCacheControl +
+		" and the bytes' SHA-256 as ETag. The bytes of a version do not change and " +
 		"the route requires authentication. Document JSON and error responses carry no version cache header." +
 		"\n\n" +
 		"The web app's Download links use ?download=true. Only the exact value true selects a download. Every " +

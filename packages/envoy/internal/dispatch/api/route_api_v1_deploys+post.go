@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 )
 
@@ -12,7 +13,8 @@ var _ = declareRoute(routeDecl{
 		"\n\n" +
 		"Use dispatch deploy or send {repo, program, commit, deployed_at?, url?} directly to this route.\n\n" +
 		"Use owner/repo for repo. Dispatch converts it to lowercase and applies known repository renames.\n\n" +
-		"program must match ^[a-z0-9-]{1,64}$. commit must have 40 lowercase hexadecimal characters.\n\n" +
+		fmt.Sprintf("program must match %s. commit must have %d lowercase hexadecimal characters.\n\n",
+			deployProgram.String(), resultCommitHexLength) +
 		"If deployed_at is absent, Dispatch uses the server clock. A time more than five minutes ahead gives " +
 		"400 DEPLOY_INPUT.\n\n" +
 		"Dispatch gives 400 DEPLOY_COMMIT_UNKNOWN only when GitHub proves the repository lacks the commit. A " +

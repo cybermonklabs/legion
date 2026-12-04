@@ -389,14 +389,38 @@ var routeDescriptionNumbers = message.NewPrinter(language.English)
 
 // countInWords spells out a small count and pluralizes a regular unit.
 func countInWords(n int, unit string) string {
-	words := [...]string{"zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"}
 	if n != 1 {
 		unit += "s"
 	}
+	return countWord(n) + " " + unit
+}
+
+// countWord spells out a small count.
+func countWord(n int) string {
+	words := [...]string{"zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen"}
 	if n >= 0 && n < len(words) {
-		return words[n] + " " + unit
+		return words[n]
 	}
-	return strconv.Itoa(n) + " " + unit
+	return strconv.Itoa(n)
+}
+
+// intervalInWords omits "one" after "every" or "the last."
+func intervalInWords(n int, unit string) string {
+	if n == 1 {
+		return unit
+	}
+	return countInWords(n, unit)
+}
+
+func countAsFrequency(n int) string {
+	switch n {
+	case 1:
+		return "once"
+	case 2:
+		return "twice"
+	default:
+		return countInWords(n, "time")
+	}
 }
 
 // rowRegistry is the constructor of every routeRow a /api/v2 row file declares, in the order the

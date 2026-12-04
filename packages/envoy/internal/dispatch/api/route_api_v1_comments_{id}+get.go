@@ -2,8 +2,10 @@ package api
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 var _ = declareRoute(routeDecl{
@@ -13,7 +15,7 @@ var _ = declareRoute(routeDecl{
 	Description: "Read one comment with its thread." +
 		" A comment read or event has reply_block when the reply names a comment block or an ask part. " +
 		"Otherwise reply_block is null. Its fields include node, ref, block_id, text and removed. text is an " +
-		"excerpt limited to 480 characters. The excerpt ends before any reference that crosses the cut. If " +
+		"excerpt limited to " + strconv.Itoa(refs.BlockExcerptRunes) + " characters. The excerpt ends before any reference that crosses the cut. If " +
 		"the block is no longer in the current revision, removed is true and text is its last excerpt. " +
 		"reply_block includes the stored quote and occurrence if the reply quotes the block. If the answered " +
 		"post is deleted, new reads and events omit the quote and occurrence and set reply_block.deleted_at. " +

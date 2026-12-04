@@ -33,8 +33,8 @@ var _ = declareRoute(routeDecl{
 		"a former address. The options, dry run and authorization refusals still apply when " +
 		"DISPATCH_PARENT_STATUS_RULE is off. A conflicting entry’s status is the value the planned writes " +
 		"would leave. relation is parent or child. The error text names the visible conflicting issues and " +
-		"their statuses. The planner makes at most two attempts to lock the affected issues. If both find " +
-		"that the issues changed, it applies nothing.",
+		"their statuses. The planner makes at most " + countInWords(parentLockAttempts, "attempt") + " to lock the affected issues. " +
+		"If every attempt finds that the issues changed, it applies nothing.",
 	Handler:    (*server).changeIssueStatus,
 	Successor:  successorIs(http.MethodPatch, "/issues/{key}"),
 	WriteClass: scopeProject,

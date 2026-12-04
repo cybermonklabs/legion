@@ -1,9 +1,11 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 var _ = declareRoute(routeDecl{
@@ -11,7 +13,8 @@ var _ = declareRoute(routeDecl{
 	Pattern: "/api/v1/comments/{id}",
 	Auth:    authAny,
 	Description: "Edit a comment's body: its author alone (403 NOT_AUTHOR). A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing. The body it replaces is kept and GET /api/v1/comments/{id}/history reads it. The dashboard editor also sends blocks ([{id, from}], from in UTF-16 code units into the new body) and base_revision, the revision GET /api/v1/comments/{id}/blocks gave, so each block keeps its id; without them the ids follow the text. A comment of a closed issue is edited too, and a deleted one is 409 POST_DELETED." +
-		" An edit that increases a margin record past 256 KiB or the entire document margin past 1 MiB " +
+		fmt.Sprintf(" An edit that increases a margin record past %s or the entire document margin past %s ",
+			docs.MaxMarginRecordSizeText(), docs.MaxMarginSizeText()) +
 		"returns 413 CAP_EXCEEDED. If base_revision is stale or blocks is absent, block IDs follow the text " +
 		"instead. blocks without base_revision returns 400 INVALID_COMMENT. At the current revision, a " +
 		"nonexistent or repeated block ID, an offset outside body or an offset out of order returns the same " +

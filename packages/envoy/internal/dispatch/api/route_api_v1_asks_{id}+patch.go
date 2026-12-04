@@ -29,7 +29,8 @@ var _ = declareRoute(routeDecl{
 		"not preserve returns 400 ASK_BLOCK_TEXT naming the field. For example, an option label cannot " +
 		"contain a colon followed by a space. No edit is saved. Dispatch checks the submitted Markdown before " +
 		"and after parsing. The pre-parse check counts each backslash, asterisk, underscore, tilde, backtick, " +
-		"square bracket and less-than sign once. It counts each line feed twice. Text above the weighted " +
+		"square bracket and less-than sign " + countAsFrequency(pmdoc.PlainTextEscapeWeight()) +
+		". It counts each line feed " + countAsFrequency(pmdoc.PlainTextLineFeedWeight()) + ". Text above the weighted " +
 		"element limit returns 413 CAP_EXCEEDED. A block edit returns 413 CAP_EXCEEDED if it makes the stored " +
 		fmt.Sprintf("Markdown larger than before and larger than %d MiB, or heavier than before and heavier than %s ",
 			pmdoc.MaxDocumentBytes>>20, routeDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements)) +

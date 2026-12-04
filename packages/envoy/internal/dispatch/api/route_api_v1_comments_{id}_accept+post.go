@@ -1,7 +1,6 @@
 package api
 
 import (
-	"fmt"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -15,9 +14,9 @@ var _ = declareRoute(routeDecl{
 	Auth:    authAny,
 	Description: "Accept a suggestion, applying its replacement." +
 		" Accept applies the replacement of an anchored suggestion. An accept returns 413 CAP_EXCEEDED if it " +
-		fmt.Sprintf("makes the stored Markdown larger than before and larger than %d MiB, or heavier than before and ",
-			pmdoc.MaxDocumentBytes>>20) +
-		"heavier than 65,536 weighted elements. The suggestion stays open. If a concurrent browser deletion " +
+		routeDescriptionNumbers.Sprintf("makes the stored Markdown larger than before and larger than %d MiB, or heavier than before and "+
+			"heavier than %d weighted elements. The suggestion stays open. If a concurrent browser deletion ",
+			pmdoc.MaxDocumentBytes>>20, pmdoc.MaxDocumentElements) +
 		"removes the change before version rendering, the accept returns 409 EDIT_LOST_TO_CONCURRENT_CHANGE " +
 		"and leaves the suggestion open. If it removes the change after rendering but before the version " +
 		"reaches the room, the accept stands and returns 200 with lost: true.",
