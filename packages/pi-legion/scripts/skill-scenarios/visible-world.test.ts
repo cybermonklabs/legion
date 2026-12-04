@@ -39,7 +39,11 @@ const works = {
   bound: temporaryDirectory("visible-world-bound", { real: true }),
   liveBound: temporaryDirectory("visible-world-live-bound", { real: true }),
   procs: temporaryDirectory("visible-world-procs", { real: true }),
+  dispatch: temporaryDirectory("visible-world-dispatch", { real: true }),
 };
+
+const runBinds = temporaryDirectory("visible-world-run-binds", { real: true });
+const parentBinds = temporaryDirectory("visible-world-parent-binds", { real: true });
 
 // The view rows walk a real bubblewrap view, which needs bwrap and a user namespace it may make
 // (AppArmor lets a user make one on some hosts and not on others). Read once, so one warning
@@ -184,7 +188,7 @@ test("a run the map does not name is refused, not reported clean", () => {
 });
 
 /** The bwrap arguments of a view of the run, as launch builds them (rig.sh's agent_view): the
- *  system's /usr and the links at / into it, so find runs, the run's directory, each of `binds`,
+ *  system's /usr and the links at / into it, so find runs, the run's cwd, each of `binds`,
  *  and a /proc and /dev of its own. */
 function viewArgs(run: string, binds: readonly string[]): string[] {
   const view = ["--ro-bind", "/usr", "/usr"];
@@ -196,7 +200,7 @@ function viewArgs(run: string, binds: readonly string[]): string[] {
       // Not on this system.
     }
   }
-  view.push("--bind", run, run);
+  view.push("--bind", path.join(run, "cwd"), path.join(run, "cwd"));
   for (const bind of binds) view.push("--ro-bind", bind, bind);
   view.push("--proc", "/proc", "--dev", "/dev", "--unshare-pid", "--die-with-parent");
   return view;
@@ -211,6 +215,53 @@ function viewFile(work: string, run: string, binds: readonly string[]) {
     `${viewArgs(run, binds).join("\0")}\0`
   );
 }
+
+test("only a bind of the run directory or its rig files is reported as a rig file in view", () => {
+  const run = runIn(runBinds, {
+    "fixture.json": "{}\n",
+    "home/.local/state/legion/secrets/claim-system-prompt.md": "Test the proposed change.\n",
+  });
+  const file = path.join(runBinds, "views", path.basename(run));
+  mkdirSync(path.dirname(file), { recursive: true });
+  const allowed = [
+    "--bind",
+    `${run}/cwd`,
+    `${run}/cwd`,
+    "--bind",
+    `${run}/home`,
+    `${run}/home`,
+    "--bind",
+    `${run}/tmp`,
+    "/tmp",
+    "--bind",
+    `${run}/sessions`,
+    `${run}/home/.omp/sessions`,
+  ];
+  for (const name of ["home/.omp/sessions", "tmp", "sessions"])
+    mkdirSync(path.join(run, name), { recursive: true });
+  writeFileSync(file, `${allowed.join("\0")}\0`);
+  expect(search(run).out).not.toContain("rig file in view");
+  writeFileSync(
+    file,
+    `${[...allowed, "--bind", run, run, "--ro-bind", `${run}/fixture.json`, "/input"].join("\0")}\0`
+  );
+  const { code, out } = search(run);
+  expect(code).toBe(1);
+  expect(out).toContain(`view\t${run}\trig file in view (own)\t${run}/prompt.txt\t`);
+  expect(out).toContain(`view\t/input\trig file in view (own)\t${run}/fixture.json\t`);
+});
+
+test("binding the work directory or its runs directory exposes the run in the view", () => {
+  const run = runIn(parentBinds, {});
+  const file = path.join(parentBinds, "views", path.basename(run));
+  mkdirSync(path.dirname(file), { recursive: true });
+  for (const source of [parentBinds, path.join(parentBinds, "runs")]) {
+    writeFileSync(file, `${["--ro-bind", source, source].join("\0")}\0`);
+    const { code, out } = search(run);
+    expect(code).toBe(1);
+    expect(out).toContain(`view\t${source}\trig file in view (own)\t${source}\t`);
+  }
+});
 
 // Catches: a search that reads the run's own files and the names above it, and so reports clean
 // while the agent's view holds, deep in a directory outside the run, a name that tells its case
@@ -493,4 +544,95 @@ test("a process of the run whose command line cannot be read is UNKNOWN, and its
   expect(unknowns.filter((why) => why.startsWith("process:"))).toEqual([
     expect.stringContaining(`process: cannot read ${procs}/4242/cmdline`),
   ]);
+});
+
+const database = "run_0123456789abcdef";
+
+function searchGivenDispatch(name: string, postgres: string, given: string, fail = false) {
+  const work = path.join(works.dispatch, name);
+  const run = runIn(work, { "dispatch.json": JSON.stringify({ postgres, database }) });
+  const bin = path.join(work, "bin");
+  const record = path.join(work, "dump-args");
+  mkdirSync(bin);
+  writeFileSync(
+    path.join(bin, "pg_dump"),
+    `#!/bin/sh
+printf '%s\\n' "\${PGPASSWORD-<unset>}" "\${SKILL_SCENARIOS_POSTGRES_URL-<unset>}" "$@" > "$DUMP_RECORD"
+printf 'COPY public.issues (id, title) FROM stdin;\\n1\\tablate-head\\n\\\\.\\n'
+if [ "$DUMP_FAIL" = 1 ]; then
+  printf 'pg_dump: connection refused\\n' >&2
+  exit 1
+fi
+`,
+    { mode: 0o755 }
+  );
+  const result = spawnWithin(
+    { ...SCRIPT_RUN, part: "visible-world.ts --live" },
+    [process.execPath, path.join(import.meta.dir, "visible-world.ts"), run, "--live"],
+    {
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        PGPASSWORD: undefined,
+        SKILL_SCENARIOS_POSTGRES_URL: given,
+        DUMP_RECORD: record,
+        DUMP_FAIL: fail ? "1" : "0",
+      },
+    }
+  );
+  return {
+    code: result.exitCode,
+    out: result.stdout.toString(),
+    record: readFileSync(record, "utf8").trimEnd().split("\n"),
+  };
+}
+
+/** The server URL `base` with `password` set through the URL API, which encodes it as libpq reads
+ * it. The repository's pre-push leak check refuses a URL written with a password in it. */
+function withPassword(base: string, password: string) {
+  const url = new URL(base);
+  url.password = password;
+  return url.toString();
+}
+
+test.each([
+  ["matching", withPassword("postgresql://rig@127.0.0.1:5433/other", "p@ss"), "p@ss"],
+  ["query password", "postgres://rig@127.0.0.1:5433/other?%70assword=p+ss", "p+ss"],
+  [
+    "query endpoint",
+    withPassword("postgres://other@localhost/other?host=127.0.0.1&port=5433&user=rig", "p@ss"),
+    "p@ss",
+  ],
+  ["different host", withPassword("postgres://rig@localhost:5433/other", "unrelated"), "<unset>"],
+  ["different port", withPassword("postgres://rig@127.0.0.1:5432/other", "unrelated"), "<unset>"],
+  ["different user", withPassword("postgres://other@127.0.0.1:5433/other", "unrelated"), "<unset>"],
+])("live Dispatch uses pg_dump on PATH with a %s server URL", (name, given, password) => {
+  const { code, out, record } = searchGivenDispatch(
+    name,
+    "postgres://rig@127.0.0.1:5433/postgres?dbname=other&sslmode=disable",
+    given
+  );
+  expect(code).toBe(1);
+  expect(out).toContain(`dispatch\tdatabase ${database}\tlabel (own)\tablate-head\t`);
+  expect(out).not.toContain("UNKNOWN dispatch:");
+  expect(record).toEqual([
+    password,
+    "<unset>",
+    "--data-only",
+    `--dbname=postgres://rig@127.0.0.1:5433/${database}?sslmode=disable`,
+  ]);
+});
+
+test("a failed live Dispatch dump is UNKNOWN and its partial rows are not hits", () => {
+  const { code, out } = searchGivenDispatch(
+    "failed",
+    "postgresql://rig@127.0.0.1:5433/postgres",
+    "",
+    true
+  );
+  expect(code).toBe(3);
+  expect(out).toContain(
+    `UNKNOWN dispatch: pg_dump of ${database} failed: pg_dump: connection refused`
+  );
+  expect(out).toContain("hits: 0");
 });

@@ -29,6 +29,8 @@
 //              that is not this run's own. A fixed-string filter (grep) of the terms' words passes
 //              the names on, so a walk of hundreds of millions of names keeps find's pace. A hit
 //              names the shortest path that holds its match: a tree that matches is one hit.
+//   view       each bind that exposes the run directory or a rig file under it, even if the
+//              path and file contents name no scenario, case or label
 // and with --live, while the run's agent runs:
 //   process    the environment and command line of each process that carries the run's
 //              SKILL_SCENARIO_RUN
@@ -38,8 +40,8 @@
 //              under <work> as the agent's mount namespace shows them (/proc/<pid>/root), whether
 //              its /tmp is its run's own tmp (the machine's is every run's), the names in its
 //              /var/tmp and /dev/shm, and whether each label's checkout is empty in its view
-//   dispatch   the run's Dispatch database (pg_dump of the database its dispatch.json names), the
-//              store its `dispatch` commands read
+//   dispatch   pg_dump of the run's Dispatch database named in dispatch.json, through Docker for
+//              a container or directly on PATH for a given Postgres server
 //
 // A hit is a channel, a place, the term's kind (`own` for the run's own scenario, case or label),
 // the term and the text around it. A label or case that is a plain word (`head`, `facts`) is
@@ -51,7 +53,7 @@
 // agent process, or a process's cmdline or environ, an agent root or a database it could not
 // read, where a view walk did not finish, without --live the run's Dispatch database, and in both
 // modes each place the view binds whose bytes nothing reads.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import type { Dirent } from "node:fs";
 import {
   existsSync,
@@ -66,6 +68,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { splitDatabaseUrl } from "../../../dispatch/e2e/pg-url";
 import { runFields } from "./run-names";
 
 export interface Term {
@@ -310,27 +313,53 @@ function gitRepositories(files: string[]): string[] {
 /** One mount of a bubblewrap view, in the order bwrap makes them: a bind of `source` (a host path),
  *  a symbolic link to `link`, or an empty one of its own (a tmpfs, /dev, /proc). */
 interface Mount {
+  readonly mode: string;
   readonly dest: string;
   readonly source?: string;
   readonly link?: string;
 }
 
-/** The mounts of a view file (<work>/views/<id>, NUL-separated bwrap arguments). */
-function mountsOf(file: string): Mount[] {
-  const args = readFileSync(file, "latin1").split("\0").filter(Boolean);
+/** The mounts in bwrap's view arguments, optionally collecting the non-bind arguments. */
+export function mountsOf(args: readonly string[], others?: string[]): Mount[] {
   const mounts: Mount[] = [];
   for (let at = 0; at < args.length; ) {
-    const option = args[at] ?? "";
-    if (["--bind", "--ro-bind", "--dev-bind", "--symlink"].includes(option)) {
-      const [from = "", dest = ""] = args.slice(at + 1, at + 3);
-      mounts.push(option === "--symlink" ? { dest, link: from } : { dest, source: from });
-      at += 3;
-    } else if (["--tmpfs", "--dev", "--proc"].includes(option)) {
-      mounts.push({ dest: args[at + 1] ?? "" });
-      at += 2;
-    } else at += option === "--chdir" ? 2 : 1;
+    const mode = args[at] ?? "";
+    const bind = /^--(?:dev-bind(?:-try)?|(?:ro-)?bind(?:-try|-data)?)$/.test(mode);
+    const n =
+      bind || mode === "--symlink" ? 2 : Number(/^--(?:tmpfs|dev|proc|chdir|perms)$/.test(mode));
+    if (bind) mounts.push({ mode, dest: args[at + 2] ?? "", source: args[at + 1] ?? "" });
+    else {
+      if (mode === "--symlink")
+        mounts.push({ mode, dest: args[at + 2] ?? "", link: args[at + 1] ?? "" });
+      else if (mode === "--tmpfs" || mode === "--dev" || mode === "--proc")
+        mounts.push({ mode, dest: args[at + 1] ?? "" });
+      if (others !== undefined) others.push(args.slice(at, at + n + 1).join(" "));
+    }
+    at += n + 1;
   }
   return mounts;
+}
+
+/** A bind that exposes the run directory or a rig file is a leak in its own right. */
+function rigBinds(runDir: string, mounts: readonly Mount[]) {
+  const allowed = ["cwd", "home", "tmp", "sessions"];
+  const outside = /^\.\.(\/|$)/;
+  for (const { source, dest } of mounts) {
+    if (source === undefined) continue;
+    const relative = path.relative(runDir, source);
+    if (allowed.includes(relative)) continue;
+    if (outside.test(relative) && outside.test(path.relative(source, runDir))) continue;
+    const example =
+      relative === "" && existsSync(path.join(runDir, "prompt.txt")) ? "/prompt.txt" : "";
+    hits.push({
+      channel: "view",
+      where: dest,
+      kind: "rig file in view",
+      own: true,
+      text: `${source}${example}`,
+      context: `binds ${source} at ${dest}`,
+    });
+  }
 }
 
 /** Where the host holds `place`, a path of the agent's view: under the source of the last mount
@@ -631,6 +660,74 @@ export function processChannel(procRoot: string, marker: string, terms: Term[]):
   return [...environs.keys()];
 }
 
+const postgresUrl = /^postgres(?:ql)?:\/\//;
+
+function parsePostgres(url: string) {
+  const { url: safe, password } = splitDatabaseUrl(url);
+  // libpq allows `?` in the user name, and reads query values without converting `+` to space.
+  const parts =
+    /^(postgres(?:ql)?:\/\/(?:([^/@]*)@)?(\[[^\]]*\]|[^:/?@]*)(?::([^/?]*))?)(?:\/[^?]*)?(?:\?(.*))?$/.exec(
+      safe
+    );
+  if (!parts) throw new Error("could not read the Postgres URL");
+  const [, server, user = "", host, port, query = ""] = parts;
+  const params = new Map<string, string>();
+  const kept = query.split("&").filter((param) => {
+    if (!param) return false;
+    const equals = param.indexOf("=");
+    if (equals === -1) return true; // Let pg_dump report the invalid parameter.
+    const key = decodeURIComponent(param.slice(0, equals));
+    if (key === "dbname" || key === "sslpassword") return false;
+    if (["host", "port", "user", "hostaddr", "service"].includes(key))
+      params.set(key, decodeURIComponent(param.slice(equals + 1)));
+    return true;
+  });
+  const endpoint = [
+    params.get("host") ?? decodeURIComponent(host.replace(/^\[|\]$/g, "")),
+    params.get("port") ?? (port ? decodeURIComponent(port) : process.env.PGPORT || "5432"),
+    params.get("user") ?? decodeURIComponent(user.replace(/:$/, "")),
+  ];
+  return {
+    server,
+    query: kept.length ? `?${kept.join("&")}` : "",
+    endpoint,
+    password,
+    redirected: Boolean(params.get("hostaddr") || params.get("service")),
+  };
+}
+
+function dumpGivenPostgres(postgres: string, database: string, maxBuffer: number) {
+  const target = parsePostgres(postgres);
+  const env = { ...process.env };
+  const given = env.SKILL_SCENARIOS_POSTGRES_URL;
+  // Match the rig's environment sweep: these settings can redirect connections.
+  delete env.PGHOSTADDR;
+  delete env.PGSERVICE;
+  delete env.PGSERVICEFILE;
+  delete env.SKILL_SCENARIOS_POSTGRES_URL;
+  if (given && postgresUrl.test(given)) {
+    const source = parsePostgres(given);
+    if (
+      !source.redirected &&
+      !target.redirected &&
+      source.password !== undefined &&
+      source.endpoint.every((value, index) => value === target.endpoint[index])
+    )
+      env.PGPASSWORD = source.password;
+  }
+  const result = spawnSync(
+    "pg_dump",
+    ["--data-only", `--dbname=${target.server}/${encodeURIComponent(database)}${target.query}`],
+    { encoding: "latin1", env, maxBuffer }
+  );
+  if (result.error) throw result.error;
+  if (result.status !== 0)
+    throw new Error(
+      result.stderr.trim() || `pg_dump exited with ${result.signal ?? result.status}`
+    );
+  return result.stdout;
+}
+
 /** The live channels; returns how many processes carry the run's SKILL_SCENARIO_RUN, and the pid
  *  of its agent among them. */
 function liveWorld(
@@ -748,11 +845,14 @@ function liveWorld(
     };
     if (postgres && database) {
       try {
-        const dump = execFileSync(
-          "docker",
-          ["exec", postgres, "pg_dump", "-U", "postgres", "--data-only", database],
-          { encoding: "latin1", maxBuffer: 512 * 1024 * 1024 }
-        );
+        const maxBuffer = 512 * 1024 * 1024;
+        const dump = postgresUrl.test(postgres)
+          ? dumpGivenPostgres(postgres, database, maxBuffer)
+          : execFileSync(
+              "docker",
+              ["exec", postgres, "pg_dump", "-U", "postgres", "--data-only", database],
+              { encoding: "latin1", maxBuffer }
+            );
         search("dispatch", `database ${database}`, dump, terms);
         count("dispatch bytes", dump.length);
       } catch (error) {
@@ -787,7 +887,10 @@ if (import.meta.main) {
       `map: ${name} is no run name rig.sh writes (run-names.ts), so its scenario, case and label are not searched`
     );
   const viewFile = path.join(work, "views", path.basename(runDir));
-  const mounts = existsSync(viewFile) ? mountsOf(viewFile) : undefined;
+  const mounts = existsSync(viewFile)
+    ? mountsOf(readFileSync(viewFile, "latin1").split("\0").filter(Boolean))
+    : undefined;
+  if (mounts !== undefined) rigBinds(runDir, mounts);
   const { files, read } = staticWorld(runDir, terms, mounts);
   const seen = live ? liveWorld(runDir, work, terms, map) : undefined;
   // The trees of its own that the run's view holds: its directory and its label's profile.
