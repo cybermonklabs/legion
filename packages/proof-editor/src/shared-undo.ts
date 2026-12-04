@@ -74,11 +74,23 @@ export function createEditorUndoManager(fragment: Y.XmlFragment): EditorUndoMana
   });
 }
 
+/** Close the Yjs typing group without dispatching an editor transaction. */
+export function closeSharedUndoStep(view: EditorView): void {
+  const manager: Y.UndoManager | undefined = yUndoPluginKey.getState(view.state)?.undoManager;
+  if (manager instanceof EditorUndoManager) manager.closeStep();
+}
+
 /** Close the typing group in both histories, before or after a discrete editor action. */
 export function separateUndoStep(view: EditorView): void {
   view.dispatch(closeHistory(view.state.tr));
-  const manager: Y.UndoManager | undefined = yUndoPluginKey.getState(view.state)?.undoManager;
-  if (manager instanceof EditorUndoManager) manager.closeStep();
+  closeSharedUndoStep(view);
+}
+
+/** Record the action apart from typing on either side of it in both histories. */
+export function dispatchAsOwnUndoStep(view: EditorView, tr: Transaction): void {
+  closeSharedUndoStep(view);
+  view.dispatch(closeHistory(tr));
+  separateUndoStep(view);
 }
 
 const batchMarker = new PluginKey("sharedUndoBatch");

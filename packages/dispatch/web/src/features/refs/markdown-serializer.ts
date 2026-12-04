@@ -1,11 +1,15 @@
-import { isPendingPictureAddress } from "@legion/contracts/dispatch-text-rules";
 import { documentFromJSON } from "@legion/proof-editor/document-json";
 import type { HeadlessProofEditor } from "@legion/proof-editor/headless";
 import { DOMSerializer, Schema } from "prosemirror-model";
 
 import type { MarkdownEngine, RenderSpecWithAttrs } from "./markdown-engine";
 import type { DocumentJSON } from "./markdown-parse.worker";
-import { buildDispatchReference, pictureReference, referenceHref } from "./routes";
+import {
+  buildDispatchReference,
+  pendingPictureSpec,
+  pictureReference,
+  referenceHref,
+} from "./routes";
 import { SEARCH_HIGHLIGHT_ATTRIBUTE } from "./search-highlight";
 
 /**
@@ -45,19 +49,8 @@ function pictureSerializer(schema: Schema): DOMSerializer {
     {
       ...base.nodes,
       image: (node) => {
-        if (isPendingPictureAddress(String(node.attrs.src ?? ""))) {
-          const alt = String(node.attrs.alt ?? "");
-          const caption = alt.trim() === "" ? "picture" : alt;
-          return [
-            "span",
-            {
-              "data-dispatch-pending-picture": "",
-              role: "img",
-              "aria-label": `Uploading ${caption}`,
-            },
-            caption,
-          ];
-        }
+        const pending = pendingPictureSpec(node.attrs);
+        if (pending !== undefined) return pending;
         const picture = pictureReference(node.attrs);
         if (picture === undefined) {
           return image(node);

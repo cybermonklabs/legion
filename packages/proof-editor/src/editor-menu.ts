@@ -1,4 +1,5 @@
 import { keydownHandler } from "@milkdown/prose/keymap";
+import type { EditorState } from "@milkdown/prose/state";
 import type { EditorView } from "@milkdown/prose/view";
 
 const menus = new WeakMap<EditorView, EditorMenu>();
@@ -23,6 +24,7 @@ export function menuKeyDown(view: EditorView, event: KeyboardEvent): boolean {
 
 export interface MenuChoice {
   label: string;
+  offered?(state: EditorState): boolean;
   pick(): void;
 }
 

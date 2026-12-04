@@ -15,7 +15,7 @@ import * as Y from "yjs";
 import { PENDING_PICTURE_SETTLE_META } from "../src/file-insertion";
 import { BLOCK_ID_ATTR } from "../src/lib-headless.js";
 import { serverBlockSchema as blockSchema, blocks } from "./block-schema-fixture";
-import { withMarksEditor } from "./marks-editor";
+import { typeText, withMarksEditor } from "./marks-editor";
 import { withTwoEditors } from "./two-editors";
 
 const ASK_DOC = "Intro\n\n:::ask{#a1}\nWhich one?\n\n- Option A\n- After\n:::\n";
@@ -396,20 +396,6 @@ function cutSelection(view: EditorView): ClipboardEvent {
     view.dispatch(view.state.tr.deleteSelection());
   }
   return cut;
-}
-
-/**
- * Types `text` over the selection as ProseMirror's keypress listener does: every
- * `handleTextInput` first, then its own `insertText` over the selection when none takes it.
- * happy-dom does not deliver a synthetic keypress to that listener, so the harness makes the calls
- * itself.
- */
-function typeText(view: EditorView, text: string): void {
-  const { from, to } = view.state.selection;
-  const deflt = () => view.state.tr.insertText(text);
-  if (!view.someProp("handleTextInput", (handle) => handle(view, from, to, text, deflt))) {
-    view.dispatch(deflt());
-  }
 }
 
 test("typing over a selection from the question into an option of a two-list ask keeps every word", async () => {

@@ -1,3 +1,4 @@
+import { artifactVersionPath } from "../web/src/api/client";
 import { buildProjectPath } from "../web/src/features/refs/page-routes";
 import {
   createIssue,
@@ -8,7 +9,9 @@ import {
   latestVersion,
   patchIssue,
 } from "./api";
-import { expect, type Page } from "./test";
+import { documentEditor } from "./editor";
+import { type Browser, expect, type Page } from "./test";
+import { asUser } from "./users";
 
 const project = "CORE";
 
@@ -72,6 +75,35 @@ export const DOCUMENT_PAGES = [
   },
 ] as const;
 
+export const spec = DOCUMENT_PAGES[0];
+export const documentViewport = { width: 1440, height: 900 };
+export const withinFive = { timeout: 5_000 };
+
+export function insertButton(page: Page) {
+  return page.getByRole("button", { name: "Insert", exact: true });
+}
+
+export async function openDocument(page: Page, document: SeededDocument, text?: string) {
+  await page.goto(document.path);
+  const editor = expect(documentEditor(page));
+  if (text === undefined) await editor.toBeVisible();
+  else await editor.toContainText(text);
+  // Plan and Verification embed the document without a toolbar connection indicator.
+  await expect(page.getByRole("article", { name: "Document", exact: true })).toHaveAttribute(
+    "data-document-drawn",
+    "true"
+  );
+}
+
+export async function withPeer(browser: Browser, check: (peer: Page) => Promise<void>) {
+  const context = await asUser(browser, "bob", { viewport: documentViewport });
+  try {
+    await check(await context.newPage());
+  } finally {
+    await context.close();
+  }
+}
+
 export const DOCUMENT_PAGES_WITHOUT_MENUS = {
   closedSpec: async (markdown: string) => {
     const document = await seedSpec(markdown);
@@ -92,13 +124,22 @@ export const DOCUMENT_PAGES_WITHOUT_MENUS = {
 /** Read the newest stored version, not a live read that can name an older matching version. */
 export async function savedDocument(page: Page, document: SeededDocument): Promise<string> {
   const version = await latestVersion(document.id);
-  const owner =
-    "issue" in document.owner
-      ? `issues/${document.owner.issue}`
-      : `projects/${document.owner.project}`;
-  const response = await page.request.get(
-    `/api/v1/${owner}/artifacts/${encodeURIComponent(document.slug)}/versions/${version}?download=true`
-  );
+  const path = artifactVersionPath(document.owner, document.slug, version);
+  const response = await page.request.get(`${path}?download=true`);
   await expect(response).toBeOK();
   return response.text();
+}
+
+export async function expectSaved(page: Page, document: SeededDocument, expected: string | RegExp) {
+  let saved = "";
+  const poll = expect.poll(
+    async () => {
+      saved = await savedDocument(page, document);
+      return saved;
+    },
+    { timeout: 10_000 }
+  );
+  if (typeof expected === "string") await poll.toBe(expected);
+  else await poll.toMatch(expected);
+  return saved;
 }

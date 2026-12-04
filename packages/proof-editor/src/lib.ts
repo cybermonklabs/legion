@@ -962,8 +962,7 @@ async function theConstruction(
       if (alive) setEditorInsertHost(view, host);
     },
     resolvePendingPicture(address, markdown) {
-      return alive && !view.isDestroyed &&
-        resolvePendingPicture(view, editor.ctx.get(parserCtx), address, markdown);
+      return alive && resolvePendingPicture(view, editor.ctx.get(parserCtx), address, markdown);
     },
     removePendingPicture(address) {
       return alive ? removePendingPicture(view, address) : undefined;

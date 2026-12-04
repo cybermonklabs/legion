@@ -1,18 +1,14 @@
+import { PICTURE_ACCEPT } from "@legion/contracts/dispatch-text-rules";
 import type { Ctx } from "@milkdown/kit/ctx";
-import { type EditorState, Plugin } from "@milkdown/kit/prose/state";
+import { Plugin } from "@milkdown/kit/prose/state";
 import { isInTable } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { blockIdOf } from "./editor/schema/block-ids";
 import { EditorMenu, insertControl, type MenuChoice, positionMenuControl } from "./editor-menu";
 import { insertHostOf, takeChosenFiles } from "./file-insertion";
-import { separateUndoStep } from "./shared-undo";
-import { runTableInsert, tableFitsAt } from "./table-commands";
-
-function caretParagraph(state: EditorState) {
-  const { $head, empty } = state.selection;
-  if (empty && $head.parent.type === state.schema.nodes.paragraph) return $head;
-}
+import { dispatchAsOwnUndoStep } from "./shared-undo";
+import { caretParagraph, runTableInsert, slashQuery, tableFitsAt } from "./table-commands";
 
 interface Place {
   id: string;
@@ -37,12 +33,12 @@ class InsertMenu {
     });
     this.input = box.ownerDocument.createElement("input");
     this.input.type = "file";
-    this.input.accept = "image/png,image/jpeg,image/gif,image/webp";
+    this.input.accept = PICTURE_ACCEPT;
     this.input.hidden = true;
     this.input.addEventListener("change", this.change);
     box.append(this.input);
     this.choices = [
-      { label: "Table", pick: () => this.pickTable(ctx) },
+      { label: "Table", offered: tableFitsAt, pick: () => this.pickTable(ctx) },
       { label: "Image", pick: () => this.pickImage() },
     ];
     view.dom.addEventListener("focus", this.update);
@@ -65,14 +61,12 @@ class InsertMenu {
     if (!view.editable || !insertHostOf(view)) return;
     const $head = caretParagraph(view.state);
     if (!$head || blockIdOf($head.parent) !== place.id) return;
-    const { parent, parentOffset } = $head;
+    const empty = $head.parent.content.size === 0;
     if (place.trigger === "button") {
-      if (parent.content.size === 0 && !isInTable(view.state)) return "";
+      if (empty && !isInTable(view.state)) return "";
       return;
     }
-    if (parentOffset !== parent.content.size) return;
-    const text = parent.textContent;
-    if (text.length === parentOffset && text.startsWith("/")) return text.slice(1).toLowerCase();
+    if (!empty) return slashQuery($head)?.toLowerCase();
   }
 
   update = (): void => {
@@ -97,8 +91,7 @@ class InsertMenu {
         ? []
         : this.choices.filter(
             (choice) =>
-              choice.label.toLowerCase().startsWith(query) &&
-              (choice.label !== "Table" || tableFitsAt(view.state))
+              choice.label.toLowerCase().startsWith(query) && (choice.offered?.(view.state) ?? true)
           );
     if (choices.length === 0) {
       opened.menu.close();
@@ -120,9 +113,7 @@ class InsertMenu {
     if (!opened || this.query(opened) === undefined) return;
     if (opened.trigger === "slash") {
       const { $head } = view.state.selection;
-      separateUndoStep(view);
-      view.dispatch(view.state.tr.delete($head.start(), $head.end()));
-      separateUndoStep(view);
+      dispatchAsOwnUndoStep(view, view.state.tr.delete($head.start(), $head.end()));
     }
     const $head = caretParagraph(view.state);
     if ($head?.parent.content.size !== 0 || blockIdOf($head.parent) !== opened.id) return;

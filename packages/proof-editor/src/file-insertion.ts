@@ -12,7 +12,7 @@ import {
 } from "y-prosemirror";
 import * as Y from "yjs";
 import { uuidV4 } from "./editor/schema/uuid";
-import { separateUndoStep } from "./shared-undo";
+import { dispatchAsOwnUndoStep, separateUndoStep } from "./shared-undo";
 
 export interface PendingPicture {
   address: string;
@@ -56,9 +56,7 @@ function acceptsImage($pos: ResolvedPos): boolean {
 
 function dispatchInsertion(view: EditorView, tr: Transaction): boolean {
   const before = view.state.doc;
-  separateUndoStep(view);
-  view.dispatch(tr);
-  separateUndoStep(view);
+  dispatchAsOwnUndoStep(view, tr);
   return view.state.doc !== before;
 }
 
@@ -81,7 +79,6 @@ function insertPendingPictures(view: EditorView, pos: number, files: readonly Fi
 }
 
 export function takeChosenFiles(view: EditorView, files: readonly File[]): void {
-  if (view.isDestroyed || !view.editable) return;
   insertPendingPictures(view, view.state.selection.from, files);
 }
 

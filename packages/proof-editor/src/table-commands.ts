@@ -1,6 +1,10 @@
 import type { Ctx } from "@milkdown/kit/ctx";
 import { closeHistory } from "@milkdown/kit/prose/history";
-import { Fragment, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import {
+  Fragment,
+  type Node as ProseMirrorNode,
+  type ResolvedPos,
+} from "@milkdown/kit/prose/model";
 import {
   type Command,
   type EditorState,
@@ -8,8 +12,7 @@ import {
   type Transaction,
 } from "@milkdown/kit/prose/state";
 import {
-  addColumnAfter,
-  addColumnBefore,
+  addColumn,
   deleteColumn,
   deleteRow,
   isInTable,
@@ -19,7 +22,7 @@ import {
 } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { addRowWithAlignment, createTable } from "@milkdown/preset-gfm";
-import { separateUndoStep } from "./shared-undo";
+import { dispatchAsOwnUndoStep } from "./shared-undo";
 
 const ITEMS = [
   "add-row-above",
@@ -31,15 +34,24 @@ const ITEMS = [
 ] as const;
 export type TableItem = (typeof ITEMS)[number];
 
-function paragraphForTable(state: EditorState) {
+export function caretParagraph(state: EditorState): ResolvedPos | undefined {
   const { $head, empty } = state.selection;
+  if (empty && $head.parent.type === state.schema.nodes.paragraph) return $head;
+}
+
+/** An empty paragraph, or a slash query with the caret at its end. */
+export function slashQuery({ parent, parentOffset }: ResolvedPos): string | undefined {
+  const size = parent.content.size;
+  if (size === 0) return "";
+  if (parentOffset !== size) return;
+  const text = parent.textContent;
+  if (text.length === size && text.startsWith("/")) return text.slice(1);
+}
+
+function paragraphForTable(state: EditorState) {
+  const $head = caretParagraph(state);
   const table = state.schema.nodes.table;
-  if (!empty || $head.parent.type !== state.schema.nodes.paragraph || !table) return;
-  const size = $head.parent.content.size;
-  if (size !== 0) {
-    const text = $head.parent.textContent;
-    if ($head.parentOffset !== size || text.length !== size || !text.startsWith("/")) return;
-  }
+  if (!$head || !table || slashQuery($head) === undefined) return;
   const depth = $head.depth - 1;
   const index = $head.index(depth);
   try {
@@ -154,15 +166,14 @@ export function tableItemTransaction(
     case "add-column-left":
     case "add-column-right": {
       column = item === "add-column-left" ? left : rect.right;
-      tr = capture(item === "add-column-left" ? addColumnBefore : addColumnAfter, state);
-      if (!tr) return;
+      tr = addColumn(state.tr, rect, column);
       const updated = tr.doc.nodeAt(tableStart - 1);
       if (!updated) return;
       const next = TableMap.get(updated);
       for (let i = 0; i < next.height; ++i) {
         tr.setNodeAttribute(tableStart + next.map[i * next.width + column], "alignment", "none");
       }
-      return finishAtCell(tr, tableStart + next.map[row * next.width + column]);
+      break;
     }
     case "delete-row":
       if (top === 0) {
@@ -188,9 +199,7 @@ export function tableItemTransaction(
 
 function run(view: EditorView, tr: Transaction | undefined): boolean {
   if (!tr) return false;
-  separateUndoStep(view);
-  view.dispatch(tr);
-  separateUndoStep(view);
+  dispatchAsOwnUndoStep(view, tr);
   return true;
 }
 

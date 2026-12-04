@@ -30,6 +30,20 @@ export function keyEvent(chord: keyof typeof KEYS): KeyboardEvent {
   });
 }
 
+/**
+ * Types `text` over the selection as ProseMirror's keypress listener does: every
+ * `handleTextInput` first, then its own `insertText` over the selection when none takes it.
+ * happy-dom does not deliver a synthetic keypress to that listener, so the harness makes the calls
+ * itself.
+ */
+export function typeText(view: EditorView, text: string): void {
+  const { from, to } = view.state.selection;
+  const deflt = () => view.state.tr.insertText(text);
+  if (!view.someProp("handleTextInput", (handle) => handle(view, from, to, text, deflt))) {
+    view.dispatch(deflt());
+  }
+}
+
 export interface MarksEditor {
   readonly handle: ProofEditorHandle;
   readonly view: EditorView;

@@ -3,10 +3,10 @@ import { TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import { selectedRect } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { type MarksEditor, withMarksEditor } from "./marks-editor";
+import { HOST, labels, menu } from "./menu-dom";
 import { documentTable, placeInCell, TABLE_ACTIONS, TABLE_DOCUMENT } from "./table-actions";
 import { withTwoEditors } from "./two-editors";
 
-const HOST = { receiveFiles() {} };
 const BODY_ACTIONS = [
   "Add row above",
   "Add row below",
@@ -22,16 +22,8 @@ function tableButton(view: EditorView): HTMLButtonElement | null {
   );
 }
 
-function menu(view: EditorView): HTMLElement | null {
-  return view.dom.parentElement?.querySelector('[role="menu"]:not([hidden])') ?? null;
-}
-
 function items(view: EditorView): HTMLButtonElement[] {
   return Array.from(menu(view)?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
-}
-
-function labels(view: EditorView): (string | null)[] {
-  return items(view).map((item) => item.textContent);
 }
 
 function key(view: EditorView, key: string, ctrlKey = false): boolean {

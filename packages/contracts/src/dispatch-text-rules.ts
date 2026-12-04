@@ -210,6 +210,9 @@ const PICTURE_TYPES: Readonly<Record<string, true>> = {
   "image/webp": true,
 };
 
+/** The accepted MIME types for a picture file input. */
+export const PICTURE_ACCEPT = Object.keys(PICTURE_TYPES).join(",");
+
 export function isPictureType(mime: string): mime is PictureType {
   return PICTURE_TYPES[mime] === true;
 }

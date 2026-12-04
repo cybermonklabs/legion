@@ -3,7 +3,7 @@ import { Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
 import { Mapping } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
-import { ySyncPluginKey } from "y-prosemirror";
+import { isTheDocumentsOwn } from "./progressive-build";
 import { promotedHeader } from "./table-commands";
 
 /** Let the live Yjs reader construct an incomplete table instead of deleting its Yjs element.
@@ -21,10 +21,6 @@ export function relaxTableContentCheck(schema: Schema): void {
   };
 }
 
-function fromYjs(tr: Transaction): boolean {
-  return tr.getMeta(ySyncPluginKey)?.isChangeOrigin === true;
-}
-
 function changedTables(
   before: ProseMirrorNode,
   doc: ProseMirrorNode,
@@ -38,7 +34,7 @@ function changedTables(
       return false;
     });
   };
-  if (transactions.some(fromYjs)) {
+  if (transactions.some(isTheDocumentsOwn)) {
     // y-prosemirror replaces the entire document even when the peer changed one cell.
     const start = before.content.findDiffStart(doc.content);
     if (start !== null) {
@@ -94,7 +90,9 @@ export const tableRepairPlugin = $prose(() => {
     },
     appendTransaction(transactions, oldState, state) {
       if (!view?.editable || oldState.doc === state.doc) return;
-      const remote = transactions.some((tr) => fromYjs(tr.getMeta("appendedTransaction") ?? tr));
+      const remote = transactions.some((tr) =>
+        isTheDocumentsOwn(tr.getMeta("appendedTransaction") ?? tr)
+      );
       const { paragraph, table_cell, table_header_row, table_row } = state.schema.nodes;
       let repair: Transaction | undefined;
       for (const [pos, table] of changedTables(oldState.doc, state.doc, transactions)) {
@@ -126,7 +124,8 @@ export const tableRepairPlugin = $prose(() => {
       }
       const peerRepair =
         remote &&
-        (repair !== undefined || transactions.some((tr) => tr.docChanged && !fromYjs(tr)));
+        (repair !== undefined ||
+          transactions.some((tr) => tr.docChanged && !isTheDocumentsOwn(tr)));
       if (peerRepair && !repairKey.getState(state)) {
         repair ??= state.tr;
         repair.setMeta(repairKey, true);

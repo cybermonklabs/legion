@@ -11,7 +11,8 @@ import { endOfTask } from "../src/progressive-build";
 import { EditorUndoManager, sharedUndoBatchPlugin, sharedUndoKeyDown } from "../src/shared-undo";
 import { runTableAction } from "../src/table-commands";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
-import { keyEvent, withMarksEditor } from "./marks-editor";
+import { keyEvent, typeText, withMarksEditor } from "./marks-editor";
+import { withDomGlobals } from "./paste";
 import { BLOCKS, everyBlockText, paragraph, paragraphs } from "./progressive-build-fixture";
 import {
   documentTable,
@@ -34,17 +35,7 @@ function managerOf(view: EditorView): Y.UndoManager {
 function press(view: EditorView, chord: Parameters<typeof keyEvent>[0]): KeyboardEvent {
   const event = keyEvent(chord);
   // The checkbox plugin checks the browser's global constructor during DOM dispatch.
-  const previous = Object.getOwnPropertyDescriptor(globalThis, "KeyboardEvent");
-  Object.defineProperty(globalThis, "KeyboardEvent", {
-    configurable: true,
-    value: window.KeyboardEvent,
-  });
-  try {
-    view.dispatchEvent(event);
-  } finally {
-    if (previous === undefined) Reflect.deleteProperty(globalThis, "KeyboardEvent");
-    else Object.defineProperty(globalThis, "KeyboardEvent", previous);
-  }
+  withDomGlobals(["KeyboardEvent"], () => view.dispatchEvent(event));
   return event;
 }
 
@@ -493,15 +484,7 @@ for (const captureHeadingWord of [true, false]) {
         alice.dispatch(alice.state.tr.setSelection(TextSelection.create(alice.state.doc, at)));
         const originalHeadingId = alice.state.doc.child(0).attrs.id;
         expect(originalHeadingId).toBe("intro");
-        for (const letter of "Two") {
-          const { from, to } = alice.state.selection;
-          const insert = () => alice.state.tr.insertText(letter);
-          if (
-            !alice.someProp("handleTextInput", (handle) => handle(alice, from, to, letter, insert))
-          ) {
-            alice.dispatch(insert());
-          }
-        }
+        for (const letter of "Two") typeText(alice, letter);
         expect(alice.state.doc.child(0).attrs.id).toBe("introtwo");
         expect(manager.undoStack).toHaveLength(captureHeadingWord ? 1 : 3);
         if (!captureHeadingWord) return;

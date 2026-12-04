@@ -9,16 +9,23 @@ import {
   pasteFiles,
   pointInText,
 } from "./document-files";
-import { DOCUMENT_PAGES, type SeededDocument, savedDocument } from "./document-pages";
+import {
+  DOCUMENT_PAGES,
+  documentViewport,
+  expectSaved,
+  insertButton,
+  openDocument,
+  type SeededDocument,
+  savedDocument,
+  spec,
+  withinFive,
+  withPeer,
+} from "./document-pages";
 import { copy, documentEditor, openSpec, paste, placeCaret, selectTextIn } from "./editor";
 import { answeredPost, holdPosts } from "./sends";
-import { type Browser, expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { GIF, JPEG, PNG_BLUE, PNG_RED, WEBP } from "./tiny-pictures";
-import { asUser } from "./users";
 
-const spec = DOCUMENT_PAGES[0];
-const viewport = { width: 1440, height: 900 };
-const withinFive = { timeout: 5_000 };
 const shot = { name: "shot.png", mimeType: "image/png", base64: PNG_RED };
 const photo = { name: "photo.jpg", mimeType: "image/jpeg", base64: JPEG };
 const pdf = { name: "notes.pdf", mimeType: "application/pdf", base64: "JVBERi0xLjcKJSVFT0YK" };
@@ -61,29 +68,6 @@ async function uploaded(page: Page, document: SeededDocument, file: DocumentFile
   return matches[0];
 }
 
-async function openDocument(page: Page, document: SeededDocument, text: string) {
-  await page.goto(document.path);
-  await expect(documentEditor(page)).toContainText(text);
-  // Tabs with no toolbar do not render the editor's connection dot.
-  await expect(page.getByRole("article", { name: "Document", exact: true })).toHaveAttribute(
-    "data-document-drawn",
-    "true"
-  );
-}
-
-async function withPeer(browser: Browser, check: (peer: Page) => Promise<void>) {
-  const context = await asUser(browser, "bob", { viewport });
-  try {
-    await check(await context.newPage());
-  } finally {
-    await context.close();
-  }
-}
-
-function savedAs(page: Page, document: SeededDocument, text: string) {
-  return expect.poll(() => savedDocument(page, document), { timeout: 10_000 }).toBe(text);
-}
-
 function paragraph(page: Page, text: string) {
   return documentEditor(page).getByText(text, { exact: true });
 }
@@ -93,10 +77,6 @@ async function moveToParagraph(source: Locator, target: Locator) {
   await target.scrollIntoViewIfNeeded();
   await expect(source).toBeInViewport();
   await source.dragTo(target);
-}
-
-function insertButton(page: Page) {
-  return page.getByRole("button", { name: "Insert", exact: true });
 }
 
 async function pickFile(page: Page, after: string, file: DocumentFile, touch = false) {
@@ -147,7 +127,11 @@ for (const { name, seed } of DOCUMENT_PAGES) {
       await placeCaret(page, "after", "Left");
       await pasteFiles(documentEditor(page), [shot]);
       const pic = await uploaded(page, document, shot);
-      await savedAs(page, document, `Left${syntax(shot, address(document, pic.slug, 1))} right.\n`);
+      await expectSaved(
+        page,
+        document,
+        `Left${syntax(shot, address(document, pic.slug, 1))} right.\n`
+      );
       await expectPixels(peer, document, shot, pic.slug, 1);
     });
   });
@@ -162,12 +146,12 @@ test("adds a picture: drops a JPEG at the pointer and a PDF as a link", async ({
   await dropFilesAt(page, await pointInText(paragraph(page, "Drop here."), 4), [photo]);
   const pic = await uploaded(page, document, photo);
   const pictureLine = `Drop${syntax(photo, address(document, pic.slug, 1))} here.`;
-  await savedAs(page, document, `${pictureLine}\n\nFile here.${code}`);
+  await expectSaved(page, document, `${pictureLine}\n\nFile here.${code}`);
 
   const answer = answeredPost(page, uploadPath(document), 201);
   await dropFilesAt(page, await pointInText(paragraph(page, "File here."), 4), [pdf]);
   const { artifact } = (await (await answer).json()) as { artifact: Artifact };
-  await savedAs(
+  await expectSaved(
     page,
     document,
     `${pictureLine}\n\nFile ${address(document, artifact.slug)} here.${code}`
@@ -183,10 +167,10 @@ test("adds a picture: picks a GIF and a WebP on empty lines", async ({ page }) =
   await pickFile(page, "Before GIF.", gif);
   const first = await uploaded(page, document, gif);
   const firstLine = syntax(gif, address(document, first.slug, 1));
-  await savedAs(page, document, `Before GIF.\n\n${firstLine}\n\nBefore WebP.\n\nAfter WebP.\n`);
+  await expectSaved(page, document, `Before GIF.\n\n${firstLine}\n\nBefore WebP.\n\nAfter WebP.\n`);
   await pickFile(page, "Before WebP.", webp);
   const second = await uploaded(page, document, webp);
-  await savedAs(
+  await expectSaved(
     page,
     document,
     `Before GIF.\n\n${firstLine}\n\nBefore WebP.\n\n${syntax(webp, address(document, second.slug, 1))}\n\nAfter WebP.\n`
@@ -199,7 +183,7 @@ test("adds a picture: picks a PNG with taps @phone @phone-only", async ({ page }
   await openSpec(page, document.owner.issue, "Before.");
   await pickFile(page, "Before.", shot, true);
   const pic = await uploaded(page, document, shot);
-  await savedAs(
+  await expectSaved(
     page,
     document,
     `Before.\n\n${syntax(shot, address(document, pic.slug, 1))}\n\nAfter.\n`
@@ -210,7 +194,7 @@ test("adds a picture: picks a PNG with taps @phone @phone-only", async ({ page }
 test("adds a picture: ignores clipboard HTML with a file, pins versions, and moves a picture without uploading", async ({
   page,
 }) => {
-  await page.setViewportSize(viewport);
+  await page.setViewportSize(documentViewport);
   const document = await spec.seed("First here.\n\nSecond here.\n\nMove here.\n\nPlain here.\n");
   await openSpec(page, document.owner.issue, "First here.");
   await placeCaret(page, "after", "First");
@@ -219,13 +203,17 @@ test("adds a picture: ignores clipboard HTML with a file, pins versions, and mov
   });
   const first = await uploaded(page, document, shot);
   const v1 = syntax(shot, address(document, first.slug, 1));
-  await savedAs(page, document, `First${v1} here.\n\nSecond here.\n\nMove here.\n\nPlain here.\n`);
+  await expectSaved(
+    page,
+    document,
+    `First${v1} here.\n\nSecond here.\n\nMove here.\n\nPlain here.\n`
+  );
   await placeCaret(page, "after", "Second");
   await pasteFiles(documentEditor(page), [{ ...shot, base64: PNG_BLUE }]);
   const second = await uploaded(page, document, shot, [1, 2]);
   expect(second.id).toBe(first.id);
   const v2 = syntax(shot, address(document, second.slug, 2));
-  await savedAs(
+  await expectSaved(
     page,
     document,
     `First${v1} here.\n\nSecond${v2} here.\n\nMove here.\n\nPlain here.\n`
@@ -247,11 +235,11 @@ test("adds a picture: ignores clipboard HTML with a file, pins versions, and mov
   const noUploads = await holdPosts(page, `**${uploadPath(document)}`);
   await moveToParagraph(red, paragraph(page, "Move here."));
   const movedText = `First here.\n\nSecond${v2} here.\n\n${v1}\n\nMove here.\n\nPlain here.\n`;
-  await savedAs(page, document, movedText);
+  await expectSaved(page, document, movedText);
 
   await placeCaret(page, "after", "Plain");
   await paste(page, { html: "", text: "-text" });
-  await savedAs(page, document, movedText.replace("Plain here.", "Plain-text here."));
+  await expectSaved(page, document, movedText.replace("Plain here.", "Plain-text here."));
   expect(noUploads.posts()).toBe(0);
 });
 
@@ -271,8 +259,7 @@ async function pastePending(page: Page) {
 
 async function savedPending(page: Page, document: SeededDocument) {
   const line = new RegExp(`^catXha!\\[shot\\.png\\]\\(${pendingSource.source}\\)t\\n$`, "u");
-  await expect.poll(() => savedDocument(page, document), { timeout: 10_000 }).toMatch(line);
-  return savedDocument(page, document);
+  return expectSaved(page, document, line);
 }
 
 async function openPendingSpec(page: Page, text = original) {
@@ -328,10 +315,14 @@ test("pending picture: follows a peer's split and edit and draws in a saved vers
     await placeCaret(page, "before", "bat");
     await page.keyboard.type("Z");
     // The peer's paragraph also contains the uploader's cursor label; read the saved text.
-    await savedAs(page, document, pending.replace("catXha", "Zbat\n\nXha"));
+    await expectSaved(page, document, pending.replace("catXha", "Zbat\n\nXha"));
     uploads.release(1);
     const pic = await uploaded(page, document, shot);
-    await savedAs(page, document, `Zbat\n\nXha${syntax(shot, address(document, pic.slug, 1))}t\n`);
+    await expectSaved(
+      page,
+      document,
+      `Zbat\n\nXha${syntax(shot, address(document, pic.slug, 1))}t\n`
+    );
   });
 });
 
@@ -347,7 +338,7 @@ test("pending picture: a 413 removes it and Retry puts it back at the same place
   uploads.release(1, { status: 413, code: "FILE_TOO_LARGE", error: reason });
   await expect(page.getByText(reason, { exact: true })).toBeVisible();
   await expect(pendingPicture(page)).toHaveCount(0);
-  await savedAs(page, document, original);
+  await expectSaved(page, document, original);
 
   await page.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(pendingPicture(page)).toBeVisible();
@@ -359,7 +350,7 @@ test("pending picture: a 413 removes it and Retry puts it back at the same place
   expect(retry).not.toBe(first);
   uploads.release(2);
   const pic = await uploaded(page, document, shot);
-  await savedAs(page, document, `catXha${syntax(shot, address(document, pic.slug, 1))}t\n`);
+  await expectSaved(page, document, `catXha${syntax(shot, address(document, pic.slug, 1))}t\n`);
 });
 
 for (const removal of ["peer deletion", "Undo"] as const) {
@@ -379,12 +370,12 @@ for (const removal of ["peer deletion", "Undo"] as const) {
       else await page.keyboard.press("ControlOrMeta+z");
       await expect(pendingPicture(page)).toHaveCount(0, withinFive);
       await expect(pendingPicture(peer)).toHaveCount(0, withinFive);
-      await savedAs(page, document, original);
+      await expectSaved(page, document, original);
       uploads.release(1);
       await uploaded(page, document, shot);
       await expect(uploading(page)).toHaveCount(0);
       await expect(documentEditor(page).getByRole("img")).toHaveCount(0);
-      await savedAs(page, document, original);
+      await expectSaved(page, document, original);
     });
   });
 }
@@ -411,10 +402,10 @@ test("pending picture: survives a reload for the other reader to delete", async 
     uploads.release(2);
     await answer;
     await uploaded(page, document, shot);
-    await savedAs(page, document, pending);
+    await expectSaved(page, document, pending);
     await expect(pendingPicture(peer)).toBeVisible(withinFive);
     await removePendingWithBackspace(peer);
-    await savedAs(page, document, original);
+    await expectSaved(page, document, original);
   });
 });
 
@@ -426,10 +417,7 @@ test("pending picture: closing the issue keeps it and the closed spec accepts no
   const { document, path, uploads } = await openPendingSpec(page, `catXhat${tail}`);
   await pastePending(page);
   await expect.poll(uploads.posts).toBe(1);
-  await expect
-    .poll(() => savedDocument(page, document), { timeout: 10_000 })
-    .toMatch(pendingSource);
-  const pending = await savedDocument(page, document);
+  const pending = await expectSaved(page, document, pendingSource);
   await patchIssue(document.owner.issue, { status: "done" });
   const editor = documentEditor(page);
   await expect(editor).toHaveAttribute("contenteditable", "false");
@@ -442,7 +430,7 @@ test("pending picture: closing the issue keeps it and the closed spec accepts no
   expect(refusal).toBe("ISSUE_CLOSED");
   await expect(page.getByText(error, { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
-  await savedAs(page, document, pending);
+  await expectSaved(page, document, pending);
 
   await pasteFiles(editor, [shot]);
   await dropFilesAt(page, await pointInText(paragraph(page, "Drop here."), 4), [photo]);
@@ -482,7 +470,7 @@ test("pending picture: a pasted copy settles to the same version without a title
     uploads.release(1);
     const pic = await uploaded(page, document, shot);
     const line = syntax(shot, address(document, pic.slug, 1));
-    await savedAs(page, document, `${original}\nCopy${line} here.\n\n${line}\n\nMove here.\n`);
+    await expectSaved(page, document, `${original}\nCopy${line} here.\n\n${line}\n\nMove here.\n`);
     expect(uploads.posts()).toBe(1);
     expect(peerUploads.posts()).toBe(0);
   });
@@ -500,7 +488,7 @@ test("pending picture: a lost answer replays under one key and stores one versio
   uploads.release(1, "lose answer");
   expect(await (await replayed).headerValue("idempotency-replayed")).toBe("?1");
   const pic = await uploaded(page, document, shot);
-  await savedAs(page, document, `catXha${syntax(shot, address(document, pic.slug, 1))}t\n`);
+  await expectSaved(page, document, `catXha${syntax(shot, address(document, pic.slug, 1))}t\n`);
   expect(uploads.keys()).toEqual([expect.any(String), uploads.keys()[0]]);
   expect((await getArtifact(pic.id)).versions?.map(({ number }) => number)).toEqual([1]);
 });

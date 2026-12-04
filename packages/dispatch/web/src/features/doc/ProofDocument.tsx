@@ -1138,7 +1138,7 @@ export function ProofDocument({
                     editorAccess(page, isClosedRef.current, schemaReadOnlyRef.current)
                   );
                 },
-                ...(sharedUndo ? { undo: "shared" } : {}),
+                undo: sharedUndo ? "shared" : "local",
                 ydoc: connection.doc,
               })
                 .then((handle) => {

@@ -1,4 +1,3 @@
-import { isPendingPictureAddress } from "@legion/contracts/dispatch-text-rules";
 import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView, NodeView, NodeViewConstructor } from "@milkdown/kit/prose/view";
@@ -9,6 +8,7 @@ import { isPlainClick, openPictureLightbox } from "../refs/picture-lightbox";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
+  pendingPictureSpec,
   pictureReference,
   referenceHref,
   shortForm,
@@ -86,17 +86,12 @@ export function pictureView(
   placeCaretAfter: () => void,
   watchPicture: WatchPicture
 ): NodeView {
-  if (isPendingPictureAddress(String(node.attrs.src ?? ""))) {
-    const alt = String(node.attrs.alt ?? "");
-    const caption = alt.trim() === "" ? "picture" : alt;
-    const dom = document.createElement("span");
-    dom.dataset.dispatchPendingPicture = "";
-    dom.setAttribute("role", "img");
-    dom.setAttribute("aria-label", `Uploading ${caption}`);
+  const pending = pendingPictureSpec(node.attrs);
+  if (pending !== undefined) {
+    const dom = DOMSerializer.renderSpec(document, pending).dom as HTMLSpanElement;
     dom.style.backgroundColor = "color-mix(in oklab, currentColor 8%, transparent)";
     dom.style.borderRadius = "0.25rem";
     dom.style.padding = "0 0.25rem";
-    dom.textContent = caption;
     return { dom };
   }
 

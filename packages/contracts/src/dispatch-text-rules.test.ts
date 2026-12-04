@@ -1,15 +1,12 @@
 import { describe, expect, test } from "bun:test";
 
 import {
-  isPendingPictureAddress,
-  PENDING_PICTURE_PREFIX,
-  pendingPictureAddress,
-} from "@legion/contracts";
-
-import {
   comparableLines,
+  isPendingPictureAddress,
   isSessionId,
   MAX_REFERENCE_TARGET_BYTES,
+  PENDING_PICTURE_PREFIX,
+  pendingPictureAddress,
   pictureCaption,
   pictureSyntax,
   referenceTargetFits,

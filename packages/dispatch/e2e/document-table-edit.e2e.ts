@@ -6,25 +6,28 @@ import { createAsk, createComment, getArtifactBlocks, patchIssue } from "./api";
 import {
   DOCUMENT_PAGES,
   DOCUMENT_PAGES_WITHOUT_MENUS,
+  documentViewport,
+  expectSaved,
+  insertButton,
+  openDocument,
   type SeededDocument,
   savedDocument,
+  spec,
+  withinFive,
+  withPeer,
 } from "./document-pages";
 import { connectedDot, documentEditor, documentTransport, expectMark, placeCaret } from "./editor";
 import { expectOpeningLanded, focusRow } from "./issue-page-g";
 import { refPicker } from "./ref-picker";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
-import { asUser } from "./users";
 
 const before = "Before the table.";
 const after = "After the table.";
 const paragraphs = `${before}\n\n${after}\n`;
 const paragraphsWithEmptyLine = `${before}\n\n\n\n${after}\n`;
-const spec = DOCUMENT_PAGES[0];
-const withinFive = { timeout: 5_000 };
 const undo = (page: Page) => page.keyboard.press("ControlOrMeta+z");
 const tableChord = (page: Page) => page.keyboard.press("ControlOrMeta+/");
 
-const insertButton = (page: Page) => page.getByRole("button", { name: "Insert", exact: true });
 const tableButton = (page: Page) => page.getByRole("button", { name: "Edit table", exact: true });
 const insertMenu = (page: Page) => page.getByRole("menu", { name: "Insert", exact: true });
 const tableMenu = (page: Page) => page.getByRole("menu", { name: "Edit table", exact: true });
@@ -47,10 +50,6 @@ function specWithTable(rows: readonly (readonly string[])[], alignment: readonly
   return `${before}\n\n${markdownTable(rows, alignment)}\n\n${after}\n`;
 }
 
-async function expectSaved(page: Page, document: SeededDocument, markdown: string) {
-  await expect.poll(() => savedDocument(page, document), { timeout: 10_000 }).toBe(markdown);
-}
-
 async function tableId(document: SeededDocument) {
   const blocks = await getArtifactBlocks(document.id);
   const tables = blocks.filter(({ type }) => type === "table");
@@ -59,32 +58,17 @@ async function tableId(document: SeededDocument) {
   return tables[0].id;
 }
 
-async function openDocument(page: Page, document: SeededDocument) {
-  await page.goto(document.path);
-  await expect(documentEditor(page)).toBeVisible();
-  // Plan and Verification embed the document without a toolbar connection indicator.
-  await expect(page.getByRole("article", { name: "Document", exact: true })).toHaveAttribute(
-    "data-document-drawn",
-    "true"
-  );
-}
-
-async function withPeer(
+function withDocumentPeer(
   browser: Browser,
   page: Page,
   document: SeededDocument,
   check: (peer: Page) => Promise<void>
 ) {
-  const viewport = { height: 900, width: 1440 };
-  const context = await asUser(browser, "bob", { viewport });
-  try {
-    const peer = await context.newPage();
-    await page.setViewportSize(viewport);
+  return withPeer(browser, async (peer) => {
+    await page.setViewportSize(documentViewport);
     await Promise.all([openDocument(page, document), openDocument(peer, document)]);
     await check(peer);
-  } finally {
-    await context.close();
-  }
+  });
 }
 
 async function tableGrid(page: Page) {
@@ -164,7 +148,7 @@ for (const target of DOCUMENT_PAGES) {
     page,
   }) => {
     const document = await target.seed(paragraphs);
-    await withPeer(browser, page, document, async (peer) => {
+    await withDocumentPeer(browser, page, document, async (peer) => {
       await emptyLineAfter(page, before);
       // The setup's empty paragraph is saved before the menu action, so Undo must restore it too.
       await expectSaved(page, document, paragraphsWithEmptyLine);
@@ -403,7 +387,7 @@ test("table menu: each pointer action keeps the block id, other cells and their 
   test.slow();
   const document = await spec.seed(specWithTable(rows, alignment));
   const marks = await seedMarks(document, "C one", "C three");
-  await withPeer(browser, page, document, async (peer) => {
+  await withDocumentPeer(browser, page, document, async (peer) => {
     const id = await tableId(document);
     const original = await savedDocument(page, document);
     expect(original).toBe(specWithTable(rows, alignment));
@@ -606,7 +590,7 @@ test("table menu: Undo after another reader types restores the deleted row and b
 }) => {
   const document = await spec.seed(specWithTable(rows, alignment));
   const marks = await seedMarks(document, "B one", "B three");
-  await withPeer(browser, page, document, async (peer) => {
+  await withDocumentPeer(browser, page, document, async (peer) => {
     await Promise.all([expectMarks(page, marks), expectMarks(peer, marks)]);
     await placeCaret(page, "after", "B two");
     await pickTableItem(page, "Delete row");
@@ -664,7 +648,7 @@ test("two readers: deleting each remaining body row keeps a table that still sav
   page,
 }) => {
   const document = await spec.seed(specWithTable(twoBodies, twoAlignments));
-  await withPeer(browser, page, document, async (peer) => {
+  await withDocumentPeer(browser, page, document, async (peer) => {
     await whileBothOffline(page, peer, async () => {
       await placeCaret(page, "after", "A one");
       await pickTableItem(page, "Delete row");
@@ -698,7 +682,7 @@ test("two readers: deleting a column keeps the other reader's typing in the surv
   page,
 }) => {
   const document = await spec.seed(specWithTable(twoBodies, twoAlignments));
-  await withPeer(browser, page, document, async (peer) => {
+  await withDocumentPeer(browser, page, document, async (peer) => {
     await whileBothOffline(page, peer, async () => {
       await placeCaret(page, "after", "A one");
       await pickTableItem(page, "Delete column");
@@ -723,7 +707,7 @@ test("two readers: promoting a header keeps its marks and typing in the next row
 }) => {
   const document = await spec.seed(specWithTable(twoColumns, twoAlignments));
   const marks = await seedMarks(document, "A one", "A two");
-  await withPeer(browser, page, document, async (peer) => {
+  await withDocumentPeer(browser, page, document, async (peer) => {
     await whileBothOffline(page, peer, async () => {
       await Promise.all([expectMarks(page, marks), expectMarks(peer, marks)]);
       await placeCaret(page, "after", "First heading");
@@ -749,6 +733,8 @@ test("two readers: promoting a header keeps its marks and typing in the next row
 });
 
 // SLOW(>=2s): A production-sized document is loaded and four saved table edits are read back.
+// Verification's k-real-table run reads version 1 of a recorded production document into
+// REAL_TABLE_MD; without it this row is skipped.
 test("real table: a new fifth column and eighth body row leave the other Markdown bytes alone", async ({
   page,
 }) => {
