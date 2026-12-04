@@ -37,9 +37,11 @@ const tabs: readonly TabDefinition<ProjectTab>[] = [
  * tabs, and beside them, while the read of the project's architecture sources is pending or
  * failed, that read's state, since the Architecture tab exists only once it says there is a
  * source). The Issues tab draws its views, its layout and the Board's toggles under the header
- * (`IssueViewTabs`). A row too narrow for them all moves the last group that does not fit to the
- * next line whole. Below `md` Identity and Attention share the first line and Navigation starts
- * the next; from `md` Attention goes last, after the tabs.
+ * (`IssueViewTabs`). Identity takes the width its whole name needs; the title truncates, with its
+ * whole name as `title`, only when it alone outgrows the row. A row too narrow for them all moves
+ * the last group that does not fit to the next line whole. Below `md` Identity and Attention
+ * share the first line and Navigation starts the next; from `md` Attention goes last, after the
+ * tabs.
  */
 export function ProjectPage(): ReactNode {
   const address = usePageAddress();
@@ -134,7 +136,7 @@ export function ProjectPage(): ReactNode {
   return (
     <section>
       <header className="flex flex-wrap items-center gap-2 md:min-h-12">
-        <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
+        <div className="flex min-w-0 max-w-full items-center gap-2">
           <h1
             className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
             title={project.name}
