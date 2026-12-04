@@ -11,7 +11,10 @@ body: |-
   `400 EVENT_OWNER_INPUT`, a payload the contract does not read `400 EVENT_PAYLOAD_INPUT`, naming
   the first place that fails, and an owner that does not exist `404 ISSUE_NOT_FOUND` or
   `404 PROJECT_NOT_FOUND`. It changes no row but the event, the owner's event bookkeeping and the
-  event's display trees. Not mounted otherwise.
+  event's display trees. Not mounted otherwise. `dispatch-seed --counts <file>` seeds one named
+  shape of the web app's measure (the resolved counts that `bun run shapes:counts` writes) in place
+  of the default data set, and `--subjects <file>` writes the rows the shape names for the measure
+  to open its pages.
 time: 2026-12-04T05:12:33Z
 custom:
     Issue: INFRA-7690

@@ -1429,7 +1429,7 @@ That is about 285,000 vectors at `--scale 1`, the count the rule before windows 
 
 ```sh
 cd packages/envoy
-go run ./cmd/dispatch-seed --database-url <url> [--scale <f>] [--no-migrate]
+go run ./cmd/dispatch-seed --database-url <url> [--scale <f> | --counts <file> [--subjects <file>]] [--no-migrate]
 ```
 
 `--database-url` is required.
@@ -1441,6 +1441,25 @@ Seed replies inherit their parent's owner and ask thread.
 The writer stores the comment each reply answers when `comments.answers` is present, and can seed the schema before that column with `--no-migrate`.
 It refuses a database that already holds a `projects` or an `issues` row, naming what it found:
 it writes fixed keys, so a second run over the same rows would fail halfway through.
+
+`--counts <file>` seeds one named shape in place of the default data set, the shape a measure of the web app's work runs on (`packages/dispatch/e2e/shapes.ts`).
+`<file>` is the resolved counts of a shape, which `bun run shapes:counts --shape <ci|production|production-10x|empty> --out <file>` writes in `packages/dispatch`.
+The command decodes it strictly, and refuses a field it does not name.
+`--counts` takes no `--scale`, and it refuses a database that already holds a row, as the default data set does.
+The shape holds two people, `alice` (the reader) and `bob`; project `SHAPE` with `project_issues` issues whose default assignee is `bob`, among them the subject issue A (`SHAPE-1`) and `SHAPE-2`; and project `MARK` with one issue, which no measured page shows.
+A's spec is `subject_issue.spec_bytes` bytes of markdown with `subject_issue.block_asks` question blocks.
+It is written through the document service as an issue's create writes it (`docs.New`, `Join`, `SeedText`, `QueueVersion`, `IndexDocumentReferences`), so it carries its document state and reads back whole, which the documents of the default data set do not (below).
+The service then settles it at once, so the question blocks are asks, and the block index tick (`ReconcileBlockIndex`) drains what that leaves owed.
+A holds `subject_issue.comments` comments by `alice` and `bob` in turn, `subject_issue.candidates` of them with a `#` candidate in the rule of `commentBody` in `e2e/question-map-load.e2e.ts`, one comment that holds a GitHub issue URL alone, which the page draws as a card, and a link to one pull request.
+A holds `subject_issue.asks` open asks, which wait on `bob`.
+`other_open_asks` more open asks are on other issues of `SHAPE`, and `reader_waiting_asks` of all the open asks are handed to `alice`, so the Inbox read answers `inbox_open_asks` rows.
+No other issue of the shape holds a document.
+Every row goes through the writers and the server's own indexers of the default data set, every event is already published, and the owed work is settled as the default data set's is.
+The rows the document service writes carry the database's clock and the ids it mints for A's block asks, which two seeds of one counts file do not share.
+Every other row is the same in both.
+The roster is no table of Dispatch: its `roster_agents` session ids go in the subjects file, for the measure to write into the fake Envoy listener.
+`--subjects <file>` writes that file as JSON: the reader's and the other person's logins (`reader`, `other_person`), the keys of the two projects (`project`, `marker_project`), the issue keys (`subject_issue`, `second_issue`, `marker_issue`), the spec's slug, artifact id and block ids (`spec_slug`, `spec_artifact_id`, `block_ids`), the id of A's first open ask (`subject_ask_id`), A's pull request and the URL of its card comment (`pull_request_url`, `github_card_url`), and the roster's session ids (`roster_sessions`, UUIDs).
+At the `empty` shape the command migrates the database and writes no row, and the subjects file holds `"empty": true` with every other field empty.
 
 It calls the server's own indexers over what it writes
 — `refs.PlanBlocks` for each document's latest version, `refs.IndexItem` for each comment's and message's blocks, `refs.PlanAskParts` for each ask's parts (its question, its options and the answer it holds), the two plans run by the seed's own transaction as a batch of their own (`store.RunWrite`), since it joins no write phase of the server's

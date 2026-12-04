@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -46,6 +47,52 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	}
 	projectKey := r.plan.projects[document.Project].Key
 	created := timeAt(index, len(r.plan.documents))
+	if live := document.LiveSpec; live != nil {
+		actorJSON, err := json.Marshal(live.Actor)
+		if err != nil {
+			return fmt.Errorf("encode spec author: %w", err)
+		}
+		node := graphstore.ArtifactNode(graphstore.ArtifactRefKey(owner, projectKey, "", document.Slug), projectKey, "", live.Actor, created)
+		if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, nil); err != nil {
+			return fmt.Errorf("artifact node: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq)
+			values ($1, $2, $3, $4, 'spec.md', 'doc', true, $5::jsonb, $6, 0)
+		`, document.ID, issueKey, projectKey, document.Slug, string(actorJSON), created); err != nil {
+			return fmt.Errorf("artifact row: %w", err)
+		}
+		documentCtx, ledger := live.Service.Join(ctx, tx)
+		defer ledger.Discard()
+		ledger.RegisterPendingArtifact(document.ID, refs.DocumentAddress{
+			RefKey:   owner + "/" + document.Slug,
+			IssueKey: owner,
+			Ref:      refs.ArtifactRef(issueKey, projectKey, nil, document.Slug, "doc", true),
+			Project:  projectKey,
+		})
+		rendered, err := live.Service.SeedText(documentCtx, document.ID, live.Markdown, live.Actor)
+		if err != nil {
+			return fmt.Errorf("seed spec text: %w", err)
+		}
+		specVersion, err := ledger.QueueVersion(ctx, document.ID, rendered, []model.Actor{live.Actor}, nil)
+		if err != nil {
+			return fmt.Errorf("queue spec version: %w", err)
+		}
+		ledger.WroteVersionText(document.ID, rendered)
+		documentReadBack := ledger.ReadBackOf(document.ID, rendered)
+		if err := docs.RecordWrittenTaskProgress(documentCtx, tx, document.ID, documentReadBack, rendered); err != nil {
+			return fmt.Errorf("record spec task progress: %w", err)
+		}
+		_, specBlocks, err := live.Service.IndexDocumentReferences(documentCtx, document.ID, specVersion.Number, rendered)
+		if err != nil {
+			return fmt.Errorf("index spec references: %w", err)
+		}
+		// CommitReading runs specBlocks's cause statement inside the ledger's transaction right
+		// after the block index's queued writes land, then commits tx.
+		return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return graphstore.Caused(ctx, tx, specBlocks, graphstore.NoEvent)
+		})
+	}
 	// The document's node goes in before its row, in its project, as the server's upload writes
 	// it (api's storeArtifact); the seed records no event of a document, so what the node write
 	// states carries the sentinel.
