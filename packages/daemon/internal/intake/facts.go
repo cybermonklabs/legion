@@ -1676,7 +1676,10 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // issue's first step will run, as taken and writes nothing, but where that version names another
 // giver, whom it adds (record.Store.AddPlanGiver); it stores the plan (workflow's planGiven) where
 // its task has not started, and applies the rules of a later version. It answers PLAN_REFUSED
-// (plan.RunningChange, or StartedBeforePlans for an issue that ran before Legion took plans),
+// (plan.RunningChange; StartedBeforePlans for an issue that ran before Legion took plans; or
+// AgentUnnamed for a version in which the agent of a step of a task the version writes anew would
+// need a name, its key's or its role's, that another agent of the plan holds from an earlier
+// version, refused before anything is written),
 // PLAN_VERSION_OLD, PLAN_DOCUMENT_CHANGED, TASK_DONE (FinishedTask, ChangeOfTask),
 // PLAN_STALE_GENERATION, ISSUE_OUTSIDE_TREE, PLAN_NOT_TAKEN (a plan of an issue whose experiment's
 // group runs the project's default steps, but a version that changes nothing but the text of its
@@ -2383,14 +2386,34 @@ type Refusal struct {
 // register_plan answers it for a plan that plan.FromBlocks cannot read, or that plan.Supported or
 // plan.Validate refuses, each naming the first plan.MostReasons causes of each kind and counting
 // the rest, and the workflow for a version that removes a running task or changes more of it than
-// its text (plan.RunningChange). The message holds every reason given, in its order, so a reader
-// of the sentence alone reads every reason the list holds.
+// its text (plan.RunningChange), or one whose agent this release cannot name (AgentUnnamed). The
+// message holds every reason given, in its order, so a reader of the sentence alone reads every
+// reason the list holds.
 func PlanRefused(reasons []plan.Refusal) *Refusal {
 	texts := make([]string, len(reasons))
 	for i, reason := range reasons {
 		texts[i] = reason.Reason
 	}
 	return &Refusal{Status: 409, Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: " + strings.Join(texts, " "), Reasons: reasons}
+}
+
+// AgentUnnamed is the reason a version of the plan is refused when the agent of step place of task
+// would take name — the name its key held in an earlier version, or its role's — which holder holds:
+// the key of another agent of the plan that holds the name, or the key whose rows held it in an
+// earlier version, "" for an agent with no key (record.NameAgents, record.UnnamedAgents). A name a
+// key held is that key's alone, and this release runs one agent of each role for an issue, so such
+// a version is refused as a plan before anything is written, never as an error of the write: the
+// workflow refuses it where the agent has a step in a task the version writes anew, and a task the
+// version keeps keeps its steps and their names. The key and the name are quoted as every reason of
+// a plan quotes its words (plan.Quoted), within plan.MostQuotedBytes and with a URL's credentials
+// removed.
+func AgentUnnamed(task string, place int, name, holder string) plan.Refusal {
+	held := "another agent of this plan, with no key,"
+	if holder != "" {
+		held = "key " + plan.Quoted(holder) + ", from this version or an earlier one,"
+	}
+	return plan.Refusal{Task: task, Reason: fmt.Sprintf("step %d of task %s needs an agent of its own, and %s holds the name %s, which this step's agent would take; "+
+		"a name a key held is that key's alone, and this release runs one agent of each role for an issue. This release of Legion does not carry it out yet.", place, task, held, plan.Quoted(name))}
 }
 
 // PlanVersionOld is the 409 PLAN_VERSION_OLD refusal of version given of issue's plan document,
@@ -2718,7 +2741,16 @@ func NotCurrentPhase(role claim.Role, p phase.Phase, issue string) *Refusal {
 // that entry's task, so no delivery can carry an entry the row does not already name, and a row's
 // entry only rises. An entry behind the row's is refused (StaleEntry) unless BehindEntryClause
 // takes it.
-func EntryFence(issue record.Issue, role claim.Role, entry, current int64, movedBack bool, commit string, pr *record.PullRequest, pending *supervise.Delivery) *Refusal {
+//
+// row is the role's phases row of the run the completion is of (record.CompletionRow), whose entry
+// is current and whose move-back mark the rule reads (record.PhaseRow.EntryMovedBack). otherSteps
+// is the highest entry another row of the role holds, another of its steps or the implementer's
+// retro row (record.OtherStepsEntry), 0 where it has none: a served entry at or below it is of
+// another of the role's steps or its retro, or of an earlier run of this step the task has left
+// for one of them, which BehindEntryClause refuses for the reason a move back's entry is, since the
+// work it asks for is not the work the task stands at now.
+func EntryFence(issue record.Issue, role claim.Role, entry int64, row record.PhaseRow, otherSteps int64, commit string, pr *record.PullRequest, pending *supervise.Delivery) *Refusal {
+	current := row.Entry
 	if !record.EntriesDiffer(entry, current) {
 		return nil
 	}
@@ -2731,7 +2763,14 @@ func EntryFence(issue record.Issue, role claim.Role, entry, current int64, moved
 	}
 	// The role works p, so the record p ends with, if any, is this role's (phase.Handoff).
 	_, _, recordBacked := phase.Handoff(p)
-	if clause := BehindEntryClause(recordBacked, commit, pr, movedBack); clause != "" {
+	var reasons []behindReason
+	if row.EntryMovedBack {
+		reasons = append(reasons, behindMovedBack)
+	}
+	if entry <= otherSteps {
+		reasons = append(reasons, behindOtherStep)
+	}
+	if clause := BehindEntryClause(recordBacked, commit, pr, reasons...); clause != "" {
 		return StaleEntry(issue.Key, role, p, current, entry, pending, clause)
 	}
 	return nil
@@ -2792,7 +2831,7 @@ const StaleEntryInstruction = "End this turn without completing. The task of the
 // other commit is a verdict on a head the record has left — the head the entry before this one was
 // for among them.
 //
-// Unless the move that entered the phase again moved it back (movedBack). The architect's move
+// Unless the move that entered the phase again moved it back (behindMovedBack). The architect's move
 // back and the reviewer's request for changes send the work back at the head that is already
 // there, so the two heads read alike and the heads alone would take this completion — over an
 // entry that exists to have the work done again, which the verdict of the entry before it is
@@ -2801,10 +2840,9 @@ const StaleEntryInstruction = "End this turn without completing. The task of the
 // (record.PhaseRow.EntryMovedBack, which says why no count can tell it either).
 //
 // Otherwise the clause is the commit the completion gave, or that it gave none, against the head
-// the record holds for the issue, or that it holds no pull request at all; and, where movedBack,
-// that the entry the phase stands on was raised by a move back, which is what refuses this
-// completion whatever those two heads read.
-func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest, movedBack bool) string {
+// the record holds for the issue, or that it holds no pull request at all, and then the clause of
+// each reason the completion carries that refuses it whatever those heads read (behindReason).
+func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest, reasons ...behindReason) string {
 	if !recordBacked {
 		return "this phase ends with no handoff record this role writes, so nothing this completion names says which entry's work it is"
 	}
@@ -2812,7 +2850,7 @@ func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest,
 	if pr != nil {
 		head = pr.HeadSHA
 	}
-	if !movedBack && commit != "" && commit == head {
+	if len(reasons) == 0 && commit != "" && commit == head {
 		return ""
 	}
 	gave := "this completion names no commit"
@@ -2824,11 +2862,23 @@ func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest,
 		holds = "the pull request the record holds is at head " + head
 	}
 	clause := gave + " while " + holds
-	if movedBack {
-		clause += ", and the move that handed the phase out again moved the issue back, which asks for this phase's work to be done again, so no verdict on either head answers for it"
+	for _, reason := range reasons {
+		clause += string(reason)
 	}
 	return clause
 }
+
+// behindReason is why a completion behind its row's entry is refused whatever the heads read: the
+// entry that stands was raised to have the work done again by a move back (behindMovedBack), or the
+// entry served is of another of the role's steps or its retro, or of a run of this step the task
+// left for one of them (behindOtherStep). A completion carries the reasons that hold of it, and
+// BehindEntryClause adds the clause of each.
+type behindReason string
+
+const (
+	behindMovedBack behindReason = ", and the move that handed the phase out again moved the issue back, which asks for this phase's work to be done again, so no verdict on either head answers for it"
+	behindOtherStep behindReason = ", and the entry this completion serves is of another of this role's steps or its retro, or of a run of this step that the task left for one of them, whose work is not the work the task stands at now, so no verdict on either head answers for it"
+)
 
 // StaleEntry is the 409 HANDOFF_STALE_ENTRY refusal of a completion of a phase entry the issue's
 // phase has moved past: the role was given this phase's work again — the issue left the phase and

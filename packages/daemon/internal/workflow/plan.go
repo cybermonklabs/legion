@@ -154,7 +154,11 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 		if err != nil {
 			return err
 		}
-		version, tasks, steps := e.defaultRows(issue, earlierSteps)
+		held, err := e.store.KeyNames(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		version, tasks, steps := e.defaultRows(issue, earlierSteps, held)
 		if err := e.store.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
@@ -203,13 +207,18 @@ func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Iss
 // no plan from its owner (passOverOwners): version 0 of the source default, given now, with no
 // document and no giver, and one task, default, whose block names no steps and so runs the
 // project's default steps (Config.DefaultSteps), waiting at no act. Its steps are named from
-// earlier, every plan_steps row of the issue (record.NameAgents), so a step keeps the name its place
-// had; while no plan names a key, each step is named for its role.
-func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
+// earlier, every plan_steps row of the issue, and held, the lasting record of the names its keys
+// held (record.NameAgents), so a step keeps the name its place had and a name a key held stays
+// that key's, even after the rows of the key's plan went (an earlier owner's plan, or an owner's
+// plan the group passed over, at this first step, among them). The default steps cannot be refused
+// as an owner's version is, so an agent NameAgents left with no name, one whose name a key holds,
+// is stored with none (a start reads the name record.PlaceAgent gives, not the stored one). On an
+// issue whose plans name no key, each step is named for its role.
+func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
 	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.",
 		StepsByDefault: true, State: record.TaskWaiting}
-	steps := record.NameAgents(earlier, planSteps(issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps), nil)
+	steps := record.NameAgents(earlier, planSteps(issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps), held)
 	return version, []record.PlanTask{task}, steps
 }
 
@@ -467,9 +476,9 @@ const (
 // that run.
 // A left phase is reported only if its row holds this run's started task (ranUnreported), not
 // merely a claim that may have been created to look at a production check. w is the walk of
-// issue's run and row the role's row where its task stands, as the caller read them.
+// issue's run and row the role's row of the run the completion reports, as the caller read them.
 func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, row record.PhaseRow, fact intake.HandoffComplete, reported phase.Phase) (pastReport, error) {
-	left, err := e.leftItsPhase(ctx, tx, issue, row, fact.Role, fact.Claim)
+	left, err := e.leftItsPhase(ctx, tx, issue, w, row, fact.Role, fact.Claim, reported)
 	if err != nil {
 		return noRunReported, err
 	}
@@ -495,15 +504,15 @@ func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, issue record.Issue
 // gone; one of the retro or the merge; one of a task whose issue left the workflow
 // (HANDOFF_NOT_CURRENT_PHASE); and one of a step other than the one the stop ended. The refusal
 // writes nothing itself: the caller answers it after the lingering tree's and keeps the report's
-// handoff record (spendLateHandoff). w is the walk of issue's run and row the role's row where its
-// task stands, as the caller read them.
+// handoff record (spendLateHandoff). w is the walk of issue's run and row the role's row of the run
+// the completion reports, as the caller read them.
 func (e *Engine) lateReport(issue record.Issue, w Walk, row record.PhaseRow, fact intake.HandoffComplete, reported phase.Phase, past pastReport) *intake.Refusal {
 	if past != stoppedStepReported || !w.Stored {
 		return nil
 	}
-	// The report is of the role's own step, so of two steps that run as step, only the one the stop
-	// ended (the task keeps its place at its stop) is late.
-	at, ok := w.placeOfRole(fact.Role)
+	// The report is of the run row names, the one the stop ended: the task keeps its place at its
+	// stop, so of a role at two steps only the report of the step the task stands at is late.
+	at, ok := w.runPlace(row, reported)
 	if !ok || at != w.Place || at.Kind != record.PlaceStep || !e.ranUnreported(issue, row, fact.Claim) {
 		return nil
 	}

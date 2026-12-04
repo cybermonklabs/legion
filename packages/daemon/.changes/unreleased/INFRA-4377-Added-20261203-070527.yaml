@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+    A task can name one role at two steps when those steps name one key, and Legion runs them as
+    one agent in one claim and one session: `implementer:a reviewer implementer:a` runs
+    `implementing` at steps 1 and 3 as the agent of key a, and the task of each later step names
+    the report of each step before it. A release before refused every task that named a role
+    twice. Legion still refuses a task in which a role stands at two steps that name no one key, so
+    a later step would start a second agent of the role, as `implementer reviewer implementer`,
+    with the reason that ends `This release of Legion does not carry it out yet.`; a later release
+    runs that second agent. A move back between two steps of one phase is counted by its kind, and
+    a hook's `moves` may name it, `implementing-implementing` among them.
+time: 2026-12-03T07:05:27Z
+custom:
+    Issue: INFRA-4377

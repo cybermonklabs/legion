@@ -910,13 +910,9 @@ func (i Issue) WorkingPhase() phase.Phase {
 // retro and merging at the merge. Role is the role that works the place: at a step the worker of
 // the phase its role runs as (phase.RoleFor of that phase: the architect at the owner's
 // acceptance), or the role itself where it runs as step, a role the deployment defines; the
-// implementer at a retro and the merger at a merge. Agent is the name of the agent that does the
-// work: at a step the step's agent as PlanStep.AgentName reads it, none for a step of the key
-// owner, whose claim is the issue's own architect's (OwnerClaim) and names no agent of the issue; at a retro the
-// agent of the task's last step of the type implementation; and the role's own name where no
-// step's agent works the place (a merge, a retro with no such step, an issue with no plan rows),
-// as the role's own claim token names it (claim.Agent). Whether a step is held is its issue's
-// hold (Issue.Hold), which holds each step the issue runs.
+// implementer at a retro and the merger at a merge. Agent is the name of the agent that works the
+// place, by PlaceAgent's rule. Whether a step is held is its issue's hold (Issue.Hold), which holds
+// each step the issue runs.
 //
 // register_plan's answer names where each running task of a plan stands from it too
 // (StoredPlan.Running), which fills Task, Place and Role, what that answer names, and leaves the
@@ -987,17 +983,20 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 	return step
 }
 
-// PlaceAgent is the name of the agent that works a place of a task whose phase is at, as
-// RunningStep.Agent names it: where a plan step works the place (planned), that step's agent
-// (PlanStep.AgentName, "" for a step of the key owner, whose agent has no name on the issue); and
-// otherwise — the merge, a retro no step of the type implementation runs, every place of a run
-// with no plan rows — the name of the role of at (phase.RoleFor), as the role's own claim token
-// names it.
+// PlaceAgent is the name of the agent that works a place of a task whose phase is at: the name
+// RunningStep.Agent holds, under which the record of what that agent took of the design is kept
+// (DesignTold.Agent). It is the one rule of that name. A planned step of the key owner gives none,
+// so its record is the issue's own: it runs on the claim of the issue's own architect (OwnerClaim).
+// Every other place gives the role that works it (roleAt: the role of at, or at phase.Step the
+// step's own role, a role the deployment defines), which in this release is the name the claim
+// that runs it ends in: its role's own claim (workflow's stepClaim), and at accepting, where the
+// role is the architect, OwnerClaim. The name the plan gives the step's agent (PlanStep.AgentName)
+// is not read.
 func PlaceAgent(step PlanStep, planned bool, at phase.Phase) claim.Agent {
-	if planned {
-		return step.AgentName()
+	if planned && step.PlanAgent().Owner() {
+		return ""
 	}
-	return claim.Agent(phase.RoleFor(at))
+	return claim.Agent(roleAt(at, claim.Role(step.Role)))
 }
 
 // IssueStanding is the issue key as a read of its pod gives it (pods.StepStanding):
@@ -1097,6 +1096,13 @@ func (i Issue) StepOfAgent(agent claim.Agent) (RunningStep, bool) {
 // for every role.
 func (i Issue) StepIsOf(role claim.Role) bool {
 	return i.Phase != phase.Step || i.RunsAt(phase.Step, role)
+}
+
+// Works says whether role works the phase the issue stands in: role's phase is the issue's
+// (phase.Of), and at step the running step there is role's (StepIsOf). It decides whether a
+// completion is current: of the run where the task stands, the one that moves the issue.
+func (i Issue) Works(role claim.Role) bool {
+	return phase.Of(role, i.Phase) == i.Phase && i.StepIsOf(role)
 }
 
 // TakesWork says whether step, a running step of the issue, takes work: no step does while the
@@ -3704,6 +3710,9 @@ type Store interface {
 	// agent, ordered by generation, task and place: the earlier rows NameAgents names a version's
 	// agents from.
 	PlanStepsOf(ctx context.Context, tx pgx.Tx, issue string) ([]PlanStep, error)
+	// KeyNames is every name a key's agent held on issue (plan_key_names), the lasting record that
+	// no deletion of a plan removes: NameAgents reserves each for its key beside the plan_steps rows.
+	KeyNames(ctx context.Context, tx pgx.Tx, issue string) ([]KeyName, error)
 	// PlansInForce is each owner's version of issue's plan that is the plan in force of its
 	// generation, generation 0 and each carried copy included, in the order they were given. It
 	// judges no giver: OwnersNewestPlan, PlansOfEarlierOwners and PlansOfOwners judge each through

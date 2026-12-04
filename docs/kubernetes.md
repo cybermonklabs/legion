@@ -3732,6 +3732,65 @@ A deleted row is a hook's words that no worker reads for that move.
 The counts of moves back a task's row holds (`plan_tasks.backward_moves`) can keep a pair in another order; the release before reads the map and lists only its own pairs in a hook's words, so such a count stays and harms nothing.
 The outbox and the plan rows are shared by every project's daemon on the database, and each statement above takes the rows of the project that rolls back alone (`split_part(issue, '-', 1)` is a row's project, since a project key holds no hyphen), so one project can roll back while another stays on this release.
 
+#### Rolling back the release that takes a role at two steps of one key
+
+This release takes a plan whose steps name one role at two steps of one key
+— the role's two steps are one agent (`AgentOf`), as `implementer:a reviewer implementer:a`, whose two implementer steps are the one agent of key `a` — and refuses a role at two steps that name two keys, as `implementer:a tester:b implementer:b`, whose two implementer steps are two agents (`stepReasons`, `Supported` in `internal/plan/validate.go`).
+So it takes eight moves back the release before refuses:
+the self-pair of each step phase — `planning-planning`, `implementing-implementing`, `testing-testing`, `reviewing-reviewing`, `accepting-accepting` — and `implementing-testing`, `implementing-reviewing` and `implementing-accepting`, the move back from a later implementer step to an earlier tester, reviewer or acceptance step (`plan.CanMoveBack`;
+the release before enumerated no plan with a role at two steps, so it holds none of the eight, `4bd44ee04564`: `plan/plan.go:298-331`).
+It adds no migration: the plan rows of the release before hold such a plan as they hold any other.
+The release before refuses such a plan where it reads it anew, at `register_plan`, but it does not revalidate a stored plan it reruns:
+a reopened issue takes the owner's newest stored plan of a finished generation and copies its steps whole (`CarryPlan` in `record/plan.go`, `workflow/plan.go`), so a task that already holds a role at two steps runs on under the earlier release.
+A rollback has three things to settle first, in this order.
+
+**1. Let no issue run a plan the earlier release would refuse, now or on a rerun.**
+A reopened issue reruns its last stored plan without revalidation, so letting a task reach `done` does not settle it.
+List each issue any generation of which holds a task that names one role at two steps of one key, with the task and its state:
+
+```sql
+select distinct a.issue, a.task, t.state
+from plan_steps a
+join plan_steps b on b.issue = a.issue and b.generation = a.generation and b.task = a.task
+  and b.position > a.position and b.role = a.role and b.agent_key = a.agent_key
+join plan_tasks t on t.issue = a.issue and t.generation = a.generation and t.task = a.task
+where split_part(a.issue, '-', 1) = '<PROJECT>';
+```
+
+For a task not `done` or `left`, have its architect stop it with `stop_task` and then give it a later version of the plan the earlier release takes, one that names each role once (`register_plan`); a `register_plan` that changes a running task's steps without the stop is refused `409 PLAN_REFUSED` ("Stop it with stop_task before you change any other part of it or remove it", `plan/blocks.go`).
+A task that is `done` or `left` takes no plan: `register_plan` on it is refused `409 TASK_DONE` ("nothing of it is left to change", `intake/facts.go`), so its row never leaves this list.
+Such an issue reruns its stored plan only when it is reopened, the reopen carrying the plan whole (`CarryPlan`), so hold it from a reopen until the roll forward.
+Roll back only when the query lists no task still in the workflow — every row's `state` is `done` or `left` — and every issue it still lists is held from a reopen until the roll forward.
+
+Under the earlier release, a task running such a plan answers `500 FACT_APPLY_FAILED` on every retry when a work-back hook fires on one of the five self-pairs, since that release's `MovePairs` lacks those pairs and its outbox refuses the prompt (the fault `internal/workflow/agents_test.go` describes).
+Its `MovePairs` holds the three forward pairs `implementing-testing`, `implementing-reviewing` and `implementing-accepting`, so its outbox delivers their prompts (`buildMovePairs`, `4bd44ee04564`: `phase/phase.go:171-186`).
+
+**2. Make `legion.yaml` one the release before takes.**
+Its loader refuses a hook whose `moves` names a pair that is no move back it counts, refuses a hook left with `moves: []`, and refuses `projects.<KEY>.default_steps` that names one role twice.
+So before you pin the earlier image:
+
+- Remove the eight pairs this release takes and that one refuses
+  — `planning-planning`, `implementing-implementing`, `testing-testing`, `reviewing-reviewing`, `accepting-accepting`, `implementing-testing`, `implementing-reviewing` and `implementing-accepting` — from each hook's `moves`.
+  A hook whose only moves were those is then left with `moves: []`, which the loader refuses:
+  remove the hook, or write `moves: any` for a hook over every move back.
+
+- Rewrite each `default_steps` that names one role twice so it names each role once.
+
+Run the earlier release's `legion config check --config <path>` on the file to see it taken (both releases answer `legion start: --check-config is now "legion config check"` for the old flag).
+
+**3. Delete the hook prompts the release before refuses.**
+A `hook_prompt` row of one of the five self-pairs names a pair the release before's outbox does not take: its decode refuses it (`validateOutboxPayload` in `record/outbox.go`), which is no permanent refusal for that kind (`permanentRefusal` in `internal/daemon/outbox.go`), so it fails the row at every attempt and retries it on its backoff until the roll forward, and its words reach nobody.
+The three forward pairs this release adds — `implementing-testing`, `implementing-reviewing` and `implementing-accepting` — are in that outbox's `MovePairs`, so it delivers their prompts, and this delete leaves them.
+Run this with the daemon stopped, before the earlier image is pinned:
+
+```sql
+delete from outbox where kind = 'hook_prompt' and split_part(issue, '-', 1) = '<PROJECT>'
+  and payload->>'from' = payload->>'to';
+```
+
+A deleted row is a hook's words that no worker reads for that move.
+The outbox and the plan rows are shared by every project's daemon on the database, and each statement above takes the rows of the project that rolls back alone (`split_part(issue, '-', 1)` is a row's project, since a project key holds no hyphen), so one project can roll back while another stays on this release.
+
 #### Rolling back the release that counts each step's models
 
 This release names, on the end of each step record, the model the step's role was set to (`set_model`) and each model that answered (`answers`).
@@ -5594,6 +5653,13 @@ It keeps every production check already opened, but a closed stacked issue whose
 The phase-entry rollback leaves both migrations in place.
 For their own steps, see **Rolling back or recovering controller publication** below.
 20261201070351_design_news_agents adds `design_news_told.agent`, `session` and `opening_mark`, keys the table by `(issue, audience, agent)`, adds `pending_task_deliveries.news_mark` and `carried_mark` and the sequence `design_news_opening_marks`, gives each holder row to the agent that holds its issue's phase, names the agent of each pending delivery's items and openings, adds the table `design_news_inherited` and the functions `design_news_recipient` and `design_news_standing`, and replaces six functions of 20261119203047_design_news, and touches none of the six columns, so the block holds over it; a rollback past it runs the way back its header gives first, with every daemon sharing the database stopped ("Rolling back the release that tells a holder of an approved new version" above).
+20261201072042_plan_key_names creates `plan_key_names`, the lasting record of every name a key's agent held on an issue, which every plan write of the release that takes keys in plans adds to for each step of a key, fills it from the names the `plan_steps` rows of a key hold, and touches none of the six, so the block holds over it; a rollback past it runs the way back in its own header first, with every daemon of the database stopped, which drops the table and deletes its version row, so that the roll-forward creates the table again and fills it from the steps that stand: the release before names no such table, and a name only the dropped table kept is no longer reserved for its key.
+The same release takes a key on a step of `projects.<KEY>.default_steps`, which the release before refuses (`… names the key <key>. This release of Legion does not carry it out yet.`), and with it the whole `legion.yaml`.
+So a rollback past it also removes each key from each project's `default_steps`, all but `acceptance:owner`'s, before the earlier image is pinned; a daemon of the release before does not start on a file it refuses.
+The `register_plan` of the release before refuses `409 PLAN_REFUSED` each version of a plan that keeps a key on a step, all but `acceptance:owner`'s (`plan.Supported`), and a version that drops the key changes the steps of a running task, which it refuses too (`plan.RunningChange`).
+So a running task whose steps hold such a key runs on, but its architect can give its later starts no new text.
+Before the rollback, let each such task finish; or, once the release before runs, have its architect stop it (`stop_task`) and give the plan again with no key but `acceptance:owner`'s (`register_plan`), which that release takes for a stopped task and which starts the task again at its first step.
+Give that version only to the release before: this release refuses it where a step that drops a key takes the name the key's agent holds (`intake.AgentUnnamed`).
 
 20261201074923_fleet_alert_lines adds the table `fleet_alert_lines`, empty, and touches none of the six.
 The block therefore holds over this migration and leaves the table standing.

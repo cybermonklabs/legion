@@ -306,30 +306,23 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, issue string, place reco
 	return true, e.enqueue(ctx, tx, issue, write)
 }
 
-// reportEndedStep writes report, the handoff role's completion of at named, onto the record of
-// the run of at's step that ended before that completion landed: a review the review event moved
+// reportEndedStep writes report, the handoff that the completion of row's role at at named, onto
+// the record of the run of at's step that ended before that completion landed: a review the review event moved
 // on, whose end the transition wrote with no report, since the reviewer had not completed yet. A
 // record's report is the handoff the ending role's completion named, whichever of the two lands
-// first. The run is the latest of the place of role's step on the walk of issue's run (stepAt): of
-// at's place where at stands once in the line, and of the step role runs at step, where two steps
-// can run, ended, since the issue has left it and no start of it came since (handoff's current).
+// first. The run is the latest of the place the run row holds on the walk of issue's run
+// (Walk.runPlace, stepAt), ended, since the issue has left it and no start of it came since
+// (handoff's current).
 // The write carries the run's identity and the report alone, and Dispatch writes each field once,
 // so it and the end merge in either order (record.StepRecord). A completion that names no handoff
 // writes nothing, and neither does a place whose latest run is not marked ended (record.RunEnded)
 // — none ran, one is open, or one an earlier release started after a rollback, whose record this
 // release has not written — nor a record key that is no issue key.
-func (e *Engine) reportEndedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, role claim.Role, report string) error {
+func (e *Engine) reportEndedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, at phase.Phase, row record.PhaseRow, report string) error {
 	if report == "" {
 		return nil
 	}
-	w, err := e.walk(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	place, ok := w.PlaceOf(at)
-	if at == phase.Step {
-		place, ok = w.placeOfRole(role)
-	}
+	place, ok := w.runPlace(row, at)
 	if !ok {
 		return nil
 	}
