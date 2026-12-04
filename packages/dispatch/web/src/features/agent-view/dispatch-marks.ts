@@ -104,3 +104,18 @@ export type KeyedMessage = ThreadMessageLike & { readonly id: string };
 export function turnKey(custom: Readonly<Record<string, unknown>>, id: string): string {
   return typeof custom.turn === "string" ? custom.turn : id;
 }
+
+/** The transcript key, whether it names a streamed turn, a stored message, or a local Send. */
+export function messageKey({ id, metadata }: KeyedMessage): string {
+  return metadata?.custom === undefined ? id : turnKey(metadata.custom, id);
+}
+
+const SEND_ROW_PREFIX = "send:";
+
+export function sendRowId(rowKey: string): string {
+  return `${SEND_ROW_PREFIX}${rowKey}`;
+}
+
+export function rowKeyFromSendId(id: string | undefined): string | undefined {
+  return id?.startsWith(SEND_ROW_PREFIX) ? id.slice(SEND_ROW_PREFIX.length) : undefined;
+}

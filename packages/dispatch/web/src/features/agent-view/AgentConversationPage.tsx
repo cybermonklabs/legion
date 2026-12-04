@@ -533,6 +533,7 @@ export function AgentConversationPage({
           sessionId={sessionId}
           stored={stored.data}
           storedPending={stored.isPending}
+          streamStatus={status}
           viewer={viewer?.kind === "user" ? viewer.login : undefined}
         />
       </ErrorBoundary>

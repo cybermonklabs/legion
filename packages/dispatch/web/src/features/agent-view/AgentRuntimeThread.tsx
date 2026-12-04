@@ -9,7 +9,6 @@ import type {
   AgentStreamCommand,
   MessageDeliveryMode,
 } from "@legion/contracts";
-import { shellCommandReportOutput } from "@legion/contracts/agent-stream";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { Message } from "../../api/types";
@@ -22,25 +21,31 @@ import {
   type AgentConversation,
   type DispatchTurn,
   dispatchTurns,
+  matchTurnBody,
   toThreadMessages,
-  turnSaysBody,
 } from "./conversation";
 import {
   type DispatchAuthor,
   type DispatchMarks,
   dispatchMetadata,
   type KeyedMessage,
+  messageKey,
+  rowKeyFromSendId,
+  sendRowId,
 } from "./dispatch-marks";
 import { type LivePlace, useLiveViews } from "./live-views";
 import { storedMessages } from "./stored-messages";
 import {
-  messageKey,
   placeSendRows,
   type ReconciledRows,
   type SendRowsCommit,
+  type SendSlot,
   sendMessageId,
+  type TranscriptMessage,
+  type TranscriptSend,
   useSendRows,
 } from "./use-send-rows";
+import type { AgentStreamStatus } from "./useAgentStream";
 
 /** Who wrote a stored message, when it was not the viewer: its author as Dispatch recorded it
  *  (a session's stamped title with it, for `AgentName` to name it by), and its issue if any. */
@@ -70,6 +75,24 @@ function localSendContent(
   return report === undefined ? [original] : [original, { text: report, type: "text" }];
 }
 
+function sendRow(
+  slot: SendSlot,
+  message: Omit<KeyedMessage, "id">,
+  marks: DispatchMarks,
+  storedAt?: string
+): TranscriptSend {
+  const held = slot.kind === "held" || (slot.kind === "bound" && slot.held);
+  return {
+    message: {
+      ...message,
+      id: sendRowId(slot.rowKey),
+      metadata: dispatchMetadata({ ...marks, heldSendRowKey: held ? slot.rowKey : undefined }),
+    },
+    restored: slot.restored,
+    storedAt,
+  };
+}
+
 /** Match stored user messages with the streamed turns that reproduce their text or report
  *  their shell output. A tag alone is not enough: any bus client can publish one. */
 function mergeTranscript(
@@ -81,24 +104,23 @@ function mergeTranscript(
   viewer: string | undefined
 ) {
   const { byMessage, deferred, posted, slots, storedById } = rows;
-  const timeline: KeyedMessage[] = [];
-  const local = new Map<string, KeyedMessage>();
-  function addUser(message: KeyedMessage, marks: DispatchMarks, storedId: string): void {
-    const slot = byMessage.get(storedId);
+  const timeline: TranscriptMessage[] = [];
+  const local = new Map<string, TranscriptSend>();
+  function addUser(message: TranscriptMessage, marks: DispatchMarks, source: Message): void {
+    const slot = byMessage.get(source.id);
     if (slot === undefined) {
       timeline.push({ ...message, metadata: dispatchMetadata(marks) });
       return;
     }
-    local.set(slot.rowKey, {
-      ...message,
-      id: `send:${slot.rowKey}`,
-      metadata: dispatchMetadata({
-        ...marks,
-        dispatchTurn: dispatchId(storedId),
-        heldSendRowKey: slot.kind === "bound" && slot.held !== null ? slot.rowKey : undefined,
-        turn: undefined,
-      }),
-    });
+    local.set(
+      slot.rowKey,
+      sendRow(
+        slot,
+        message,
+        { ...marks, dispatchTurn: dispatchId(source.id), turn: undefined },
+        source.created_at
+      )
+    );
   }
 
   const taken = new Set<string>();
@@ -118,13 +140,14 @@ function mergeTranscript(
       timeline.push(message);
       continue;
     }
-    const report = shellCommandReportOutput(turn.text, source.body);
-    if (report === undefined && !turnSaysBody(turn, source.body)) {
+    const match = matchTurnBody(turn, source.body);
+    if (match === undefined) {
       timeline.push(message);
       continue;
     }
     if (slot !== undefined && taken.has(source.id)) continue;
     taken.add(source.id);
+    const report = match.kind === "shell-report" ? match.output : undefined;
     if (report !== undefined) reported.add(source.id);
     const content =
       slot === undefined
@@ -133,7 +156,7 @@ function mergeTranscript(
     addUser(
       { ...message, content },
       { author: otherAuthor(source, viewer), turn: dispatchId(source.id) },
-      source.id
+      source
     );
   }
 
@@ -164,36 +187,27 @@ function mergeTranscript(
         metadata: dispatchMetadata({ ...corrected, dispatch: true }),
         role: "assistant",
         status: { reason: "stop", type: "complete" },
+        storedAt: message.created_at,
       });
     } else {
       addUser(
-        { content, createdAt, id, role: "user" },
+        { content, createdAt, id, role: "user", storedAt: message.created_at },
         { ...corrected, author: otherAuthor(message, viewer) },
-        message.id
+        message
       );
     }
   }
 
-  const sends: KeyedMessage[] = [];
-  const restored = new Set<string>();
+  const sends = new Map<string, TranscriptSend>();
   for (const slot of slots.values()) {
-    if (slot.restored) restored.add(`send:${slot.rowKey}`);
-    const message = local.get(slot.rowKey);
-    if (message !== undefined) {
-      sends.push(message);
-    } else if (slot.kind === "held" || slot.kind === "acknowledged") {
+    let row = local.get(slot.rowKey);
+    if (row === undefined && (slot.kind === "held" || slot.kind === "acknowledged")) {
       const body = slot.kind === "held" ? slot.send.draft.draft.body : slot.body;
-      sends.push({
-        content: [{ text: body, type: "text" }],
-        id: `send:${slot.rowKey}`,
-        metadata: dispatchMetadata({
-          heldSendRowKey: slot.kind === "held" ? slot.rowKey : undefined,
-        }),
-        role: "user",
-      });
+      row = sendRow(slot, { content: [{ text: body, type: "text" }], role: "user" }, {});
     }
+    if (row !== undefined) sends.set(row.message.id, row);
   }
-  return { restored, sends, timeline };
+  return { sends, timeline };
 }
 
 /**
@@ -223,6 +237,7 @@ export function AgentRuntimeThread({
   sessionId,
   stored,
   storedPending,
+  streamStatus,
   viewer,
 }: {
   /** The slash commands the composer completes, or undefined to offer none. */
@@ -258,6 +273,7 @@ export function AgentRuntimeThread({
   stored: readonly AgentConversationRead[] | undefined;
   /** Whether the first stored read is still out (not a refresh of an existing answer). */
   storedPending: boolean;
+  streamStatus: AgentStreamStatus;
   /** The signed-in human's login: their own messages read as theirs, every other one names its
    *  author. */
   viewer: string | undefined;
@@ -271,14 +287,15 @@ export function AgentRuntimeThread({
     () => mergeTranscript(stream, turns, storedRows, rows, sessionId, viewer),
     [rows, sessionId, storedRows, stream, turns, viewer]
   );
-  const initialReady = replayCount > 0 && stored !== undefined;
+  const initialReady =
+    stored !== undefined &&
+    (replayCount > 0 || streamStatus === "not-answering" || streamStatus === "unavailable");
   const transcript = useMemo(
     () =>
       placeSendRows(
         previous.current?.transcript ?? null,
         merged.timeline,
         merged.sends,
-        merged.restored,
         initialReady
       ),
     [initialReady, merged]
@@ -347,9 +364,8 @@ export function AgentRuntimeThread({
   const initialPlace = useMemo(() => views.place(sessionId), [sessionId, views]);
   const onPlace = useCallback(
     (place: LivePlace | null) => {
-      const slot = place?.id.startsWith("send:")
-        ? slots.get(place.id.slice("send:".length))
-        : undefined;
+      const rowKey = rowKeyFromSendId(place?.id);
+      const slot = rowKey === undefined ? undefined : slots.get(rowKey);
       // An unbound Retry clears the old fallback. With no local slot (as on wake), keep it.
       const messageId = slot === undefined ? undefined : sendMessageId(slot);
       const dispatchTurn = messageId === undefined ? undefined : dispatchId(messageId);

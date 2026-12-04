@@ -11,6 +11,7 @@ import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_TRUNCATION_SUFFIX,
   isTypableCommandName,
+  shellCommandReportOutput,
 } from "@legion/contracts/agent-stream";
 import {
   comparableLines,
@@ -532,6 +533,16 @@ export function turnSaysBody(turn: DispatchTurn, body: string): boolean {
     pictures -= 1;
   }
   return next === lines.length;
+}
+
+const BODY_MATCH = { kind: "body" } as const;
+type TurnBodyMatch = typeof BODY_MATCH | { readonly kind: "shell-report"; readonly output: string };
+
+/** A tag takes over a stored body only when the turn says that body or reports its shell output. */
+export function matchTurnBody(turn: DispatchTurn, body: string): TurnBodyMatch | undefined {
+  const output = shellCommandReportOutput(turn.text, body);
+  if (output !== undefined) return { kind: "shell-report", output };
+  return turnSaysBody(turn, body) ? BODY_MATCH : undefined;
 }
 
 /**

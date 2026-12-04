@@ -1,3 +1,3 @@
 kind: Fixed
-body: A Send in the agent live view keeps its message in the same transcript row when Dispatch stores it and the agent takes it up.
+body: A Send in the agent live view keeps the same transcript row while history loads, when Dispatch stores it, and when the agent takes it up.
 time: 2026-12-04T09:04:04Z

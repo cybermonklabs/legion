@@ -173,7 +173,7 @@ function mockDispatch({
   agentState: UserAgentStates;
   /** The live sessions, or an Error the agent registry read rejects with. */
   agents: Agent[] | Error;
-  messages: () => MessageRead[];
+  messages: () => MessageRead[] | Promise<MessageRead[]>;
   putAgentState: Mock<typeof api.putAgentState>;
 }): void {
   const listAgents = spyOn(api, "listAgents");
@@ -1153,6 +1153,111 @@ test.each(["already held", "restored after mount"] as const)(
     const next = await screen.findByText("New turn after replay");
     expect(row.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     act(() => void heldSends(client).discard(mutationKey));
+  }
+);
+
+test.each(["an uncached stored read", "replay with cached history"] as const)(
+  "a Send pressed before %s keeps its row after the initial history",
+  async (waitingFor) => {
+    const cached = waitingFor === "replay with cached history";
+    const { held: answers } = holdSends();
+    const read = Promise.withResolvers<MessageRead[]>();
+    const stored = "Last turn in the stored history";
+    const streamed = "Last turn in the replay";
+    const body = "Send while history loads";
+    const history = [{ message: message("initial-stored-turn", stored), replies: [] }];
+    const replayTime = cached ? "2026-09-27T21:16:16Z" : "2026-09-27T21:16:14Z";
+    const frames = [userFrame(1, Date.parse(replayTime), streamed)];
+    mockDispatch({
+      agentState: {},
+      agents: [agent],
+      messages: () => read.promise,
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    });
+    const client = newClient();
+    if (cached) client.setQueryData(["agents", SESSION, "messages"], history);
+    renderPage(client, SESSION);
+    const socket = sockets.latest();
+    act(() => socket.open());
+    answer(socket, cached ? [] : frames);
+    await screen.findByText(cached ? stored : streamed);
+    await modeSettled("steer");
+    expect(screen.queryByText(cached ? streamed : stored)).not.toBeInTheDocument();
+
+    await sendFromLiveView(userEvent.setup(), body);
+    const row = await screen.findByTestId("agent-send-held");
+    expect(within(row).getByText(body)).toBeInTheDocument();
+    if (cached) answer(socket, frames);
+    await act(async () => read.resolve(history));
+
+    const last = await screen.findByText(cached ? streamed : stored);
+    expect(screen.getByTestId("agent-send-held")).toBe(row);
+    expect(last.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await act(async () => {
+      answers[0]?.resolve(message("initial-send", body, { created_at: "2026-09-27T21:17:00Z" }));
+    });
+    await waitFor(() => expect(row).toHaveAttribute("data-testid", "agent-message-user"));
+    expect(last.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
+);
+
+test.each(["not answering", "live without replay"] as const)(
+  "an already-held Send keeps its row ahead of a later stored reply when the session is %s",
+  async (presence) => {
+    const responding = presence === "live without replay";
+    const { held: answers } = holdSends();
+    const firstRead = Promise.withResolvers<MessageRead[]>();
+    let stored: MessageRead[] | Promise<MessageRead[]> = firstRead.promise;
+    const history = [{ message: message("previous-turn", "Previous stored turn"), replies: [] }];
+    mockDispatch({
+      agentState: {},
+      agents: [agent],
+      messages: () => stored,
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    });
+    const client = newClient();
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "sami" });
+    const sendKey = newSendKey();
+    heldSends(client).send(["agent-composer", SESSION, sendKey], {
+      ...agentSend,
+      owner: { kind: "session", sessionId: SESSION },
+      sendKey,
+    });
+    renderPage(client, SESSION);
+    const socket = sockets.latest();
+    act(() => socket.open());
+    answer(socket, [], SESSION, responding);
+    const row = await screen.findByTestId("agent-send-held");
+    const body = agentSend.draft.body;
+    expect(within(row).getByText(body)).toBeInTheDocument();
+    const sent = message("held-send", body, { created_at: "2026-09-27T21:17:00.000001Z" });
+    const reply = "A later stored reply to the held Send";
+    const received: AgentConversationRead = {
+      message: { ...sent, send_request_key: sendKey },
+      replies: [
+        {
+          ...sessionReply(sent.id, reply),
+          created_at: "2026-09-27T21:17:00.000002Z",
+        },
+      ],
+    };
+    // With no replay yet, the first read can contain both the Send and the reply.
+    await act(async () => firstRead.resolve(responding ? [...history, received] : history));
+    const previous = await screen.findByText("Previous stored turn");
+    expect(previous.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    if (responding) {
+      const answer = await screen.findByText(reply);
+      expect(row.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    await act(async () => answers[0]?.resolve(sent));
+    await waitFor(() => expect(row).toHaveAttribute("data-testid", "agent-message-user"));
+    stored = [...history, received];
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["agents", SESSION, "messages"] });
+    });
+    const laterReply = await screen.findByText(reply);
+    expect(screen.getByText(body).closest('[data-testid="agent-message-user"]')).toBe(row);
+    expect(row.compareDocumentPosition(laterReply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   }
 );
 
