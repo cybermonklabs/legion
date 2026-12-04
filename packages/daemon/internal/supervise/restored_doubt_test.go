@@ -77,9 +77,10 @@ func confirmWhileTheSendWaits(h *harness, gated *gatedConn, deliver RequestDeliv
 	return id
 }
 
-// refuseDeliveryWrites picks the writes of a pending delivery, with the claim or alone.
+// refuseDeliveryWrites picks the writes of a pending delivery, with the claim or alone, and the
+// mark of its prompt's clean result (MarkDeliveryRan).
 func refuseDeliveryWrites(method string, _ Claim) bool {
-	return method == "PutDelivery" || method == "PutClaimAndDelivery"
+	return method == "PutDelivery" || method == "PutClaimAndDelivery" || method == "MarkDeliveryRan"
 }
 
 // refuseTheBusyTakeBack answers the gated send busy, which takes back the confirmation the turn

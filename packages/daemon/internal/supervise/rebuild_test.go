@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// refusingStore is the store double of a refused claim write: it counts every one of the seven
+// refusingStore is the store double of a refused claim write: it counts every one of the eight
 // claim writes a decision asks for, the refused one included, and refuses each call that refuse
 // picks with err, writing nothing, as a server that judged the row refuses it. It is the project
 // pause's stop transaction too (PauseStopped, written as stopTransaction writes it), so every claim
@@ -125,6 +125,13 @@ func (s *refusingStore) RetireDelivery(ctx context.Context, c Claim, deliveryID 
 		return err
 	}
 	return s.memStore.RetireDelivery(ctx, c, deliveryID)
+}
+
+func (s *refusingStore) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
+	if err := s.asked("MarkDeliveryRan", Claim{Token: token}); err != nil {
+		return err
+	}
+	return s.memStore.MarkDeliveryRan(ctx, token, deliveryID)
 }
 
 func (s *refusingStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
@@ -232,6 +239,13 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 			return h.handle(RequestDeliver{Claim: h.token, ID: "row-7", Task: "read the plan", Row: 7})
 		}},
 		{"RetireDelivery", func(h *harness, _ *pauseFlag, refuse func()) error {
+			h.reach(StateWorking)
+			ran := h.promptInTurn()
+			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			refuse()
+			return h.handleQuiet(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true})
+		}},
+		{"MarkDeliveryRan", func(h *harness, _ *pauseFlag, refuse func()) error {
 			h.reach(StateWorking)
 			ran := h.promptInTurn()
 			h.mustQuiet(StreamTurnEnd{Claim: h.token})

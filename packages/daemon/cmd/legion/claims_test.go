@@ -154,6 +154,9 @@ func (s *memoryClaims) PutClaimAndDelivery(context.Context, supervise.Claim, sup
 
 func (s *memoryClaims) RetireDelivery(context.Context, supervise.Claim, string) error { return nil }
 
+// MarkDeliveryRan marks nothing: these rows keep no delivery.
+func (s *memoryClaims) MarkDeliveryRan(context.Context, legionclaim.Token, string) error { return nil }
+
 // PutClaimStep records the step columns on the row alone, as the store's own narrow write does;
 // these tests read none of them.
 func (s *memoryClaims) PutClaimStep(_ context.Context, token legionclaim.Token, step supervise.StepRecord) (bool, error) {

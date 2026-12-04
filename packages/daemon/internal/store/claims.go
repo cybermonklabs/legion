@@ -47,11 +47,11 @@ var _ supervise.Store = (*Store)(nil)
 // drop the mark. What the prompt a confirmation answers carried of that news
 // (supervise.Delivery.Carried) is read beside both (carried_news, design_news_told.go), and so is
 // whether that turn's result said it ran (supervise.Delivery.Ran, carried_ran). The machine writes
-// that mark at every clean result of a task, news or none, so a machine built from this read (a
-// daemon start, the read after a refused claim write) tells a confirmation its prompt's result
-// backs from one that rests on its turn alone. The column keeps the name of the news it was first
-// written for, and only a delivery with a copy holds a credit for the mark to make final
-// (settleDesignNews).
+// that mark at every clean result of a task, news or none, by the mark's own fenced write
+// (MarkDeliveryRan), so a machine built from this read (a daemon start, the read after a refused
+// claim write) tells a confirmation its prompt's result backs from one that rests on its turn
+// alone. The column keeps the name of the news it was first written for, and only a delivery with
+// a copy holds a credit for the mark to make final (settleDesignNews).
 //
 // The two cause columns are read beside held_for, which says whether a `provider_error` either of
 // them holds stands for `cyber_policy` (supervise.DecodeCause); upsertClaim writes the three
@@ -1023,9 +1023,11 @@ func (s *Store) PutDelivery(ctx context.Context, token claim.Token, d supervise.
 // this delivery id, taking each from the start row that claimed it and from whatever id the
 // claim's previous delivery held it under; the write that records the confirmation tells them.
 // The news a prompt of it carried (Delivery.Carried) is the delivery's credit while the row holds
-// a confirmation, which the readers of what an audience took read from the row; the write that
-// records the turn's clean result (Delivery.Ran, carried_ran), which the machine makes for every
-// task, makes that credit final and folds it into the told rows (settleDesignNews), and on a
+// a confirmation, which the readers of what an audience took read from the row. The machine
+// records the turn's clean result (Delivery.Ran, carried_ran) by the mark's own write
+// (MarkDeliveryRan), and a write here of a delivery that holds it — the settle that makes a mark
+// the store did not take, or any later write before the retirement — writes the mark beside the
+// rest; either makes the credit final and folds it into the told rows (settleDesignNews), and on a
 // delivery with no copy folds nothing. Each rendering of its news takes the next mark of the order
 // of opening writes when it is first written, and the copy keeps the mark of the rendering it
 // copies (deliveryMarks).
@@ -1149,8 +1151,8 @@ func (s *Store) PutClaimAndDeliveryTx(ctx context.Context, tx pgx.Tx, c supervis
 // the caller is retiring the old one — and it carries supervise.ErrOtherDelivery, naming both
 // ids, which is not ErrNoSuchDelivery and must never be read as one: that would drop the
 // delivery memory holds and leave the stored one behind, pending and unretired. Which it is can
-// only be read from the row, so it is read here, in the same transaction as the delete that
-// found nothing.
+// only be read from the row, so it is read in the same transaction as the delete that found
+// nothing (fencedRefusal).
 func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := s.putClaim(ctx, tx, c); err != nil {
@@ -1164,22 +1166,66 @@ func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryI
 			return fmt.Errorf("retire delivery %s on %s: %w", deliveryID, c.Token, err)
 		}
 		if tag.RowsAffected() == 0 {
-			var stored string
-			switch err := tx.QueryRow(ctx,
-				"select delivery_id from pending_task_deliveries where claim_token = $1",
-				string(c.Token),
-			).Scan(&stored); {
-			case errors.Is(err, pgx.ErrNoRows):
-				return fmt.Errorf("retire delivery %s on %s: %w", deliveryID, c.Token, supervise.ErrNoSuchDelivery)
-			case err != nil:
-				return fmt.Errorf("read the pending delivery of %s: %w", c.Token, err)
-			default:
-				return fmt.Errorf("retire delivery %s on %s: the row holds delivery %s: %w",
-					deliveryID, c.Token, stored, supervise.ErrOtherDelivery)
-			}
+			return fencedRefusal(ctx, tx, c.Token, fmt.Sprintf("retire delivery %s on %s", deliveryID, c.Token))
 		}
 		return releaseKeptDecisions(ctx, tx, c.Token, deliveryID)
 	})
+}
+
+// MarkDeliveryRan records that the result of the prompt whose turn the claim's delivery's
+// confirmation took said that turn ran with no provider error (supervise.Delivery.Ran,
+// carried_ran), and writes nothing else of the row: it is the machine's write of a prompt's clean
+// result, for every task, news or none. It is fenced on the delivery's id, as RetireDelivery is,
+// and refused the same two ways (fencedRefusal), because a write of the whole delivery
+// (PutDelivery) is an upsert on the claim: such a write of the mark, made after the store retired
+// the delivery, would put the retired task back on the row, and one made after a rotation of the
+// id committed would write the delivery memory holds over the one the row holds.
+//
+// On a confirmed delivery that holds a copy (carried_news), the same transaction makes that credit
+// final and folds it into the told rows (settleDesignNews), with the confirmation and the copy's
+// mark as the row holds them; on a delivery with no copy or no confirmation it folds nothing. Made
+// twice, it sets a mark already set and folds a copy whose second fold changes nothing.
+func (s *Store) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var (
+			confirmed *time.Time
+			carried   []byte
+			mark      int64
+		)
+		err := tx.QueryRow(ctx, `update pending_task_deliveries set carried_ran = true
+			where claim_token = $1 and delivery_id = $2
+			returning confirmed_at, carried_news, carried_mark`,
+			string(token), deliveryID,
+		).Scan(&confirmed, &carried, &mark)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fencedRefusal(ctx, tx, token, fmt.Sprintf("mark delivery %s ran on %s", deliveryID, token))
+		}
+		if err != nil {
+			return fmt.Errorf("mark delivery %s ran on %s: %w", deliveryID, token, err)
+		}
+		marked := supervise.Delivery{ID: deliveryID, ConfirmedAt: orZero(confirmed), Ran: true}
+		return settleDesignNews(ctx, tx, token, marked, designNews(carried), mark)
+	})
+}
+
+// fencedRefusal is the refusal of write, a write fenced on a delivery's id (RetireDelivery,
+// MarkDeliveryRan), whose statement found no row of that id on token's claim. Which refusal it is
+// can only be read from the row, so it is read here, in the same transaction as the statement that
+// found nothing: supervise.ErrNoSuchDelivery where the row holds no delivery at all, and
+// supervise.ErrOtherDelivery, naming the id the row holds, where it holds another.
+func fencedRefusal(ctx context.Context, tx pgx.Tx, token claim.Token, write string) error {
+	var stored string
+	switch err := tx.QueryRow(ctx,
+		"select delivery_id from pending_task_deliveries where claim_token = $1",
+		string(token),
+	).Scan(&stored); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return fmt.Errorf("%s: %w", write, supervise.ErrNoSuchDelivery)
+	case err != nil:
+		return fmt.Errorf("read the pending delivery of %s: %w", token, err)
+	default:
+		return fmt.Errorf("%s: the row holds delivery %s: %w", write, stored, supervise.ErrOtherDelivery)
+	}
 }
 
 func scanClaim(row pgx.Row) (supervise.Claim, error) {

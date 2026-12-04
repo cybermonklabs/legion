@@ -81,7 +81,7 @@ func (m *Machine) withheld() error {
 	return nil
 }
 
-// writeClaim is write for a claim write (SortClaimWriteFailure names the seven): a write withheld
+// writeClaim is write for a claim write (SortClaimWriteFailure names the eight): a write withheld
 // answers is not made, and every other is made as write makes it.
 func (m *Machine) writeClaim(ctx context.Context, call func(context.Context) error) error {
 	if err := m.withheld(); err != nil {

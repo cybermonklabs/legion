@@ -798,13 +798,14 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 // every clean result of a task, news of the approved design or none (dispatch://INFRA-7658 D1), so a
 // confirmed delivery that holds no copy (supervise.Delivery.Carried empty) holds it too: a task that
 // carried no news, and one whose news no acknowledged prompt carried. The mark round-trips through
-// both writes of a delivery, alone and with its claim, and both reads of a claim, the read after a
-// refused claim write (ReadClaim) and a daemon start's (Claims). It changes no design-news credit:
-// no told row (design_news_told) and no standing credit (design_news_standing), here the reviewer's
-// confirmed news task's, differs from before the delivery's confirmation, after the confirmation,
-// the mark and the retirement of the delivery, since a standing credit needs a copy and the write of
-// the mark folds only a copy (settleDesignNews). The plan's trace row: D1, store side, and the
-// column's writer and readers in "Readers and writers of Delivery.Ran".
+// the result's own write of it (MarkDeliveryRan), both writes of a delivery, alone and with its
+// claim, and both reads of a claim, the read after a refused claim write (ReadClaim) and a daemon
+// start's (Claims). It changes no design-news credit: no told row (design_news_told) and no
+// standing credit (design_news_standing), here the reviewer's confirmed news task's, differs from
+// before the delivery's confirmation, after the confirmation, each write of the mark and the
+// retirement of the delivery, since a standing credit needs a copy and a write of the mark folds
+// only a copy (settleDesignNews). The plan's trace row: D1, store side, and the column's writer
+// and readers in "Readers and writers of Delivery.Ran".
 func TestARanMarkOnADeliveryWithNoCopy(t *testing.T) {
 	t.Parallel()
 	r := newToldRig(t)
@@ -884,6 +885,11 @@ func TestARanMarkOnADeliveryWithNoCopy(t *testing.T) {
 		wantNoCreditChanged(task.name + "'s confirmation")
 
 		d.Ran = true
+		if err := r.store.MarkDeliveryRan(r.ctx, token, d.ID); err != nil {
+			t.Fatalf("%s: mark its turn's clean result: %v", task.name, err)
+		}
+		wantReadBack(task.name+"'s mark, written by its result", d)
+		wantNoCreditChanged(task.name + "'s mark, written by its result")
 		if err := r.store.PutDelivery(r.ctx, token, d); err != nil {
 			t.Fatalf("%s: write its turn's clean result: %v", task.name, err)
 		}
@@ -906,4 +912,124 @@ func TestARanMarkOnADeliveryWithNoCopy(t *testing.T) {
 	r.wantTold("after the marks and the retirements", toldChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
 	r.wantTold("after the marks and the retirements", toldRoot, record.AudienceArchitect,
 		map[record.DesignStep]int{record.DesignStepSpec: 5, record.DesignStepCriteria: 2}, false)
+}
+
+// The result's own write of the mark (MarkDeliveryRan) makes a confirmed delivery's credit final,
+// as a write of the whole delivery holding Ran does: it sets the mark, keeps the row otherwise as
+// it was, its copy with it, and folds that copy into the told rows at the confirmation's moment, so
+// no credit stands on the row any more and the retirement after it takes nothing back. Made a
+// second time, as Machine.write makes a write the claim-write bound cut short again, it changes
+// nothing more.
+func TestMarkDeliveryRanMakesTheCreditOfTheCopyFinal(t *testing.T) {
+	t.Parallel()
+	r := newToldRig(t)
+	r.seedTold()
+	confirmed := r.newsTask("outbox:7")
+	confirmed.ConfirmedAt = r.at.Add(time.Minute)
+	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, confirmed); err != nil {
+		t.Fatalf("confirm the task: %v", err)
+	}
+	r.wantTold("after the confirmation", toldChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
+	if _, _, at := r.told(toldChild, record.AudienceHolder); !at.Equal(r.at) {
+		t.Fatalf("fixture: the child's holder row was written at %s before its credit was final, want the seed's moment %s", at, r.at)
+	}
+	standing := func() int {
+		t.Helper()
+		var n int
+		if err := r.store.Pool().QueryRow(r.ctx, `select count(*) from design_news_standing() where claim_token = $1`,
+			string(r.reviewer.Token)).Scan(&n); err != nil {
+			t.Fatalf("read the reviewer's standing credits: %v", err)
+		}
+		return n
+	}
+	if n := standing(); n != 1 {
+		t.Fatalf("fixture: %d credits stand on the reviewer's row, want its confirmation's", n)
+	}
+
+	for _, write := range []string{"the mark", "the mark made again"} {
+		if err := r.store.MarkDeliveryRan(r.ctx, r.reviewer.Token, confirmed.ID); err != nil {
+			t.Fatalf("%s: %v", write, err)
+		}
+		read, found, err := r.store.ReadClaim(r.ctx, r.reviewer.Token)
+		if err != nil || !found {
+			t.Fatalf("after %s the read of the claim answered found=%t, %v", write, found, err)
+		}
+		if p := read.Pending; p == nil || p.ID != confirmed.ID || p.Task != confirmed.Task || !p.ConfirmedAt.Equal(confirmed.ConfirmedAt) ||
+			!p.Ran || len(p.Carried) == 0 || len(p.News) == 0 {
+			t.Fatalf("after %s the row holds %+v, want %s as it was confirmed, its copy kept, and Ran", write, p, confirmed.ID)
+		}
+		if n := standing(); n != 0 {
+			t.Fatalf("after %s %d credits stand on the reviewer's row, want none: the credit is final", write, n)
+		}
+		r.wantTold("after "+write, toldChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
+		r.wantTold("after "+write, toldRoot, record.AudienceArchitect,
+			map[record.DesignStep]int{record.DesignStepSpec: 5, record.DesignStepCriteria: 2}, false)
+		if _, _, at := r.told(toldChild, record.AudienceHolder); !at.Equal(confirmed.ConfirmedAt) {
+			t.Fatalf("after %s the child's holder row rose at %s, want the confirmation's moment %s", write, at, confirmed.ConfirmedAt)
+		}
+	}
+
+	if err := r.store.RetireDelivery(r.ctx, r.reviewer, confirmed.ID); err != nil {
+		t.Fatalf("retire the task: %v", err)
+	}
+	r.wantTold("after the retirement of a task its result marked", toldChild, record.AudienceHolder,
+		map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
+	r.wantTold("after the retirement of a task its result marked", toldRoot, record.AudienceArchitect,
+		map[record.DesignStep]int{record.DesignStepSpec: 5, record.DesignStepCriteria: 2}, false)
+}
+
+// The mark is fenced on the delivery's id, as the retirement is (fencedRefusal). A row that holds
+// no delivery — the store retired it before the result came — answers supervise.ErrNoSuchDelivery
+// and still holds none: the task is never written back. A row that holds another delivery — a
+// rotation of the id committed after its answer was lost — answers supervise.ErrOtherDelivery,
+// naming both ids, which is not ErrNoSuchDelivery, and is left as it was: the other delivery
+// unmarked and its credit standing, so its retirement gives that credit back.
+func TestMarkDeliveryRanIsFencedOnTheDeliveryID(t *testing.T) {
+	t.Parallel()
+	r := newToldRig(t)
+	r.seedTold()
+	pending := func(after string) *supervise.Delivery {
+		t.Helper()
+		read, found, err := r.store.ReadClaim(r.ctx, r.reviewer.Token)
+		if err != nil || !found {
+			t.Fatalf("after %s the read of the claim answered found=%t, %v", after, found, err)
+		}
+		return read.Pending
+	}
+
+	err := r.store.MarkDeliveryRan(r.ctx, r.reviewer.Token, "outbox:7")
+	if !errors.Is(err, supervise.ErrNoSuchDelivery) || errors.Is(err, supervise.ErrOtherDelivery) {
+		t.Fatalf("the mark over a row with no delivery = %v, want supervise.ErrNoSuchDelivery alone", err)
+	}
+	if p := pending("the mark over a row with no delivery"); p != nil {
+		t.Fatalf("the mark over a row with no delivery left it holding %+v, want none: the retired task is not written back", p)
+	}
+	r.wantTold("after the mark over a row with no delivery", toldChild, record.AudienceHolder,
+		map[record.DesignStep]int{record.DesignStepSpec: 3}, true)
+
+	rotated := r.newsTask("outbox:7-1")
+	rotated.ConfirmedAt = r.at.Add(time.Minute)
+	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, rotated); err != nil {
+		t.Fatalf("confirm the rotated delivery: %v", err)
+	}
+	err = r.store.MarkDeliveryRan(r.ctx, r.reviewer.Token, "outbox:7")
+	if !errors.Is(err, supervise.ErrOtherDelivery) || errors.Is(err, supervise.ErrNoSuchDelivery) {
+		t.Fatalf("the mark over a row holding another delivery = %v, want supervise.ErrOtherDelivery alone", err)
+	}
+	for _, id := range []string{"outbox:7", rotated.ID} {
+		if !strings.Contains(err.Error(), id) {
+			t.Errorf("the refusal does not name %s: %v", id, err)
+		}
+	}
+	if p := pending("the mark over a row holding another delivery"); p == nil || p.ID != rotated.ID || p.Ran ||
+		!p.ConfirmedAt.Equal(rotated.ConfirmedAt) || len(p.Carried) == 0 {
+		t.Fatalf("the mark over a row holding another delivery left it holding %+v, want %s as it was confirmed and unmarked", p, rotated.ID)
+	}
+	if err := r.store.RetireDelivery(r.ctx, r.reviewer, rotated.ID); err != nil {
+		t.Fatalf("retire the rotated delivery: %v", err)
+	}
+	r.wantTold("after the retirement of the delivery the refused mark left unmarked", toldChild, record.AudienceHolder,
+		map[record.DesignStep]int{record.DesignStepSpec: 3}, true)
+	r.wantTold("after the retirement of the delivery the refused mark left unmarked", toldRoot, record.AudienceArchitect,
+		map[record.DesignStep]int{record.DesignStepSpec: 5}, false)
 }

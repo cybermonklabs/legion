@@ -3212,6 +3212,24 @@ func (s *outboxClaimStore) RetireDelivery(ctx context.Context, c supervise.Claim
 	return nil
 }
 
+// MarkDeliveryRan sets Ran on the delivery the row holds under id and writes nothing else,
+// refused as the store refuses it (supervise.Store.MarkDeliveryRan): ErrNoSuchDelivery where the
+// row holds no delivery, ErrOtherDelivery where it holds another.
+func (s *outboxClaimStore) MarkDeliveryRan(_ context.Context, token claim.Token, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held, ok := s.deliveries[token]
+	switch {
+	case !ok:
+		return fmt.Errorf("mark delivery %s ran on %s: %w", id, token, supervise.ErrNoSuchDelivery)
+	case held.ID != id:
+		return fmt.Errorf("mark delivery %s ran on %s: the row holds delivery %s: %w", id, token, held.ID, supervise.ErrOtherDelivery)
+	}
+	held.Ran = true
+	s.deliveries[token] = held
+	return nil
+}
+
 // PutClaimStep records the step columns alone, as the store's own narrow write does; these
 // tests read none of them.
 func (s *outboxClaimStore) PutClaimStep(_ context.Context, token claim.Token, step supervise.StepRecord) (bool, error) {

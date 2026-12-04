@@ -2907,20 +2907,25 @@ func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.s
 //
 // A result that says the turn ran with no provider error is stored with the task, news of the
 // approved design or none: the delivery is marked so (Delivery.Ran), and the write that records the
-// mark (putPending) is what tells a confirmation that rests on its prompt's result from one that
-// rests on its turn alone once the machine is built again from the store (a daemon start, the read
-// after a refused claim write), since the same fact in memory (Machine.ranTask) is gone by then.
-// Where the confirmation credited news (Delivery.Carried), the result makes that credit final, and
-// the same write folds the copy into the told rows (the claim store's settleDesignNews), so the
-// retirement that follows ends nothing of it; on a delivery with no copy it folds nothing. Until
-// then the credit is the delivery's own row, so a task a newer one replaced while its turn still
-// ran, or whose turn ended in a provider error that the fence then dropped as stale, owes its news
-// again once that row goes. A write of the mark that the rule owes — the store away, or the window
-// after a refused write's read (withheld) — leaves the delivery unsaved (saved), and the decision
-// goes on as the result decided it: settle's next write of the delivery, in this decision or the
-// next, records the mark and folds the copy then, and a retirement made before any such write lands
-// ends the credit with the row, so the news is told again. A write the rule refuses ends the
-// decision, and the machine built again over the row reads no result of the task (settleRefusal).
+// mark (markDeliveryRan) is what tells a confirmation that rests on its prompt's result from one
+// that rests on its turn alone once the machine is built again from the store (a daemon start, the
+// read after a refused claim write), since the same fact in memory (Machine.ranTask) is gone by
+// then. Where the confirmation credited news (Delivery.Carried), the result makes that credit
+// final, and the same write folds the copy into the told rows (the claim store's
+// settleDesignNews), so the retirement that follows ends nothing of it; on a delivery with no copy
+// it folds nothing. Until then the credit is the delivery's own row, so a task a newer one replaced
+// while its turn still ran, or whose turn ended in a provider error that the fence then dropped as
+// stale, owes its news again once that row goes. The write sets the mark alone, fenced on the
+// delivery's id (Store.MarkDeliveryRan), so a row the store has already retired is not written
+// back and a row a rotation of the id left is not written over: either refusal leaves the row to
+// the retirement that follows, which reads it as its own (retirePending). A write of the mark that
+// the rule owes — the store away, or the window after a refused write's read (withheld) — leaves
+// the delivery unsaved (saved), and the decision goes on as the result decided it: settle's next
+// write of the delivery, in this decision or the next, records the mark and folds the copy then,
+// and a retirement made before any such write lands ends the credit with the row, so the news is
+// told again. So does a delivery memory already held unsaved, whose mark goes with that same
+// write. A write the rule refuses ends the decision, and the machine built again over the row
+// reads no result of the task (settleRefusal).
 // A task this result confirms is confirmed with the news its own prompt carried (promptNews), or,
 // for a prompt this daemon did not see acknowledged, the copy the task holds.
 //
@@ -2992,12 +2997,13 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	// The result is stored for every task (Delivery.Ran). An owed write leaves the delivery unsaved
-	// for settle and the decision goes on; a refused one ends it (settleRefusal).
+	// The result is stored for every task (Delivery.Ran), fenced on the delivery's id. An owed
+	// write leaves the delivery unsaved for settle and the decision goes on; a refused one ends it
+	// (settleRefusal).
 	var unsaved error
 	if p := m.claim.Pending; !p.Ran {
 		p.Ran = true
-		if unsaved = m.putPending(ctx); unsaved != nil && m.refusal != nil {
+		if unsaved = m.markDeliveryRan(ctx); unsaved != nil && m.refusal != nil {
 			return unsaved
 		}
 	}

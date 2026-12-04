@@ -1118,6 +1118,15 @@ type Store interface {
 	// on the delivery: ErrNoSuchDelivery where the row holds no delivery at all, and
 	// ErrOtherDelivery where it holds one under another id.
 	RetireDelivery(ctx context.Context, c Claim, deliveryID string) error
+	// MarkDeliveryRan records on the claim's row that the result of the prompt whose turn the
+	// delivery's confirmation took said that turn ran with no provider error (Delivery.Ran), and
+	// writes nothing else of the row: it is the write of a prompt's clean result (promptResulted).
+	// On a confirmed delivery that holds a copy (Delivery.Carried) the same transaction makes that
+	// credit final. It is fenced on the delivery's id, as RetireDelivery is, so it never writes back
+	// a delivery the store has already retired or writes over one a rotation of the id left on the
+	// row: it is refused ErrNoSuchDelivery where the row holds no delivery at all, and
+	// ErrOtherDelivery where it holds one under another id.
+	MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error
 	// PutClaimStep writes the claim's step columns alone: what the daemon last saw its agent do
 	// (toolStepped). It is apart from PutClaim because the record is built from frames that
 	// arrive between a machine's writes, and a machine's claim does not carry it, so a claim
@@ -1770,22 +1779,28 @@ var ErrHeldByController = wait.New("the suspension holds until the controller or
 // controller asks the operator instead.
 var ErrOperatorHolds = errors.New("the operator's suspension holds the agent, and only the operator's resume lifts it")
 
-// ErrNoSuchDelivery is the store's refusal of a retirement of a delivery the claim's row no
-// longer holds. It is named here, rather than matched as a string where the refusal is read,
-// because internal/store imports this package and so cannot be imported back: the store's
-// refusals can only carry an identity this package owns. It is a sentinel so that a caller can
-// tell a retirement the store has already made — a commit whose answer a broken connection lost,
-// made again and finding nothing left to delete — apart from any other failure of that write,
-// which is the difference between a claim that is settled and one whose write is still owed.
+// ErrNoSuchDelivery is the store's refusal of a write fenced on a delivery's id — a retirement
+// (Store.RetireDelivery) or the mark of a prompt's clean result (Store.MarkDeliveryRan) — where
+// the claim's row holds no delivery at all. It is named here, rather than matched as a string
+// where the refusal is read, because internal/store imports this package and so cannot be
+// imported back: the store's refusals can only carry an identity this package owns. It is a
+// sentinel so that a caller can tell a retirement the store has already made — a commit whose
+// answer a broken connection lost, made again and finding nothing left to delete — apart from any
+// other failure of that write, which is the difference between a claim that is settled and one
+// whose write is still owed. The mark meets it where the store retired the delivery before the
+// result came, and writes nothing then: the retirement that follows reads the refusal
+// (markDeliveryRan, retirePending).
 var ErrNoSuchDelivery = errors.New("the claim holds no such delivery")
 
-// ErrOtherDelivery is the store's refusal of a retirement whose claim row holds a delivery under
-// another id than the one being retired. Because pending_task_deliveries is keyed on the claim,
-// a delete that removes no row says one of two things, and they call for opposite answers: the
-// row holds nothing, which is the retirement this daemon already made (ErrNoSuchDelivery), or it
-// holds another delivery, which is a write that rotated the id — an interruption, a take-back —
+// ErrOtherDelivery is the store's refusal of a write fenced on a delivery's id — a retirement, or
+// the mark of a prompt's clean result (Store.MarkDeliveryRan) — whose claim row holds a delivery
+// under another id than the one the write names. Because pending_task_deliveries is keyed on the
+// claim, a delete that removes no row says one of two things, and they call for opposite answers:
+// the row holds nothing, which is the retirement this daemon already made (ErrNoSuchDelivery), or
+// it holds another delivery, which is a write that rotated the id — an interruption, a take-back —
 // whose answer the claim-write bound cut off and which committed all the same, so the store
-// holds B where memory holds A.
+// holds B where memory holds A. The mark meets it in the same case, and writes nothing over B:
+// the retirement of A that follows is what reads the refusal (markDeliveryRan, retirePending).
 //
 // The two are told apart because reading the second as a retirement already made would drop A
 // from memory and leave B stored: a delivery no machine holds, unconfirmed and never retired,
@@ -6516,11 +6531,12 @@ func (m *Machine) forgetSend() {
 // answer said, so each call that comes here must be safe to make twice, each for a reason of its
 // own: PutClaim, PutClaimAndDelivery and PauseStopped are the writes the repair itself makes again
 // (repair); PutDelivery is an upsert of one row; RetireDelivery reads ErrNoSuchDelivery after a
-// landed first try as the retirement made; HoldSessions inserts on conflict do nothing. A new
-// caller of write must have such a reason too. The one bounded write that has none is the
-// exception to the retry and does not come here: ReleaseHolds answers the names it freed, so
-// ReleaseNames makes it once under bounded. A second cut is owed as every write the database did
-// not take is (claimWriteFailed, repair). Any other failure is answered at once and is not made
+// landed first try as the retirement made; MarkDeliveryRan sets a mark the first try may have
+// set, and folds a copy whose second fold changes nothing; HoldSessions inserts on conflict do
+// nothing. A new caller of write must have such a reason too. The one bounded write that has none
+// is the exception to the retry and does not come here: ReleaseHolds answers the names it freed,
+// so ReleaseNames makes it once under bounded. A second cut is owed as every write the database
+// did not take is (claimWriteFailed, repair). Any other failure is answered at once and is not made
 // again here. What a failure is, owed or refused, is read by the caller of each write, where what
 // the decision does with it is known (SortClaimWriteFailure, sortWriteFailure): write itself reads
 // no rule.
@@ -6669,11 +6685,45 @@ func (m *Machine) writeCarried(ctx context.Context) error {
 }
 
 // putDelivery writes one delivery of this claim under the claim-write deadline, as putClaim
-// writes the claim row under it. Every delivery write a decision makes goes through it, and it
-// marks nothing and puts nothing to the rule: a delivery write that fails has a mark of its own
-// (saved, settle), and its caller puts the failure to the rule (writeFailed).
+// writes the claim row under it. Every write of a whole delivery alone that a decision makes goes
+// through it, and it marks nothing and puts nothing to the rule: a delivery write that fails has a
+// mark of its own (saved, settle), and its caller puts the failure to the rule (writeFailed). The
+// mark of a prompt's clean result is written apart (markDeliveryRan).
 func (m *Machine) putDelivery(ctx context.Context, d Delivery) error {
 	return m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) })
+}
+
+// markDeliveryRan writes the pending delivery's mark that its turn ran (Delivery.Ran), which
+// memory has set, to the claim's row alone (Store.MarkDeliveryRan): the write of a prompt's clean
+// result (promptResulted). It is fenced on the delivery's id, where a write of the whole delivery
+// (putPending) is an upsert on the claim, so the mark never writes back a delivery the store has
+// already retired, nor writes over one that a rotation of the id left on the row.
+//
+// Neither of the fence's refusals is a failure of the mark, and neither marks the delivery
+// unsaved: the row is what the retirement of the delivery memory holds reads, and that retirement
+// — in the settle that ends this decision, or at the turn's end where the result came first —
+// meets the same refusal and reads it as designed (retirePending): the retirement the store has
+// already made, and the row that lacks exactly memory's delivery, which it writes over the
+// rotation's row and retires. Marked unsaved here, the delivery would be written back by the next
+// settle first: a retired task put back on the row, or the rotation's row written over before any
+// retirement read it. So each answers nil, and memory keeps its mark.
+//
+// A delivery memory already holds unsaved is not marked alone: the row is behind memory, so the
+// mark could land on a row whose confirmation is not memory's, and the settle that ends this
+// decision writes the whole delivery, the mark with it (putClaimAndPending). A mark that lands
+// leaves the delivery saved. A failure the rule owes leaves the delivery unsaved (saved), for
+// that settle's write of the whole of it, and one the rule refuses ends the decision
+// (settleRefusal).
+func (m *Machine) markDeliveryRan(ctx context.Context) error {
+	if m.unsaved {
+		return nil
+	}
+	token, id := m.claim.Token, m.claim.Pending.ID
+	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.MarkDeliveryRan(ctx, token, id) })
+	if err == nil || errors.Is(err, ErrNoSuchDelivery) || errors.Is(err, ErrOtherDelivery) {
+		return nil
+	}
+	return m.saved(m.writeFailed("MarkDeliveryRan", err))
 }
 
 // putClaimAndDelivery writes the claim c and the delivery d in the store's one transaction, under
