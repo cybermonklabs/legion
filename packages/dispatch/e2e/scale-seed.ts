@@ -54,6 +54,10 @@
  * cursor where the last row left it, so the ids a row after the first draws are behind it. After
  * each transaction the seed reads back through the API what it wrote, and it stops where a count, a
  * `seq` or an event's comment differs, rather than let the row read a copy it did not write.
+ *
+ * Who calls it: `seedLargestScaleCopy` has one caller, the header row of
+ * `issue-page-n-header.e2e.ts`, which runs once on each of its two projects. Each project runs in a
+ * worker of its own on a stack of its own, so a copy kept for a worker would be written as often.
  */
 
 import type { Actor } from "../web/src/api/types";
