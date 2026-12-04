@@ -5951,6 +5951,16 @@ Each item below names a field of the line, then what it holds.
   It grants nothing: authentication and permission never read it.
   A line with none is an agent's, a CLI's, or a page loaded from a build before pages named theirs.
 
+- `code`
+
+  Only on the line of a request that Dispatch answered with a refusal: the wire name of that refusal, the name that the `code` member of the response body carries.
+  On a `/api/v1` request it is the `/api/v1` name of the code, on a `/api/v2` request the `/api/v2` name.
+  A request answered with a success has none, so a line with no `code` is a request that no refusal answered.
+  The last refusal written for a request names it: the `413 REQUEST_TOO_LARGE` that the body drain answers in place of a refusal the handler wrote, and the `ANSWER_NOT_KEPT` that answers a repeat whose first answer a key did not keep, name themselves.
+  A repeat that a key answers with the refusal the key kept (Keyed writes above) names the `code` of the kept body.
+  It comes after the four timings with the optional fields, and a `499` line and an `aborted` line keep it.
+  It adds no line: the requests that write none (the cookie-origin guard's `403`, the `421 HOST_MISMATCH`, the dashboard's files, `/healthz`, `/livez` and `/metrics`) still write none.
+
 - `aborted`
 
   Only when the handler panicked (an artifact download whose store fails mid-stream aborts this way): `true`.

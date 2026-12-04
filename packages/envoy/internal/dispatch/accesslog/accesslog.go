@@ -14,6 +14,11 @@
 // query's as_of, or cut=token for the cut of the caller's read-only token. A request served at
 // no cut carries no cut field. The line never carries the time of the cut.
 //
+// A request answered with a refusal records the refusal's wire name (NoteRefusal): the code field
+// holds the name the response body carries, the one /api/v1 or /api/v2 gives it, and a request
+// answered with anything else carries no code field. It adds no line and changes no byte of any
+// answer.
+//
 // The line never carries a token, a cookie, a query string, a request body or a response body.
 // A search's line carries the keyed hash of the search in place of its query string (NoteSearch):
 // the key is one the server makes when it starts and never writes out, so the hash tells repeats
@@ -105,8 +110,8 @@ type callerKey struct{}
 // copy.
 type recorder struct {
 	http.ResponseWriter
-	// mu guards caller, search and cut fields, which can be recorded from another goroutine,
-	// and read there too (Caller), while the handler is still writing.
+	// mu guards the caller, search, cut and refusal fields, which can be recorded from another
+	// goroutine, and read there too (Caller), while the handler is still writing.
 	mu   sync.Mutex
 	kind string
 	id   string
@@ -128,6 +133,8 @@ type recorder struct {
 	closedByClient bool
 	// cut is where the request's cut came from (NoteCut).
 	cut CutSource
+	// refusal is the wire name of the refusal the request was answered with (NoteRefusal).
+	refusal string
 	// timing is what the request spent waiting on others (TimingOf), added from any goroutine.
 	timing Timing
 }
@@ -428,6 +435,21 @@ func NoteCut(ctx context.Context, source CutSource) {
 	rec.mu.Unlock()
 }
 
+// NoteRefusal records the wire name of the refusal its request is answered with, as the response
+// body names it, so the line carries it as code. The last call wins: a body drain's 413 that
+// replaces a refusal the handler wrote, and an answer a key kept that is replaced by
+// ANSWER_NOT_KEPT, are the codes the line names. A context with no recorder, or one Detached
+// masks, does nothing. The line cuts name to fieldBytes (Clip).
+func NoteRefusal(ctx context.Context, name string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.refusal = name
+	rec.mu.Unlock()
+}
+
 // MarkClosedByClient reports whether the client of the request that w answers closed it before
 // its answer, and when it did, gives the request's line StatusClientClosed in place of the status
 // the request is answered with, whether that status was written before the close or after it.
@@ -490,7 +512,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
-	cut := rec.cut
+	cut, refusal := rec.cut, rec.refusal
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -544,6 +566,9 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	}
 	if build := pageBuild(route, r); build != "" {
 		attrs = append(attrs, "web_build", Clip(build))
+	}
+	if refusal != "" {
+		attrs = append(attrs, "code", Clip(refusal))
 	}
 	if aborted {
 		attrs = append(attrs, "aborted", true)

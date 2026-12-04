@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1361,6 +1362,7 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	if held.kept && !ended {
 		recordStoredSuccessorValues(r, held.linkValues)
 		maps.Copy(w.Header(), held.headers)
+		noteStoredRefusal(r, *held.status, held.response)
 		w.WriteHeader(*held.status)
 		_, _ = w.Write(held.response)
 		return
@@ -1376,6 +1378,22 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	}
 	message := fmt.Sprintf("Dispatch answered %d to this request, but that answer is not kept, since %s: the request wrote nothing, so it may be sent again under a new %s", *held.status, cause, contracts.IdempotencyKeyHeader)
 	s.refuseAnswerNotKept(w, r, route, held, message)
+}
+
+// noteStoredRefusal names on the repeat's access-log line the code a kept refusal carries, since a
+// replay of stored bytes writes no refusal through apirefusal: the top-level code string of the
+// stored body. A kept 2xx answer is no refusal and names nothing, and neither does a body that
+// holds no code string.
+func noteStoredRefusal(r *http.Request, status int, body []byte) {
+	if status/100 == 2 {
+		return
+	}
+	var stored struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(body, &stored) == nil && stored.Code != "" {
+		accesslog.NoteRefusal(r.Context(), stored.Code)
+	}
 }
 
 // refuseAnswerNotKept keeps the original status, even for a successful write.

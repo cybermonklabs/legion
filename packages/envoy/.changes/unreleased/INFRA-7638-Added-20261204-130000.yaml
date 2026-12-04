@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The access log line of a request that Dispatch answers with a refusal now has a `code` field.
+  The field holds the refusal code that the response body names, for example `NOT_FOUND`.
+  On a request to `/api/v1` it holds the `/api/v1` name of the code.
+  A request that Dispatch answers with a success has no `code` field.
+  No byte of any response changes.
+time: 2026-12-04T13:00:00Z
+custom:
+    Issue: INFRA-7638

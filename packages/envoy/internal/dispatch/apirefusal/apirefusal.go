@@ -6,10 +6,11 @@
 // body with a code and an error member is written through Write, WriteAt or WriteBody, and
 // ErrorBody has one literal, in this package.
 //
-// It is a leaf: it imports the standard library and apicode alone, so packages that cannot call
-// into package api (identity, docs, githubapi, routes) write their refusals through it too.
-// The version of the API a refusal is written under is the caller's to name (Version), since this
-// package reads no mount.
+// It is a leaf: it imports the standard library, apicode and accesslog alone, so packages that
+// cannot call into package api (identity, docs, githubapi, routes) write their refusals through
+// it too. Each writer that answers a request notes the name it wrote on the request's access-log
+// line (accesslog.NoteRefusal), before it writes a byte. The version of the API a refusal is
+// written under is the caller's to name (Version), since this package reads no mount.
 package apirefusal
 
 import (
@@ -18,6 +19,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -113,6 +115,9 @@ func respond(w http.ResponseWriter, r *http.Request, version Version, code apico
 		_ = json.NewEncoder(&body).Encode(newBody(name, internalMessage)) // two strings always encode
 	}
 	checkDeclared(r, rendered)
+	if r != nil {
+		accesslog.NoteRefusal(r.Context(), name)
+	}
 	if recorder, ok := w.(CodeRecorder); ok {
 		recorder.RecordRefusalCode(rendered, renderedCallStatus)
 	}
@@ -159,8 +164,8 @@ func refuseBody(r *http.Request, version Version, code apicode.Code, problem str
 // Render is the status and the bytes Write would answer, without a response writer, and with no
 // trailing newline: json.Marshal's bytes, for a body that travels inside another message, such as
 // a test hook's acknowledgement from a peer process, where no request exists. It records and
-// checks nothing, since no request carries a route's policy, and a code the version does not
-// answer is rendered as RenderCode renders it.
+// checks nothing, and notes nothing on an access-log line, since no request carries a route's
+// policy or a line, and a code the version does not answer is rendered as RenderCode renders it.
 func Render(version Version, code apicode.Code, message string) (int, []byte) {
 	name, status, _, _ := RenderCode(version, code, 0)
 	body, _ := json.Marshal(newBody(name, message)) // two strings always encode
@@ -170,8 +175,18 @@ func Render(version Version, code apicode.Code, message string) (int, []byte) {
 // Relay answers r with a body another process rendered (Render) and the status it rendered it
 // with, as it is: the bytes are written unchanged under a JSON Content-Type. It takes no code, so
 // no declared set can check what it writes; the errorbody analyzer allows it in the one function
-// that forwards a peer's acknowledgement of a test hook.
+// that forwards a peer's acknowledgement of a test hook. The request's access-log line names the
+// body's top-level code string, read once and ignored when the body holds none.
 func Relay(w http.ResponseWriter, r *http.Request, status int, body []byte) {
+	if r != nil {
+		var relayed struct {
+			Code string `json:"code"`
+		}
+		// A body with no code string, or none that decodes, is noted as no refusal.
+		if json.Unmarshal(body, &relayed) == nil && relayed.Code != "" {
+			accesslog.NoteRefusal(r.Context(), relayed.Code)
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if _, err := w.Write(body); err != nil {
