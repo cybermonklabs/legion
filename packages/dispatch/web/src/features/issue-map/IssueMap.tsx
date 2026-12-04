@@ -142,6 +142,7 @@ function measureCards(host: HTMLElement, keys: readonly string[]): Measured | un
   // The lane's Tailwind gaps and padding are 3rem across and 1rem down. Read the root font
   // with the boxes so the router receives those same spaces in pixels at any font size.
   const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+  if (!Number.isFinite(rem) || rem <= 0) return undefined;
   return { cards, channel: rem, gutter: 3 * rem, height: origin.height, width: origin.width };
 }
 

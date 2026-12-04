@@ -333,6 +333,52 @@ test("a new card and arrow wait for their measurement without reporting a routin
   }
 });
 
+test.each(["medium", "0px"])(
+  "arrows wait for a finite positive root font size (%s)",
+  async (fontSize) => {
+    const errors = quietConsoleError();
+    const rootFontSize = document.documentElement.style.fontSize;
+    document.documentElement.style.fontSize = fontSize;
+    const media = window.matchMedia("(min-width: 64rem)");
+    Object.defineProperty(media, "matches", { value: true });
+    const matchMedia = spyOn(window, "matchMedia").mockReturnValue(media);
+    const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        if (this.dataset.mapCard === "A") return new DOMRect(48, 16, 256, 120);
+        if (this.dataset.mapCard === "B") return new DOMRect(352, 16, 256, 120);
+        if (this.querySelector("[data-map-lane]")) return new DOMRect(0, 0, 656, 152);
+        return new DOMRect();
+      }
+    );
+    try {
+      expect(getComputedStyle(document.documentElement).fontSize).toBe(fontSize);
+      await drawMap({
+        arrows: [{ from: "A", links: 1, to: "B" }],
+        lanes: [
+          { cards: [card({ column: 0, key: "A" }), card({ column: 1, key: "B" })], head: null },
+        ],
+        outside: [],
+      });
+      expect(errors).not.toHaveBeenCalled();
+      expect(document.querySelector("[data-map-arrow]")).toBeNull();
+
+      document.documentElement.style.fontSize = "16px";
+      act(() => window.dispatchEvent(new Event("resize")));
+      await waitFor(() =>
+        expect(
+          document.querySelector('[data-map-arrow][data-from="A"][data-to="B"]')
+        ).not.toBeNull()
+      );
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      boxes.mockRestore();
+      matchMedia.mockRestore();
+      document.documentElement.style.fontSize = rootFontSize;
+    }
+  }
+);
+
 test("a tree of more cards than the map draws says so and draws none", async () => {
   await drawMap({ arrows: [], lanes: [], outside: [], too_many: { cards: 201 } });
 
