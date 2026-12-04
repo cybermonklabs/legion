@@ -2364,6 +2364,30 @@ const REVIEWED_WAIT_SITES: readonly {
       "readFileText: the open-asks mode does not reach it",
   },
   {
+    file: "packages/envoy-client/src/dispatch-command.ts",
+    text: '"/dev/stdin"',
+    kind: "stream read",
+    count: 1,
+    bound:
+      "a member of STDIN_PATHS, the set parseCommand compares a flag's path with so that it " +
+      "refuses a second stdin reader; nothing opens or reads the literal here. The read of such a " +
+      "path is readFileText's (dispatch-file-text.ts), the artifact upload's (artifactCommand) or " +
+      "an --image picture's (localPicture in dispatch-picture-tools.ts), in the dispatch " +
+      "command's entry (bin/dispatch.ts): the open-asks mode does not reach it",
+  },
+  {
+    file: "packages/envoy-client/src/dispatch-command.ts",
+    text: '"/dev/fd/0"',
+    kind: "stream read",
+    count: 1,
+    bound:
+      "a member of STDIN_PATHS, the set parseCommand compares a flag's path with so that it " +
+      "refuses a second stdin reader; nothing opens or reads the literal here. The read of such a " +
+      "path is readFileText's (dispatch-file-text.ts), the artifact upload's (artifactCommand) or " +
+      "an --image picture's (localPicture in dispatch-picture-tools.ts), in the dispatch " +
+      "command's entry (bin/dispatch.ts): the open-asks mode does not reach it",
+  },
+  {
     file: "packages/envoy-client/src/dispatch-cwd.ts",
     text: "execFile",
     kind: "child_process handed on as a value",
