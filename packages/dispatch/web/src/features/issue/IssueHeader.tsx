@@ -574,8 +574,12 @@ export function IssueHeader({
       ) : null}
       {/* The title, then the one line of state. At 760 px and below the state stands before the
           title and the pull request after it, so a 1,000-character title never pushes the
-          status off the first screen (the design's 11.1, "Order"). */}
-      <div className="-mx-1 mt-1 flex min-w-0 flex-col gap-2 px-1">
+          status off the first screen (the design's 11.1, "Order"). Below 768 px the two lines
+          stand 12 px apart, not 8: each control there is 36 px with a 44 px press square, which
+          reaches 4 px past it above and below, and `styles.css` centres that square a pixel
+          above its box, so at 8 px the status's square and Edit title's overlapped by a pixel
+          (the audit of press squares, Part 5, 22.3). */}
+      <div className="-mx-1 mt-1 flex min-w-0 flex-col gap-2 px-1 max-md:gap-3">
         <div className="-mx-1 flex min-w-0 items-start px-1">
           {editingTitle ? (
             <input

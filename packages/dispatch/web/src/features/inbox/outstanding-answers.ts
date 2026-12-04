@@ -19,6 +19,33 @@ import { SendStoppedError } from "../writes/keyed-write";
 import { type KeyedWriteOptions, useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AskPress, pressAsk, useAskWrites } from "./ask-writes";
 
+/**
+ * The asks whose answer, decline, question back or reply the reader has sent and the server has
+ * not decided, by ask id: the write is out, or it was refused and the card still holds that
+ * refusal under their answer.
+ *
+ * The Inbox's own writes hold the ask's **row** where the reader saw it (`out` below, and
+ * `heldRow`). This holds the **column**: a question the server withdraws while the reader is
+ * answering it stays in the reading column, drawn closed with what they answered under it, on
+ * every surface that draws the card (`pane-selection.ts`, `paneRow`; the row that a withdrawn
+ * question the reader was answering keeps its text in the column). It is a module's own set,
+ * not the Inbox's state, because the card the column draws can be the document's own, which
+ * takes nothing of the Inbox's, and because the column reads it in the very commit the write's
+ * optimistic update drops the row - a commit no effect of the Inbox's has run in yet.
+ */
+const outstanding = new Set<string>();
+
+/** Whether the reader's own write of `askId` is out or refused (`outstanding`). */
+export function answerOutstanding(askId: string): boolean {
+  return outstanding.has(askId);
+}
+
+/** Forgets every held ask: the unit suite's `afterEach`, so a write one row left out does not
+ *  hold the next row's column on that ask id. */
+export function resetOutstandingAnswers(): void {
+  outstanding.clear();
+}
+
 /** The rows the Inbox read held before the write took its ask's row out, kept so a refused write
  *  puts them back. Undefined where the write left the Inbox alone - a change to an answer the
  *  server has already recorded, whose ask has no open row there - and so kept nothing. */
@@ -200,7 +227,12 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
   return useMemo(
     () => ({
       draw,
-      forget: writes.forget,
+      // The column lets go of the ask as the card lets go of the write, which is once Dispatch
+      // has decided it and the card has shown what it decided (`outstanding`).
+      forget: (askId: string) => {
+        outstanding.delete(askId);
+        writes.forget(askId);
+      },
       of: (askId: string): OutstandingAnswerShown => {
         const entry = writes.newest.get(askId);
         const failure = entry?.state === "failed" ? entry.failure : undefined;
@@ -220,11 +252,15 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
       out: writes.out,
       press: (press: AskPress, surface: PressSurface) => {
         made.set(press, surface);
+        // Held here, as the write goes: the column reads this in the commit the write's own
+        // optimistic update drops the ask's row (`outstanding`).
+        outstanding.add(press.ask.id);
         writes.press(press);
       },
       retry: (askId: string, surface: PressSurface) => {
         const entry = writes.newest.get(askId);
         if (entry?.state === "failed") made.set(entry.press, surface);
+        outstanding.add(askId);
         writes.retry(askId);
       },
     }),

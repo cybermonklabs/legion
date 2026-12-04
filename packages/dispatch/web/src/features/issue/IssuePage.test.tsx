@@ -1223,6 +1223,9 @@ test("IssuePage offers no `l` while the labels trigger is held by its save, and 
     appKeymap.describe().find((entry) => entry.scope === "issue" && entry.id === "labels");
 
   try {
+    // The labels stand in the page's sidebar (the design's 11.2), which this width folds under
+    // the header, as every other row of this file that reaches them opens it.
+    await openIssueDetails(user);
     const trigger = await screen.findByRole("button", { name: "Edit labels" });
     expect(labelsKey()?.enabled).toBe(true);
     await user.click(trigger);

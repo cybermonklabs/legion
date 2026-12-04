@@ -114,23 +114,29 @@ function ItemLandingFailure({
 }
 
 /**
- * What the `issue` scope acts on. Every target is a control the header or the tablist already
- * renders, so a key does exactly what a click on it does. Scoping the lookup to
- * `[data-issue-header]` keeps a child issue's row in the Children tab - it carries the same
- * accessible names - out of reach.
+ * What the `issue` scope acts on. Every target is a control the header, the page's sidebar or
+ * the tablist already renders, so a key does exactly what a click on it does. Scoping the
+ * lookup to those two keeps a child issue's row in the Children tab - it carries the same
+ * accessible names - out of reach. The sidebar is read as well as the header because this
+ * part's design moved the labels, the assignee and the repository out of the header into it
+ * (11.2), and the header draws it into the page's own slot through a portal, so it stands
+ * outside `[data-issue-header]` (`useHeaderKeys.ts` reads the two the same way).
  */
 const HEADER = "[data-issue-header]";
+const SIDEBAR = "[data-issue-sidebar]";
 const LABELS_TRIGGER = 'button[aria-label="Edit labels"]';
 const PIN_TOGGLE = 'button[aria-label="Pin issue"], button[aria-label="Unpin issue"]';
 const TITLE_BUTTON = 'button[aria-label="Edit title"]';
 
-/** The header control `selector` names, or `null` when it is absent or refuses input: disabled,
- *  or held with `aria-disabled` (the status's and the priority's triggers on a closed issue or
- *  while a save is in flight, the labels' trigger while their save is out, `IssueLabels`). It is
- *  the one fact both the key's `run` and the `when` that offers it read, so a shortcut is listed
- *  exactly while its control would take a click. */
+/** The header's or the sidebar's control `selector` names, or `null` when it is absent or
+ *  refuses input: disabled, or held with `aria-disabled` (the status's and the priority's
+ *  triggers on a closed issue or while a save is in flight, the labels' trigger while their
+ *  save is out, `IssueLabels`). It is the one fact both the key's `run` and the `when` that
+ *  offers it read, so a shortcut is listed exactly while its control would take a click. */
 function usableControl(selector: string): HTMLElement | null {
-  const node = document.querySelector(HEADER)?.querySelector<HTMLElement>(selector);
+  const node =
+    document.querySelector(HEADER)?.querySelector<HTMLElement>(selector) ??
+    document.querySelector(SIDEBAR)?.querySelector<HTMLElement>(selector);
   if (node == null) {
     return null;
   }

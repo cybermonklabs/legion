@@ -4021,10 +4021,12 @@ const CARD_FIELDS: readonly CardField[] = [
       await soft(
         // The turn's words and the control that hands the question on are one thing: the
         // wrapper `[data-ask-hand-on]` holds them (`AskHandOn`'s `framed`), where main drew the
-        // words beside it.
+        // words beside it. The wrapper's own text begins with the list's name, which the shared
+        // control keeps hidden beside its trigger ("Hand this question to"), so the words are
+        // read where they stand rather than at the start of it.
         scope
           .locator("[data-ask-hand-on]")
-          .filter({ hasText: /^Waiting on/ })
+          .filter({ hasText: /Waiting on/ })
           .first(),
         `${named}: "you" is the control that hands it on`
       ).toBeVisible();

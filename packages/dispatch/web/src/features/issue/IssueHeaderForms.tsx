@@ -91,27 +91,34 @@ function closesOnEscape(onCancel: () => void) {
 }
 
 /**
- * The focus of an editor of Details that its own save closes. Save route or Save parent, or Enter
- * in the editor's field, takes the form away with the focus inside it, and the close draws the
- * control that opened the editor again in its place: that control takes the focus
- * (`useFocusHandOff`), so a keyboard reader goes on from the row they saved rather than from the
- * page's body. Only a save hands it on: the editor notes it (`saved`) as its save closes it.
- * Answers the ref of the form, the ref of the control that opens the editor, and the editor's
- * `onSaved`.
+ * The focus of an editor of Details that the reader closes. Save route or Save parent, Enter in
+ * the editor's field, Cancel and Escape each take the form away with the focus inside it, and
+ * the close draws the control that opened the editor again in its place: that control takes the
+ * focus (`useFocusHandOff`), so a keyboard reader goes on from the row they were in rather than
+ * from the page's body. Only a close the reader made hands it on: a close made elsewhere - the
+ * issue closing under them, a read answering - leaves the focus where it fell, which is the
+ * page's body, and the sidebar's own rule then answers for it
+ * (`IssueSidebarGroups`'s `leftEditor`). Answers the ref of the form, the ref of the control
+ * that opens the editor, the editor's `onSaved`, and `closing`, which wraps the caller's Cancel.
  */
 function useSavedEditorHandOff(onEditingChange: (editing: boolean) => void): {
+  closing: (close: () => void) => () => void;
   formRef: Ref<HTMLFormElement>;
   onSaved: () => void;
   opener: Ref<HTMLButtonElement>;
 } {
   const opener = useRef<HTMLButtonElement>(null);
-  const saved = useRef(false);
-  const formRef = useFocusHandOff(() => opener.current, saved);
+  const byReader = useRef(false);
+  const formRef = useFocusHandOff(() => opener.current, byReader);
   const onSaved = () => {
-    saved.current = true;
+    byReader.current = true;
     onEditingChange(false);
   };
-  return { formRef, onSaved, opener };
+  const closing = (close: () => void) => () => {
+    byReader.current = true;
+    close();
+  };
+  return { closing, formRef, onSaved, opener };
 }
 
 /**
@@ -303,7 +310,12 @@ export function IssueRouteDetails({
   return (
     <>
       {editing ? (
-        <IssueRouteForm {...form} onSaved={handOff.onSaved} ref={handOff.formRef} />
+        <IssueRouteForm
+          {...form}
+          onCancel={handOff.closing(form.onCancel)}
+          onSaved={handOff.onSaved}
+          ref={handOff.formRef}
+        />
       ) : routeSession === undefined ? (
         routeButton(route === "" ? "No route" : route)
       ) : (
@@ -347,6 +359,7 @@ export function IssueParentDetails({
     return (
       <IssueParentForm
         {...form}
+        onCancel={handOff.closing(form.onCancel)}
         onSaved={handOff.onSaved}
         project={project}
         ref={handOff.formRef}

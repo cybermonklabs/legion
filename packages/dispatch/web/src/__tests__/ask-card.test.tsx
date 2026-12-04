@@ -1036,8 +1036,12 @@ test("AskCard gives Ask back instead the focus once, and a later render leaves t
     await user.click(view.getByRole("button", { name: "Answer" }));
     const instead = await view.findByRole("button", { name: "Ask back instead" });
     expect(instead).toHaveFocus();
-    await user.tab();
+    // The reader moves on to Answer with it anyway. The card's own controls stand between the
+    // two since the merge of #3729 - the hand-on among them, which reads the people as the
+    // focus reaches it - so the focus is put there rather than walked there by Tab: what this
+    // row reads is what a later render does to the focus the reader moved, not the key's path.
     const anyway = view.getByRole("button", { name: "Answer with it anyway" });
+    act(() => anyway.focus());
     expect(anyway).toHaveFocus();
 
     view.rerender(

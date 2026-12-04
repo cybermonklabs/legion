@@ -616,7 +616,10 @@ test("outside NoTooltips inRow, author, versions and exact change nothing but th
 // 15.1).
 test("the header variant draws the person and the priority bars on the trigger of the same list", async () => {
   const expectHeaderWrapper = (wrapper: HTMLElement) => {
-    expect(classOf(wrapper)).toContain("ds-control");
+    // `ds-control` is on the list's trigger inside the frame, which is the control a finger
+    // presses: the frame draws the height and the focus ring, and a `<span>` draws no press
+    // square (`badge-select.ts`).
+    expect(classOf(wrapper.querySelector("button") ?? wrapper)).toContain("ds-control");
     expect(classOf(wrapper)).toContain("h-7");
     expect(classOf(wrapper)).toContain("max-md:h-9");
     expect(classOf(wrapper).filter((token) => token.startsWith("md:min-h-"))).toEqual([]);
@@ -2078,7 +2081,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "approvalPillClassName stale":
       "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-amber-700 dark:border-amber-400 text-amber-800 dark:text-amber-300",
     badgeSelectWrapper:
-      "ds-control relative inline-flex h-7 shrink-0 items-center rounded-sm max-md:h-9 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400",
+      "relative inline-flex h-7 shrink-0 items-center rounded-sm max-md:h-9 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400",
 
     "ApprovalSteps list's host": "flex w-full min-w-0 flex-col gap-2",
     "ApprovalSteps list": "flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2",
@@ -2133,13 +2136,13 @@ test("the default shapes keep their recorded class strings", async () => {
       "rounded-lg px-3 py-2 text-sm font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300 ",
 
     "AssigneeControl wrapper":
-      "ds-control relative inline-flex h-7 shrink-0 items-center rounded-sm max-md:h-9 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
+      "relative inline-flex h-7 shrink-0 items-center rounded-sm max-md:h-9 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
     "AssigneeControl badge, assigned":
       "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
     "AssigneeControl badge, unassigned":
       "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
     "PriorityControl wrapper":
-      "ds-control relative inline-flex h-7 shrink-0 items-center rounded-sm max-md:h-9 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
+      "relative inline-flex h-7 shrink-0 items-center rounded-sm max-md:h-9 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
     "PriorityControl badge, P0":
       "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300",
     "PriorityControl badge, P1":
@@ -2180,7 +2183,7 @@ test("the default shapes keep their recorded class strings", async () => {
     // 28 px from `md` and 36 px below it, and `ds-control` on the trigger gives it that height
     // and its 44 px press square in place of `main`'s 44 px box pulled back by a margin.
     "RepoControl wrapper":
-      "ds-control relative inline-flex min-h-7 min-w-0 max-w-full items-center rounded-sm max-md:min-h-9 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
+      "relative inline-flex min-h-7 min-w-0 max-w-full items-center rounded-sm max-md:min-h-9 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
     "RepoControl box, its own":
       "ds-control flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed min-w-0 max-w-full",
     "RepoControl box, inherited":

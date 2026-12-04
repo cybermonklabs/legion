@@ -7,6 +7,7 @@ import { type InboxEntryState, inboxEntryState } from "./entry-state";
 import { buildInboxPath, type InboxRoute } from "./inbox-route";
 import { ROW_ATTRIBUTE } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
+import { answerOutstanding } from "./outstanding-answers";
 import type { InboxSection } from "./sections";
 
 /** A row as the reader last saw it: the band it was drawn under and the turn band it sat in,
@@ -309,7 +310,10 @@ export function usePaneSelection({
       paneSubject.current = undefined;
       return undefined;
     }
-    const kept = subject.kept || answerDraft(openId) !== "";
+    // The reader's own write of this ask, out or refused, holds the column on it as a typed
+    // draft does (`outstanding-answers.ts`): a question the server withdraws while they are
+    // answering it stays here, drawn closed, with what they answered under it.
+    const kept = subject.kept || answerOutstanding(openId) || answerDraft(openId) !== "";
     const row = candidates.find((candidate) => rowId(candidate) === openId) ?? subject.row;
     paneSubject.current = kept ? { kept: true, row } : undefined;
     return kept ? row : undefined;
