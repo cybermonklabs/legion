@@ -198,6 +198,9 @@ try {
       "--project=chromium",
       "e2e/tab-work.e2e.ts",
       "--workers=1",
+      // The measure writes raw/, tab-work.jsonl and verdict.json itself, while Playwright's
+      // DOM-snapshot trace copies every card of a large shape inside the renderer.
+      "--trace=off",
     ],
     dispatchPackage,
     {

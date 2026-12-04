@@ -567,6 +567,10 @@ async function signInStep(browser: Browser, subjects: Subjects): Promise<SignInS
 // writes' own rows refuse, so the row runs once.
 test.describe.configure({ retries: 0 });
 
+// Containers default to 64 MiB /dev/shm and Chromium merges five same-origin tabs into one
+// renderer process (one 4 GiB V8 heap), which crashes the board tab at production-10x.
+test.use({ launchOptions: { args: ["--disable-dev-shm-usage", "--process-per-tab"] } });
+
 // SLOW(>=2s): it seeds nothing itself but drives five tabs over every event class, each window
 // a real write, its frames and the tabs' refreshes, and runs the page clock through a quiet and a
 // hidden step of 5 minutes each, stepping under the live socket's silence bound with a real
@@ -745,6 +749,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   const record = (page: Page, name: TabWorkPage) => {
     openLive.set(name, new Set());
     const ids = new WeakMap<Request, number>();
+    page.on("crash", () => diagnose(`tab ${name} crashed`));
     page.on("request", (request) => {
       const requestId = nextRequest;
       nextRequest += 1;
@@ -837,12 +842,18 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   };
   const settle = async (what: string, timeoutMs = 180_000) => {
     await expect
-      .poll(() => inFlight.size === 0 && Date.now() - lastActivity >= QUIET_MS, {
-        intervals: [50, 100, 200],
-        message: `${what}: a request is still in flight`,
-        timeout: timeoutMs,
-      })
-      .toBe(true);
+      .poll(
+        () =>
+          Date.now() - lastActivity < QUIET_MS
+            ? ["(a request started or ended under 300 ms ago)"]
+            : [...inFlight].map((request) => `${request.method()} ${request.url()}`),
+        {
+          intervals: [50, 100, 200],
+          message: `${what}: a request is still in flight`,
+          timeout: timeoutMs,
+        }
+      )
+      .toEqual([]);
   };
   const liveTabs = () => pages.filter((page) => (openLive.get(page)?.size ?? 0) > 0);
   const clockState = () => ({
