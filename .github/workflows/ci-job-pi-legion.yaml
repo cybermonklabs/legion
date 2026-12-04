@@ -52,8 +52,8 @@ jobs:
     if: inputs.job == 'pi-legion'
     runs-on: ubuntu-24.04
     # The budget added up part by part, and where its ceiling came from: .github/ci-budgets.md,
-    # "The pi-legion job's ceiling", which adds the job up as it was when it also ran the
-    # typecheck and the pack that pi-legion-build runs now. Its key is the larger sum of
+    # "The pi-legion job's ceiling", which adds up the job with the typecheck and the pack that
+    # pi-legion-build runs. Its key is the larger sum of
     # .github/ci-budgets.md#the-budgets-note. The first: 2400 s, the 40 minutes main's #6254 gives
     # this job for test:score's guard (package.json's test:score note), above the 1 085 s of the
     # longest job of that note's record and the section's 616 s sum, plus its slowest retried
