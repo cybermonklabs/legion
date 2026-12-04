@@ -80,7 +80,7 @@ func TestTheEndOfAJoinStartsTheStepThatWaits(t *testing.T) {
 		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)})
 	seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
 	joinWaits(t, pool, root.Key, root.Generation, "d")
-	apply := applyFacts(t, pool, engine)
+	apply := applyFactsRaw(t, pool, engine)
 	unchanged := func(what string) {
 		t.Helper()
 		tasks := tasksOf(t, pool, engine, root.Key)
@@ -147,7 +147,7 @@ func TestTheEndOfAJoinWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 	seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
 	joinWaits(t, pool, root.Key, root.Generation, "d")
 
-	spent(t, "the end of d's join", applyFacts(t, pool, engine)("task-joined:1", joinedFact(root.Key, root.Generation)))
+	spent(t, "the end of d's join", applyFactsRaw(t, pool, engine)("task-joined:1", joinedFact(root.Key, root.Generation)))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertWaits(t, tasks, "d", stepPlace(1), record.StepWaitAgent)

@@ -33,13 +33,14 @@ func joinRowsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 
 // joinEnds applies the end of the join of task of key (intake.TaskJoined) on the branch and the
 // needs its row holds now, with no conflict, as the executor of its task_branch row applies it, and
-// fails the test where the fact is not taken.
+// fails the test where the fact is not taken. The fact is applied raw (applyFactsRaw), so the end
+// of one join does not end another.
 func joinEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string) {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)
 	row := tasksOf(t, pool, engine, key)[task]
-	id := fmt.Sprintf("task-joined:%s:%d:%s:%v", key, issue.Generation, task, row.StepWaitSince)
-	spent(t, "the end of the join of task "+task, applyFacts(t, pool, engine)(id,
+	id := fmt.Sprintf("task-joined:%s:%d:%s:%d:%v", key, issue.Generation, task, row.JoinAttempt, row.StepWaitSince)
+	spent(t, "the end of the join of task "+task, applyFactsRaw(t, pool, engine)(id,
 		intake.TaskJoined{Issue: key, Generation: issue.Generation, Task: task, Branch: row.BranchOf(key), Needs: row.Needs, Attempt: row.JoinAttempt}))
 }
 
@@ -57,6 +58,25 @@ func joinsEnd(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	slices.Sort(waiting)
 	for _, id := range waiting {
 		joinEnds(t, pool, engine, key, id)
+	}
+}
+
+// joinsEndAll is joinsEnd for each issue of the store that holds a running task whose step waits
+// for its join, in key order: what a test that applies a fact of any issue reads once the joins the
+// fact queued ended (applyFacts).
+func joinsEndAll(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select distinct t.issue from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
+		where t.state = 'running' and t.step_wait = 'join' order by t.issue`)
+	if err != nil {
+		t.Fatalf("read the issues whose steps wait for their join: %v", err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the issues whose steps wait for their join: %v", err)
+	}
+	for _, key := range keys {
+		joinsEnd(t, pool, engine, key)
 	}
 }
 
@@ -130,7 +150,7 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 		seedTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
 		stopTasks(t, pool, root.Key, root.Generation, "c")
 
-		mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
+		mustTake(t, "version 2", applyFactsRaw(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
 			roleBlock("a", "reviewer", ""), roleBlock("c", "implementer", " Again.", "x"), roleBlock("x", "tester", ""))))
 
 		if rows := joinRowsOf(t, pool, root.Key); !slices.Equal(rows, []string{"c at 1"}) {
@@ -243,7 +263,7 @@ func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 		t.Fatalf("the implementer's starts of %s = %+v, want none: d's step waits for its join", root.Key, starts)
 	}
 
-	apply := applyFacts(t, pool, engine)
+	apply := applyFactsRaw(t, pool, engine)
 	spent(t, "the end of d's join at generation 1", apply("task-joined:1",
 		intake.TaskJoined{Issue: root.Key, Generation: root.Generation, Task: "d", Branch: branch, Needs: []string{"c"}, Attempt: attempt}))
 	assertWaits(t, tasksOf(t, pool, engine, root.Key), "d", stepPlace(1), record.StepWaitJoin)

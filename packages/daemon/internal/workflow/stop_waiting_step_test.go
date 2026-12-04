@@ -37,7 +37,7 @@ func stoppedWaiters(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(st
 		return record.NewStore().SetStepWait(t.Context(), tx, root.Key, root.Generation, "y", record.StepWaitAgent, &since)
 	})
 	joinWaits(t, pool, root.Key, root.Generation, "d")
-	apply := applyFacts(t, pool, engine)
+	apply := applyFactsRaw(t, pool, engine)
 	for _, task := range []string{"y", "d"} {
 		spent(t, "the stop of task "+task, apply("stop-"+task, ownersStop(t, issueOf(t, pool, engine, root.Key), task)))
 	}

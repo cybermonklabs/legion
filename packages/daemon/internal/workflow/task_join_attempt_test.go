@@ -34,7 +34,7 @@ func TestALateEndOfAnEarlierJoinDoesNotEndTheNextJoinsWait(t *testing.T) {
 		planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a", "c"}, state: record.TaskWaiting})
 	seedTaskBranch(t, pool, root.Key, "a", "legion/"+root.Key)
 	seedTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
-	apply := applyFacts(t, pool, engine)
+	apply := applyFactsRaw(t, pool, engine)
 	joinedAt := func(attempt int) intake.TaskJoined {
 		return intake.TaskJoined{Issue: root.Key, Generation: root.Generation, Task: "d", Branch: "legion/" + root.Key + ".d", Needs: []string{"a", "c"}, Attempt: attempt}
 	}

@@ -70,6 +70,9 @@ func onTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, 
 // taskMoves runs one transition of task of key on trigger, as a completion of the step task
 // stands at moves it: on the copy of key read for task, with the phases row of that step's role
 // and the issue's pull request, and reason for the move's notice and the step its work returns to.
+// A move to done starts each task whose needs it made done, and a task that starts on a branch of
+// its own waits for the join of its needs, so the join of each such task ends after the move
+// (joinsEnd), as the outbox's row of it would end it: the test reads the plan as the start left it.
 func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
 	t.Helper()
 	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
@@ -83,6 +86,7 @@ func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task strin
 		}
 		return engine.transition(ctx, tx, s, trigger, "", row, pr, reason)
 	})
+	joinsEnd(t, pool, engine, key)
 }
 
 // tasksOf is each task of the plan of key at its generation as the store holds it now, by id.
