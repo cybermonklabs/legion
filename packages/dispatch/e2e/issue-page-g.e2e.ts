@@ -185,13 +185,15 @@ test("a node draws its kind at the right of its row and every node starts at one
         ])
       );
       expectRowGroups(await rowGroups(page), where, size.width, addressesOf(seeded));
-      // R17 of the root, F17: the rows name what their words cite from the one batched read.
+      // R17 of the root, F17: the rows name what their words cite from the one batched read, and
+      // no row reads a target of its own: the child's own read with nothing included
+      // (`api.getIssueSummary`, `GET /api/v2/issues/{key}`), or any read of the issue its words
+      // cite.
       expect(
         settling.requests
           .map((request) => request.path)
           .filter(
-            (path) =>
-              path.includes(`/issues/${seeded.child}/summary`) || path.includes("/issues/UTF-16")
+            (path) => path === `/api/v2/issues/${seeded.child}` || path.includes("/issues/UTF-16")
           ),
         `${where}: a row reads a target of its own for a reference its words cite`
       ).toEqual([]);
