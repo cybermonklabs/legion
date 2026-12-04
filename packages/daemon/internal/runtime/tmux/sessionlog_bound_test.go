@@ -109,7 +109,6 @@ func TestALaunchLogsABoundedPartOfWhatThePaneUsersHelperAnswered(t *testing.T) {
 // error, and the kind of a line out of the carry's order. Each is a megabyte, as a pane may write
 // it.
 func TestALaunchsFailureCarriesABoundedPartOfWhatThePaneUsersHelperAnswered(t *testing.T) {
-	t.Parallel()
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
 	wrote := paneChoseMark + strings.Repeat("Q", 1<<20)
 	searched := "/home/legion-pane/" + wrote
@@ -136,7 +135,6 @@ func TestALaunchsFailureCarriesABoundedPartOfWhatThePaneUsersHelperAnswered(t *t
 		}}, true, len(wrote)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			p := newPaneUserRuntime(t, row.host, nil)
 			var err error
 			if row.carried {

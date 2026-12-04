@@ -63,7 +63,6 @@ func (s answeringSwitch) Host(_ context.Context, op string, _ any, answer func(l
 // megabyte, which quotes that number whole. The read is the boot gate's model-fallback read, as
 // the daemon makes it under a pane user.
 func TestARunAsThePaneUserCarriesABoundedPartOfWhatItsHelperAnswered(t *testing.T) {
-	t.Parallel()
 	const mark = "pane-chose:"
 	words, err := json.Marshal(paneuser.RunAnswer{Exit: -1, Error: mark + strings.Repeat("Q", 1<<20)})
 	if err != nil {
@@ -82,7 +81,6 @@ func TestARunAsThePaneUserCarriesABoundedPartOfWhatItsHelperAnswered(t *testing.
 		{"an exit of a megabyte of digits", exit, "cannot unmarshal number", "7", len(decoded.Error())},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			pane, err := paneuser.NewDeployment(paneuser.Account{Name: "legion-pane", UID: os.Getuid(), GID: os.Getgid(), Home: t.TempDir()}, answeringSwitch{line: row.line}, "")
 			if err != nil {
 				t.Fatal(err)
