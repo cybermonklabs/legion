@@ -127,10 +127,8 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     pattern: "/",
     // The page's own heading, and - where the reader's column is drawn at all - the control
     // the column's head offers only once its document is drawn and placed at the block the row
-    // is about ("Skip to the answer", `web/src/features/inbox/PaneDocument.tsx`). The column
-    // waits `DOCUMENT_SETTLE_MS` before it reads its document, so a page read on the heading
-    // alone caught the head without that control in one run of the drift probe and with it in
-    // the next. The column shows from the wide layout's width and nowhere narrower
+    // is about ("Skip to the answer", `web/src/features/inbox/PaneDocument.tsx`). The heading
+    // appears before the document read finishes. The column shows only at the wide layout's width
     // (`READING_PANE_QUERY`, `web/src/features/shell/useDialog.ts`): below it the Inbox lists
     // short rows and opens none by itself, so the phone row has nothing there to wait for. A
     // phone's heading is its one bar's name, with the Inbox count after it, and a phone draws no

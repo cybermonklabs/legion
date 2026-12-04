@@ -308,6 +308,18 @@ export function formReadings(
   return forms.map((form) => formReading(world, form));
 }
 
+/** `formReadings` as a document draws them: a link whose words its author wrote reads as those
+ *  words alone, with no status mark, as the document editor draws it (`DocumentView` gives its
+ *  document's links `WordedLinksMarked` false). */
+export function documentFormReadings(
+  world: ReadingWorld,
+  forms: readonly DispatchReadingForm[] = world.forms
+): FormReading[] {
+  return formReadings(world, forms).map((reading) =>
+    reading.form === "worded-link" ? { ...reading, status: undefined } : reading
+  );
+}
+
 /** The text every driver stores: each form the driven row's surface carries, the party picked
  *  as the picker writes one, `[@<name>](<address>)`, under the name it held when it was picked
  *  (`READING_SESSION_PICKED_NAME`). One line, so a surface that shows a line of a record shows it

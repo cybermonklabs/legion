@@ -570,68 +570,6 @@ test("a #id in the open decision's question names the question of its document",
   }
 });
 
-// A pane's editor is read-only, but `blocksReadOnly` is `isClosed || schemaReadOnly` still: the
-// whole point of the Inbox's reading pane is that the reader answers the decision there.
-test("a pane's decision block hosts its answer form and tells its host which question was answered", async () => {
-  const user = userEvent.setup();
-  const queryClient = createQueryClient();
-  queryClient.setQueryData(["asks", "CORE-1"], [blockAsk]);
-  issueAskRows = [{ ...blockAsk, last_reply: null }];
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue({
-    ask: blockAsk,
-    answers: [],
-    edits: [],
-    claimant: null,
-    followers: [],
-    route: null,
-    route_status: null,
-    route_holder: null,
-    route_status_reason: null,
-    replies: [],
-  });
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
-    ...blockAsk,
-    answer: { at: new Date().toISOString(), selected: ["Ship"], text: null, user: "alice" },
-    state: "answered",
-  });
-  const answered: string[] = [];
-  const { editors, sync, view } = renderProofDocument({
-    onAskAnswered: (askId) => answered.push(askId),
-    queryClient,
-    surface: "pane",
-  });
-
-  try {
-    await sync();
-    await waitFor(() => expect(editors).toHaveLength(1));
-    const editor = editors[0];
-    if (editor === undefined) throw new Error("editor missing");
-    expect(editor.access).toBe("read");
-    const nodeViews = editor.viewProps.nodeViews as Record<
-      string,
-      (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
-    >;
-    const construct = nodeViews.ask;
-    if (construct === undefined) throw new Error("the ask node view was not installed");
-    act(() => {
-      editor.root.append(construct(askNode({ urgency: "high" })).dom);
-    });
-    const section = editor.root.querySelector("section[data-dispatch-ask-block]");
-    if (section === null) throw new Error("the ask block shell was not mounted");
-    const block = within(section as HTMLElement);
-    // The hosted card, not the block's own read-only record of its attributes.
-    expect(await block.findByRole("article", { name: "Urgency: High" })).toBeDefined();
-    await user.click(await block.findByRole("radio", { name: "Ship Release it" }));
-    await user.click(block.getByRole("button", { name: "Answer" }));
-    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(answered).toEqual(["ask-1"]));
-  } finally {
-    answerAsk.mockRestore();
-    getAsk.mockRestore();
-    view.unmount();
-  }
-});
-
 // The live text's asks answer a copy's source, its state and its answer, and its markdown holds
 // none of them; a Dispatch of the release before sends no asks and renders them on the copy's
 // opening line instead, which the page reads where the member is absent.

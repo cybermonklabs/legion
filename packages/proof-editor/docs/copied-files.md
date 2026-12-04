@@ -105,7 +105,7 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 
 34. What Dispatch's editor widget module and its node views take from the editing entry (`.`), so that the web app imports no editor library itself.
     `src/lib.ts` re-exports `DOMSerializer` and `ProseMirrorNode` from `./display`, `TextSelection` from `@milkdown/kit/prose/state`, `EditorView`, `NodeView`, `NodeViewConstructor` and `ViewMutationRecord` from `@milkdown/kit/prose/view`, and Yjs's `Doc` as `YDoc`.
-    It re-exports legion's own `createProofDoc` from `./proof-doc`, `holdEditsToBlock` from `./block-edit-hold`, and `AnchoredBlockView`, `askBlockEditingPlugin`, `editingAskBlockPos`, `readingsInOpenAsks`, `readingsInOpenAsksPlugin`, `AnchoredBlock`, `AnchoredBlockHost` and `AskStateOf` from `./typed-block-views`.
+    It re-exports legion's own `createProofDoc` from `./proof-doc`, `holdEditsToBlock` from `./block-edit-hold`, and `askBlockEditingPlugin`, `editingAskBlockPos`, `readingsInOpenAsks`, `readingsInOpenAsksPlugin` and `AskStateOf` from `./typed-block-views`.
 
 35. `src/lib.ts` installs `./editor-placements`' transaction observer and returns its `readPlacements` result in place of the old whole-document `markOffsets`.
     It reads geometry and mark ranges in changed top-level blocks, and shifts untouched placements below their changed heights.

@@ -266,12 +266,18 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
     // the position survives this drive.
     await text.refuse();
     const beforeFailing = events();
+    const refusal = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `/api/v1/artifacts/${seed.artifactId}/text` &&
+        response.status() === 409
+    );
     await editArtifact(
       seed.artifactId,
       { ops: [{ after: "end", markdown: `${FAILING_NOTE}\n`, op: "insert" }], summary: "A note" },
       session
     );
     await expect.poll(events).toBeGreaterThan(beforeFailing);
+    expect(new URL((await refusal).url()).search).toBe("?blocks=true");
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(0);
     if (run === "thread") {
       await expect(pane.locator("[data-inbox-pane-fallback]")).toBeVisible();

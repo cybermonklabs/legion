@@ -265,8 +265,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       handle.view,
       options.blockSchema,
       options.onAskBlockHosts,
-      options.watchPicture,
-      options.anchoredBlock
+      options.watchPicture
     );
     editors.push(editor);
     // The real `createEditor` hands its caller the construction before its build, which answers

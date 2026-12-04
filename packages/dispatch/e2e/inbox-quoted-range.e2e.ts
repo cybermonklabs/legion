@@ -180,7 +180,7 @@ test("the reading pane marks the quoted range of a comment on document text", as
     );
     const specMarked = pane.locator(`[data-id="${specMark}"]`);
     await expect(specMarked).toHaveText(SPEC_QUOTE);
-    await expect(specMarked.locator(".dispatch-mark-active")).toHaveCount(1);
+    await expect(specMarked).toHaveClass(/\bdispatch-mark-active\b/);
     await expect.poll(() => markInPaneBox(page, specMark)).toMatchObject({ inside: true });
     await expect(specAnchored.locator("[data-inbox-thread-body]")).toBeVisible();
     expect(await threadUnderBlock(specAnchored, specBlock)).toBe(true);
@@ -197,8 +197,8 @@ test("the reading pane marks the quoted range of a comment on document text", as
     );
     const documentMarked = pane.locator(`[data-id="${documentMark}"]`);
     await expect(documentMarked).toHaveText(DOCUMENT_QUOTE);
-    await expect(documentMarked.locator(".dispatch-mark-active")).toHaveCount(1);
-    await expect(pane.locator(`[data-id="${specMark}"] .dispatch-mark-active`)).toHaveCount(0);
+    await expect(documentMarked).toHaveClass(/\bdispatch-mark-active\b/);
+    await expect(pane.locator(`[data-id="${specMark}"].dispatch-mark-active`)).toHaveCount(0);
     await expect.poll(() => markInPaneBox(page, documentMark)).toMatchObject({ inside: true });
     await expect(documentAnchored.locator("[data-inbox-thread-body]")).toBeVisible();
     expect(await threadUnderBlock(documentAnchored, documentBlock)).toBe(true);

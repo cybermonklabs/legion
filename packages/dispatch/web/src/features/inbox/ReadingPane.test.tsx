@@ -8,8 +8,9 @@ import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { displayTree } from "../../__tests__/display-trees";
+import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
@@ -18,6 +19,7 @@ import type {
   Agent,
   Anchor,
   Artifact,
+  ArtifactText,
   ArtifactVersionText,
   Ask,
   AskAnchorArtifact,
@@ -35,16 +37,15 @@ import type {
 import { CHANGED_BLOCK_CLASS, REMOVED_BLOCK_CLASS } from "../doc/change-marks";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/DocumentView";
 import { readDocumentCounts } from "../doc/document-counters";
-import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { ATTACH_BATCH } from "../refs/useRenderedMarkdown";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
-import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 import { ReadingPane } from "./ReadingPane";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
@@ -131,7 +132,8 @@ function createQueryClient(): QueryClient {
 function seedDocument(
   client: QueryClient,
   artifact: Artifact,
-  versions: Readonly<Record<number, string>> = {}
+  versions: Readonly<Record<number, string>> = {},
+  tree?: DisplayTree
 ): void {
   client.setQueryData(["artifact", artifact.id], artifact);
   client.setQueryData(["artifact", artifact.id, "text"], {
@@ -139,7 +141,15 @@ function seedDocument(
     version: null,
     unsettled: true,
   });
-  client.setQueryData(["artifact", artifact.id, "blocks"], []);
+  if (tree !== undefined) {
+    client.setQueryData(["artifact", artifact.id, "display-text"], {
+      markdown: "",
+      markdown_tree: tree,
+      token: "served",
+      unsettled: false,
+      version: 1,
+    });
+  }
   client.setQueryData(["artifact", artifact.id, "asks"], []);
   if (artifact.issue_key !== null) {
     client.setQueryData(["asks", artifact.issue_key], []);
@@ -161,40 +171,21 @@ async function drawnApprovalVersion(): Promise<HTMLElement> {
   });
 }
 
-/** Gives the fake editor the blocks a real one would draw, each stamped with its block id as
- *  `@legion/proof-editor` stamps them: the pane reads its section off the drawn document. */
-function drawBlocks(blocks: string): (inner: CreateEditor) => CreateEditor {
-  return (inner) => async (root, options) => {
-    const handle: EditorHandle = await inner(root, options);
-    root.innerHTML = blocks;
-    return handle;
-  };
+const servedBlock = (type: string, blockId: string, text: string, level?: number): DisplayTree => ({
+  type,
+  attrs: { blockId, level },
+  content: [{ type: "text", text }],
+});
+const heading = servedBlock("heading", "rollout", "Rollout", 2);
+function decisionTree(headingFirst = true): DisplayTree {
+  const ask =
+    (displayTree(':::ask{#ship_it urgency="med"}\nShip behind a flag?\n:::') as ArtifactText["markdown_tree"])?.content ?? [];
+  return { type: "doc", content: headingFirst ? [heading, ...ask] : [...ask, heading] };
 }
-
-/** The decision block `ship_it` under the heading `rollout`, as the editor draws them. */
-const SHIP_IT_UNDER_ROLLOUT =
-  '<h2 data-block-id="rollout">Rollout</h2>' +
-  '<section data-block-id="ship_it">Ship behind a flag?</section>';
-
-/** The decision block `ship_it` before any heading, as the editor draws it. */
-const SHIP_IT_BEFORE_ANY_HEADING =
-  '<p data-block-id="context">How it goes out.</p>' +
-  '<section data-block-id="ship_it">Ship behind a flag?</section>' +
-  '<h2 data-block-id="rollout">Rollout</h2>';
-
-/** The fake's runtime, with its editor wrapped in `createEditor` where a row gives one. */
-function runtimeWith(
-  fake: FakeDocumentRuntime,
-  createEditor: ((inner: CreateEditor) => CreateEditor) | undefined
-) {
-  return {
-    ...fake.runtime,
-    createEditor:
-      createEditor === undefined
-        ? fake.runtime.createEditor
-        : createEditor(fake.runtime.createEditor),
-  };
-}
+const budgetTree: DisplayTree = {
+  type: "doc",
+  content: [heading, servedBlock("paragraph", "b-1", "Three attempts, then stop.")],
+};
 
 /** The Inbox's hand-on writes over `children`, as the Inbox provides them to every card it draws
  *  (`useAskHandOnWrites`), with each set of asks whose hand-on is out handed to `onOut` as it
@@ -240,12 +231,10 @@ function PhoneSlots({
 
 function renderPane({
   ask,
-  createEditor,
   seed = () => {},
   slots = false,
 }: {
   ask: InboxRow;
-  createEditor?: (inner: CreateEditor) => CreateEditor;
   seed?: (client: QueryClient) => void;
   slots?: boolean;
 }) {
@@ -253,7 +242,7 @@ function renderPane({
   /** Each document the column opened a room for, in the order it opened them. */
   const opened: string[] = [];
   const runtime = {
-    ...runtimeWith(fake, createEditor),
+    ...fake.runtime,
     loadTransport: async () => {
       const connect = await fake.runtime.loadTransport();
       return (artifactId: string, callbacks: Parameters<typeof connect>[1]) => {
@@ -361,19 +350,16 @@ const EARLIER_APPROVAL = {
   version: 3,
 };
 
-test("a decision block draws the document in pane mode, with Skip to the answer at the head", async () => {
-  const { opened, runtime, view } = renderPane({
+test("a decision block draws a read-only document, with Skip to the answer at the head", async () => {
+  const { opened, view } = renderPane({
     ask: decisionAsk(),
-    seed: (client) => seedDocument(client, document()),
+    seed: (client) => seedDocument(client, document(), {}, decisionTree()),
   });
 
   try {
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    expect(opened).toEqual(["artifact-1"]);
-    runtime.sync();
-    await waitFor(() => expect(runtime.editors).toHaveLength(1));
-    // What `surface="pane"` means where the editor is built: no presence, and no edits.
-    expect(runtime.editors[0]?.options).toMatchObject({ access: "read", awareness: null });
+    await drawnAt("ship_it");
+    expect(opened).toEqual([]);
+    expect(screen.getByRole("article", { name: "Document" })).toHaveAttribute("data-read-only", "true");
     expect(await screen.findByRole("button", { name: "Skip to the answer" })).toBeDefined();
   } finally {
     view.unmount();
@@ -381,19 +367,12 @@ test("a decision block draws the document in pane mode, with Skip to the answer 
 });
 
 test("a decision block's column marks the section from its heading down to the block", async () => {
-  const { runtime, view } = renderPane({
+  const { view } = renderPane({
     ask: decisionAsk(),
-    createEditor: drawBlocks(
-      '<h1 data-block-id="title">Plan</h1><h2 data-block-id="rollout">Rollout</h2>' +
-        '<p data-block-id="context">How it goes out.</p>' +
-        '<section data-block-id="ship_it">Ship behind a flag?</section>'
-    ),
-    seed: (client) => seedDocument(client, document()),
+    seed: (client) => seedDocument(client, document(), {}, decisionTree()),
   });
 
   try {
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    runtime.sync();
     expect(await screen.findByTestId("pane-section-bar")).toBeDefined();
   } finally {
     view.unmount();
@@ -401,16 +380,13 @@ test("a decision block's column marks the section from its heading down to the b
 });
 
 test("a decision block before any heading sits in no section, so no bar is drawn", async () => {
-  const { runtime, view } = renderPane({
+  const { view } = renderPane({
     ask: decisionAsk(),
-    createEditor: drawBlocks(SHIP_IT_BEFORE_ANY_HEADING),
-    seed: (client) => seedDocument(client, document()),
+    seed: (client) => seedDocument(client, document(), {}, decisionTree(false)),
   });
 
   try {
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    runtime.sync();
-    await waitFor(() => expect(runtime.editors).toHaveLength(1));
+    await drawnAt("ship_it");
     await waitFor(() =>
       expect(screen.getByTestId("inbox-pane")).toHaveTextContent("Ship behind a flag?")
     );
@@ -2004,17 +1980,18 @@ test("the column's card hands on through the list's hand-on writes, so the list 
 });
 
 test("a project document's head names the project and the document, and opens it at the section", async () => {
-  const { runtime, view } = renderPane({
+  const { view } = renderPane({
     ask: decisionAsk({
       document: { name: "Design notes", project: "CORE", slug: "design-notes" },
       issue: undefined,
       issue_key: null,
     }),
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
     seed: (client) =>
       seedDocument(
         client,
-        document({ issue_key: null, name: "Design notes", primary: false, slug: "design-notes" })
+        document({ issue_key: null, name: "Design notes", primary: false, slug: "design-notes" }),
+        {},
+        decisionTree()
       ),
   });
 
@@ -2023,8 +2000,6 @@ test("a project document's head names the project and the document, and opens it
     // Neither applies to a project document: it has no priority and nobody is assigned to it.
     expect(screen.queryByRole("button", { name: /^Priority of / })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Assign / })).not.toBeInTheDocument();
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    runtime.sync();
     await waitFor(() =>
       expect(screen.getByRole("link", { name: "Open page" })).toHaveAttribute(
         "href",
@@ -2105,10 +2080,8 @@ function askThread(ask: InboxRow): MyReplyThreadRow {
   });
 }
 
-/** Syncs the room the column opened and waits for the editor to draw `blockId` in it. */
-async function drawnAt(runtime: FakeDocumentRuntime, blockId: string): Promise<void> {
-  await waitFor(() => expect(runtime.connections).toHaveLength(1));
-  runtime.sync();
+/** Wait until the pane draws the placed block. */
+async function drawnAt(blockId: string): Promise<void> {
   await waitFor(() =>
     expect(
       screen.getByTestId("inbox-pane").querySelector(`[data-block-id="${blockId}"]`)
@@ -2117,14 +2090,13 @@ async function drawnAt(runtime: FakeDocumentRuntime, blockId: string): Promise<v
 }
 
 test("Open page of a decision block in a second document opens that document at its section heading", async () => {
-  const { runtime, view } = renderPane({
+  const { view } = renderPane({
     ask: talkDecisionAsk(),
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
-    seed: (client) => seedDocument(client, talkDocument()),
+    seed: (client) => seedDocument(client, talkDocument(), {}, decisionTree()),
   });
 
   try {
-    await drawnAt(runtime, "ship_it");
+    await drawnAt("ship_it");
     await waitFor(() =>
       expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-rollout")
     );
@@ -2133,33 +2105,28 @@ test("Open page of a decision block in a second document opens that document at 
   }
 });
 
-test("Open page of a decision block in a second document opens that document at the block while the editor has drawn nothing", async () => {
-  const { runtime, view } = renderPane({
+test("Open page of a decision block in a second document opens at the block while text is out", async () => {
+  getArtifactText.mockReturnValue(new Promise(() => {}));
+  const { view } = renderPane({
     ask: talkDecisionAsk(),
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
     seed: (client) => seedDocument(client, talkDocument()),
   });
 
   try {
-    // The document is read and its room is open; the room has not synced, so the editor has
-    // drawn no block and the heading above `ship_it` is not found yet.
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    await waitFor(() => expect(getArtifactText).toHaveBeenCalledWith("artifact-2", { blocks: true }));
+    expect(screen.queryByRole("article", { name: "Document" })).toBeNull();
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
   } finally {
     view.unmount();
   }
 });
 
-test("Open page of a decision block in a second document opens that document at the block before the column settles on it", () => {
-  const { opened, view } = renderPane({
+test("Open page of a decision block opens at the block before the document read lands", () => {
+  const { view } = renderPane({
     ask: talkDecisionAsk(),
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
-    seed: (client) => seedDocument(client, talkDocument()),
   });
 
   try {
-    // The first draw, before the settle: the column has opened no room yet.
-    expect(opened).toEqual([]);
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
   } finally {
     view.unmount();
@@ -2167,14 +2134,13 @@ test("Open page of a decision block in a second document opens that document at 
 });
 
 test("Open page of a decision block in the spec opens the spec at its section heading", async () => {
-  const { runtime, view } = renderPane({
+  const { view } = renderPane({
     ask: decisionAsk(),
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
-    seed: (client) => seedDocument(client, document()),
+    seed: (client) => seedDocument(client, document(), {}, decisionTree()),
   });
 
   try {
-    await drawnAt(runtime, "ship_it");
+    await drawnAt("ship_it");
     await waitFor(() =>
       expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/spec#b-rollout")
     );
@@ -2184,14 +2150,13 @@ test("Open page of a decision block in the spec opens the spec at its section he
 });
 
 test("Open page of a decision block with no heading above it in a second document opens that document at the block", async () => {
-  const { runtime, view } = renderPane({
+  const { view } = renderPane({
     ask: talkDecisionAsk(),
-    createEditor: drawBlocks(SHIP_IT_BEFORE_ANY_HEADING),
-    seed: (client) => seedDocument(client, talkDocument()),
+    seed: (client) => seedDocument(client, talkDocument(), {}, decisionTree(false)),
   });
 
   try {
-    await drawnAt(runtime, "ship_it");
+    await drawnAt("ship_it");
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
   } finally {
     view.unmount();
@@ -2369,13 +2334,12 @@ test("Open page of a question in a project document with no block and no quote o
 test("Open page of a decision block's Reply thread in a second document opens that document at its section heading, as o does", async () => {
   const ask = talkDecisionAsk();
   const getAsk = mockAskReads([ask]);
-  const { runtime, view } = renderThread(askThread(ask), {
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
-    seed: (client) => seedDocument(client, talkDocument()),
+  const { view } = renderThread(askThread(ask), {
+    seed: (client) => seedDocument(client, talkDocument(), {}, decisionTree()),
   });
 
   try {
-    await drawnAt(runtime, "ship_it");
+    await drawnAt("ship_it");
     await waitFor(() =>
       expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-rollout")
     );
@@ -2390,13 +2354,12 @@ test("Open page of a decision block's Reply thread in a second document opens th
 test("Open page of a decision block's Reply thread in the spec opens the spec at its section heading", async () => {
   const ask = decisionAsk();
   const getAsk = mockAskReads([ask]);
-  const { runtime, view } = renderThread(askThread(ask), {
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
-    seed: (client) => seedDocument(client, document()),
+  const { view } = renderThread(askThread(ask), {
+    seed: (client) => seedDocument(client, document(), {}, decisionTree()),
   });
 
   try {
-    await drawnAt(runtime, "ship_it");
+    await drawnAt("ship_it");
     await waitFor(() =>
       expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/spec#b-rollout")
     );
@@ -2409,13 +2372,12 @@ test("Open page of a decision block's Reply thread in the spec opens the spec at
 test("Open page of a decision block's Reply thread with no heading above it in a second document opens that document at the block", async () => {
   const ask = talkDecisionAsk();
   const getAsk = mockAskReads([ask]);
-  const { runtime, view } = renderThread(askThread(ask), {
-    createEditor: drawBlocks(SHIP_IT_BEFORE_ANY_HEADING),
-    seed: (client) => seedDocument(client, talkDocument()),
+  const { view } = renderThread(askThread(ask), {
+    seed: (client) => seedDocument(client, talkDocument(), {}, decisionTree(false)),
   });
 
   try {
-    await drawnAt(runtime, "ship_it");
+    await drawnAt("ship_it");
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
   } finally {
     view.unmount();
@@ -2423,17 +2385,17 @@ test("Open page of a decision block's Reply thread with no heading above it in a
   }
 });
 
-test("Open page of a decision block's Reply thread opens its document at the block once the document is read and before the editor draws it", async () => {
+test("Open page of a decision block's Reply thread opens at the block while its text is out", async () => {
   const ask = talkDecisionAsk();
   const getAsk = mockAskReads([ask]);
-  const { runtime, view } = renderThread(askThread(ask), {
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+  getArtifactText.mockReturnValue(new Promise(() => {}));
+  const { view } = renderThread(askThread(ask), {
     seed: (client) => seedDocument(client, talkDocument()),
   });
 
   try {
-    // The room is open and has not synced, so the editor has drawn no block.
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    await waitFor(() => expect(getArtifactText).toHaveBeenCalledWith("artifact-2", { blocks: true }));
+    expect(screen.queryByRole("article", { name: "Document" })).toBeNull();
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
   } finally {
     view.unmount();
@@ -2506,10 +2468,9 @@ test("Open page of a decision block's Reply thread in a project document opens t
     ref: "/projects/CORE/documents/design-notes?ask=ask-a",
     thread_id: "ask-a",
   });
-  const { runtime, view } = renderThread(thread, {
-    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+  const { view } = renderThread(thread, {
     seed: (client) => {
-      seedDocument(client, notes);
+      seedDocument(client, notes, {}, decisionTree());
       // The thread's own body reads a thread in a project document under the document's id,
       // which it finds by `project/slug`.
       client.setQueryData(["artifact-ref", "CORE/design-notes"], notes);
@@ -2517,7 +2478,7 @@ test("Open page of a decision block's Reply thread in a project document opens t
   });
 
   try {
-    await drawnAt(runtime, "ship_it");
+    await drawnAt("ship_it");
     await waitFor(() =>
       expect(openPage()).toHaveAttribute(
         "href",
@@ -2582,20 +2543,12 @@ test("Open page of a comment thread anchored in a project document opens the thr
     document: { name: "spec.md", project: "CORE", slug: "spec" },
     ref: "/projects/CORE/documents/spec?comment=comment-1",
   });
-  const { runtime, view } = renderThread(thread, {
-    // The fake editor's view has no schema to install the thread's anchored block views over
-    // (`installTypedBlocks`), and it draws the blocks as HTML rather than through node views, so
-    // it is built without the anchored block.
-    createEditor: (inner) =>
-      drawBlocks(
-        '<h2 data-block-id="rollout">Rollout</h2>' +
-          '<p data-block-id="b-1">Three attempts, then stop.</p>'
-      )((root, options) => inner(root, { ...options, anchoredBlock: undefined })),
-    seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] })),
+  const { view } = renderThread(thread, {
+    seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] }), {}, budgetTree),
   });
 
   try {
-    await drawnAt(runtime, "b-1");
+    await drawnAt("b-1");
     await waitFor(() =>
       expect(openPage()).toHaveAttribute(
         "href",
@@ -2623,13 +2576,7 @@ test("a document that cannot be read falls back to the card, with Open page at t
   }
 });
 
-test("a document the editor is refused admission to leaves the column on the card, with no prompt", async () => {
-  // The column's own read of the text was answered from the cache (seeded below) and the read
-  // the document makes for its own admission is the one the server refuses. Two things then say
-  // the document cannot be opened: the document's report (`onUnavailable`, which
-  // `ProofDocument.admission.test.tsx` covers on its own) and the error that refusal leaves on
-  // the text query both columns share. Either way the column ends on the card and draws neither
-  // of the page's prompts, which is what this test pins.
+test("a display-text read that fails leaves the column on the card, with no repair prompt", async () => {
   getArtifactText.mockRejectedValue(
     new ApiError(409, { code: "DOC_SCHEMA", error: "This document is outside the Proof schema." })
   );
@@ -2646,40 +2593,9 @@ test("a document the editor is refused admission to leaves the column on the car
     ).not.toBeInTheDocument();
     expect(screen.queryByText(/Rebuild from the latest version/)).not.toBeInTheDocument();
     expect(screen.queryByText(/This document is outside the Proof schema/)).not.toBeInTheDocument();
-    // The refusal is what closed the editor: no room was ever opened.
+    // The pane did not try to open the live document after the failure.
     expect(opened).toEqual([]);
   } finally {
-    view.unmount();
-  }
-});
-
-test("a selection changed twice inside the settle opens the second document alone", async () => {
-  // On the fake clock from the first render, so the settle of the first selection is a timer this
-  // test moves the clock past rather than a wait of its own.
-  jest.useFakeTimers();
-  const { opened, rerender, runtime, view } = renderPane({
-    ask: decisionAsk({ id: "ask-1" }),
-    seed: (client) => {
-      seedDocument(client, document());
-      seedDocument(client, document({ id: "artifact-2", name: "notes.md", slug: "notes" }));
-    },
-  });
-
-  try {
-    rerender(
-      decisionAsk({
-        block_artifact: { id: "artifact-2", primary: false, slug: "notes" },
-        block_id: "later",
-        id: "ask-2",
-      })
-    );
-    await waitFor(() => expect(opened).toEqual(["artifact-2"]));
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    // Long past the settle, the first selection has still opened nothing.
-    await tick(DOCUMENT_SETTLE_MS * 2);
-    expect(opened).toEqual(["artifact-2"]);
-  } finally {
-    realClock();
     view.unmount();
   }
 });
@@ -2727,15 +2643,13 @@ function anchor(overrides: Partial<Anchor> = {}): Anchor {
 function renderThread(
   thread: MyReplyRow,
   {
-    createEditor,
     seed = () => {},
   }: {
-    createEditor?: (inner: CreateEditor) => CreateEditor;
     seed?: (client: QueryClient) => void;
   } = {}
 ) {
   const fake = fakeDocumentRuntime({ text: "The live document" });
-  const runtime = runtimeWith(fake, createEditor);
+  const runtime = fake.runtime;
   const client = createQueryClient();
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   seed(client);
@@ -2895,13 +2809,13 @@ test("a comment thread in a document opens that document at its block", async ()
     document: { name: "spec.md", project: "CORE", slug: "spec" },
     ref: "/projects/CORE/documents/spec?comment=comment-1",
   });
-  const { runtime, view } = renderThread(thread, {
-    seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] })),
+  const { view } = renderThread(thread, {
+    seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] }), {}, budgetTree),
   });
   try {
     expect(await paneBody()).toHaveAttribute("data-inbox-pane-body", "document");
-    // The live document is opened, not a card: the column connects a room for it.
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    await drawnAt("b-1");
+    expect(screen.getByTestId("inbox-pane").querySelector('[data-dispatch-thread-anchor="b-1"]')).not.toBeNull();
     expect(screen.getByTestId("inbox-pane").querySelector("[data-inbox-pane-fallback]")).toBeNull();
   } finally {
     view.unmount();
@@ -2910,16 +2824,13 @@ test("a comment thread in a document opens that document at its block", async ()
 });
 
 test("an orphaned anchor falls back to the thread alone, with its quote", async () => {
-  // On the fake clock from before the first render, so the settle the pane starts there is a
-  // timer this test moves the clock past rather than a wait of its own.
-  jest.useFakeTimers();
   const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
   const thread = threadRow({
     anchor: anchor({ orphaned: true }),
     document: { name: "spec.md", project: "CORE", slug: "spec" },
     ref: "/projects/CORE/documents/spec?comment=comment-1",
   });
-  const { runtime, view } = renderThread(thread, {
+  const { view } = renderThread(thread, {
     seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] })),
   });
   try {
@@ -2928,52 +2839,39 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
     expect(body.hasAttribute("data-inbox-pane-fallback")).toBe(true);
     expect(body.querySelector("[data-inbox-thread-quote]")?.textContent).toBe("three attempts");
     expect(openPage()).toHaveAttribute("href", "/projects/CORE/documents/spec?comment=comment-1");
-    // Nothing opened the document: an anchor nothing can be placed at opens no room.
-    await tick(DOCUMENT_SETTLE_MS * 2);
-    expect(runtime.connections).toHaveLength(0);
+    expect(getArtifactText).not.toHaveBeenCalled();
   } finally {
-    realClock();
     view.unmount();
     listArtifactComments.mockRestore();
   }
 });
 
-test("a comment thread in a document does not fall back while earlier batches are drawn without its block, and falls back once the whole build finishes without it", async () => {
+test("a comment thread does not fall back during a sliced paint without its block, but falls back after the draw", async () => {
   const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
   const thread = threadRow({
     anchor: anchor(),
     document: { name: "spec.md", project: "CORE", slug: "spec" },
     ref: "/projects/CORE/documents/spec?comment=comment-1",
   });
-  const build = Promise.withResolvers<void>();
-  const { runtime, view } = renderThread(thread, {
-    createEditor: (inner) => async (root, options) => {
-      const handle: EditorHandle = await inner(root, { ...options, anchoredBlock: undefined });
-      // First batch: earlier blocks stand in the column while the build has not reached `b-1` yet
-      // and `createEditor` has not resolved its handle.
-      root.innerHTML =
-        '<h2 data-block-id="intro">Intro</h2><p data-block-id="b-0">Earlier batch.</p>';
-      await build.promise;
-      return handle;
-    },
-    seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] })),
+  const getPath = spyOn(api, "getArtifactBlockPath").mockRejectedValue(new ApiError(404, { code: "BLOCK_NOT_FOUND" }));
+  const budget = spyOn(performance, "now").mockReturnValue(0);
+  jest.useFakeTimers();
+  const { view } = renderThread(thread, {
+    seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] }), {}, {
+      type: "doc",
+      content: Array.from({ length: ATTACH_BATCH + 10 }, (_, index) =>
+        servedBlock("paragraph", `earlier-${index}`, `Earlier batch paragraph ${index}`)
+      ),
+    }),
   });
   try {
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    runtime.sync();
-    await waitFor(() =>
-      expect(screen.getByTestId("inbox-pane").querySelector('[data-block-id="b-0"]')).not.toBeNull()
-    );
-    // Flush microtasks/renders so a premature fallback would have committed by now.
-    await act(async () => {});
-    expect(
-      screen.getByTestId("inbox-pane").querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`)
-    ).toBeNull();
-    expect(screen.getByTestId("inbox-pane").querySelector("[data-inbox-pane-fallback]")).toBeNull();
-
-    // Once the whole build finishes without `b-1`, the document is marked drawn and the column
-    // falls back to the thread alone.
-    build.resolve();
+    await act(settle);
+    await tick(1, 1);
+    const pane = screen.getByTestId("inbox-pane");
+    expect(pane.querySelector("[data-markdown-pending]")).not.toBeNull();
+    expect(pane.querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`)).toBeNull();
+    expect(pane.querySelector("[data-inbox-pane-fallback]")).toBeNull();
+    await tick(30, 1);
     const fallback = await waitFor(() => {
       const el = screen.getByTestId("inbox-pane").querySelector("[data-inbox-pane-fallback]");
       expect(el).not.toBeNull();
@@ -2983,7 +2881,9 @@ test("a comment thread in a document does not fall back while earlier batches ar
       "three attempts"
     );
   } finally {
-    build.resolve();
+    realClock();
+    budget.mockRestore();
+    getPath.mockRestore();
     view.unmount();
     listArtifactComments.mockRestore();
   }

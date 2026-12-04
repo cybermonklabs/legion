@@ -392,7 +392,8 @@ function artifactVersionReads(id: string): RefreshTarget {
 const LIVE_TEXTS_RENDERING_COPIES: RefreshTarget = {
   queryKey: ["artifact"],
   when: (data, query) => {
-    if (query.queryKey.length !== 3 || query.queryKey[2] !== "text") return false;
+    const [, , kind] = query.queryKey;
+    if (query.queryKey.length !== 3 || (kind !== "text" && kind !== "display-text")) return false;
     if (typeof data !== "object" || data === null) return false;
     if ("asks" in data && Array.isArray(data.asks)) {
       return data.asks.some(

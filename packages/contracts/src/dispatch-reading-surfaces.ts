@@ -87,6 +87,7 @@ export type DispatchReadingSurface =
   | "kept-draft"
   | "document-body"
   | "document-version-body"
+  | "document-pane-body"
   | "document-open-decision"
   | "check-text"
   | "check-negative-control"
@@ -1098,6 +1099,16 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: true,
     rendered: true,
     surface: "document-version-body",
+  },
+  {
+    files: [
+      "packages/dispatch/web/src/features/doc/DocumentView.tsx",
+      "packages/dispatch/web/src/features/inbox/PaneDocument.tsx",
+    ],
+    reach: "/inbox, the reading pane's document",
+    record: true,
+    rendered: true,
+    surface: "document-pane-body",
   },
   {
     files: [

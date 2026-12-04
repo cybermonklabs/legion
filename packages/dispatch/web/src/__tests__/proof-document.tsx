@@ -155,11 +155,9 @@ export function renderProofDocument({
   isClosed = false,
   onAskAnswered,
   onCommit,
-  onUnavailable,
   owner = { key: "CORE-1", kind: "issue" },
   queryClient = createQueryClient(),
   showDiff = false,
-  surface,
   version,
 }: {
   document?: Artifact;
@@ -168,12 +166,10 @@ export function renderProofDocument({
   isClosed?: boolean;
   onAskAnswered?(askId: string): void;
   onCommit?(): void;
-  onUnavailable?(reason: string): void;
   /** The document's owner: the issue CORE-1 unless given, or a project for a project document. */
   owner?: MarginOwner;
   queryClient?: QueryClient;
   showDiff?: boolean;
-  surface?: "page" | "pane";
   version?: number;
 } = {}) {
   const margin = {
@@ -232,11 +228,9 @@ export function renderProofDocument({
                 isClosed={next.isClosed ?? isClosed}
                 onAskAnswered={onAskAnswered}
                 onToolbarChange={onToolbarChange}
-                onUnavailable={onUnavailable}
                 owner={owner}
                 onVersionChange={onVersionChange}
                 showDiff={next.showDiff ?? showDiff}
-                surface={surface}
                 user={{ event_head: "0", kind: "user", login: "alice" }}
                 version={shownVersion}
               />

@@ -28,7 +28,13 @@ import {
   reviewArtifact,
 } from "./api";
 import { blockId, connectedDot, documentEditor, openedThreadCard, openSpec } from "./editor";
+import { inboxPane, selectedRow } from "./inbox-pane";
+import { inboxAt } from "./inbox-pane-scroll";
+import { replyRowId } from "./inbox-threads";
+import { READING_PANE_WIDTH } from "./reading-pane";
 import {
+  documentFormReadings,
+  expectReadsForms,
   expectReadsReferences,
   readingQuestionBlock,
   readingText,
@@ -102,7 +108,32 @@ test("document-version-body: a past version draws every form of a stored referen
   const version = page.getByRole("region", { name: "Document version 1" });
   const article = version.getByRole("article", { name: "Document" });
   await expect(article.getByText(ANCHOR, { exact: true })).toBeVisible();
-  await expectReadsReferences(article.locator(`:scope > ${RENDERED_BODY}`), world, "link");
+  await expectReadsForms(
+    article.locator(`:scope > ${RENDERED_BODY}`),
+    documentFormReadings(world),
+    "link"
+  );
+});
+
+// SLOW(>=2s): the reading world, a project document and its reply row in the Inbox.
+test("document-pane-body: the reading pane's document draws every form of a stored reference through the renderer", async ({
+  page,
+}) => {
+  const seeded = await seedReadingWorld();
+  const document = await seedReadingDocument(`${ANCHOR}\n\n${readingText(seeded)}`);
+  const world = await scopedTo(seeded, document.id);
+  const root = await createArtifactComment(document.id, {
+    anchor: { artifact: document.slug, quote: ANCHOR },
+    body: "Review this reading.",
+  });
+  await createArtifactComment(document.id, { body: "Read from the Inbox.", reply_to: root.id }, readingAgent);
+  const item = replyRowId(root.id);
+  await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+  await page.goto(inboxAt(item));
+  await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", item);
+  const article = inboxPane(page).getByRole("article", { name: "Document", exact: true });
+  await expect(article).toHaveAttribute("data-document-drawn", "true");
+  await expectReadsForms(article.locator(`:scope > ${RENDERED_BODY}`), documentFormReadings(world), "link");
 });
 
 // SLOW(>=2s): the reading world, a project document reviewed, and its page drawn with the

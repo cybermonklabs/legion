@@ -1,5 +1,4 @@
 import { afterEach, beforeAll, describe, expect, jest, setSystemTime, spyOn, test } from "bun:test";
-import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the row hold's bare pointerover/pointerout with a relatedTarget, the motion hold's bare pointermove and its pointerleave, a blur naming no target, the Enter presses whose survival only fireEvent reports, and the reader's wheel in the reading column, which user-event has no form for.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -14,7 +13,6 @@ import {
   holdNotifications,
   recordCommits,
 } from "../../__tests__/commits";
-import { type FakeEditor, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
@@ -43,6 +41,7 @@ import { inboxThreadsQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
+  ArtifactText,
   ArtifactReview,
   AskRead,
   Comment,
@@ -6069,7 +6068,7 @@ test("a short row names its kind: a decision block, an approval request, and any
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const { unmount } = renderInbox();
+  const { unmount } = renderInbox("/?item=ask-question");
 
   try {
     await screen.findByTestId("inbox-pane");
@@ -8251,37 +8250,23 @@ test("with the column on, Enter is the link's or the button's wherever the reade
   }
 });
 
-/** The schema a decision block is built with, so a test can construct the node view the real
- *  editor constructs for every `ask` node of the document (`ProofDocument.decisions.test.tsx`
- *  does the same against the same fake editor). */
-const askBlockSchema = new Schema({
-  nodes: {
-    ask: {
-      attrs: {
-        answer: { default: undefined },
-        answered_at: { default: undefined },
-        answered_by: { default: undefined },
-        blockId: { default: null },
-        invalid: { default: undefined },
-        multiple: { default: false },
-        selected: { default: undefined },
-        state: { default: "open" },
-        urgency: { default: "med" },
-      },
-      content: "paragraph+",
-      group: "block",
+function displayDecisionText(rows: readonly InboxRow[]): ArtifactText {
+  return {
+    markdown: "",
+    markdown_tree: {
+      type: "doc",
+      content: rows.map(({ block_id, question }) => ({
+        type: "ask",
+        attrs: { blockId: block_id ?? undefined, urgency: "med" },
+        content: [{ type: "paragraph", content: [{ type: "text", text: question }] }],
+      })),
     },
-    doc: { content: "block+" },
-    paragraph: { content: "inline*", group: "block" },
-    text: { group: "inline" },
-  },
-});
-
-function askBlockNode(blockId: string, question: string): ProseMirrorNode {
-  return askBlockSchema.node("ask", { blockId }, [
-    askBlockSchema.node("paragraph", undefined, [askBlockSchema.text(question)]),
-  ]);
+    token: "decision-text",
+    unsettled: false,
+    version: 1,
+  };
 }
+
 
 const SPEC_DOCUMENT: Artifact = {
   created_at: "2026-09-10T00:00:00Z",
@@ -8315,43 +8300,19 @@ test("the answer keys act on the selected decision block, not the first one in t
     options: [{ label: "Rename" }, { label: "Keep" }],
   });
   const rows = [first, second];
-  const fake = fakeDocumentRuntime({ text: "The live document" });
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-    markdown: "",
-    token: "",
-    version: null,
-    unsettled: true,
-  });
-  const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(displayDecisionText(rows));
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue(
     rows.map((row) => ({ ...row, last_reply: null }))
   );
-  const { unmount } = renderInbox("/?item=ask-b", { runtime: fake.runtime });
+  const { unmount } = renderInbox("/?item=ask-b");
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
     expect(selectedIds()).toEqual(["ask-b"]);
-    await waitFor(() => expect(fake.connections).toHaveLength(1));
-    act(() => fake.sync());
-    await waitFor(() => expect(fake.editors).toHaveLength(1));
-    const editor = fake.editors[0];
-    if (editor === undefined) throw new Error("the column mounted no editor");
-    // The fake editor records the node views the document installs; constructing the `ask` one
-    // per block is what the real editor does for the document's two open decisions.
-    const nodeViews = editor.viewProps.nodeViews as Record<
-      string,
-      (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
-    >;
-    const construct = nodeViews.ask;
-    if (construct === undefined) throw new Error("the ask node view was not installed");
-    act(() => {
-      editor.root.append(construct(askBlockNode("block-a", first.question)).dom);
-      editor.root.append(construct(askBlockNode("block-b", second.question)).dom);
-    });
     const selectedCard = await within(pane).findByTestId("ask-ask-b");
     const firstCard = within(pane).getByTestId("ask-ask-a");
 
@@ -8377,7 +8338,6 @@ test("the answer keys act on the selected decision block, not the first one in t
     unmount();
     narrow();
     getArtifact.mockRestore();
-    getArtifactBlocks.mockRestore();
     getArtifactText.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
@@ -8386,19 +8346,8 @@ test("the answer keys act on the selected decision block, not the first one in t
   }
 });
 
-/** Draws one decision block in the column's editor, as the real editor draws one for every
- *  `ask` node of the document: the node view stamps its element with the block id, which is
- *  what the column places itself by. */
-function drawAskBlock(editor: FakeEditor, blockId: string, question: string): void {
-  const nodeViews = editor.viewProps.nodeViews as Record<
-    string,
-    (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
-  >;
-  const construct = nodeViews.ask;
-  if (construct === undefined) throw new Error("the ask node view was not installed");
-  act(() => {
-    editor.root.append(construct(askBlockNode(blockId, question)).dom);
-  });
+function columnDocument() {
+  return within(screen.getByTestId("inbox-pane")).findByRole("article", { name: /^Document$/ });
 }
 
 /** A question written as a decision block of `SPEC_DOCUMENT`. Its block stands before any
@@ -8417,24 +8366,20 @@ function decisionRow(id: string, blockId: string, question: string): InboxRow {
  *  and land again. */
 function mockDocumentColumnReads(rows: readonly InboxRow[]) {
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(displayDecisionText(rows));
   const mocks = [
     spyOn(api, "getInbox").mockResolvedValue([...rows]),
     mockAskReads(rows),
     mockIssueReads(),
     getArtifact,
-    spyOn(api, "getArtifactText").mockResolvedValue({
-      markdown: "",
-      token: "",
-      version: null,
-      unsettled: true,
-    }),
-    spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
+    getArtifactText,
     spyOn(api, "listIssueAsks").mockResolvedValue(
       rows.map((row) => ({ ...row, last_reply: null }))
     ),
   ];
   return {
     getArtifact,
+    getArtifactText,
     restore: () => {
       for (const mock of mocks) {
         mock.mockRestore();
@@ -8447,21 +8392,18 @@ test("the first draw of a question's document puts the column at the start of it
   const narrow = widenToReadingPane();
   const ask = decisionRow("ask-a", "block-a", "Ship behind a flag?");
   const rows = [ask];
-  const fake = fakeDocumentRuntime({ text: "The live document" });
   const reads = mockDocumentColumnReads(rows);
-  const { unmount } = renderInbox("/?item=ask-a", { runtime: fake.runtime });
+  const text = Promise.withResolvers<ArtifactText>();
+  reads.getArtifactText.mockReturnValueOnce(text.promise);
+  const { unmount } = renderInbox("/?item=ask-a");
 
   try {
     await screen.findByTestId("inbox-pane");
-    await waitFor(() => expect(fake.connections).toHaveLength(1));
-    act(() => fake.sync());
-    await waitFor(() => expect(fake.editors).toHaveLength(1));
-    const editor = fake.editors[0];
-    if (editor === undefined) throw new Error("the column mounted no editor");
     const scroller = screen.getByTestId("inbox-pane-scroller");
     // The one scroller outlives the row, so it starts wherever the reader last left it.
     scroller.scrollTop = 240;
-    drawAskBlock(editor, "block-a", ask.question);
+    text.resolve(displayDecisionText(rows));
+    await columnDocument();
     await waitFor(() => expect(scroller.scrollTop).toBe(0));
   } finally {
     unmount();
@@ -8480,23 +8422,17 @@ test("a question's document lost and read again leaves the column where the read
   const narrow = widenToReadingPane();
   const ask = decisionRow("ask-a", "block-a", "Ship behind a flag?");
   const rows = [ask];
-  const fake = fakeDocumentRuntime({ text: "The live document" });
   const reads = mockDocumentColumnReads(rows);
-  const { queryClient, unmount } = renderInbox("/?item=ask-a", { runtime: fake.runtime });
+  const { queryClient, unmount } = renderInbox("/?item=ask-a");
 
   try {
     await screen.findByTestId("inbox-pane");
-    await waitFor(() => expect(fake.connections).toHaveLength(1));
-    act(() => fake.sync());
-    await waitFor(() => expect(fake.editors).toHaveLength(1));
-    const editor = fake.editors[0];
-    if (editor === undefined) throw new Error("the column mounted no editor");
+    const article = await columnDocument();
     const scroller = screen.getByTestId("inbox-pane-scroller");
-    drawAskBlock(editor, "block-a", ask.question);
     await waitFor(() => expect(scroller.scrollTop).toBe(0));
     // The reader's own scroll: a wheel over the document, which ends the first placement, and
     // the offset it leaves (user-event has no wheel).
-    fireEvent.wheel(editor.root);
+    fireEvent.wheel(article);
     scroller.scrollTop = 240;
 
     // The document's read fails, and the column falls back to the question's own card.
@@ -8504,23 +8440,14 @@ test("a question's document lost and read again leaves the column where the read
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ["artifact", "artifact-1"] });
     });
-    await waitFor(() => expect(fake.connections[0]?.destroyed).toBe(true));
+    await waitFor(() => expect(article).not.toBeInTheDocument());
 
     // The read after it lands, so the column opens the same document again and draws the block.
     reads.getArtifact.mockResolvedValue(SPEC_DOCUMENT);
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ["artifact", "artifact-1"] });
     });
-    await waitFor(() => expect(fake.connections).toHaveLength(2));
-    act(() => fake.sync());
-    // The fake's sync reaches every connection it ever made, the one the lost document left
-    // behind among them, so the editor to draw in is the one whose root stands in the column.
-    const reopened = await waitFor(() => {
-      const live = fake.editors.find((candidate) => scroller.contains(candidate.root));
-      if (live === undefined) throw new Error("the column mounted no editor of its own");
-      return live;
-    });
-    drawAskBlock(reopened, "block-a", ask.question);
+    await columnDocument();
     await within(screen.getByTestId("inbox-pane")).findByTestId("ask-ask-a");
 
     expect(scroller.scrollTop).toBe(240);
@@ -8541,25 +8468,18 @@ test("opening another question arms a placement of its own", async () => {
   const first = decisionRow("ask-a", "block-a", "Ship behind a flag?");
   const second = decisionRow("ask-b", "block-b", "Rename the flag?");
   const rows = [first, second];
-  const fake = fakeDocumentRuntime({ text: "The live document" });
   const reads = mockDocumentColumnReads(rows);
-  const { unmount } = renderInbox("/?item=ask-a", { runtime: fake.runtime });
+  const { unmount } = renderInbox("/?item=ask-a");
 
   try {
     await screen.findByTestId("inbox-pane");
     expect(selectedIds()).toEqual(["ask-a"]);
-    await waitFor(() => expect(fake.connections).toHaveLength(1));
-    act(() => fake.sync());
-    await waitFor(() => expect(fake.editors).toHaveLength(1));
-    const editor = fake.editors[0];
-    if (editor === undefined) throw new Error("the column mounted no editor");
+    const article = await columnDocument();
     const scroller = screen.getByTestId("inbox-pane-scroller");
-    drawAskBlock(editor, "block-a", first.question);
-    drawAskBlock(editor, "block-b", second.question);
     await waitFor(() => expect(scroller.scrollTop).toBe(0));
     // The reader's own scroll: a wheel over the document, which ends the first placement, and
     // the offset it leaves (user-event has no wheel).
-    fireEvent.wheel(editor.root);
+    fireEvent.wheel(article);
     scroller.scrollTop = 240;
 
     await user.keyboard("j");
@@ -8573,8 +8493,8 @@ test("opening another question arms a placement of its own", async () => {
 });
 
 // The same refusal, pressed on the card the reading column draws for a question written as a
-// decision block. That card is the document page's own (`ReadingPane` -> `DocumentPane`, in
-// `PaneDocument.tsx`, -> `ProofDocument` -> `AskBlockCard`), so no prop of this list reaches
+// decision block (`ReadingPane` -> `DocumentPane` -> `DocumentView` -> `AskBlockCard`), so no
+// prop of this list reaches
 // it: the write it makes is the list's, which it reads from the context the list provides.
 // Without it the optimistic `waiting_on_person` drops the row, the column has nothing selected
 // to draw, and the refusal comes back to no card at all.
@@ -8589,42 +8509,21 @@ test("a refused hand-on from the column's decision block keeps the row, with the
     issue: { assignee: "bob", key: "CORE-1", title: "Bob's issue" },
   });
   const rows = [mine];
-  const fake = fakeDocumentRuntime({ text: "The live document" });
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const people = mockPeople();
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(SPEC_DOCUMENT);
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
-    markdown: "",
-    token: "",
-    version: null,
-    unsettled: true,
-  });
-  const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(displayDecisionText(rows));
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue(
     rows.map((row) => ({ ...row, last_reply: null }))
   );
   const handOn = Promise.withResolvers<InboxRow>();
   const handAskTo = spyOn(api, "handAskTo").mockImplementation(() => handOn.promise);
-  const { unmount } = renderInbox("/?item=ask-mine", { runtime: fake.runtime });
+  const { unmount } = renderInbox("/?item=ask-mine");
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
-    await waitFor(() => expect(fake.connections).toHaveLength(1));
-    act(() => fake.sync());
-    await waitFor(() => expect(fake.editors).toHaveLength(1));
-    const editor = fake.editors[0];
-    if (editor === undefined) throw new Error("the column mounted no editor");
-    const nodeViews = editor.viewProps.nodeViews as Record<
-      string,
-      (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
-    >;
-    const construct = nodeViews.ask;
-    if (construct === undefined) throw new Error("the ask node view was not installed");
-    act(() => {
-      editor.root.append(construct(askBlockNode("block-a", mine.question)).dom);
-    });
     const card = await within(pane).findByTestId("ask-ask-mine");
 
     await handOnTo(user, card, "bob");
@@ -8653,7 +8552,6 @@ test("a refused hand-on from the column's decision block keeps the row, with the
     handAskTo.mockRestore();
     people.mockRestore();
     getArtifact.mockRestore();
-    getArtifactBlocks.mockRestore();
     getArtifactText.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();

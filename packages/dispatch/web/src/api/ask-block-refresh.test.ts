@@ -60,12 +60,16 @@ test.each(["ask.answered", "ask.resolved", "ask.opened"])(
   }
 );
 
-test.each(["ask.answered", "ask.resolved", "ask.opened"])(
-  "%s refreshes every project document's live text whose asks hold a copy of an ask, and no other",
-  (type) => {
+test.each(
+  ["ask.answered", "ask.resolved", "ask.opened"].flatMap((type) =>
+    ["text", "display-text"].map((key) => [type, key] as const)
+  )
+)(
+  "E1: %s refreshes a project's %s read only when its asks hold a copy",
+  (type, key) => {
     const queryClient = new QueryClient();
-    const copy = ["artifact", "artifact-3", "text"];
-    const plain = ["artifact", "artifact-4", "text"];
+    const copy = ["artifact", "artifact-3", key];
+    const plain = ["artifact", "artifact-4", key];
     queryClient.setQueryData(copy, {
       markdown: ":::ask{#q1}\nQ?\n:::\n",
       token: "sha256:copy",

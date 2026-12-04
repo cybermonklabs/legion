@@ -1,7 +1,4 @@
 import {
-  type AnchoredBlock,
-  type AnchoredBlockHost,
-  AnchoredBlockView,
   type AskStateOf,
   askBlockEditingPlugin,
   DOMSerializer,
@@ -128,19 +125,12 @@ class AskBlockView implements NodeView {
  * every `image` node (a picture whose source is a Dispatch reference draws from its version's
  * bytes route, a version-less one from its latest version's, which `watchPicture` reports), while
  * keeping the library's other node views, and `askBlockEditingPlugin`. Call once per editor,
- * right after it is created.
- *
- * With `anchoredBlock`, every plain block type of the editor's schema that has no node view yet -
- * a paragraph, a heading, a quote, a list - takes `AnchoredBlockView`, which gives the one block
- * that `anchoredBlock` names a slot for a thread and draws every other block of those types by
- * its own spec, exactly as the default view does. Without it nothing changes: the document's own
- * page installs no such view at all. */
+ * right after it is created. */
 export function installTypedBlocks(
   view: EditorView,
   blockSchema: BlockSchema,
   onHostsChange: (hosts: readonly AskBlockHost[]) => void,
   watchPicture: WatchPicture,
-  anchoredBlock?: AnchoredBlock,
   askStateOf?: AskStateOf
 ): void {
   const registry = new Map<number, AskBlockHost>();
@@ -167,29 +157,6 @@ export function installTypedBlocks(
       new AskBlockView(node, view.dom.ownerDocument, registry, publish),
     image: pictureNodeView(view, watchPicture),
   };
-  if (anchoredBlock !== undefined) {
-    const anchored = new Map<number, AnchoredBlockHost>();
-    // One block of the document carries the slot, so the newest published host is the only live
-    // one; a redraw that mounts the next view before destroying the last leaves it last either
-    // way.
-    const publishAnchored = () => anchoredBlock.onHostChange([...anchored.values()].at(-1));
-    for (const type of Object.values(view.state.schema.nodes)) {
-      if (!type.isBlock || type.name === "doc" || type.spec.toDOM === undefined) {
-        continue;
-      }
-      if (type.name in nodeViews) {
-        continue;
-      }
-      nodeViews[type.name] = (node: ProseMirrorNode) =>
-        new AnchoredBlockView(
-          node,
-          view.dom.ownerDocument,
-          anchoredBlock.blockId,
-          anchored,
-          publishAnchored
-        );
-    }
-  }
   view.setProps({
     nodeViews,
     plugins: [...(view.props.plugins ?? []), askBlockEditingPlugin],

@@ -177,9 +177,9 @@ export const realStackReasons: Record<string, string> = {
   "inbox-drawer.e2e.ts": "answers an ask in the drawer",
   "inbox-mark-all.e2e.ts": "mark-all is a server write, including its refusal",
   "inbox-pane-scroll.e2e.ts":
-    "every row draws the document in its live room; another session's edit, a reply and an event committed elsewhere must reach the open page, and a resumed socket's gap must refresh the reads it holds; an approval row reads the version the server names latest against the approval it is marked against",
+    "another session's edit, a reply and an event committed elsewhere must reach the pane; a resumed socket's gap refreshes the text reads; an approval compares the latest stored version with the last approved one",
   "inbox-quoted-range.e2e.ts":
-    "the pane draws each document from its live room with the comment's mark lit in it, and the anchor the server orphans when another session deletes the quoted words is what the pane falls back to",
+    "the pane draws the server's comment marks, and falls back to the quote when the server orphans its anchor after another session deletes those words",
   "inbox-read-state.e2e.ts": "reading writes the read mark and the row is re-read",
   "inbox-reading-pane.e2e.ts":
     "the answer is a write; approval is the server's computation; the withdrawal is the server's",

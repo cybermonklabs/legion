@@ -105,7 +105,7 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
     const anchored = pane.locator(`[data-dispatch-thread-anchor="${blockId}"]`);
     await expect(anchored).toBeVisible();
     // The quote the thread is anchored to is lit in the document.
-    await expect(pane.locator(`[data-id="${markId}"] .dispatch-mark-active`)).toHaveCount(1);
+    await expect(pane.locator(`[data-id="${markId}"].dispatch-mark-active`)).toHaveCount(1);
     // The thread is drawn inside the document column, directly after the block it names.
     await expect(anchored.locator("[data-inbox-thread-body]")).toBeVisible();
     expect(

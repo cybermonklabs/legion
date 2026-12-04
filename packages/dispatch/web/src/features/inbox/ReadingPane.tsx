@@ -19,7 +19,7 @@ import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { getAskThread } from "../ask-body/ask-writes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
-import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
+import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/document-queries";
 import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
@@ -36,12 +36,7 @@ import { AskCard } from "./AskCard";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
 import type { InboxListRow } from "./list-row";
-import {
-  artifactQueryOptions,
-  DocumentPane,
-  PaneFrame,
-  useSettledOnDocument,
-} from "./PaneDocument";
+import { artifactQueryOptions, DocumentPane, PaneFrame } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
 import { ReadingPaneHead } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
@@ -284,23 +279,22 @@ function ApprovalBody({
   /** This column's hold while the request opens, and the one thing that decides its write. The
    *  write is a placement for an opened item, so it is the reader's to end like every other:
    *  the request's own question is drawn from the first frame, and the column stands there
-   *  while the document settles and its artifact and version are read, which is long enough
+   *  while the artifact and version are read, which is long enough
    *  for a reader to scroll in. No `drawing()` is ever called on it, so neither of its clocks
    *  starts: it holds until the reader presses, scrolls, touches or types in the column, or
    *  until the write below lets it go. */
   const hold = useRef<SectionHold | undefined>(undefined);
-  const settled = useSettledOnDocument(artifactId);
   const approvedVersion = approval.approved?.version;
 
   const user = useQuery(whoAmIQuery()).data;
   // A phone's reading view has a strip of one line and puts the head's controls under More, so
   // the item draws the request's state itself, where it wraps.
   const onPhone = useContext(ReadingViewSlotsContext) !== null;
-  const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
+  const artifactQuery = useQuery(artifactQueryOptions(artifactId));
   // The version the request is marked against: the document's last approval by any person, read
   // under the document page's own version key, as today's card reads it (`EarlierApproval`).
   const baselineQuery = useQuery({
-    enabled: settled && approvedVersion !== undefined,
+    enabled: approvedVersion !== undefined,
     queryFn: () => {
       if (approvedVersion === undefined) {
         throw new Error("A baseline read needs the approved version.");
@@ -331,7 +325,7 @@ function ApprovalBody({
   // share the one cache entry, so naming it here costs the page no second request, and the
   // answer tells the column when the text it shows has landed.
   const versionQuery = useQuery({
-    enabled: settled && latestVersion !== undefined,
+    enabled: latestVersion !== undefined,
     queryFn: () => {
       if (latestVersion === undefined) {
         throw new Error("A version read needs the latest version.");
@@ -352,7 +346,6 @@ function ApprovalBody({
   // ask block of that version.
   const issueKey = artifact?.issue_key ?? null;
   const readsAsks =
-    settled &&
     artifact !== undefined &&
     isText(versionQuery.data) &&
     versionQuery.data.markdown.includes(":ask{");
@@ -461,7 +454,6 @@ function ApprovalBody({
      *  them: the view draws its own line while that read is out, and holding the skeleton for it
      *  instead would tie the pane to the read's retries, which hung this pane's own unit rows. */
     const opening =
-      !settled ||
       artifact === undefined ||
       user === undefined ||
       latestVersion === undefined ||
@@ -538,9 +530,7 @@ function ApprovalBody({
   );
 }
 
-/** A question written as a decision block: the live document, drawn by the document page's own
- *  component in its pane surface, scrolled so that the heading of the question's section sits
- *  at the top of the column, with a bar marking the section down to the block. */
+/** A decision's document, scrolled to the heading with a bar down to the decision block. */
 function DecisionBody({
   artifactId,
   ask,

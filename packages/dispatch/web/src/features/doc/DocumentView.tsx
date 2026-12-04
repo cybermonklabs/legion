@@ -52,6 +52,7 @@ import { embedHighlight, type Highlight } from "./highlight";
 import { BlockReferenceRail, type BlockReferenceRailItem } from "./panels/BlockReferenceRail";
 import { refocusWhenSettled } from "./refocus-when-settled";
 import { compiledBlockSchema } from "./schema";
+import type { ThreadPlacement } from "./thread-place";
 import { type AskBlockHost, recordsAnswerState, type ServedAsk } from "./typed-block-drawing";
 
 /** A document's last batch has landed. A reader can now tell if a block is absent. */
@@ -75,7 +76,16 @@ export interface DocumentViewProps {
   readOnly: boolean;
   rowResolution: boolean;
   onAskAnswered?: (askId: string) => void;
-  thread?: { blockId: string; markId: string; children: ReactNode };
+  thread?: {
+    blockId: string;
+    /** The anchor's own ID if the caller already resolved a nested anchor. */
+    anchorBlockId?: string;
+    /** The Inbox row, so changing its placement does not remount the thread. */
+    item?: string;
+    markId: string | null;
+    children: ReactNode;
+  };
+  threadPlacement?: ThreadPlacement;
   highlight?: Highlight;
   changeBaseline?: ChangeBaseline;
   blockReferences?: boolean;
@@ -356,7 +366,7 @@ function prepareDocument(
   };
 }
 
-export function DocumentView(props: DocumentViewProps): ReactNode {
+export function DocumentView({ thread, ...props }: DocumentViewProps): ReactNode {
   // If the shell already warmed the engine, draw the text in the same commit that receives it.
   const [loaded, setLoaded] = useState<{ engine: MarkdownEngine } | { reason: string } | undefined>(
     () => {
@@ -400,7 +410,7 @@ export function DocumentView(props: DocumentViewProps): ReactNode {
     if (prepared !== undefined && "reason" in prepared) onRefused.current?.(prepared.reason);
   }, [prepared]);
   return prepared === undefined || "reason" in prepared ? null : (
-    <DrawnDocument {...props} prepared={prepared} />
+    <DrawnDocument {...props} prepared={prepared} thread={thread} />
   );
 }
 
@@ -416,6 +426,7 @@ function DrawnDocument({
   rowResolution,
   onAskAnswered,
   thread,
+  threadPlacement,
   highlight,
   changeBaseline,
   blockReferences,
@@ -426,15 +437,22 @@ function DrawnDocument({
   const root = useRef<HTMLDivElement>(null);
   const article = useRef<HTMLElement>(null);
   const navigate = useNavigate();
-  const threadBlockId = thread?.blockId;
+  const threadBlockId =
+    threadPlacement === undefined
+      ? thread?.blockId
+      : threadPlacement.kind === "placed"
+        ? threadPlacement.id
+        : undefined;
+  const anchorBlockId = thread?.anchorBlockId ?? thread?.blockId;
   const threadMarkId = thread?.markId;
+  const threadItem = thread?.item ?? threadMarkId ?? anchorBlockId;
   const threadSlot = useMemo(() => {
-    if (threadBlockId === undefined || threadMarkId === undefined) return undefined;
+    if (threadItem === undefined) return undefined;
     const slot = document.createElement("div");
     slot.className = "not-prose";
     slot.setAttribute("data-dispatch-thread-slot", "");
     return slot;
-  }, [threadBlockId, threadMarkId]);
+  }, [threadItem]);
   const anchor = useRef<HTMLElement | null>(null);
   const focus = useRef<KeptFocus | undefined>(undefined);
   const stopFocus = useRef<(() => void) | undefined>(undefined);
@@ -460,7 +478,7 @@ function DrawnDocument({
   const ids = useMemo(() => topLevelIds(parsed), [parsed]);
   const replacements = useMemo(() => replacementWinners(parsed), [parsed]);
   const activeMarks = useMemo(
-    () => (threadMarkId === undefined ? undefined : new Set([threadMarkId])),
+    () => (threadMarkId == null ? undefined : new Set([threadMarkId])),
     [threadMarkId]
   );
   const baselineMarkdown = changeBaseline?.markdown;
@@ -519,12 +537,12 @@ function DrawnDocument({
       let top = block;
       while (top.parentElement !== null && top.parentElement !== element) top = top.parentElement;
       const wrapper = element.ownerDocument.createElement("div");
-      wrapper.setAttribute(THREAD_ANCHOR, threadBlockId);
+      wrapper.setAttribute(THREAD_ANCHOR, anchorBlockId ?? threadBlockId);
       top.replaceWith(wrapper);
       wrapper.append(top);
       anchor.current = wrapper;
     },
-    [ids, replacements, resolved, threadBlockId]
+    [anchorBlockId, ids, replacements, resolved, threadBlockId]
   );
 
   const counts = useMemo(
@@ -595,7 +613,7 @@ function DrawnDocument({
     };
   };
 
-  const { portals } = useRenderedMarkdown(root, text.markdown, text.tree, paint, {
+  const { isPending, portals } = useRenderedMarkdown(root, text.markdown, text.tree, paint, {
     decorate,
     documentAsks,
     mermaidSourceOpen: true,
@@ -660,7 +678,11 @@ function DrawnDocument({
         data-read-only="true"
         ref={article}
       >
-        <div className={`${markdownClassName} max-w-none`} ref={root} />
+        <div
+          className={`${markdownClassName} max-w-none`}
+          data-markdown-pending={isPending || undefined}
+          ref={root}
+        />
         <RecordIssue.Provider value={source?.issue}>
           {/* A document draws a link whose words its author wrote as those words alone, with no
               status mark, as the document editor draws it (`reference-decorations.ts`). */}

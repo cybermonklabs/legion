@@ -1,5 +1,4 @@
 import type {
-  AnchoredBlock,
   AskStateOf,
   CreateProofEditorOptions,
   ProofEditorConstruction,
@@ -31,10 +30,6 @@ export type EditorHandle = ProofEditorHandle;
  *  stays `createEditor`'s own. */
 export type EditorConstruction = Omit<ProofEditorConstruction, "bind">;
 export type EditorOptions = CreateProofEditorOptions & {
-  /** Which block hosts a thread, and who to tell when its slot comes and goes, for the
-   *  `AnchoredBlockView` `installTypedBlocks` mounts below. The reading pane passes one; a
-   *  document's own page passes none, and then no such view is installed at all. */
-  anchoredBlock?: AnchoredBlock;
   /** The server's read of the answer state of the ask each block shows, by block id, for the
    *  refusal of a reading in an ask it reads open (`readingsInOpenAsksPlugin`). A read-only
    *  editor, which takes no edit, passes none. */
@@ -85,7 +80,6 @@ export const createEditor: CreateEditor = async (root, options) => {
         options.blockSchema,
         options.onAskBlockHosts,
         options.watchPicture,
-        options.anchoredBlock,
         options.askStateOf
       );
       options.beforeBuild?.(view);
@@ -101,8 +95,7 @@ export const createEditor: CreateEditor = async (root, options) => {
   return handle;
 };
 
-// A standalone Yjs document for an editor with no live connection (a historical version). It is
-// the editor library's, loaded with it, since the editor that binds it follows at once.
+// A standalone Yjs document for an editor with no live connection.
 export async function createDoc(): Promise<YDoc> {
   const { createProofDoc } = await importWhenOnline(() => import("@legion/proof-editor"));
   const doc = createProofDoc();

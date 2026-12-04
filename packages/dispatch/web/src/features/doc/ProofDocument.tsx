@@ -1,13 +1,12 @@
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import type { PendingState } from "@legion/proof-editor/transport";
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { api } from "../../api/client";
-import { issueAsksQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { Artifact, AskWithTrees, AuthenticatedUser, Version } from "../../api/types";
+import type { Artifact, AuthenticatedUser, Version } from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
 import { copyText } from "../../lib/clipboard";
 import { pageFailedText } from "../../theme/classes";
@@ -21,6 +20,7 @@ import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import type { ConnectionState } from "./connection";
+import { liveTextQueryOptions, ownerAsksQueryOptions } from "./document-queries";
 import type { EditorHandle } from "./editor";
 import type { Highlight } from "./highlight";
 import { LiveDocumentBody, type LiveDocumentStatus } from "./LiveDocumentBody";
@@ -49,31 +49,6 @@ const CONTROL_CHARACTERS = /\p{Cc}/gu;
 
 const artifactVersions = (artifact: Artifact) => artifact.versions;
 
-/** The live document's text as the server reads it now. A read of it decides whether the editor
- * may connect: the server answers `409 DOC_SCHEMA` for a stored tree outside the Proof schema. */
-export const liveTextQueryOptions = (artifactId: string) =>
-  queryOptions({
-    queryKey: ["artifact", artifactId, "text"],
-    queryFn: () => api.getArtifactText(artifactId),
-  });
-
-/** The asks of the document `artifactId`'s owner, in every state: the issue's, under the key and
- * with the read the issue page takes them from (`issueAsksQuery`), or, where `issueKey` is null,
- * the document's own, as a project document's are. A rendered ask block reads who asked from
- * these, and the server's read of its ask (`servedAskOfBlock`). The issue's read answers rows that
- * carry more than an ask, so the options take either read's key and fetch and read both as asks
- * with their display trees (`AskWithTrees`), which the open decision's question draws from. */
-export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | null) => {
-  const { queryKey, queryFn } =
-    issueKey === null
-      ? {
-          queryKey: ["artifact", artifactId, "asks"],
-          queryFn: () => api.listArtifactAsks(artifactId),
-        }
-      : issueAsksQuery(issueKey);
-  return queryOptions<AskWithTrees[], Error, AskWithTrees[], string[]>({ queryKey, queryFn });
-};
-
 /** The document chrome reports its state upward so an issue can place its controls in the active
  * Spec tab row. Project document pages retain their artifact-header toolbar. */
 export interface DocumentToolbar {
@@ -86,18 +61,6 @@ export interface DocumentToolbar {
 }
 
 export interface ProofDocumentProps {
-  /** A thread drawn inside the document column, directly below the block it is anchored to, and
-   *  the document mark whose quote is highlighted while it is shown: what the Inbox's reading
-   *  pane does with the comment thread it selected (`surface="pane"`). The thread reaches the
-   *  block through a node view's slot, never injected DOM (`installTypedBlocks`), so it is drawn
-   *  only once the editor has drawn that block; a `blockId` the document does not hold draws
-   *  nothing, which is what the pane falls back from. Changing the block reopens the editor, so a
-   *  host that follows a selection settles it first, as the pane does. */
-  anchoredThread?: {
-    readonly blockId: string;
-    readonly children: ReactNode;
-    readonly markId: string | null;
-  };
   artifact: Artifact;
   highlight: Highlight | undefined;
   highlightTerm?: string;
@@ -118,25 +81,12 @@ export interface ProofDocumentProps {
    *  editor down. */
   onEditorHandle?(handle: EditorHandle | undefined): void;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
-  /** Called in `pane` only, with the server's reason, when the document cannot be opened: a tree
-   *  outside the Proof schema, a history that cannot load, or any other failed admission. The
-   *  page offers a repair or a rebuild for those; a column beside a list offers neither, so it
-   *  tells its host, which shows the question's card instead. */
-  onUnavailable?(reason: string): void;
   onVersionChange(version: number | null): void;
-  /** Where this document is drawn. `page` (default) is the document's own page, which claims the
-   *  page-level singletons: the margin's document registration, the `document` keymap scope, the
-   *  `dispatch-search` highlight registry, the Open-decisions navigator, the version toolbar and
-   *  the block link in `window.location.hash`. `pane` is a reading column beside something else
-   *  (the Inbox's), which claims none of them, publishes no presence and takes no edits; its
-   *  decision blocks still host their answer form. Fixed for the life of a mount. */
-  surface?: "page" | "pane";
   user: AuthenticatedUser;
   version?: number;
 }
 
 export function ProofDocument({
-  anchoredThread,
   artifact,
   highlight,
   highlightTerm = "",
@@ -146,10 +96,8 @@ export function ProofDocument({
   onEditorConstructed,
   onEditorHandle,
   onToolbarChange,
-  onUnavailable,
   onVersionChange,
   showDiff,
-  surface = "page",
   user,
   version,
 }: ProofDocumentProps): ReactNode {
@@ -203,17 +151,9 @@ export function ProofDocument({
       void queryClient.refetchQueries({ exact: true, queryKey }, { cancelRefetch: false });
     }
   }, [artifact.id, queryClient, roomSuppliesText]);
-  /** The document's own page, as against the Inbox's reading column: the page claims the
-   *  page-level singletons (the keymap scope, the margin, the search highlights and the
-   *  toolbar), takes edits, and offers the repair and rebuild prompts. `surface` is fixed for
-   *  the life of a mount, so every effect below lists this and none is rebuilt for it. */
-  const page = surface === "page";
-  const repairError = page && admission?.kind === "repair" ? admission : undefined;
-  const rebuildError = page && admission?.kind === "rebuild" ? admission : undefined;
-  // Content this build cannot read yet. The page says so and reads again; a reading column says
-  // nothing of it, since it has already reported the block upward and its host shows the
-  // question's own card instead.
-  const newerContent = page && admission?.kind === "newer";
+  const repairError = admission?.kind === "repair" ? admission : undefined;
+  const rebuildError = admission?.kind === "rebuild" ? admission : undefined;
+  const newerContent = admission?.kind === "newer";
   // An admission the page explains in place of the editor: the repair and rebuild offers, and the
   // newer-content note.
   const admissionHidesEditor =
@@ -302,7 +242,7 @@ export function ProofDocument({
   // read call out, and records what it shows as read.
   const specMarks = useSpecMarks({
     artifact,
-    enabled: page && version === undefined && artifact.primary && owner.kind === "issue",
+    enabled: version === undefined && artifact.primary && owner.kind === "issue",
     issueKey: owner.kind === "issue" ? owner.key : "",
     shownVersion: versions[0]?.number,
   });
@@ -422,9 +362,6 @@ export function ProofDocument({
   // the dashboard's own navigation, which changes the hash with no event of its own
   // (`routedHash`), and an assignment to `location.hash`, which fires one.
   useEffect(() => {
-    if (!page) {
-      return;
-    }
     const follow = () => {
       const handle = editorRef.current;
       if (handle !== undefined) {
@@ -438,41 +375,30 @@ export function ProofDocument({
     }
     window.addEventListener("hashchange", follow);
     return () => window.removeEventListener("hashchange", follow);
-  }, [followBlockHash, page, routedHash]);
+  }, [followBlockHash, routedHash]);
   // Google Docs' chord for the selection bar's Comment button, on the button's own path. It is
   // offered while this editor has focus, holds a selection and takes edits; anywhere else - a
   // comment composer, an ask card's field, a read-only or historical document, which cannot hold
   // focus - the chord does nothing. `inEditable` because the editor is where it is pressed. A
   // document is its own scope, since the issue page and a project's document page both render
-  // one. A pane pushes no scope and registers no binding: the scope stack belongs to the page the
-  // reader is on, and a pane's editor takes no edits, so it would never offer Comment.
-  useKeymapScope(page ? "document" : null);
-  useKeymap(
-    "document",
-    page
-      ? [
-          {
-            effect: "moves the reader",
-            id: "comment-on-selection",
-            inEditable: true,
-            keys: "$mod+Alt+m",
-            label: "Comment on selection",
-            run: () => editorRef.current?.commentOnSelection(),
-            when: () => {
-              const view = editorRef.current?.view;
-              return view?.editable === true && view.hasFocus() && !view.state.selection.empty;
-            },
-          },
-        ]
-      : []
-  );
+  // one.
+  useKeymapScope("document");
+  useKeymap("document", [
+    {
+      effect: "moves the reader",
+      id: "comment-on-selection",
+      inEditable: true,
+      keys: "$mod+Alt+m",
+      label: "Comment on selection",
+      run: () => editorRef.current?.commentOnSelection(),
+      when: () => {
+        const view = editorRef.current?.view;
+        return view?.editable === true && view.hasFocus() && !view.state.selection.empty;
+      },
+    },
+  ]);
 
-  // A pane reports no toolbar: the version controls, the connection dot and the block-link copy
-  // belong to the page the document is the page of, never to a column beside a list.
   useEffect(() => {
-    if (!page) {
-      return;
-    }
     onToolbarChange?.({
       connection,
       pending,
@@ -487,7 +413,6 @@ export function ProofDocument({
     copyBlockLink,
     nameVersion.isPending,
     onToolbarChange,
-    page,
     requestNamedVersion,
     versions,
   ]);
@@ -498,15 +423,12 @@ export function ProofDocument({
   // artifact's instance is gone, so switching documents can't leave the header holding a stale
   // `requestNamedVersion` that would name a version on the artifact the user navigated away from.
   useEffect(() => {
-    if (!page) {
-      return;
-    }
     return () => onToolbarChange?.(undefined);
-  }, [onToolbarChange, page]);
+  }, [onToolbarChange]);
 
   useEffect(() => {
     setQuoteRefusal(undefined);
-  }, [isClosed, page]);
+  }, [isClosed]);
 
   return (
     <section aria-label="Document editor" className="space-y-4">
@@ -554,11 +476,10 @@ export function ProofDocument({
           the document editable again. A closed issue shows its own line above instead, and a
           socket that is not connected shows nothing: its reconnect's admission decides. */}
       {schemaReadOnly && !isClosed && connection === "connected" ? <p>Reload to edit.</p> : null}
-      {/* Keep the navigator's place while a past version hides it. A pane leaves its
-          decisions to the list beside it. */}
+      {/* Keep the navigator's place while a past version hides it. */}
       <OpenDecisionsBar
         decisions={openBlockAsks}
-        hidden={!page || version !== undefined}
+        hidden={version !== undefined}
         onFocusBlock={(blockId) => focusInEditor(() => editorRef.current?.focusBlock(blockId))}
         source={textSource}
       />
@@ -576,7 +497,6 @@ export function ProofDocument({
           `document-body` surface. */}
       {hasShownCurrent ? (
         <LiveDocumentBody
-          anchoredThread={anchoredThread}
           artifactId={artifact.id}
           blockAsks={blockAsks}
           blockMarks={specMarks.marks}
@@ -592,9 +512,7 @@ export function ProofDocument({
           onFollowBlockHash={followBlockHashOnBind}
           onLiveState={setLiveState}
           onQuoteRefused={setQuoteRefusal}
-          onUnavailable={onUnavailable}
           owner={owner}
-          page={page}
           pastVersion={version !== undefined}
           servedAsk={servedAsk}
           textSource={textSource}

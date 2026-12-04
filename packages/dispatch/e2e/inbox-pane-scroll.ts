@@ -611,7 +611,7 @@ export interface DocumentTextRead {
 
 /** The page's read of one document's text, which a row can make fail and then succeed again. */
 export function documentTextRead(page: Page, artifactId: string): DocumentTextRead {
-  const read = `**/api/v1/artifacts/${artifactId}/text`;
+  const read = (url: URL) => url.pathname === `/api/v1/artifacts/${artifactId}/text`;
   return {
     refuse: async () => {
       await page.route(read, (route) =>

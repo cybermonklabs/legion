@@ -1,10 +1,9 @@
-import type { AnchoredBlockHost, BlockMark } from "@legion/proof-editor";
+import type { BlockMark } from "@legion/proof-editor";
 import { quoteAnchor } from "@legion/proof-editor/display";
 import { bindRemoteMarks, FRAGMENT_NAME } from "@legion/proof-editor/roots";
 import type { DocumentConnection, PendingState } from "@legion/proof-editor/transport";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 
 import { artifactBlocksQuery } from "../../api/queries";
 import type { ArtifactBlock, AskWithTrees } from "../../api/types";
@@ -81,11 +80,6 @@ export interface LiveDocumentStatus {
 }
 
 interface LiveDocumentBodyProps {
-  anchoredThread?: {
-    readonly blockId: string;
-    readonly children: ReactNode;
-    readonly markId: string | null;
-  };
   artifactId: string;
   blockAsks: readonly AskWithTrees[];
   blockMarks: readonly BlockMark[];
@@ -101,16 +95,13 @@ interface LiveDocumentBodyProps {
   onFollowBlockHash(editor: EditorHandle): void;
   onLiveState(state: LiveDocumentStatus): void;
   onQuoteRefused(message: string | undefined): void;
-  onUnavailable?(reason: string): void;
   owner: MarginOwner;
-  page: boolean;
   pastVersion: boolean;
   servedAsk(blockId: string): ServedAsk | undefined;
   textSource: TextSource | undefined;
 }
 
 export function LiveDocumentBody({
-  anchoredThread,
   artifactId,
   blockAsks,
   blockMarks,
@@ -126,9 +117,7 @@ export function LiveDocumentBody({
   onFollowBlockHash,
   onLiveState,
   onQuoteRefused,
-  onUnavailable,
   owner,
-  page,
   pastVersion,
   servedAsk,
   textSource,
@@ -147,9 +136,6 @@ export function LiveDocumentBody({
     select: referencedBlocks,
   });
   const pendingWaiter = useMemo(() => createPendingWaiter(), []);
-  const [anchoredHost, setAnchoredHost] = useState<AnchoredBlockHost | undefined>(undefined);
-  const anchoredBlockId = anchoredThread?.blockId;
-  const activeMarkId = anchoredThread?.markId ?? undefined;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
   const servedAsks = new Map(
     askBlockHosts.map((host) => {
@@ -167,27 +153,24 @@ export function LiveDocumentBody({
         : [[blockId, "ask" in served ? served.ask.state : served.rendered.state] as const]
     )
   );
-  const latest = useRef({ highlightTerm, login, onQuoteRefused, onUnavailable });
-  latest.current = { highlightTerm, login, onQuoteRefused, onUnavailable };
+  const latest = useRef({ highlightTerm, login, onQuoteRefused });
+  latest.current = { highlightTerm, login, onQuoteRefused };
 
-  // A pane takes neither edits nor comments. A closed issue takes comments by quote, since its
-  // read-only admission cannot tell whether the editor's schema is outdated. On an open issue a
-  // read-only admission takes neither until a reload.
-  const access = useCallback(
+  // A closed issue takes comments by quote. On an open issue a read-only admission takes
+  // neither edits nor comments until a reload.
+  const editorAccess = useCallback(
     (schemaReadOnly: boolean): NonNullable<EditorOptions["access"]> => {
-      if (!page) return "read";
       if (isClosed) return "comment";
       return schemaReadOnly ? "read" : "edit";
     },
-    [isClosed, page]
+    [isClosed]
   );
 
   const editorOptions = useCallback(
     (connection: DocumentConnection): LiveEditorOptions => ({
-      // A pane publishes no presence. At the compact layout's width the labels sit outside the
-      // bar and yCursor's edge widget disrupts the mobile browser's post-update text selection.
+      // At the compact layout's width the labels sit outside the bar and yCursor's edge
+      // widget disrupts the mobile browser's post-update text selection.
       awareness:
-        !page ||
         (document.documentElement.clientWidth > 0 &&
           window.matchMedia(COMPACT_VIEWPORT_QUERY).matches)
           ? null
@@ -240,14 +223,9 @@ export function LiveDocumentBody({
         name: latest.current.login,
       },
       watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
-      // The pane's node view publishes the slot this component portals the thread into.
-      anchoredBlock:
-        anchoredBlockId === undefined
-          ? undefined
-          : { blockId: anchoredBlockId, onHostChange: setAnchoredHost },
       documentRef,
     }),
-    [anchoredBlockId, artifactId, documentRef, page, queryClient]
+    [artifactId, documentRef, queryClient]
   );
 
   // Bind the drawn editor for as long as it is this article's editor. The library installs the
@@ -255,34 +233,29 @@ export function LiveDocumentBody({
   const bindEditor = (handle: EditorHandle, connection: DocumentConnection) => {
     editorRef.current = handle;
     onEditorHandle(handle);
-    handle.setActiveMarks(activeMarkId === undefined ? [] : [activeMarkId]);
     handle.setBlockMarks(blockMarks);
     // False once this editor unbinds, so a queued focus cannot reach the destroyed view.
     let bound = true;
-    // The hash, the search highlight registry, and the margin's open document belong to the page.
-    if (page) {
-      onFollowBlockHash(handle);
-      setSearchHighlights(handle.view.dom, latest.current.highlightTerm);
-      marginRef.current.registerDocument({
-        artifactId,
-        focusBlock: (blockId) => {
-          requestAnimationFrame(() => {
-            if (bound) focusInEditor(() => handle.focusBlock(blockId));
-          });
-        },
-        focusMark: (markId) => focusInEditor(() => handle.focusMark(markId)),
-        removeMark: (markId) => handle.removeMark(markId),
-        // The composer keeps the placement it was opened over, or nothing where the editor had
-        // none to give; the editor reads an absent one as null.
-        remarkMark: (markId, kind, quote, placement) =>
-          handle.remarkMark(markId, selectionBarKindFor(kind), quote, placement ?? null),
-        retypeMark: (markId, kind) => handle.retypeMark(markId, selectionBarKindFor(kind)),
-        setActiveBlocks: (blockIds) => handle.setActiveBlocks(blockIds),
-        setActiveMarks: (markIds) => handle.setActiveMarks(markIds),
-        // Wait for a pending report after the edit that marked the comment's words.
-        whenSent: (timeoutMs) => pendingWaiter.whenSent(artifactId, timeoutMs),
-      });
-    }
+    onFollowBlockHash(handle);
+    setSearchHighlights(handle.view.dom, latest.current.highlightTerm);
+    marginRef.current.registerDocument({
+      artifactId,
+      focusBlock: (blockId) => {
+        requestAnimationFrame(() => {
+          if (bound) focusInEditor(() => handle.focusBlock(blockId));
+        });
+      },
+      focusMark: (markId) => focusInEditor(() => handle.focusMark(markId)),
+      removeMark: (markId) => handle.removeMark(markId),
+      // The composer keeps the placement it opened over. The editor reads an absent one as null.
+      remarkMark: (markId, kind, quote, placement) =>
+        handle.remarkMark(markId, selectionBarKindFor(kind), quote, placement ?? null),
+      retypeMark: (markId, kind) => handle.retypeMark(markId, selectionBarKindFor(kind)),
+      setActiveBlocks: (blockIds) => handle.setActiveBlocks(blockIds),
+      setActiveMarks: (markIds) => handle.setActiveMarks(markIds),
+      // Wait for a pending report after the edit that marked the comment's words.
+      whenSent: (timeoutMs) => pendingWaiter.whenSent(artifactId, timeoutMs),
+    });
     const unbindRemoteMarks = bindRemoteMarks(connection.doc, handle);
     const fragment = connection.doc.getXmlFragment(FRAGMENT_NAME);
     let searchFrame = 0;
@@ -292,10 +265,8 @@ export function LiveDocumentBody({
         setSearchHighlights(handle.view.dom, latest.current.highlightTerm);
       });
     };
-    if (page) {
-      refreshSearchHighlights();
-      fragment.observeDeep(refreshSearchHighlights);
-    }
+    refreshSearchHighlights();
+    fragment.observeDeep(refreshSearchHighlights);
     let frame = 0;
     let lastLayout: object | undefined;
     const publishPlacements = () => {
@@ -330,16 +301,14 @@ export function LiveDocumentBody({
       resizeObserver.disconnect();
       unbindRemoteMarks();
       fragment.unobserveDeep(publishPlacements);
-      if (page) {
-        fragment.unobserveDeep(refreshSearchHighlights);
-        marginRef.current.registerDocument(undefined);
-      }
+      fragment.unobserveDeep(refreshSearchHighlights);
+      marginRef.current.registerDocument(undefined);
     };
   };
 
   const { admission, connection, editor, loadError, pending, readmit, schemaReadOnly } =
     useLiveDocument({
-      access,
+      access: editorAccess,
       artifactId,
       editorOptions,
       onBuilt: bindEditor,
@@ -347,8 +316,6 @@ export function LiveDocumentBody({
       onPending: pendingWaiter.report,
       onTorndown: () => {
         editorRef.current = undefined;
-        // The pane must not discover a torn-down editor marked as drawn before React commits.
-        article.current?.removeAttribute("data-document-drawn");
         onEditorHandle(undefined);
       },
       root,
@@ -358,10 +325,6 @@ export function LiveDocumentBody({
   useEffect(() => {
     onLiveState({ admission, connection, loadError, pending, roomSuppliesText, schemaReadOnly });
   }, [admission, connection, loadError, onLiveState, pending, roomSuppliesText, schemaReadOnly]);
-  // The pane offers no repair or rebuild. Its host falls back to the question's own card.
-  useEffect(() => {
-    if (!page && admission !== undefined) latest.current.onUnavailable?.(admission.message);
-  }, [admission, page]);
 
   // The server decides admission once per socket. Reopen asks it again, including for sockets
   // the server's own close did not reach.
@@ -374,14 +337,11 @@ export function LiveDocumentBody({
     editorRef.current?.setBlockMarks(blockMarks);
   }, [blockMarks]);
   useEffect(() => {
-    editorRef.current?.setActiveMarks(activeMarkId === undefined ? [] : [activeMarkId]);
-  }, [activeMarkId]);
-  useEffect(() => {
     const handle = editorRef.current;
-    if (page && handle !== undefined) setSearchHighlights(handle.view.dom, highlightTerm);
-  }, [highlightTerm, page]);
+    if (handle !== undefined) setSearchHighlights(handle.view.dom, highlightTerm);
+  }, [highlightTerm]);
 
-  const admissionHidesEditor = page && admission !== undefined && admission.kind !== "failed";
+  const admissionHidesEditor = admission !== undefined && admission.kind !== "failed";
   // When the rail is drawn, leave 3rem for its 2.75rem button and a gap.
   const referenceItems =
     blockReferencesQuery.data?.map(({ id, count }) => ({
@@ -403,13 +363,10 @@ export function LiveDocumentBody({
       ref={article}
     >
       <div ref={root} />
-      {anchoredThread === undefined || anchoredHost === undefined
-        ? null
-        : createPortal(anchoredThread.children, anchoredHost.slot, String(anchoredHost.key))}
       <DocumentReferences editor={editor} source={textSource} />
       <DocumentRefPicker
         editor={editor}
-        enabled={access(schemaReadOnly) === "edit"}
+        enabled={editorAccess(schemaReadOnly) === "edit"}
         issueKey={owner.kind === "issue" ? owner.key : undefined}
         project={owner.kind === "document" ? owner.project : undefined}
       />

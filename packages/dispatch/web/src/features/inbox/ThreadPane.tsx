@@ -19,7 +19,6 @@ import type { MyReplyRow, MyReplyThreadRow } from "../../api/types";
 import { inlineWarningText } from "../../theme/classes";
 import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
-import type { ProofDocumentProps } from "../doc/ProofDocument";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
@@ -102,12 +101,11 @@ function ThreadBodyPane(pane: ThreadBodyProps): ReactNode {
 }
 
 /**
- * A thread drawn in its own document: the live document, opened at the section that holds the
- * thread's block, with the quote highlighted.
+ * A thread drawn in its own document at the section that holds its block, with its quote highlighted.
  *
  * The two shapes differ in what the block carries. A comment thread anchored to text of a
  * document, an issue's or a project's, is drawn inside the document column directly below its
- * block, through the node view's own slot (`anchoredThread`); a decision block's ask needs none,
+ * block, through the display's slot (`anchoredThread`); a decision block's ask needs none,
  * because the block draws the question, its answer and its thread itself (`AskBlockCard`).
  *
  * It falls back to the thread alone, with its quote, when the document cannot be opened - and,
@@ -124,7 +122,7 @@ function ThreadDocumentBody({
   questionDocument,
   thread,
 }: {
-  anchoredThread: ProofDocumentProps["anchoredThread"];
+  anchoredThread: Parameters<typeof DocumentPane>[0]["anchoredThread"];
   artifactId: string;
   blockId: string;
   body: Extract<ThreadPaneBody, "ask" | "document">;
@@ -219,6 +217,7 @@ export function ThreadPane({ thread }: { thread: MyReplyRow }): ReactNode {
           // it draws where the document holds no such block, open at theirs as they do today
           // (`ThreadBodyContent`).
           children: <ThreadBody thread={thread} />,
+          item: row.thread_id,
           markId: anchor.mark_id,
         }}
         artifactId={anchor.artifact_id}

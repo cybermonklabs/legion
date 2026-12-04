@@ -21,6 +21,7 @@ import {
 import { api } from "../../api/client";
 import type { ArtifactBlock, Ask, AskRead } from "../../api/types";
 import { MarginProvider, useMargin } from "../margin/margin-context";
+import older from "../refs/__fixtures__/display-trees.json";
 import { TextAskCard } from "../refs/markdown-cards";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { resetMermaidDiagrams } from "../refs/mermaid-diagrams";
@@ -30,12 +31,14 @@ import { RefPreviewHost } from "../refs/RefPreview";
 import { ATTACH_BATCH } from "../refs/useRenderedMarkdown";
 import { appKeymap } from "../shell/keymap";
 import { TextAskBlockCard } from "./AskBlockCard";
+import corpus from "./__fixtures__/text-reads.json";
 import { CHANGED_BLOCK_CLASS, REMOVED_BLOCK_CLASS } from "./change-marks";
 import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { DOCUMENT_DRAWN_ATTRIBUTE, DocumentView, type DocumentViewProps } from "./DocumentView";
 import { readDocumentCounts } from "./document-counters";
 import { loadEditorStyles } from "./editor-styles";
 import { DocumentRuntime } from "./runtime";
+import { placeThread } from "./thread-place";
 
 beforeAll(async () => {
   await Promise.all([warmMarkdownRenderer(), loadEditorStyles()]);
@@ -766,7 +769,7 @@ test("V17: nested ordinary nodes gain no ids; a nested typed ask keeps its serve
 });
 
 test("V18: display registers no margin document and draws no toolbar or decisions navigator", async () => {
-  const view = renderDisplay({ blockAsks: [openAsk] });
+  const view = renderDisplay({ blockAsks: [openAsk], surface: "document-pane-body" });
   const article = await drawn();
   expect(view.margin.current?.documentBridge).toBeUndefined();
   expect(within(article).queryByRole("toolbar")).toBeNull();
@@ -783,7 +786,7 @@ test("V19: displaying a search term does not write the live document's search hi
     Highlight: { configurable: true, value: class TestHighlight {} },
   });
   try {
-    renderDisplay({ text: { markdown: "The astrolabe reads altitude." } });
+    renderDisplay({ surface: "document-pane-body", text: { markdown: "The astrolabe reads altitude." } });
     expect(await drawn()).toHaveTextContent("astrolabe");
     expect(highlights.has("dispatch-search")).toBe(false);
     expect(readDocumentCounts()).toEqual(none);
@@ -811,7 +814,7 @@ test("V20: display does not activate the document scope or add a key binding", a
   ]);
   try {
     const before = appKeymap.describe();
-    renderDisplay();
+    renderDisplay({ surface: "document-pane-body" });
     await drawn();
     expect(appKeymap.describe()).toEqual(before);
     expect(appKeymap.actions().some(({ id }) => id === "scope-probe")).toBe(false);
@@ -827,6 +830,7 @@ test("V21: an open issue offers the answer form, a closed issue shows the record
   const admission = spyOn(api, "getArtifactText");
   const view = renderDisplay({
     blockAsks: [openAsk],
+    surface: "document-pane-body",
     text: { markdown, tree: displayTree(markdown) },
   });
   try {
@@ -877,5 +881,241 @@ test("a refused tree shows no Markdown fallback, and a later readable tree can s
     text: { markdown: "New text", tree: tree(paragraph("fresh", markedText("New text"))) },
   });
   expect(await drawn()).toHaveTextContent("New text");
+  expect(readDocumentCounts()).toEqual(none);
+});
+
+type CapturedRead = (typeof corpus)[keyof typeof corpus];
+
+function capturedProps(row: CapturedRead, i = 0, markdown = ""): Partial<DocumentViewProps> {
+  const anchor = row.anchors[i];
+  if (anchor === undefined) throw new Error("No anchor was captured");
+  const placement = placeThread(row.markdown_tree, anchor.block_id, anchor.block_path);
+  if (placement.kind !== "placed") throw new Error(`Could not place ${anchor.mark_id}`);
+  return {
+    text: { markdown, tree: row.markdown_tree },
+    thread: {
+      anchorBlockId: anchor.block_id,
+      blockId: placement.id,
+      children: <p>Thread quote</p>,
+      markId: anchor.mark_id,
+    },
+  };
+}
+
+function markOf(doc: ParentNode, id: string) {
+  return doc.querySelector<HTMLElement>(`span[data-id="${id}"]`);
+}
+
+test.each([0, 1])("D1: comment %p is active and all other marks survive", async (i) => {
+  const row = corpus.a;
+  renderDisplay(capturedProps(row, i));
+  const doc = await drawn();
+  const wrap = doc.querySelector("[data-dispatch-thread-anchor]");
+  expect(wrap?.firstElementChild).toBe(block(doc, row.anchors[i].block_id));
+  expect(wrap?.lastElementChild).toHaveTextContent("Thread quote");
+  expect(markOf(doc, `mark-${i + 1}`)).toHaveClass("mark-comment", "dispatch-mark-active");
+  expect(markOf(doc, `mark-${2 - i}`)).toHaveClass("mark-comment");
+  expect(doc.querySelectorAll(".dispatch-mark-active")).toHaveLength(1);
+  expect(markOf(doc, "mark-3")).toHaveClass("mark-insert");
+  expect(markOf(doc, "mark-4")).toHaveAttribute("data-dispatch", "ask");
+  expect(readDocumentCounts()).toEqual(none);
+});
+
+test("D2: only the second occurrence lies in the active span", async () => {
+  renderDisplay(capturedProps(corpus.b));
+  const doc = await drawn();
+  const paragraph = block(doc, corpus.b.anchors[0].block_id);
+  expect(paragraph.firstChild?.nodeValue).toBe("A red knot meets a ");
+  expect(markOf(paragraph, "mark-1")).toHaveTextContent(/^red knot$/);
+  expect(markOf(paragraph, "mark-1")).toHaveClass("dispatch-mark-active");
+  expect(paragraph.querySelectorAll("span[data-id]")).toHaveLength(1);
+  expect(readDocumentCounts()).toEqual(none);
+});
+
+test("D3: the cell's path puts both the thread and the mark in the second table", async () => {
+  renderDisplay(capturedProps(corpus.c));
+  const doc = await drawn();
+  const tables = doc.querySelectorAll("table");
+  const wrap = doc.querySelector("[data-dispatch-thread-anchor]");
+  expect(tables).toHaveLength(2);
+  expect(wrap?.querySelector("table")).toBe(tables[1]);
+  expect(wrap?.lastElementChild).toHaveTextContent("Thread quote");
+  expect(tables[0].querySelector("[data-id]")).toBeNull();
+  expect(tables[1].querySelector(".dispatch-mark-active")).toHaveTextContent("red knot");
+  expect(readDocumentCounts()).toEqual(none);
+});
+
+test.each([[0, "ul"], [1, "blockquote"]] as const)("D4: nested comment %p takes its %s host", async (i, selector) => {
+  renderDisplay(capturedProps(corpus.d, i));
+  const doc = await drawn();
+  const wrapper = doc.querySelector("[data-dispatch-thread-anchor]");
+  expect(wrapper?.querySelector(selector)).toBe(doc.querySelector(selector));
+  expect(wrapper?.lastElementChild).toHaveTextContent("Thread quote");
+  expect(wrapper?.querySelector(".dispatch-mark-active")).toHaveAttribute("data-id", corpus.d.anchors[i].mark_id);
+  expect(readDocumentCounts()).toEqual(none);
+});
+
+test("D5: both decisions, including the nested one, keep their served IDs", async () => {
+  renderDisplay({ text: { markdown: "", tree: corpus.e.markdown_tree } });
+  const doc = await drawn();
+  expect(block(doc, "a1")).toHaveAttribute("data-dispatch-ask-block", "a1");
+  expect(block(doc, "a2")).toHaveAttribute("data-dispatch-ask-block", "a2");
+  expect(block(doc, "a2").closest("li")).not.toBeNull();
+  expect(readDocumentCounts()).toEqual(none);
+});
+
+test.each([0, 1])("D6: paragraph %p keeps its thread beside the unreadable ask", async (i) => {
+  renderDisplay(capturedProps(corpus.f, i));
+  const doc = await drawn();
+  expect(doc.querySelector("[data-dispatch-thread-anchor]")?.firstElementChild).toBe(
+    block(doc, corpus.f.anchors[i].block_id)
+  );
+  expect(doc.querySelectorAll("[data-block-id]")).toHaveLength(2);
+  expect(readDocumentCounts()).toEqual(none);
+});
+
+test("D7: an accepted suggestion's thread still draws, with no highlight", async () => {
+  renderDisplay(capturedProps(corpus.g, 2));
+  const doc = await drawn();
+  expect(doc.querySelector("[data-dispatch-thread-slot]")).toHaveTextContent("Thread quote");
+  expect(markOf(doc, "mark-1")).toBeInTheDocument();
+  expect(markOf(doc, "mark-1")).not.toHaveClass("mark-comment");
+  expect(markOf(doc, "mark-2")).toHaveClass("mark-comment");
+  expect(markOf(doc, "mark-3")).toBeNull();
+  expect(doc.querySelector(".dispatch-mark-active")).toBeNull();
+  expect(readDocumentCounts()).toEqual(none);
+});
+
+test("D8: the older tree draws a typed anchor without inventing IDs or marks", async () => {
+  const plain = older.find(({ name }) => name === "one-paragraph");
+  const typed = older.find(({ name }) => name === "an-answered-decision");
+  if (plain === undefined || typed === undefined) throw new Error("Missing old server captures");
+  const view = renderDisplay({ text: { markdown: plain.markdown, tree: plain.latest },
+    thread: { blockId: "lost", children: <p>Thread quote</p>, markId: "gone" } });
+  const doc = await drawn();
+  expect(doc.querySelector("[data-block-id], [data-id], [data-dispatch-thread-slot]")).toBeNull();
+  view.rerender({
+    text: { markdown: typed.markdown, tree: typed.latest },
+    thread: { blockId: "q2", anchorBlockId: "inside-q2", children: <p>Thread quote</p>, markId: "gone" },
+  });
+  await drawn();
+  expect(doc.querySelector('[data-dispatch-thread-anchor="inside-q2"]')?.firstElementChild).toBe(block(doc, "q2"));
+  expect(doc.querySelector("[data-dispatch-thread-slot]")).toHaveTextContent("Thread quote");
+  expect(doc.querySelector("[data-id]")).toBeNull();
+  expect(readDocumentCounts()).toEqual(none);
+});
+
+test.each([
+  ["D10", corpus.i, "Read [the design notes](dispatch://CORE-1) before Monday.", "design"],
+  ["D12", corpus.k, "Tracked as CORE-1 since Monday.", "RE"],
+] as const)("%s: one navigable link keeps the mark on its words", async (_id, row, markdown, quote) => {
+  const client = createQueryClient();
+  client.setQueryData(["issue-summary", "CORE-1"], {
+    documents: [], key: "CORE-1", project: "CORE", status: "in_progress", title: "Reference target",
+  });
+  renderDisplay(capturedProps(row, 0, markdown), client);
+  const doc = await drawn();
+  const links = doc.querySelectorAll("a[data-dispatch-ref]");
+  expect(links).toHaveLength(1);
+  expect(links[0]).toHaveAttribute("href", "/issues/CORE-1");
+  const mark = markOf(doc, "mark-1");
+  expect(mark).toHaveTextContent(new RegExp(`^${quote}$`));
+  expect(mark).toHaveClass("dispatch-mark-active");
+  expect(mark?.closest("a")).toBe(links[0]);
+  await userEvent.setup().click(links[0]);
+  expect(screen.getByLabelText("Current location")).toHaveTextContent(/^\/issues\/CORE-1$/);
+  expect(readDocumentCounts()).toEqual(none);
+});
+
+test("D11: only the newest replacement on an equal range draws a widget", async () => {
+  renderDisplay({ text: { markdown: "", tree: corpus.j.markdown_tree } });
+  const doc = await drawn();
+  const single = markOf(doc, "mark-1");
+  const older = markOf(doc, "mark-2");
+  const newest = markOf(doc, "mark-3");
+  expect(single).toHaveClass("mark-replace", "mark-delete");
+  expect(single?.nextElementSibling).toHaveClass("mark-replace-insert", "mark-insert");
+  expect(single?.nextElementSibling).toHaveTextContent("pepper");
+  expect(older).toHaveTextContent("shared");
+  expect(older).not.toHaveClass("mark-replace", "mark-delete");
+  expect(newest).toHaveClass("mark-replace", "mark-delete");
+  expect(doc.querySelector('[data-mark-id="mark-3"]')).toHaveTextContent("second choice");
+  expect(doc.querySelector('[data-mark-id="mark-2"]')).toBeNull();
+  expect(readDocumentCounts()).toEqual(none);
+});
+
+test("D13: the rejected suggestion is unmarked but its thread still takes the callout", async () => {
+  renderDisplay(capturedProps(corpus.l));
+  const doc = await drawn();
+  const wrap = doc.querySelector("[data-dispatch-thread-anchor]");
+  expect(wrap?.querySelector('[data-block-id="c1"]')).toHaveTextContent("Keep these words");
+  expect(wrap?.lastElementChild).toHaveTextContent("Thread quote");
+  expect(markOf(doc, "mark-1")).toBeNull();
+  expect(markOf(doc, "mark-2")).toHaveClass("mark-comment");
+  expect(doc.querySelector(".dispatch-mark-active")).toBeNull();
+  expect(readDocumentCounts()).toEqual(none);
+});
+
+test("D14: the Mermaid worker reads the source without the replacement widget", async () => {
+  const actual = globalThis.Worker;
+  const requests: MermaidRequest[] = [];
+  globalThis.Worker = class extends EventTarget {
+    constructor() {
+      super();
+      queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data: { ready: true } })));
+    }
+    postMessage(request: MermaidRequest) {
+      requests.push(request);
+      queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data: answerMermaidRequest(request) })));
+    }
+    terminate() {}
+  } as unknown as typeof Worker;
+  const view = renderDisplay({ text: { markdown: "```mermaid\nA-->B\n```", tree: corpus.m.markdown_tree } });
+  try {
+    const doc = await drawn();
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]).toMatchObject({ source: "A-->B" });
+    const pre = doc.querySelector("details pre");
+    if (pre === null) throw new Error("Missing Mermaid source disclosure");
+    const old = markOf(pre, "mark-1");
+    expect(old).toHaveTextContent("B");
+    expect(old).toHaveClass("mark-replace", "mark-delete");
+    expect(old?.nextElementSibling).toHaveAttribute("data-dispatch-decoration");
+    expect(old?.nextElementSibling).toHaveTextContent("C");
+    expect(readDocumentCounts()).toEqual(none);
+  } finally {
+    view.unmount();
+    resetMermaidDiagrams();
+    globalThis.Worker = actual;
+  }
+});
+
+test("D15: the source list carries the mark and the decision card's option does not", async () => {
+  const ask: Ask = {
+    ...openAsk,
+    block_id: "a1",
+    options: [{ description: "Start the rollout", label: "Ship", description_tree: displayTree("Start the rollout") }, { label: "Hold" }],
+    question: "Which release?",
+  };
+  serveAsks(ask);
+  renderDisplay({ ...capturedProps(corpus.n), blockAsks: [ask] });
+  const doc = await drawn();
+  const section = block(doc, "a1");
+  const marked = markOf(section, "mark-1");
+  expect(marked?.closest("li")).toHaveTextContent("Start the rollout");
+  expect(marked).toHaveClass("dispatch-mark-active");
+  const card = section.querySelector("[data-ask-card]");
+  expect(card).toHaveTextContent("Start the rollout");
+  expect(card?.querySelector("[data-id]")).toBeNull();
+  expect(doc.querySelector("[data-dispatch-thread-anchor]")?.lastElementChild).toHaveTextContent("Thread quote");
+  expect(readDocumentCounts()).toEqual(none);
+});
+
+test("the served front matter and non-ASCII text leave the mark on its own words", async () => {
+  renderDisplay(capturedProps(corpus.h));
+  const doc = await drawn();
+  expect(doc).toHaveTextContent("مرحبا 🐦");
+  expect(markOf(doc, "mark-1")).toHaveTextContent(/^near the shore$/);
+  expect(markOf(doc, "mark-1")).toHaveClass("dispatch-mark-active");
   expect(readDocumentCounts()).toEqual(none);
 });

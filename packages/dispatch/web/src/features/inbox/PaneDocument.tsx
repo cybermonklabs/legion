@@ -1,5 +1,5 @@
 /**
- * The frame the Inbox's reading column draws in, and the live document it opens at one block.
+ * The frame the Inbox's reading column draws in, and the document it opens at one block.
  *
  * Every flow of the column - a question's (`ReadingPane.tsx`) and a thread's (`ThreadPane.tsx`)
  * - draws under `PaneFrame` with only its own reads and its own effects, and the two that show
@@ -9,27 +9,22 @@
  */
 
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../../api/client";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, AuthenticatedUser } from "../../api/types";
+import type { Artifact } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
-import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/DocumentView";
-import { liveTextQueryOptions, ProofDocument, type ProofDocumentProps } from "../doc/ProofDocument";
+import { ownerAsksQueryOptions } from "../doc/document-queries";
+import { DOCUMENT_DRAWN_ATTRIBUTE, DocumentView } from "../doc/DocumentView";
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
+import { placeThread } from "../doc/thread-place";
+import { servedAskOfBlock } from "../doc/typed-block-drawing";
 import { holdSection, type SectionHold } from "./pane-placement";
-
-/**
- * How long the column waits after the last change of the selected question before it opens
- * another document. Each document mount opens a websocket, a Y.Doc and an editor, so a reader
- * holding `j` down a list of thirty questions opens one room, not thirty.
- */
-export const DOCUMENT_SETTLE_MS = 200;
 
 /** The document the column shows, under the document page's own key. */
 export const artifactQueryOptions = (artifactId: string) =>
@@ -120,21 +115,6 @@ function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLEle
   }
 }
 
-/** Whether the column has settled on this document: it follows the selection only once the
- *  selection has stood still for `DOCUMENT_SETTLE_MS`, and two questions in one document never
- *  change it. */
-export function useSettledOnDocument(artifactId: string): boolean {
-  const [settled, setSettled] = useState<string | undefined>(undefined);
-  useEffect(() => {
-    if (settled === artifactId) {
-      return;
-    }
-    const timer = window.setTimeout(() => setSettled(artifactId), DOCUMENT_SETTLE_MS);
-    return () => window.clearTimeout(timer);
-  }, [artifactId, settled]);
-  return settled === artifactId;
-}
-
 /** The column's frame: the head above the one scroller every flow draws in, with the section
  *  bar beside the drawn content. The refs are the flow's, which measures and scrolls what it
  *  drew; the card flow measures nothing and passes none. */
@@ -177,8 +157,7 @@ export function PaneFrame({
         // biome-ignore lint/a11y/noNoninteractiveTabindex: A region is not interactive, and this one is deliberately in the tab order: it is the column's one focus stop, and the keyboard reaches the document through it.
         tabIndex={0}
       >
-        {/* The bar is drawn beside the editor rather than inside it: a class Dispatch writes into
-            editor DOM is read back as a document edit. */}
+        {/* The section bar is beside the document, in the scroller's coordinate space. */}
         <div className="relative">
           {sectionBar === undefined ? null : (
             <div
@@ -201,17 +180,11 @@ export function PaneFrame({
 interface DocumentAtBlock {
   /** The document, once the read lands. */
   readonly artifact: Artifact | undefined;
-  /** Whether the editor has drawn the block the column is opened at; undefined until the editor
-   *  has drawn the whole document, and false once a whole document holding no such block is
-   *  drawn. */
+  /** Whether the whole document is drawn and the pane found the block it was opened at. */
   readonly blockFound: boolean | undefined;
   readonly content: RefObject<HTMLDivElement | null>;
-  /** The document cannot be opened beside the list: the read failed, or its own admission did. */
+  /** The document cannot be opened beside the list: a read failed or its tree was refused. */
   readonly failed: boolean;
-  readonly isClosed: boolean;
-  readonly onUnavailable: () => void;
-  /** Every read the document needs has landed, so it can be drawn. */
-  readonly ready: boolean;
   readonly scroller: RefObject<HTMLDivElement | null>;
   readonly sectionBar: SectionBar | undefined;
   /** The heading of the section the column is opened at, once the block has drawn. */
@@ -219,93 +192,58 @@ interface DocumentAtBlock {
   readonly showsDocument: boolean;
   /** Puts the column back at the block it was opened for. */
   readonly skipToBlock: () => void;
-  readonly user: AuthenticatedUser | undefined;
 }
 
 /**
- * The live document opened at one block: the read, the placement, the section bar and the
- * fall-back every body that shows a document beside the list shares.
+ * Placement, the section bar and fallback at a document block.
  *
  * The reader owns the pane's scroll position: the pane writes it only while the document it
  * opened is first drawing, or at the reader's own request, and no view in the pane is rebuilt
  * by anything other than a change of the document version it shows.
  *
- * The column follows the selection only once it has settled (`useSettledOnDocument`), reads the
- * document under the document page's own keys, and reports whether the editor has drawn the
- * block it was opened at: a question written as a decision block, and a comment thread anchored
- * to text of a document, are the same placement problem, and this is the one answer to it. A
- * comment's own mark is brought into view after the section is placed, never in its place.
+ * A comment's own mark is brought into view after the section is placed, never in its place.
  */
-function useDocumentAtBlock({
-  artifactId,
-  blockId,
-  issueKey,
-  item,
-  markId,
-}: {
-  artifactId: string;
-  blockId: string;
-  issueKey: string | null;
-  item: string;
-  /** The comment's own mark, for a thread anchored to text; null for a decision block. */
-  markId: string | null;
-}): DocumentAtBlock {
+function useDocumentAtBlock(
+  blockId: string | undefined,
+  pending: boolean,
+  item: string,
+  markId: string | null,
+  ready: boolean,
+  token: string | undefined
+) {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const [sectionBar, setSectionBar] = useState<SectionBar | undefined>(undefined);
   const [sectionBlockId, setSectionBlockId] = useState<string | undefined>(undefined);
-  // Whether the editor has drawn the block the column is opened at; undefined until the whole
-  // document is drawn. A document that holds no such block is an anchor the column cannot
-  // place, which is what its host falls back from.
-  const [blockFound, setBlockFound] = useState<boolean | undefined>(undefined);
+  const [drawnBlock, setDrawnBlock] = useState<{
+    item: string;
+    id: string | undefined;
+    token: string | undefined;
+    found: boolean;
+  }>();
+  const blockFound =
+    !pending && drawnBlock?.item === item && drawnBlock.id === blockId && drawnBlock.token === token
+      ? drawnBlock.found
+      : undefined;
   // This column's placement, while one is on: the hold on the column, and the item it was armed
   // for. The reading effect below arms one for each item the reader opens, the effect after it
   // lets it go, and "Skip to the answer" - a placement of the reader's own, pressed in the head
   // rather than in the column - lets it go early.
   const placement = useRef<{ hold: SectionHold; item: string } | undefined>(undefined);
-  const settled = useSettledOnDocument(artifactId);
-
-  const user = useQuery(whoAmIQuery()).data;
-  const issue = useQuery({
-    ...issueQuery(issueKey ?? undefined),
-    enabled: issueKey !== null,
-  });
-  const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
-  // The read the document page's own editor is admitted by: the server answers it `409
-  // DOC_SCHEMA` for a tree outside the Proof schema, and the page offers a repair or a rebuild
-  // for what it says. A column beside a list offers neither, so it reads the text itself, under
-  // the page's own key, and falls back to the card rather than mounting a document that cannot
-  // open.
-  const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
-
-  const artifact = artifactQuery.data;
-  // A document whose own admission failed after this column's read succeeded falls back too: the
-  // page answers that with a repair or a rebuild prompt, which a column beside a list never
-  // shows, so the document reports it here instead (`onUnavailable`). The report names the
-  // document it is about, so selecting another row is not answered with the last one's failure.
-  const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
-  const failed = artifactQuery.isError || textQuery.isError || unavailable === artifactId;
-  const showsDocument = !failed && artifact !== undefined;
-
-  // The editor draws its blocks after the socket syncs, and a diagram or a picture moves them
-  // again afterwards, so the placement runs on every change of the drawn document: the scroll
+  // A streamed paint, diagram or picture moves the blocks, so placement runs on every change
+  // of the drawn document: the scroll
   // for as long as the placement may still write the column (`pane-placement.ts`), and the bar
   // whenever the blocks move.
   useEffect(() => {
     setSectionBar(undefined);
     setSectionBlockId(undefined);
-    setBlockFound(undefined);
     const column = scroller.current;
     const drawn = content.current;
-    if (column === null || drawn === null || !showsDocument) {
+    if (column === null || drawn === null || !ready) {
       return;
     }
-    // One scroll is never enough for a section deep in a document: the editor draws its blocks
-    // in pieces, so the first scroll is clamped by a column still shorter than the document,
-    // and every block that lands above the heading afterwards pushes it down again. So the
-    // column is put back at its section on every drawing pass, until the drawing settles, the
-    // limit passes or the reader moves the column (`pane-placement.ts`). One placement is armed
-    // for each item the reader opens, and no document of that item's is placed twice.
+    // Each new slice can move the heading or let the column scroll further. Keep putting it back
+    // until the drawing settles, the limit passes, or the reader takes over.
     if (placement.current?.item !== item) {
       placement.current?.hold.release();
       placement.current = { hold: holdSection(column), item };
@@ -314,23 +252,21 @@ function useDocumentAtBlock({
       // The ref owns the hold, so each pass reads it rather than closing over one: an item the
       // reader has moved on from leaves no hold here to write this column with.
       const hold = placement.current?.hold;
-      const block = blockElement(drawn, blockId);
-      if (block === null) {
-        // A document still being drawn says nothing about the block: the editor builds it a
-        // batch of blocks at a time, from the top, so a block deep in the document is missing
-        // for as long as the build has not reached it. Only the drawn document - every block
-        // of it in the editor - says the block is not there (`DOCUMENT_DRAWN_ATTRIBUTE`).
-        if (drawn.querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`) === null) {
-          return;
-        }
-        // The document stands drawn in the column, which is what the clocks are of, even where
-        // the block the column was opened at is not one of its blocks.
+      const complete = drawn.querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`) !== null;
+      if (pending) return;
+      const block = blockId === undefined ? null : blockElement(drawn, blockId);
+      if (complete) {
         hold?.drawing();
-        setBlockFound(false);
-        return;
+        const found = block !== null;
+        setDrawnBlock((old) =>
+          old?.item === item && old.id === blockId && old.token === token && old.found === found
+            ? old
+            : { item, id: blockId, token, found }
+        );
+      } else if (block !== null) {
+        hold?.drawing();
       }
-      hold?.drawing();
-      setBlockFound(true);
+      if (block === null || blockId === undefined) return;
       const headingId = sectionHeadingId(drawn, blockId);
       // One lookup of the heading for the pass, since `place()` runs on every drawing batch:
       // the scroll below and the bar under it are about the same element.
@@ -361,9 +297,7 @@ function useDocumentAtBlock({
       setSectionBar((current) => (sameBar(current, bar) ? current : bar));
     };
     place();
-    // The editor moves its blocks by more than it adds them: a picture or a diagram that draws
-    // where a node view already stood changes no child of `drawn`, so attributes and text are
-    // watched beside them.
+    // A picture or diagram can change geometry without adding a top-level block.
     const drawing = new MutationObserver(place);
     drawing.observe(drawn, {
       attributes: true,
@@ -377,14 +311,13 @@ function useDocumentAtBlock({
       drawing.disconnect();
       resizing.disconnect();
     };
-  }, [blockId, item, markId, showsDocument]);
+  }, [blockId, item, markId, pending, ready, token]);
 
   // The placement is let go with the item it was armed for, and not with the document the
   // column happens to be showing. React runs every cleanup of a commit before every effect of
   // it, in declaration order, so another item runs the reading cleanup, then this one, then the
-  // reading effect: the old hold goes before the new one is armed. A change of `showsDocument`
-  // or `blockId` alone runs neither half of this effect, so a read of the document that fails
-  // and recovers arms no second placement for the item the reader is still on.
+  // reading effect: the old hold goes before the new one is armed. A failed read that recovers
+  // does not arm a second placement for the same item.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs.
   useEffect(() => {
     return () => {
@@ -398,7 +331,7 @@ function useDocumentAtBlock({
 
   const skipToBlock = useCallback(() => {
     const column = scroller.current;
-    if (column !== null) {
+    if (column !== null && blockId !== undefined) {
       // The reader's own placement: the column is theirs from here, so the section's is over.
       // The drawn document is what the skip's re-run watches, so a card, a picture or a font
       // drawing above the block puts the block back at the top rather than pushing it down the
@@ -409,69 +342,18 @@ function useDocumentAtBlock({
   }, [blockId]);
 
   return {
-    artifact,
     blockFound,
     content,
-    failed,
-    isClosed: issue.data !== undefined && issue.data.closed_at !== null,
-    onUnavailable: () => setUnavailable(artifactId),
-    ready: settled && artifact !== undefined && user !== undefined && textQuery.data !== undefined,
     scroller,
     sectionBar,
     sectionBlockId,
-    showsDocument,
     skipToBlock,
-    user,
   };
 }
 
-/** The live document in the column, with whatever its host draws under one of its blocks. */
-function PaneDocument({
-  anchoredThread,
-  artifact,
-  document,
-  onAskAnswered,
-  user,
-}: {
-  anchoredThread: ProofDocumentProps["anchoredThread"];
-  artifact: Artifact;
-  document: DocumentAtBlock;
-  onAskAnswered: (askId: string) => void;
-  user: AuthenticatedUser;
-}): ReactNode {
-  return (
-    <ProofDocument
-      anchoredThread={anchoredThread}
-      artifact={artifact}
-      highlight={undefined}
-      isClosed={document.isClosed}
-      key={artifact.id}
-      onAskAnswered={onAskAnswered}
-      onUnavailable={document.onUnavailable}
-      onVersionChange={noVersionChange}
-      owner={
-        artifact.issue_key === null
-          ? {
-              artifactId: artifact.id,
-              kind: "document",
-              project: artifact.project,
-              slug: artifact.slug,
-            }
-          : { kind: "issue", key: artifact.issue_key }
-      }
-      showDiff={false}
-      surface="pane"
-      user={user}
-    />
-  );
-}
-
-/** The column carries no version picker: which version it shows is the question's, never the
- *  reader's. */
-function noVersionChange(): void {}
 
 /**
- * The body the column draws in a document: the live document opened at one block, under the
+ * The body the column draws in a document: the document opened at one block, under the
  * host's own head, with what it falls back to where the document cannot be opened or the block
  * cannot be placed.
  *
@@ -497,7 +379,7 @@ export function DocumentPane({
    *  decision block's ask needs none, because the block draws its own question and thread. A
    *  host that passes one falls back where the document holds no such block: an anchor the
    *  column cannot place leaves the thread nowhere to be drawn. */
-  anchoredThread: ProofDocumentProps["anchoredThread"];
+  anchoredThread: { blockId: string; markId: string | null; children: ReactNode; item: string } | undefined;
   artifactId: string;
   blockId: string;
   /** What the column draws in this frame instead of the document: the question's own card, or
@@ -521,29 +403,97 @@ export function DocumentPane({
    *  (`ThreadPane.tsx`); a question's body carries none. */
   paneBody?: "ask" | "document";
 }): ReactNode {
-  const document = useDocumentAtBlock({
-    artifactId,
-    blockId,
-    issueKey,
-    item,
-    markId: anchoredThread?.markId ?? null,
+  const artifactQuery = useQuery(artifactQueryOptions(artifactId));
+  const textQuery = useQuery({
+    queryKey: ["artifact", artifactId, "display-text"],
+    queryFn: () => api.getArtifactText(artifactId, { blocks: true }),
   });
-  const { artifact, blockFound, failed, user } = document;
+  const user = useQuery(whoAmIQuery()).data;
+  const issue = useQuery({ ...issueQuery(issueKey ?? undefined), enabled: issueKey !== null });
+  const artifact = artifactQuery.data;
+  const text = textQuery.data;
+  const ownerIssue = artifact === undefined ? issueKey : artifact.issue_key;
+  const asks = useQuery({
+    ...ownerAsksQueryOptions(artifactId, ownerIssue),
+    enabled: artifact !== undefined,
+  }).data;
+  const blockAsks = useMemo(
+    () => (asks ?? []).filter((ask) => ask.block_id != null && ask.block_artifact?.id === artifactId),
+    [artifactId, asks]
+  );
+  const [refusal, setRefusal] = useState<{ id: string; token: string }>();
+  const failed =
+    artifactQuery.isError ||
+    textQuery.isError ||
+    (refusal?.id === artifactId && refusal.token === text?.token);
+  const ready = !failed && artifact !== undefined && user !== undefined && text !== undefined;
+  const anchorId = anchoredThread?.blockId;
+  const tree = text?.markdown_tree;
+  const direct = useMemo(
+    () => (anchorId === undefined ? { kind: "placed" as const, id: blockId } : placeThread(tree, anchorId, undefined)),
+    [anchorId, blockId, tree]
+  );
+  const path = useQuery({
+    queryKey: ["artifact", artifactId, "block-path", anchorId],
+    queryFn: () => api.getArtifactBlockPath(artifactId, anchorId ?? ""),
+    enabled: !failed && direct.kind === "pending",
+    retry: false,
+  });
+  const placement =
+    direct.kind !== "pending" || anchorId === undefined || (!path.isError && path.data === undefined)
+      ? direct
+      : placeThread(tree, anchorId, path.isError ? null : path.data);
+  const placedId = placement.kind === "placed" ? placement.id : undefined;
+  const atBlock = useDocumentAtBlock(
+    placedId,
+    placement.kind === "pending",
+    item,
+    anchoredThread?.markId ?? null,
+    ready,
+    text?.token
+  );
+  const isClosed = issue.data !== undefined && issue.data.closed_at !== null;
+  const document: DocumentAtBlock = {
+    ...atBlock,
+    artifact,
+    failed,
+    showsDocument: !failed && artifact !== undefined,
+  };
 
   const body = (): ReactNode => {
-    if (failed || (anchoredThread !== undefined && blockFound === false)) {
+    if (failed || (anchoredThread !== undefined && atBlock.blockFound === false)) {
       return fallback;
     }
     const drawn =
-      !document.ready || artifact === undefined || user === undefined ? (
+      !ready ? (
         <LoadingSkeleton label={`Opening ${loadingName}`} />
       ) : (
-        <PaneDocument
-          anchoredThread={anchoredThread}
-          artifact={artifact}
-          document={document}
+        <DocumentView
+          artifactId={artifactId}
+          blockAsks={blockAsks}
+          blockReferences
+          issueKey={ownerIssue}
+          key={artifactId}
+          mode="display"
           onAskAnswered={onAskAnswered}
-          user={user}
+          onRefused={() => setRefusal({ id: artifactId, token: text.token })}
+          owner={
+            ownerIssue === null
+              ? {
+                  project: artifact.project,
+                  slug: artifact.slug,
+                }
+              : undefined
+          }
+          readOnly={isClosed}
+          rowResolution={isClosed}
+          servedAsk={(id) =>
+            servedAskOfBlock(asks ?? [], text, artifactId, id, ownerIssue === null ? artifact.project : undefined)
+          }
+          surface="document-pane-body"
+          text={{ markdown: text.markdown, tree, blocks: text.blocks }}
+          thread={anchoredThread}
+          threadPlacement={placement}
         />
       );
     return paneBody === undefined ? drawn : <div data-inbox-pane-body={paneBody}>{drawn}</div>;

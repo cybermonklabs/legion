@@ -178,13 +178,10 @@ export type { Doc as YDoc } from 'yjs';
 export { createProofDoc } from './proof-doc';
 export { holdEditsToBlock } from './block-edit-hold';
 export {
-  AnchoredBlockView,
   askBlockEditingPlugin,
   editingAskBlockPos,
   readingsInOpenAsks,
   readingsInOpenAsksPlugin,
-  type AnchoredBlock,
-  type AnchoredBlockHost,
   type AskStateOf,
 } from './typed-block-views';
 

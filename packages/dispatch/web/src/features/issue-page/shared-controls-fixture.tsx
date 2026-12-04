@@ -395,7 +395,6 @@ export function proofDocument(): ReactNode {
           onVersionChange={() => undefined}
           owner={{ key: "CORE-1", kind: "issue" }}
           showDiff={false}
-          surface="page"
           user={{ event_head: "0", kind: "user", login: "alice" }}
           version={undefined}
         />
