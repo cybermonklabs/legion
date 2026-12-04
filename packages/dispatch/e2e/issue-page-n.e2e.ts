@@ -21,6 +21,7 @@ import { FOOT_HEIGHT_PROPERTY } from "../web/src/features/issue-page/identity-bl
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
+  ANSWER_LINES,
   CONTROL_LABELS,
   EMPTY_STATE_LINES,
   FILE_WORDS,
@@ -1853,6 +1854,10 @@ function trackDocumentLoads(page: Page): string[] {
 test("a rotation loses no event and makes no extra read of the issue @phone @firefox", async ({
   browser,
 }) => {
+  // The row moves each page's held clock through its load in steps, so its real time is the
+  // steps' and Dispatch's, not the page's. Its slowest run measured took 40.5 s alone on 2 CPUs and
+  // 37.8 s under four workers on 4 CPUs, and the bound is more than twice that.
+  test.setTimeout(90_000);
   await createProject({ key: "CORE", name: "Core" });
   const baselineIssue = await createIssue({ project: "CORE", title: "Comment request control" });
 
@@ -4687,6 +4692,12 @@ function routerKey(page: Page): Promise<string> {
  * `c-details-link`. Each failure names the link by its name and `href`. `navigations` holds every
  * navigation request of the page's main frame.
  *
+ * Before the press it scrolls the link into view. The scroll starts the reads of the handoffs it
+ * brings near the sheet's view, and as each read answers, the handoff's fields replace its loading
+ * line and push down what stands below it. So the press waits until no loading line stands
+ * between the top of the sheet's view and the link, and then until two reads of the link's box
+ * agree.
+ *
  * The target is read first, because the next location can only be read when the press has
  * reached it: the URL's pathname and search are the `href`'s; at an issue's address, the new
  * page's root is drawn and its issue read has answered; at any other address of the app, the
@@ -4724,6 +4735,28 @@ async function followSheetLink(
   const href = (await link.getAttribute("href")) ?? "";
   const label = `${press.what} "${press.name}" (${href})`;
   const want = new URL(href, page.url());
+  await link.scrollIntoViewIfNeeded();
+  await expect
+    .poll(
+      () =>
+        link.evaluate((anchor, loading) => {
+          const sheet = document.querySelector('[data-testid="margin-sheet"]');
+          if (sheet === null) throw new Error("the page draws no Details sheet");
+          const viewTop = sheet.getBoundingClientRect().top;
+          const linkTop = anchor.getBoundingClientRect().top;
+          return [...sheet.querySelectorAll('[role="status"]')].filter((line) => {
+            const box = line.getBoundingClientRect();
+            return (
+              line.textContent?.trim() === loading && box.bottom > viewTop && box.top < linkTop
+            );
+          }).length;
+        }, ANSWER_LINES.loading_handoff),
+      {
+        message: `${label}: a handoff's loading line still stands between the top of the sheet's view and the link`,
+      }
+    )
+    .toBe(0);
+  await settledValue(`${label}: the link's box`, () => link.boundingBox());
   if (test.info().project.name === "iphone") await link.tap();
   else await link.click();
 
