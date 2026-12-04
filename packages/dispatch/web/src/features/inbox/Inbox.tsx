@@ -1223,17 +1223,14 @@ export function Inbox({
   const step = (delta: 1 | -1) => roveFocus(rows(), rowAround(document.activeElement), delta);
   const focusInPane = () => paneRef.current?.contains(document.activeElement) === true;
   const focusInList = () => listRef.current?.contains(document.activeElement) === true;
-  /** The row a recorded origin names: null where nothing was recorded, and null where the row
-   *  it names has since left the list. One lookup, for the two ways back into the list below. */
+  /** Find a row in the list, whether a key recorded it earlier or the next step just chose it. */
   const originRow = (origin: string | null): HTMLElement | null =>
     origin === null
       ? null
       : (listRef.current?.querySelector<HTMLElement>(`[${ROW_ATTRIBUTE}="${origin}"]`) ?? null);
-  /** The row `l` was pressed on: the row Escape returns the focus to from inside the column,
-   *  which is another row than the selected one whenever `j` moved the selection while the
-   *  focus stayed in the list. Every other way into the column leaves it null, or names the row
-   *  of the question the column shows (below), and either way Escape returns to that row, as it
-   *  always has.
+  /** The row `l` was pressed on, which may differ from the selected row when the reader focuses
+   *  another row without selecting it. Escape returns there from the column. Other ways in
+   *  leave this unset or record the row the column shows.
    *
    *  It is written by one key - `read-pane`'s `run` - and only where no record stands: a second
    *  `l`, and the `l` a reader comes back in on after an unmount inside the column left the
@@ -1357,19 +1354,18 @@ export function Inbox({
    *  second spelling of the way back for the two of them to disagree over. */
   const paneWayBack = (): HTMLElement | null =>
     originRow(paneReturn.current) ?? paneSelection.selectedRow();
-  /** One step of the reader's, in whichever mode the Inbox is in: the selection the column or
-   *  the reading view follows, or the focus roving the rows. Chosen once, so no binding below
-   *  asks again. */
-  const stepInMode = keysOnShownRow ? paneSelection.step : step;
-  /** Move focus off the displayed row before a pending Inbox read can remove it. */
+  /** Focus the destination before the column changes. `heldRow` retains a focused row even if
+   *  the server removes it, and replacing the pane's scroller would drop focus to the body.
+   *  If the displayed question no longer has a row, leave the pane's focus alone. The narrow
+   *  reading view has no visible list to focus. */
   const move = (delta: 1 | -1) => {
-    if (mode !== "columns") {
-      stepInMode(delta);
+    if (!keysOnShownRow) {
+      step(delta);
       return;
     }
     const next = paneSelection.neighbour(delta);
     if (next === undefined) return;
-    const from = paneSelection.selectedRow();
+    const from = mode === "columns" ? paneSelection.selectedRow() : null;
     if (from !== null && (focusInPane() || from.contains(document.activeElement))) {
       originRow(next)?.focus({ preventScroll: true });
     }
@@ -1440,8 +1436,6 @@ export function Inbox({
   useKeymapScope(keymapScope);
   useKeymap(keymapScope, [
     // Movement is what the arrow keys are for; a palette row that moves the cursor helps nobody.
-    // With a reading column, movement changes its selection. Existing focus outside the column
-    // and the row being left stays where it is.
     {
       effect: "moves the reader",
       id: "next",

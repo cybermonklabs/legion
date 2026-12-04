@@ -1,3 +1,4 @@
+import type { BrowserContext } from "@playwright/test";
 import {
   createAsk,
   createIssue,
@@ -266,6 +267,23 @@ test("a question the server withdraws leaves the list at once and the next row i
   }
 });
 
+async function openQuestionInColumns(context: BrowserContext, askId: string) {
+  const page = await context.newPage();
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto(inboxAt(askId));
+  const card = inboxPane(page).getByTestId(`ask-${askId}`);
+  const row = inboxList(page).locator(`[data-inbox-row="${askId}"]`);
+  return { card, page, row };
+}
+
+function omitsAsk(body: unknown, askId: string): boolean {
+  return Array.isArray(body) && !body.some((ask: { id: string }) => ask.id === askId);
+}
+
+function retractQuestion(askId: string, reason = "No longer needed.") {
+  return resolveAsk(askId, { kind: "retracted", reason }, session);
+}
+
 test("a withdrawn question the reader was answering keeps its text in the column, closed", async ({
   browser,
 }) => {
@@ -273,20 +291,12 @@ test("a withdrawn question the reader was answering keeps its text in the column
   const alice = await asUser(browser, "alice");
   const typed = "Only on a cold start, and only back to the last lease.";
   try {
-    const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 1440 });
-    const pane = inboxPane(page);
-    await page.goto(inboxAt(seed.anchoredAskId));
-    const card = pane.getByTestId(`ask-${seed.anchoredAskId}`);
+    const { card, page, row } = await openQuestionInColumns(alice, seed.anchoredAskId);
     await expect(card).toContainText(ANCHORED_QUESTION);
 
     // The reader is writing an answer to this question when the server takes it away.
     await card.locator("[data-ask-answer]").fill(typed);
-    await resolveAsk(
-      seed.anchoredAskId,
-      { kind: "retracted", reason: "Answered on another issue." },
-      session
-    );
+    await retractQuestion(seed.anchoredAskId, "Answered on another issue.");
 
     // The one exception to the rule above: the column keeps the question, shows its closed state
     // in place of the answer form, and keeps what the reader typed where they can copy it.
@@ -299,10 +309,8 @@ test("a withdrawn question the reader was answering keeps its text in the column
     // one: the question is gone from the Inbox and its row with it.
     await page.keyboard.press("j");
     await expect(selectedRow(page)).not.toHaveAttribute("data-inbox-row", seed.anchoredAskId);
-    await expect(pane.getByTestId(`ask-${seed.anchoredAskId}`)).toHaveCount(0);
-    await expect(inboxList(page).locator(`[data-inbox-row="${seed.anchoredAskId}"]`)).toHaveCount(
-      0
-    );
+    await expect(card).toHaveCount(0);
+    await expect(row).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -312,25 +320,16 @@ test("j releases a withdrawn Inbox row that still has keyboard focus", async ({ 
   const seed = await seedInbox();
   const alice = await asUser(browser, "alice");
   try {
-    const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 1440 });
-    await page.goto(inboxAt(seed.anchoredAskId));
-    const card = inboxPane(page).getByTestId(`ask-${seed.anchoredAskId}`);
+    const { card, page, row } = await openQuestionInColumns(alice, seed.anchoredAskId);
     await card.locator("[data-ask-answer]").fill("Keep the last lease.");
-    const row = inboxList(page).locator(`[data-inbox-row="${seed.anchoredAskId}"]`);
     await row.focus();
     await expect(row).toBeFocused();
 
     const inboxAfterRetraction = page.waitForResponse(async (response) => {
-      if (new URL(response.url()).pathname !== "/api/v1/inbox" || !response.ok()) return false;
-      const asks: { id: string }[] = await response.json();
-      return Array.isArray(asks) && !asks.some((ask) => ask.id === seed.anchoredAskId);
+      if (!inboxRead(new URL(response.url())) || !response.ok()) return false;
+      return omitsAsk(await response.json(), seed.anchoredAskId);
     });
-    await resolveAsk(
-      seed.anchoredAskId,
-      { kind: "retracted", reason: "No longer needed." },
-      session
-    );
+    await retractQuestion(seed.anchoredAskId);
     await inboxAfterRetraction;
     await expect(card.getByTestId("ask-resolution-badge")).toBeVisible();
     await expect(row).toBeFocused();
@@ -350,28 +349,19 @@ test("j releases a withdrawn Inbox row whose removal arrives after the step", as
   const inboxHeld = Promise.withResolvers<void>();
   const releaseInbox = Promise.withResolvers<void>();
   try {
-    const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 1440 });
-    await page.goto(inboxAt(seed.anchoredAskId));
-    const card = inboxPane(page).getByTestId(`ask-${seed.anchoredAskId}`);
+    const { card, page, row } = await openQuestionInColumns(alice, seed.anchoredAskId);
     await card.locator("[data-ask-answer]").fill("Keep the last lease.");
-    const row = inboxList(page).locator(`[data-inbox-row="${seed.anchoredAskId}"]`);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.anchoredAskId);
 
-    await page.route("**/api/v1/inbox", async (route) => {
+    await page.route(inboxRead, async (route) => {
       const response = await route.fetch();
-      const asks: { id: string }[] | null = response.ok() ? await response.json() : null;
-      if (Array.isArray(asks) && !asks.some((ask) => ask.id === seed.anchoredAskId)) {
+      if (response.ok() && omitsAsk(await response.json(), seed.anchoredAskId)) {
         inboxHeld.resolve();
         await releaseInbox.promise;
       }
       await route.fulfill({ response });
     });
-    await resolveAsk(
-      seed.anchoredAskId,
-      { kind: "retracted", reason: "No longer needed." },
-      session
-    );
+    await retractQuestion(seed.anchoredAskId);
     await inboxHeld.promise;
     await row.focus();
     await page.keyboard.press("j");

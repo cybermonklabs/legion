@@ -98,8 +98,7 @@ export interface PaneSelection {
   neighbour: (delta: 1 | -1) => string | undefined;
   /** The selected row's own element, or null while the list holds none. */
   selectedRow: () => HTMLElement | null;
-  /** Selects the row `delta` from the selected one, in the order the reader sees: what `j`, `k`
-   *  and the arrows do while the reading column is on, in place of roving the focus. */
+  /** Selects the visible neighbour for the phone reading view's previous and next arrows. */
   step: (delta: 1 | -1) => void;
   /**
    * Every row the list holds this commit, a folded band's included, and, from the rows the
