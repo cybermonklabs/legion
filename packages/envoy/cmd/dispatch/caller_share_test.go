@@ -24,6 +24,7 @@ func TestTheServedProcessChargesEachCaller(t *testing.T) {
 	database := storetest.Open(t)
 	process := startDispatchProcess(t, database.Pool.Config().ConnString())
 	process.waitHealthy(t)
+	sent := 0
 	for _, caller := range []struct {
 		name, header, value, kind string
 	}{
@@ -45,12 +46,19 @@ func TestTheServedProcessChargesEachCaller(t *testing.T) {
 			if response.StatusCode != http.StatusOK {
 				t.Fatalf("GET /api/v1/projects as %s answered %s:\n%s", caller.name, response.Status, process.Output.String())
 			}
+			sent++
+			testwait.Until(t, fmt.Sprintf("the access line for %s's request %d", caller.name, sent), func() (withOutput[string], bool) {
+				seen := len(accesslogtest.Lines(process.Output.String()))
+				return readWith(fmt.Sprintf("%d of %d access lines", seen, sent), process.Output), seen >= sent
+			})
 			spent := chargedOnLines(t, process.Output.String())[caller.kind]
 			return readWith(fmt.Sprintf("%d ms on the %s lines", spent, caller.kind), process.Output), spent > 0
 		})
 	}
-	// The ledger is charged before the line is written, so every line logged by now is on the
-	// counter the scrape reads.
+	// The ledger is charged before the access line is written, and each request above waited for
+	// its line to reach process.Output before the next went out, so no request is in flight
+	// between shares.charge and slog.Info: every line is on the counter and every charge on the
+	// counter is on a line, so the scraped counter equals the logged sum.
 	charged := chargedOnLines(t, process.Output.String())
 	scraped := scrapeMetrics(t, process)
 	for _, kind := range []string{"person", "address"} {
