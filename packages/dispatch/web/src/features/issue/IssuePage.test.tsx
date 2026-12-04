@@ -23,10 +23,18 @@ import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
-import { answerIssuePatches } from "../../__tests__/send-answers";
+import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
+import { answerAskAnswers, answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
-import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError, api } from "../../api/client";
+import {
+  AGENT_LIST_REFILLING,
+  AnswerNotKeptError,
+  ApiError,
+  answerAskRequest,
+  api,
+} from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
+import { legionIssueQuery } from "../../api/legion-issue";
 import type {
   Agent,
   ArtifactText,
@@ -34,6 +42,7 @@ import type {
   Ask,
   GraphReferences,
   InboxRow,
+  IssueAskThreadRow,
   IssueCoverage,
   IssueDetails,
   IssueReferences,
@@ -47,6 +56,7 @@ import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { plainWrite, writesOf } from "../writes/write-store";
 import { IssuePage } from "./IssuePage";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -1822,6 +1832,95 @@ test("IssuePage preserves an in-progress Conversation composer draft across a ta
     );
   } finally {
     view.unmount();
+    restore();
+  }
+});
+
+// The page keeps each tab it has opened mounted and hides it, and its Dashboard and its
+// Conversation both draw an open ask that waits on the reader. A kept answer of it that a reload
+// interrupted after it went out is one write, said where the reader can see it: on the tab shown,
+// once, and the hidden tab's card, still drawn, says none.
+test("IssuePage says a kept answer of an open ask on the tab shown, and nothing of it on the hidden tab's card", async () => {
+  const user = userEvent.setup();
+  const ask: IssueAskThreadRow = {
+    ...openIssueAsk,
+    last_reply: null,
+    options: [{ label: "Ship" }, { label: "Hold" }],
+    thread: {
+      answers: [],
+      claimant: null,
+      edits: [],
+      followers: [],
+      replies: [],
+      route: null,
+      route_holder: null,
+      route_status: null,
+      route_status_reason: null,
+    },
+    waiting_on_person: "alice",
+  };
+  // Page 1 sent an answer to the ask, and was closed before Dispatch answered it.
+  const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  const before = writesOf(signedInClient());
+  void before
+    .run({
+      detail: null,
+      kind: plainWrite,
+      label: "Answer to “Should this ship?”",
+      made: "saved",
+      presentation: "indicator",
+      request: answerAskRequest(ask.id, { expected_edited_at: null, selected: ["Ship"] }),
+      subject: `answer:${ask.id}`,
+    })
+    .catch(() => {});
+  await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+  const key = before.rows()[0]?.key ?? "";
+  const kept = keptWriteOf(key);
+  before.clear();
+  const { client, writes } = reloadWith(key, kept);
+  client.setDefaultOptions({ queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } });
+  client.setQueryData(legionIssueQuery("CORE-1").queryKey, {
+    configured: false,
+    issue: "CORE-1",
+    project: "CORE",
+    read: null,
+    runs_revision: 0,
+    state: null,
+  });
+  const restore = stubIssuePage(issue);
+  api.listIssueAsks = async () => [ask];
+  api.listIssueAskThreads = async () => [ask];
+  const results = spyOn(api, "getIssueResults").mockResolvedValue({
+    checks: [],
+    issue: "CORE-1",
+    verification_artifact_id: "",
+  });
+  const targets = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] });
+  const view = renderIssuePage("/issues/CORE-1/dashboard", undefined, undefined, client);
+  const panel = (tab: string) => view.container.querySelector(`#issue-${tab}-panel`) as HTMLElement;
+  // A hidden panel is out of the accessibility tree, and what is drawn in it is read all the same.
+  const said = (tab: string) =>
+    within(panel(tab))
+      .queryAllByRole("alert", { hidden: true })
+      .filter((alert) => alert.textContent?.includes("Dispatch has not confirmed your answer"));
+  try {
+    await waitFor(() => expect(said("dashboard")).toHaveLength(1));
+
+    await user.click(screen.getByRole("tab", { name: "Conversation" }));
+    await screen.findByRole("tab", { name: "Conversation", selected: true });
+    await waitFor(() => expect(said("conversation")).toHaveLength(1));
+    expect(panel("dashboard")).not.toBeVisible();
+    expect(
+      within(panel("dashboard")).getByRole("radio", { hidden: true, name: "Ship" })
+    ).toBeInTheDocument();
+    expect(said("dashboard")).toEqual([]);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    writes.clear();
+    results.mockRestore();
+    targets.mockRestore();
+    answerAsk.mockRestore();
     restore();
   }
 });

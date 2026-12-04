@@ -34,6 +34,7 @@ import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { StepsTab } from "../steps/StepsTab";
 import { VerificationTab } from "../verification/VerificationTab";
+import { ShownSurfaces } from "../writes/ShownSurfaces";
 import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
 import { DecisionsPanel } from "./DecisionsPanel";
@@ -206,20 +207,22 @@ function RoleDocumentPanel({
       id={`issue-${tab}-panel`}
       role="tabpanel"
     >
-      {activated ? (
-        <Tab artifact={artifact} issueKey={issueKey}>
-          {artifact === undefined ? null : (
-            <ArtifactDocument
-              artifact={artifact}
-              isClosed={isClosed}
-              owner={{ key: issueKey, kind: "issue" }}
-              onVersionChange={(version) => onVersionChange(artifact, version)}
-              showDiff={false}
-              version={undefined}
-            />
-          )}
-        </Tab>
-      ) : null}
+      <ShownSurfaces shown={active}>
+        {activated ? (
+          <Tab artifact={artifact} issueKey={issueKey}>
+            {artifact === undefined ? null : (
+              <ArtifactDocument
+                artifact={artifact}
+                isClosed={isClosed}
+                owner={{ key: issueKey, kind: "issue" }}
+                onVersionChange={(version) => onVersionChange(artifact, version)}
+                showDiff={false}
+                version={undefined}
+              />
+            )}
+          </Tab>
+        ) : null}
+      </ShownSurfaces>
     </div>
   );
 }
@@ -514,11 +517,13 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         id="issue-dashboard-panel"
         role="tabpanel"
       >
-        {activatedTabs.dashboard ? (
-          <React.Suspense fallback={null}>
-            <DashboardTab issueKey={issueKey} page="today" />
-          </React.Suspense>
-        ) : null}
+        <ShownSurfaces shown={activeTab === "dashboard"}>
+          {activatedTabs.dashboard ? (
+            <React.Suspense fallback={null}>
+              <DashboardTab issueKey={issueKey} page="today" />
+            </React.Suspense>
+          ) : null}
+        </ShownSurfaces>
       </div>
       <div
         aria-hidden={activeTab !== "spec"}
@@ -527,26 +532,28 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         id="issue-spec-panel"
         role="tabpanel"
       >
-        {activatedTabs.spec && !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
-          <div className="space-y-4">
-            <ArtifactDocument
-              artifact={spec}
-              askId={askId}
-              commentId={commentId}
-              highlightTerm={highlightTerm}
-              isClosed={isClosed}
-              onToolbarChange={handleSpecToolbarChange}
-              owner={{ key: issueKey, kind: "issue" }}
-              onVersionChange={(version) => {
-                setSpecShowDiff(false);
-                selectDocumentVersion(spec, version);
-              }}
-              showDiff={specShowDiff}
-              version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
-            />
-            <SpecRequirements issueKey={issueKey} />
-          </div>
-        ) : null}
+        <ShownSurfaces shown={activeTab === "spec"}>
+          {activatedTabs.spec && !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
+            <div className="space-y-4">
+              <ArtifactDocument
+                artifact={spec}
+                askId={askId}
+                commentId={commentId}
+                highlightTerm={highlightTerm}
+                isClosed={isClosed}
+                onToolbarChange={handleSpecToolbarChange}
+                owner={{ key: issueKey, kind: "issue" }}
+                onVersionChange={(version) => {
+                  setSpecShowDiff(false);
+                  selectDocumentVersion(spec, version);
+                }}
+                showDiff={specShowDiff}
+                version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
+              />
+              <SpecRequirements issueKey={issueKey} />
+            </div>
+          ) : null}
+        </ShownSurfaces>
       </div>
       <RoleDocumentPanel
         Tab={VerificationTab}
@@ -575,9 +582,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         id="issue-steps-panel"
         role="tabpanel"
       >
-        {activatedTabs.steps ? (
-          <StepsTab active={activeTab === "steps"} issueKey={issueKey} />
-        ) : null}
+        <ShownSurfaces shown={activeTab === "steps"}>
+          {activatedTabs.steps ? (
+            <StepsTab active={activeTab === "steps"} issueKey={issueKey} />
+          ) : null}
+        </ShownSurfaces>
       </div>
       <div
         aria-hidden={activeTab !== "conversation"}
@@ -586,18 +595,22 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         id="issue-conversation-panel"
         role="tabpanel"
       >
-        {activatedTabs.conversation ? (
-          <ConversationTab
-            issueArtifacts={issueArtifacts}
-            focusItemId={conversationFocusItemId}
-            {...(conversationHandoffId === undefined ? {} : { focusItemId: conversationHandoffId })}
-            isClosed={isClosed}
-            issueKey={issueKey}
-            onFirstPlacement={forgetConversationScroll}
-            state={state.data}
-            visible={activeTab === "conversation"}
-          />
-        ) : null}
+        <ShownSurfaces shown={activeTab === "conversation"}>
+          {activatedTabs.conversation ? (
+            <ConversationTab
+              issueArtifacts={issueArtifacts}
+              focusItemId={conversationFocusItemId}
+              {...(conversationHandoffId === undefined
+                ? {}
+                : { focusItemId: conversationHandoffId })}
+              isClosed={isClosed}
+              issueKey={issueKey}
+              onFirstPlacement={forgetConversationScroll}
+              state={state.data}
+              visible={activeTab === "conversation"}
+            />
+          ) : null}
+        </ShownSurfaces>
       </div>
       <div
         aria-hidden={activeTab !== "children"}
@@ -606,7 +619,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         id="issue-children-panel"
         role="tabpanel"
       >
-        {activatedTabs.children ? <ChildrenTab issue={issue.data} /> : null}
+        <ShownSurfaces shown={activeTab === "children"}>
+          {activatedTabs.children ? <ChildrenTab issue={issue.data} /> : null}
+        </ShownSurfaces>
       </div>
       <ArtifactRoutePanel
         active={activeTab === "artifacts"}
@@ -645,7 +660,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         id="issue-activity-panel"
         role="tabpanel"
       >
-        {activatedTabs.activity ? <ActivityTab issueKey={issueKey} state={state.data} /> : null}
+        <ShownSurfaces shown={activeTab === "activity"}>
+          {activatedTabs.activity ? <ActivityTab issueKey={issueKey} state={state.data} /> : null}
+        </ShownSurfaces>
       </div>
       <div
         aria-hidden={activeTab !== "decisions"}
@@ -654,14 +671,16 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         id="issue-decisions-panel"
         role="tabpanel"
       >
-        {activatedTabs.decisions ? (
-          <DecisionsPanel
-            artifacts={issue.data?.artifacts ?? []}
-            decisionsDocument={drawn.decisions}
-            isClosed={isClosed}
-            issueKey={issueKey}
-          />
-        ) : null}
+        <ShownSurfaces shown={activeTab === "decisions"}>
+          {activatedTabs.decisions ? (
+            <DecisionsPanel
+              artifacts={issue.data?.artifacts ?? []}
+              decisionsDocument={drawn.decisions}
+              isClosed={isClosed}
+              issueKey={issueKey}
+            />
+          ) : null}
+        </ShownSurfaces>
       </div>
       <div
         aria-hidden={activeTab !== "collaborators"}
@@ -670,7 +689,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         id="issue-collaborators-panel"
         role="tabpanel"
       >
-        {activatedTabs.collaborators ? <CollaboratorsTab issueKey={issueKey} /> : null}
+        <ShownSurfaces shown={activeTab === "collaborators"}>
+          {activatedTabs.collaborators ? <CollaboratorsTab issueKey={issueKey} /> : null}
+        </ShownSurfaces>
       </div>
     </section>
   );

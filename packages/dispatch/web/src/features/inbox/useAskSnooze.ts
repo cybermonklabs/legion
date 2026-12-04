@@ -7,13 +7,7 @@ import { holdBackReads } from "../../api/query-client";
 import type { InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
 import { refusedByDispatch, SendStoppedError } from "../writes/keyed-write";
-import {
-  type KeptSurfaceWrite,
-  keptNote,
-  livePress,
-  stoppedNote,
-  useKeyedWrite,
-} from "../writes/useKeyedWrite";
+import { keptNote, livePress, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { plainWrite, useWrites } from "../writes/write-store";
 
 export interface AskSnoozeWrite {
@@ -32,10 +26,12 @@ export interface AskSnoozeWrite {
   /** The ask the newest save is of while that save is in flight or failed, which the list around
    *  the row holds (`useLiveRegistration`); `undefined` while none is. */
   liveAskId: string | undefined;
-  /** True while a save is out: the control's own press, or a kept one it made again. */
+  /** True while a save is out: the control's own press, or a kept one of this ask
+   *  (`KeyedWriteResult.keptPending`), whichever Retry made it again or a reload did. */
   pending: boolean;
   /** What the in-flight write is doing, and `undefined` when none is: the moment a snooze is
-   *  saving, or `null` for an un-snooze. The optimistic update has already moved the row by
+   *  saving, or `null` for an un-snooze - for a kept one, as its request says
+   *  (`KeyedWriteResult.keptPendingRequest`). The optimistic update has already moved the row by
    *  the time it renders, so this - not the row's own `snoozed_until` - is what the reader
    *  just asked for. */
   pendingUntil: string | null | undefined;
@@ -65,12 +61,13 @@ function snoozeSubject(askId: string): string {
   return `snooze:${askId}`;
 }
 
-/** Which way a kept save goes, read from the request it was kept as: `null` for one that brings
- *  the row back (a `DELETE`), else the moment it saves (`askSnoozeRequest`'s `snoozed_until`). */
-function keptSnoozeUntil(kept: Pick<KeptSurfaceWrite, "body" | "method">): string | null {
-  if (kept.method === "DELETE") return null;
-  const until = (kept.body as { readonly snoozed_until?: unknown } | undefined)?.snoozed_until;
-  return typeof until === "string" ? until : "";
+/** Which way a kept save goes, read from the request the store holds of it: `null` for one that
+ *  brings the row back (a `DELETE`), the moment it saves for a snooze (`askSnoozeRequest`'s
+ *  `snoozed_until`), and `undefined` for a request that says neither. */
+function keptSnoozeUntil(request: WriteRequest): string | null | undefined {
+  if (request.method === "DELETE") return null;
+  const until = (request.body as { readonly snoozed_until?: unknown } | undefined)?.snoozed_until;
+  return typeof until === "string" ? until : undefined;
 }
 
 /**
@@ -128,11 +125,7 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
     subject: (press) => snoozeSubject(press.askId),
     target: () => undefined,
   });
-  const { kept } = mutation;
-  // Which way a kept save the control made again goes - the moment it saves, or `null` for one
-  // that brings the row back - read from the request it was kept as, so the control's busy label
-  // says it while it is out as it says a press's own (`pendingUntil`).
-  const [keptUntil, setKeptUntil] = useState<string | null | undefined>(undefined);
+  const { kept, keptPendingRequest } = mutation;
   return {
     // A save the reader stopped may have been made, and Retry makes it again (`retry`): the
     // error's own words are a composer's, of a message.
@@ -158,19 +151,18 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
                 : SNOOZE_STOPPED_WORDS.snooze,
               SNOOZE_STOPPED_WORDS.made
             ),
-            retry: () => {
-              setKeptUntil(keptSnoozeUntil(kept));
-              kept.retry();
-            },
+            retry: kept.retry,
           },
     liveAskId: livePress(mutation)?.askId,
-    // A kept snooze the control made again holds it as its own press does while it is out.
+    // A kept snooze that is out holds the control as its own press does, whichever Retry made it
+    // again or a reload did on its own, and its busy label says which way that write goes, read
+    // from its request (`keptPendingRequest`).
     pending: mutation.isPending || mutation.keptPending,
     pendingUntil: mutation.isPending
       ? mutation.variables?.until
-      : mutation.keptPending
-        ? keptUntil
-        : undefined,
+      : keptPendingRequest === undefined
+        ? undefined
+        : keptSnoozeUntil(keptPendingRequest),
     retry: mutation.retry,
     submit: (until) => mutation.mutate({ askId, until }),
   };

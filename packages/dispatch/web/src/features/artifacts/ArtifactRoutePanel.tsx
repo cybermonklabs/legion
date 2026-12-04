@@ -5,6 +5,7 @@ import type { Artifact } from "../../api/types";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { buildIssuePath, type DispatchRoute } from "../refs/page-routes";
+import { ShownSurfaces } from "../writes/ShownSurfaces";
 import { ArtifactDetails } from "./ArtifactDetails";
 import { ArtifactBlobView, ArtifactHeader } from "./ArtifactHeader";
 import { ArtifactsTab } from "./ArtifactsTab";
@@ -42,45 +43,47 @@ export function ArtifactRoutePanel({
       id="issue-artifacts-panel"
       role="tabpanel"
     >
-      {mounted ? (
-        route.kind === "artifacts" ? (
-          <ArtifactsTab isClosed={isClosed} />
-        ) : artifactRoute !== undefined && !isPrimaryArtifactRoute ? (
-          artifact === undefined ? (
-            <section className="space-y-3">
-              <p className={dangerText}>
-                No artifact {artifactRoute.slug} on {artifactRoute.key}.
-              </p>
-              <Link
-                className={`font-medium underline ${linkText} ${linkHoverText}`}
-                to={buildIssuePath({ key: artifactRoute.key, kind: "artifacts" })}
-              >
-                View artifacts
-              </Link>
-            </section>
-          ) : (
-            <div className="space-y-4">
-              <ArtifactHeader
-                artifact={artifact}
-                highlight
-                isClosed={isClosed}
-                onShowDiffChange={onShowDiffChange}
-                showDiff={showDiff}
-                showVersionPicker
-                toolbar={artifact.kind === "doc" ? toolbar : undefined}
-                version={artifactRoute.version}
-              >
-                {artifact.kind === "doc" ? (
-                  children
-                ) : (
-                  <ArtifactBlobView artifact={artifact} version={artifactRoute.version} />
-                )}
-              </ArtifactHeader>
-              <ArtifactDetails artifact={artifact} />
-            </div>
-          )
-        ) : null
-      ) : null}
+      <ShownSurfaces shown={active}>
+        {mounted ? (
+          route.kind === "artifacts" ? (
+            <ArtifactsTab isClosed={isClosed} />
+          ) : artifactRoute !== undefined && !isPrimaryArtifactRoute ? (
+            artifact === undefined ? (
+              <section className="space-y-3">
+                <p className={dangerText}>
+                  No artifact {artifactRoute.slug} on {artifactRoute.key}.
+                </p>
+                <Link
+                  className={`font-medium underline ${linkText} ${linkHoverText}`}
+                  to={buildIssuePath({ key: artifactRoute.key, kind: "artifacts" })}
+                >
+                  View artifacts
+                </Link>
+              </section>
+            ) : (
+              <div className="space-y-4">
+                <ArtifactHeader
+                  artifact={artifact}
+                  highlight
+                  isClosed={isClosed}
+                  onShowDiffChange={onShowDiffChange}
+                  showDiff={showDiff}
+                  showVersionPicker
+                  toolbar={artifact.kind === "doc" ? toolbar : undefined}
+                  version={artifactRoute.version}
+                >
+                  {artifact.kind === "doc" ? (
+                    children
+                  ) : (
+                    <ArtifactBlobView artifact={artifact} version={artifactRoute.version} />
+                  )}
+                </ArtifactHeader>
+                <ArtifactDetails artifact={artifact} />
+              </div>
+            )
+          ) : null
+        ) : null}
+      </ShownSurfaces>
     </div>
   );
 }
