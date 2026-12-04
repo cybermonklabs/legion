@@ -683,20 +683,42 @@ func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string)
 	return issues, nil
 }
 
-var handedOffSQL = "select " + issueColumns + ", implementer.handoff_commit from issues" +
-	" join lateral (select handoff_commit, step_task from phases where issue = issues.key and role = '" + string(claim.RoleImplementer) + "'" +
-	" order by " + phaseRowNowOrder + " limit 1) implementer (handoff_commit, implementer_task) on implementer.handoff_commit <> ''" +
-	" left join lateral (select nullif(t.branch, '') from plan_tasks t where t.issue = issues.key and t.generation = issues.generation" +
-	" and t.task = implementer.implementer_task" +
-	" and (select count(*) from plan_tasks n where n.issue = issues.key and n.generation = issues.generation) > 1)" +
-	" handed (handed_branch) on true" +
-	" where project = $1 and github_repo <> '' and phase = '" + string(phase.Implementing) + "'" +
-	" and not exists (select 1 from pull_requests p where p.issue = issues.key and p.state = any($2)" +
-	" and (handed.handed_branch is null or p.branch = handed.handed_branch))" +
-	" order by key"
+// handedOffSQL is the statement of HandedOffWithoutOpenOrMergedPullRequest: for each issue, the
+// listing of its run's one row (handedOffNowSQL) or of its tasks (handedOffTasksSQL), whichever the
+// count of the tasks of its plan at its generation calls for (handedOffTaskCount).
+var handedOffSQL = "select " + issueColumns + ", handed.handed_commit, handed.handed_task from issues" +
+	" join lateral (" + handedOffNowSQL + " union all " + handedOffTasksSQL + ") handed (handed_commit, handed_task)" +
+	" on handed.handed_commit <> ''" +
+	" where project = $1 and github_repo <> '' order by key, handed.handed_task"
 
-// HandedOffWithoutOpenOrMergedPullRequest is Store.HandedOffWithoutOpenOrMergedPullRequest. The
-// implementer's row now is the first of its rows in phaseRowNowOrder.
+// handedOffTaskCount is the count of the tasks of the plan of the issue of the outer row at its
+// generation: 0 for a run with no plan rows.
+const handedOffTaskCount = "(select count(*) from plan_tasks n where n.issue = issues.key and n.generation = issues.generation)"
+
+// handedOffNowSQL lists an issue in implementing of a run with no plan rows or of a plan of one
+// task once, with no task, at the commit of the implementer's row now (phaseRowNowOrder), where
+// no pull request of the issue is open or merged.
+var handedOffNowSQL = "select now_row.handoff_commit, '' from (select f.handoff_commit from phases f" +
+	" where f.issue = issues.key and f.role = '" + string(claim.RoleImplementer) + "' order by " + phaseRowNowOrder + " limit 1) now_row" +
+	" where issues.phase = '" + string(phase.Implementing) + "' and " + handedOffTaskCount + " <= 1" +
+	" and not exists (select 1 from pull_requests p where p.issue = issues.key and p.state = any($2))"
+
+// handedOffTasksSQL lists each task of a plan of several tasks that runs, unheld and waiting for no
+// agent, at its implementer's step, at the commit of that step's row as StepRowOf finds it (the row
+// of the task's step, else the implementer's row of no step), where no pull request on the task's
+// branch is open or merged, every pull request of the issue for a task with no branch of its own.
+var handedOffTasksSQL = "select own.handoff_commit, t.task from plan_tasks t" +
+	" join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position" +
+	" and s.role = '" + string(claim.RoleImplementer) + "'" +
+	" join lateral (select f.handoff_commit from phases f where f.issue = issues.key and f.role = '" + string(claim.RoleImplementer) + "'" +
+	" and (f.step_task = t.task and f.step_place = t.position or f.step_task = '' and f.step_place = 0)" +
+	" order by f.step_task = '' limit 1) own on true" +
+	" where t.issue = issues.key and t.generation = issues.generation and t.state = '" + string(TaskRunning) + "'" +
+	" and t.running_kind = '" + PlaceStep + "' and t.step_wait = '" + string(StepWaitNone) + "' and " + handedOffTaskCount + " > 1" +
+	" and not exists (select 1 from pull_requests p where p.issue = issues.key and p.state = any($2) and (t.branch = '' or p.branch = t.branch))"
+
+// HandedOffWithoutOpenOrMergedPullRequest is Store.HandedOffWithoutOpenOrMergedPullRequest
+// (handedOffSQL). The implementer's row now is the first of its rows in phaseRowNowOrder.
 func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error) {
 	const what = "in implementing with a recorded handoff and no open or merged pull request"
 	rows, err := tx.Query(ctx, handedOffSQL, project, implementationMoveSQLStates)
@@ -706,12 +728,12 @@ func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, 
 	defer rows.Close()
 	var handedOff []HandedOff
 	for rows.Next() {
-		var commit string
-		issue, err := scanIssue(scanThen{row: rows, after: []any{&commit}})
+		var commit, task string
+		issue, err := scanIssue(scanThen{row: rows, after: []any{&commit, &task}})
 		if err != nil {
 			return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
 		}
-		handedOff = append(handedOff, HandedOff{Issue: *issue, Commit: commit})
+		handedOff = append(handedOff, HandedOff{Issue: *issue, Commit: commit, Task: task})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)

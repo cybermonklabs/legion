@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -195,6 +196,76 @@ func TestAnIssueHandedOffIsReadFromItsImplementersRowNow(t *testing.T) {
 		must(t, records.PutPhase(ctx, tx, now))
 		if got := read(tx); len(got) != 1 || got[0].Issue.Key != issue.Key || got[0].Commit != "step-3-head" {
 			t.Fatalf("the issues handed off after the report of the row now = %+v, want %s once, at its commit", got, issue.Key)
+		}
+	})
+}
+
+// Of a plan of several tasks, each task that runs at its implementer's step is listed as handed
+// off with no pull request at the commit of that step's row, whatever row of the role stands above
+// it. Tasks a and b of LEGION-298 run at their implementer's steps: b's implementer reported b-head
+// with no pull request recorded, and a's implementer started since, so a's row, which holds no
+// commit, is the implementer's row now (PhaseRowOf). The issue is listed once, for task b at
+// b-head; a pull request open on a's branch lists it all the same, and one open on b's branch
+// lists it no more.
+//
+// The fault it catches is a task of a plan of several read off the implementer's row now, which
+// lists the issue at another task's commit, or not at all (its control: handedOffSQL reading the
+// implementer's row now for every issue, as it read at 16335da8, under which LEGION-298 is not
+// listed).
+func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture("LEGION-298")
+	v := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
+	var tasks []PlanTask
+	var steps []PlanStep
+	for _, id := range []string{"a", "b"} {
+		tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: id, PlanVersion: 1, BlockText: "Build " + id + ".",
+			State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}})
+		steps = append(steps,
+			PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 1, Role: "implementer", Type: "implementation"},
+			PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: id, Position: 2, Role: "reviewer", Type: "review"})
+	}
+	read := func(tx pgx.Tx) []string {
+		t.Helper()
+		handedOff, err := records.HandedOffWithoutOpenOrMergedPullRequest(ctx, tx, issue.Project)
+		must(t, err)
+		listed := make([]string, len(handedOff))
+		for i, one := range handedOff {
+			listed[i] = one.Issue.Key + " task " + one.Task + " at " + one.Commit
+		}
+		return listed
+	}
+	open := func(number int, branch string) PullRequest {
+		return PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: number, Branch: branch, HeadSHA: "head-" + branch, State: PullRequestOpen,
+			Failing: []string{}, Cancelled: []string{}}
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		putPlan(t, tx, v, tasks, steps)
+		branches := map[string]string{}
+		for _, id := range []string{"a", "b"} {
+			branch, err := records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, id)
+			must(t, err)
+			branches[id] = branch
+		}
+		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "legion-legion-legion-298-implementer",
+			StepTask: "b", StepPlace: 1, Entry: 1, HandoffCommit: "b-head"}))
+		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "legion-legion-legion-298-implementer-2",
+			StepTask: "a", StepPlace: 1, Entry: 2}))
+		want := []string{"LEGION-298 task b at b-head"}
+		if got := read(tx); !slices.Equal(got, want) {
+			t.Fatalf("the tasks handed off with no pull request = %q, want %q: b's commit, read off b's own step's row", got, want)
+		}
+		must(t, records.PutPullRequest(ctx, tx, open(86, branches["a"])))
+		if got := read(tx); !slices.Equal(got, want) {
+			t.Fatalf("the tasks handed off with a's pull request open on %s = %q, want %q: a's pull request is not b's", branches["a"], got, want)
+		}
+		must(t, records.PutPullRequest(ctx, tx, open(87, branches["b"])))
+		if got := read(tx); len(got) != 0 {
+			t.Fatalf("the tasks handed off with b's pull request open on %s = %q, want none", branches["b"], got)
 		}
 	})
 }

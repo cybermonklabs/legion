@@ -625,10 +625,13 @@ type DeclaredExperiment struct {
 }
 
 // HandedOff is an issue whose implementer recorded its handoff, with the commit the handoff
-// recorded (PhaseRow.HandoffCommit).
+// recorded (PhaseRow.HandoffCommit) and the task of the issue's plan whose implementer's step
+// recorded it: "" for a run with no plan rows and for a plan of one task, whose implementer's row
+// now is read (Store.HandedOffWithoutOpenOrMergedPullRequest).
 type HandedOff struct {
 	Issue  Issue
 	Commit string
+	Task   string
 }
 
 // RepoNote is what the daemon last said on a Dispatch issue about its repository: the resolved
@@ -3287,19 +3290,22 @@ type Store interface {
 	// note belongs to rather than FillIssueRepository or NameIssueRepository, whose records carry
 	// no repository to change.
 	NoteIssueRepositoryChange(ctx context.Context, tx pgx.Tx, key string, change *RepositoryChange) error
-	// HandedOffWithoutOpenOrMergedPullRequest is every record of the Dispatch project key project in
-	// implementing, named on its repository as GitHub spells it, whose implementer has recorded its
-	// handoff and which has no open or merged pull request recorded, by key, each with its
-	// implementer's handoff commit: an issue whose completion waits for an open pull request record,
-	// which the daemon's start reads GitHub for and tells the architect of when GitHub lists none
-	// on its branch. A merged record waits for none: a completion moves on it, and its merge told
-	// the architect. The handoff is read off the implementer's row now, as PhaseRowOf picks it (the
-	// highest entry, then the later step), so rows that hold several of the role list an issue once,
-	// at that row's commit. The pull requests are those of the task that handed off: for a plan of
-	// several tasks, the one on the branch of the task whose step that row ran (PhaseRow.StepTask),
-	// so that task is listed while another task's pull request is open; for an issue of one task, a
-	// run with no plan rows, and a row of a task its plan does not hold or that holds no branch of
-	// its own, every pull request of the issue, as before tasks had branches.
+	// HandedOffWithoutOpenOrMergedPullRequest is every record of the Dispatch project key project,
+	// named on its repository as GitHub spells it, whose implementer has recorded its handoff while
+	// its work waits in implementing with no open or merged pull request recorded for it, by key and
+	// then by task, each with its implementer's handoff commit: an issue, or a task of it, whose
+	// completion waits for an open pull request record, which the daemon's start reads GitHub for and
+	// tells the architect of when GitHub lists none on its branch. A merged record waits for none: a
+	// completion moves on it, and its merge told the architect. For a run with no plan rows and a
+	// plan of one task, the issue stands in implementing and is listed once, with no task, at the
+	// commit of the implementer's row now, as PhaseRowOf picks it (the highest entry, then the later
+	// step), with every pull request of the issue. For a plan of several tasks, each task that runs
+	// unheld at its implementer's step, which waits for no agent, is listed with its id, at the
+	// commit of that step's row (StepRowOf: the row of the task's step, else the role's row of no
+	// step), with the pull requests of its branch, or every pull request of the issue for a task that
+	// holds no branch of its own: another task's implementer's row can stand above that row, where
+	// that task's implementer started since, so the row now would list the task at another task's
+	// commit, or not at all.
 	HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error)
 	// RepoNote is what the daemon last said on issue about its repository, nil for nothing;
 	// PutRepoNote records a note it posts.
