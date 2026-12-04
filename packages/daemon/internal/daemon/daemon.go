@@ -2022,9 +2022,10 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 			// A launch whose pane would not load Legion's plugins fails with the gate's reason,
 			// and one after the profile is put right starts, with no restart.
 			//
-			// Where the boot's probe of the pane user ended before it answered (readTmux), the
-			// launch first runs that probe again, and is refused with its reason until a run of it
-			// answers with no fault (launchProbe), so no pane starts on a setup no probe has proven.
+			// Where the boot's probe of the pane user ended before it answered or finished
+			// (readTmux), the launch first runs that probe again, and is refused with its reason
+			// until a run of it answers with no fault and finishes (launchProbe), so no pane
+			// starts on a setup no probe has proven.
 			launches, unproven := &sharedGate{gate: p.gate}, reads.unproven
 			p.launchGate = func(ctx context.Context) error {
 				if unproven != nil {

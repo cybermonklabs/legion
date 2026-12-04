@@ -41,10 +41,10 @@
 # (StopGrace + WaitDelay), the second it waits for the helper to exit before ending it, the end
 # op's bound of a minute, the two seconds it gives its own sudo once continued, and the second it
 # waits where it kills that sudo (paneuser.Switch's Host and finish). And a boot probe of the pane
-# user (self-test, then can-read) whose helper a pane ended before it answered is one warning, and
-# the boot goes on; each launch then runs the probe again before its pane starts, and is refused
-# with the probe's reason until a run answers with no fault (launchProbe, bootreads.go). The proof
-# prints each condition as observed:
+# user (self-test, then can-read) whose helper a pane ended before it answered or finished is one
+# warning, and the boot goes on; each launch then runs the probe again before its pane starts, and
+# is refused with the probe's reason until a run answers with no fault and finishes (launchProbe,
+# bootreads.go). The proof prints each condition as observed:
 #
 #   - the stub planted each entry, as the pane user;
 #   - a launch whose gate helper the stub stopped with SIGSTOP fails at that bound: the claim's
@@ -83,12 +83,12 @@
 #     configure-credential op and that deadline; and the stopped helper is gone, with no process of
 #     the pane user's standing stopped;
 #   - the daemon stopped and started again while the stub kills each helper of the boot probe it
-#     finds: the boot logs one warning that its probe ended before it answered, naming the op the
-#     stub killed, and serves; a launch while the stub still kills is refused, its start failure
-#     naming the probe's reason, and once the stub leaves the helpers alone the launch's next try
-#     runs the probe again, which answers, and starts its pane (the run sets launch_failure_limit
-#     to 10, so the claim whose launches the stub's kills fail is not failed before the stub
-#     leaves the helpers alone);
+#     finds: the boot logs one warning that its probe ended before it answered or finished,
+#     naming the op the stub killed, and serves; a launch while the stub still kills is refused,
+#     its start failure naming the probe's reason, and once the stub leaves the helpers alone the
+#     launch's next try runs the probe again, which answers, and starts its pane (the run sets
+#     launch_failure_limit to 10, so the claim whose launches the stub's kills fail is not failed
+#     before the stub leaves the helpers alone);
 #   - once the tree is closed, ps -u <pane user> lists no process at all.
 #
 # The empty .git and the name no repository has stand below a directory of the pane user's own.
@@ -174,11 +174,11 @@ boot_spare=58
 # The daemon's own words for the two warnings of a boot this run reads, and for a launch's refusal:
 # the warning of a credential fix-up as the pane user that did not finish
 # (paneUserActs.ConfigureCloneCredential, paneacts.go), the warning of a boot probe of the pane
-# user that ended before it answered (launchProbe.warning, bootreads.go), and the start of the
-# refusal of each launch until a run of that probe answers with no fault (launchProbe.beforeLaunch),
-# which the reason of the run it waited on follows.
+# user that ended before it answered or finished (launchProbe.warning, bootreads.go), and the
+# start of the refusal of each launch until a run of that probe answers with no fault and finishes
+# (launchProbe.beforeLaunch), which the reason of the run it waited on follows.
 fixup_unfinished="legion daemon: the boot's credential fix-up as the pane user did not finish"
-probe_unanswered="legion daemon: the boot probe of the pane user ended before it answered"
+probe_unanswered="legion daemon: the boot probe of the pane user ended before it answered or finished"
 probe_refused="no run of the boot probe of the pane user"
 
 # Which half of the run this process is: `daemon-user` for the run the daemon user makes, and
@@ -810,26 +810,29 @@ the_run() {
   probe_op=$(hostile_read probe-op "$record")
   observed "the hostile stub, uid $(pane_rig_at "$record" uid), sent SIGKILL to its own user's $probe_op helper of the restart's boot probe, pid $(pane_rig_at "$record" pid), $(pane_rig_at "$record" argv)"
   lines=$(logged_since "$probe_offset" "$probe_unanswered") ||
-    fail "the daemon's log holds no warning that the restart's boot probe ended before it answered, and the stub killed its $probe_op helper"
+    fail "the daemon's log holds no warning that the restart's boot probe ended before it answered or finished, and the stub killed its $probe_op helper"
   [ "$(wc -l <<<"$lines")" = 1 ] ||
-    fail "the daemon's log holds $(wc -l <<<"$lines") warnings that the boot probe ended before it answered since the restart, and a boot logs one:"$'\n'"$lines"
+    fail "the daemon's log holds $(wc -l <<<"$lines") warnings that the boot probe ended before it answered or finished since the restart, and a boot logs one:"$'\n'"$lines"
   logged_since "$probe_offset" "$probe_unanswered" "the $probe_op of \`legion worker-shim host\`" >/dev/null ||
-    fail "the warning that the restart's boot probe ended before it answered names no $probe_op op, the helper the stub killed:"$'\n'"$lines"
-  observed "the restart's boot logged one warning that its probe ended before it answered, naming the $probe_op op the stub killed, and went on:"
+    fail "the warning that the restart's boot probe ended before it answered or finished names no $probe_op op, the helper the stub killed:"$'\n'"$lines"
+  observed "the restart's boot logged one warning that its probe ended before it answered or finished, naming the $probe_op op the stub killed, and went on:"
   printf '%s\n' "$lines"
   the_daemon_answers "after a boot whose probe the pane ended"
   spawn_behind "$probed_issue" tester
   until_true 30 "the daemon to list the claim on tester of $probed_issue" claim_on "$probed_issue" tester
   probed_claim=$(claim_on "$probed_issue" tester)
+  # The stub's kill lands before the helper answered or after it answered with no fault, and the
+  # reason of the run the launch waited on says "ended before it answered" or "ended before it
+  # finished" as it landed.
   until_true 60 "the launch of $probed_claim to be refused with the boot probe's reason" \
-    start_failure_names "$probed_claim" "$probe_refused" "ended before it answered"
+    start_failure_names "$probed_claim" "$probe_refused" "ended before it"
   # The stub kills no helper of the probe after this: the launch's next try finds them left alone.
   pane_rig_hostile_act idle
   failure=$(pane_rig_at "$(pane_rig_claim "$probed_claim")" lastStartFailure)
   printf '%s\n' "$failure" >"$evidence/answers/start-failure-$probed_claim.txt"
   killed=$(hostile_acts probe-killed)
   [ "$killed" -ge 2 ] ||
-    fail "the hostile stub killed $killed helper of the boot probe, the boot's, and the launch of $probed_claim was refused with the reason of a run of the probe that ended before it answered: $failure"
+    fail "the hostile stub killed $killed helper of the boot probe, the boot's, and the launch of $probed_claim was refused with the reason of a run of the probe that ended before it answered or finished: $failure"
   observed "the launch of $probed_claim ran the boot probe again, the stub killed a helper of that run too ($killed helpers of the probe killed so far), and the launch was refused with the probe's reason: $failure"
   until_true 180 "the next launch of $probed_claim, its probe's helpers left alone, to start its pane" \
     pane_rig_report "$probed_claim"
@@ -838,7 +841,7 @@ the_run() {
   lines=$(logged_since "$probe_offset" "$probe_unanswered") ||
     fail "the daemon's log no longer holds the warning of the restart's boot probe"
   [ "$(wc -l <<<"$lines")" = 1 ] ||
-    fail "the daemon's log holds $(wc -l <<<"$lines") warnings that the boot probe ended before it answered since the restart, and a launch's refusal is that launch's failure and no warning of the boot's:"$'\n'"$lines"
+    fail "the daemon's log holds $(wc -l <<<"$lines") warnings that the boot probe ended before it answered or finished since the restart, and a launch's refusal is that launch's failure and no warning of the boot's:"$'\n'"$lines"
   observed "the daemon's log still holds the one warning of the restart's boot probe"
   the_daemon_answers "once a launch's run of the probe answered"
   pass

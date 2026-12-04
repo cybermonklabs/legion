@@ -177,8 +177,9 @@ func probedLaunchGate(t *testing.T, cfg config.Config, account paneuser.Account,
 	return p.launchGate, paneuser.SelfTestAnswer{UID: account.UID, GID: account.GID, PID: os.Getpid(), Names: names}
 }
 
-// probeWarning is what the boot's one line of a probe that ended before it answered begins with.
-const probeWarning = "legion daemon: the boot probe of the pane user ended before it answered"
+// probeWarning is what the boot's one line of a probe that ended before it answered or finished
+// begins with.
+const probeWarning = "legion daemon: the boot probe of the pane user ended before it answered or finished"
 
 // A boot under `runtime.tmux.pane_user` asks that user, through the switch, who it is and which
 // of the daemon's own files it reads, and refuses the deployment on every answer that would give
@@ -200,8 +201,8 @@ const probeWarning = "legion daemon: the boot probe of the pane user ended befor
 // refuses the boot and the check, naming the rule; a helper a pane killed, and one it stopped,
 // which the probe's bound ends, are one warning at the boot and in the check, and the boot goes
 // on. Each launch then runs the probe again before its pane starts, and is refused with the
-// probe's reason — its end, or the fault it answers — until a run answers with no fault, after
-// which no launch runs it again.
+// probe's reason — its end, or the fault it answers — until a run answers with no fault and
+// finishes, after which no launch runs it again.
 func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -508,7 +509,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		})
 	}
 
-	t.Run("each launch runs the probe again until a run answers with no fault", func(t *testing.T) {
+	t.Run("each launch runs the probe again until a run answers with no fault and finishes", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
 		cfg := testConfig(t)
@@ -552,39 +553,37 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		}
 	})
 
+	// cleanFor is the self-test answer with no fault of account's helper under cfg.
+	cleanFor := func(cfg config.Config, account paneuser.Account) paneuser.SelfTestAnswer {
+		names := slices.Sorted(maps.Keys(tmux.PaneUserEnvironment(tmuxBootEnviron(cfg.StateDir), account)))
+		return paneuser.SelfTestAnswer{UID: account.UID, GID: account.GID, PID: os.Getpid(), Names: names}
+	}
+
 	// A fault the helper answered refuses the boot, `legion config check` and each launch even
 	// when a pane stops the helper after it wrote its line: how the helper ended then reads as
 	// unanswered, which takes back nothing the helper already answered.
-	marshal := func(t *testing.T, v any) string {
-		t.Helper()
-		raw, err := json.Marshal(v)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(raw)
-	}
 	for _, tc := range []struct {
 		name  string
-		setup func(t *testing.T, cfg config.Config, account paneuser.Account, clean paneuser.SelfTestAnswer) *probedHelper
+		setup func(t *testing.T, account paneuser.Account, clean paneuser.SelfTestAnswer) *probedHelper
 		says  []string
 	}{
 		{
 			name: "self-test answers a fault and then a pane stops the helper",
-			setup: func(t *testing.T, _ config.Config, account paneuser.Account, clean paneuser.SelfTestAnswer) *probedHelper {
+			setup: func(t *testing.T, account paneuser.Account, clean paneuser.SelfTestAnswer) *probedHelper {
 				clean.UID = 0
 				h := &probedHelper{}
-				h.answerWith(paneusertest.StandIn(t, account, paneusertest.Stops(marshal(t, clean))).Switch)
+				h.answerWith(paneusertest.StandIn(t, account, paneusertest.Stops(mustJSON(t, clean))).Switch)
 				return h
 			},
 			says: []string{"ran as root (uid 0)", paneUserSudoRule},
 		},
 		{
 			name: "can-read answers a readable key and then a pane stops the helper",
-			setup: func(t *testing.T, _ config.Config, account paneuser.Account, clean paneuser.SelfTestAnswer) *probedHelper {
+			setup: func(t *testing.T, account paneuser.Account, clean paneuser.SelfTestAnswer) *probedHelper {
 				fault := paneuser.CanReadAnswer{Path: ownEnviron, Readable: true}
 				h := &probedHelper{}
 				h.answerWith(probeSwitch{self: clean})
-				h.answerCanReadWith(paneusertest.StandIn(t, account, paneusertest.Stops(marshal(t, fault))).Switch)
+				h.answerCanReadWith(paneusertest.StandIn(t, account, paneusertest.Stops(mustJSON(t, fault))).Switch)
 				return h
 			},
 			says: []string{"this daemon's own environment", ownEnviron, "chmod o-rwx,g-rwx"},
@@ -592,10 +591,6 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cleanFor := func(cfg config.Config, account paneuser.Account) paneuser.SelfTestAnswer {
-				names := slices.Sorted(maps.Keys(tmux.PaneUserEnvironment(tmuxBootEnviron(cfg.StateDir), account)))
-				return paneuser.SelfTestAnswer{UID: account.UID, GID: account.GID, PID: os.Getpid(), Names: names}
-			}
 			checkRefusal := func(t *testing.T, what string, err error) {
 				t.Helper()
 				if err == nil {
@@ -606,7 +601,8 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 						t.Errorf("%s = %q, want it to name %q", what, err, want)
 					}
 				}
-				if strings.Contains(err.Error(), "ended before it answered") {
+				var unanswered *unansweredProbe
+				if errors.As(err, &unanswered) {
 					t.Errorf("%s = %q, want the answered fault and not an unanswered probe", what, err)
 				}
 			}
@@ -615,7 +611,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 				cfg := testConfig(t)
 				cfg.SlowCommandTimeout = paneusertest.RowBound
 				account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
-				helper := tc.setup(t, cfg, account, cleanFor(cfg, account))
+				helper := tc.setup(t, account, cleanFor(cfg, account))
 				cfg, panes := probedStandInPaneUser(cfg, account, helper)
 				o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 				o.paneUser = panes
@@ -627,7 +623,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 				cfg := testConfig(t)
 				cfg.SlowCommandTimeout = paneusertest.RowBound
 				account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
-				helper := tc.setup(t, cfg, account, cleanFor(cfg, account))
+				helper := tc.setup(t, account, cleanFor(cfg, account))
 				cfg, panes := probedStandInPaneUser(cfg, account, helper)
 				_, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes)
 				checkRefusal(t, "legion config check", err)
@@ -640,7 +636,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 				bootHelper := &probedHelper{}
 				bootHelper.answerWith(paneusertest.StandIn(t, account, "kill -KILL $$\n").Switch)
 				launch, answered := probedLaunchGate(t, cfg, account, bootHelper)
-				faulty := tc.setup(t, cfg, account, answered)
+				faulty := tc.setup(t, account, answered)
 				bootHelper.answerWith(faulty.selfTest)
 				bootHelper.answerCanReadWith(faulty.canRead)
 				checkRefusal(t, "the launch", launch(context.Background()))
@@ -660,10 +656,9 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			return os.Getenv(name)
 		}
 		account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
-		names := slices.Sorted(maps.Keys(tmux.PaneUserEnvironment(tmuxBootEnviron(cfg.StateDir), account)))
-		clean := paneuser.SelfTestAnswer{UID: account.UID, GID: account.GID, PID: os.Getpid(), Names: names}
+		clean := cleanFor(cfg, account)
 		helper := &probedHelper{}
-		helper.answerWith(paneusertest.StandIn(t, account, paneusertest.Stops(marshal(t, clean))).Switch)
+		helper.answerWith(paneusertest.StandIn(t, account, paneusertest.Stops(mustJSON(t, clean))).Switch)
 		cfg, panes := probedStandInPaneUser(cfg, account, helper)
 		o := bootEnviron(cfg, overrides{getenv: getenv, paneUser: panes})
 		var logged syncBuffer

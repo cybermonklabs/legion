@@ -46,7 +46,7 @@ type bootReads struct {
 	sandbox                               sandboxReads      // runtime: kubernetes
 	// warnings are the lines of what the operator configured that the daemon takes and warns of
 	// (checkOperatorConfig), and the line of a boot probe of the pane user that ended before it
-	// answered (launchProbe.warning).
+	// answered or finished (launchProbe.warning).
 	warnings []string
 }
 
@@ -226,8 +226,9 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	if err != nil {
 		return bootReads{}, err
 	}
-	// A boot probe of the pane user that ended before it answered is the one warning of the
-	// runtime's reads: logged here as the boot reads it, and printed by `legion config check`.
+	// A boot probe of the pane user that ended before it answered or finished is the one warning
+	// of the runtime's reads: logged here as the boot reads it, and printed by `legion config
+	// check`.
 	if r.tmux.unproven != nil {
 		warning := r.tmux.unproven.warning()
 		log.Warn(warning)
@@ -297,8 +298,8 @@ type tmuxReads struct {
 	// the capability reads; nil where the deployment names no pane user.
 	pane *paneuser.Deployment
 	// unproven is the probe each launch under the pane user runs again before its pane starts,
-	// where the boot's own ended or was stopped before it answered (probedPaneUser); nil where
-	// it answered with no fault, and with no pane user.
+	// where the boot's own ended or was stopped before it answered or finished (probedPaneUser);
+	// nil where it answered with no fault and finished, and with no pane user.
 	unproven *launchProbe
 }
 
@@ -448,8 +449,8 @@ func thisHost() paneUserHost {
 
 // paneUserRead is the pane user whole as readTmux reads it (paneUserHost.deployment): the
 // deployment, and unproven, the probe each launch under that user runs again before its pane
-// starts, where the boot's own ended or was stopped before it answered (probedPaneUser); nil
-// where the boot's probe answered with no fault.
+// starts, where the boot's own ended or was stopped before it answered or finished
+// (probedPaneUser); nil where the boot's probe answered with no fault and finished.
 type paneUserRead struct {
 	pane     *paneuser.Deployment
 	unproven *launchProbe
@@ -477,15 +478,17 @@ func readPaneUser(cfg config.Config, environ []string, lookup func(string) (stri
 }
 
 // probedPaneUser is pane once the boot's probe has run through its switch (paneUserProbe). Where
-// the probe answered with no fault it is pane alone. Where sudo refused the rule, or the probe
-// answered a fault — another user, a variable sudo dropped, a key of the daemon's that user
-// reads — it is the probe's refusal, which stops the boot and fails `legion config check`. Where
-// a helper of the probe ended or was stopped before it answered (unansweredProbe), which a pane
-// running as that user can make happen and which so proves no fault, it is pane with the probe
-// each launch runs again before its pane starts (launchProbe): the boot goes on, logging that end
-// as one warning, and no pane starts on a setup no probe has proven. Which of the two a failed
-// run is, is read from how its helper ended (paneuser.Unanswered), which says why no pane can make
-// a clean rule read as refused, nor a refused one read as ended.
+// the probe answered with no fault and finished it is pane alone. Where sudo refused the rule, or
+// the probe answered a fault — another user, a variable sudo dropped, a key of the daemon's that
+// user reads — it is the probe's refusal, which stops the boot and fails `legion config check`.
+// Where a helper of the probe ended or was stopped before it answered or finished
+// (unansweredProbe), which a pane running as that user can make happen and which so proves no
+// fault, it is pane with the probe each launch runs again before its pane starts (launchProbe):
+// the boot goes on, logging that end as one warning, and no pane starts on a setup no probe has
+// proven. Which of the two a failed run is, is read first from what its helper answered, since a
+// fault it answered refuses however it then ended, and otherwise from how it ended
+// (paneuser.Unanswered), which says why no pane can make a clean rule read as refused, nor a
+// refused one read as ended.
 func probedPaneUser(pane *paneuser.Deployment, probe paneUserProbe) (paneUserRead, error) {
 	err := probe.run(context.Background())
 	var unanswered *unansweredProbe
@@ -499,9 +502,10 @@ func probedPaneUser(pane *paneuser.Deployment, probe paneUserProbe) (paneUserRea
 }
 
 // unansweredProbe is the probe's error where a helper of its ended or was stopped before it
-// answered (paneuser.Unanswered): the op's bound passed, a signal ended it, or it exited with a
-// status of its own that no refusal of sudo's is. A pane runs as the pane user and can end or
-// stop that user's helper at any moment, so such an end proves no fault of the setup.
+// answered, or answered with no fault and then ended before it finished (paneuser.Unanswered):
+// the op's bound passed, a signal ended it, or it exited with a status of its own that no refusal
+// of sudo's is. A pane runs as the pane user and can end or stop that user's helper at any
+// moment, so such an end proves no fault of the setup.
 type unansweredProbe struct{ err error }
 
 func (e *unansweredProbe) Error() string { return e.err.Error() }
@@ -509,11 +513,12 @@ func (e *unansweredProbe) Error() string { return e.err.Error() }
 func (e *unansweredProbe) Unwrap() error { return e.err }
 
 // launchProbe is the boot probe as each launch under the pane user runs it again, where the boot's
-// own ended or was stopped before it answered (probedPaneUser). A launch runs it before its pane
-// starts and is refused with its reason — an end, as at the boot, or the fault it answered, as
-// the boot would have been refused — until a run answers with no fault. From then on no launch
-// runs it again: what it proves is the operator's setup, the sudo rule, this host's /proc and the
-// modes of the daemon's own keys, none of which a pane can change.
+// own ended or was stopped before it answered or finished (probedPaneUser). A launch runs it
+// before its pane starts and is refused with its reason — an end, as at the boot, or the fault it
+// answered, as the boot would have been refused — until a run answers with no fault and
+// finishes. From then on no launch runs it again: what it proves is the operator's setup, the
+// sudo rule, this host's /proc and the modes of the daemon's own keys, none of which a pane can
+// change.
 //
 // Launches that ask while a run is in flight wait together for the one run that starts once it
 // ends, as launches share the runs of the boot gate (sharedGate). Each run holds each of its two
@@ -543,23 +548,23 @@ func newLaunchProbe(probe paneUserProbe, why error) *launchProbe {
 	return l
 }
 
-// beforeLaunch is nil once a run of the probe has answered with no fault, and otherwise the
-// refusal of the launch that asked, with the reason the run it waited on gave.
+// beforeLaunch is nil once a run of the probe has answered with no fault and finished, and
+// otherwise the refusal of the launch that asked, with the reason the run it waited on gave.
 func (l *launchProbe) beforeLaunch(ctx context.Context) error {
 	if l.proven.Load() {
 		return nil
 	}
 	if err := l.runs.run(ctx); err != nil {
-		return fmt.Errorf("no run of the boot probe of the pane user %s has answered with no fault, so each launch runs it again before its pane starts and is refused until one does: %w", l.probe.account.Name, err)
+		return fmt.Errorf("no run of the boot probe of the pane user %s has answered with no fault and finished, so each launch runs it again before its pane starts and is refused until one does: %w", l.probe.account.Name, err)
 	}
 	return nil
 }
 
 // warning is the one line the boot logs, and `legion config check` prints, of a boot probe that
-// ended or was stopped before it answered: what ended which op, and that each launch runs the
-// probe again.
+// ended or was stopped before it answered or finished: what ended which op, and that each launch
+// runs the probe again.
 func (l *launchProbe) warning() string {
-	return "legion daemon: the boot probe of the pane user ended before it answered, which a pane can make happen and which proves no fault, so the boot goes on; each launch under that user runs the probe again before its pane starts, and is refused with the probe's reason until a run answers with no fault (docs/deployment.md, \"Running panes as their own user\"): " + l.why.Error()
+	return "legion daemon: the boot probe of the pane user ended before it answered or finished, which a pane can make happen and which proves no fault, so the boot goes on; each launch under that user runs the probe again before its pane starts, and is refused with the probe's reason until a run answers with no fault and finishes (docs/deployment.md, \"Running panes as their own user\"): " + l.why.Error()
 }
 
 // defaultPaneProbeBound bounds a helper run of the probe where the configuration names no
@@ -579,7 +584,7 @@ const paneUserSudoRule = "give the daemon's own user the sudo rule docs/deployme
 // It runs before the daemon has written anything, so an operator learns of a rule that is not
 // there, of a key the pane user can read, and of an overlay it cannot, from `legion config
 // check` rather than from a pane that will not start. Where a pane ended or stopped a run of it
-// before it answered, each launch runs it again before its pane starts (launchProbe).
+// before it answered or finished, each launch runs it again before its pane starts (launchProbe).
 //
 // readProc reads a file of /proc: os.ReadFile at boot, and a test's own for the rows that stand
 // in for a kernel that hides one user's processes from another. groups answers the groups the
@@ -1021,9 +1026,9 @@ type CheckedNATS struct {
 // such refusal, whom the daemon's NATS credentials authenticate as (CheckedNATS), never a
 // credential, and the warnings boot logs of what the operator configured that the daemon takes
 // and warns of (checkOperatorConfig) and of a boot probe of the pane user that ended or was
-// stopped before it answered, which refuses nothing at boot either (probedPaneUser): the check
-// reads the probe by the boot's rule, refusing where sudo refused the rule or the probe answered
-// a fault. The store refuses a postgres_dsn pgx cannot parse, such as a
+// stopped before it answered or finished, which refuses nothing at boot either (probedPaneUser):
+// the check reads the probe by the boot's rule, refusing where sudo refused the rule or the probe
+// answered a fault. The store refuses a postgres_dsn pgx cannot parse, such as a
 // malformed URL, a bad pool_* key or an sslrootcert, sslcert or sslkey file it cannot read, and
 // one whose default_query_exec_mode the store's text rule cannot run in. pgx fills what the DSN
 // leaves unset from the process's own PG* environment variables, whatever environ holds, as it
