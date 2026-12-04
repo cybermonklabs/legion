@@ -715,7 +715,7 @@ the squash commit, which would put the tree's Dispatch keys and its `Omp-Session
 merge-queue base GitHub writes the squash commit under the repository's own setting, and with
 `COMMIT_MESSAGES` those trailers land on the default branch beside the change. The merger enqueues
 either way and asks no person. A repository that wants only the title and body on its default
-branch sets `PR_BODY` or `BLANK`.
+branch sets `PR_BODY`, and one that wants the title alone sets `BLANK`.
 
 The merger never turns auto-merge on, and the daemon submits no merge and changes no merge setting
 of any pull request. The repository's own required reviews and checks decide when it lands; Legion
