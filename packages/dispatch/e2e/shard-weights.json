@@ -225,6 +225,7 @@
       "spec-suggestion-decoration.e2e.ts": 2.56,
       "steps.e2e.ts": 2.17,
       "stored-text-reading.e2e.ts": 1.62,
+      "table-controls-interactions.e2e.ts": 8.13,
       "table-controls.e2e.ts": 9.59,
       "task-items.e2e.ts": 2.7,
       "text-typed-blocks.e2e.ts": 2.87,
@@ -258,6 +259,7 @@
       "doc-reload-line.e2e.ts": 7.51,
       "download-names.e2e.ts": 5.09,
       "heavy-streamed-turn.e2e.ts": 13.18,
+      "issue-page-d.e2e.ts": 7.33,
       "issue-page-n.e2e.ts": 6.52,
       "keyboard-agents-picker.e2e.ts": 3.9,
       "keyboard-session-pickers.e2e.ts": 3.96,
@@ -267,6 +269,7 @@
       "mermaid.e2e.ts": 4.11,
       "offline-edits.e2e.ts": 6.17,
       "picture-link-click.e2e.ts": 3.03,
+      "table-controls-interactions.e2e.ts": 10.45,
       "table-controls.e2e.ts": 13.97,
       "priorities.e2e.ts": 5.95
     },
@@ -393,6 +396,7 @@
       "smoke.stub.e2e.ts": 1.42,
       "spec-primary.stub.e2e.ts": 1.69,
       "strikethrough.stub.e2e.ts": 2.14,
+      "table-controls.stub.e2e.ts": 9.07,
       "text-typed-blocks.stub.e2e.ts": 2.37,
       "theme.stub.e2e.ts": 6.09,
       "threads-order.stub.e2e.ts": 3.78,
@@ -409,12 +413,15 @@
       "spec-primary.stub.e2e.ts": 1.5
     },
     "webkit": {
+      "asked-of.e2e.ts": 48.85,
       "collab-cursor.e2e.ts": 8.42,
       "deep-links.e2e.ts": 8.68,
       "doc-reload-line.e2e.ts": 6.82,
       "download-names.e2e.ts": 4.77,
       "heavy-streamed-turn.e2e.ts": 15.96,
+      "issue-page-d.e2e.ts": 8.68,
       "issue-page-n.e2e.ts": 7.7,
+      "issue.e2e.ts": 6.76,
       "keyboard-agents-picker.e2e.ts": 5.06,
       "keyboard-session-pickers.e2e.ts": 4.59,
       "keyed-send.e2e.ts": 5.71,
@@ -422,6 +429,7 @@
       "live-socket.e2e.ts": 4.55,
       "mermaid.e2e.ts": 5.06,
       "offline-edits.e2e.ts": 9.56,
+      "table-controls-interactions.e2e.ts": 24.29,
       "table-controls.e2e.ts": 16.66,
       "priorities.e2e.ts": 6.84
     },
@@ -434,6 +442,9 @@
       "ask-header-at-width.e2e.ts": 4.91,
       "decision-card-first-line.e2e.ts": 2.59,
       "delivery-live.e2e.ts": 3.97,
+      "inbox-phone.e2e.ts": 5.08,
+      "inbox-reading-pane.e2e.ts": 16.17,
+      "inbox.e2e.ts": 8.53,
       "live-socket.e2e.ts": 4.63,
       "phone-conversation.e2e.ts": 7.69
     }
@@ -1968,6 +1979,8 @@
         "a press on the Outline control with the sheet open leaves the next Tab where the reader can see it @phone": 4.04,
         "a reply under a resolved question stands under the question at every width @phone": 14.2,
         "every act of a tall focused row stays above the box and takes a press where it is drawn @phone": 106.02,
+        "every colour of the page and of Details is a page colour › an opened document, its short marks and its questions": 21.7,
+        "every colour of the page and of Details is a page colour › the four views and Threads": 15.18,
         "every place Details draws a stored text follows its links in the page @phone": 34.66,
         "no control of a row with its editor open stands under the held line of acts": 4.16,
         "the approval control keeps its dialog across 1024 px and draws it whole above the header @phone": 7.62,
@@ -2915,6 +2928,33 @@
       "stored-text-reading.e2e.ts": {
         "Conversation draws Go's reading of a comment whose markdown the browser's own parser refuses": 1.62
       },
+      "table-controls-interactions.e2e.ts": {
+        "Change answer opens the answer form with its first choice whole in the window, at 1440 and 390 @firefox @webkit": 4.28,
+        "Edit priorities opens its list in view with the focus in its text box, and Escape gives the focus back, at 1440 and 390 @firefox @webkit": 5.15,
+        "a Conversation turn resolved elsewhere while its Reply holds the focus hands the focus into no other turn @firefox @webkit": 4.71,
+        "a Snooze pick in the reading column's head takes none of the reader's next keys as text @firefox @webkit": 1.49,
+        "a chip of the Inbox's row that has the keyboard focus is shown whole, with its whole name, at every width @webkit": 14.67,
+        "a j while the selection bar's landing is owed leaves the focus on a control of the Inbox list, never the page body, once the rows the bar's Dismiss or Snooze took have gone, at 1024 and 390 @firefox @webkit": 16.69,
+        "a page's single-key shortcuts do not act from inside an open panel": 2.35,
+        "a pinned card unpinned on another device while its Unpin holds the focus hands the focus into no other card @firefox @webkit": 4.55,
+        "a thread's Dismiss in the Inbox's list leaves a reading column that can scroll where it stood, at 1440 @firefox @webkit": 2.1,
+        "a thread's Dismiss in the Inbox's list scrolls nothing, at 1440 and 390 @firefox @webkit": 3.79,
+        "an ask withdrawn while the reader types its answer in the Inbox's list takes none of their next keys as text @firefox @webkit": 6.56,
+        "at 390 px chips over one line scroll nothing in the row sideways and move the first row at most one chip line, on the Inbox and the project List": 4.49,
+        "at 390 the selection bar's return to the row marked last, with its checkbox cut by the window's bottom edge, scrolls the window no further than the cut, on the project List and the Inbox, as it does with the checkbox cut by the window's top edge @firefox @webkit": 10.82,
+        "each chip the Tab key reaches in the Inbox's +N more panel stands wholly inside the panel's visible box while the panel scrolls, at 390 @firefox @webkit": 5.2,
+        "however many narrowings are on, their chips take at most one more line of the Inbox's row, at every width": 7.22,
+        "no list of options on R2's pages lacks a text box: no page draws a native select, at 1440 and 390": 17.32,
+        "no press in the shared controls drops the keyboard focus onto the page, at every width @webkit": 17.28,
+        "the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the checkbox of the row now at the place whole by the least scroll, at 1440 and 390 @firefox @webkit": 13.06,
+        "the Inbox bar's Dismiss with the row marked last cut by 70% at the list's bottom edge shows the checkbox of the row now at the place whole by the least scroll @firefox @webkit": 9.31,
+        "the Inbox bar's Snooze with the row marked last cut by 70% at the list's bottom edge shows the checkbox of the row now at the place whole by the least scroll @firefox @webkit": 5.79,
+        "the Inbox's chips that the line has no room for are listed behind one +N more, each drawn once, and a pointer takes one off from its panel, at every width @webkit": 10.5,
+        "the Inbox's first item starts within 203 px of the window, and within 255 px under three narrowings": 6.63,
+        "the search bar's key over an open shared panel closes the panel first, and Escape then closes the bar alone: the Inbox's View menu and the new issue page's view chooser": 4.08,
+        "with rows of the project List marked, a landing of the Inbox drawer's selection bar near the drawer's foot scrolls the drawer's list no more than with none marked, at 1440 and 1280": 15.84,
+        "with rows of the project List marked, the Inbox drawer opened over the List keeps no room at its list's end for the List's selection bar, which the drawer covers, at 1440 and 1280": 9.29
+      },
       "table-controls.e2e.ts": {
         "Clear selection with the row marked last below the view and not drawn by the project List's table hands the focus to its checkbox wholly inside the box under the sticky header, at 1440 and 390 @firefox @webkit": 8.6,
         "Enter on a value of the shared multi-select keeps the option the list marks active wholly inside its box once the list has redrawn, in the project List's Labels filter and the Delivery page's Repository list, at 1440 and 390 @firefox @webkit": 6.49,
@@ -3134,6 +3174,9 @@
       "heavy-streamed-turn.e2e.ts": {
         "a reader who opens the live view while a long turn streams is never shown a frame's text in front of the body @webkit @firefox @pr": 13.18
       },
+      "issue-page-d.e2e.ts": {
+        "below 1280 px a second press on the view chooser's control closes its menu with the focus on the control @firefox @webkit": 7.33
+      },
       "issue-page-n.e2e.ts": {
         "a file saves under its own name, and its older version under its number once a newer one exists @webkit @firefox": 7.47,
         "a file whose name holds spaces and a character outside ASCII saves under that name @webkit @firefox": 4.39,
@@ -3184,6 +3227,23 @@
       },
       "picture-link-click.e2e.ts": {
         "a fallback link far down the document opens the artifact's page on a plain click @firefox @pr": 3.03
+      },
+      "table-controls-interactions.e2e.ts": {
+        "Change answer opens the answer form with its first choice whole in the window, at 1440 and 390 @firefox @webkit": 11.39,
+        "Edit priorities opens its list in view with the focus in its text box, and Escape gives the focus back, at 1440 and 390 @firefox @webkit": 5.84,
+        "Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard focus on a control of the card while their write is out @firefox @webkit": 9.56,
+        "a bulk Dismiss deep in the Inbox's list hands the focus to the row now at the marked row's place in sight, and scrolls by no more than the line that closes above the list @firefox @webkit": 20.65,
+        "a filter panel cut to a short window scrolls to its last control @firefox @webkit": 2.1,
+        "a pinned card unpinned on another device while its Unpin holds the focus hands the focus into no other card @firefox @webkit": 4.99,
+        "a thread's Dismiss in the Inbox's list scrolls nothing, at 1440 and 390 @firefox @webkit": 6.36,
+        "after the Inbox bar's Snooze lands with the pointer travelling over the list, the list's box scrolls by nothing and the landed row and the reader's row stay where the landing left them @firefox @webkit": 11.94,
+        "at 390 the selection bar's return to the row marked last, with its checkbox cut by the window's bottom edge, scrolls the window no further than the cut, on the project List and the Inbox, as it does with the checkbox cut by the window's top edge @firefox @webkit": 11.81,
+        "no page-own press on the project List, the Delivery page, the Artifacts tab or the Inbox's reading column drops the keyboard focus onto the page, at 1440 and 390 @firefox @webkit": 17.49,
+        "taking off the Inbox's only narrowing by its chip or by Clear filters at 390 leaves the focus on a control in sight, with the window scrolled a little or not at all @firefox @webkit": 11.89,
+        "the Inbox bar's Dismiss with the row marked last cut by 70% at the list's bottom edge shows the checkbox of the row now at the place whole by the least scroll @firefox @webkit": 10.22,
+        "the Inbox card's Referenced by Retry keeps the keyboard focus while its read is out @firefox @webkit": 11.99,
+        "the Inbox's Decline dialog keeps the keyboard focus inside itself while its write is out, and the reading column keeps it on a control after it lands @firefox @webkit": 4.86,
+        "the shared list keeps the option it marks active wholly inside its box when a typed word narrows it and when the word is cleared, in the issue header's Status and the project List's Labels filter, at 1440 and 390 @firefox @webkit": 15.6
       },
       "table-controls.e2e.ts": {
         "Clear selection with the row marked last below the view and not drawn by the project List's table hands the focus to its checkbox wholly inside the box under the sticky header, at 1440 and 390 @firefox @webkit": 13.8,
@@ -3930,6 +3990,11 @@
       "strikethrough.stub.e2e.ts": {
         "tilde runs of different lengths stay text in a past version of the spec, and a run after an escaped tilde strikes @pr": 2.14
       },
+      "table-controls.stub.e2e.ts": {
+        "no narrowing, panel, display menu or selection moves the first row of a list @phone @pr": 20.66,
+        "one search box, panel trigger and chip across the Inbox and the Board, and the List's compact row behaving alike @pr": 4.81,
+        "the Inbox is rows with their marks and no table, and opening one opens the reading pane at its own width @pr": 1.75
+      },
       "text-typed-blocks.stub.e2e.ts": {
         "a comment's ask block shows the decision card @pr": 2.37
       },
@@ -3978,6 +4043,9 @@
       }
     },
     "webkit": {
+      "asked-of.e2e.ts": {
+        "a person hands an ask to another person and it moves between the two Inboxes @webkit": 48.85
+      },
       "collab-cursor.e2e.ts": {
         "a reader outside the editor sees a collaborator's cursor even where their own stale selection sits @webkit @pr": 8.65,
         "typing at a collaborator's cursor keeps what was typed: a new line at the end of a code block @webkit": 8.71,
@@ -4006,11 +4074,17 @@
       "heavy-streamed-turn.e2e.ts": {
         "a reader who opens the live view while a long turn streams is never shown a frame's text in front of the body @webkit @firefox @pr": 15.96
       },
+      "issue-page-d.e2e.ts": {
+        "below 1280 px a second press on the view chooser's control closes its menu with the focus on the control @firefox @webkit": 8.68
+      },
       "issue-page-n.e2e.ts": {
         "a file saves under its own name, and its older version under its number once a newer one exists @webkit @firefox": 10.7,
         "a file whose name holds spaces and a character outside ASCII saves under that name @webkit @firefox": 8.05,
         "each Download version link names the download address and each picture the version address @webkit @firefox": 7.66,
         "the spec saves as spec.md holding its Markdown @webkit @firefox": 4.41
+      },
+      "issue.e2e.ts": {
+        "Enter in the title's editor, and a click outside it, close it and leave the next key to the page @firefox @webkit": 6.76
       },
       "keyboard-agents-picker.e2e.ts": {
         "agents page › a row back after the reader left mid-send holds the send it left, which then lands there @webkit": 8.13,
@@ -4053,6 +4127,24 @@
         "an edit typed while the document transport is down survives a reload @webkit @firefox": 7.82,
         "two disconnected tabs restore each browser-held edit once @webkit @firefox @pr": 11.55,
         "unsent edits are named, then cleared after acknowledgement and a connected reload @webkit @firefox": 9.31
+      },
+      "table-controls-interactions.e2e.ts": {
+        "Tab and Escape never leave a panel for the page behind it, in a dialog or on a page @firefox @webkit": 15.33,
+        "a Conversation turn resolved elsewhere while its Reply holds the focus hands the focus into no other turn @firefox @webkit": 8.78,
+        "a Snooze pick in the reading column's head takes none of the reader's next keys as text @firefox @webkit": 9.44,
+        "a filter panel cut to a short window scrolls to its last control @firefox @webkit": 3.4,
+        "a pinned card unpinned on another device while its Unpin holds the focus hands the focus into no other card @firefox @webkit": 5.63,
+        "a second Enter on the held Snooze selected asks leaves the focus where the pick alone puts it once the snooze lands and the bar goes, never on the body @firefox @webkit": 17.56,
+        "after the Inbox bar's Snooze lands with the pointer travelling over the list, the list's box scrolls by nothing and the landed row and the reader's row stay where the landing left them @firefox @webkit": 13.81,
+        "an epic group's Merge hands the focus from its Epic actions to the Epic actions of the heading line now at their place once its line goes, or of the line before it where the group was drawn last, never the column head or the body, at 1440 and 390 @webkit": 45.31,
+        "at 390 the selection bar's return to the row marked last, with its checkbox cut by the window's bottom edge, scrolls the window no further than the cut, on the project List and the Inbox, as it does with the checkbox cut by the window's top edge @firefox @webkit": 14.93,
+        "every list of options a reader picks from holds a text box that narrows it, at 1440 and 390 @webkit": 154.24,
+        "no press in the shared controls drops the keyboard focus onto the page, at every width @webkit": 22.71,
+        "taking off the Inbox's only narrowing by its chip or by Clear filters at 390 leaves the focus on a control in sight, with the window scrolled a little or not at all @firefox @webkit": 10.05,
+        "the Inbox bar's Snooze with the Inbox's own read held lands while the read is out, on the row now at the snoozed rows' place, and the held read's answer moves nothing once the page has it @firefox @webkit": 12.36,
+        "the Inbox card's Referenced by Retry keeps the keyboard focus while its read is out @firefox @webkit": 14.25,
+        "the Inbox's Decline dialog keeps the keyboard focus inside itself while its write is out, and the reading column keeps it on a control after it lands @firefox @webkit": 16.33,
+        "the selection bar gone from the keyboard hands the focus to the row marked last, else to the row now at its place, never the body, on the Inbox and the project List @webkit": 24.56
       },
       "table-controls.e2e.ts": {
         "Clear selection with the row marked last below the view and not drawn by the project List's table hands the focus to its checkbox wholly inside the box under the sticky header, at 1440 and 390 @firefox @webkit": 17.9,
@@ -4127,6 +4219,20 @@
       },
       "delivery-live.e2e.ts": {
         "on a phone the delivery page shows a merge without a reload": 3.97
+      },
+      "inbox-phone.e2e.ts": {
+        "on a phone Escape in Request changes opened from More closes the dialog alone, and More stays open with the focus on Request changes @phone @phone-only": 3.69,
+        "on a phone a narrowed Inbox shows its filter chips and Clear filters under the bar @phone @phone-only": 2.32,
+        "on a phone an opened item's card body starts within 56 px of the top, under one strip of 44 px that slides away on scroll @phone @phone-only": 11.32,
+        "on a phone f opens the search and h opens More at the question's Snooze @phone @phone-only": 6.1,
+        "on a phone the Inbox lists its first row within 56 px of the top, under one bar of 44 px that holds Search and Options @phone @phone-only": 3.52,
+        "on a phone the navigation is one tap away while the Inbox loads and after its read fails @phone @phone-only": 3.52
+      },
+      "inbox-reading-pane.e2e.ts": {
+        "on a phone the reading view answers a decision block, steps and approves an approval, requests changes on another and hands a question on @phone @phone-only": 16.17
+      },
+      "inbox.e2e.ts": {
+        "a refused snooze wraps beside its own control and never widens the page: a long reason @phone": 8.53
       },
       "live-socket.e2e.ts": {
         "a tab holds one live socket for every live view @webkit @firefox @pr": 4.63
