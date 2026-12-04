@@ -23,10 +23,9 @@ type stepWorkerReader struct {
 // Engine.workerClaim, and of record's WorkerClaim, WorkerClaimOf and ReadWorkerClaim. The role's
 // one phases row now names the claim of the last completion on it, which on a plan of several tasks
 // can be another task's agent, so each reader says how it reads: as the fallback of a read by the
-// agent the plan names for its own task's step (the workflow's taskStepWorker and stepWorker), for
-// a plan of one task, a run with no plan rows and a role no task has a step of; or why the role's
-// row is right where it stands; or, for a reader the claim slice has still to move, that it reads
-// the role's row on a plan of several tasks too.
+// agent the plan names for its own task's step (the workflow's taskStepWorker and stepWorker, or
+// record.PlanAgentClaim and record.StepAgentClaim), for a plan of one task, a run with no plan rows
+// and a role no task has a step of; or why the role's row is right where it stands.
 var stepWorkerReaders = map[readerSite]stepWorkerReader{
 	// The record's own rule and its two forms over a batched read and a read in tx.
 	{file: "internal/record/record.go", fn: "WorkerClaimOf"}: {calls: 1, how: "the rule itself over a batched read of many issues' rows (WorkerClaim)",
@@ -61,8 +60,8 @@ var stepWorkerReaders = map[readerSite]stepWorkerReader{
 		how: "the production check's role, which works the issue after its merge and no task's step", test: "TestACheckLookBoundAfterAPauseCountsFromTheCheckRolesReady"},
 	{file: "internal/workflow/pullrequest.go", fn: "Engine.pullRequestMissing"}: {calls: 1,
 		how: "the implementer's row of the completing task's own step (phaseRowOn), whose claim that task's completion wrote", test: "TestAMissingPullRequestIsToldAtTheImplementersRowNow"},
-	// Readers the claim slice has still to move to one task's agent: on a plan of several tasks each
-	// reads the role's row now, which can name another task's agent.
+	// Readers of running steps, idle views, held starts and projections: each resolves the step's
+	// own agent on a plan of several tasks and falls back to the role's phases row otherwise.
 	{file: "internal/workflow/idle.go", fn: "idlePhaseOpen"}: {calls: 1,
 		how:  "the fallback of the agent the plan names for each open step (record.StepAgentClaim), for a plan of one task, a run with no plan rows and a place no plan step works",
 		test: "TestTheIdleReleaseReadsEachTasksStepsAgent"},
@@ -93,8 +92,9 @@ var stepWorkerReaders = map[readerSite]stepWorkerReader{
 	{file: "internal/daemon/podkeep.go", fn: "supervision.openPhaseWorker"}: {calls: 1,
 		how:  "the fallback of the agent the plan names for each open step (record.StepAgentClaim), for a plan of one task, a run with no plan rows and a place no plan step works",
 		test: "TestOpenPhaseWorkerReadsEachTasksStepsAgent"},
-	{file: "internal/projection/project.go", fn: "Project"}: {calls: 1, how: "the role's row now, on a plan of several tasks too: still to move",
-		test: "TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven"},
+	{file: "internal/projection/project.go", fn: "Project"}: {calls: 1,
+		how:  "the fallback of the agent the plan names for the running step at the issue's phase (record.StepAgentClaim), for a plan of one task, a run with no plan rows and a phase with no plan step",
+		test: "TestProjectReadsEachTasksStepsAgent"},
 }
 
 // The reader list of the claim of a step's worker is complete: a call this table does not hold fails,
