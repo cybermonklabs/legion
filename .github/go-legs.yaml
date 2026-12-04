@@ -315,6 +315,7 @@ packages/envoy:
       - internal/dispatch/texttrees             # 5 s
       - internal/dispatch/sessionanswers        # 4 s
       - internal/dispatch/outbox/copyrule       # 2 s
+      - internal/dispatch/writerscan            # source reads only, no database
       - internal/dispatch/itemblocks
       - internal/dispatch/auth
       - internal/dispatch/specgraph/specgraphtest

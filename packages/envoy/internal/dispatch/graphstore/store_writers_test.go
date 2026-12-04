@@ -33,8 +33,8 @@ const graphstoreImportPath = "github.com/sjawhar/envoy/internal/dispatch/graphst
 const graphstoreDirectory = "internal/dispatch/graphstore"
 
 // storeWriteFunctions are the calls a write of graph_nodes and graph_tuples from outside this
-// package goes through (graphstoretest.WriteFunctions), the same ones docs' register of the
-// tree's passes scans for (storeWriterCall), and the session writers beside them, held in
+// package goes through (graphstoretest.WriteFunctions), the same ones writerscan's register of
+// the tree's passes scans for (storeWriterCall), and the session writers beside them, held in
 // graphstoretest so api's scan of the projections' writers reads the same list. A write that
 // holds a statement of its own instead is found by rawStoreWrite, and none outside this package
 // may hold one.
@@ -451,8 +451,9 @@ func rawStoreWritesIn(relative string, files *token.FileSet, file *ast.File) map
 	return sites
 }
 
-// siteKey names a site as docs' register of the tree's passes names one (passKey): the file,
-// from internal/dispatch where it lives under it and from the module otherwise, and the function.
+// siteKey names a site as writerscan's register of the tree's passes names one (passKey): the
+// file, from internal/dispatch where it lives under it and from the module otherwise, and the
+// function.
 func siteKey(relative, function string) string {
 	return strings.TrimPrefix(relative, "internal/dispatch/") + "#" + function
 }
