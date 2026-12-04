@@ -1179,6 +1179,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.phaseEnded(ctx, row, value)
 	case record.HookPrompt:
 		return r.hookPrompt(ctx, row, value)
+	case record.CapPrompt:
+		return r.capPrompt(ctx, row, value)
 	case record.UpdateAsk:
 		return r.updateAsk(ctx, row, value)
 	case record.MergeQueueRead:
@@ -2738,6 +2740,40 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 	})
 	if ended != nil {
 		return ended
+	}
+	return err
+}
+
+// capPrompt publishes the review round cap's prompt (record.CapPrompt) to the Envoy topic of the
+// claim the row names, the worker on the step of one agent of the task (workflow's capAgents), and
+// to nothing else. The prompt asks that agent for work — one list, agreed with the task's other
+// agents, of every finding still open, and one final patch that closes it — so it must reach the
+// agent: it publishes with keep and names no source session, through the flow a hook prompt and a
+// phase-ended message take (publishKeptToRole, which says what each answer does to the row). A
+// role whose pod an idle release took is woken, and the attempts after the resume has launched
+// publish to its woken session; a role no session holds yet makes the row its keeper for up to an
+// hour after the row was made (keptRoleMessageHoldBound). It rides the role-message lane
+// (record.LaneRoleMessage), so it waits behind no architect notice of its issue, and it stops
+// nothing it reaches.
+//
+// The row's end, a claim that failed or was retired or an hour that passed with no wake coming
+// (keptRoleMessageEnded), ends the row with the Info line "outbox cap prompt finished undelivered:
+// no live session holds the role" and the end's why, as a phase-ended message's end does, and posts
+// nothing on the issue: the cap's message there names each agent the prompt was for, which the
+// issue's architect reads with its pr-blocked notice.
+func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload record.CapPrompt) error {
+	if r.notices == nil {
+		return errors.New("cap prompt executor has no Envoy publisher")
+	}
+	fields := []any{"row", row.ID, "issue", row.Issue, "role", payload.Role, "claim", payload.Claim}
+	ended, err := r.publishKeptToRole(ctx, row, payload.Claim, keptRoleMessage{
+		what: "the review round cap's prompt", subject: "the review round cap's prompt for " + row.Issue,
+		who: "the " + string(payload.Role), after: "the cap was reached", took: "it", role: payload.Role, message: payload.Body,
+		kept: "outbox cap prompt finished: the listener keeps it for the role's next holder", fields: fields,
+	})
+	if ended != nil {
+		r.log.Info("outbox cap prompt finished undelivered: no live session holds the role", append(fields, "why", ended.why)...)
+		return nil
 	}
 	return err
 }

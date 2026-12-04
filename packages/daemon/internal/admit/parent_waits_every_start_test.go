@@ -1022,21 +1022,18 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if got := pwNoticeKinds(t, pool, spParent); !maps.Equal(got, kinds) {
 			t.Fatalf("notices by kind = %v, want %v", got, kinds)
 		}
-		topic := func(role claim.Role) string {
-			return fmt.Sprintf("the %s at `notifications.role.%s`", role, pwRoleToken(t, spParent, role))
+		// The prompt's words are the workflow's to hold (TestAHeldMoveCountsAsTodayAndFiresNoHook);
+		// here each agent its claim names gets one, and all three the same.
+		told := pwPayloads[record.CapPrompt](t, pool, spParent)
+		var tokens, wantTokens []claim.Token
+		for _, prompt := range told {
+			tokens = append(tokens, prompt.Claim)
 		}
-		prompt := fmt.Sprintf("Task default of %s reached review_round_cap=%d with %d counted review rounds, so Legion prompts each agent of the task's implementation, testing and review steps: %s, %s and %s."+
-			" Talk to each other directly on Envoy, on those role topics, and agree on one list of every finding still open, each with its file, its line and what closes it."+
-			" The implementer records that list on %s and closes it with one final patch, and the tester and the reviewer read that patch against the list."+
-			" An observation that is no correctness defect in the patch's own lines goes on the issue and starts no round."+
-			" This prompt moves no phase and holds no step: the round ends as every review round ends, with an approval or a request for changes.",
-			spParent, pwRoundCap, pwRoundCap, topic(claim.RoleImplementer), topic(claim.RoleTester), topic(claim.RoleReviewer), spParent)
-		var prompts []record.RoleMessage
 		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
-			prompts = append(prompts, record.RoleMessage{Role: string(pwRoleToken(t, spParent, role)), Body: prompt})
+			wantTokens = append(wantTokens, pwRoleToken(t, spParent, role))
 		}
-		if told := pwPayloads[record.RoleMessage](t, pool, spParent); !reflect.DeepEqual(told, prompts) {
-			t.Fatalf("role messages = %+v, want the cap's prompt to each agent of the task, on its claim's role topic: %+v", told, prompts)
+		if !reflect.DeepEqual(tokens, wantTokens) || told[0].Body == "" || told[1].Body != told[0].Body || told[2].Body != told[0].Body {
+			t.Fatalf("cap prompts = %+v, want one to each of %v, the same body to all three", told, wantTokens)
 		}
 	})
 

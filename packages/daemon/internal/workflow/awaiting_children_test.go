@@ -386,7 +386,7 @@ func TestASecondMoveOfAWaitingParentSendsNothingAgain(t *testing.T) {
 // and its pair, while no hook of the deployment fires, since no role of the parent has a phase to
 // hear it; the same move with no child open fires the hook. A request for changes counts its
 // round, and the cap's message names the parent as waiting on its children and the agents it
-// prompted.
+// prompted, each of whom gets the cap's prompt.
 func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 	t.Parallel()
 	hooked := New(record.NewStore(), Config{
@@ -445,6 +445,7 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 		if told := noticesOfKind(t, pool, cwParent, "pr-blocked"); len(told) != 1 || told[0].Reason != want {
 			t.Fatalf("pr-blocked notices = %+v, want one carrying %q", told, want)
 		}
+		assertCapPrompts(t, pool, cwParent, promptsTo(t, cwParent, defaultCapPrompt(t, cwParent), claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer))
 		if held := storedIssue(t, pool, cwParent).ChildrenWait; held == nil || !strings.Contains(held.Reason, "a review asked for changes: rename the widget") {
 			t.Fatalf("the held start = %+v, want its reason to carry the review's words", held)
 		}

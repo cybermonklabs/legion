@@ -319,7 +319,7 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 // were not, so an architect woken by it can tell a loop of rejected work from a base branch that
 // kept moving (dispatch://INFRA-1442). Here no round was a conflict round, so the second number
 // is none, and the third rejection reaches the cap on its own. The same round prompts the
-// implementer, the tester and the reviewer, one role message each, and the message names them
+// implementer, the tester and the reviewer, one cap prompt each, and the message names them
 // (TestTheReviewRoundCapPromptsTheAgentsOfTheTask reads the prompts).
 func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 	t.Parallel()
@@ -335,7 +335,7 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 	if _, err := intake.ApplyFact(ctx, pool, "github", "changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("fix the widget", headOne)}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact review: %v", err)
 	}
-	assertOutboxKinds(t, pool, []string{"dispatch_message", "notice", "role_message", "role_message", "role_message", "dispatch_status", "supervise", "notice"})
+	assertOutboxKinds(t, pool, []string{"dispatch_message", "notice", "cap_prompt", "cap_prompt", "cap_prompt", "dispatch_status", "supervise", "notice"})
 	if rounds := implementerRounds(t, pool); rounds != 3 {
 		t.Fatalf("implementer rounds = %d, want 3", rounds)
 	}

@@ -1923,8 +1923,10 @@ These arrive as messages on the Dispatch issue:
   counts. The daemon posts it,
   tells the architect and sends each agent of the task's implementation, testing and review steps
   a prompt on its role topic: talk to each other on Envoy, agree on one list of every finding still
-  open, each with its file, its line and what closes it, and have the implementer close it with one
-  final patch. It does this once for each value the cap holds, so the rounds after it say nothing
+  open, each with its file, its line and what closes it, and have the agent of the implementation
+  step close it with one final patch. The prompt is kept for its agent as a hook's words are: it
+  wakes a role whose pod an idle release took, and waits up to an hour for a session of the role to
+  hold its topic. The daemon does all this once for each value the cap holds, so the rounds after it say nothing
   again until you change `review_round_cap` or the issue runs again as a new generation. The work goes
   on, and the architect decides in the same turn whether to narrow the next rounds, split work off (a sibling child, or, on a root, an ask whether the rest needs an issue), or
   let rounds that are converging run, and posts that decision on the issue; it asks you only for a

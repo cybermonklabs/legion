@@ -1,0 +1,25 @@
+-- 20261204085751_cap_prompt.up.sql — the outbox kind cap_prompt, the review round cap's prompt to
+-- one agent of a task (record.CapPrompt), which the outbox publishes with keep to that agent's role
+-- topic, as it publishes a hook prompt (the daemon's capPrompt, through publishKeptToRole).
+--
+-- It inserts the kind's one row into outbox_kinds, the table 20261203030347_outbox_kinds holds the
+-- outbox's kinds in, and rewrites no list. No earlier release decodes a cap_prompt row: its outbox
+-- decodes a row strictly (record.DecodeOutboxPayload), and a row of a kind it does not know fails on
+-- every attempt.
+--
+-- There is no down file. This directory keeps none, so the way back is the transaction that ends
+-- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
+-- database stopped and before the earlier image is pinned. A rollback past
+-- 20261203030347_outbox_kinds runs it before that migration's way back, which drops outbox_kinds,
+-- since the ways back of a rollback run newest first. It deletes the queued cap_prompt rows first,
+-- since the foreign key from outbox.kind refuses the delete of a kind a row still carries, then the
+-- kind's row of outbox_kinds, and this migration's schema_version row, so the roll forward inserts
+-- the kind again. A prompt deleted so reaches no agent; the cap's message on the issue names each
+-- agent it was for. Each statement runs again with no error.
+--
+-- begin;
+-- delete from outbox where kind = 'cap_prompt';
+-- delete from outbox_kinds where kind = 'cap_prompt';
+-- delete from schema_version where version = 20261204085751;
+-- commit;
+insert into outbox_kinds (kind) values ('cap_prompt') on conflict do nothing;

@@ -654,8 +654,8 @@ Legion uses GitHub's own review mechanisms rather than labels:
   opened, Legion's reviewer, or the implementer on a task with no reviewer step) accepts the reply.
 - One limit flags a loop: after `review_round_cap` counted rounds (three by default) the daemon
   posts a message on the issue, tells the architect and prompts each agent of the task's
-  implementation, testing and review steps to agree on one list of the open findings; it stops no
-  worker.
+  implementation, testing and review steps to agree on one list of the open findings, a prompt kept
+  for that agent's next session and waking a released one; it stops no worker.
   It says so once for each value the cap holds, not on every round past it: a cap raised in
   `legion.yaml` tells again at its new number, a lowered one tells once on the next counted round,
   and a new generation tells again from its own first crossing.

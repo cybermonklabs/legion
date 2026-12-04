@@ -1,17 +1,22 @@
 kind: Added
 body: |-
   The round that reaches `review_round_cap` also prompts each agent of the task's implementation,
-  testing and review steps, a deployment's own roles of those types included, in a role message of
-  its own on that agent's role topic. It goes where the architect's `pr-blocked` notice goes: in the
-  move's own transaction, once for each value of the cap, and never on a conflict round. The prompt
-  names the issue, the task, the counted rounds and the role topic of each of those agents, and asks
-  them to talk directly on Envoy and agree on one list of every finding still open, each with its
-  file, its line and what closes it, which the implementer records on the issue and closes with one
-  final patch that the others read against the list. It moves no phase and holds no step. The cap's
-  message, which the `pr-blocked` notice carries, names the agents it prompted, also where the
-  round sends the issue to `awaiting_children`. The prompt is a `role_message` outbox row, a kind each
-  release since migration `20261029120600_role_message` decodes, so it takes no migration, no
-  rollback step and no contract entry.
+  testing and review steps, a deployment's own roles of those types included. It goes where the
+  architect's `pr-blocked` notice goes: in the move's own transaction, once for each value of the
+  cap, and never on a conflict round. The prompt names the issue, the task, the counted rounds and
+  the role topic of each of those agents, and asks them to talk directly on Envoy and agree on one
+  list of every finding still open, each with its file, its line and what closes it, which the agent
+  of the task's implementation step records on the issue and closes with one final patch that every
+  other agent reads against the list. It moves no phase and holds no step. The cap's message, which
+  the `pr-blocked` notice carries, names the agents it prompted, also where the round sends the
+  issue to `awaiting_children`.
+  Each prompt is a row of the new outbox kind `cap_prompt`, published to its agent's role topic as a
+  hook prompt is: with keep, waking a role whose pod an idle release took, and waiting up to an hour
+  for a session of the role to hold its topic; a prompt no session took in that hour ends with the
+  log line `outbox cap prompt finished undelivered: no live session holds the role`. Migration
+  `20261204085751_cap_prompt` inserts the kind into `outbox_kinds`; no earlier release decodes a
+  `cap_prompt` row, so a rollback runs its way back first, which deletes the queued rows of the kind
+  (`docs/rollbacks/20261204085751_cap_prompt.md`).
 time: 2026-12-04T06:19:16Z
 custom:
     Issue: round-cap-prompt
