@@ -1206,6 +1206,14 @@ func main() {
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards an event's holder resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
+	// The delivery relay's own pool, opened with every one of its connections at once and before
+	// the outbox that drives the relay: on the shared pool the relay's statements queue behind
+	// the requests, and a burst of messages to one session is relayed only once the connections
+	// those requests are growing the pool by have been built (store.relayPoolSize).
+	if err := database.Pool.OpenRelay(); err != nil {
+		slog.Error("dispatch: open the delivery relay's pool", "error", err)
+		os.Exit(1)
+	}
 	outboxPool, err := database.Pool.Outbox()
 	if err != nil {
 		slog.Error("dispatch: open the events outbox's pool", "error", err)
@@ -1226,9 +1234,10 @@ func main() {
 			Sessions:   holders,
 			KeptLanes:  natsClient,
 			Intents:    intentRelay,
-			// The intent pass and its claim renewal run on the API's pool, where the relay
-			// writes: the outbox's own holds two connections, the publisher hold's renewal and
-			// the scan's one statement at a time (store.outboxPoolSize).
+			// The intent pass and its claim renewal run on the relay's own pool, where the
+			// relay writes (store.OnRelayPool): the outbox's own holds two connections, the
+			// publisher hold's renewal and the scan's one statement at a time
+			// (store.outboxPoolSize).
 			IntentStore: database,
 			PostIssueMessage: func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
 				post := postSystemMessage.Load()

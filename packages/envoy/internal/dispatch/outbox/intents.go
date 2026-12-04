@@ -444,8 +444,9 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 // renewPendingIntentClaims renews claimed_at on every pending delivery_intent whose claim is due
 // for renewal (older than intentClaimRenewEvery) and on its matching comment_deliveries or
 // message_deliveries row, to the exact same now() value, in one statement fenced by the
-// publisher hold (Decision 1, plan v9 W4). It runs on the relay's own pool (Deps.IntentStore,
-// the API's), where the relay writes, so it takes no connection of the outbox's two
+// publisher hold (Decision 1, plan v9 W4). Its caller marks it for the relay's own pool
+// (keepIntentClaimsRenewed, store.OnRelayPool), where the relay writes, so it takes no connection
+// of the outbox's two and waits behind no request.
 func (o *Outbox) renewPendingIntentClaims(ctx context.Context, holder uuid.UUID) error {
 	var mine bool
 	err := o.deps.intentStore().Pool.QueryRow(ctx, `
@@ -504,12 +505,14 @@ func (o *Outbox) renewPendingIntentClaims(ctx context.Context, holder uuid.UUID)
 // (model.DeliveryClaimLapse / 6) while this process holds the publisher hold, so a claim is
 // never older than two of those ticks - a third of the lapse, as Decision 1 asks - whatever a
 // slow send or a long batch is doing meanwhile. It renews on a ticker of its own, and the intent
-// pass renews none: a pass waiting on a listener's window would let them lapse.
+// pass renews none: a pass waiting on a listener's window would let them lapse. Its statements
+// run on the relay's own pool (store.OnRelayPool), where the relay writes, so a renewal waits
+// for no request's connection.
 func (o *Outbox) keepIntentClaimsRenewed(ctx context.Context, hold *duty.Hold) {
 	if o.deps.Intents == nil {
 		return
 	}
-	workerCtx := store.ForConcurrentWorker(ctx)
+	workerCtx := store.OnRelayPool(store.ForConcurrentWorker(ctx))
 	ticker := time.NewTicker(intentClaimRenewEvery)
 	defer ticker.Stop()
 	for {
@@ -1225,8 +1228,10 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 	if o.deps.Intents == nil {
 		return
 	}
-	// The pass's own transaction-tracking mark: its reads are no part of the publisher's.
-	ctx = store.ForConcurrentWorker(ctx)
+	// The pass's own transaction-tracking mark: its reads are no part of the publisher's. Its
+	// statements run on the relay's own pool (store.OnRelayPool), the pool each relay the pass
+	// calls writes on, so neither the pass's reads nor its adoptions wait behind a request.
+	ctx = store.OnRelayPool(store.ForConcurrentWorker(ctx))
 	var relayTimer, adoptTimer clock.Timer
 	var relayDue, adoptDue <-chan time.Time
 	stopTimers := func() {

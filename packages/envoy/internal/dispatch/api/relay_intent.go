@@ -33,11 +33,18 @@ const intentMaxRetryAge = 24 * time.Hour
 // error returns from relayIntent.
 //
 // Every listener call runs with no transaction or pooled connection held (envoy_resolve.go).
+//
+// It marks its context for the delivery relay's pool (store.OnRelayPool), so every statement of
+// this relay - its reads, its claim transactions, its settle and the outbox's fence inside that
+// settle - runs there rather than on the shared pool the API's requests read through. Under load
+// those requests hold every shared connection and grow the pool one dial at a time, and a relay
+// queued behind them keeps the request waiting for its outcome waiting (store.relayPoolSize).
 func (s *server) relayIntent(
 	ctx context.Context,
 	intent model.DeliveryIntent,
 	fence func(context.Context, pgx.Tx) error,
 ) (model.IntentOutcome, error) {
+	ctx = store.OnRelayPool(ctx)
 	if intent.PostKind == model.IntentPostComment {
 		return s.relayCommentIntent(ctx, intent, fence)
 	}
