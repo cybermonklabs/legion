@@ -67,9 +67,11 @@ var errSuperseded = errors.New("another sync of the architecture source recorded
 // writes the same repository and branch again (and sets last_sync_at back to null, so
 // last_sync_at cannot be the version), a toggle -- while the importer's own `for update` lock
 // does not, and no migration is needed. A sync's writes compare it under the row lock.
+// edgesWithoutKind is whether an edge of the source's components held no kind at the load.
 type loadedSource struct {
 	model.ArchitectureSource
-	version string
+	version          string
+	edgesWithoutKind bool
 }
 
 // Importer imports a project's architecture model from its configured
@@ -407,12 +409,20 @@ func (i *Importer) touch(ctx context.Context, source loadedSource, commit string
 	return updated, errSourceMoved
 }
 
+// loadSourceByRepo loads the source row and, in the same statement, whether any edge of the
+// components it projects holds no kind: a row a build from before kinds wrote, which the next sync
+// reads and parses again whatever its head (syncOnce).
 func (i *Importer) loadSourceByRepo(ctx context.Context, project, repo string) (loadedSource, error) {
 	var source loadedSource
 	var err error
 	source.ArchitectureSource, err = scanOneSource(i.store.Pool.QueryRow(ctx,
-		`select `+SourceColumns+`, xmin::text from architecture_sources where project_key = $1 and repo = $2`, project, repo),
-		project+" from "+repo, &source.version)
+		`select `+SourceColumns+`, xmin::text, exists (
+			select 1 from components c
+			join component_depends d on d.project_key = c.project_key and d.from_id = c.id
+			where c.project_key = architecture_sources.project_key and c.source_id = architecture_sources.id
+			  and d.kind is null)
+		from architecture_sources where project_key = $1 and repo = $2`, project, repo),
+		project+" from "+repo, &source.version, &source.edgesWithoutKind)
 	return source, err
 }
 
@@ -693,10 +703,10 @@ func (i *Importer) project(
 	for _, component := range parsed.Components {
 		for _, dependency := range component.DependsOn {
 			dependencies.Queue(`
-				insert into component_depends (project_key, from_id, to_id)
-				values ($1, $2, $3)
+				insert into component_depends (project_key, from_id, to_id, kind)
+				values ($1, $2, $3, $4)
 				on conflict do nothing
-			`, source.Project, component.ID, dependency.ID)
+			`, source.Project, component.ID, dependency.ID, string(dependency.Kind))
 			edges = append(edges, [2]string{component.ID, dependency.ID})
 		}
 	}
@@ -811,26 +821,31 @@ func DeleteOrphanComponentFacts(ctx context.Context, tx pgx.Tx, project string) 
 }
 
 // componentDigest is the hex SHA-256 of a canonical JSON of the component's own fields: title,
-// prose, parent, external, paths in the model's order, and the ids of depends_on sorted. An absent
-// list and an empty one digest alike.
+// prose, parent, external, paths in the model's order, and depends_on, each edge as its target's id
+// and its kind, in id order. An absent list and an empty one digest alike, and a component with no
+// edge digests as it did before an edge had a kind, when depends_on held the ids alone.
 func componentDigest(component notes.Component) string {
 	paths := component.Paths
 	if paths == nil {
 		paths = []string{}
 	}
-	dependsOn := make([]string, 0, len(component.DependsOn))
-	for _, dependency := range component.DependsOn {
-		dependsOn = append(dependsOn, dependency.ID)
+	type digestedDependency struct {
+		ID   string `json:"id"`
+		Kind string `json:"kind"`
 	}
-	slices.Sort(dependsOn)
-	// Marshal cannot fail on strings, a bool and string slices.
+	dependsOn := make([]digestedDependency, 0, len(component.DependsOn))
+	for _, dependency := range component.DependsOn {
+		dependsOn = append(dependsOn, digestedDependency{dependency.ID, string(dependency.Kind)})
+	}
+	slices.SortFunc(dependsOn, func(a, b digestedDependency) int { return strings.Compare(a.ID, b.ID) })
+	// Marshal cannot fail on strings, a bool, string slices and structs of strings.
 	encoded, _ := json.Marshal(struct {
-		Title     string   `json:"title"`
-		Prose     string   `json:"prose"`
-		Parent    string   `json:"parent"`
-		External  bool     `json:"external"`
-		Paths     []string `json:"paths"`
-		DependsOn []string `json:"depends_on"`
+		Title     string               `json:"title"`
+		Prose     string               `json:"prose"`
+		Parent    string               `json:"parent"`
+		External  bool                 `json:"external"`
+		Paths     []string             `json:"paths"`
+		DependsOn []digestedDependency `json:"depends_on"`
 	}{component.Title, component.Prose, component.Parent, component.External, paths, dependsOn})
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:])

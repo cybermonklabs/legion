@@ -297,19 +297,14 @@ func (f *fakeSource) handler() http.Handler {
 			names = append(names, name)
 		}
 		sort.Strings(names)
-		digest := sha256.New()
-		if f.treeShaFollowsCommit {
-			fmt.Fprintf(digest, "%s\x00", commit)
-		}
 		entries := []map[string]any{}
 		for _, name := range names {
-			fmt.Fprintf(digest, "%s\x00%s\x00", name, repo.files[name])
 			entries = append(entries, map[string]any{
 				"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + name, "size": len(repo.files[name]),
 			})
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{
-			"sha": "tree-" + hex.EncodeToString(digest.Sum(nil))[:12], "truncated": false, "tree": entries,
+			"sha": f.treeSHA(commit, repo.files), "truncated": false, "tree": entries,
 		}); err != nil {
 			f.t.Errorf("encode tree: %v", err)
 		}
@@ -338,6 +333,26 @@ func (f *fakeSource) handler() http.Handler {
 		}
 	})
 	return mux
+}
+
+// treeSHA is the sha the fake answers for the architecture subtree that holds files at commit:
+// derived from the files alone, as git's is, or from the commit as well under
+// treeShaFollowsCommit. A test that writes a source row as an earlier import left it reads the
+// subtree's sha here.
+func (f *fakeSource) treeSHA(commit string, files map[string]string) string {
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	digest := sha256.New()
+	if f.treeShaFollowsCommit {
+		fmt.Fprintf(digest, "%s\x00", commit)
+	}
+	for _, name := range names {
+		fmt.Fprintf(digest, "%s\x00%s\x00", name, files[name])
+	}
+	return "tree-" + hex.EncodeToString(digest.Sum(nil))[:12]
 }
 
 // writeStatus answers status with GitHub's JSON error body for it.
@@ -456,6 +471,24 @@ func componentRows(t *testing.T, database *store.Store) []string {
 	return got
 }
 
+// componentEdges reads CORE's component_depends rows as `<from>-><to> <kind>`, in id order, with
+// "null" for an edge that holds no kind: a row a build from before kinds wrote.
+func componentEdges(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select from_id || '->' || to_id || ' ' || coalesce(kind, 'null') from component_depends
+		where project_key = 'CORE' order by from_id, to_id
+	`)
+	if err != nil {
+		t.Fatalf("read component_depends: %v", err)
+	}
+	edges, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read component_depends: %v", err)
+	}
+	return edges
+}
+
 const validAPI = "---\ntitle: HTTP API\nparent: server\ndepends_on: {store: build}\npaths: [internal/api]\n---\nThe API.\n"
 
 func validFiles() map[string]string {
@@ -488,11 +521,8 @@ func TestSyncProjectsComponentsDependenciesAndSnapshot(t *testing.T) {
 		t.Fatalf("components = %#v\nwant %#v", got, want)
 	}
 
-	var dependencies string
-	if err := database.Pool.QueryRow(ctx, `
-		select string_agg(from_id || '->' || to_id, ',' order by from_id, to_id) from component_depends
-	`).Scan(&dependencies); err != nil || dependencies != "api->store" {
-		t.Fatalf("dependencies = %q err %v", dependencies, err)
+	if got := componentEdges(t, database); !reflect.DeepEqual(got, []string{"api->store build"}) {
+		t.Fatalf("dependencies = %#v, want api's one edge to store with its kind, build", got)
 	}
 
 	var files map[string]string
@@ -507,6 +537,46 @@ func TestSyncProjectsComponentsDependenciesAndSnapshot(t *testing.T) {
 
 	if got := projectEvents(t, database); !reflect.DeepEqual(got, []string{"architecture.synced " + commitOne}) {
 		t.Fatalf("events = %#v", got)
+	}
+}
+
+// A build edge that moves to another target leaves the runtime edge beside it as it was: commit A
+// holds a with {b: build, r: runtime}, and commit B, a distinct tree, a with {c: build, r:
+// runtime}. After B the source is at B with no error, and a's edges are exactly a->c build and
+// a->r runtime, with no a->b.
+//
+// Negative controls, each run once as a temporary edit: an importer that writes every edge as
+// build fails on a->r, and one that skips commit B fails on a->c.
+func TestImportKeepsTheRuntimeEdgeWhenBuildEdgesChange(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	notesWith := func(aDependsOn string) map[string]string {
+		return map[string]string{
+			"a.md": "---\ntitle: A\ndepends_on: " + aDependsOn + "\n---\nA.\n",
+			"b.md": "---\ntitle: B\n---\nB.\n",
+			"c.md": "---\ntitle: C\n---\nC.\n",
+			"r.md": "---\ntitle: R\n---\nR.\n",
+		}
+	}
+	fake := &fakeSource{t: t, files: notesWith("{b: build, r: runtime}")}
+	importer, database := newImporterFixture(t, fake)
+	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+		t.Fatalf("import A: %v", err)
+	}
+	if got, want := componentEdges(t, database), []string{"a->b build", "a->r runtime"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("edges after A = %#v\nwant %#v", got, want)
+	}
+
+	fake.commit, fake.files = commitTwo, notesWith("{c: build, r: runtime}")
+	source, err := importer.Sync(ctx, "CORE", archRepo)
+	if err != nil {
+		t.Fatalf("import B: %v", err)
+	}
+	if source.LastCommit == nil || *source.LastCommit != commitTwo || source.LastError != nil {
+		t.Fatalf("source after B = %+v, want it at %s with no error", source, commitTwo)
+	}
+	if got, want := componentEdges(t, database), []string{"a->c build", "a->r runtime"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("edges after B = %#v\nwant %#v", got, want)
 	}
 }
 
@@ -603,6 +673,86 @@ func TestSyncMovedHeadWithUnchangedTreeRecordsTheCommitOnly(t *testing.T) {
 		"architecture.synced " + commitOne, "architecture.synced " + commitThree,
 	}) {
 		t.Fatalf("events = %#v", got)
+	}
+}
+
+// A source whose rows a build from before kinds wrote, each edge with no kind, is read and parsed
+// again at its next sync, even at the commit and the tree it last imported: its notes there are in
+// the old list form, so the sync is refused, records a last_error naming the note and each edge,
+// and keeps the rows as they were. Commit B, whose notes carry kinds, then projects every edge with
+// its kind and clears the error.
+//
+// Negative control, run once as a temporary edit: without the test of edges with no kind in
+// syncOnce, the sync at A only touches the source and records no error.
+func TestALegacySourceIsRefusedUntilItsNotesCarryKinds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	legacy := map[string]string{
+		"a.md": "---\ntitle: A\ndepends_on: [b, r]\n---\nA.\n",
+		"b.md": "---\ntitle: B\n---\nB.\n",
+		"r.md": "---\ntitle: R\n---\nR.\n",
+	}
+	fake := &fakeSource{t: t, files: legacy}
+	importer, database := newImporterFixture(t, fake)
+	// Commit A as a build from before kinds projected it: the source row records A's commit and
+	// tree with no error, and the edges are inserted with three columns, as that build writes them.
+	var sourceID, snapshotID int64
+	if err := database.Pool.QueryRow(ctx, `
+		update architecture_sources set last_sync_at = now(), last_commit = $1, last_tree_sha = $2
+		where project_key = 'CORE' and repo = $3 returning id`,
+		commitOne, fake.treeSHA(commitOne, legacy), archRepo).Scan(&sourceID); err != nil {
+		t.Fatalf("record commit A on the source: %v", err)
+	}
+	if err := database.Pool.QueryRow(ctx, `
+		insert into architecture_snapshots (project_key, commit, files) values ('CORE', $1, '{}') returning id`,
+		commitOne).Scan(&snapshotID); err != nil {
+		t.Fatalf("record A's snapshot: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into components (project_key, id, title, prose, snapshot_id, source_id)
+		select 'CORE', id, upper(id), upper(id) || '.', $1, $2 from unnest(array['a', 'b', 'r']) id`,
+		snapshotID, sourceID); err != nil {
+		t.Fatalf("project A's components: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into component_depends (project_key, from_id, to_id) values ('CORE', 'a', 'b'), ('CORE', 'a', 'r')`); err != nil {
+		t.Fatalf("project A's edges with three columns: %v", err)
+	}
+	legacyEdges := []string{"a->b null", "a->r null"}
+
+	source, err := importer.Sync(ctx, "CORE", archRepo)
+	if err == nil || !strings.Contains(err.Error(), `a.md: depends_on edge "b" has no kind`) {
+		t.Fatalf("sync at A: err %v, want the parse's refusal of a.md's edge to b, which has no kind", err)
+	}
+	if _, blobs := fake.reads(); blobs == 0 {
+		t.Fatal("the sync at A read no note: it took the unchanged-head shortcut over edges with no kind")
+	}
+	if source.LastError == nil || source.LastCommit == nil || *source.LastCommit != commitOne {
+		t.Fatalf("source after the sync at A = %+v, want it still at %s with an error", source, commitOne)
+	}
+	for _, edge := range []string{"b", "r"} {
+		if want := `a.md: depends_on edge "` + edge + `" has no kind`; !strings.Contains(*source.LastError, want) {
+			t.Errorf("last_error after the sync at A = %q, want it to name %q", *source.LastError, want)
+		}
+	}
+	if got := componentEdges(t, database); !reflect.DeepEqual(got, legacyEdges) {
+		t.Fatalf("edges after the refused sync = %#v, want A's rows as they were, %#v", got, legacyEdges)
+	}
+
+	fake.commit, fake.files = commitTwo, map[string]string{
+		"a.md": "---\ntitle: A\ndepends_on: {b: build, r: runtime}\n---\nA.\n",
+		"b.md": legacy["b.md"],
+		"r.md": legacy["r.md"],
+	}
+	source, err = importer.Sync(ctx, "CORE", archRepo)
+	if err != nil {
+		t.Fatalf("sync at B: %v", err)
+	}
+	if source.LastError != nil || source.LastCommit == nil || *source.LastCommit != commitTwo {
+		t.Fatalf("source after the sync at B = %+v, want it at %s with no error", source, commitTwo)
+	}
+	if got, want := componentEdges(t, database), []string{"a->b build", "a->r runtime"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("edges after B = %#v\nwant %#v", got, want)
 	}
 }
 
@@ -1250,18 +1400,23 @@ func TestListEnabledNamesEveryEnabledSource(t *testing.T) {
 
 // graph_edges carries the component arms: part_of from components.parent,
 // depends_on from component_depends, both with node kind 'component' addressed
-// '<project>/<id>' — and never a row in refs.
+// '<project>/<id>' — and never a row in refs. Its dependency_kind is the kind of
+// each depends_on edge, and null on every other arm: part_of, an issue's affects,
+// and every arm of the view that holds no component edge.
 func TestGraphEdgesCarriesTheComponentArms(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	importer, database := newImporterFixture(t, &fakeSource{t: t, files: validFiles()})
+	files := validFiles()
+	files["server.md"] = "---\ntitle: Server\ndepends_on: {store: runtime}\n---\nThe server.\n"
+	importer, database := newImporterFixture(t, &fakeSource{t: t, files: files})
 	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
 		t.Fatalf("sync: %v", err)
 	}
+	attachToCore(t, database, "api")
 
 	rows, err := database.Pool.Query(ctx, `
-		select from_kind, from_id, kind, to_kind, to_id, source_seq is null
-		from graph_edges where from_kind = 'component' order by kind, from_id
+		select from_kind, from_id, kind, to_kind, to_id, source_seq is null, coalesce(dependency_kind, 'null')
+		from graph_edges where 'component' in (from_kind, to_kind) order by kind, from_id
 	`)
 	if err != nil {
 		t.Fatalf("read graph_edges: %v", err)
@@ -1269,25 +1424,34 @@ func TestGraphEdgesCarriesTheComponentArms(t *testing.T) {
 	defer rows.Close()
 	var got []string
 	for rows.Next() {
-		var fromKind, fromID, kind, toKind, toID string
+		var fromKind, fromID, kind, toKind, toID, dependencyKind string
 		var structural bool
-		if err := rows.Scan(&fromKind, &fromID, &kind, &toKind, &toID, &structural); err != nil {
+		if err := rows.Scan(&fromKind, &fromID, &kind, &toKind, &toID, &structural, &dependencyKind); err != nil {
 			t.Fatalf("scan edge: %v", err)
 		}
 		if !structural {
 			t.Errorf("%s edge carries a source_seq; component edges are projection rows", kind)
 		}
-		got = append(got, fmt.Sprintf("%s %s %s %s %s", fromKind, fromID, kind, toKind, toID))
+		got = append(got, fmt.Sprintf("%s %s %s %s %s %s", fromKind, fromID, kind, toKind, toID, dependencyKind))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate graph_edges: %v", err)
 	}
 	want := []string{
-		"component CORE/api depends_on component CORE/store",
-		"component CORE/api part_of component CORE/server",
+		"issue CORE-1 affects component CORE/api null",
+		"component CORE/api depends_on component CORE/store build",
+		"component CORE/server depends_on component CORE/store runtime",
+		"component CORE/api part_of component CORE/server null",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("component edges = %#v\nwant %#v", got, want)
+	}
+	var kindedElsewhere int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from graph_edges
+		where dependency_kind is not null and not (from_kind = 'component' and kind = 'depends_on')
+	`).Scan(&kindedElsewhere); err != nil || kindedElsewhere != 0 {
+		t.Fatalf("graph_edges rows with a dependency_kind outside the component depends_on arm = %d err %v, want 0", kindedElsewhere, err)
 	}
 
 	var refRows int
@@ -1336,11 +1500,41 @@ func componentFacts(t *testing.T, database *store.Store) map[string]componentFac
 	return facts
 }
 
+// mainComponentDigest is componentDigest as main wrote it at 5b588242, before an edge had a kind:
+// the same fields, with depends_on the ids of the edges' targets alone, sorted. A test stores it to
+// hold a database as that build's import left it.
+func mainComponentDigest(component notes.Component) string {
+	paths := component.Paths
+	if paths == nil {
+		paths = []string{}
+	}
+	dependsOn := make([]string, 0, len(component.DependsOn))
+	for _, dependency := range component.DependsOn {
+		dependsOn = append(dependsOn, dependency.ID)
+	}
+	sort.Strings(dependsOn)
+	encoded, _ := json.Marshal(struct {
+		Title     string   `json:"title"`
+		Prose     string   `json:"prose"`
+		Parent    string   `json:"parent"`
+		External  bool     `json:"external"`
+		Paths     []string `json:"paths"`
+		DependsOn []string `json:"depends_on"`
+	}{component.Title, component.Prose, component.Parent, component.External, paths, dependsOn})
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
+
 // Every import deletes the source's components and inserts them again, and component_facts still
 // records when each was made and last changed: an import that changes nothing moves no time, a
 // change to one component moves its changed_at alone, a component retired and imported again is
 // made again, and a component stored before its times were recorded (the migration's null row)
-// keeps them unrecorded through an import that leaves it unchanged and gains its digest.
+// keeps them unrecorded through an import that leaves it unchanged and gains its digest. Each
+// edge is digested with its kind: the first import of this build over digests main wrote, whose
+// edges had no kind, moves the digest and changed_at of a component with an edge once and keeps
+// both of a component with none; a change of one edge's kind alone moves its source component's
+// changed_at, not its made_at nor the target's facts; and a reordered mapping, or `{}` where
+// depends_on was absent, moves nothing.
 func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1440,6 +1634,78 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 	if afterE["web"].Digest == afterB["web"].Digest {
 		t.Fatalf("web's digest after E = %q, want a new one", afterE["web"].Digest)
 	}
+
+	// Commit F makes api, with an edge of each kind, to platform and to web; platform and web
+	// have none of their own.
+	withAPI := func(dependsOn string) map[string]string {
+		files := tree("The web, once more.\n")
+		files["api.md"] = "---\ntitle: API\ndepends_on: " + dependsOn + "\n---\nThe API.\n"
+		return files
+	}
+	typed := withAPI("{platform: build, web: runtime}")
+	importF := importAt(strings.Repeat("7", 40), typed)
+	afterF := componentFacts(t, database)
+	check("after F", map[string]componentFact{
+		"platform": afterE["platform"],
+		"web":      afterE["web"],
+		"api":      {stamp(&importF), stamp(&importF), afterF["api"].Digest},
+	})
+
+	// The digests main wrote at F, whose formula digests an edge by its target's id alone
+	// (mainComponentDigest): the database as main's import of the same notes left it, before the
+	// first import of this build. A component with no edge digests alike under both formulas.
+	set := make(map[string][]byte, len(typed))
+	for name, content := range typed {
+		set[name] = []byte(content)
+	}
+	parsed, err := notes.Parse(set)
+	if err != nil {
+		t.Fatalf("parse F's notes: %v", err)
+	}
+	for _, component := range parsed.Components {
+		mains := mainComponentDigest(component)
+		if edged := len(component.DependsOn) > 0; edged == (mains == afterF[component.ID].Digest) {
+			t.Fatalf("%s, with %d edge(s), digests %q under main's formula and %q under this build's; want them alike exactly when it has no edge",
+				component.ID, len(component.DependsOn), mains, afterF[component.ID].Digest)
+		}
+		if _, err := database.Pool.Exec(ctx,
+			`update component_facts set digest = $2 where project_key = 'CORE' and id = $1`, component.ID, mains); err != nil {
+			t.Fatalf("store main's digest of %s: %v", component.ID, err)
+		}
+	}
+	// Commit G imports the same notes, the first import of this build: api's edges gained their
+	// kinds, so its digest and changed_at move once; platform and web keep both.
+	importG := importAt(strings.Repeat("8", 40), typed)
+	if !importG.After(importF) {
+		t.Fatalf("import G at %s is not after import F at %s", importG, importF)
+	}
+	check("after G", map[string]componentFact{
+		"platform": afterE["platform"],
+		"web":      afterE["web"],
+		"api":      {stamp(&importF), stamp(&importG), afterF["api"].Digest},
+	})
+
+	// Commit H changes the kind of api's edge to web alone: api's changed_at and digest move, its
+	// made_at stays, and web, the target, keeps its facts.
+	importH := importAt(strings.Repeat("9", 40), withAPI("{platform: build, web: build}"))
+	afterH := componentFacts(t, database)
+	if afterH["api"].Digest == afterF["api"].Digest {
+		t.Fatalf("api's digest after H = %q, want a new one: only an edge's kind changed", afterH["api"].Digest)
+	}
+	check("after H", map[string]componentFact{
+		"platform": afterE["platform"],
+		"web":      afterE["web"],
+		"api":      {stamp(&importF), stamp(&importH), afterH["api"].Digest},
+	})
+
+	// Commit I writes api's mapping in another order, and commit J writes `{}` on web, whose
+	// depends_on was absent: neither moves anything.
+	reordered := withAPI("{web: build, platform: build}")
+	importAt(strings.Repeat("a", 40), reordered)
+	check("after I", afterH)
+	reordered["web.md"] = "---\ntitle: Web\nparent: platform\ndepends_on: {}\n---\nThe web, once more.\n"
+	importAt(strings.Repeat("d", 40), reordered)
+	check("after J", afterH)
 }
 
 // The sync's own deadline is an import failure like any other, and it is

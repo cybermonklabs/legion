@@ -271,7 +271,11 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		githubreads.NoteFailure(ctx, importErr)
 		return i.failed(ctx, parent, source, importErr)
 	}
-	if source.LastError == nil && source.LastCommit != nil && *source.LastCommit == commit {
+	// A source is touched without a new parse only while it holds no recorded failure and no edge
+	// with no kind: a row a build from before kinds wrote is read and parsed again, at the same
+	// commit and tree too, so it gains its kind or the source records why its notes give none.
+	current := source.LastError == nil && !source.edgesWithoutKind
+	if current && source.LastCommit != nil && *source.LastCommit == commit {
 		return i.touch(ctx, source, commit)
 	}
 	listing, importErr := i.github.Dir(ctx, token, owner, name, commit, SourceDir, notes.IsNote)
@@ -279,7 +283,7 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		githubreads.NoteFailure(ctx, importErr)
 		return i.failed(ctx, parent, source, importErr)
 	}
-	if source.LastError == nil && source.LastTreeSha != nil && *source.LastTreeSha == listing.SHA {
+	if current && source.LastTreeSha != nil && *source.LastTreeSha == listing.SHA {
 		return i.touch(ctx, source, commit)
 	}
 	files, importErr := i.github.DirFiles(ctx, token, owner, name, listing)

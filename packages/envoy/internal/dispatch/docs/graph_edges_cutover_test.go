@@ -504,11 +504,13 @@ func requireAnsweredOnceByItsOldArm(t *testing.T, what string, reading graphEdge
 	}
 }
 
-// armAnswers is every row one arm of the view answers read on its own.
+// armAnswers is every row one arm of the view answers read on its own, as the seven columns
+// graphEdgeRow compares, by name: an arm selects dependency_kind too, the view's eighth column.
 func armAnswers(t *testing.T, database *store.Store, arm movedArm) []graphEdgeRow {
 	t.Helper()
 	return scanGraphEdgeRows(t, database, fmt.Sprintf("arm %d (%s)", arm.place, arm.relation),
-		`select * from (`+arm.text+`) arm (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq)`)
+		`select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq
+		 from (`+arm.text+`) arm (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq)`)
 }
 
 // requireEveryMovedKind fails unless the fixture filled each of the four arms this change moves,
