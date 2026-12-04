@@ -112,7 +112,8 @@ It carries:
   The rules scan each record of a push as it arrives, and a refusal shows at most 40 lines and counts the rest.
   A commit of at most one parent is read from its blobs: git lists the files it changes one entry at a time, and one `git cat-file --batch` for the commit hands the guard one file at a time, so the pass holds the record in hand, one commit's object and its author, committer and message, the changed file being read (at most 32 MiB, [What the rules read](#the-deployments-private-name-rules)), the set of that file's distinct lines, and one line of the file it is compared with, held whole however long.
   A merge is read from its combined diff as git writes it, one line at a time, and one long line is held whole a few times over (a 73 MB line took 416 MiB), since a split line could hide a match that crosses the split.
-  What grows with the push is the list of its commit ids, and with a commit the entries it holds back for git's answer on a file with a zero byte, with that answer for each of their paths.
+  A tag of the push is read whole, one tag of its chain at a time, as a commit's object is.
+  What grows with the push is the list of its commit ids and the set of the ids it has read, which starts with every tag, blob and tree id the destination advertises that the clone has, and with a commit the entries it holds back for git's answer on a file with a zero byte, with that answer for each of their paths.
 
 - the shared public leak check those wrappers and that hook run, which is not in the image:
   it is published by tag from a repository the deployment names, and the image carries the pin alone (`ARG LEAK_CHECK_TAG`, exported as `ENV LEGION_LEAK_CHECK_TAG`), so moving the pin is an image build, and a deployment that names a manifest digest (below) moves its `manifest_sha256` in the same change.
@@ -7035,8 +7036,9 @@ Each is the operator's to name, so every write the guard runs over gets one of f
 
 - neither: no leak guard at all, and every write is cleared with nothing read; the daemon says so in two boot lines, one that no leak check is configured and one that no rule file is named.
 
-Before the rules read a push's commits, the guard reads the destination's branches and tags with one `git ls-remote --heads --tags` of the URL git hands the hook, run outside the clone with no git configuration but the pod's GitHub credential settings on its command line, for at most two minutes (`Guard.advertised`, `packages/daemon/internal/leakguard/held.go`).
+Before the rules read what a push adds, the guard reads the destination's branches and tags with one `git ls-remote --heads --tags` of the URL git hands the hook, run outside the clone with no git configuration but the pod's GitHub credential settings on its command line, for at most two minutes (`Guard.advertised`, `packages/daemon/internal/leakguard/held.go`).
 A commit counts as one the destination holds only where the clone has a tip the destination advertises, or the update's remote commit, that reaches it, so no remote-tracking ref of the clone counts, and a read that fails refuses the push as a setup failure, exit 2.
+A tag object, a blob or a tree counts as held only where the destination advertises its id, at a ref or as what a tag peels to, and the clone has it.
 
 For a GitHub destination with a public fork parent, each commit a parent branch tip reaches also counts as held (`Guard.readParent`, `packages/daemon/internal/leakguard/parent.go`).
 A commit a parent tag tip reaches counts as held if the clone has that tip.
