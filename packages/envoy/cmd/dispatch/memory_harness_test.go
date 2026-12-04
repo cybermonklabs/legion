@@ -73,6 +73,8 @@ type memoryHarness struct {
 	issue    string
 	// env is added to every server's environment.
 	env []string
+	// prepareWindow runs after readiness. Its cleanup runs after the window's server ends.
+	prepareWindow func(*memoryServer) (func() error, error)
 }
 
 // newMemoryHarness clones the seeded database without starting a server.
@@ -165,12 +167,13 @@ type memoryServer struct {
 	base    string
 	// output and exited are the process's (cmdtest.Process): its combined output, and closed
 	// once it has exited and released its connections.
-	output  *cmdtest.LockedBuffer
-	exited  <-chan struct{}
-	waitCtx context.Context
-	idle    int64
-	idlePID int
-	idleAt  time.Time
+	output        *cmdtest.LockedBuffer
+	exited        <-chan struct{}
+	waitCtx       context.Context
+	idle          int64
+	idlePID       int
+	idleAt        time.Time
+	prepareWindow func() error
 	// database is the harness's own handle on the database this server serves, which a measured
 	// window takes the block-index lease on (holdBlockIndexLease).
 	database *store.Store
@@ -309,6 +312,21 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 			server.godebug = value
 		}
 	}
+	if prepare := h.prepareWindow; prepare != nil {
+		var closeSetup func() error
+		server.prepareWindow = func() error {
+			var err error
+			closeSetup, err = prepare(server)
+			return err
+		}
+		t.Cleanup(func() {
+			if closeSetup != nil {
+				if err := closeSetup(); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
 	// Registered after StartThen's own cleanup, so it runs first: the server is stopped with
 	// SIGTERM as a deploy stops it, and StartThen's kill finds it gone.
 	t.Cleanup(func() { server.stop(t) })
@@ -369,6 +387,9 @@ func (p *memoryServer) awaitReady(t *testing.T, beforeIdle <-chan struct{}) erro
 	p.readyAt = time.Now()
 	p.endMu.Unlock()
 	t.Logf("memory server start: pid=%d test=%s db=%s healthz=%s idle=%dMiB gogc=%s godebug=%s", p.pid, p.testName, p.dbName, healthzDur.Round(time.Millisecond), p.idle>>20, p.gogc, p.godebug)
+	if p.prepareWindow != nil {
+		return p.prepareWindow()
+	}
 	return nil
 }
 
@@ -1228,38 +1249,69 @@ func (p *memoryServer) outputFrom(offset int) string {
 	return output[offset:]
 }
 
-// coldPeaks reads and edits a document on servers that have not loaded it (coldReads, coldEdit)
-// and fails the test where a read or the edit holds more than the bound above idle.
-func (h *memoryHarness) coldPeaks(t *testing.T, name, artifactID string, edit map[string]any) {
+// coldPeaks reads the written document while a websocket load builds the state for the four
+// reads and the edit. The load can settle a document, so only the single text read runs before it.
+func coldPeaks(t *testing.T, name, run string, writes memoryTemplate[createdIssue], rollWindow bool) {
 	t.Helper()
-	h.coldReads(t, name, artifactID)
-	if peak := h.coldEdit(t, name, artifactID, edit); peak > requestMemoryBound {
+	textDB, issue := writes.open(t)
+	artifactID := issue.PrimaryArtifactID
+	dispatchSlots.reserve(t, 3)
+	if rollWindow {
+		textDB.prepareWindow = registerWindowEarlierBuild
+	}
+	group := atOnce(t)
+	text := &memoryWindow{
+		name: "text read", harness: textDB, kill: true,
+		during: func(p *memoryServer) error { return p.tryGet("/api/v1/artifacts/" + artifactID + "/text") },
+	}
+	group.start(text)
+	afterWebsocket := memorySnapshot(t, "after websocket "+run, &writes.built, func(t *testing.T, h *memoryHarness) struct{} {
+		server := h.start(t)
+		if rollWindow {
+			other := registerOtherBuild(t, context.Background(), h.database.Pool.Config().ConnString(), earlierBuildStamp, "")
+			defer other.stop()
+		}
+		peak := server.peakAboveIdle(t, func() { server.loadOverWebsocket(t, artifactID) })
+		recordColdRead(t, name, "websocket load", peak)
+		server.stop(t)
+		return struct{}{}
+	})
+	fourDB, _ := afterWebsocket.open(t)
+	editDB, _ := afterWebsocket.open(t)
+	if rollWindow {
+		fourDB.prepareWindow = registerWindowEarlierBuild
+		editDB.prepareWindow = registerWindowEarlierBuild
+	}
+	four := &memoryWindow{
+		name: "four text reads", harness: fourDB, kill: true,
+		during: func(p *memoryServer) error { return p.tryColdTextReads(artifactID, 4) },
+	}
+	var answer response
+	edit := &memoryWindow{
+		name: "one-word edit", harness: editDB, kill: true,
+		during: func(p *memoryServer) error {
+			var err error
+			answer, err = p.tryEdit(artifactID, sentinelEdit)
+			return err
+		},
+	}
+	group.start(four, edit)
+	group.wait()
+
+	recordColdRead(t, name, text.name, text.peak)
+	recordFourColdReads(t, name, four.peak)
+	peak := edit.peak
+	t.Logf("%s: a cold one-word edit answered %d, %d MiB above idle", name, answer.status, peak>>20)
+	if answer.status != http.StatusOK {
+		t.Errorf("%s: a cold one-word edit answered %d %.300s, want 200", name, answer.status, answer.body)
+	}
+	if peak > requestMemoryBound {
 		t.Errorf("%s: a cold one-word edit held %d MiB above idle, want at most %d MiB", name, peak>>20, requestMemoryBound>>20)
 	}
 }
 
-// coldReads reads a document on servers that have not loaded it - its text and a websocket load of
-// its room, each on a fresh server, then four reads of its text at once - and fails the test where
-// one of the first two holds more than the bound above idle. Every peak is logged under name; the
-// four reads at once are logged beside the production task's 4,096 MiB.
-func (h *memoryHarness) coldReads(t *testing.T, name, artifactID string) {
-	t.Helper()
-	for _, cold := range []struct {
-		name string
-		run  func(server *memoryServer)
-	}{
-		{"text read", func(server *memoryServer) { server.get(t, "/api/v1/artifacts/"+artifactID+"/text") }},
-		{"websocket load", func(server *memoryServer) { server.loadOverWebsocket(t, artifactID) }},
-	} {
-		server := h.start(t)
-		peak := server.peakAboveIdle(t, func() { cold.run(server) })
-		server.stop(t)
-		recordColdRead(t, name, cold.name, peak)
-	}
-	server := h.start(t)
-	peak := server.peakAboveIdle(t, func() { server.coldTextReads(t, artifactID, 4) })
-	server.stop(t)
-	recordFourColdReads(t, name, peak)
+func registerWindowEarlierBuild(p *memoryServer) (func() error, error) {
+	return tryRegisterOtherBuild(p.waitCtx, p.database.Pool.Config().ConnString(), earlierBuildStamp, "")
 }
 
 func recordColdRead(t *testing.T, name, coldName string, peak int64) {
@@ -1275,15 +1327,7 @@ func recordFourColdReads(t *testing.T, name string, peak int64) {
 	t.Logf("%s: four cold text reads at once, %d MiB above idle", name, peak>>20)
 }
 
-// coldTextReads reads a document's text readers times at once, failing unless every read answers
-// 200. Its caller measures the fresh server's peak around it.
-func (p *memoryServer) coldTextReads(t *testing.T, artifactID string, readers int) {
-	t.Helper()
-	if err := p.tryColdTextReads(artifactID, readers); err != nil {
-		t.Fatal(err)
-	}
-}
-
+// tryColdTextReads sends readers text requests at once on the same cold server.
 func (p *memoryServer) tryColdTextReads(artifactID string, readers int) error {
 	failures := make([]error, readers)
 	var group sync.WaitGroup
@@ -1299,21 +1343,6 @@ func (p *memoryServer) tryColdTextReads(artifactID string, readers int) error {
 	// Every request uses the shared wait's context, so cancellation also ends its body read.
 	group.Wait()
 	return errors.Join(failures...)
-}
-
-// coldEdit sends edit, a one-word edit, to a document on a server that has not loaded it, fails the
-// test unless it is taken, and logs and returns its peak above the server's idle memory.
-func (h *memoryHarness) coldEdit(t *testing.T, name, artifactID string, edit map[string]any) int64 {
-	t.Helper()
-	server := h.start(t)
-	var answer response
-	peak := server.peakAboveIdle(t, func() { answer = server.edit(t, artifactID, edit) })
-	server.stop(t)
-	t.Logf("%s: a cold one-word edit answered %d, %d MiB above idle", name, answer.status, peak>>20)
-	if answer.status != http.StatusOK {
-		t.Errorf("%s: a cold one-word edit answered %d %.300s, want 200", name, answer.status, answer.body)
-	}
-	return peak
 }
 
 // blockAsks are the ids of the asks settlement indexes from the blocks ask-0 to ask-<count-1> of
@@ -1390,10 +1419,21 @@ func (p *memoryServer) tryEdit(artifactID string, op map[string]any) (response, 
 // text is a document's markdown, as GET .../text answers it.
 func (p *memoryServer) text(t *testing.T, artifactID string) string {
 	t.Helper()
-	answer := p.send(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", "", nil, http.Header{"X-Dispatch-User": {"alice"}})
+	text, err := p.tryText(artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return text
+}
+
+func (p *memoryServer) tryText(artifactID string) (string, error) {
+	answer, err := p.trySend(http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", "", nil, http.Header{"X-Dispatch-User": {"alice"}})
+	if err != nil {
+		return "", err
+	}
 	var text struct{ Markdown string }
 	if answer.status != http.StatusOK || json.Unmarshal(answer.body, &text) != nil {
-		t.Fatalf("read the document's text: status %d body %.300s", answer.status, answer.body)
+		return "", fmt.Errorf("read the document's text: status %d body %.300s", answer.status, answer.body)
 	}
-	return text.Markdown
+	return text.Markdown, nil
 }

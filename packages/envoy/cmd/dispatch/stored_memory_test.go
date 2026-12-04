@@ -83,9 +83,9 @@ func requireStoredCopyWeight(t *testing.T, shape admittedShape, markdown string)
 
 // The heaviest documents the element limit admits are stored, and storing one - upload and
 // settlement - and then reading it - its text, its blocks, and a websocket load of its room - each
-// hold at most the bound. Each read runs on its own clone and a server that has not loaded the
-// document. Escaped syntax is among the shapes (escapedAdmittedShapes): a stored `\)\_`, which
-// weighed four elements before an escape weighed one, held 256 MiB to read cold.
+// hold at most the bound. The three reads run together, each on its own clone and a server that
+// has not loaded the document. The escaped shapes cover cases like a stored `\)\_`, which held
+// 256 MiB to read cold before an escape weighed one element.
 //
 // go test runs serial top-level tests in file-name and source order before parallel tests resume.
 // This file sorts after memory_test.go, so the parallel rows build the copies after BlockPaths
@@ -113,18 +113,26 @@ func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound(t *testing.T) {
 
 			blocksDB, _ := stored.open(t)
 			websocketDB, _ := stored.open(t)
-			for _, read := range [...]struct {
-				name string
-				db   *memoryHarness
-				run  func(*memoryServer)
-			}{
-				{"text", textDB, func(reader *memoryServer) { reader.get(t, "/api/v1/artifacts/"+artifactID+"/text") }},
-				{"blocks", blocksDB, func(reader *memoryServer) { reader.get(t, "/api/v1/artifacts/"+artifactID+"/blocks") }},
-				{"websocket load", websocketDB, func(reader *memoryServer) { reader.loadOverWebsocket(t, artifactID) }},
-			} {
-				reader := read.db.start(t)
-				peak := reader.peakAboveIdle(t, func() { read.run(reader) })
-				reader.stop(t)
+			dispatchSlots.reserve(t, 3)
+			reads := [...]*memoryWindow{
+				{
+					name: "text", harness: textDB, kill: true,
+					during: func(p *memoryServer) error { return p.tryGet("/api/v1/artifacts/" + artifactID + "/text") },
+				},
+				{
+					name: "blocks", harness: blocksDB, kill: true,
+					during: func(p *memoryServer) error { return p.tryGet("/api/v1/artifacts/" + artifactID + "/blocks") },
+				},
+				{
+					name: "websocket load", harness: websocketDB, kill: true,
+					during: func(p *memoryServer) error { return p.tryLoadOverWebsocket(artifactID) },
+				},
+			}
+			group := atOnce(t)
+			group.start(reads[:]...)
+			group.wait()
+			for _, read := range reads {
+				peak := read.peak
 				t.Logf("%s: %s read, %d MiB above idle", shape.name, read.name, peak>>20)
 				if peak > requestMemoryBound {
 					t.Errorf("%s read of %s held %d MiB above idle, want at most %d MiB", read.name, shape.name, peak>>20, requestMemoryBound>>20)
