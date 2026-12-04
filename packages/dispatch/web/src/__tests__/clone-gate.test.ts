@@ -188,3 +188,23 @@ test("a mark in a file the scan leaves out is no mark the gate reads", () => {
   expect(out).not.toContain("gives no reason");
   expect(code).toBe(0);
 });
+
+test("a mark with no reason fails in each kind of file the scan reads", () => {
+  // jscpd's typescript format reads `.mts` and `.cts` files as well as `.ts`, and honours a mark
+  // in them, so the gate reads the marks there too.
+  for (const name of ["planted.mts", "planted.cts"]) {
+    const unmarked = repository();
+    plant(unmarked, `web/src/${name}`, ORIGINAL);
+    const scanned = gate(unmarked);
+    expect(scanned.out).toContain(`packages/dispatch/web/src/${name}:1-10`);
+    expect(scanned.code).toBe(1);
+
+    const repo = repository();
+    plant(repo, `web/src/${name}`, [`// ${START}`, ...ORIGINAL, `// ${END}`]);
+    const { code, out } = gate(repo);
+    expect(out).toContain(
+      `packages/dispatch/web/src/${name}:1: this ${START} mark gives no reason`
+    );
+    expect(code).toBe(1);
+  }
+});
