@@ -25,6 +25,9 @@ func WalkBody(stmt *pg.Node, source string, visitSQL func(string) error, visitTr
 	var language, quoted string
 	var hasBody bool
 	if fn := stmt.GetCreateFunctionStmt(); fn != nil {
+		if err := sqltree.WalkChildren(fn.ProtoReflect(), "sql_body", visitTree); err != nil {
+			return err
+		}
 		if fn.SqlBody != nil {
 			return visitTree(fn.SqlBody.ProtoReflect())
 		}

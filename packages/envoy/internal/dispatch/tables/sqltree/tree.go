@@ -2,13 +2,10 @@
 package sqltree
 
 import (
-	_ "embed"
-	"strings"
-	"sync"
-
 	pg "github.com/pganalyze/pg_query_go/v6"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"strings"
 )
 
 // RelationName omits the public schema unless the name also specifies a catalog.
@@ -57,6 +54,15 @@ func Walk(tree protoreflect.Message, visit func(protoreflect.Message) error) err
 		return err
 	}
 	return WalkChildren(tree, "", func(child protoreflect.Message) error { return Walk(child, visit) })
+}
+
+// StatementKind identifies statement messages while walking queries and expressions.
+func StatementKind(node proto.Message) string {
+	name := string(node.ProtoReflect().Descriptor().Name())
+	if name != "RawStmt" && strings.HasSuffix(name, "Stmt") {
+		return name
+	}
+	return ""
 }
 
 // WalkChildren visits only the immediate populated messages. skip is an optional
@@ -132,31 +138,8 @@ func ResolveCall(fn *pg.FuncCall, functions map[string][]string) (FunctionName, 
 			return name, writes, CallRecorded
 		}
 	}
-	if builtins()[name] {
+	if _, ok := LookupBuiltin(name); ok {
 		return name, nil, CallBuiltin
 	}
 	return name, nil, CallUnresolved
-}
-
-// The generated inventory holds schema/name pairs for PostgreSQL and extension functions.
-//
-//go:embed builtins.txt
-var builtinNames string
-
-var builtins = sync.OnceValue(func() map[FunctionName]bool { return readBuiltinNames(builtinNames) })
-
-func readBuiltinNames(text string) map[FunctionName]bool {
-	m := make(map[FunctionName]bool)
-	for line := range strings.Lines(text) {
-		line = strings.TrimSuffix(line, "\n")
-		if strings.HasPrefix(line, "#") {
-			continue
-		}
-		schema, name, ok := strings.Cut(line, "\t")
-		if ok && schema != "" && name != "" {
-			m[FunctionName{schema, name}] = true
-			m[FunctionName{Name: name}] = true
-		}
-	}
-	return m
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/catalogstore"
+	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
 )
 
 func main() {
@@ -95,7 +96,25 @@ func writeBuiltins(ctx context.Context, dsn, path string) error {
 	if len(functions) == 0 {
 		return errors.New("the catalog returned no built-in functions")
 	}
-	return os.WriteFile(path, []byte(catalogstore.FormatBuiltinFunctions(functions)), 0o644)
+	reasons := make(map[sqltree.FunctionName]string)
+	if previous, err := os.ReadFile(path); err == nil {
+		entries, err := sqltree.ParseBuiltinInventory(string(previous))
+		if err != nil {
+			return fmt.Errorf("read reasons from %s: %w", path, err)
+		}
+		for _, entry := range entries {
+			if entry.Reason != "" {
+				reasons[entry.FunctionName] = entry.Reason
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	text := catalogstore.FormatBuiltinFunctions(functions, reasons)
+	if _, err := sqltree.ParseBuiltinInventory(text); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(text), 0o644)
 }
 
 func writeRecords(ctx context.Context, dsn, recordsDir, ownersDir string, create bool) error {

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/catalogstore"
+	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -133,11 +134,13 @@ func TestEveryTriggerAndNotifyIsRecorded(t *testing.T) {
 // cannot add a function to pg_catalog, and a missing name makes the analyzer refuse the call.
 func TestTheBuiltinFunctionsMatchTheMigratedSchema(t *testing.T) {
 	const file = "sqltree/builtins.txt"
-	abs := catalogstore.BuiltinFunction{Schema: "pg_catalog", Name: "abs"}
-	sum := catalogstore.BuiltinFunction{Schema: "pg_catalog", Name: "sum"}
+	abs := catalogstore.BuiltinFunction{Schema: "pg_catalog", Name: "abs", Volatility: "i"}
+	sum := catalogstore.BuiltinFunction{Schema: "pg_catalog", Name: "sum", Volatility: "i"}
 	one := []catalogstore.BuiltinFunction{abs}
 	both := []catalogstore.BuiltinFunction{abs, sum}
 	header := catalogstore.FormatBuiltinFunctions(nil)
+	changed := abs
+	changed.Volatility = "s"
 	for _, tt := range []struct {
 		name string
 		text string
@@ -150,6 +153,8 @@ func TestTheBuiltinFunctionsMatchTheMigratedSchema(t *testing.T) {
 		{"wrong header", "# inventory\npg_catalog\tabs\n", one, "line 1"},
 		{"wrong delimiter", header + "pg_catalog abs\n", one, "line 2"},
 		{"no final newline", header + "pg_catalog\tabs", one, "line 2"},
+		{"different volatility", catalogstore.FormatBuiltinFunctions([]catalogstore.BuiltinFunction{changed}), one, "pg_catalog.abs: file volatility s, catalog volatility i"},
+		{"reason for non-volatile function", header + "pg_catalog\tabs\ti\treads a value\n", one, "only a volatile function may have a non-empty write-free reason: pg_catalog.abs"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			wantError(t, checkBuiltinFunctions(tt.text, tt.live), tt.want)
@@ -172,32 +177,20 @@ func TestTheBuiltinFunctionsMatchTheMigratedSchema(t *testing.T) {
 }
 
 func checkBuiltinFunctions(text string, live []catalogstore.BuiltinFunction) error {
-	body, ok := strings.CutPrefix(text, catalogstore.FormatBuiltinFunctions(nil))
-	if !ok {
-		return errors.New("line 1: expected the generated header")
+	rows, err := sqltree.ParseBuiltinInventory(text)
+	if err != nil {
+		return err
 	}
-	have := make(map[catalogstore.BuiltinFunction]bool)
-	var prev catalogstore.BuiltinFunction
-	n := 1
-	for line := range strings.Lines(body) {
-		n++
-		row, newline := strings.CutSuffix(line, "\n")
-		schema, name, tab := strings.Cut(row, "\t")
-		if !newline || !tab || schema == "" || name == "" ||
-			strings.ContainsRune(name, '\t') || strings.ContainsRune(row, '\r') {
-			return fmt.Errorf("line %d: expected a tab-separated schema and name followed by a newline", n)
-		}
-		fn := catalogstore.BuiltinFunction{Schema: schema, Name: name}
-		if fn.Schema < prev.Schema || (fn.Schema == prev.Schema && fn.Name <= prev.Name) {
-			return fmt.Errorf("line %d: %s.%s is not in schema and name order or is duplicated", n, schema, name)
-		}
-		have[fn] = true
-		prev = fn
+	have := make(map[sqltree.FunctionName]string, len(rows))
+	for _, row := range rows {
+		have[row.FunctionName] = row.Volatility
 	}
 	var missing []string
 	for _, fn := range live {
-		if !have[fn] {
-			missing = append(missing, fn.Schema+"."+fn.Name)
+		if volatility, ok := have[fn.NameKey()]; !ok {
+			missing = append(missing, fn.NameKey().String())
+		} else if volatility != fn.Volatility {
+			return fmt.Errorf("%s: file volatility %s, catalog volatility %s", fn.NameKey(), volatility, fn.Volatility)
 		}
 	}
 	if len(missing) > 0 {
@@ -213,18 +206,34 @@ func sameTrigger(a, b tables.Trigger) bool {
 
 func TestNoTriggerOrFunctionWritesATableItsOwnerDoesNotOwn(t *testing.T) {
 	fn := definition(1, "write_entry", "sql", `create function write_entry() returns void language sql as $$ insert into entries values (1) $$`)
+	dynamic := plantedDynamic(t)
+	dynamic.OID = 20
+	mutual := definition(2, "inner", "plpgsql", `create function inner() returns void language plpgsql as $$ begin perform outer_fn(); insert into entries values(1); end $$`)
+	oneOverload := definition(2, "overload", "sql", `create function overload(int) returns integer language sql as $$ select 1 $$`)
+	otherOverload := definition(3, "overload", "sql", `create function overload(text) returns integer language sql as $$ insert into entries values(1) returning 1 $$`)
+	helper := definition(2, "foreign_writer", "sql", `create function foreign_writer() returns integer language sql as $$ insert into entries values(1) returning 1 $$`)
 	for _, tc := range []struct {
 		name       string
 		definition catalogstore.Definition
 		owner      string
 		baseline   string
 		wantError  string
+		related    []catalogstore.Definition
+		trigger    bool
 	}{
-		{"owned write", fn, "issues", "", ""},
-		{"foreign write", fn, "posts", "", "function write_entry (posts) writes entries owned by issues"},
-		{"listed write", fn, "posts", "owner function write_entry writes=entries\n", ""},
-		{"unlisted write", fn, "posts", "owner function write_entry writes=other\n", "function write_entry (posts) writes entries owned by issues"},
-		{"dynamic execute", plantedDynamic(t), "issues", "", "unreadable body"},
+		{"owned write", fn, "issues", "", "", nil, false},
+		{"foreign write", fn, "posts", "", "function write_entry (posts) writes entries owned by issues", nil, false},
+		{"listed write", fn, "posts", "owner function write_entry writes=entries\n", "", nil, false},
+		{"unlisted write", fn, "posts", "owner function write_entry writes=other\n", "function write_entry (posts) writes entries owned by issues", nil, false},
+		{"dynamic execute", dynamic, "issues", "", "unreadable body", nil, false},
+		{"dynamic execute in called function", definition(1, "outer_fn", "plpgsql", `create function outer_fn() returns void language plpgsql as $$ begin perform planted_dynamic_execute(); end $$`), "issues", "", "unreadable body of planted_dynamic_execute: EXECUTE uses a non-constant string", []catalogstore.Definition{dynamic}, false},
+		{"dynamic execute in trigger", definition(1, "trigger_fn", "plpgsql", `create function trigger_fn() returns trigger language plpgsql as $$ begin execute new.source; return new; end $$`), "issues", "", "EXECUTE uses a non-constant string", nil, true},
+		{"mutually recursive write", definition(1, "outer_fn", "plpgsql", `create function outer_fn() returns void language plpgsql as $$ begin perform inner(); end $$`), "posts", "", "function outer_fn (posts) writes entries owned by issues", []catalogstore.Definition{mutual}, false},
+		{"unresolved overload writes", definition(1, "outer_fn", "sql", `create function outer_fn() returns integer language sql as $$ select overload(1) $$`), "posts", "", "function outer_fn (posts) writes entries owned by issues", []catalogstore.Definition{oneOverload, otherOverload}, false},
+		{"perform a foreign write", definition(1, "outer_fn", "plpgsql", `create function outer_fn() returns void language plpgsql as $$ begin perform foreign_writer(); end $$`), "posts", "", "function outer_fn (posts) writes entries owned by issues", []catalogstore.Definition{helper}, false},
+		{"insert selects a foreign write", definition(1, "outer_fn", "sql", `create function outer_fn() returns void language sql as $$ insert into owned select foreign_writer(); $$`), "posts", "", "function outer_fn (posts) writes entries owned by issues", []catalogstore.Definition{helper}, false},
+		{"volatile builtin without rule", definition(1, "outer_fn", "sql", `create function outer_fn() returns boolean language sql as $$ select pg_terminate_backend(1) $$`), "issues", "", "volatile built-in pg_catalog.pg_terminate_backend has no rule", nil, false},
+		{"write-free volatile builtin", definition(1, "outer_fn", "sql", `create function outer_fn() returns uuid language sql as $$ select gen_random_uuid() $$`), "issues", "", "", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			baseline, err := tables.ParseBaselineFile(tables.FunctionBaselineFile, strings.NewReader(tc.baseline), nil)
@@ -233,11 +242,19 @@ func TestNoTriggerOrFunctionWritesATableItsOwnerDoesNotOwn(t *testing.T) {
 			}
 			schema := catalogstore.Schema{
 				Functions: []catalogstore.Function{tc.definition.Function},
-				Effects:   catalogstore.AnalyzeFunctions([]catalogstore.Definition{tc.definition}, nil),
+				Effects:   catalogstore.AnalyzeFunctions(append([]catalogstore.Definition{tc.definition}, tc.related...), nil),
 			}
 			set := &tables.Set{
 				FunctionOwners: map[string]string{tc.definition.Name: tc.owner},
-				Records:        map[string]tables.Record{"entries": {Table: "entries", Owner: "issues"}},
+				Records: map[string]tables.Record{
+					"entries": {Table: "entries", Owner: "issues"},
+					"owned":   {Table: "owned", Owner: tc.owner},
+				},
+			}
+			if tc.trigger {
+				schema.Triggers = []catalogstore.Trigger{{Name: "planted", Table: "entries", Function: tc.definition.Name, FunctionOID: tc.definition.OID}}
+				_, err := schema.Derived("entries", set.FunctionOwners, false)
+				wantError(t, err, tc.wantError)
 			}
 			wantError(t, checkFunctionWrites(schema, set, baseline), tc.wantError)
 		})

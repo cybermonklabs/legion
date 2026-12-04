@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
 )
 
 // DB is the part of a pool or transaction the catalog reads use.
@@ -88,15 +89,21 @@ func ReadFunctions(ctx context.Context, db DB) ([]Function, error) {
 // BuiltinFunction identifies a catalog or extension function, without its
 // signature. One entry represents all overloads in that schema.
 type BuiltinFunction struct {
-	Schema string
-	Name   string
+	Schema     string
+	Name       string
+	Volatility string
+}
+
+func (fn BuiltinFunction) NameKey() sqltree.FunctionName {
+	return sqltree.FunctionName{Schema: fn.Schema, Name: fn.Name}
 }
 
 // ReadBuiltinFunctions lists the functions owned by PostgreSQL or an installed
 // extension, in schema and name order.
 func ReadBuiltinFunctions(ctx context.Context, db DB) ([]BuiltinFunction, error) {
 	rows, err := db.Query(ctx, `
-		select distinct n.nspname::text collate "C" as schema, p.proname::text collate "C" as name
+		select n.nspname::text collate "C" as schema, p.proname::text collate "C" as name,
+		       max(p.provolatile::text collate "C") as volatility
 		from pg_catalog.pg_proc p
 		join pg_catalog.pg_namespace n on n.oid = p.pronamespace
 		where n.nspname = 'pg_catalog'
@@ -106,19 +113,25 @@ func ReadBuiltinFunctions(ctx context.Context, db DB) ([]BuiltinFunction, error)
 		          and d.objsubid = 0 and d.refclassid = 'pg_catalog.pg_extension'::regclass
 		          and d.deptype = 'e'
 		   )
+		group by schema, name
 		order by schema, name`)
 	return collect[BuiltinFunction](rows, err, "built-in and extension functions")
 }
 
-// FormatBuiltinFunctions writes sqlcheck's schema-and-name inventory.
-func FormatBuiltinFunctions(functions []BuiltinFunction) string {
-	const header = "# Generated from packages/envoy: go run ./internal/dispatch/tables/cmd/tables -builtins internal/dispatch/tables/sqltree/builtins.txt -migrate -dsn <database-url>\n"
+// FormatBuiltinFunctions writes the catalog inventory and preserves the supplied reasons.
+func FormatBuiltinFunctions(functions []BuiltinFunction, reasons ...map[sqltree.FunctionName]string) string {
 	var out strings.Builder
-	out.WriteString(header)
+	out.WriteString(sqltree.BuiltinHeader)
 	for _, fn := range functions {
 		out.WriteString(fn.Schema)
 		out.WriteByte('\t')
 		out.WriteString(fn.Name)
+		out.WriteByte('\t')
+		out.WriteString(fn.Volatility)
+		if len(reasons) > 0 && reasons[0][fn.NameKey()] != "" {
+			out.WriteByte('\t')
+			out.WriteString(reasons[0][fn.NameKey()])
+		}
 		out.WriteByte('\n')
 	}
 	return out.String()

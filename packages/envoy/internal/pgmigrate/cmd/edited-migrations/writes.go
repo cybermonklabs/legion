@@ -32,12 +32,17 @@ type writeReader struct {
 	baseFunctions, headFunctions map[string]string
 	created                      map[relation]bool
 	createdFunctions             map[relation]bool
+	createdTypes                 map[relation]bool
 	history                      objectHistories
 	writableHistory              bool
 	triggers                     map[triggerKey]relation
+	observe                      func(protoreflect.ProtoMessage, error)
 }
 
 func (w *writeReader) check(rel relation, records map[string]tables.Record, creates bool) error {
+	if w.observe != nil {
+		return nil
+	}
 	if rel.name == "" {
 		return fmt.Errorf("cannot read the statement's table target")
 	}
@@ -72,6 +77,9 @@ func recordOwner(rel relation, records map[string]tables.Record) string {
 }
 
 func (w *writeReader) checkOwner(action, kind string, object relation, owner string) error {
+	if w.observe != nil {
+		return nil
+	}
 	if owner == "" || object.name == "" {
 		return fmt.Errorf("cannot attribute %s %s %q to one owner", action, kind, object)
 	}
@@ -107,6 +115,9 @@ func objectKind(kind pg.ObjectType) string {
 }
 
 func (w *writeReader) objectChange(action string, kind pg.ObjectType, object relation) error {
+	if w.observe != nil {
+		return nil
+	}
 	key := tableObjectName{kind, object}
 	before := w.history.base.tables[w.history.base.objects[key].table]
 	after := w.history.head.tables[w.history.head.objects[key].table]
@@ -147,6 +158,9 @@ func (w *writeReader) liveObject(kind pg.ObjectType, name relation) bool {
 // Without ONLY, the statement reaches each attached partition. TRUNCATE
 // also includes ordinary inherited tables; CREATE INDEX does not.
 func (w *writeReader) checkChildren(action, kind string, object, parent relation, partitionsOnly bool) error {
+	if w.observe != nil {
+		return nil
+	}
 	for i, history := range [2]*objectHistory{w.history.base, w.history.head} {
 		first, second := w.base, w.head
 		if i == 1 {
@@ -286,10 +300,26 @@ func (w *writeReader) readSQL(sql string) error {
 
 func (w *writeReader) readParsedSQL(sql string, parsed *pg.ParseResult, track bool) error {
 	for _, stmt := range parsed.Stmts {
-		if fn := stmt.Stmt.GetCreateFunctionStmt(); fn != nil {
-			if err := w.checkNode(fn); err != nil {
+		root := stmt.Stmt.ProtoReflect()
+		field := root.WhichOneof(root.Descriptor().Oneofs().Get(0))
+		if field == nil {
+			return fmt.Errorf("statement kind <empty> has no rule")
+		}
+		if node := root.Get(field).Message().Interface(); sqltree.StatementKind(node) == "" {
+			err := fmt.Errorf("statement kind %s has no rule", node.ProtoReflect().Descriptor().Name())
+			if w.observe == nil {
 				return err
 			}
+			w.observe(node, err)
+			continue
+		}
+		if fn := stmt.Stmt.GetCreateFunctionStmt(); fn != nil {
+			if err := w.visit(fn); err != nil {
+				return err
+			}
+		}
+		if do := stmt.Stmt.GetDoStmt(); do != nil && w.observe != nil {
+			w.observe(do, nil)
 		}
 		if stmt.Stmt.GetDoStmt() != nil || stmt.Stmt.GetCreateFunctionStmt() != nil {
 			end := len(sql)
@@ -297,7 +327,10 @@ func (w *writeReader) readParsedSQL(sql string, parsed *pg.ParseResult, track bo
 				end = int(stmt.StmtLocation + stmt.StmtLen)
 			}
 			if err := catalogstore.WalkBody(stmt.Stmt, sql[stmt.StmtLocation:end], w.readSQL, w.walk); err != nil {
-				return fmt.Errorf("cannot read SQL body: %w", err)
+				if w.observe == nil {
+					return fmt.Errorf("cannot read SQL body: %w", err)
+				}
+				w.observe(stmt.Stmt, err)
 			}
 			continue
 		}
@@ -314,7 +347,16 @@ func (w *writeReader) readParsedSQL(sql string, parsed *pg.ParseResult, track bo
 // Match statement targets rather than every RangeVar: a SELECT source or foreign-key
 // reference is not a write. Recurse into expressions and CTEs for nested statements.
 func (w *writeReader) walk(tree protoreflect.Message) error {
-	return sqltree.Walk(tree, func(node protoreflect.Message) error { return w.checkNode(node.Interface()) })
+	return sqltree.Walk(tree, func(node protoreflect.Message) error { return w.visit(node.Interface()) })
+}
+
+func (w *writeReader) visit(node protoreflect.ProtoMessage) error {
+	err := w.checkNode(node)
+	if w.observe != nil {
+		w.observe(node, err)
+		return nil
+	}
+	return err
 }
 
 func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
@@ -328,15 +370,68 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 		}
 	}
 	switch n := node.(type) {
+	case *pg.SelectStmt, *pg.ReturnStmt, *pg.VariableSetStmt, *pg.VariableShowStmt, *pg.NotifyStmt, *pg.LockStmt:
+		return nil
+	case *pg.InsertStmt, *pg.UpdateStmt, *pg.DeleteStmt, *pg.MergeStmt, *pg.CopyStmt:
+		return nil // WriteTargets above checks the written table; COPY TO writes none.
+	case *pg.DropOwnedStmt, *pg.ReassignOwnedStmt:
+		return fmt.Errorf("DROP OWNED and REASSIGN OWNED have no statically readable targets")
 	case *pg.CreateStmt:
-		if n.Partbound != nil { // CREATE TABLE ... PARTITION OF changes its parent too.
-			for _, parent := range n.InhRelations {
-				if err := w.write(parent.GetRangeVar()); err != nil {
-					return err
-				}
+		return w.createTable(n)
+	case *pg.CreateForeignTableStmt:
+		return w.createTable(n.BaseStmt)
+	case *pg.CreateTableAsStmt:
+		return w.check(relationOf(n.Into.GetRel()), w.head, true)
+	case *pg.CreateSchemaStmt:
+		name := n.Schemaname
+		if name == "" {
+			name = n.Authrole.GetRolename()
+		}
+		if len(n.SchemaElts) != 0 {
+			return fmt.Errorf("cannot attribute embedded statements in CREATE SCHEMA %q to one owner", name)
+		}
+		return w.platformChange("create", "schema", name)
+	case *pg.CreateExtensionStmt:
+		for _, option := range n.Options {
+			if option.GetDefElem().GetDefname() == "cascade" {
+				return fmt.Errorf("CREATE EXTENSION CASCADE has no statically readable targets")
 			}
 		}
-		return w.check(relationOf(n.Relation), w.head, true)
+		return w.platformChange("create", "extension", n.Extname)
+	case *pg.AlterExtensionStmt:
+		return w.platformChange("alter", "extension", n.Extname)
+	case *pg.CreateEventTrigStmt:
+		return w.platformChange("create", "event trigger", n.Trigname)
+	case *pg.AlterEventTrigStmt:
+		return w.platformChange("alter", "event trigger", n.Trigname)
+	case *pg.AlterDefaultPrivilegesStmt:
+		return w.platformChange("alter", "default privileges", "default privileges")
+	case *pg.CreatePublicationStmt:
+		return w.publication(n.Pubname, n.ForAllTables, n.Pubobjects)
+	case *pg.AlterPublicationStmt:
+		return w.publication(n.Pubname, n.ForAllTables, n.Pubobjects)
+	case *pg.CreateDomainStmt:
+		return w.typeChange("create", "domain", qualifiedName(n.Domainname), true)
+	case *pg.CreateEnumStmt:
+		return w.typeChange("create", "type", qualifiedName(n.TypeName), true)
+	case *pg.CreateRangeStmt:
+		return w.typeChange("create", "type", qualifiedName(n.TypeName), true)
+	case *pg.CompositeTypeStmt:
+		return w.typeChange("create", "type", relationOf(n.Typevar), true)
+	case *pg.DefineStmt:
+		if n.Kind == pg.ObjectType_OBJECT_TYPE {
+			return w.typeChange("create", "type", qualifiedName(n.Defnames), true)
+		}
+		return noObjectRule("define", n.Kind)
+	case *pg.AlterTypeStmt:
+		return w.typeChange("alter", "type", qualifiedName(n.TypeName), false)
+	case *pg.AlterEnumStmt:
+		return w.typeChange("alter", "type", qualifiedName(n.TypeName), false)
+	case *pg.AlterDomainStmt:
+		if n.Behavior == pg.DropBehavior_DROP_CASCADE {
+			return fmt.Errorf("ALTER DOMAIN CASCADE has no statically readable targets")
+		}
+		return w.typeChange("alter", "domain", qualifiedName(n.TypeName), false)
 	case *pg.IntoClause:
 		return w.check(relationOf(n.Rel), w.head, true)
 	case *pg.ViewStmt:
@@ -352,36 +447,7 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 			}
 		}
 	case *pg.AlterTableStmt:
-		if n.Objtype == indexObject {
-			if err := w.objectChange("alter", indexObject, relationOf(n.Relation)); err != nil {
-				return err
-			}
-		} else if n.Objtype != pg.ObjectType_OBJECT_TYPE {
-			for _, cmd := range n.Cmds {
-				switch cmd.GetAlterTableCmd().GetSubtype() {
-				case pg.AlterTableType_AT_EnableRowSecurity, pg.AlterTableType_AT_DisableRowSecurity,
-					pg.AlterTableType_AT_ForceRowSecurity, pg.AlterTableType_AT_NoForceRowSecurity:
-					table := relationOf(n.Relation)
-					if err := w.tableChange("alter row-level security on", "table", table, table); err != nil {
-						return err
-					}
-				}
-			}
-			if err := w.write(n.Relation); err != nil {
-				return err
-			}
-		}
-		for _, cmd := range n.Cmds {
-			if part := cmd.GetAlterTableCmd().GetDef().GetPartitionCmd(); part != nil {
-				if n.Objtype == indexObject {
-					if err := w.objectChange("attach partition to", indexObject, relationOf(part.Name)); err != nil {
-						return err
-					}
-				} else if err := w.write(part.Name); err != nil {
-					return err
-				}
-			}
-		}
+		return w.alterTable(n)
 	case *pg.IndexStmt:
 		table := relationOf(n.Relation)
 		index := inSchema(table, n.Idxname)
@@ -392,7 +458,7 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 		if err := w.tableChange(action, kind, target, table); err != nil {
 			return err
 		}
-		if n.IfNotExists && w.liveObject(indexObject, index) {
+		if w.observe == nil && n.IfNotExists && w.liveObject(indexObject, index) {
 			if err := w.objectChange(action, indexObject, index); err != nil {
 				return err
 			}
@@ -402,7 +468,7 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 		}
 	case *pg.CreateSeqStmt:
 		name := relationOf(n.Sequence)
-		if w.liveObject(sequenceObject, name) {
+		if w.observe == nil && w.liveObject(sequenceObject, name) {
 			if err := w.objectChange("create", sequenceObject, name); err != nil {
 				return err
 			}
@@ -484,6 +550,16 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 		if n.RenameType == indexObject || n.RenameType == sequenceObject {
 			return w.objectChange("rename", n.RenameType, relationOf(n.Relation))
 		}
+		if n.RenameType == pg.ObjectType_OBJECT_SCHEMA {
+			return w.platformChange("rename", "schema", n.Subname)
+		}
+		if typeObject(n.RenameType) {
+			from := nameTarget(n.Object)
+			return w.moveType("rename", n.RenameType, from, inSchema(from, n.Newname))
+		}
+		if n.RelationType == pg.ObjectType_OBJECT_TYPE {
+			return w.typeChange("rename attribute of", "type", relationOf(n.Relation), false)
+		}
 		if functionObject(n.RenameType) {
 			return w.namedChange("rename", n.RenameType, n.Object)
 		}
@@ -501,7 +577,14 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 			}
 			return w.write(n.Relation)
 		}
+		return w.namedChange("rename", n.RenameType, n.Object)
 	case *pg.AlterObjectSchemaStmt:
+		if typeObject(n.ObjectType) {
+			from := nameTarget(n.Object)
+			to := from
+			to.schema = n.Newschema
+			return w.moveType("set schema of", n.ObjectType, from, to)
+		}
 		if tableObject(n.ObjectType) {
 			rel := relationOf(n.Relation)
 			if err := w.check(rel, w.base, false); err != nil {
@@ -516,8 +599,14 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 	case *pg.AlterObjectDependsStmt:
 		return w.alterObject("alter extension dependency of", n.ObjectType, n.Relation, n.Object)
 	case *pg.AlterExtensionContentsStmt:
+		if err := w.platformChange("alter", "extension", n.Extname); err != nil {
+			return err
+		}
 		return w.namedChange("alter extension membership of", n.Objtype, n.Object)
 	case *pg.DropStmt:
+		if n.Behavior == pg.DropBehavior_DROP_CASCADE {
+			return fmt.Errorf("DROP %s CASCADE has no statically readable targets", n.RemoveType)
+		}
 		for _, target := range n.Objects {
 			var err error
 			switch {
@@ -541,7 +630,11 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 	case *pg.FuncCall:
 		return w.call(n)
 	case *pg.ExecuteStmt, *pg.CallStmt, *pg.DoStmt:
-		return fmt.Errorf("cannot read the body executed by %T", n)
+		return fmt.Errorf("cannot read the body executed by %s", sqltree.StatementKind(node))
+	default:
+		if kind := sqltree.StatementKind(node); kind != "" {
+			return fmt.Errorf("statement kind %s has no rule", kind)
+		}
 	}
 	return nil
 }
@@ -574,8 +667,12 @@ func (w *writeReader) namedChange(action string, kind pg.ObjectType, target *pg.
 	case tableMember(kind):
 		table := objectRelation(target, true)
 		return w.tableChange(action, "table", table, table)
+	case typeObject(kind):
+		return w.typeChange(action, typeName(kind), nameTarget(target), false)
+	case platformObject(kind):
+		return w.platformChange(action, platformKind(kind), nameTarget(target).name)
 	}
-	return nil
+	return noObjectRule(action, kind)
 }
 
 func (w *writeReader) functionChange(action string, target *pg.ObjectWithArgs) error {
@@ -585,16 +682,9 @@ func (w *writeReader) functionChange(action string, target *pg.ObjectWithArgs) e
 
 func (w *writeReader) grant(n *pg.GrantStmt) error {
 	if n.Targtype == pg.GrantTargetType_ACL_TARGET_DEFAULTS {
-		action := "GRANT"
-		if !n.IsGrant {
-			action = "REVOKE"
-		}
-		return fmt.Errorf("cannot attribute ALTER DEFAULT PRIVILEGES ... %s to one owner", action)
+		return w.platformChange("alter", "default privileges", "default privileges")
 	}
 	kind := n.Objtype
-	if !tableObject(kind) && kind != sequenceObject && !functionObject(kind) {
-		return nil
-	}
 	action := "grant on"
 	if !n.IsGrant {
 		action = "revoke on"
@@ -616,13 +706,8 @@ func (w *writeReader) grant(n *pg.GrantStmt) error {
 
 func (w *writeReader) call(fn *pg.FuncCall) error {
 	name, writes, kind := sqltree.ResolveCall(fn, w.functions)
-	if name.Schema == "" || name.Schema == "pg_catalog" {
-		switch name.Name {
-		case "setval", "nextval":
-			return w.changeRelationArgument(name.Name, sequenceObject, fn)
-		case "gin_clean_pending_list":
-			return w.changeRelationArgument(name.Name, indexObject, fn)
-		}
+	if objectKind := sqltree.ObjectCall(name); objectKind != pg.ObjectType_OBJECT_TYPE_UNDEFINED {
+		return w.changeRelationArgument(name.Name, objectKind, fn)
 	}
 	switch kind {
 	case sqltree.CallUnreadable:
@@ -635,26 +720,17 @@ func (w *writeReader) call(fn *pg.FuncCall) error {
 				return err
 			}
 		}
+	case sqltree.CallBuiltin:
+		builtin, _ := sqltree.LookupBuiltin(name)
+		_, err := sqltree.BuiltinCallRule(builtin)
+		return err
 	}
 	return nil
 }
 
 func (w *writeReader) changeRelationArgument(action string, kind pg.ObjectType, fn *pg.FuncCall) error {
-	if len(fn.Args) > 0 {
-		arg := fn.Args[0]
-		if cast := arg.GetTypeCast(); cast != nil {
-			arg = cast.Arg
-		}
-		if value := arg.GetAConst().GetSval(); value != nil {
-			// A sequence target uses the same qualified-name grammar as an index.
-			parsed, err := pgquery.Parse("ALTER SEQUENCE " + value.Sval + " RESTART")
-			if err == nil && len(parsed.Stmts) == 1 {
-				seq := parsed.Stmts[0].Stmt.GetAlterSeqStmt()
-				if seq != nil && len(seq.Options) == 1 && seq.Options[0].GetDefElem().GetDefname() == "restart" {
-					return w.objectChange(action+" on", kind, relationOf(seq.Sequence))
-				}
-			}
-		}
+	if target := sqltree.RelationArgument(fn); target != nil {
+		return w.objectChange(action+" on", kind, relationOf(target))
 	}
 	return fmt.Errorf("cannot attribute %s %s argument to one owner", action, objectKind(kind))
 }
