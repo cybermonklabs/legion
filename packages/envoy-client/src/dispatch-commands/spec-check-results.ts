@@ -2,8 +2,9 @@
 //
 // The project form of `dispatch result` and `dispatch results` (`--project`): a CI job's record of
 // its result of a check of the project's spec files (`specCheckResultCommand`), and the read of
-// the results CI jobs stored for those checks (`specCheckResultsCommand`). issues.ts runs both
-// (`resultCommand`, `resultsCommand`), and job-result.ts runs a job's record.
+// the results CI jobs and Dispatch's own reads of CI-results runs stored for those checks
+// (`specCheckResultsCommand`). issues.ts runs both (`resultCommand`, `resultsCommand`), and
+// job-result.ts runs a job's record.
 
 import type { SpecCheckResult, SpecCheckRunRead } from "@legion/contracts";
 import type { DispatchClient } from "../dispatch-http";
@@ -103,11 +104,11 @@ function specCheckRunReadsOutput(
   );
 }
 
-/** `dispatch results --project`: every result CI jobs stored for checks of the project's spec
- *  files at one commit, one line each, newest first as Dispatch serves them, or the stored
- *  results array as JSON with `json`; with `reads`, each read Dispatch recorded of the project's
- *  CI-results runs at that commit instead, or their `run_reads` array as JSON with `json`. Each
- *  prints by the rule of a runner's log (runner-log.ts). */
+/** `dispatch results --project`: every result CI jobs and Dispatch's own reads of CI-results runs
+ *  stored for checks of the project's spec files at one commit, one line each, newest first as
+ *  Dispatch serves them, or the stored results array as JSON with `json`; with `reads`, each read
+ *  Dispatch recorded of the project's CI-results runs at that commit instead, or their `run_reads`
+ *  array as JSON with `json`. Each prints by the rule of a runner's log (runner-log.ts). */
 export async function specCheckResultsCommand(
   client: DispatchClient,
   args: Record<string, unknown>

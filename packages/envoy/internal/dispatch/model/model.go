@@ -2043,15 +2043,17 @@ type CheckResultRetracted struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// SpecCheckResultKindRun is the kind of every result a CI job writes for a check of the spec
-// files: one run of the check's test (SpecCheckResult.Kind).
+// SpecCheckResultKindRun is the kind of every result of a check of the spec files, whether a CI
+// job wrote it with its results token or Dispatch's own read of a CI-results run wrote it: one run
+// of the check's test (SpecCheckResult.Kind).
 const SpecCheckResultKindRun = "run"
 
-// SpecCheckResult is one result a CI job wrote for a check of the spec files at the commit it
-// tested (POST /api/v1/projects/{key}/results): Dispatch's id and record number for it, its kind,
-// and the in-toto statement of the run. Seq orders the results as Dispatch recorded them, and
-// the read orders by it. Nothing updates a stored result: another run, attempt or leg is another
-// one.
+// SpecCheckResult is one result of a check of the spec files at the commit a CI run tested, which
+// a CI job wrote with its results token (POST /api/v1/projects/{key}/results) or Dispatch's own
+// read of a CI-results run wrote (SpecCheckRecorder names which): Dispatch's id and record number
+// for it, its kind, and the in-toto statement of the run. Seq orders the results as Dispatch
+// recorded them, and the read orders by it. Nothing updates a stored result: another run, attempt
+// or leg is another one.
 type SpecCheckResult struct {
 	ID          string               `json:"id"`
 	Seq         int64                `json:"seq"`

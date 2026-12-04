@@ -1068,9 +1068,9 @@ function resultProblem(value: unknown): string | undefined {
 
 const RESULTS_OWNER_RULE =
   "Exactly one of issue and project is required. With issue, the read prints the checks of the " +
-  "issue's Verification document. With project, it prints the results that CI jobs stored for " +
-  "checks of the spec files at commit, or with reads the reads Dispatch recorded of the " +
-  "project's CI-results runs at commit.";
+  "issue's Verification document. With project, it prints the results that CI jobs and " +
+  "Dispatch's own reads of CI-results runs stored for checks of the spec files at commit, or " +
+  "with reads the reads Dispatch recorded of the project's CI-results runs at commit.";
 
 /** The refusal of the first rule a `dispatch_results` call breaks, or undefined when it keeps
  *  them: one owner, and each form's own arguments alone. */
@@ -2701,8 +2701,9 @@ export const dispatchToolSpecs = [
       "A push that moves a pull request's head leaves a result at the commit before it, with " +
       "no write of anyone's: record the check again at the new head. A check CI proves is read " +
       "again at the new head by itself. " +
-      "With project and commit, the read prints each result that CI jobs stored for checks of " +
-      "the project's spec files at that commit, newest first in Dispatch's record order, one " +
+      "With project and commit, the read prints each result that CI jobs and Dispatch's own " +
+      "reads of CI-results runs stored for checks of the project's spec files at that commit, " +
+      "newest first in Dispatch's record order, one " +
       "line each: its record number, the check, the verdict, the job, the leg of the matrix, " +
       "the run and its attempt, and the commit. check limits the read to one check, and json " +
       "prints the stored results array as JSON. With reads, it prints instead each read that " +
@@ -2718,7 +2719,7 @@ export const dispatchToolSpecs = [
       project: z
         .string()
         .describe(
-          "A project key such as ACME. With commit, the read prints the results that CI jobs stored for checks of the project's spec files, or with reads the reads Dispatch recorded of the project's CI-results runs."
+          "A project key such as ACME. With commit, the read prints the results that CI jobs and Dispatch's own reads of CI-results runs stored for checks of the project's spec files, or with reads the reads Dispatch recorded of the project's CI-results runs."
         )
         .optional(),
       commit: z
@@ -2753,7 +2754,7 @@ export const dispatchToolSpecs = [
         .optional(),
       as_of: asOfArgument(
         z,
-        "It reads the checks and results that Dispatch recorded by that time. It reads nothing from GitHub, so it leaves out what each check is compared with and where each commit stands. Name no --at with it. It goes with issue alone: Dispatch keeps no history of the results CI jobs stored for the spec files."
+        "It reads the checks and results that Dispatch recorded by that time. It reads nothing from GitHub, so it leaves out what each check is compared with and where each commit stands. Name no --at with it. It goes with issue alone: Dispatch keeps no history of the results that CI jobs and its own reads of CI-results runs stored for the spec files."
       ),
       json: z
         .boolean()

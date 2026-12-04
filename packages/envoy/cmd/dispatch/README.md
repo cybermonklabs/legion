@@ -6868,8 +6868,15 @@ Each item below names a path with its method and identity, then its purpose.
 
   - Dispatch's own read of a completed CI-results run, with its own GitHub App and no request (CI reconcile, above): the recorder is the `session` `dispatch:ci-results-read` (`specresults.ReadSession`), the `principal` of the run's workflow in the broker's spelling, the one a results token of that workflow proves, and `read`, the run's `repository` (`owner/name`, lower case), its `run_id` and the `attempt` read, which no result a token wrote carries.
 
-  `GET ?commit=<sha>[&check=<id>]` lists the results of both writers alike, newest first by `seq`, and a results token is refused it.
-  The read records each attempt of a run once in `spec_check_run_reads` (migration `20261201131239`, Database migrations, above): `recorded`, with every result of the run written in the same transaction, or `refused`, with the first of its conditions the run fails, as a code and words that name what GitHub showed, and no result; a second read of the same run and attempt writes nothing.
+  `GET ?commit=<sha>[&check=<id>]` reads what Dispatch holds of the checks of the project's spec files at one commit, `commit` 40 lowercase hex characters (`400 INVALID_QUERY` otherwise): `{results, run_reads}`.
+  `results` is every result of both writers alike for those checks at the commit, of `check` alone when it is given, each `{id, seq, kind, attestation}`, newest first by `seq`, Dispatch's record order.
+  `run_reads` is every read Dispatch recorded of an attempt of a CI-results run of the project at the commit (`spec_check_run_reads`, `specresults.ReadsAt`), whatever `check` says, so a live driver or an operator reads why Dispatch refused a run without the logs or the database.
+  Each is `{repository, run_id, attempt, workflow_path, event, outcome, reason_code, reason, results, read_at}`: the run's repository in lower case, its id as a string and the attempt read, spelled as a result's `recorder.read` spells them; the path of the run's workflow file and its event as GitHub names them; `outcome`, `recorded` (the read wrote the run's results, `results` counting them) or `refused` (the run failed a condition of the read, which wrote none, and `results` is `0`); `reason_code` and `reason`, a refusal's code and words, each `""` on a recorded read; and `read_at`, when Dispatch recorded the read, RFC 3339 in UTC.
+  They come newest first by `read_at`, then the higher `run_id`, then the higher `attempt`, and `run_reads` is `[]` where Dispatch recorded no read.
+  Both lists are read at one snapshot, so a recorded read's `results` count and the results beside it are of one moment.
+  A client that reads `results` alone reads the answer it read before `run_reads`; `dispatch results --project` prints `results` as before, and with `--reads` prints `run_reads` instead (the `run_reads` array with `--json`).
+  A results token is refused the `GET` (`403 RESULTS_ONLY_TOKEN`).
+  Dispatch's own read of a CI-results run records each attempt of a run once in `spec_check_run_reads` (migration `20261201131239`, Database migrations, above): `recorded`, with every result of the run written in the same transaction, or `refused`, with the first of its conditions the run fails, as a code and words that name what GitHub showed, and no result; a second read of the same run and attempt writes nothing.
   It reads a run's latest attempt alone, since GitHub's record of a run, its status and its artifacts are the latest attempt's, and holds the attempt to its conditions in one order (`delivery.CIResults.Read` gives it).
   A failure that is no fact of the run, such as GitHub answering anything but 200 for the run, its jobs or its artifacts, a file the App cannot read, a download GitHub refuses, a timeout or Postgres not answering, writes nothing and leaves the run to a later read.
   No route answers the read's codes, and each is declared in `apicode` beside the results route's own, at the status that route answers a refusal of its kind with:
@@ -7188,17 +7195,6 @@ Each item below names a path with its method and identity, then its purpose.
   The two forms do not answer alike: POST is the check an agent runs to ask a question, so it also answers `other_projects`, at most two answered question asks of other projects, and GET answers none of them, because its caller is the dashboard's new-issue dialog ([Search](#search)).
   `400 INVALID_PROJECT` for a key that is not a project key, `404 PROJECT_NOT_FOUND` for an unknown one.
   Both forms' `/api/v2` successor is a `POST`, `POST /api/v2/projects/{key}/related-searches`, which takes the fields in its JSON body, so the `Link` a `GET` answer carries names a route that a `GET` does not reach.
-
-- `/api/v1/projects/{key}/results?commit=&check=` (GET; cookie, trusted header, or bearer)
-
-  Read what Dispatch holds of the checks of the project's spec files at one commit, `commit` 40 lowercase hex characters (`400 INVALID_QUERY` otherwise): `{results, run_reads}`.
-  `results` is every result CI jobs wrote for those checks at the commit, of `check` alone when it is given, each `{id, seq, kind, attestation}`, newest first by `seq`, Dispatch's record order.
-  `run_reads` is every read Dispatch recorded of an attempt of a CI-results run of the project at the commit (`spec_check_run_reads`, `specresults.ReadsAt`), whatever `check` says, so a live driver or an operator reads why Dispatch refused a run without the logs or the database.
-  Each is `{repository, run_id, attempt, workflow_path, event, outcome, reason_code, reason, results, read_at}`: the run's repository in lower case, its id as a string and the attempt read, spelled as a result's `recorder.read` spells them; the path of the run's workflow file and its event as GitHub names them; `outcome`, `recorded` (the read wrote the run's results, `results` counting them) or `refused` (the run failed a condition of the read, which wrote none, and `results` is `0`); `reason_code` and `reason`, a refusal's code and words, each `""` on a recorded read; and `read_at`, when Dispatch recorded the read, RFC 3339 in UTC.
-  They come newest first by `read_at`, then the higher `run_id`, then the higher `attempt`, and `run_reads` is `[]` where Dispatch recorded no read.
-  Both lists are read at one snapshot, so a recorded read's `results` count and the results beside it are of one moment.
-  A client that reads `results` alone reads the answer it read before `run_reads`; `dispatch results --project` prints `results` as before, and with `--reads` prints `run_reads` instead (the `run_reads` array with `--json`).
-  A results token is refused the route (`403 RESULTS_ONLY_TOKEN`).
 
 - `/api/v1/related-checks?project=&source_kind=&from=&to=` (GET; cookie, trusted header, or bearer)
 
