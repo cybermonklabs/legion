@@ -130,10 +130,12 @@ as_go="" tracer="" trace_parent="" tracer_scratch="" trace_stderr="" trace_fail=
 # the tracer's scratch. Idempotent.
 stop_tracer() {
   if [ -n "$tracer" ]; then
-    if kill -0 "$tracer" 2>/dev/null; then
-      sudo kill -INT "$tracer" 2>/dev/null || true
-      wait "$tracer" 2>/dev/null || true
-    fi
+    # Signal as root: the tracer runs under sudo, so a plain kill from this user cannot reach it,
+    # and kill -0 on it can return EPERM on a live process (see start_tracer), so gating the kill on
+    # kill -0 would skip it and leave bpftrace running. sudo kill of a tracer already gone is a
+    # harmless no-op.
+    sudo kill -INT "$tracer" 2>/dev/null || true
+    wait "$tracer" 2>/dev/null || true
     if [ -n "$trace_stderr" ] && grep -qiE 'lost [0-9]+ events|total lost event count' "$trace_stderr" 2>/dev/null; then
       echo "::error::go-test.sh: the tracer (bpftrace) lost events, so a read may have gone unseen; the run fails closed ($(grep -iE 'lost' "$trace_stderr" | tr '\n' ' '))" >&2
       trace_fail=1
@@ -196,10 +198,19 @@ start_tracer() {
   rootdev=$(( (rootmajor << 20) | rootminor ))
   sudo "$(type -P bpftrace)" -B line "$here/go-test-trace.bt" "$trace_marker" "$trace_endmarker" "$root/" "$rootino" "$rootdev" >"$trace_stream" 2>"$trace_stderr" &
   tracer=$!
-  local i=0
+  local i=0 state rc
   until grep -q 'go-test-trace.bt: ready' "$trace_stream" 2>/dev/null; do
-    if ! kill -0 "$tracer" 2>/dev/null; then
-      echo "::error::go-test.sh: the tracer (bpftrace) exited before it was ready: $(tr '\n' ' ' <"$trace_stderr")" >&2
+    # The tracer's liveness, read from /proc rather than with kill -0. $tracer is the backgrounded
+    # sudo, which runs bpftrace as root; once it has switched its real uid a kill -0 from this user
+    # returns EPERM on it while it is alive, which reads as an exit and, under the load of several
+    # tracers starting at once, failed a tracer that was only slow to print its ready line. A
+    # process still running or sleeping is alive; one gone from /proc, or a zombie (exited, this
+    # shell its parent, not yet reaped), is the real exit, whose status wait then records.
+    state=$(cat "/proc/$tracer/stat" 2>/dev/null || true)
+    state=${state#*) }
+    if [ -z "$state" ] || [ "${state%% *}" = Z ]; then
+      rc=0; wait "$tracer" 2>/dev/null || rc=$?
+      echo "::error::go-test.sh: the tracer (bpftrace) exited ($rc) before it was ready: $(tr '\n' ' ' <"$trace_stderr")" >&2
       tracer=""
       return 1
     fi
