@@ -740,12 +740,11 @@ check "names release-envoy-listener.yaml buildx imagetools inspect" \
 echo "case: the real tree at the parent fails check"
 run_tool "$parent_root" check
 check "check exits 1 at c49a397a" "$(is "$status" 1)"
-check "names Pull test container images of ci-job-envoy-go.yaml#envoy-go-legs" \
-  "$(has_text "$out" ".github/workflows/ci-job-envoy-go.yaml#envoy-go-legs")"
-check "names Pull test container images of ci-job-envoy-go.yaml#envoy-go-alone" \
-  "$(has_text "$out" ".github/workflows/ci-job-envoy-go.yaml#envoy-go-alone")"
-check "names Pull test container images of ci-job-envoy-go.yaml#envoy-go-natslive" \
-  "$(has_text "$out" ".github/workflows/ci-job-envoy-go.yaml#envoy-go-natslive")"
+envoy_go=".github/workflows/ci-job-envoy-go.yaml"
+for job in envoy-go-legs envoy-go-alone envoy-go-natslive; do
+  check "names Pull test container images of job $job in the envoy-go file" \
+    "$(has_text "$out" "$envoy_go#$job")"
+done
 check "names Pull test container images display name" \
   "$(has_text "$out" "(Pull test container images)")"
 
