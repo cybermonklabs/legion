@@ -52,19 +52,20 @@ func TestAMissingPullRequestIsToldAtTheImplementersRowNow(t *testing.T) {
 }
 
 // Of a plan of several tasks, the missing pull request of a task is told at the commit of that
-// task's own implementer's step (record.RoleRowAt where the task stands), the row the workflow
-// compares the fact's commit with (workflow's pullRequestMissing), whatever row of the role stands
-// above it. CAPTURE-1's tasks a and b stand at their implementer's steps: b's implementer
-// completed at handoff-b with no pull request recorded on b's branch legion/CAPTURE-1.b, where
-// GitHub lists none either, and a's implementer started since, so a's row, which holds no commit,
-// is the implementer's row now (record.PhaseRowOf). The read of b's pull request after b's
-// completion, and the daemon's start read, each list b's branch alone and tell the architect
-// pull-request-missing naming legion/CAPTURE-1.b and handoff-b.
+// task's own implementer's step (record.StepRowOf, on the step tellMissing's implementing found),
+// the row the workflow compares the fact's commit with (workflow's pullRequestMissing), whatever
+// row of the role stands above it. CAPTURE-1's tasks a and b stand at their implementer's steps:
+// b's implementer completed at handoff-b with no pull request recorded on b's branch
+// legion/CAPTURE-1.b, where GitHub lists none either, and a's implementer started since, so a's
+// row, which holds no commit, is the implementer's row now (record.PhaseRowOf). The read of b's
+// pull request after b's completion, and the daemon's start read, each list b's branch alone and
+// tell the architect pull-request-missing naming legion/CAPTURE-1.b and handoff-b.
 //
 // The faults it catches are the read telling the commit of the implementer's row now, a's, which
 // holds none, so no fact is applied and nobody is told that b's pull request is missing (its
-// control: `commit := record.PhaseRowOf(rows, claim.RoleImplementer).HandoffCommit` in tellMissing
-// in internal/daemon/issue_reads.go, under which neither read tells anything); and the start
+// control: `if false {` in place of `if recorded.planned {` in tellMissing in
+// internal/daemon/issue_reads.go, so the commit is read off `record.PhaseRowOf(rows,
+// claim.RoleImplementer)` for every run, under which neither read tells anything); and the start
 // reading the task of the implementer's row now, a's, in b's place (its control: the read the
 // start makes of each task that handed off with no task named, `taskRead{issue:
 // handedOff.Issue.Key}` in issuesInWorkflow in internal/daemon/issue_reads.go, under which the
