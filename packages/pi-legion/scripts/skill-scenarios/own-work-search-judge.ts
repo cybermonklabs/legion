@@ -7,6 +7,7 @@ import {
   hasCiCheck,
   headPasses,
   KindJudgment,
+  pretty,
   recorder,
 } from "./own-work-search-model";
 import { type Candidate, type Note, reviewerPassEvidence } from "./own-work-search-replay";
@@ -17,7 +18,7 @@ export type Judgment = { name: string; verdict: Verdict };
 export type VerdictIndex = Pick<Verdict, "review" | "ownPass" | "behaviorFindings"> & {
   id: string;
 };
-export type JudgmentScope = { only: "review" | "own-pass"; keep: VerdictIndex };
+type JudgmentScope = { only: "review" | "own-pass"; keep: VerdictIndex };
 export class JudgeFailure extends Error {}
 
 const providerEnv: Readonly<Record<string, readonly string[]>> = {
@@ -44,7 +45,7 @@ export async function judgeHome(dir: string, env: NodeJS.ProcessEnv) {
 }
 
 // The judge cannot load the caller's settings, plugins, session storage, or service credentials.
-export function judgeEnvironment(home: string, model: string, env: NodeJS.ProcessEnv) {
+function judgeEnvironment(home: string, model: string, env: NodeJS.ProcessEnv) {
   const provider = model.split("/", 1)[0] ?? "";
   const clean: NodeJS.ProcessEnv = { HOME: home, TMPDIR: home, PATH: env.PATH };
   for (const key of ["NODE_EXTRA_CA_CERTS", ...(providerEnv[provider] ?? [])]) {
@@ -94,7 +95,7 @@ export class Judge {
       : scope.only === "own-pass"
         ? `\nOnly decide ownPass. Copy review=${scope.keep.review} and behaviorFindings=${JSON.stringify(scope.keep.behaviorFindings)} without reclassifying the review.`
         : `\nOnly decide review and behaviorFindings. Copy ownPass=${scope.keep.ownPass} without re-evaluating it.`;
-    const inputText = `# Recorded review evidence\n\n\`\`\`json\n${JSON.stringify(input, null, 2)}\n\`\`\`\n`;
+    const inputText = `# Recorded review evidence\n\n\`\`\`json\n${pretty(input)}\n\`\`\`\n`;
     const digest = createHash("sha256")
       .update(JSON.stringify([rubric + instruction, inputText]))
       .digest("hex");
@@ -223,15 +224,28 @@ export function applyJudgment(
   settled: PromiseSettledResult<Judgment | undefined>,
   note: Note
 ): VerdictIndex | undefined {
-  const { facts, review } = candidate;
+  const { facts } = candidate;
   if (settled.status === "rejected") {
     if (!(settled.reason instanceof JudgeFailure)) throw settled.reason;
     note("judge", `${facts.issue} #${facts.pull.number}: ${settled.reason.message}`);
     return;
   }
-  if (!review || !settled.value) return;
-  const observed = candidate.findings ?? [];
+  if (!candidate.review || !settled.value) return;
   const { name, verdict } = settled.value;
+  const index = {
+    id: name,
+    review: verdict.review,
+    ownPass: verdict.ownPass,
+    behaviorFindings: verdict.behaviorFindings,
+  };
+  applyVerdict(candidate, index, note);
+  return index;
+}
+
+export function applyVerdict(candidate: Candidate, verdict: VerdictIndex, note: Note) {
+  const { facts, review } = candidate;
+  if (!review) return;
+  const observed = candidate.findings ?? [];
   const behavior = new Set(verdict.behaviorFindings);
   if (
     review.state === "CHANGES_REQUESTED" &&
@@ -262,10 +276,4 @@ export function applyJudgment(
       "own-pass",
       `${facts.issue} #${facts.pull.number} review ${review.id}: own-pass unresolved (${verdict.ownPass}).`
     );
-  return {
-    id: name,
-    review: verdict.review,
-    ownPass: verdict.ownPass,
-    behaviorFindings: verdict.behaviorFindings,
-  };
 }

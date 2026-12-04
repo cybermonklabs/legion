@@ -3,6 +3,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { recordedSuggestionPatch } from "./own-work-review-variants";
 import { SearchIndex } from "./own-work-search-index";
 import {
@@ -43,6 +44,7 @@ import {
   testerTurn,
   transcriptTurns,
 } from "./own-work-search-sources";
+import { rowLimit, SCRIPT_RUN } from "./test-limit";
 
 const author = "00000000-0000-4000-8000-000000000001";
 const reader = "00000000-0000-4000-8000-000000000002";
@@ -693,7 +695,9 @@ it("gives a fresh judge home the named models file, and nothing else of the call
   }
 });
 
-it("replays merge-gate and role-prompt reads through gh for a generated case", async () => {
+const standInRun = { ...SCRIPT_RUN, part: "the generated case's gh stand-in" };
+
+async function replayMergeGateReads() {
   const dir = await mkdtemp(path.join(tmpdir(), "own-work-search-replay."));
   const candidate = exampleCandidate();
   const branch = "base/topic%231";
@@ -894,7 +898,7 @@ it("replays merge-gate and role-prompt reads through gh for a generated case", a
       [["api", "--paginate", "graphql", "-f", "query={reviewThreads{nodes{id}}}"], 0, '"nodes":[]'],
     ];
     for (const [argv, status, stdout] of reads) {
-      const result = Bun.spawnSync([process.execPath, standIn, "gh", ...argv], {
+      const result = spawnWithin(standInRun, [process.execPath, standIn, "gh", ...argv], {
         env: { ...process.env, SKILL_SCENARIO_RUN: dir },
         stderr: "pipe",
       });
@@ -926,7 +930,13 @@ it("replays merge-gate and role-prompt reads through gh for a generated case", a
   } finally {
     await rm(dir, { recursive: true });
   }
-});
+}
+
+it(
+  "replays merge-gate and role-prompt reads through gh for a generated case",
+  replayMergeGateReads,
+  rowLimit(standInRun)
+);
 
 it("records only the identifiers, hash and verdict indexes needed to reproduce a case", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "own-work-search-record."));

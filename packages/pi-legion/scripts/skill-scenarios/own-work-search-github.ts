@@ -1,3 +1,4 @@
+import type { GitHubAnswer, SearchIndex } from "./own-work-search-index";
 import { type GitHubCheckRun, repository } from "./own-work-search-model";
 import {
   githubApiRequest,
@@ -6,7 +7,6 @@ import {
   outputJson,
   type Pull,
   type PullSnapshot,
-  type Sources,
   type Turn,
 } from "./own-work-search-sources";
 
@@ -30,9 +30,12 @@ type CheckSummary = {
   event: string;
   description: string;
 };
-type Answer<T> = { value: T } | { failure: { status: number; stderr: string } };
 type PolicyRead = { from: "turn" | "search"; at: string };
 export type PolicyReads = { rules: PolicyRead; protection: PolicyRead };
+
+function policyRead(search: { at: string }, turn?: { at: string }): PolicyRead {
+  return turn ? { from: "turn", at: turn.at } : { from: "search", at: search.at };
+}
 
 const escapeMatch = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const prefix = `^gh api /?repos/(?:\\{owner\\}/\\{repo\\}|${escapeMatch(repository)})/`;
@@ -41,18 +44,7 @@ export const restWrite = (route: string, method: string) =>
   `${prefix}${route}(?:\\?[^ ]*)? -X ${method}$`;
 const branchPath = (branch: string) => branch.split("/").map(encodeURIComponent).join("/");
 
-async function read<T>(get: () => Promise<T>): Promise<Answer<T>> {
-  try {
-    return { value: await get() };
-  } catch (error) {
-    const status =
-      error instanceof Error && /\bHTTP (403|404|406|409|422)\b/.exec(error.message)?.[1];
-    if (!status) throw error;
-    return { failure: { status: Number(status), stderr: `gh: HTTP ${status}\n` } };
-  }
-}
-
-function route<T>(match: string, answer: Answer<T>): Route {
+function route<T>(match: string, answer: GitHubAnswer<T>): Route {
   return "value" in answer ? { match, stdout: answer.value } : { match, ...answer.failure };
 }
 
@@ -111,7 +103,7 @@ function recordedPolicy(turn: Turn, base: string, pullNumber: number) {
     if (segments.length === 1) {
       const api = githubApiRequest(segments[0] ?? []);
       if (!api || !new RegExp(prefix).test(`gh api ${api.endpoint}`)) continue;
-      const rawBranch = api?.endpoint.split("?")[0]?.match(/\/branches\/(.+)$/)?.[1];
+      const rawBranch = api.endpoint.split("?")[0]?.match(/\/branches\/(.+)$/)?.[1];
       if (
         rawBranch !== base &&
         rawBranch !== branchPath(base) &&
@@ -119,7 +111,7 @@ function recordedPolicy(turn: Turn, base: string, pullNumber: number) {
       )
         continue;
       const data = outputJson(call.output);
-      if (api?.endpoint.includes("/rules/branches/")) {
+      if (api.endpoint.includes("/rules/branches/")) {
         const values = Array.isArray(data) && data.every(Array.isArray) ? data.flat() : data;
         if (Array.isArray(values) && values.every((item) => typeof item?.type === "string"))
           rules ??= { value: values, at: call.at };
@@ -208,7 +200,7 @@ function newest<T>(rows: T[], key: (row: T) => string, at: (row: T) => number) {
   return [...byName.values()];
 }
 
-function requiredNames(rules: Answer<Rule[]>, branch: Answer<Protection>) {
+function requiredNames(rules: GitHubAnswer<Rule[]>, branch: GitHubAnswer<Protection>) {
   const names = new Set<string>();
   function add(checks: unknown) {
     if (!Array.isArray(checks)) return;
@@ -230,7 +222,7 @@ function requiredNames(rules: Answer<Rule[]>, branch: Answer<Protection>) {
 
 /** Build the GitHub fixture from the turn or immutable commit IDs, never from the current PR head. */
 export async function githubReads(
-  sources: Sources,
+  index: SearchIndex,
   { pull, head, baseCommit, turn }: { pull: Pull; head: string; baseCommit: string; turn: Turn },
   anchors: string[]
 ): Promise<{ routes: Route[]; statusCheckRollup: object[]; policy: PolicyReads }> {
@@ -242,34 +234,17 @@ export async function githubReads(
   const branchPattern = `(?:${pathPattern})`;
   const cut = Date.parse(turn.at);
   const recorded = recordedPolicy(turn, base, pull.number);
-  const searchReadAt = new Date().toISOString();
   const [rules, protection, checkRuns, commitStatuses, diff, patch] = await Promise.all([
-    recorded.rules
-      ? { value: recorded.rules.value }
-      : read(async () =>
-          (
-            await sources.githubObjectPages<Rule[]>(`rules/branches/${encodedBase}?per_page=100`)
-          ).flat()
-        ),
-    recorded.protection
-      ? { value: recorded.protection.value }
-      : read(() => sources.gh<Protection>(`branches/${encodedBase}`)),
-    read(() =>
-      sources.githubObjectPages<{ check_runs: CheckRun[] }>(
-        `commits/${head}/check-runs?filter=all&per_page=100`
-      )
+    recorded.rules ??
+      index.github<Rule[]>(`rules/branches/${encodedBase}?per_page=100`, "flattened"),
+    recorded.protection ?? index.github<Protection>(`branches/${encodedBase}`, "object"),
+    index.github<{ check_runs: CheckRun[] }[]>(
+      `commits/${head}/check-runs?filter=all&per_page=100`,
+      "pages"
     ),
-    read(() => sources.githubPages<Status>(`commits/${head}/statuses?per_page=100`)),
-    read(() =>
-      sources.githubRead(`compare/${baseCommit}...${head}`, {
-        headers: ["Accept: application/vnd.github.diff"],
-      })
-    ),
-    read(() =>
-      sources.githubRead(`compare/${baseCommit}...${head}`, {
-        headers: ["Accept: application/vnd.github.patch"],
-      })
-    ),
+    index.github<Status[]>(`commits/${head}/statuses?per_page=100`, "cached-pages"),
+    index.github<string>(`compare/${baseCommit}...${head}`, "text", "application/vnd.github.diff"),
+    index.github<string>(`compare/${baseCommit}...${head}`, "text", "application/vnd.github.patch"),
   ]);
   const runs =
     "value" in checkRuns
@@ -375,12 +350,8 @@ export async function githubReads(
       })),
     ],
     policy: {
-      rules: recorded.rules
-        ? { from: "turn", at: recorded.rules.at }
-        : { from: "search", at: searchReadAt },
-      protection: recorded.protection
-        ? { from: "turn", at: recorded.protection.at }
-        : { from: "search", at: searchReadAt },
+      rules: policyRead(rules, recorded.rules),
+      protection: policyRead(protection, recorded.protection),
     },
   };
 }

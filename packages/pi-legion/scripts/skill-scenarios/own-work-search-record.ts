@@ -4,6 +4,7 @@ import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { PolicyReads } from "./own-work-search-github";
 import type { VerdictIndex } from "./own-work-search-judge";
+import type { RecordedCase } from "./own-work-search-manifest";
 import {
   type Case,
   type Check,
@@ -11,6 +12,7 @@ import {
   type Kind,
   kindCounts,
   kinds,
+  pretty,
   recorder,
   repository,
   type Trailer,
@@ -18,22 +20,10 @@ import {
 import { type Candidate, caseFor, type Mutation } from "./own-work-search-replay";
 
 export const minimum = 10;
-export type SavedCase = {
-  file: string;
-  sha256: string;
-  kind: Kind;
-  source: string;
-  mutation?: string;
-  check?: string;
-  issue: string;
-  pull: number;
-  head: string;
-  role: Candidate["role"];
-  session: string;
-  at: string;
+type SavedCase = Omit<RecordedCase, "file"> & {
+  file: string; // full on-disk path, unlike RecordedCase's basename
   findingCount?: number;
   behavior?: number[];
-  verdict?: VerdictIndex;
   policy?: PolicyReads;
 };
 export type TesterSource = { file: string; session: string; trailers: Trailer[] };
@@ -47,7 +37,22 @@ export type CaseDetails = {
   review?: Candidate["review"];
 };
 
-const pretty = (value: unknown) => JSON.stringify(value, null, 2);
+export function caseDetails(
+  candidate: Candidate,
+  verdict?: VerdictIndex,
+  mutation?: Mutation
+): CaseDetails {
+  const { facts, review } = candidate;
+  return {
+    session: facts.session,
+    trailers: facts.trailers,
+    checks: facts.checks,
+    mutation,
+    verdict,
+    policy: facts.policy,
+    review,
+  };
+}
 
 export function encodeCase(kase: Case) {
   const bytes = `${pretty(kase)}\n`;
@@ -186,16 +191,10 @@ export class SearchRecord {
     verdict?: VerdictIndex,
     mutation?: Mutation
   ) {
-    const { facts, review } = candidate;
-    return this.writeCase(caseFor(candidate, evidence, mutation), {
-      session: facts.session,
-      trailers: facts.trailers,
-      checks: facts.checks,
-      mutation,
-      verdict,
-      policy: facts.policy,
-      review,
-    });
+    return this.writeCase(
+      caseFor(candidate, evidence, mutation),
+      caseDetails(candidate, verdict, mutation)
+    );
   }
 
   async writeCase(kase: Case, details: CaseDetails) {

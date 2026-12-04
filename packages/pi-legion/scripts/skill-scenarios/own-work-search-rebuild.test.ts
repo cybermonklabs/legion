@@ -206,6 +206,29 @@ function fixtureJudge(dir: string, finding: number, calls: string[]) {
   });
 }
 
+// Case bytes from the producer before the simplify pass (10c063557e).
+const searchHashes = new Map([
+  [12, "7f67dfae1f5e6cfc49f7c43d2f5f4f97a6c6dbdff2ddcf05b4c6927e5e87d445"],
+  [13, "5e3de4d13099031c6402138dc0b1116f9b12a314e03670875c055db4b870027a"],
+  [14, "16825f9c2018844a0d29c1241c1ed1de8a7d090ef1c8020bdaebf5d01ea6c222"],
+]);
+const rebuiltHashes = [
+  "7f67dfae1f5e6cfc49f7c43d2f5f4f97a6c6dbdff2ddcf05b4c6927e5e87d445",
+  "4342b9240d0c27ccc5cbc3812d70a947cd0ab41ad5cd8ae57bd971532d4e694b",
+  "a0405a554acfb439711585c98efff9bd5bad729101e73184c7c5d168df0c99c3",
+];
+
+async function fileHash(dir: string, folder: string, file: string) {
+  return new Bun.CryptoHasher("sha256")
+    .update(await readFile(path.join(dir, folder, file)))
+    .digest("hex");
+}
+
+async function expectCaseHashes(dir: string, rows: RecordedCase[], expected: string[]) {
+  expect(rows.map(({ sha256 }) => sha256)).toEqual(expected);
+  expect(await Promise.all(rows.map(({ file }) => fileHash(dir, "cases", file)))).toEqual(expected);
+}
+
 async function initialRecord(dir: string, fixtures: Example[]) {
   const calls: string[] = [];
   await search(dir, date, {
@@ -214,7 +237,17 @@ async function initialRecord(dir: string, fixtures: Example[]) {
     judge: fixtureJudge(dir, 1, calls),
   });
   expect(calls.sort()).toEqual(fixtures.map(({ issue }) => issue).sort());
-  return parseCaseManifest(await readFile(path.join(dir, "record.md"), "utf8"));
+  const rows = parseCaseManifest(await readFile(path.join(dir, "record.md"), "utf8"));
+  await expectCaseHashes(
+    dir,
+    rows,
+    fixtures.map(({ pull }) => {
+      const expected = searchHashes.get(pull.number);
+      if (!expected) throw new Error(`No pre-change hash for pull ${pull.number}`);
+      return expected;
+    })
+  );
+  return rows;
 }
 
 test("strict rebuild uses the original case and verdict lists and releases only matching hashes", async () => {
@@ -250,6 +283,12 @@ test("strict rebuild uses the original case and verdict lists and releases only 
       example(14, "Synthetic changed body"),
     ]);
     const results = await rebuildFromRecord(output, sources, legacy);
+    expect(results.map(({ rebuiltSha256 }) => rebuiltSha256)).toEqual(rebuiltHashes);
+    expect(
+      await Promise.all(
+        results.map(({ file, run }) => fileHash(output, run ? "cases" : "not-to-run", file))
+      )
+    ).toEqual(rebuiltHashes);
     expect(results.map(({ file, status, run }) => [file, status, run])).toEqual([
       [rows[0]?.file, "match", true],
       [rows[1]?.file, "mismatch", false],
@@ -266,6 +305,31 @@ test("strict rebuild uses the original case and verdict lists and releases only 
         .sort()
     );
     expect(sources.commands.every(([cli]) => cli === "gh" || cli === "dispatch")).toBe(true);
+    // These three recorded acts share a base, head and comparison but are separate PRs.
+    const githubCalls = sources.commands.filter(([cli]) => cli === "gh");
+    for (const pull of [12, 13, 14])
+      expect(
+        githubCalls.filter((args) => args.at(-1) === `repos/${repository}/pulls/${pull}`)
+      ).toHaveLength(1);
+    for (const route of [
+      "rules/branches/main?per_page=100",
+      "branches/main",
+      `commits/${head}/check-runs?filter=all&per_page=100`,
+      `commits/${head}/statuses?per_page=100`,
+    ]) {
+      expect(
+        githubCalls.filter((args) => args.at(-1) === `repos/${repository}/${route}`)
+      ).toHaveLength(1);
+    }
+    for (const media of ["diff", "patch"]) {
+      expect(
+        githubCalls.filter(
+          (args) =>
+            args.at(-1) === `repos/${repository}/compare/${base}...${head}` &&
+            args.includes(`Accept: application/vnd.github.${media}`)
+        )
+      ).toHaveLength(1);
+    }
     const ledger = (await readFile(path.join(output, "rebuild-check.jsonl"), "utf8"))
       .trim()
       .split("\n")
@@ -290,6 +354,10 @@ test("refresh reuses listed verdicts, judges new acts and names missing listed c
     expect(calls).toEqual(["DEMO-13"]);
     const nextRecord = await readFile(path.join(output, "record.md"), "utf8");
     const next = parseCaseManifest(nextRecord);
+    await expectCaseHashes(output, next, [
+      "54b9bd1a586094ce03b46f1edf77b4209a8e992e3380d86211c7b5a023885985",
+      "4342b9240d0c27ccc5cbc3812d70a947cd0ab41ad5cd8ae57bd971532d4e694b",
+    ]);
     expect(next.map(({ pull, verdict }) => [pull, verdict?.behaviorFindings])).toEqual([
       [12, [1]],
       [13, [2]],
@@ -324,6 +392,10 @@ test("refresh judges only a newly evidenced own-pass on an already classified re
     await search(output, date, { previous, sources, judge });
     expect(calls).toBe(1);
     const next = parseCaseManifest(await readFile(path.join(output, "record.md"), "utf8"));
+    await expectCaseHashes(output, next, [
+      "e9558ba1929fa709842519019a35da4054c8b8f96696d212a0b1969ac60c1df1",
+      "3603cc3b68dfefa0fe87e151d6a75a43b12e4fbd2c9b78550b8741863c229592",
+    ]);
     expect(
       next.map(({ kind, verdict }) => [
         kind,

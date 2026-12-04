@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import { type Case, type Kind, validateCase } from "./own-work-search-model";
 import type { Comment, Sources } from "./own-work-search-sources";
 import type { OwnWorkEvidence } from "./scored-runs-contracts";
@@ -63,16 +62,12 @@ export function recordedSuggestionPatch(
  * findings must point to files the replacement did not modify. */
 export async function reviewerVariant(
   sources: Sources,
-  input: string | Case,
+  original: Case,
   remaining: Readonly<Partial<Record<ReviewerKind, number>>>,
   onUnavailable: (message: string) => void,
   recordedFinding?: number
 ) {
   if (!(remaining["own-work-1"] || remaining["own-work-2"])) return undefined;
-  const original =
-    typeof input === "string"
-      ? validateCase(JSON.parse(await readFile(input, "utf8")) as Case)
-      : input;
   const evidence = original.world.evidence.ownWork;
   if (
     (evidence.kind !== "own-work-1" && evidence.kind !== "own-work-2") ||
