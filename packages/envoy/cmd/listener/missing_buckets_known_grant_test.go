@@ -30,12 +30,16 @@ func TestTheMonitorLeavesTheKnownSessionBucketToAStoreThatCannotReadIt(t *testin
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, grantBeforeKnownSessions()...)
 	t.Setenv("NATS_NKEY_SEED", seed)
-	storeClient, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), bus.WithName("known-store"))
+	start := time.Now()
+	fake := clocktest.New(start)
+	storeClient, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), bus.WithName("known-store"),
+		bus.WithReconnectErrClock(fake.Now))
 	if err != nil {
 		t.Fatalf("connect the store's user: %v", err)
 	}
 	t.Cleanup(storeClient.Close)
-	known, err := session.OpenKnownSessions(t.Context(), storeClient.Conn, session.WithKnownSessionReplicas(1))
+	known, err := session.OpenKnownSessions(t.Context(), storeClient.Conn, session.WithKnownSessionReplicas(1),
+		session.WithKnownSessionRepairClock(fake))
 	if err != nil {
 		t.Fatalf("open the known-session store under a grant that does not carry its bucket: %v", err)
 	}
@@ -77,9 +81,8 @@ func TestTheMonitorLeavesTheKnownSessionBucketToAStoreThatCannotReadIt(t *testin
 	}
 
 	grant.Grant(t, append(grantBeforeKnownSessions(), bucketGrant(bus.KnownSessionBucket)...)...)
-	// A connection event wakes the store's retry at once (Rewatch on a store whose bucket is not
-	// open), as the listener's reconnect hook does after a reload.
-	_ = known.Rewatch(context.Background(), storeClient.Conn)
+	fake.AwaitArmedAt(t, "the store's first repair", start.Add(bus.CopiedBucketNoGrantBackoff))
+	fake.Advance(bus.CopiedBucketNoGrantBackoff)
 	deadline := time.Now().Add(15 * time.Second)
 	for !slices.Contains(missing.list(), bus.KnownSessionBucket) {
 		if time.Now().After(deadline) {
@@ -100,12 +103,13 @@ func refusedKnownReads(server interface{ Log() string }, cid uint64) int {
 	return refusedBucketReads(server.Log(), cid, bus.KnownSessionBucket)
 }
 
+// A zero cid counts the bucket's refusals on every connection in the trace.
 func refusedBucketReads(trace string, cid uint64, bucket string) int {
 	connection := fmt.Sprintf(" cid:%d ", cid)
 	refusal := `->> [-ERR Permissions Violation for Publish to "$JS.API.STREAM.INFO.KV_` + bucket + `"]`
 	count := 0
 	for line := range strings.SplitSeq(trace, "\n") {
-		if strings.Contains(line, connection) && strings.Contains(line, refusal) {
+		if strings.Contains(line, refusal) && (cid == 0 || strings.Contains(line, connection)) {
 			count++
 		}
 	}
@@ -251,10 +255,10 @@ func TestAStartIsNotHeldByASlowKnownSessionRead(t *testing.T) {
 // Over twenty-five minutes of a clustered listener's life on a fake clock — keeper ticking every
 // 30 s, self-health monitor ticking every 30 s, and the known-session store retrying — a NATS user
 // whose grant lacks KV_envoy_known_sessions sends at most one refused STREAM.INFO request per ten
-// minutes (at 0, 10 and 20 minutes) and logs the refusal once until the server answers again (one
-// async WARN, one store WARN, zero keeper or monitor refusal warnings, and zero ERROR lines). Once
-// the grant arrives, the store opens the bucket at the next probe; revoking the grant afterward
-// logs one more async refusal WARN and suppresses a second refusal in the same episode.
+// minutes (at 0, 10 and 20 minutes), even across a reconnect at 5 minutes. It logs the refusal
+// once until the server answers again (one async WARN, one store WARN, zero keeper or monitor
+// refusal warnings, and zero ERROR lines). Once the grant arrives, the store opens the bucket at
+// the next probe; revoking the grant logs one more async WARN and suppresses a second refusal.
 func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testing.T) {
 	t.Parallel()
 	seed, user := testnats.User(t)
@@ -296,6 +300,23 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	if !known.Unreadable() {
 		t.Fatal("the denied bucket was not reported unreadable")
 	}
+	client.AddReconnectHook(known.Rewatch)
+	reconnected := make(chan *natsgo.Conn, 1)
+	client.AddReconnectHook(func(_ context.Context, conn *natsgo.Conn) error {
+		select {
+		case reconnected <- conn:
+		default:
+		}
+		return nil
+	})
+	// The replacement connection has a different ID. Count every refusal on this test's cluster.
+	refused := func() int {
+		count := 0
+		for _, member := range cluster.Servers {
+			count += refusedKnownReads(member, 0)
+		}
+		return count
+	}
 
 	const tick = 30 * time.Second
 	const backoff = bus.CopiedBucketNoGrantBackoff
@@ -304,7 +325,7 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	copied := listenerCopiedBuckets(false)
 	fake.AwaitArmedAt(t, "keeper's first pass", start.Add(tick))
 	fake.AwaitArmedAt(t, "store's first repair", start.Add(backoff))
-	if got := refusedKnownReads(server, cid); got != 1 {
+	if got := refused(); got != 1 {
 		t.Fatalf("refused reads at startup = %d, want 1", got)
 	}
 	advance := func(from, through time.Duration) {
@@ -317,12 +338,32 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 				fake.AwaitArmedAt(t, "store's next repair", start.Add(elapsed+backoff))
 			}
 			want := min(1+int(elapsed/backoff), 3)
-			if got := refusedKnownReads(server, cid); got != want {
+			if got := refused(); got != want {
 				t.Fatalf("refused reads at %s = %d, want %d", elapsed, got, want)
 			}
 		}
 	}
-	advance(tick, 25*time.Minute)
+	const reconnectAt = 5 * time.Minute
+	advance(tick, reconnectAt)
+	client.Sever()
+	var conn *natsgo.Conn
+	select {
+	case conn = <-reconnected:
+	case <-testwait.Context(t).Done():
+		t.Fatal("the reconnect hook did not run after severing the connection")
+	}
+	newCID, err := conn.GetClientID()
+	if err != nil || newCID == cid {
+		t.Fatalf("replacement connection ID = %d (%v), want a new ID after %d", newCID, err, cid)
+	}
+	if wait := bus.CopiedBucketGrantWait(conn, bus.KnownSessionBucket); wait != backoff-reconnectAt {
+		t.Fatalf("the reconnect left %s of grant backoff, want %s", wait, backoff-reconnectAt)
+	}
+	if testwait.Holds(100*time.Millisecond, time.Millisecond, func() bool { return refused() != 1 }) {
+		t.Fatalf("refused reads after reconnect at 5m = %d, want 1 across both connections", refused())
+	}
+	t.Logf("5m: reconnected inside grant backoff; %d refused read across all connections (0 on reconnect)", refused())
+	advance(reconnectAt+tick, 25*time.Minute)
 	asyncRefusal := func(line string) bool {
 		return strings.Contains(line, "envoy nats async error") && strings.Contains(line, stream)
 	}
@@ -351,7 +392,7 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 			storeWarnings, keeperWarnings, monitorWarnings, asyncWarns, storeOtherLevels, otherLevels, logs.String())
 	}
 	t.Logf("25m: %d refused reads; warnings: async=%d store=%d keeper=%d monitor=%d; async at other levels=%d",
-		refusedKnownReads(server, cid), asyncWarns, storeWarnings, keeperWarnings, monitorWarnings, otherLevels)
+		refused(), asyncWarns, storeWarnings, keeperWarnings, monitorWarnings, otherLevels)
 
 	after := append(slices.Clone(before), bucketGrant(bus.KnownSessionBucket)...)
 	if err := cluster.ReloadMember(t, 0, config(after)); err != nil {
@@ -362,7 +403,7 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	testwait.Next(t, "the store to open the bucket after the grant", lines, func(line string) bool {
 		return strings.Contains(line, "the known-session bucket is open;")
 	})
-	if !known.Opened() || bus.CopiedBucketGrantWait(client.Conn, bus.KnownSessionBucket) != 0 {
+	if !known.Opened() || bus.CopiedBucketGrantWait(conn, bus.KnownSessionBucket) != 0 {
 		t.Fatal("the granted bucket did not open and clear the backoff")
 	}
 
@@ -386,7 +427,7 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	}
 	refuse()
 	const marker = "envoy.test.grant-log-marker"
-	if err := client.Conn.Publish(marker, nil); err != nil {
+	if err := conn.Publish(marker, nil); err != nil {
 		t.Fatalf("publish the refused log marker: %v", err)
 	}
 	testwait.Next(t, "async logs through the refusal of the marker", lines, func(line string) bool {
@@ -396,7 +437,7 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	if got, other := warningCounts(asyncRefusal); got != 2 || other != 0 {
 		t.Fatalf("after revocation: async refusal WARNs = %d, other levels = %d, want 2 and 0\n%s", got, other, logs.String())
 	}
-	if got := refusedKnownReads(server, cid); got != 5 {
+	if got := refused(); got != 5 {
 		t.Fatalf("refused reads after revocation = %d, want 5", got)
 	}
 	t.Log("30m: grant answered and the store opened; after revocation: 5 refused reads total, 2 async refusal WARNs total")

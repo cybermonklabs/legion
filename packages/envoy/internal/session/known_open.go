@@ -21,10 +21,10 @@ import (
 // A bucket that does not open - a listener whose NATS user may not open it, on a hub whose grant
 // does not carry the bucket - is no error and stops no start: the store is returned, logs the one
 // WARN below, answers no record and writes nothing, and goes on attempting the bucket in the
-// background until one succeeds (repairUntilStopped), at once after each connection event
-// (Rewatch). The error is the JetStream context's alone, which leaves no store to open anything
-// with; the caller then runs on a nil *KnownSessions, which answers as this store does and never
-// opens. ctx bounds the first attempt, the one the start waits on (openKnownBucket).
+// background until one succeeds (repairUntilStopped). A refused request waits out the grant
+// backoff even across a reconnect. If building the JetStream context fails, the caller receives
+// the error and a nil *KnownSessions, which answers and writes nothing. ctx bounds the first
+// attempt, the one the start waits on (openKnownBucket).
 func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSessionsOption) (*KnownSessions, error) {
 	opts := knownSessionsOpts{
 		replicas:   1,
@@ -42,16 +42,13 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 		return nil, err
 	}
 	s := newKnownSessions(conn, opts)
-	kv, err := s.openBucket(ctx, conn, false)
+	kv, err := s.openBucket(ctx, conn)
 	if err != nil {
 		s.logger().Warn("the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket",
 			slog.String("bucket", bus.KnownSessionBucket), slog.String("error", err.Error()))
 		wait := s.retryFirst
-		switch {
-		case errors.Is(err, bus.ErrCopiedBucketGrantBackoff):
-			wait = bus.CopiedBucketGrantWait(conn, bus.KnownSessionBucket)
-		case errors.Is(err, nats.ErrPermissionViolation):
-			wait = bus.EffectiveCopiedBucketNoGrantBackoff()
+		if errors.Is(err, bus.ErrCopiedBucketGrantBackoff) || errors.Is(err, nats.ErrPermissionViolation) {
+			wait = knownGrantWait(conn, err)
 		}
 		s.armRepair(wait)
 	} else {
@@ -61,11 +58,21 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 	return s, nil
 }
 
+// knownGrantWait reads the shared wait. A permission error not recorded there, for example a
+// refused watcher create, still waits the default backoff.
+func knownGrantWait(conn *nats.Conn, err error) time.Duration {
+	wait := bus.CopiedBucketGrantWait(conn, bus.KnownSessionBucket)
+	if wait <= 0 && errors.Is(err, nats.ErrPermissionViolation) {
+		return bus.CopiedBucketNoGrantBackoff
+	}
+	return wait
+}
+
 // openBucket makes one attempt to open the bucket on conn within ctx (openKnownBucket) and records
 // whether it found the bucket missing (bucketMissing), which a write then reads: the start's
 // attempt and the background repair's alike.
-func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn, explicit bool) (bus.KeyValue, error) {
-	kv, err := openKnownBucket(ctx, conn, s.replicas, explicit)
+func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.KeyValue, error) {
+	kv, err := openKnownBucket(ctx, conn, s.replicas)
 	if !errors.Is(err, bus.ErrCopiedBucketGrantBackoff) {
 		s.bucketMissing.Store(errors.Is(err, bus.ErrBucketMissing))
 	}
@@ -85,17 +92,14 @@ func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn, explici
 // do not give up on a cluster that is merely slow. The caller's context and loss of the
 // connection the write went out on also bound a write (RecordWithin, bus.BoundedOn). The open's
 // shorter wait is for the attempt a start waits on, not the work that follows.
-func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, explicit bool) (bus.KeyValue, error) {
+func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int) (bus.KeyValue, error) {
 	opening, err := knownJetStream(conn)
 	if err != nil {
 		return bus.KeyValue{}, err
 	}
-	lookup := func() (nats.KeyValue, error) { return opening.KeyValue(bus.KnownSessionBucket) }
-	if explicit {
-		_, err = lookup()
-	} else {
-		_, err = bus.ProbeCopiedBucket(ctx, opening, bus.KnownSessionBucket, lookup)
-	}
+	_, err = bus.ProbeCopiedBucket(ctx, opening, bus.KnownSessionBucket, func() (nats.KeyValue, error) {
+		return opening.KeyValue(bus.KnownSessionBucket)
+	})
 	if errors.Is(err, nats.ErrBucketNotFound) {
 		if _, err := bus.EnsureKeyValue(ctx, conn, opening, &nats.KeyValueConfig{
 			Bucket:   bus.KnownSessionBucket,

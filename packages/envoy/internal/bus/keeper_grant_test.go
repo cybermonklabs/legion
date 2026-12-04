@@ -21,9 +21,8 @@ const (
 	keeperRaisedMsg       = "envoy nats keeper raised a bucket"
 )
 
-// keeperTestClock is a stepped client clock at a fixed start, which the keeper's no-grant backoff
-// reads through WithReconnectErrClock (keepBuckets), so a row passes keeperNoGrantBackoff without
-// waiting it.
+// keeperTestClock is the stepped client clock the keeper's grant backoff reads through
+// WithReconnectErrClock, so a row can advance by CopiedBucketNoGrantBackoff without waiting.
 func keeperTestClock() *steppedClock {
 	return &steppedClock{now: time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)}
 }
@@ -67,15 +66,11 @@ func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) 
 	return k
 }
 
-// A keeper whose NATS user may not read one of the buckets it keeps - the known-session bucket on
-// a hub whose users' render predates its grant - asks the server about that bucket once per
-// keeperNoGrantBackoff, not once per pass, and logs the refusal once, while it raises the bucket
-// it may read each time an operator lowers it. The user's grant leaves out that bucket's
-// STREAM.INFO alone, the request the server refused in production every 30 s; the relay counts the
-// sends of that request, which the server never answers, so the count is the requests and not the
-// answers. A send that took longer than its read limit to be refused is sent again by design
-// (readAgain), so the count is read as its growth: none over several passes inside one backoff,
-// some once the backoff has passed, none again after that.
+// A keeper whose NATS user may not read the known-session bucket asks the server about it once per
+// CopiedBucketNoGrantBackoff, not once per pass, and logs the refusal once. It still raises the
+// other bucket each time an operator lowers it. The grant denies only the refused bucket's
+// STREAM.INFO. The relay counts sends, including any repeat when the refusal arrives after the
+// read limit (readAgain). The count stays fixed inside each backoff and grows once it passes.
 func TestTheKeeperAsksABucketItsGrantRefusesOncePerBackoffAndRaisesTheOthersEachPass(t *testing.T) {
 	// Not parallel: it calls t.Setenv (NATS_NKEY_SEED, in startDeniedKeeper).
 	const granted, refused = "envoy_keeper_granted", "envoy_keeper_refused"
@@ -102,7 +97,7 @@ func TestTheKeeperAsksABucketItsGrantRefusesOncePerBackoffAndRaisesTheOthersEach
 		t.Fatalf("sends of %s: %d after the granted bucket's three raises, %d after four passes more; want at least one and then none: one ask per backoff, not one per pass", refusedRead, first, held)
 	}
 
-	k.clock.Advance(keeperNoGrantBackoff)
+	k.clock.Advance(CopiedBucketNoGrantBackoff)
 	keeperPasses(t, keepers, 2)
 	again := k.relay.Sent()
 	keeperPasses(t, keepers, 4)
@@ -112,8 +107,8 @@ func TestTheKeeperAsksABucketItsGrantRefusesOncePerBackoffAndRaisesTheOthersEach
 	t.Logf("sends of %s: %d in the first backoff over the granted bucket's three raises and four passes, %d after the second ask", refusedRead, held, again)
 
 	warnings := k.logs.recordsWithMsg(t, keeperGrantRefusedMsg)
-	if len(warnings) != 1 || warnings[0]["bucket"] != refused || warnings[0]["probe_again_in"] != keeperNoGrantBackoff.String() {
-		t.Fatalf("the keeper's refusal lines = %v, want one, for %s, naming the next ask in %s", warnings, refused, keeperNoGrantBackoff)
+	if len(warnings) != 1 || warnings[0]["bucket"] != refused || warnings[0]["probe_again_in"] != CopiedBucketNoGrantBackoff.String() {
+		t.Fatalf("the keeper's refusal lines = %v, want one, for %s, naming the next ask in %s", warnings, refused, CopiedBucketNoGrantBackoff)
 	}
 	if failures := k.logs.recordsWithMsg(t, keeperRaiseFailedMsg); len(failures) != 0 {
 		t.Fatalf("the keeper logged failed raises %v, want none: a refusal for want of a grant is its own line, once", failures)
@@ -151,7 +146,7 @@ func TestTheKeeperClaimsNoGrantForAnUpdateItHasNotSentAgain(t *testing.T) {
 	}
 	awaitKept(t, k.js, stream, "three copies", func(info *nats.StreamInfo) bool { return info.Config.Replicas == 3 })
 	before := k.relay.Sent()
-	k.clock.Advance(keeperNoGrantBackoff)
+	k.clock.Advance(CopiedBucketNoGrantBackoff)
 	testwait.Until(t, "the keeper to read "+stream+" again once the backoff passed", func() (int, bool) {
 		sent := k.relay.Sent()
 		return sent, sent > before
@@ -253,8 +248,8 @@ type keeperState struct {
 	refusals, failures, covers, raises int
 }
 
-// keeperPassRow is a row over a keeper's bucket pass (keepBuckets) on a stand-in JetStream, with
-// the record of refusals a keeper keeps across its passes (keep) and its clock.
+// keeperPassRow is a row over the client's keeper bucket pass (keepBuckets) on a stand-in
+// JetStream and a stepped clock.
 type keeperPassRow struct {
 	t       *testing.T
 	js      *answeringJetStream
@@ -263,7 +258,6 @@ type keeperPassRow struct {
 	stream  string
 	buckets []string
 	client  *Client
-	refused refusedBuckets
 }
 
 // newKeeperPassRow is a row whose bucket pass keeps buckets at three copies, and whose reads are of
@@ -272,13 +266,12 @@ func newKeeperPassRow(t *testing.T, bucket string, buckets ...string) *keeperPas
 	t.Helper()
 	clock, logs := keeperTestClock(), captureLogs()
 	return &keeperPassRow{t: t, js: newAnsweringJetStream(), clock: clock, logs: logs, stream: "KV_" + bucket,
-		buckets: buckets, client: &Client{name: "keeper-grant-test", stopCh: make(chan struct{}), reconnectErrClock: clock.Now, logger: logs.logger},
-		refused: refusedBuckets{}}
+		buckets: buckets, client: &Client{name: "keeper-grant-test", stopCh: make(chan struct{}), reconnectErrClock: clock.Now, logger: logs.logger, keptBuckets: buckets}}
 }
 
 // pass runs one bucket pass.
 func (r *keeperPassRow) pass() {
-	r.client.keepBuckets(r.t.Context(), r.js, r.buckets, 3, r.refused)
+	r.client.keepBuckets(r.t.Context(), r.js, r.buckets, 3)
 }
 
 // reads counts the reads of bucket's stream.
@@ -302,9 +295,8 @@ func (r *keeperPassRow) want(when string, want keeperState) {
 	}
 }
 
-// A bucket whose read the server refuses for want of a grant is asked once per keeperNoGrantBackoff,
-// to the nanosecond, and its refusal logged once with the time to the next ask; the bucket beside
-// it is asked every pass.
+// The keeper asks a refused bucket once per CopiedBucketNoGrantBackoff, to the nanosecond, and
+// logs the refusal once with the time to the next ask. The bucket beside it is asked every pass.
 func TestTheKeeperAsksABucketItsGrantRefusesOncePerBackoff(t *testing.T) {
 	t.Parallel()
 	const granted, refused = "envoy_granted", "envoy_refused"
@@ -318,7 +310,7 @@ func TestTheKeeperAsksABucketItsGrantRefusesOncePerBackoff(t *testing.T) {
 	if got := r.reads(granted); got != 4 {
 		t.Fatalf("reads of the granted bucket over four passes = %d, want 4: a refusal holds only its own bucket", got)
 	}
-	r.clock.Advance(keeperNoGrantBackoff - time.Nanosecond)
+	r.clock.Advance(CopiedBucketNoGrantBackoff - time.Nanosecond)
 	r.pass()
 	r.want("a nanosecond before the backoff passed", keeperState{reads: 1, refusals: 1})
 	r.clock.Advance(time.Nanosecond)
@@ -328,8 +320,8 @@ func TestTheKeeperAsksABucketItsGrantRefusesOncePerBackoff(t *testing.T) {
 	r.want("on the pass after the second refusal, which holds the bucket again", keeperState{reads: 2, refusals: 1})
 
 	warning := r.logs.recordsWithMsg(t, keeperGrantRefusedMsg)[0]
-	if warning["bucket"] != refused || warning["probe_again_in"] != keeperNoGrantBackoff.String() {
-		t.Fatalf("the keeper's refusal line = %v, want it for %s, naming the next ask in %s", warning, refused, keeperNoGrantBackoff)
+	if warning["bucket"] != refused || warning["probe_again_in"] != CopiedBucketNoGrantBackoff.String() {
+		t.Fatalf("the keeper's refusal line = %v, want it for %s, naming the next ask in %s", warning, refused, CopiedBucketNoGrantBackoff)
 	}
 }
 
@@ -347,7 +339,7 @@ func TestTheKeeperLogsTheAskThatEndsABucketsBackoff(t *testing.T) {
 	r.want("after the refusal", keeperState{reads: 1, refusals: 1})
 
 	r.js.set(r.stream, 0, errors.New("nats: connection closed"), nil)
-	r.clock.Advance(keeperNoGrantBackoff)
+	r.clock.Advance(CopiedBucketNoGrantBackoff)
 	r.pass()
 	r.want("after a failure that is no answer, at the end of the backoff", keeperState{reads: 2, refusals: 1, failures: 1})
 	if failure := r.logs.recordsWithMsg(t, keeperRaiseFailedMsg)[0]; failure["bucket"] != refused {
@@ -388,7 +380,7 @@ func TestARefusalEndsAtAnyAnswerTheServerGivesTheRefusedRequest(t *testing.T) {
 	r.pass()
 	r.want("after the read's refusal", keeperState{reads: 1, refusals: 1})
 	r.js.set(r.stream, 0, nats.ErrStreamNotFound, nil)
-	r.clock.Advance(keeperNoGrantBackoff)
+	r.clock.Advance(CopiedBucketNoGrantBackoff)
 	r.pass()
 	r.want("after the answer that the bucket is not there", keeperState{reads: 2, refusals: 1, covers: 1})
 
@@ -396,7 +388,7 @@ func TestARefusalEndsAtAnyAnswerTheServerGivesTheRefusedRequest(t *testing.T) {
 	r.pass()
 	r.want("after the read's refusal again", keeperState{reads: 3, refusals: 2, covers: 1})
 	r.js.set(r.stream, 0, notEnabledAnswer, nil)
-	r.clock.Advance(keeperNoGrantBackoff)
+	r.clock.Advance(CopiedBucketNoGrantBackoff)
 	r.pass()
 	r.want("after an API error to the read", keeperState{reads: 4, refusals: 2, failures: 1, covers: 2})
 
@@ -407,7 +399,7 @@ func TestARefusalEndsAtAnyAnswerTheServerGivesTheRefusedRequest(t *testing.T) {
 		t.Fatalf("the third refusal line names %q, want the update %s", text, updateSubject(refused))
 	}
 	r.js.set(r.stream, 0, nil, insufficientAnswer)
-	r.clock.Advance(keeperNoGrantBackoff)
+	r.clock.Advance(CopiedBucketNoGrantBackoff)
 	r.pass()
 	r.want("after an API error to the update", keeperState{reads: 6, updates: 2, refusals: 3, failures: 2, covers: 3})
 
@@ -415,7 +407,7 @@ func TestARefusalEndsAtAnyAnswerTheServerGivesTheRefusedRequest(t *testing.T) {
 	r.pass()
 	r.want("after the update's refusal again", keeperState{reads: 7, updates: 3, refusals: 4, failures: 2, covers: 3})
 	r.js.set(r.stream, 0, readRefusal(refused), updateRefusal(refused))
-	r.clock.Advance(keeperNoGrantBackoff)
+	r.clock.Advance(CopiedBucketNoGrantBackoff)
 	r.pass()
 	r.want("after the read's refusal while the update's episode runs", keeperState{reads: 8, updates: 3, refusals: 5, failures: 2, covers: 3})
 	if text, _ := r.logs.recordsWithMsg(t, keeperGrantRefusedMsg)[4]["error"].(string); !strings.Contains(text, openSubject(refused)) {
@@ -441,7 +433,7 @@ func TestAnUpdateRefusalEndsOnlyAtAnAnsweredUpdate(t *testing.T) {
 	r.want("on the pass after it, inside the backoff", keeperState{reads: 1, updates: 1, refusals: 1})
 
 	r.js.set(r.stream, 3, nil, updateRefusal(refused))
-	r.clock.Advance(keeperNoGrantBackoff)
+	r.clock.Advance(CopiedBucketNoGrantBackoff)
 	r.pass()
 	r.want("after the operator's raise", keeperState{reads: 2, updates: 1, refusals: 1})
 	r.pass()
@@ -458,7 +450,7 @@ func TestAnUpdateRefusalEndsOnlyAtAnAnsweredUpdate(t *testing.T) {
 	r.want("on the pass after that refusal", keeperState{reads: 5, updates: 2, refusals: 1})
 
 	r.js.set(r.stream, 0, nil, nil)
-	r.clock.Advance(keeperNoGrantBackoff)
+	r.clock.Advance(CopiedBucketNoGrantBackoff)
 	r.pass()
 	r.want("after the update the server answered", keeperState{reads: 6, updates: 3, refusals: 1, covers: 1, raises: 1})
 	if raised := r.logs.recordsWithMsg(t, keeperRaisedMsg)[0]; raised["bucket"] != refused || raised["replicas"] != "1 -> 3" {

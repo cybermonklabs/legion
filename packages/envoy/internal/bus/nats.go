@@ -48,6 +48,7 @@ type connectOpts struct {
 	keepInterval                time.Duration
 	keepClock                   clock.Clock
 	keptBuckets                 []string
+	copiedBucketNoGrantBackoff  time.Duration
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
 	windowClock                 clock.Clock
@@ -190,9 +191,8 @@ func WithPublishAcknowledgementClock(clock AcknowledgementClock) ConnectOption {
 
 // WithReconnectErrClock overrides the clock the bus reads for the time-based parts of its
 // reconnect reporting: the throttle of the warning a failed reconnect attempt logs
-// (reconnectErrThrottle) and the stall HookStall reports; and for the keeper's backoff on a bucket
-// the server refused it for want of a grant (keeperNoGrantBackoff, keepBuckets). So a test can see
-// a minute, or the backoff's ten, pass without waiting it. nil, the default, is time.Now.
+// (reconnectErrThrottle) and the stall HookStall reports; and for the shared backoff on a
+// bucket request the server refused under the client's grant. nil, the default, is time.Now.
 func WithReconnectErrClock(now func() time.Time) DialOption {
 	return func(o *connectOpts) { o.reconnectErrClock = now }
 }
@@ -718,11 +718,14 @@ type Client struct {
 	deniedPublishes map[string][]publishViolation
 	// bucketGrantMu protects grant episodes and in-flight probes. It is never held while
 	// holding mu or calling NATS.
-	bucketGrantMu       sync.Mutex
-	bucketRefusalLogged map[string]struct{}
-	bucketRefusedUntil  map[string]time.Time
-	bucketProbes        map[string]chan struct{}
-	keptBuckets         []string // immutable after construction
+	bucketGrantMu              sync.Mutex
+	bucketRefusalLogged        map[bucketRequestKey]struct{}
+	hasBucketRefusalLog        atomic.Bool
+	bucketRefusedUntil         map[bucketRequestKey]time.Time
+	bucketKeeperLogged         map[bucketRequestKey]struct{}
+	bucketProbes               map[bucketRequestKey]chan struct{}
+	keptBuckets                []string // immutable after construction
+	copiedBucketNoGrantBackoff time.Duration
 	// refusal is the channel closed when the next refusal of a publish is recorded, which every send
 	// waiting on an answer selects on beside it (refusalSignal): recordPublishDenial closes it and
 	// puts a new one in its place, so a refused send is answered as the refusal arrives rather than
@@ -1127,6 +1130,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		keeperStepGuard:             opts.keeperStepGuard,
 		keepClock:                   opts.keepClock,
 		keptBuckets:                 slices.Clone(opts.keptBuckets),
+		copiedBucketNoGrantBackoff:  opts.copiedBucketNoGrantBackoff,
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,

@@ -18,9 +18,6 @@ import (
 // concurrent start or an operator lowered stays below the deployment's settings.
 const defaultKeepInterval = 30 * time.Second
 
-// keeperNoGrantBackoff also covers refused raises, not just the reads shared with other callers.
-const keeperNoGrantBackoff = CopiedBucketNoGrantBackoff
-
 // WithKeepInterval sets the keeper's period in place of defaultKeepInterval, so a test sees a
 // period pass without waiting one. The period is armed on the keeper's clock (WithKeepClock). It is
 // exported for the tests of the programs that connect through this package, as
@@ -86,7 +83,6 @@ func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []strin
 	defer close(done)
 	ticks := clock.NewTicker(c.keepClock, interval, false)
 	defer ticks.Stop()
-	refused := refusedBuckets{}
 	for {
 		select {
 		case <-c.stopCh:
@@ -98,7 +94,7 @@ func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []strin
 			return
 		}
 		if c.Connected() {
-			c.keepPass(&cfg, buckets, refused)
+			c.keepPass(&cfg, buckets)
 			c.keepPasses.Add(1)
 		}
 		ticks.Next()
@@ -116,7 +112,7 @@ func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []strin
 // client is connected (keep). Its requests go through the client's JetStream context (Client.JS),
 // so a pass the connection dropped under logs `bus: NATS is reconnecting`, not nats.go's own
 // refusal.
-func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string, refused refusedBuckets) {
+func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 	ctx, cancel := c.untilStopped()
 	defer cancel()
 	defaultsAnUnsetCap, err := c.connectedDefaultsAnUnsetCap(ctx, c.Connection())
@@ -136,7 +132,7 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string, refused refu
 	case len(restored) > 0:
 		c.log().Warn("envoy nats keeper restored the stream", slog.String("name", c.name), slog.String("stream", Stream), slog.String("restored", strings.Join(restored, ", ")))
 	}
-	c.keepBuckets(ctx, js, buckets, cfg.Replicas, refused)
+	c.keepBuckets(ctx, js, buckets, cfg.Replicas)
 }
 
 // keeperStep is one step of a keeper pass. Each step's first read of the stream or a bucket, and
@@ -163,21 +159,16 @@ func (c *Client) keeperStep(ctx context.Context, run func(ctx context.Context) e
 // stream has at least one, so a keeper of one copy asks nothing. An absent bucket is skipped
 // without a line. The keeper never creates it.
 //
-// A request of a raise the server refuses for want of a grant (grantRefused), the read or the
-// update, holds that bucket's next ask for keeperNoGrantBackoff (refusedBuckets), while every
-// other bucket is asked each pass. The refusal that starts an episode is logged, with the request
-// it names and the time to the next ask, and so is a refusal of another request than the
-// episode's; the refused asks that end each backoff after it are not. The episode ends at any
-// answer the server gives the request it refused (answeredRequests): a read's answer, a bucket
-// that is not there and every other API error included, or an update's, an API error included;
-// that logs that the grant now covers the bucket, and then the raise's own line, or its failure's
-// unless the answer is that the bucket is not there. An ask that sends no such request leaves the
-// episode as it is: a read that finds the bucket at its copies, or not there, sends no update and
-// says nothing of a refused one, which a later lowering sends again. So does an ask that draws no
-// answer, a lost one say: it logs its failure as any bucket's does, says nothing of the grant, and
-// the next pass asks again. The episode's backoff is timed on the client's clock (now,
-// WithReconnectErrClock).
-func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buckets []string, replicas int, refused refusedBuckets) {
+// A refused read or update holds the bucket's next pass for the client's grant backoff. The
+// keeper shares that record with other callers and logs a refusal only when it starts the
+// episode, not when an earlier caller's refusal already holds the read in backoff. A server
+// answer, including an API error, ends the episode for that request kind. The keeper logs
+// when an episode it started ends, along with the result of the raise.
+//
+// An unanswered request leaves the episode open but does not extend the wait. A read that
+// finds the bucket at its copies or missing sends no update, so it leaves an update's
+// episode open. The backoff is timed on the client's clock (WithReconnectErrClock).
+func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buckets []string, replicas int) {
 	if replicas <= 1 {
 		return
 	}
@@ -185,16 +176,18 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 		if c.stopped() {
 			return
 		}
-		subject := bucketOpenSubject(bucket)
-		if !refused.asksAgain(bucket, c.now()) || c.bucketGrantWait(subject) > 0 {
+		read := bucketRequestKey{bucket, bucketStreamInfo}
+		update := bucketRequestKey{bucket, bucketStreamUpdate}
+		updateBefore := c.bucketRefusalDeadline(update)
+		if c.now().Before(updateBefore) {
 			continue
 		}
 		var info *nats.StreamInfo
 		var from int
-		var readEpisode bool
+		var readBefore time.Time
 		err := c.keeperStep(ctx, func(ctx context.Context) (err error) {
-			info, err = probeCopiedBucket(ctx, c, subject, func() (*nats.StreamInfo, error) {
-				readEpisode = c.hasBucketRefusal(subject)
+			info, err = probeCopiedBucket(ctx, c, read, func() (*nats.StreamInfo, error) {
+				readBefore = c.bucketRefusalDeadline(read)
 				return readBucketStream(ctx, c.log(), js, bucket)
 			})
 			if err != nil {
@@ -209,17 +202,35 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 		if errors.Is(err, ErrCopiedBucketGrantBackoff) {
 			continue
 		}
-		if grantRefused(err) {
-			deniedSubject, _ := RefusedPublishSubject(err)
-			if refused.refuse(bucket, deniedSubject, c.now()) && !(deniedSubject == subject && readEpisode) {
+		refused := grantRefused(err)
+		var deniedKey bucketRequestKey
+		if refused {
+			// A raise can read again after an unanswered update; the error names which
+			// request was refused.
+			deniedKey = read
+			if info != nil {
+				deniedKey = update
+			}
+			if subject, ok := RefusedPublishSubject(err); ok {
+				if key, tracked := c.bucketSubjectKey(subject); tracked && key.scheduled() {
+					deniedKey = key
+				}
+			}
+		}
+		if c.clearKeeperRefusals(answeredRequests(bucket, info, from, err), deniedKey) {
+			c.log().Info("envoy nats keeper's grant now covers a bucket the server refused it", slog.String("name", c.name), slog.String("bucket", bucket))
+		}
+		if refused {
+			before := readBefore
+			if deniedKey.kind == bucketStreamUpdate {
+				before = updateBefore
+			}
+			if c.recordKeeperBucketRefusal(deniedKey, before) {
 				c.log().Warn("envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff",
 					slog.String("name", c.name), slog.String("bucket", bucket), slog.String("error", err.Error()),
-					slog.String("probe_again_in", keeperNoGrantBackoff.String()))
+					slog.String("probe_again_in", c.copiedBucketBackoff().String()))
 			}
 			continue
-		}
-		if refused.answered(bucket, answeredRequests("KV_"+bucket, info, from, err)) {
-			c.log().Info("envoy nats keeper's grant now covers a bucket the server refused it", slog.String("name", c.name), slog.String("bucket", bucket))
 		}
 		switch {
 		case errors.Is(err, nats.ErrStreamNotFound):
@@ -231,20 +242,17 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 	}
 }
 
-// answeredRequests is the subjects of the requests of one raise of stream the server answered,
-// from what the raise came to: info, the read's answer, nil when the read failed; from, the copies
-// raiseStream returned, above 0 exactly when it raised the stream; and err, the raise's error, the
-// read's when info is nil and the update's otherwise, since raiseStream returns an error only
-// after it sent the update. The read is answered when it read the stream, or its error is the
-// server's answer (serverAnswered); the update is answered when it raised the stream, or its error
-// is the server's answer.
-func answeredRequests(stream string, info *nats.StreamInfo, from int, err error) []string {
-	var answered []string
-	if info != nil || serverAnswered(err) {
-		answered = append(answered, jsAPI("STREAM.INFO", stream))
+// answeredRequests identifies the bucket requests the server answered during a raise.
+// A stream info result or API error answers a read. After a successful read, an update answers
+// if raiseStream raised the stream (from > 0) or the server returned an API error.
+func answeredRequests(bucket string, info *nats.StreamInfo, from int, err error) [2]bucketRequestKey {
+	var answered [2]bucketRequestKey
+	apiAnswer := serverAnswered(err)
+	if info != nil || apiAnswer {
+		answered[0] = bucketRequestKey{bucket, bucketStreamInfo}
 	}
-	if info != nil && (from > 0 || serverAnswered(err)) {
-		answered = append(answered, jsAPI("STREAM.UPDATE", stream))
+	if info != nil && (from > 0 || apiAnswer) {
+		answered[1] = bucketRequestKey{bucket, bucketStreamUpdate}
 	}
 	return answered
 }
@@ -266,49 +274,6 @@ func serverAnswered(err error) bool {
 // deniedPublish through onAsyncError's record), so the one test covers both.
 func grantRefused(err error) bool {
 	return errors.Is(err, nats.ErrPermissionViolation)
-}
-
-// refusedBuckets is the keeper's record of the buckets one of whose raise's requests the server
-// refused for want of a grant (grantRefused), each with the refused request's subject and when the
-// bucket may be asked about again, keeperNoGrantBackoff after its last refusal. A bucket is in it
-// from the refusal that starts its episode until the server answers the refused request
-// (keepBuckets). Only the keeper's goroutine reads and writes it (keep), so it takes no lock.
-type refusedBuckets map[string]refusedRequest
-
-// refusedRequest is one bucket's episode: the subject of the request the server refused, "" when
-// its refusal named none (RefusedPublishSubject), and the time from which the bucket is asked
-// about again.
-type refusedRequest struct {
-	subject string
-	until   time.Time
-}
-
-// asksAgain reports whether the keeper may ask about bucket at now: when no episode runs for it,
-// or its backoff has passed.
-func (r refusedBuckets) asksAgain(bucket string, now time.Time) bool {
-	episode, refused := r[bucket]
-	return !refused || !now.Before(episode.until)
-}
-
-// refuse records the server's refusal, at now, of the request of bucket's raise on subject, which
-// holds its next ask for keeperNoGrantBackoff, and reports whether the refusal is logged: one that
-// starts an episode, or one of another request than the episode's.
-func (r refusedBuckets) refuse(bucket, subject string, now time.Time) (logged bool) {
-	episode, refused := r[bucket]
-	r[bucket] = refusedRequest{subject: subject, until: now.Add(keeperNoGrantBackoff)}
-	return !refused || episode.subject != subject
-}
-
-// answered ends bucket's episode when the request its refusal named is among answered, the
-// subjects of the requests an ask about it sent and the server answered, and reports whether it
-// ended one. An episode whose refusal named no request ends at no answer, since no subject is "".
-func (r refusedBuckets) answered(bucket string, answered []string) bool {
-	episode, refused := r[bucket]
-	if !refused || !slices.Contains(answered, episode.subject) {
-		return false
-	}
-	delete(r, bucket)
-	return true
 }
 
 // awaitKeeper waits for the keeper of a stopped client to end, so it never outlives the client.

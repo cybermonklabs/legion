@@ -356,10 +356,9 @@ func clockOwning(conn *nats.Conn) clock.Clock {
 // goroutine, a channel and two closures, under a microsecond, which is why it serves the requests
 // of a start and the other requests made once in a while (readsRefusals, the KeyValue handle's
 // Status and stream reads, and a watch's create through refusedByRecord, watchRefused); the reads
-// and writes of a key made on every request the bus serves take refusedAfter, which costs nothing
-// when the server answers. The signal is taken and the time read before send, because
-// deniedPublish takes only a violation recorded at or after the moment the caller's own message
-// went out and send's message goes out after this.
+// and writes of a key made on every request the bus serves take refusedAfter. The signal and
+// time are read before send so deniedPublish can find only violations recorded at or after this
+// caller began sending.
 //
 // The caller names owner, found once for the many requests it makes (readsRefusals and the
 // KeyValue handle look it up with clientOwning); the client's own JetStream context and stream
@@ -426,10 +425,9 @@ func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, 
 // refusedAfter is send, made on the caller's goroutine, with the server's refusal of one of the
 // subjects in place of its answer when the server left it unanswered and owner's record holds that
 // refusal (deniedPublishOf): the reads and writes of a key the bus makes on every request it
-// serves (KeyValue's Get, Put and the rest, GetFromLeader), which this keeps exactly as fast as a
-// send made without it. A refused one waits out its own wait, as it always has, and then names the
-// refusal where it named only the silence. subjects is called only then, so a send the server
-// answers builds no subject either. owner nil sends as send does.
+// serves (KeyValue's Get, Put and the rest, GetFromLeader). A refused one waits out its own wait
+// and names the refusal where it named only the silence. An answered send builds no subject
+// unless a bucket refusal has been logged. owner nil sends as send does.
 func refusedAfter[T any](owner *Client, subjects func() []string, send func() (T, error)) (T, error) {
 	if owner == nil {
 		return send()
@@ -440,6 +438,8 @@ func refusedAfter[T any](owner *Client, subjects func() []string, send func() (T
 		if denial := owner.deniedPublishOf(subjects(), sentAt); denial != nil {
 			return value, denial
 		}
+	} else if owner.hasBucketRefusalLog.Load() && (err == nil || serverAnswered(err) || errors.Is(err, nats.ErrKeyNotFound)) {
+		owner.clearBucketRefusals(subjects())
 	}
 	return value, err
 }

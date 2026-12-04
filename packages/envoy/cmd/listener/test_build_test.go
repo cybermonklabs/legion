@@ -43,7 +43,7 @@ func silentCutListenerBinary(t testing.TB) string {
 // not for a span of time.
 func shortGrantBackoffListenerBinary(t testing.TB) string {
 	t.Helper()
-	return listenerTestBinary(t, " -X github.com/sjawhar/envoy/internal/bus.copiedBucketNoGrantBackoffBuild=100ms")
+	return listenerTestBinary(t, " -X main.copiedBucketNoGrantBackoffBuild=100ms")
 }
 
 // shortBudgetListenerBinary builds the listener with promptListenerBuildFlags and

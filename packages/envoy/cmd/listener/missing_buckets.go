@@ -247,24 +247,22 @@ func openExisting[T any](wait func() error, open func() (T, error)) (T, error) {
 }
 
 // bucketReads is one read of each bucket's stream: the buckets the server holds (present), those
-// it says it does not (missing), and those whose read failed, with the error (unread), of which the
-// read says nothing. refused names those of unread whose read was refused or skipped while a
-// previous refusal is in backoff.
+// it says are missing, and the errors for buckets it could not read or skipped during backoff.
 type bucketReads struct {
 	present []string
 	missing []string
 	unread  map[string]error
-	refused []string
 }
 
-// err joins failed reads other than grant refusals, which the bus logs once per episode.
+// err joins failed reads other than grant refusals and reads skipped during their backoff.
 func (r bucketReads) err() error {
 	var errs []error
 	for _, bucket := range slices.Sorted(maps.Keys(r.unread)) {
-		if errors.Is(r.unread[bucket], bus.ErrPublishDenied) {
+		err := r.unread[bucket]
+		if errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, bus.ErrCopiedBucketGrantBackoff) {
 			continue
 		}
-		errs = append(errs, fmt.Errorf("read KV_%s: %w", bucket, r.unread[bucket]))
+		errs = append(errs, fmt.Errorf("read KV_%s: %w", bucket, err))
 	}
 	return errors.Join(errs...)
 }
@@ -296,9 +294,6 @@ func readBuckets(ctx context.Context, js nats.JetStreamContext, buckets []string
 			reads.missing = append(reads.missing, bucket)
 		default:
 			reads.unread[bucket] = err
-			if errors.Is(err, bus.ErrPublishDenied) {
-				reads.refused = append(reads.refused, bucket)
-			}
 		}
 	}
 	return reads

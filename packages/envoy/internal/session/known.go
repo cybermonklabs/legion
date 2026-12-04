@@ -65,8 +65,8 @@ const knownBucketOpenWait = 2 * time.Second
 const knownBucketServeWait = 10 * time.Second
 
 // knownBucketRetryFirst and knownBucketRetryMax bound the doubling delay for missing buckets,
-// unanswered opens and failed watcher moves. A permission refusal instead waits
-// bus.EffectiveCopiedBucketNoGrantBackoff(). A connection event can still wake the repair immediately.
+// unanswered opens and failed watcher moves. A permission refusal waits out the client's
+// grant backoff, even across a reconnect.
 const (
 	knownBucketRetryFirst = time.Second
 	knownBucketRetryMax   = 5 * time.Minute
@@ -272,9 +272,8 @@ type KnownSessions struct {
 	// (attemptRepair).
 	moveFailed bool
 
-	// wake makes the retry attempt at once, from its first wait again, after a connection event
-	// that found no bucket open (Rewatch), as the legion agent registry's retry is woken
-	// (cmd/listener/legion_agents.go).
+	// wake makes the retry attempt at once and reset its delay after BucketPresent or a
+	// reconnect without grant backoff (Rewatch).
 	wake chan struct{}
 	// stopped ends the sweep goroutine and the background repair; stopOnce closes it once,
 	// whichever of StopWatch and EndWatch comes first.
@@ -370,7 +369,7 @@ const (
 // retryFirst and then twice the wait before it up to retryMax, until an attempt finds nothing
 // left to repair or the store is stopped. An attempt that repaired something starts the waits
 // over, so a move that fails after a long denial is not left waiting out the cap, and so does a
-// connection event that found no bucket open (wake), which is attempted at once.
+// connection event that found no bucket open and no active grant backoff (wake).
 //
 // It repairs both of the states the store can be left in - a bucket that never opened, and a
 // watcher a failed move left on a connection the listener has left - because they are one
@@ -401,35 +400,28 @@ const (
 // arms a fresh one; a watch that ends before its first read completes arms one too (awaitOpened).
 // The bucket opens once, so at most one such wait runs per store, and it ends at the stop.
 //
-// The loop logs successful repairs. The bus logs refusals once per subject until the server
-// answers it; the store does not log each failed attempt.
+// The loop logs successful repairs. The bus logs refusals once per bucket and request kind
+// until the server answers a request of that kind; the store does not log each failed attempt.
 func (s *KnownSessions) repairUntilStopped(wait time.Duration) {
 	for {
 		timer := s.repairClock.NewTimer(wait)
-		explicit := false
 		select {
 		case <-s.stopped:
 			timer.Stop()
 			s.retireRepair()
 			return
 		case <-s.wake:
-			explicit = true
+			wait = s.retryFirst
 		case <-timer.C():
 		}
 		timer.Stop()
-		if explicit {
-			wait = s.retryFirst
-		}
-		result, err := s.retryRepair(explicit)
+		result, err := s.retryRepair()
 		switch {
-		case errors.Is(err, bus.ErrCopiedBucketGrantBackoff):
+		case errors.Is(err, bus.ErrCopiedBucketGrantBackoff), errors.Is(err, nats.ErrPermissionViolation):
 			s.openMu.RLock()
 			conn := s.conn
 			s.openMu.RUnlock()
-			wait = bus.CopiedBucketGrantWait(conn, bus.KnownSessionBucket)
-			continue
-		case errors.Is(err, nats.ErrPermissionViolation):
-			wait = bus.EffectiveCopiedBucketNoGrantBackoff()
+			wait = knownGrantWait(conn, err)
 			continue
 		case err != nil:
 			wait = min(2*wait, s.retryMax)
@@ -451,12 +443,12 @@ func (s *KnownSessions) repairUntilStopped(wait time.Duration) {
 // second retry is armed between this goroutine's last attempt and its end, and no attempt of
 // another caller's lands between them either. The attempt runs until the store stops
 // (untilStopped), so a stop ends an open that waits on the cluster (bus.EnsureKeyValue).
-func (s *KnownSessions) retryRepair(explicit bool) (repairResult, error) {
+func (s *KnownSessions) retryRepair() (repairResult, error) {
 	s.repairMu.Lock()
 	defer s.repairMu.Unlock()
 	ctx, cancel := s.untilStopped()
 	defer cancel()
-	result, err := s.attemptRepair(ctx, explicit)
+	result, err := s.attemptRepair(ctx)
 	if err == nil && result == repairNothing {
 		s.repairing = false
 	}
@@ -474,7 +466,7 @@ func (s *KnownSessions) repairOnce(ctx context.Context) (repairResult, error) {
 		return repairNothing, err
 	}
 	defer s.repairMu.Unlock()
-	return s.attemptRepair(ctx, true)
+	return s.attemptRepair(ctx)
 }
 
 // attemptRepair makes one attempt to make the store current on the connection it holds now: it
@@ -490,13 +482,13 @@ func (s *KnownSessions) repairOnce(ctx context.Context) (repairResult, error) {
 // background retry, or the next connection event's own move (Rewatch). The line is the store's
 // report that it is back, so it is written for every such repair and only for one: a move that
 // follows a connection event with nothing failed before it is the ordinary path, and says nothing.
-func (s *KnownSessions) attemptRepair(ctx context.Context, explicit bool) (repairResult, error) {
+func (s *KnownSessions) attemptRepair(ctx context.Context) (repairResult, error) {
 	s.openMu.RLock()
 	conn, watcher, asked, covered := s.conn, s.watcher, s.asked, s.covered
 	s.openMu.RUnlock()
 	switch {
 	case watcher == nil:
-		kv, err := s.openBucket(ctx, conn, explicit)
+		kv, err := s.openBucket(ctx, conn)
 		if err != nil {
 			return repairNothing, err
 		}
@@ -676,12 +668,11 @@ func (s *KnownSessions) BucketMissing() bool {
 
 // BucketPresent is the listener's word that a read of the store's bucket's stream found it there
 // (the self-health monitor's tick). A store whose last attempt found the bucket missing, and so
-// never opened it, then attempts again now, as a connection event that found no bucket open does
-// (Rewatch), rather than at its retry's next attempt, which backs off to retryMax: so it writes and
-// answers its records again within a tick of the operator creating the bucket, and not up to five
-// minutes after the monitor and /healthz already read it there. Any other store is left as it is:
-// an open one's watcher follows a bucket created again under it by itself, and one that cannot
-// read the bucket is its retry's. The wait for the retry's lock ends with ctx, the tick's.
+// never opened it, then attempts again now, rather than at its retry's next attempt, which
+// backs off to retryMax. It writes and answers records within a tick of the operator creating
+// the bucket, not up to five minutes after the monitor and /healthz already read it there.
+// An open store's watcher follows a recreated bucket by itself. If the store cannot read the
+// bucket, it keeps its own retry schedule. The wait for the retry's lock ends with ctx.
 func (s *KnownSessions) BucketPresent(ctx context.Context) {
 	if s == nil || s.watch() != nil || !s.bucketMissing.Load() {
 		return
@@ -1005,9 +996,8 @@ func (s *KnownSessions) TouchWithin(ctx context.Context, sessionID string) error
 
 // Rewatch moves the cache's watcher and the handle the store writes through to conn
 // (kvwatch.Watcher.Rewatch), after a connection event; the listener calls it from a reconnect
-// hook of its own. A store whose bucket is not open has no watcher to move: it keeps conn for the
-// attempts that follow and wakes the retry to attempt the bucket at once, so a grant applied by a
-// reload that reconnected the listener is taken without waiting out the retry's backoff.
+// hook of its own. If the bucket is not open, Rewatch keeps conn for the next attempt. It
+// wakes the retry immediately unless a refused request is still in grant backoff.
 //
 // A move that failed is retried in the background, on the store's own backoff
 // (repairUntilStopped): the store repairs a failed move itself, and the error is returned for the
@@ -1036,6 +1026,10 @@ func (s *KnownSessions) Rewatch(ctx context.Context, conn *nats.Conn) error {
 	if watcher == nil {
 		// The bucket never opened, so the retry that is already attempting it covers this move
 		// too: it opens on the connection just stored (attemptRepair).
+		if wait := bus.CopiedBucketGrantWait(conn, bus.KnownSessionBucket); wait > 0 {
+			s.armRepairWithin(ctx, wait)
+			return nil
+		}
 		select {
 		case s.wake <- struct{}{}:
 		default:
@@ -1050,7 +1044,7 @@ func (s *KnownSessions) Rewatch(ctx context.Context, conn *nats.Conn) error {
 		if !bus.RunEnded(ctx, conn) {
 			wait := s.retryFirst
 			if errors.Is(err, nats.ErrPermissionViolation) {
-				wait = bus.EffectiveCopiedBucketNoGrantBackoff()
+				wait = knownGrantWait(conn, err)
 			}
 			s.armRepairWithin(ctx, wait)
 		}

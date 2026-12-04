@@ -375,9 +375,9 @@ type connectCallbacks struct {
 // error: a publish while reconnecting waits for the reconnect instead (ensureConnWithContext), and
 // so does a bucket call a caller bounds by its deadline (Bounded, BoundedOn). A send that fails was
 // not sent, and one nats.go refused while reconnecting fails as ErrReconnecting (Reconnecting),
-// never as nats.go's "outbound buffer limit exceeded". AsyncErrorCB hands over the error's line
-// (once per copied or kept bucket subject until the server answers) and always hands the error to
-// callbacks.asyncErr, where the client records refusals (onAsyncError).
+// never as nats.go's "outbound buffer limit exceeded". AsyncErrorCB logs a refused publish once
+// per copied or kept bucket and request kind until the server answers a request of that kind
+// for that bucket. It always hands the error to callbacks.asyncErr (onAsyncError).
 func options(lines *callbackLines, name string, urls []string, callbacks connectCallbacks, now func() time.Time) nats.Options {
 	// The throttle is built here, one per call, so it is per connection and has its own mutex:
 	// connectTrying calls options for every dial attempt of its loop and only the attempt that
@@ -495,9 +495,11 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		logError := true
 		if errors.Is(err, nats.ErrPermissionViolation) {
 			if subject, ok := RefusedPublishSubject(err); ok {
-				if owner := clientOwning(nc); owner != nil && owner.tracksBucketSubject(subject) {
-					level = slog.LevelWarn
-					logError = owner.logBucketRefusal(subject)
+				if owner := clientOwning(nc); owner != nil {
+					if key, tracked := owner.bucketSubjectKey(subject); tracked {
+						level = slog.LevelWarn
+						logError = owner.logBucketRefusal(key)
+					}
 				}
 			}
 		}
