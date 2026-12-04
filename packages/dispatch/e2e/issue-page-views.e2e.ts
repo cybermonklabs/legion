@@ -3542,6 +3542,21 @@ test("A24 a focused row's line of acts stays just above the box at the foot, pre
       };
       page.on("websocket", onSocket);
       page.on("console", onConsole);
+      // The main thread's long tasks from the key on: in the run at 9f20b04d the read after the
+      // bound found the editor in the row and focused, the room and the server silent on any
+      // fault, so a task that held the thread across the bound would have starved its polls. A
+      // failure names those tasks, when the read after the bound ran, and when the editor came.
+      const pressedAt = await page.evaluate(() => {
+        const seen: { duration: number; start: number }[] = [];
+        const observer = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            seen.push({ duration: entry.duration, start: entry.startTime });
+          }
+        });
+        observer.observe({ type: "longtask" });
+        Object.assign(window, { __a24Tasks: { observer, seen } });
+        return performance.now();
+      });
       await statement.press("Enter");
       try {
         await expect(statement.locator('[contenteditable="true"]').first()).toBeFocused();
@@ -3553,19 +3568,42 @@ test("A24 a focused row's line of acts stays just above the box at the foot, pre
           const own = active?.closest<HTMLElement>("[data-node-row]");
           return {
             active: `${active?.tagName.toLowerCase() ?? "none"}${active?.getAttribute("role") ? `[role=${active.getAttribute("role")}]` : ""} in ${own?.dataset.nodeId ?? "no row"}`,
+            at: performance.now(),
             box: row.querySelectorAll("[data-editor-box]").length,
             editable: row.querySelectorAll('[contenteditable="true"]').length,
             proseMirror: row.querySelectorAll(".ProseMirror").length,
             readOnly: row.querySelectorAll('.ProseMirror[contenteditable="false"]').length,
           };
         });
+        const came = await statement
+          .locator('[contenteditable="true"]')
+          .first()
+          .waitFor({ state: "attached", timeout: 45_000 })
+          .then(() => page.evaluate(() => performance.now()))
+          .catch(() => undefined);
+        const tasks = await page.evaluate(
+          () =>
+            (window as unknown as { __a24Tasks?: { seen: { duration: number; start: number }[] } })
+              .__a24Tasks?.seen ?? []
+        );
+        const longest = [...tasks]
+          .sort((one, other) => other.duration - one.duration)
+          .slice(0, 4)
+          .map((task) => `${Math.round(task.duration)} ms at ${Math.round(task.start - pressedAt)}`)
+          .join(", ");
+        const total = Math.round(tasks.reduce((sum, task) => sum + task.duration, 0));
         throw new Error(
-          `Enter opened no editor in the long statement's row at ${where}: the focus is on ${held.active}; the row holds ${held.box} editor box, ${held.proseMirror} editor, ${held.readOnly} of them read-only, ${held.editable} editable element; the document's room socket sent ${room.sent} frames and received ${room.received}; the page logged ${logged.length === 0 ? "no error" : logged.slice(0, 6).join(" | ")}`,
+          `Enter opened no editor in the long statement's row at ${where}: the focus is on ${held.active}; the row holds ${held.box} editor box, ${held.proseMirror} editor, ${held.readOnly} of them read-only, ${held.editable} editable element; the document's room socket sent ${room.sent} frames and received ${room.received}; the page logged ${logged.length === 0 ? "no error" : logged.slice(0, 6).join(" | ")}; the read after the bound ran ${Math.round(held.at - pressedAt)} ms after the key; the editor ${came === undefined ? "had not come 45 s after that read" : `came ${Math.round(came - pressedAt)} ms after the key`}; the main thread held ${tasks.length} long tasks from the key, ${total} ms in all, the longest ${longest === "" ? "none" : longest}`,
           { cause: error }
         );
       } finally {
         page.off("websocket", onSocket);
         page.off("console", onConsole);
+        await page.evaluate(() => {
+          (
+            window as unknown as { __a24Tasks?: { observer: PerformanceObserver } }
+          ).__a24Tasks?.observer.disconnect();
+        });
       }
       const editing = await actsReading(statement);
       expect
