@@ -1,7 +1,6 @@
 package core_test
 
 import (
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -62,13 +61,7 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	cluster.CreateKeyValue(t, listener, bucket(1))
 	testnats.AwaitStreamCopies(t, adminJS, bucketStream, 1)
 
-	environment := bus.WithEnvironment(func(name string) (string, bool) {
-		if name == "NATS_NKEY_SEED" {
-			return refusedSeed, true
-		}
-		return os.LookupEnv(name)
-	})
-	refused, err := bus.Connect(cluster.URLs(), environment)
+	refused, err := bus.Connect(cluster.URLs(), bus.WithEnvironment(testnats.SeedOnly(refusedSeed)))
 	require.NoError(t, err)
 	t.Cleanup(refused.Close)
 	refusedJS, err := refused.Conn.JetStream(natsgo.MaxWait(2 * time.Second))

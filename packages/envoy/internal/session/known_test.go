@@ -645,8 +645,9 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 	known.startWatch(bus.NewKeyValue(raw.Legacy(), &stallingFirstWatch{KeyValue: raw.WatchHandle(), after: 1}, raw.Streams()))
 	watcher := known.watch()
 
-	testwait.Until(t, "the watcher to become ready after the scan times out", func() (string, bool) {
-		return "the cache never became ready, so this test says nothing about a scan the idle timer ended", watcher.Ready()
+	testwait.Until(t, "the watcher to become ready after the scan times out (else this test says nothing about a scan the idle timer ended)", func() (bool, bool) {
+		ready := watcher.Ready()
+		return ready, ready
 	})
 	if known.Opened() {
 		t.Fatal("the store reports its bucket open over a first scan the idle timer ended: a publish would count its recipients against the one record that scan delivered")
@@ -657,8 +658,9 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 
 	fake.AwaitArmedAt(t, "the re-read after the first scan timed out", rereadAt)
 	fake.Advance(5 * time.Second)
-	testwait.Until(t, "the store to open after the re-read completes", func() (string, bool) {
-		return "the store never reported its bucket open: nothing completed a read after the idle timer ended the first", known.Opened()
+	testwait.Until(t, "the store to report its bucket open once a read completes after the idle timer ended the first", func() (bool, bool) {
+		opened := known.Opened()
+		return opened, opened
 	})
 	if got := matchedIDs(known, topic); !slices.Equal(got, ids) {
 		t.Fatalf("the store answered %v at the moment it reported its bucket open, want every record the bucket holds, %v", got, ids)

@@ -562,7 +562,9 @@ func requireHealthy(t *testing.T, process *cmdtest.Process, port int, window tim
 	return ""
 }
 
-// requireNeverHealthy watches /healthz until the process exits and fails if it answers "healthy".
+// requireNeverHealthy watches /healthz until the process exits, and fails if it answers "healthy"
+// or logs that it tries the bind again: such a listener never exits, so its wait would otherwise
+// last until the binary's deadline.
 func requireNeverHealthy(t *testing.T, process *cmdtest.Process, port int) {
 	t.Helper()
 	testwait.Until(t, "the listener to exit without answering healthy on /healthz", func() (*cmdtest.LockedBuffer, bool) {
@@ -573,6 +575,9 @@ func requireNeverHealthy(t *testing.T, process *cmdtest.Process, port int) {
 		}
 		if status, body, err := healthz(port); err == nil && listenerHealthy(status, body) {
 			t.Fatalf("the listener answered \"healthy\": %s", body)
+		}
+		if strings.Contains(process.Output.String(), "subscribe failed, retrying") {
+			t.Fatalf("the listener tries the bind again rather than exiting:\n%s", process.Output.String())
 		}
 		return process.Output, false
 	})

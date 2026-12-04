@@ -196,12 +196,13 @@ func (r *calloutRig) answer(m *natsgo.Msg, report func(format string, args ...an
 	r.requests.Add(1)
 }
 
-// awaitAnswers waits for the auth service to have answered at least want requests and returns
-// that count. answer counts a request only after its answer is sent, and the server can finish
-// the client's connection before that, so one read could come too early.
-func (r *calloutRig) awaitAnswers(t testing.TB, want int64) int64 {
+// awaitAnswers waits for the auth service to have answered at least want requests, failing with
+// why when it never does, and returns that count. answer counts a request only after its answer
+// is sent, and the server can finish the client's connection before that, so one read could come
+// too early.
+func (r *calloutRig) awaitAnswers(t testing.TB, want int64, why string) int64 {
 	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("the auth service to answer at least %d requests", want), func() (int64, bool) {
+	return testwait.Until(t, fmt.Sprintf("the auth service to answer at least %d requests (%s)", want, why), func() (int64, bool) {
 		count := r.requests.Load()
 		return count, count >= want
 	})
@@ -211,7 +212,7 @@ func (r *calloutRig) awaitAnswers(t testing.TB, want int64) int64 {
 // (awaitAnswers).
 func (r *calloutRig) requireRequests(t *testing.T, want int64, why string) {
 	t.Helper()
-	require.Equal(t, want, r.awaitAnswers(t, want), why)
+	require.Equal(t, want, r.awaitAnswers(t, want, why), why)
 }
 
 // TestTheRigCountsARequestOnlyAfterItsAnswer: calloutRig.answer, the handler of the rig's auth

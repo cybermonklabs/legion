@@ -273,7 +273,8 @@ func TestAReapedSessionsStoredCountStartsAtItsLastRegistration(t *testing.T) {
 	if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
-	// Wait for nats-server, which stamps each stored message on its own clock in milliseconds.
+	// A wait for an outside server: nats-server stamps each stored message on its own clock, in
+	// milliseconds.
 	time.Sleep(10 * time.Millisecond)
 	publish("after-1")
 	publish("after-2")
@@ -381,7 +382,8 @@ func TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap(t *tes
 	if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
-	// Wait for nats-server, which stamps each stored message on its own clock in milliseconds.
+	// A wait for an outside server: nats-server stamps each stored message on its own clock, in
+	// milliseconds.
 	time.Sleep(10 * time.Millisecond)
 	publish("after-1")
 	publish("after-2")
