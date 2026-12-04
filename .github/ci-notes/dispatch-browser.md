@@ -14,7 +14,7 @@ first sections below.
 Every browser job of the Dispatch suite, in one place. ci.yaml calls it from three jobs, each
 with a literal lane: dispatch-browser-pr with the pull-request lane on a pull request,
 dispatch-browser with the full lane in the merge queue, on a dispatched run and on a pull request
-labelled `full-ci` or `lane:dispatch_browser`, and dispatch-references with the references lane
+labelled `lane:dispatch_browser`, and dispatch-references with the references lane
 on a pull request that changes what the reference rows test and whose run does not run that full
 lane; the nightly workflow calls it with
 the full lane, under the job id dispatch-browser. Each caller passes its own id as `job`, which
@@ -296,7 +296,7 @@ count and the merged report both read 1,616.
 
 The image this repository builds and publishes for every CI job that can launch WebKit or
 Firefox (.github/docker/browser.Dockerfile, the one `built:` row of .github/ci-images.yaml,
-tag browser-398fb2e8): Playwright's own browser host, which bakes Chromium, WebKit and
+tag browser-dfe68b20): Playwright's own browser host, which bakes Chromium, WebKit and
 Firefox and every host package they need under /ms-playwright - where its
 PLAYWRIGHT_BROWSERS_PATH points - with PostgreSQL 18 and pgvector, the SeaweedFS `weed`
 binary, jq, python3 with PyYAML - which .github/scripts/ci-tools.sh imports to read a row

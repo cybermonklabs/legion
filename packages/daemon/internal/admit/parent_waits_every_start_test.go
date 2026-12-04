@@ -580,7 +580,7 @@ func pwMoves(t *testing.T) []pwMove {
 func pwHoldsMove(t *testing.T, move pwMove) {
 	pool := migratedPool(t)
 	admission := pwAdmission(t, 2)
-	spSeedParent(t, pool, spParent, move.from, record.PhaseKeepsSlot(move.from), nil)
+	spSeedParent(t, pool, spParent, move.from, record.MainRule.PhaseKeepsSlot(move.from), nil)
 	pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 	seedMirrorChild(t, pool, spChild, "todo", spParent)
 	if move.seed != nil {
@@ -677,7 +677,7 @@ func pwPaths(t *testing.T) []pwPath {
 		paths = append(paths, pwPath{name: move.name, at: move.from,
 			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
 				admission := pwAdmission(t, 2)
-				spSeedParent(t, pool, spParent, move.from, record.PhaseKeepsSlot(move.from), nil)
+				spSeedParent(t, pool, spParent, move.from, record.MainRule.PhaseKeepsSlot(move.from), nil)
 				pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 				if move.seed != nil {
 					move.seed(t, pool)
@@ -912,7 +912,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			t.Fatalf("merge-forward messages queued = %+v, want the implementer's ask alone: the tester's hold was delivered", queued)
 		}
 		inTx(t, pool, func(tx pgx.Tx) {
-			_, _, left, err := workflow.MergeForwardAt(context.Background(), record.NewStore(), tx, spParent, queued[0].Role, queued[0].Step, queued[0].Head)
+			_, _, left, err := workflow.MergeForwardAt(context.Background(), record.NewStore(), tx, spParent, queued[0].PullRequest, queued[0].Role, queued[0].Step, queued[0].Head)
 			if err != nil || left != "the record holds no merge forward" {
 				t.Fatalf("the queued ask to the implementer is left %q (%v), want it undelivered: the record holds no merge forward", left, err)
 			}

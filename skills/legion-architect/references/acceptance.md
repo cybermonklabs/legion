@@ -26,7 +26,7 @@ Read, against the goal, every check and every requirement:
   A `base-merged` notice tells you of that merge, and your prompt's acceptance part gives the whole rule.
   Read 4 does not hold for it after a change of base: a `CONFLICTING` head goes back, as your prompt says.
 
-- A `catch-up` whose `reason` names an issue waiting for your acceptance is its wake: the `phase-finished` may never have reached you.
+- A `catch-up` naming an issue waiting for your acceptance, or its `owner-step`, is its wake: the `phase-finished` may never have reached you.
 
 - `SIGNOFF_CHILD_IN_WORKFLOW` names each issue beneath still in the workflow: run each to done, and sign off again.
 

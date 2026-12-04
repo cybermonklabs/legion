@@ -158,7 +158,7 @@ type postingDispatch struct {
 func (d *postingDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *postingDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *postingDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	return dispatch.Issue{Key: key}, nil
 }
 func (d *postingDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
@@ -240,7 +240,7 @@ type laneBoard struct {
 func (d *laneBoard) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *laneBoard) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *laneBoard) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return dispatch.Issue{Key: key, Status: d.status}, nil

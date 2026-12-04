@@ -17,7 +17,7 @@
 set -euo pipefail
 
 # The event types whose payload a shadow reads (the event types that asof.Shadows names).
-shadow_types="issue.created issue.updated issue.closed issue.claimed issue.released ask.opened ask.answered ask.edited ask.resolved ask.handed_back ask.asked_of ask.anchor_refreshed ask.follower_added ask.follower_removed comment.created comment.answered comment.edited comment.deleted comment.resolved comment.reopened comment.anchor_refreshed suggestion.accepted suggestion.rejected comment.delivery message.created message.answered message.edited message.deleted message.delivery artifact.renamed project.created project.updated settings.project_default_assignee.updated settings.repo_project.updated"
+shadow_types="issue.created issue.updated issue.closed issue.claimed issue.released ask.opened ask.answered ask.edited ask.resolved ask.handed_back ask.asked_of ask.anchor_refreshed ask.follower_added ask.follower_removed comment.created comment.answered comment.edited comment.deleted comment.resolved comment.reopened comment.anchor_refreshed suggestion.accepted suggestion.rejected comment.delivery message.created message.answered message.edited message.deleted message.delivery artifact.renamed project.created project.updated settings.project_default_assignee.updated"
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../../testdata/event-log-capture.sh
