@@ -443,22 +443,31 @@ func equalYTextPText(text *crdt.YXmlText, nodes []*Node) bool {
 	var runAttrs crdt.Attributes
 	run := -1
 	matched := 0
+	runOpen, attrsDirty := false, false
 	for item := yTextStart(text); item != nil; item = item.Right {
 		if item.Deleted {
 			continue
 		}
 		switch content := item.Content.(type) {
 		case *crdt.ContentString:
-			if run < 0 || !sameAttrMap(runAttrs, current, nil, sameCarriedValue) {
-				if run >= 0 && matched != len(nodes[run].Text) {
+			if runOpen && attrsDirty && !sameYTextRunAttrs(runAttrs, current) {
+				if matched != len(nodes[run].Text) {
 					return false
 				}
+				runOpen = false
+			}
+			attrsDirty = false
+			if content.Str == "" {
+				continue
+			}
+			if !runOpen {
 				run++
 				if run >= len(nodes) || !equalYMarks(current, nodes[run].Marks) {
 					return false
 				}
 				runAttrs = cloneYAttributes(current)
 				matched = 0
+				runOpen = true
 			}
 			want := nodes[run].Text
 			if matched+len(content.Str) > len(want) || want[matched:matched+len(content.Str)] != content.Str {
@@ -471,6 +480,7 @@ func equalYTextPText(text *crdt.YXmlText, nodes []*Node) bool {
 			} else {
 				current[content.Key] = content.Val
 			}
+			attrsDirty = true
 		default:
 			return false
 		}
@@ -728,13 +738,21 @@ func TextInTransaction(text *crdt.YXmlText) string {
 func yTextDeltaInTransaction(text *crdt.YXmlText) ([]crdt.Delta, error) {
 	current := make(crdt.Attributes)
 	var delta []crdt.Delta
+	runOpen, attrsDirty := false, false
 	for item := yTextStart(text); item != nil; item = item.Right {
 		if item.Deleted {
 			continue
 		}
 		switch content := item.Content.(type) {
 		case *crdt.ContentString:
-			if len(delta) > 0 && sameAttrMap(delta[len(delta)-1].Attributes, current, nil, sameCarriedValue) {
+			if runOpen && attrsDirty && !sameYTextRunAttrs(delta[len(delta)-1].Attributes, current) {
+				runOpen = false
+			}
+			attrsDirty = false
+			if content.Str == "" {
+				continue
+			}
+			if runOpen {
 				delta[len(delta)-1].Insert = delta[len(delta)-1].Insert.(string) + content.Str
 				continue
 			}
@@ -743,12 +761,14 @@ func yTextDeltaInTransaction(text *crdt.YXmlText) ([]crdt.Delta, error) {
 				Insert:     content.Str,
 				Attributes: cloneYAttributes(current),
 			})
+			runOpen = true
 		case *crdt.ContentFormat:
 			if content.Val == nil {
 				delete(current, content.Key)
 			} else {
 				current[content.Key] = content.Val
 			}
+			attrsDirty = true
 		case *crdt.ContentEmbed:
 			return nil, fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, content.Val)
 		default:

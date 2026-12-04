@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"sync/atomic"
@@ -370,7 +371,7 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		}
 		compiled.types[typ.Name] = typ
 		if typ.WaitsOnPerson {
-			if err := validateWaitingType(typ, waitingAttributes); err != nil {
+			if err := validateWaitingType(typ, waitingAttributes, value.Version); err != nil {
 				return nil, fmt.Errorf("invalid: %w", err)
 			}
 			compiled.waitingTypes[typ.Name] = true
@@ -437,7 +438,7 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 }
 
 // A waiting type uses the same content rule and version-1 attributes as the ask lifecycle.
-func validateWaitingType(typ BlockTypeSchema, requiredAttributes BlockAttributes) error {
+func validateWaitingType(typ BlockTypeSchema, requiredAttributes BlockAttributes, version int) error {
 	if typ.Content != BlockContentParagraphsOptionalBulletList {
 		return fmt.Errorf("waiting type %q must have content %q", typ.Name, BlockContentParagraphsOptionalBulletList)
 	}
@@ -458,11 +459,32 @@ func validateWaitingType(typ BlockTypeSchema, requiredAttributes BlockAttributes
 			return fmt.Errorf("waiting type %q attribute %q must have markdown: %t", typ.Name, required.Name, want.InMarkdown())
 		case attr.Since != want.Since:
 			return fmt.Errorf("waiting type %q attribute %q must have since: %d, got %d", typ.Name, required.Name, want.Since, attr.Since)
-		case attr.Kind == BlockAttributeEnum && !slices.Equal(attr.Choices, want.Choices):
-			return fmt.Errorf("waiting type %q attribute %q must have choices %q, got %q", typ.Name, required.Name, want.Choices, attr.Choices)
+		case attr.Kind == BlockAttributeEnum && !equalChoicesAsOf(attr.Choices, want, version):
+			return fmt.Errorf("waiting type %q attribute %q must have choices %q, got %q", typ.Name, required.Name, slices.Collect(readableChoices(want, version)), attr.Choices)
 		}
 	}
 	return nil
+}
+
+// readableChoices projects the choices in declaration order; no since version means version 1.
+func readableChoices(attr BlockAttributeSchema, version int) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, choice := range attr.Choices {
+			if max(attr.ChoiceVersions[choice].Since, 1) <= version && !yield(choice) {
+				return
+			}
+		}
+	}
+}
+
+func equalChoicesAsOf(choices []string, reference BlockAttributeSchema, version int) bool {
+	for choice := range readableChoices(reference, version) {
+		if len(choices) == 0 || choices[0] != choice {
+			return false
+		}
+		choices = choices[1:]
+	}
+	return len(choices) == 0
 }
 
 func normalizeVersions(value *BlockSchema) {

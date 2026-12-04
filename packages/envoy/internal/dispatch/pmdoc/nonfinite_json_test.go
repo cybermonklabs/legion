@@ -75,8 +75,6 @@ func TestNonfiniteAttributesEncodeAsNullWithoutChangingTheTree(t *testing.T) {
 			for _, read := range []*Node{tree, reread} {
 				var got float64
 				switch raw := cellColspan(t, firstTableCell(read)).(type) {
-				case float32:
-					got = float64(raw) // Before typed fields, Yjs can leave infinities as float32.
 				case float64:
 					got = raw
 				default:

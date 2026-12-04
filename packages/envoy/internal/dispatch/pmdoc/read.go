@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -178,14 +179,18 @@ func deltaTextNode(insert any, attributes crdt.Attributes, copyAttrs bool) (*Nod
 //
 //   - A deleted item is skipped. A format sets its key in the live set, and an untyped nil value
 //     deletes the key (crdt's updateAttr); a typed nil sets it.
+//
 //   - A string starts a run when none is buffered, the run taking a snapshot of the live set (nil
 //     when it is empty). It ends the run and starts another only when a format arrived since the
 //     last string and the live set differs from the run's snapshot, comparing each value with
-//     reflect.DeepEqual, so a NaN never matches. Every string, an empty one too, clears that a
-//     format arrived. A run with no text makes no node, so an empty string never makes one.
+//     reflect.DeepEqual, so distinct mark objects holding NaN do not match. Every string, an
+//     empty one too, clears that a format arrived. A run with no text makes no node, so an empty
+//     string never makes one.
+//
 //   - An embed ends the run. A string embed is its own node, never joined to a neighbour, carrying
 //     the live set rather than a run's snapshot, and an empty node when the string is empty; any
 //     other embed is refused, as deltaTextNode refuses it.
+//
 //   - Any other content in a text (a type, Any, JSON, binary, deleted content) is ignored.
 //
 // A run's text is a string of its own, never a string item's Str, which can be a slice of a longer
@@ -197,17 +202,6 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 	var runAttrs crdt.Attributes // the buffered run's attributes; nil when it is unformatted
 	attrsDirty := false
 
-	sameAsRun := func() bool {
-		if len(current) != len(runAttrs) {
-			return false
-		}
-		for key, value := range current {
-			if runValue, ok := runAttrs[key]; !ok || !reflect.DeepEqual(value, runValue) {
-				return false
-			}
-		}
-		return true
-	}
 	flush := func() error {
 		if run.Len() == 0 {
 			return nil
@@ -231,7 +225,7 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 			switch {
 			case run.Len() == 0:
 				runAttrs = cloneYAttributes(current)
-			case attrsDirty && !sameAsRun():
+			case attrsDirty && !sameYTextRunAttrs(runAttrs, current):
 				if err := flush(); err != nil {
 					return nil, err
 				}
@@ -261,6 +255,12 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// sameYTextRunAttrs matches ygo's ToDelta: format values keep their exact Go types here,
+// unlike attributes compared for equality between trees. A nil snapshot equals an empty set.
+func sameYTextRunAttrs(a, b crdt.Attributes) bool {
+	return maps.EqualFunc(a, b, reflect.DeepEqual)
 }
 
 func attrsFromY(typ string, raw any, own bool) (MarkAttrs, error) {

@@ -40,7 +40,7 @@ The schema is at version 13. A manifest element can name `since`, the version fr
 `TypeWaitsOnPerson` tests membership in the installed manifest's set of waiting types, and `WaitingTypes` lists them in manifest order.
 The embedded manifest marks exactly one type, `ask`, as waiting; the process refuses to start if the file marks none or more than one.
 A waiting type must use the content rule `paragraph+ bullet_list?`.
-It must declare each attribute that the embedded waiting type reads from version 1, with the same kind, `server` flag, effective `markdown` flag (true when omitted), `since` version and, for an enum, choices.
+It must declare each attribute that the embedded waiting type reads from version 1, with the same kind, `server` flag, effective `markdown` flag (true when omitted), `since` version and, for an enum, the same choices in order as of the store's schema version.
 `shaped` is not required because it is read from version 12.
 This server rule does not change the schema version.
 
@@ -51,7 +51,8 @@ A build at version 7 does not declare `owner`. It reads a document that holds `o
 The display trees a read shows beside stored text (`DisplayJSON`) are kept in one cache per process (`displayCache`, a `bytelru`), bounded at `DisplayCacheBytes`, 64 MiB. Each tree is charged what it holds: its array, its key and its entry (`displayCacheEntrySize`).
 
 Attribute numbers compare as `float64`, with two NaNs treated as equal; value types inside carried objects still matter.
-The edit token, display tree and full JSON write NaN and both infinities as `null` without changing the tree or its Yjs document.
+Encoding the edit token, display tree or full JSON writes NaN and both infinities as `null`; encoding does not mutate the tree or its live Yjs document.
+When the server writes an anchor mark with a non-finite attribute to Y.Text, its key hashes the `null` encoding instead of the empty input the base build hashed for every such mark of that type.
 
 `testdata/attribute-encodings.json` captures the base build's attribute encodings for the regression test `TestEveryAttributeEncodingIsTheBases`.
 To make the capture again, copy `attribute_encodings_test.go` and `testdata/browser-attributes.json` into their corresponding paths in a checkout of the base commit.
