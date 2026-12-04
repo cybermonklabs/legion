@@ -1318,6 +1318,33 @@ test("a same-tick double click on Approve sends only one answer", async () => {
   }
 });
 
+// The approval's documents read their versions some hundreds of milliseconds after the pane
+// draws, once their own reads answer. A row that runs that long, as each row does on a loaded
+// machine, must answer those reads: "a same-tick double click on Approve sends only one answer"
+// sends GET /api/v1/artifacts/artifact-1/versions/4 unanswered when the machine is slow. The wait
+// below stands for that machine.
+test("an approval pane's document reads ask nothing the test does not answer", async () => {
+  const answer = Promise.withResolvers<Ask>();
+  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  const ask = twoDocumentApproval();
+  const { answered, view } = renderPane({ ask, seed: seedTwoDocuments });
+  try {
+    const approve = await screen.findByRole("button", { name: "Approve" });
+    await act(async () => {
+      approve.click();
+    });
+    await act(async () => answer.resolve({} as Ask));
+    await waitFor(() => expect(answered).toContain(ask.id));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+  } finally {
+    view.unmount();
+    answer.resolve({} as Ask);
+    answerAsk.mockRestore();
+  }
+});
+
 test("a whole-request approval stays pending when the reader leaves its pane and comes back", async () => {
   const answer = Promise.withResolvers<Ask>();
   const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
