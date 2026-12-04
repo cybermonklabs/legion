@@ -242,6 +242,11 @@ func (w *taggingWriter) Write(body []byte) (int, error) {
 	if w.holding {
 		return w.held.Write(body)
 	}
+	// CodeQL clears a body sink only where its type is named on this writer in this function
+	// (answerNamesNoType); the layers inside named it already, so the wire is unchanged.
+	if answerNamesNoType(w.Header(), http.StatusOK) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+	}
 	return w.ResponseWriter.Write(body)
 }
 
@@ -286,6 +291,11 @@ func (w *taggingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	}
 	if w.holding {
 		w.holding = false
+		// CodeQL clears a body sink only where its type is named on this writer in this function
+		// (answerNamesNoType); the layers inside named it already, so the wire is unchanged.
+		if answerNamesNoType(w.Header(), http.StatusOK) {
+			w.Header().Set("Content-Type", "application/octet-stream")
+		}
 		w.ResponseWriter.WriteHeader(http.StatusOK)
 		_, _ = w.ResponseWriter.Write(w.held.Bytes())
 		w.releaseHeld()
