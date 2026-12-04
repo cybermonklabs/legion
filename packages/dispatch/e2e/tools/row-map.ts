@@ -1,5 +1,5 @@
-/** Job: `bun e2e/tools/row-map.ts [--write]`: the map of what moved to the stubbed layer, what stayed
- *  on the real stack and what left the pull-request lane. The tool prints the map, and `--write`
+/** Job: `bun e2e/tools/row-map.ts [--write]`: the map of what moved to the stubbed layer and what
+ *  stayed on the real stack. The tool prints the map, and `--write`
  *  writes it to `e2e/row-map.md`, which git ignores.
  *
  *  dispatch://INFRA-1407's k2 asks, for every row the change moved, what it asserted before and

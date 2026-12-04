@@ -1,4 +1,5 @@
-/** Job: The two runner defects patches/playwright@1.64.1.patch fixes, and the guard it keeps.
+/** Job: Reproduce, with no browser, the 'exit' order patches/playwright@1.64.1.patch fixes, and
+ *  the guard it keeps.
  *
  *  Playwright 1.64.1's runner removes a stopped worker's artifacts directory
  *  (`.playwright-artifacts-<n>`, which holds every trace file the worker's rows recorded) before

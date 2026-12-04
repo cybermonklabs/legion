@@ -1,7 +1,7 @@
 // Job: Check row-limits.ts reads every source file and refuses unexplained or underived limits.
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -159,15 +159,22 @@ test("a control the tests read by path is the only file whose refusals the direc
 });
 
 // Neither a row written inside a template literal nor an ordinary call inside a hook sets a
-// limit. Read the latter from the supervisor test that actually calls `stop`.
+// limit; a row's own limit beside them is read, so the scan read the planted file.
 test("a number that is no row's or hook's own limit is read nowhere", () => {
-  const supervisor = "__tests__/local-instance-support.test.ts";
-  expect(readFileSync(join(e2eDirectory, supervisor), "utf8")).toContain("made.stop(100)");
-  const limits = limitsOfFiles(e2eDirectory, [supervisor]);
-  expect(limits.length).toBeGreaterThan(0);
-  expect(limits.map((limit) => limit.stated?.text)).not.toContain("100");
-  expect(refusedLimits(limits)).toEqual([]);
-
+  const supervisor = "__tests__/ordinary-call.ts";
+  const planted = [
+    'import { afterEach, test } from "bun:test";',
+    "const made = { stop: (ms: number) => ms };",
+    "afterEach(() => made.stop(100));",
+    'test("explained", () => {},',
+    "  // The planted row drives nothing and states this limit so the scan has one to read.",
+    "  5_000);",
+  ].join("\n");
+  withSources({ [supervisor]: planted }, (root) => {
+    const limits = limitsOfFiles(root, [supervisor]);
+    expect(limits.map((limit) => limit.stated?.text)).toEqual(["5_000"]);
+    expect(refusedLimits(limits)).toEqual([]);
+  });
   const file = "__tests__/template.ts";
   const source = "const spec = `test('template', () => {}, 2_000);`;\njudge(2_000);\n";
   withSources({ [file]: source }, (root) => {

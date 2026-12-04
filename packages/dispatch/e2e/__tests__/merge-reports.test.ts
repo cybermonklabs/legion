@@ -235,11 +235,7 @@ describe("the merge step's report gate", () => {
     const first = join(scratch, "first");
     copyFileSync(join(first, "merge-roots.config.ts"), join(source, "playwright.config.ts"));
     // One real blob and its two matching rows keep the gate's listings small.
-    const spec = readFileSync(join(first, "merge-roots.fixture.ts"), "utf8");
-    writeFileSync(
-      join(source, "merge-roots.fixture.ts"),
-      spec.replaceAll(/^test\(/gm, "// SLOW(>=2s): Ignore fixture timing in the base tests.\ntest(")
-    );
+    copyFileSync(join(first, "merge-roots.fixture.ts"), join(source, "merge-roots.fixture.ts"));
     writeFileSync(join(lists, "slowest.json"), '{"rows":{}}\n');
 
     const result = await run(
