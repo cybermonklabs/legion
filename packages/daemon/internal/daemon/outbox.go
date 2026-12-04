@@ -2850,17 +2850,9 @@ func (r *outbox) updateAskLeftRound(row record.OutboxRow, payload record.UpdateA
 
 // workerToken is the claim of the worker on role's step over issue's phases rows as the record
 // holds them at the call, read in a standalone read-only transaction (store.ReadOnly around
-// record.ReadWorkerClaim, the read the API makes for a claim named by its issue and role, its
-// workerToken). A step's agent can be the agent of a key, which works the step in the claim it
-// started on an earlier step of another role, so the role's own token would reach no agent or the
-// wrong one.
-//
-// Its callers read it while an outbox row runs, each with that row's own issue
-// (record.OutboxRow.Issue), for the claim the row tells: phaseEnded and updateAsk, which publish
-// to the claim's Envoy topic (publishKeptToRole and publishToRole, under
-// notify.RoleTopicPrefix); mergeQueueRemoval, for the merger's step, which delivers to that
-// topic (deliverHeld); and roleDecline, which names the claim in the role message of a workspace
-// check's decline.
+// record.ReadWorkerClaim). Its one caller is mergeQueueRemoval, for claim.RoleMerger, which works
+// the merge of the task that merges — a place no plan step names — so the role's phases row is
+// always the right read.
 func (r *outbox) workerToken(ctx context.Context, issue string, role claim.Role) (claim.Token, error) {
 	token, err := store.ReadOnly(ctx, r.pool, "read the claim that works its step", func(ctx context.Context, tx pgx.Tx) (claim.Token, error) {
 		return record.ReadWorkerClaim(ctx, r.records, tx, r.project, issue, role)
