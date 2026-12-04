@@ -1891,7 +1891,7 @@ func (s *Postgres) ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues
 func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error {
 	if pr.readBy != "" {
 		return fmt.Errorf("put pull request for %s: the record was read by %s, which loads none of what the pull request remembers of its settled heads; "+
-			"only PullRequest, PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch, PullRequestByNumber and PullRequestByBranch load the fence memory a write keeps",
+			"only PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch, PullRequestByNumber and PullRequestByBranch load the fence memory a write keeps",
 			pr.Issue, pr.readBy)
 	}
 	var (
