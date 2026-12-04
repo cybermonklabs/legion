@@ -2,30 +2,37 @@
 -- pull_request_link_reads (class R-repo of plan D4).
 --
 -- Class R-repo: pull_request_link_reads (20261202010918) holds one read of a pull request that a
--- change of an issue's links, or an overtaken or incomplete attribution, owes the merge window,
--- keyed by the pull request's repository, its canonical name in lower case, and its number; it
--- names no issue. The request role writes it: an issue write that changes the issue's links owes
--- the reads last in its own transaction (api's writeIssue, delivery.Attributor.QueueLinkedReads,
--- linkedReadsOwed), and a head write on the results path (delivery.UpsertPullRequestHead, through
--- the results read-through) makes a parked entry due (unparkLinkedRead) and owes a new read where
--- the write's attribution was overtaken (oweWindowReads). The window's reconcile reads, parks and
--- deletes it on the system pool (delivery.WindowReconcile), the window's snapshot reads it there
--- (delivery.LoadWindowSnapshot), and the boot's repository-rename pass
--- (store.RewriteRenamedRepositories) moves it to a repository's new name, as the owner.
+-- change of an issue's links, or an overtaken, incomplete or refused attribution, owes the merge
+-- window, keyed by the pull request's repository, its canonical name in lower case, and its
+-- number; it names no issue. A request writes it in two places. An issue write that changes the
+-- issue's links owes the reads last in its own transaction (api's writeIssue,
+-- delivery.Attributor.QueueLinkedReads, linkedReadsOwed). A head write on the results path
+-- (delivery.UpsertPullRequestHead, through the results read-through, and
+-- delivery.Attributor.FreshPullRequestHead, through the results read's refresh) makes a parked
+-- entry due (unparkLinkedRead) and owes a new read where the write's attribution was overtaken
+-- (oweWindowReads), incomplete (incompleteWindowAttribution) or refused by GitHub
+-- (stampRefusedWindowHead). The window's reconcile reads, parks and deletes it on the system pool
+-- (delivery.WindowReconcile), the window's snapshot reads it there (delivery.LoadWindowSnapshot),
+-- and the boot's repository-rename pass (store.RewriteRenamedRepositories) moves it to a
+-- repository's new name, as the owner.
 --
 -- Its rule is the repository rule, dispatch_repo_visible(repo), or the rule of its pull request,
 -- dispatch_pull_request_visible(repo, number) (20261201042846_row_security_pull_request_reads),
--- and each arm keeps one of its writes from being refused:
---   - The issue write owes the read of each linked pull request of a repository the window runs
---     for whose head row it does not read open or merged, and it reads that row under the
---     viewer, so it owes a read of a pull request whose head row it cannot see as of one that has
---     no head row, whose rule is the repository rule. The repository arm passes both alike, so
---     an issue write that links a pull request credited to an issue the viewer does not see
---     commits as one that links a pull request Dispatch has not seen.
---   - The head write on the results path writes a head row its viewer passes by that row's own
---     policy (the issue it names, else its repository), and the read it owes is of that pull
---     request. The pull request's arm passes it by the same rule, so no head write the head's
---     policy admits is refused for the read it owes.
+-- and it guards every read of the request role. A write a request makes of it that the rule could
+-- refuse or hide runs as the owner, since a write's own bookkeeping row never refuses that write:
+--   - The issue write owes the read of the pull request of a link the caller wrote, which may name
+--     a repository and a head row the caller does not see, so it owes the reads as the owner
+--     (store.QueueAsOwner), and its read of the head rows runs as the owner too.
+--   - The head write's unpark and its reads owed for an overtaken attribution and for a refused
+--     read are of the pull request whose row the write stores or stamps under the viewer. The rule
+--     of that pull request finds the head row by the repository as GitHub spells it while the read
+--     is keyed in lower case, and the stamped row may be kept under the name its repository was
+--     renamed away from while the read is keyed by the canonical name, so each runs as the owner
+--     (store.QueueAsOwner, store.AsOwnerIn), the refused read's with the stamp it shares a
+--     statement with.
+--   - The head write's read owed for an incomplete attribution runs under the request role: that
+--     write's row names no issue, so pull_request_heads' policy passes it only by the repository
+--     rule, and the repository arm passes the owed read's row of the same repository.
 -- dispatch_repo_visible compares a repository by its lower case form, which is the form the row
 -- stores. Each rule function runs as its owner (20261128165628_row_security_functions), so no
 -- policy reads pull_request_heads, projects or issues under row security. The sequence

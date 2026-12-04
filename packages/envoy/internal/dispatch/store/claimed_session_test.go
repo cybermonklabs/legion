@@ -173,8 +173,11 @@ func claimedSessionRows() []claimedSessionRow {
 // names only a seen project while no project is private), whose reasons are written beside them.
 //
 // Control: the gate on pairs alone (ClaimedSessionHiddenSQL without its marker and listener arms)
-// passes every session but ses_pair_hide while the marker is absent and HIDE is private, and
-// ses_listed_hide while the marker is present and HIDE is private, each a session the rule hides.
+// fails these rows, each a session the rule hides. Under bob's viewer, with HIDE private, it passes
+// every session but ses_pair_hide while the marker is absent, and ses_listed_hide while the marker
+// is present. Under lena's viewer it passes ses_listed_hide in every phase but the one where the
+// marker is absent and HIDE is private, and in that phase it passes every session but
+// ses_pair_hide and ses_pair_open_other, whose pair in OTHER, a project she does not see, it hides.
 func TestTheClaimedSessionGateHidesWhatTheSessionRuleHidesByATie(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -7,9 +7,9 @@
 # formatShapes(seedShapes(t, first, firstRun)) after its seeds at 0.01, keeping the lines whose count
 # is above zero, by:
 #   DISPATCH_TEST_DATABASE_URL=… go test -count=1 -v -run '^TestSeedAtASmallScale$' ./cmd/dispatch-seed/
-# Every count is that capture's but search_coverage_project_deltas's, which is the count CI's
-# envoy-go (leg 3) logged for this test's seeds at scale 0.0025 at commit
-# 5cd4de2965c1af9fb52e608df5580df187aea50c (job 144785626787).
+# Every count is that capture's but search_coverage_project_deltas's: main's tree at that commit
+# holds no such table, so its count is the census of this test's own seeds at pairScale, 0.0025,
+# the scale CI runs the test at, logged as above. No test reads a count.
 anchor paragraph in another document asks	45
 anchor paragraph in another document comments	528
 anchor paragraph in the anchored document asks	8

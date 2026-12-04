@@ -879,7 +879,7 @@ The complete pass takes old retries before repairs can add new ones, so it does 
 If GitHub answers that a lower layer is closed or merged, the window omits it from the stack even when the attribution read cannot repair its open row.
 This observation does not record a merge or change issue attribution.
 An authoritative open read or a newer event that says the pull request is open clears it.
-An issue write that adds or removes a link to a pull request leaves its head row unread after its commit (`Attributor.LeaveLinkedHeadsUnread`), for the delivery reconcile.
+An issue write that adds or removes a link to a pull request leaves its head row unread after its commit (`Attributor.LeaveLinkedHeadsUnread`), for the delivery reconcile, as the owner in a transaction of its own, so it marks a head row its caller does not see as well.
 For a repository the window serves, `Attributor.QueueLinkedReads` records a new pending generation in the issue write's transaction and wakes the refresh and evaluator at commit.
 It records the change even if the first pull request head is not yet visible.
 A pending read without a head uses no GitHub requests or places in the refresh batch.
@@ -2868,15 +2868,17 @@ A session group's membership of that same session, which puts itself in a group 
 Where a group write decides on that membership, it reads it as the owner too (`delivery`'s `holdsActor` and `refuseHeldSessions`), so the session takes itself out, renames a group that holds only itself, and is refused `409 SESSION_IN_GROUP` where another group holds it.
 The title rule reads that session's own title as the owner too, by its id alone (`delivery`'s `actorTitle`), so a write that would leave the session outside a group named its title is refused `409 SESSION_GROUP_NAME_IS_SESSION_TITLE` while a project is private, as with every project public.
 The node of the session a delivery attempt's stored row names is written the same way, once a settle of the write's own send reached it or its answer flips the attempt to sent, with that answer's `delivered_to` (`graphstore.QueueSessionRecorded`, `api`'s `queueAnsweredDelivery`).
-Before each owner section keyed on a session that the request only claims, which a shared-token or personal-token request names in its body, the write asks one test as the owner (`store.ClaimedSessionHidden`, over `store.ClaimedSessionHiddenSQL`): whether the session rule hides that session from the viewer by a tie to a project the viewer does not see, or because that tie cannot be known yet.
+Before each owner section keyed on a session that the request only claims, which a shared-token or personal-token request names in its body, the write asks one test as the owner (`store.ClaimedSessionHidden`, over `store.ClaimedSessionHiddenSQL`), which holds in the three cases below.
 A session that the request's broker token proved is the viewer's own and is never hidden, and no session is hidden from an open viewer while no project is private.
 Past those guards, the test holds in three cases: a project is private and `session_projects_filled` has no row; a `session_projects` pair of that session names a project the viewer does not see (`dispatch_sees_project`); or the session has no pair and its listener record (`route_roster_session_projects.projects`, under its id) lists such a project.
 A session tied only to projects the viewer sees, or that nothing ties to a project (no pair, and no listener record or an empty list), passes.
+For a viewer that is not open, the second case also hides a session whose pairs name a project she sees and a public project she does not see, which the session rule shows her: the test fails safe there.
 Where the test holds, a group write that adds, removes or tests that session as a member, or whose title rule reads its title, answers `404 NOT_FOUND`, as for a hidden object, and changes nothing (`delivery.ErrSessionHidden`).
 A write that only records that session as its actor answers as for a session that no row holds: it writes the session's node with `do nothing` and the facts of what it makes, such as `authored_by`, and leaves the session's title as it is (`events_session_title`).
 A stale document's links that its version no longer holds are retracted by one statement that reads them itself (`graphstore.UnheldLinks`).
 None of those statements returns a row, and the writer reads its references through the policies, which name nothing it does not see.
 A project's create appends its `project.created` event as the owner (`api`'s `createProjectFrom`): the viewer's list is read before the project exists, so events' policy refused a limited member the event of her own new project, whose row `projects`' policy admits by its owner (`20261202234015_limited_member_own_writes`).
+The merge window's reads that a request owes, rows of `pull_request_link_reads` that hold only a pull request's repository and number, are written as the owner too: an issue write's read of each pull request whose link it changes (`delivery.Attributor.QueueLinkedReads`), and a results read's head write's unpark of a parked read, its read owed for an overtaken attribution and its read owed for a refused read of GitHub (`delivery`'s `writeHeadAttributionAndLinkRead`, `oweWindowReads` and `stampRefusedWindowHead`), so the table's policy, which passes a row by its repository or by its pull request, refuses and hides none of them; none returns a row the request reads.
 `TestOwnerReadsAreTheListedRules` fails on a caller of `AsOwner`, `AsOwnerIn` or `QueueAsOwner` that its list does not name.
 
 **An index whose condition is not leakproof keeps it through a rewrite or a function that runs as its owner.**
@@ -2942,13 +2944,13 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
   Every writer of the release before this one already stores the lower case form (the API's `parseIssueRepo` through `refs.ExternalRepo`, then `renamedRepo`, and the boot's rename pass, whose rename targets `store.ReadRepoRenames` lowers), so that release runs beside the check unchanged.
   Should either census count an issue, a migration that lowers those rows ships first.
 
-- `20261201042846_row_security_pull_request_reads` gives a policy to the four tables of GitHub's reads of a pull request, which a later merge of `main` brought (class R-repo), with catalog-only statements as above.
+- `20261201042846_row_security_pull_request_reads` gives a policy to the four tables of GitHub's reads of a pull request (class R-repo), with catalog-only statements as above.
   `commit_pull_reads` reads by the repository rule.
   `pull_request_texts` and `pull_request_reads_owed` hold no issue, and each reads as its pull request's stored head row does, through `dispatch_pull_request_visible`, which the migration makes: the issue that row names, else its repository, and the repository rule where no head row is stored.
   So the title and body of a pull request of an issue a viewer cannot see stay hidden from a viewer who reads its repository, and the read that the triggers of `pull_request_heads` owe as their invoker passes wherever the head's own write does.
   `pull_request_attribution_moves` reads through each issue it names (`from_key`, `to_key`), and by the repository rule where it names none.
 
-- `20261201042900_row_security_spec_sources` gives `spec_sources` (class P, brought by a later merge of `main`) the project policy `20261128165629_row_security_projects` gives `architecture_sources`, with catalog-only statements as above.
+- `20261201042900_row_security_spec_sources` gives `spec_sources` (class P) the project policy `20261128165629_row_security_projects` gives `architecture_sources`, with catalog-only statements as above.
 
 - `20261202060310_events_session_title_owner` makes `events_session_title`, the deferred trigger function that upserts a session's `session_titles` row at the commit, `security definer`, so a write by a session that a shared-token request names in its body commits while a project is private; `create or replace function` writes the catalog alone.
 
@@ -2969,7 +2971,7 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
 
 - `20261203094538_events_session_title_claimed` replaces `events_session_title` so that it writes no title for a claimed session that `store.ClaimedSessionHiddenSQL` hides from the request's viewer, a session that a shared-token or personal-token request names in its body and that is tied to a project the viewer does not see; `create or replace function` writes the catalog alone.
 
-- `20261203101735_row_security_priority_members` gives `priority_members` (class FP, brought by a later merge of `main`) a policy that passes every role but `dispatch_app`, and `dispatch_app` on the fast path alone, an open viewer while no project is private, with catalog-only statements as above.
+- `20261203101735_row_security_priority_members` gives `priority_members` (class FP) a policy that passes every role but `dispatch_app`, and `dispatch_app` on the fast path alone, an open viewer while no project is private, with catalog-only statements as above.
   So while a project is private no request reads a row of it: the table is computed as the owner over every issue, and it holds a pair that the walk under a viewer leaves out, a visible issue that takes a priority only through an issue above it the viewer does not see, which a policy on the member's own issue would show.
   The priorities read sends the statement over `priority_members` only on the fast path, and walks the issues otherwise, as at a cut (`api/priority_queries.go`, `readPriorities`).
   It replaces `priority_members_recompute`, which the deferred triggers on `issues` and `priority_tuples` call at the commit of each write, as `security definer`, so a request's write keeps the membership that an ancestor issue its viewer does not see gives; `create or replace function` writes the catalog alone.
@@ -2979,10 +2981,10 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
 
 - `20261203200909_events_session_title_tied` replaces `events_session_title` so that it asks the three-arm `store.ClaimedSessionHiddenSQL`: it leaves the title of a claimed session as it is while a project is private and `session_projects_filled` has no row, where a `session_projects` pair names a project the viewer does not see, or where it has no pair and its listener record lists such a project; `create or replace function` writes the catalog alone.
 
-- `20261203222711_row_security_pull_request_link_reads` gives `pull_request_link_reads` (class R-repo, brought by a later merge of `main`) a policy, with catalog-only statements as above.
-  It holds no issue, and it passes by the repository rule or by its pull request's rule (`dispatch_pull_request_visible`), each arm for one of the writes the request role makes of it.
-  An issue write that changes the issue's links owes the read of a pull request whose head row the viewer cannot see as of one that has no head row, so the repository arm commits it as it commits a link to a pull request Dispatch has not seen.
-  A results read's head write owes the read of a head row the viewer passes, which the pull request's arm passes by the same rule.
+- `20261203222711_row_security_pull_request_link_reads` gives `pull_request_link_reads` (class R-repo) a policy, with catalog-only statements as above.
+  It holds no issue, and it passes by the repository rule or by its pull request's rule (`dispatch_pull_request_visible`).
+  Each write a request makes of it that the policy could refuse or hide runs as the owner: an issue write's read owed for each pull request whose link it changes (`delivery.Attributor.QueueLinkedReads`), and a results read's head write's unpark of a parked read and its reads owed for an overtaken attribution and for a refused read of GitHub (`unparkLinkedRead`, `oweWindowReads`, `stampRefusedWindowHead`), the last with the stamp it shares a statement with.
+  The read a results read's head write owes for an incomplete attribution (`incompleteWindowAttribution`) runs under the request role: that write's row names no issue, so `pull_request_heads`' policy passes it only by the repository rule, which passes the owed read's row of the same repository too.
 
 - `20261203222800_row_security_document_matches_own_list` replaces `dispatch_document_matches` so that it admits a document of a project in the viewer's own list before it calls `dispatch_artifact_row_visible`, the form `dispatch_issue_matches` takes; `create or replace function` writes the catalog alone.
   An issue's document holds its issue's project, and no artifact's project changes, so the arm admits only documents the rule admits; an agent's file, which has no project, and a public project that an open viewer's list does not name still reach the rule.

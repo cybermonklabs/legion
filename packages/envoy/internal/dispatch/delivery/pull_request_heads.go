@@ -348,7 +348,7 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 	var moved []model.Event
 	if applied {
 		recordMove := records && !sameText(left, head.IssueKey)
-		if moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove); err != nil {
+		if moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove, pool.IsRequest()); err != nil {
 			return markHeadNotStored(err)
 		}
 	}
@@ -418,6 +418,16 @@ type IssuePullRequestAttributionEventPayload struct {
 // writeHeadAttributionAndLinkRead batches the move's event appends, if any, before the unpark.
 // It returns the stored events for publication after commit.
 //
+// The unpark runs as the owner (store.QueueAsOwner) where asOwner says the write runs on the
+// request pool: on the results path the head write runs under its caller's viewer, and the parked
+// row is keyed by the repository in lower case, while the rule of its pull request
+// (dispatch_pull_request_visible) finds the head row by the repository as GitHub spells it, so the
+// policy of pull_request_link_reads would hide the row from a viewer who reads the head by its
+// issue alone, and the read would stay parked. It makes due only the read of the pull request this
+// write stores and returns no row the caller reads. On the system pool, which runs as the owner,
+// it is queued as it is, so a head write of the intake or the reconcile sends no statement to ask
+// what role its transaction runs as.
+//
 // LockOwners sorts the owner locks in a separate call before the batch so that opposite moves
 // take the locks in the same order. This also matches an issue PATCH's owner-before-owed-row
 // lock order.
@@ -425,7 +435,7 @@ type IssuePullRequestAttributionEventPayload struct {
 // The head row lock blocks a delete of the old issue from nulling the attribution. The upsert's
 // foreign key check rejects an attribution to a missing destination issue.
 func writeHeadAttributionAndLinkRead(
-	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, recordMove bool,
+	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, recordMove, asOwner bool,
 ) ([]model.Event, error) {
 	var changes []model.Event
 	if recordMove {
@@ -453,7 +463,14 @@ func writeHeadAttributionAndLinkRead(
 				return fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
 			}
 		}
-		batch.Queue("unpark the linked read", unparkLinkedRead, head.Repo, head.Number)
+		unpark := func(b *store.WriteBatch) {
+			b.Queue("unpark the linked read", unparkLinkedRead, head.Repo, head.Number)
+		}
+		if asOwner {
+			store.QueueAsOwner(batch, unpark)
+		} else {
+			unpark(batch)
+		}
 		return nil
 	}); err != nil {
 		return nil, err
@@ -1695,19 +1712,34 @@ func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull 
 
 // stampRefusedWindowHead preserves the delivery batch's stamp without changing
 // an unread issue into a known lack of attribution in the merge window.
+//
+// The statement runs as the owner (store.AsOwnerIn): on the results path the refresh runs under
+// its caller's viewer, and the row it stamps may be kept under the name a repository was renamed
+// away from, which a viewer may see while she does not see the canonical name the owed read is
+// keyed by, so the policy of pull_request_link_reads would refuse the read, and the stamp with it.
+// The stamp and the owed read are the refresh's own record of a read GitHub refused, of the pull
+// request the refresh was asked for, as with every project public, and the statement returns no
+// row the caller reads.
 func stampRefusedWindowHead(ctx context.Context, pool *store.Pool, repoFull, canonical string, number int, now time.Time) error {
-	_, err := pool.Exec(ctx, `
-		with stamped as (`+stampPullRequestHeadChecked+`
-			returning number, state, issue_key
-		), owed as (
-			insert into pull_request_link_reads (repo, number, generation, due_at)
-			select lower($5), number, nextval('pull_request_link_read_generations'), clock_timestamp() + $6::interval
-			from stamped where state = 'open' and issue_key is null
-			on conflict (repo, number) do update set generation = excluded.generation
-			returning repo
-		)
-		select pg_notify($7, '') from owed`,
-		repoFull, number, now, AttributionRuleVersion, canonical, windowLinkRetryAfter, mergewindow.MergeWindowChannel)
+	err := store.AsOwnerIn(ctx, pool, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
+			with stamped as (`+stampPullRequestHeadChecked+`
+				returning number, state, issue_key
+			), owed as (
+				insert into pull_request_link_reads (repo, number, generation, due_at)
+				select lower($5), number, nextval('pull_request_link_read_generations'), clock_timestamp() + $6::interval
+				from stamped where state = 'open' and issue_key is null
+				on conflict (repo, number) do update set generation = excluded.generation
+				returning repo
+			)
+			select pg_notify($7, '') from owed`,
+			repoFull, number, now, AttributionRuleVersion, canonical, windowLinkRetryAfter, mergewindow.MergeWindowChannel)
+		if err != nil {
+			return err
+		}
+		rows.Close()
+		return rows.Err()
+	})
 	if err != nil {
 		return fmt.Errorf("stamp the unread head of %s#%d: %w", repoFull, number, err)
 	}
@@ -1739,12 +1771,19 @@ var pullRequestLink = regexp.MustCompile(pullRequestURLPattern)
 // could make each wait for the other. A process that stops between the commit and this write
 // loses the mark, and the link then reaches the row at the pull request's next event, as the
 // attribution inputs no write reaches do; the window's read, owed in the transaction, is not lost.
+//
+// The mark runs as the owner (store.AsOwnerIn), in a transaction of its own: it is the issue
+// write's own bookkeeping of the links its caller changed, and under the caller's viewer it would
+// leave read a head row the caller does not see, which every project public leaves unread. It
+// marks only the rows of those links' pull requests and returns no row the caller reads.
 func (a *Attributor) LeaveLinkedHeadsUnread(ctx context.Context, pool *store.Pool, urls []string) error {
 	repos, numbers := a.linkedPulls(urls)
 	if len(repos) == 0 {
 		return nil
 	}
-	if err := leaveHeadsUnread(ctx, pool, repos, numbers); err != nil {
+	if err := store.AsOwnerIn(ctx, pool, func(q store.Queryer) error {
+		return leaveHeadsUnread(ctx, q, repos, numbers)
+	}); err != nil {
 		return fmt.Errorf("leave the heads of %d linked pull requests unread: %w", len(repos), err)
 	}
 	return nil
@@ -1771,14 +1810,18 @@ func (a *Attributor) linkedPulls(urls []string) (repos []string, numbers []int64
 
 // leaveHeadsUnread leaves unread the open or merged head row of each pull request repos[i] and
 // numbers[i] name, a repository matched without case.
-func leaveHeadsUnread(ctx context.Context, db refs.Execer, repos []string, numbers []int64) error {
-	_, err := db.Exec(ctx, `
+func leaveHeadsUnread(ctx context.Context, db store.Queryer, repos []string, numbers []int64) error {
+	rows, err := db.Query(ctx, `
 		update pull_request_heads h set checked_at = null
 		from unnest($1::text[], $2::bigint[]) as linked(repo, number)
 		where lower(h.repo) = lower(linked.repo) and h.number = linked.number
 			and h.state in ('open', 'merged') and h.checked_at is not null
 	`, repos, numbers)
-	return err
+	if err != nil {
+		return err
+	}
+	rows.Close()
+	return rows.Err()
 }
 
 // QueueLinkedReads queues on b, the batch of an issue write's transaction (api's writeIssue), the
@@ -1789,6 +1832,12 @@ func leaveHeadsUnread(ctx context.Context, db refs.Execer, repos []string, numbe
 // The caller queues it last in its batch: the statement reads heads without
 // locking them and locks only the owed rows it writes.
 // With no window it queues nothing.
+//
+// The statement runs as the owner (store.QueueAsOwner). Each row it writes holds only the
+// repository and number of a link the caller wrote, which may name a repository and a head row
+// the caller does not see, so the policy of pull_request_link_reads would refuse the caller's own
+// write for it; and it reads the head rows as with every project public, so a merged head the
+// caller does not see owes no read. It returns no row the caller reads.
 func (a *Attributor) QueueLinkedReads(b *store.WriteBatch, urls []string) {
 	if len(a.mergeWindow) == 0 {
 		return
@@ -1797,8 +1846,10 @@ func (a *Attributor) QueueLinkedReads(b *store.WriteBatch, urls []string) {
 	if len(repos) == 0 {
 		return
 	}
-	b.Queue("owe the merge window the reads of the linked pull requests", linkedReadsOwed,
-		repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+		b.Queue("owe the merge window the reads of the linked pull requests", linkedReadsOwed,
+			repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+	})
 }
 
 // linkedReadsOwed records link changes for configured pull requests unless they
@@ -1842,13 +1893,27 @@ const incompleteWindowAttribution = `
 
 // oweWindowReads leaves a head unread and owes the window its link read when enabled.
 // A transactional caller stops on the first error; the post-commit caller tries both writes.
-func (a *Attributor) oweWindowReads(ctx context.Context, db refs.Execer, repo string, number int, stopOnError bool) (unread, owed error) {
+//
+// The mark runs as db does, and the owed read as the owner (store.AsOwnerIn): on the results
+// path the head write runs under its caller's viewer, and the read is keyed by the repository in
+// lower case, while the rule of its pull request (dispatch_pull_request_visible) finds the head row
+// by the repository as GitHub spells it, so the policy of pull_request_link_reads would refuse the
+// read to a viewer who reads the head by its issue alone, and the head write with it. The owed
+// read is of the pull request the write stored and returns no row the caller reads.
+func (a *Attributor) oweWindowReads(ctx context.Context, db store.Queryer, repo string, number int, stopOnError bool) (unread, owed error) {
 	repos, numbers := []string{repo}, []int64{int64(number)}
 	unread = leaveHeadsUnread(ctx, db, repos, numbers)
 	if (stopOnError && unread != nil) || len(a.mergeWindow) == 0 {
 		return unread, nil
 	}
-	_, owed = db.Exec(ctx, linkedReadsOwed, repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+	owed = store.AsOwnerIn(ctx, db, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, linkedReadsOwed, repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+		if err != nil {
+			return err
+		}
+		rows.Close()
+		return rows.Err()
+	})
 	return unread, owed
 }
 

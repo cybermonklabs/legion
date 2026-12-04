@@ -321,8 +321,9 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"pull_request_attribution_moves": {RowSecurityRepositories, "each issue it names (from_key, to_key), through dispatch_issue_visible, so a viewer who sees one of the two does not read the other's key; " +
 		"a row that names no issue passes the repository rule on repo (dispatch_repo_visible)"},
 	"pull_request_link_reads": {RowSecurityRepositories, "the repository rule on repo (dispatch_repo_visible), or the rule of its pull request (dispatch_pull_request_visible): " +
-		"a read of a pull request owed the merge window, which names no issue; an issue write that changes the issue's links owes it under the request role " +
-		"whether the pull request's head row is hidden from the viewer or missing, and a results read's head write owes it for a head row the viewer passes"},
+		"a read of a pull request owed the merge window, which names no issue; a request writes it as the owner wherever the rule could refuse or hide the write " +
+		"(an issue write's read owed for a changed link, a results read's head write's unpark and its reads owed for an overtaken attribution or a refused read of GitHub), " +
+		"and the policy guards every read of the request role"},
 
 	// SR: search records.
 	"search_records": {RowSecuritySearchRecords, "the words a viewer searched for and the projects its filters named: the viewer who made it alone " +

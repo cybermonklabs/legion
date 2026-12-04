@@ -54,11 +54,10 @@ var ErrSessionGroupNotFound = errors.New("no such session group")
 var ErrSessionGroupEmpty = errors.New("a session group holds at least one session; delete the group instead")
 
 // ErrSessionHidden is a group write whose answer depends on the rows of its own actor's session
-// where that session is one the request only claims, tied to a project the request's viewer does
-// not see (store.ClaimedSessionHidden): a write that adds, removes or tests that session as a
-// member, or whose title rule reads its title. The write changes nothing, and the API answers it
-// as a hidden object, 404 NOT_FOUND, so a caller who knows the session's id learns none of its
-// groups and none of its title.
+// where that session is a session the claimed-session gate hides (store.ClaimedSessionHidden): a
+// write that adds, removes or tests that session as a member, or whose title rule reads its title.
+// The write changes nothing, and the API answers it as a hidden object, 404 NOT_FOUND, so a caller
+// who knows the session's id learns none of its groups and none of its title.
 var ErrSessionHidden = errors.New("not found")
 
 // writeActor is the actor a group write's route accepted, with store.ClaimedSessionHidden asked

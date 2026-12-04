@@ -21,9 +21,9 @@
 -- no row holds does. Every other event writes the row as before: a session's own write under its
 -- broker token, a claimed session tied to no project or only to projects the viewer sees, every
 -- write of an open viewer while no project is private, and the server's own work on the system
--- pool, which sets no viewer. The body is what store's sessionTitleFunctionBody renders
--- (TestTheSessionTitleTriggerIsTheBodyGoRenders), security definer with search_path pinned to
--- pg_catalog, public and every table and function named by its schema, as before
+-- pool, which sets no viewer. The body is the one this migration gives, which
+-- 20261203200909_events_session_title_tied replaces; it is security definer with search_path
+-- pinned to pg_catalog, public and every table and function named by its schema, as before
 -- (TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole).
 --
 -- CREATE OR REPLACE FUNCTION writes the function's row of pg_proc alone, so the census admits the

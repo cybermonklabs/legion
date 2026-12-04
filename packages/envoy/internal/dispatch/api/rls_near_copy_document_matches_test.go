@@ -269,9 +269,9 @@ func nearCopyRequireTheRulesAnswers(t *testing.T, database, requests *store.Stor
 
 // nearCopyRLSAnswers answers, in one transaction under viewer as the request role, or as the table
 // owner where viewer is nil, the documents dispatch_document_matches answers for project and the
-// documents of matches (their ids, issues, projects and sessions, empty for none) that the document
-// rule passes after dispatch_caller_reads_every_row, as the function applied it before it read
-// the viewer's own list. Each is sorted.
+// documents of matches (their ids, issues, projects and sessions, empty for none) that the
+// function's predicate without its own-list arm passes: dispatch_caller_reads_every_row, else
+// dispatch_artifact_row_visible. Each is sorted.
 func nearCopyRLSAnswers(t *testing.T, database, requests *store.Store, viewer *model.Viewer, project string, matches [4][]string) (answered, ruled []string) {
 	t.Helper()
 	ctx, pool := context.Background(), database.Pool

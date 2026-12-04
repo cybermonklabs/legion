@@ -147,6 +147,9 @@ type rlsServerConfig struct {
 	// the present lets its meaning statement run alone before its keyword read starts beside it
 	// (runHedgedMeaningSearch); zero is the deployment that does not hedge.
 	searchHedgeAfter time.Duration
+	// mergeWindowRepos is DepsInput.MergeWindowRepos (DISPATCH_MERGE_WINDOW_REPOS): the
+	// repositories the merge window runs for; nil is the window off.
+	mergeWindowRepos []string
 }
 
 // rlsServer is one test server and what it was built of.
@@ -234,6 +237,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	input.App, input.GitHubAPIBase = config.app, config.githubAPIBase
 	input.Answerer, input.OIDC = config.answerer, config.oidc
 	input.SearchHedgeAfter = config.searchHedgeAfter
+	input.MergeWindowRepos = config.mergeWindowRepos
 	input.ParentStatusRule = ParentStatusRule{on: config.parentStatusRule}
 	if config.broker != nil {
 		input.BrokerTokens = rlsBrokerVerifier(t, database, config.broker)

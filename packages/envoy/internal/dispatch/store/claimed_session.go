@@ -10,13 +10,11 @@ import (
 )
 
 // ClaimedSessionHiddenSQL is the one test an owner section keyed on a session that the request
-// only claims takes before it runs: true when the session sessionExpr names is a claimed session
-// that the session rule (dispatch_session_visible, over session_clause_visible) hides from the
-// request's viewer because of a tie to a project that viewer does not see, or because that tie
-// cannot be known yet, and false otherwise. It reads the viewer the transaction's settings carry
-// (the readers of 20261128165628_row_security_functions), and it is read as the owner: by Go
-// through ClaimedSessionHidden, inside the request's transaction, and by events_session_title,
-// which runs as its owner, in the body sessionTitleFunctionBody renders.
+// only claims takes before it runs: whether the session sessionExpr names is a claimed session it
+// hides from the request's viewer, which it is in the three cases below. It reads the viewer the
+// transaction's settings carry (the readers of 20261128165628_row_security_functions), and it is
+// read as the owner: by Go through ClaimedSessionHidden, inside the request's transaction, and by
+// events_session_title, which runs as its owner, in the body sessionTitleFunctionBody renders.
 // TestTheSessionTitleTriggerIsTheBodyGoRenders holds the function a migrated database holds to
 // that body, so the two read this one text.
 //
