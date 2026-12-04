@@ -283,9 +283,8 @@ const defaultRoleClaimReapInterval = 5 * time.Minute
 // It is empty in every deployed build, where each of those stores keeps its default, 2 s
 // (knownBucketOpenWait) for the known-session store's open, legionagents.ReadTimeout for the
 // Legion agent registry's reads and 10 s for the rest, each bus connection the bus's own waits,
-// 10 s for its request wait and bucket reads (and 10 s and 5 s for the requestConfirmed and the
-// session-consumer stream read that bus.WithRequestWait also bounds) and 36 s for the start's hang
-// guard, a registration the route's budget (3.5 s) and its consumer call
+// the defaults bus.WithRequestWait's doc names for its request wait, 10 s for its bucket reads and
+// 36 s for the start's hang guard, a registration the route's budget (3.5 s) and its consumer call
 // sessionConsumerCallTimeout (5 s), and each other bound its own value.
 var storeRequestWaitBuild string
 

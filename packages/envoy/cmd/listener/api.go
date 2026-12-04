@@ -1690,7 +1690,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				warnings = []string{roleWarning}
 			}
 			// The send's window is armed on the route's clock and shown to nats.go as a deadline it
-			// can read (clock.WithShownDeadline), as the topic publish's budget below is: on the real
+			// can read (clock.WithShownDeadline), as the topic publish's budget above is: on the real
 			// clock it is the window itself, and on a test's fake it ends only where the test moves
 			// the fake.
 			window, cancelWindow := d.clk().WithDeadline(r.Context(), arrived.Add(publishDeliveryWindow))

@@ -34,11 +34,14 @@ import (
 // such read it needs through the shared wait (awaitDeployedCapture). The client's JetStream
 // requests and each read of the subjects wait to the shared give-up (answeredRequests); its own
 // timers, its start's hang guard (startGuardAtGiveUp) among them, its bound on an acknowledgement
-// and the rig's routes are held
-// to the give-up (heldToTheGiveUp), so no answer a row reads ends at a bound on the machine's
-// clock but one: each 503 a row reads is the bus's refusal before it sends, and the 504 the send's
-// window's end (publishDeliveryWindow), on the wall clock. The window is armed on the routes'
-// clock, which the 504's row sets back to the real clock, where it measures the window.
+// and the rig's routes are held to the give-up (heldToTheGiveUp), and a row that keeps a role's
+// message holds the delivery configuration's clock there too, so the keep's window
+// (roleKeepPublishWindow) and its read of the role's holder end when the bus answers them. So no
+// answer a row reads ends at a bound on the machine's clock but one: each 503 a row reads is the
+// bus's refusal before it sends, or a keep whose publish went out and no JetStream answered
+// (keepUnanswered), and the 504 the send's window's end (publishDeliveryWindow), on the wall clock.
+// The window is armed on the routes' clock, which the 504's row sets back to the real clock, where
+// it measures the window.
 type notDeployedRig struct {
 	*senderLimitRig
 	js       natsgo.JetStreamContext
@@ -612,6 +615,10 @@ func TestAKeepNoJetStreamAnswersDuringANarrowingNoFreshReadConfirmsAnswers503And
 			)
 			what := path.name + " that no JetStream answered"
 			rig := newNotDeployedRigReading(t, time.Hour)
+			// The delivery configuration's clock is held to the give-up too (heldToTheGiveUp), so the
+			// keep's window (roleKeepPublishWindow) and its read of the role's holder
+			// (roleHolderReadTimeout) end when the bus answers them.
+			rig.deps.delivery.clock = heldToTheGiveUp(t)
 			kept := rig.narrowKeptLaneUnread(t, role)
 			exceptions := exceptionProbe(t, rig.harness.client)
 
