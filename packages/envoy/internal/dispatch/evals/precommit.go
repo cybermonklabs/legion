@@ -379,10 +379,15 @@ func (p *commitPaints) record(ctx context.Context, tx pgx.Tx, written map[staleC
 }
 
 // recordStagedPaint records with cut's mark, in tx, that the first paint of through is folded
-// (ready_through) and the staging whose rows hold it (painted), where the mark's generation is
-// still generation, as recordFirstPaint does.
+// (ready_through), the end day the cut is whole through from tx's commit, with the staged rows laid
+// over the stored ones (held_through, which a read of the cut answers through until the cut's next
+// first paint: builtCut.answers), and the staging whose rows hold it (painted), where the mark's
+// generation is still generation, as recordFirstPaint does. So a walk of a new UTC day that moves
+// the figures' through on before the staging's merge leaves a read of the cut on the staging's end
+// day, the stored rows of the walk's new end day unread, until the first paint of that end day is
+// folded.
 func recordStagedPaint(ctx context.Context, tx pgx.Tx, cut staleCut, generation int64, through time.Time, staging int64) error {
-	if _, err := tx.Exec(ctx, `update eval_figure_cuts_stale set ready_through = $3, painted = $5 where project_key = $1 and repo = $2 and generation = $4`,
+	if _, err := tx.Exec(ctx, `update eval_figure_cuts_stale set ready_through = $3, held_through = $3, painted = $5 where project_key = $1 and repo = $2 and generation = $4`,
 		cut.project, cut.repo, through, generation, staging); err != nil {
 		return fmt.Errorf("record the first paint of %s's stale cut of %s: %w", cut.project, cut.repo, err)
 	}

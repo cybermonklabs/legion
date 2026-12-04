@@ -460,10 +460,13 @@ func TestASettingsRewriteStagesTheFirstPaintsOfItsComputedCutsAndMergesThemAfter
 	own, named := staleCut{project: project}, staleCut{project: project, repo: repo}
 	gate, other := EvalID(project, SlugStagingE2E), EvalID(project, SlugDeployFrequency)
 	logged := EvalID(project, "review-latency")
-	// Both cuts already owe a paint, just as after a mark that has not been refolded yet.
+	// Both cuts already owe a paint, just as after a mark that has not been refolded yet, each held at
+	// the end day the figures stand built through, where its first paint stood whole when it was
+	// marked (held_through, markStaleCuts).
 	r.exec(t, "leave first paints owed for a computed eval and a logged eval", `
-		insert into eval_figure_cuts_stale (project_key, repo, generation, evals)
-		values ($1, '', 1, array[$2::text]), ($1, $3, 1, array[$4::text])`, project, other, repo, logged)
+		insert into eval_figure_cuts_stale (project_key, repo, generation, evals, held_through)
+		select $1::text, given.repo, 1, array[given.eval], (select through from eval_figures_built where project_key = $1::text)
+		from (values ('', $2::text), ($3::text, $4::text)) as given(repo, eval)`, project, other, repo, logged)
 	r.exec(t, "leave the computed eval's range figures older than its rows", `
 		update eval_range_figures set oldest_updated_at = oldest_updated_at - interval '1 day'
 		where project_key = $1 and repo = '' and eval_id = $2`, project, other)

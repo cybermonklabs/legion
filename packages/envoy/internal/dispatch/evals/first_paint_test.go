@@ -574,19 +574,23 @@ func TestAWriteAfterTheFirstPaintKeepsItsStoredFiguresTheFoldOfTheRows(t *testin
 	t.Logf("the write rewrote %d stored rows of the evals PIER's mark names in its stale cut of %s", written, quayRepo)
 }
 
-// TestANewDaysFirstPaintIsFoldedFirstAndReadFromTheStoredFiguresThroughout (choice C; it was
-// TestANewDaysFirstPaintIsFoldedFirstAndReadOnceItIs, whose reads before the new day's first paint
-// folded the day rows): over movePierToQuay's move, whose page folded in its commit the first paint
-// of today's last end day of every cut it marked, a new UTC day comes and the figures walk folds the
-// new last end day of every cut (walkFigures, alone of the pass). Each pass of the new day under an
-// owed wake folds the new day's first paint of the next cut in the byte order of their keys, before
-// any batch of a refold, and stops (the marks' ready_through). A read of a window ending on the new
-// end day, with a compare range one window back, no stored row of the old first paint, states
-// every eval each mark names from the stored figures before any of those passes and after each,
-// as no first paint folds day rows, each the fold of its day rows. Red where a mark whose first
-// paint was folded on an earlier day owes none: no pass of the new day folds its first paint, and
-// its mark stays folded through the old day.
-func TestANewDaysFirstPaintIsFoldedFirstAndReadFromTheStoredFiguresThroughout(t *testing.T) {
+// TestANewDaysFirstPaintIsFoldedFirstAndReadOnceItIs (it was
+// TestANewDaysFirstPaintIsFoldedFirstAndReadFromTheStoredFiguresThroughout, whose reads of the new
+// end day before its first paint read the stored figures): over movePierToQuay's move, whose page
+// folded in its commit the first paint of today's last end day of every cut it marked, a new UTC day
+// comes and the figures walk folds the new last end day of every cut (walkFigures, alone of the
+// pass), the marked ones among them. Each pass of the new day under an owed wake folds the new
+// day's first paint of the next cut in the byte order of their keys, before any batch of a refold,
+// and stops (the marks' ready_through and held_through). A read of a window ending on the new end
+// day, with a compare range one window back, no stored row of the old first paint, states every
+// eval each mark names from the day rows before that cut's pass, as before the walk, since a cut
+// whose mark owes its first paint answers the end day it was last whole through
+// (builtCut.answers), and from the stored figures after it, each the fold of its day rows. Red
+// where a mark whose first paint was folded on an earlier day owes none: no pass of the new day
+// folds its first paint, and its mark stays folded through the old day; and red where a read of an
+// owed cut answers through the walk's new end day: before its pass the read states the evals its
+// mark names from the stored figures.
+func TestANewDaysFirstPaintIsFoldedFirstAndReadOnceItIs(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
 	ctx := t.Context()
@@ -608,8 +612,7 @@ func TestANewDaysFirstPaintIsFoldedFirstAndReadFromTheStoredFiguresThroughout(t 
 		reads = append(reads, paintRead{name: fmt.Sprintf("the live %d days just after the new midnight", n), window: rangeOf(n, next), compare: &compare})
 	}
 	cuts := slices.SortedFunc(maps.Keys(marked), compareStaleCuts)
-	stored := func(staleCut) bool { return true }
-	r.expectReads(t, "before the new day's first paints", marked, reads, stored)
+	r.expectReads(t, "before the new day's first paints", marked, reads, func(staleCut) bool { return false })
 	for folded := range cuts {
 		r.owedPass(t, &gapBatch{})
 		marks := r.staleMarks(t)
@@ -623,7 +626,9 @@ func TestANewDaysFirstPaintIsFoldedFirstAndReadFromTheStoredFiguresThroughout(t 
 					mark, want.Format(time.DateOnly))
 			}
 		}
-		r.expectReads(t, fmt.Sprintf("after pass %d of the new day", folded+1), marked, reads, stored)
+		r.expectReads(t, fmt.Sprintf("after pass %d of the new day", folded+1), marked, reads, func(cut staleCut) bool {
+			return slices.Index(cuts, cut) <= folded
+		})
 	}
 }
 

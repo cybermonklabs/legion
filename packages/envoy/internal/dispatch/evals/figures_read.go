@@ -78,17 +78,18 @@ type StoredFigures struct {
 // one repository repos names, or the projects' own rows ("") where it names none (figures.go's
 // cuts): the read is FiguresOffered's to make, which offers none of two or more. It reads, one
 // after the other: how far each project's figures are built, which of its evals a stale mark of
-// the cut names, what the mark's generation has folded again of them and which stagings the mark
-// lays over the stored rows (figuresThrough), answering at once where no eval is left whose
-// project's figures are built through the end of both ranges and which the stored rows of the cut
-// this read reads answer (builtCut.serves); then of those evals alone, which it serves, the staged
-// rows of each staging a mark lays over them (readStagedPaints), the range rows of the window and
-// of the compare range, the `union all` of two ranges of eval_range_figures' primary key, and the
-// day rows of the window of those with a headline series, one range of eval_day_figures' primary
-// key for each project. Every other eval the caller folds from the day rows: those of a project
-// not built yet, and those whose rows in the cut a stale mark names, where the read is no first
-// paint of the cut (an older window and compare range), until the refold, newest end day first,
-// has come down past them.
+// the cut names, what the mark's generation has folded again of them, the end day the cut answers
+// through (builtCut.answers) and which stagings the mark lays over the stored rows
+// (figuresThrough), answering at once where no eval is left whose cut answers through the end of
+// both ranges and which the stored rows of the cut this read reads answer (builtCut.serves); then
+// of those evals alone, which it serves, the staged rows of each staging a mark lays over them
+// (readStagedPaints), the range rows of the window and of the compare range, the `union all` of
+// two ranges of eval_range_figures' primary key, and the day rows of the window of those with a
+// headline series, one range of eval_day_figures' primary key for each project. Every other eval
+// the caller folds from the day rows: those of a project not built yet, those of a cut that
+// answers through an end day before the read's (an owed cut, below), and those whose rows in the
+// cut a stale mark names, where the read is no first paint of the cut (an older window and compare
+// range), until the refold, newest end day first, has come down past them.
 //
 // No first paint folds day rows. A default move and a settings rewrite fold the first paint of
 // each cut they mark in the transaction that publishes them, stage it and point the cut's mark at
@@ -103,9 +104,16 @@ type StoredFigures struct {
 // marked it, until the refresher's first-paint batch of the mark commits (FoldFirstPaint), which
 // logs a change of the cut so its open views read it again (delivery.EvalDaysWrittenByFirstPaint):
 // a large readings write's mark that names another eval too, a register write's that moves a fold
-// key, and the mark of the walked figures a person's write left unfolded (markWalked). A read in
-// one snapshot (BeginSnapshot), as the eval list reads, sees the day rows, marks, staged rows and
-// figures from the same state. On the pool each statement reads the rows that stand when it runs.
+// key, and the mark of the walked figures a person's write left unfolded (markWalked). A cut whose
+// mark owes its first paint answers through the end day the mark holds it was last whole through
+// (held_through), whatever walk of a new UTC day moved the figures' through on since: that walk
+// folds the new last end day of every cut, a marked one among them, beside the rows of the cut's
+// first paint from before it, so a read of a window ending on the new end day folds the day rows,
+// as it did before the walk, and a first paint of the end day before reads the stored figures with
+// the stagings its mark lays over them, until the first-paint batch of the new end day commits. A
+// read in one snapshot (BeginSnapshot), as the eval list reads, sees the day rows, marks, staged
+// rows and figures from the same state. On the pool each statement reads the rows that stand when
+// it runs.
 func ReadStoredFiguresIn(ctx context.Context, q delivery.Querier, projects []string, entries []Entry, deployRepo string, repos []string, window Range, compare *Range) (StoredFigures, error) {
 	repo := ""
 	if len(repos) == 1 {
@@ -122,7 +130,7 @@ func ReadStoredFiguresIn(ctx context.Context, q delivery.Querier, projects []str
 	for _, entry := range entries {
 		definition := entry.Definition
 		cut, held := built[definition.ProjectKey]
-		if !held || cut.through.Before(window.To) || compare != nil && cut.through.Before(compare.To) || !cut.serves(definition.EvalID, window, compare) {
+		if !held || cut.answers.Before(window.To) || compare != nil && cut.answers.Before(compare.To) || !cut.serves(definition.EvalID, window, compare) {
 			continue
 		}
 		read.served[definition.EvalID] = true
@@ -448,8 +456,8 @@ func (s stagedPaints) overDays(read *StoredFigures) {
 // it read none. A range of which the eval has no stored row reads the fold of no parts, as the day
 // rows' read folds none where the range holds none of the eval's listed rows, which every write
 // that folds the rows it moves keeps true. ok is false where the stored figures cannot answer the
-// eval, which the caller answers from its day rows: the read did not serve it (its project's
-// figures are not built through the end of both ranges, or a stale mark of its cut names it, the
+// eval, which the caller answers from its day rows: the read did not serve it (its cut does not
+// answer through the end of both ranges, builtCut.answers, or a stale mark of its cut names it, the
 // read is no first paint of the cut, and its generation has not folded again the stored rows the
 // read reads; builtCut.serves), a stored row it would read was folded under another fold key than
 // the eval's definition now has and the read is no first paint, or one does not decode.

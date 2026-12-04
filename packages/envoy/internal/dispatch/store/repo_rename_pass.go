@@ -731,10 +731,12 @@ func lockRenamedDefaults(renames []repoRename) string {
 // import evals, by DefaultDayRow, the predicate evals.DefaultRowEvalsQuery reads them by.
 //
 // It marks them by StaleCutMerge, the conflict clause evals.markStaleCuts marks the cuts a move of
-// a default moves by: a cut no mark holds at generation 1, naming those evals, and one a mark
-// holds at its next generation, its first paint owed and its refold to begin again from the cut's
-// last end day (ready_through and next_day null), naming the evals of both marks, or every eval
-// where the standing mark names every one (null). It takes the cuts in the byte order of their
+// a default moves by: a cut no mark holds at generation 1, naming those evals, held at the end day
+// its project's figures are built through (held_through, null where they are built nowhere), where
+// its first paint stood whole, and one a mark holds at its next generation, its first paint owed
+// and its refold to begin again from the cut's last end day (ready_through and next_day null),
+// naming the evals of both marks, or every eval where the standing mark names every one (null),
+// its held_through left as the standing mark holds it. It takes the cuts in the byte order of their
 // keys, the order every writer of the marks takes them in. The boot folds the first paint of each
 // mark after this pass and before it serves (evals.FoldFirstPaintsAtBoot).
 //
@@ -783,8 +785,8 @@ func markRenamedCuts(renames []repoRename) string {
 			from moved m join held h on h.project_key = m.project_key
 			group by m.project_key, m.repo, m.new
 		)
-		insert into eval_figure_cuts_stale (project_key, repo, generation, ready_through, next_day, evals)
-		select project_key, repo, 1, null, null, evals
+		insert into eval_figure_cuts_stale (project_key, repo, generation, ready_through, next_day, evals, held_through)
+		select project_key, repo, 1, null, null, evals, (select b.through from eval_figures_built b where b.project_key = cut.project_key)
 		from (select project_key, repo, evals from marked union select project_key, new, evals from marked) cut
 		order by project_key collate "C", repo collate "C"
 		` + StaleCutMerge

@@ -102,7 +102,9 @@
 -- are the state before the mark's write until its first paint is folded, and the write's own from
 -- then on. A read of an older window folds the day rows of the evals the mark names until the
 -- refold has come down past it (evals.figuresThrough). It reads every other eval's stored figures
--- throughout, and every other cut stays served.
+-- throughout, and every other cut stays served. A cut whose mark owes its first paint answers
+-- through held_through, below, the end day it was last whole through, so a walk of a new UTC day
+-- that moves the figures' through on leaves its reads one state until its first paint is folded.
 --   generation  1 for the first mark, one more for each move that marks the cut again, which sets
 --               ready_through and next_day back to null: the first-paint fold records its
 --               ready_through, and the refold's batch that reaches the cut's first end day deletes
@@ -115,6 +117,20 @@
 --               the windows ending on the three end days up to it and their compare ranges; null
 --               until that fold commits. A UTC day that moves the figures on owes the first
 --               paint of the new last end day, which the refresher's next pass folds first.
+--   held_through
+--               the last end day through which the cut was last whole, which a read of the cut
+--               answers through while its mark owes its first paint (evals.figuresThrough): a read
+--               of a first paint of that end day reads the stored figures, with the staged rows
+--               painted and staged_rebuild name laid over them, and a read of a window ending past
+--               it folds the day rows, as before the walk that moved the figures on. A write that
+--               marks a cut no mark holds sets it to the end day the project's figures are built
+--               through (eval_figures_built), where the cut's first paint stood whole
+--               (evals.markStaleCuts, store's markRenamedCuts), null where they are built nowhere,
+--               which no read then answers until the cut's first paint is folded; one that marks it
+--               again leaves it (store.StaleCutMerge); and each fold of the first paint moves it with
+--               ready_through, in its own commit (evals.recordFirstPaint, recordStagedPaint). The
+--               figures walk, which folds the new last end day of every cut, the marked ones among
+--               them, and moves eval_figures_built.through on, writes no mark.
 --   next_day    the newest end day the refold of this generation has not folded, null while it is
 --               to begin at the last end day the project's figures are folded through; every end
 --               day after it stands folded again from the rows the move left.
@@ -247,6 +263,7 @@ create table eval_figure_cuts_stale (
     repo text not null,
     generation bigint not null check (generation > 0),
     ready_through date,
+    held_through date,
     next_day date,
     evals text[],
     painted bigint,
