@@ -4944,17 +4944,17 @@ ci.yaml already calls close to as many unique reusable workflows as
 
 The `changes` job's three outputs for the download-retry job and its two lanes, download_retry,
 download_retry_sites and download_retry_images, are the only outputs here that read the event
-before the filter: each is 'true' on a run that selects every job (a dispatch of main, a tag,
-`every-job` or the daily scheduled run), and 'false' in a merge group, on a dispatch of a branch
-and on a large pull request's approval-time run (`pull_request_review`), the two runs that select
-what a merge group selects, so neither lane runs there. Why, and why in the outputs rather than in the job's `if:`: the Retries note of
+before the filter: each is 'true' on a dispatched run that selects every job (a dispatch of main,
+a tag, or `every-job`), and 'false' on the daily scheduled run (`schedule`, which runs every job a
+merge group can run, and no merge group runs these), in a merge group, on a dispatch of a branch
+and on a large pull request's approval-time run (`pull_request_review`), so neither lane runs
+there. Why, and why in the outputs rather than in the job's `if:`: the Retries note of
 .github/ci-budgets.md. download_retry, the output the job's `if:` tests, is also a slow suite's
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue), held
 back on a pull request without the label `lane:download_retry` as the others are.
-Since no merge group runs it either, nor an approval's run, a pull request runs it only under that
-label, and a dispatch only where it selects every job, as the daily scheduled run
-does: it is the one held-back job the queue never runs, so its result comes only from a labelled
-pull request, such a dispatch or the daily run.
+Since no merge group, approval's run or daily scheduled run runs it either, a pull request runs it
+only under that label, and a dispatch only where it selects every job: it is the one held-back job
+the queue never runs, so its result comes only from a labelled pull request or such a dispatch.
 lane-verdicts.py reads that event term as the output's own verdict, never as a contradiction
 (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite). download_retry_sites and
 download_retry_images read no label: they pick which lane of the one job runs, and the job runs

@@ -31,8 +31,9 @@
 # never cancelled. A dispatch that names two-builds-previous selects the two-build job and its Go
 # step alone, at a tag or a branch, and is refused on main and beside every-job
 # (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
-# A scheduled run selects every job whatever the filters say, and is a group of its own, keyed on
-# its run id, never cancelled
+# A scheduled run selects every job a merge group can run (every selecting output but the three
+# download-retry ones) whatever the filters say, and is a group of its own, keyed on its run id,
+# never cancelled
 # (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
 # Copies of ci.yaml with one of those terms broken, or the two steps swapped, show
 # that each case fails without it.
@@ -415,10 +416,14 @@ check "a dispatch of main: every line is its output" \
 check "  and all ${#held[@]} run since the run selects every job" \
   "$(is "$(lines_with ': runs, since this run selects every job')" "${#held[@]}")"
 statement_of "$ci_yaml" schedule --verdicts false
-check "a scheduled run: every line is its output" \
+check "a scheduled run: the script exits 0" "$(is "$said_status" 0)"
+check "  every line is its output" \
   "$(is "$(lines_hold "$(outputs --event schedule --verdicts false)")" "")"
-check "  and all ${#held[@]} run since the run selects every job" \
-  "$(is "$(lines_with ': runs, since this run selects every job')" "${#held[@]}")"
+check "  all ${#held[@]} but download_retry run since the run selects every job" \
+  "$(is "$(lines_with ': runs, since this run selects every job')" "$((${#held[@]} - 1))")"
+check "  download_retry's line says its own term turns it off, which is no ::error::" \
+  "$(contains "$said" "^download-retry: does not run on this schedule run: output download_retry's own term turns it off for this event\$")"
+check "  and it writes no annotation" "$(is "$(grep -c '^::' <<<"$said" || true)" 0)"
 statement_of "$ci_yaml" workflow_dispatch --ref refs/heads/feature --input every-job=true --verdicts false
 check "a dispatch of a branch given every-job: every line is its output" \
   "$(is "$(lines_hold "$(outputs --event workflow_dispatch --ref refs/heads/feature --input every-job=true --verdicts false)")" "")"
@@ -502,6 +507,13 @@ statement_of "$broken" merge_group
 check "an output held off on a merge group by a term that reads more than the event: its line is an ::error::" \
   "$(contains "$said" '^::error::download-retry: its paths matched, and output download_retry is false on this merge_group run$')"
 check "  and the script exits non-zero on it" "$(is "$said_status" 1)"
+broken=$(copy_with "$work/statement-every-job-false-on-schedule" ci.yaml \
+  "pi_legion: \${{ steps.scope.outputs.every_job && 'true'" \
+  "pi_legion: \${{ steps.scope.outputs.every_job && 'false'")
+statement_of "$broken" schedule --verdicts false
+check "a non-by_event output false on a scheduled run: its line is an ::error::" \
+  "$(contains "$said" '^::error::pi-legion: this run selects every job and output pi_legion is false$')"
+check "  and the script exits non-zero on it" "$(is "$said_status" 1)"
 printf 'not json' > "$work/bad-labels"
 said_by=script
 set +e
@@ -578,12 +590,17 @@ check "every one of them is true" "$(is "$(off_of "$got")" "")"
 check "ref_is_main is true" "$(is "$(value "$got" ref_is_main)" true)"
 check "filter_verdicts is {}, the filter step skipped" "$(is "$(value "$got" filter_verdicts)" "{}")"
 
-echo "case: a scheduled run selects every job, whatever each filter says"
+echo "case: a scheduled run selects every job a merge group can run, whatever each filter says"
 # GitHub starts it at main's tip with no input
-# (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
+# (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip);
+# the three download-retry outputs run in no merge group and stay off on a scheduled run too
+# (.github/ci-notes/ci.md#the-three-jobs-that-prove-the-retries-and-why-none-runs-in-a-merge-group).
 got=$(outputs --event schedule --verdicts false)
 check "it reads all $n_selecting outputs that select a job" "$(is "$(selecting "$got" | wc -l)" "$n_selecting")"
-check "every one of them is true" "$(is "$(off_of "$got")" "")"
+check "every one of them is true except the three download-retry outputs, which are false" \
+  "$(is "$(off_of "$got")" "download_retry download_retry_images download_retry_sites ")"
+check "  each of those three is explicitly false" \
+  "$(is "$(value "$got" download_retry):$(value "$got" download_retry_sites):$(value "$got" download_retry_images)" "false:false:false")"
 check "ref_is_main is true" "$(is "$(value "$got" ref_is_main)" true)"
 check "filter_verdicts is {}, the filter step skipped" "$(is "$(value "$got" filter_verdicts)" "{}")"
 
@@ -777,6 +794,19 @@ echo "case: a scope step without its schedule arm fails the scheduled-run case"
 broken=$(copy_with "$work/scope-no-schedule" ci.yaml $'\n          [ "$GITHUB_EVENT_NAME" != schedule ] || v=true' '')
 got=$(outputs_of "$broken" --event schedule --verdicts false)
 check "a scheduled run then selects nothing" "$(is "$(on_of "$got")" "")"
+
+echo "case: download-retry outputs that do not exclude schedule fail the scheduled-run case"
+broken=$(copy_with "$work/schedule-runs-download-retry" ci.yaml \
+  "download_retry: \${{ steps.scope.outputs.every_job && github.event_name != 'schedule' && 'true'" \
+  "download_retry: \${{ steps.scope.outputs.every_job && 'true'" \
+  "download_retry_sites: \${{ steps.scope.outputs.every_job && github.event_name != 'schedule' && 'true'" \
+  "download_retry_sites: \${{ steps.scope.outputs.every_job && 'true'" \
+  "download_retry_images: \${{ steps.scope.outputs.every_job && github.event_name != 'schedule' && 'true'" \
+  "download_retry_images: \${{ steps.scope.outputs.every_job && 'true'")
+got=$(outputs_of "$broken" --event schedule --verdicts false)
+check "a scheduled run then selects all three download-retry outputs too" "$(is "$(off_of "$got")" "")"
+check "  and all three read true" \
+  "$(is "$(value "$got" download_retry):$(value "$got" download_retry_sites):$(value "$got" download_retry_images)" "true:true:true")"
 
 echo "case: a scope step that reads no branch test fails the tag case"
 broken=$(copy_with "$work/scope-no-branch" ci.yaml ' || [[ $GITHUB_REF != refs/heads/* ]]' '')

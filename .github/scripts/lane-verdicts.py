@@ -12,7 +12,8 @@ read was widened to every path, that the suite's paths matched, the label the pu
 carries, or the output's own term for this event. That term is one of the expression's `||`
 terms, `<condition> && 'false'` with a condition that reads the event's name and no other context,
 and it decides the output where it is the first of those terms to hold (held_by_event):
-download_retry's holds it off on a merge group, a dispatch of a branch and an approval's run. The
+download_retry's holds it off on a merge group, a dispatch of a branch, an approval's run and a
+scheduled run. The
 line of a suite an unlabelled pull request holds back says the merge queue runs what it selects,
 unless the same reading over a merge group's context finds the output's own term turning it off
 there: then it says no merge group runs it. A line that would contradict the output (paths
@@ -170,6 +171,8 @@ def line(job, name, runs, event, every_job, wide, paths, carried, by_event, queu
             return f"::error::{job}: output {name} is true on this pull request, which carries no label that runs it", True
         return f"{job}: runs on this head: {matched} and the pull request carries {' and '.join(carried)}", False
     if every_job:
+        if by_event:
+            return f"{job}: does not run on this {event} run: output {name}'s own term turns it off for this event", False
         return f"::error::{job}: this run selects every job and output {name} is false", True
     if not paths:
         return f"{job}: not selected: its paths did not match", False

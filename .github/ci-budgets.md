@@ -60,10 +60,10 @@ Both filters also name ci.yaml, because the lanes' own steps, bounds and budgets
 a change that touches ci.yaml at all selects both of them by paths.
 Since main's #5175 a pull request runs no slow suite without a label, and the lanes are one, 118.6 minutes at the 90th percentile of this pull request's own successful runs (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue):
 download_retry, the output the job's `if:` tests, is false on a pull request without the label `lane:download_retry`, so a change to a bound or a budget is proved against the fault by the run that makes it only when that run carries that label, about two hours of it, however small the edit.
-Neither lane runs in a merge group, whatever the change touches or the labels say, nor on a large pull request's approval-time run (`pull_request_review`), which selects what a merge group selects
+Neither lane runs in a merge group, whatever the change touches or the labels say, nor on a large pull request's approval-time run (`pull_request_review`), which selects what a merge group selects, nor on ci.yaml's daily scheduled run (`schedule`), which selects every job a merge group can run
 — the `changes` job's three outputs for them are 'false' there.
 download-retry took 116.5 minutes at this branch's head, and a queue that waited for download-retry's two hours would hold every group behind it that long;
-a labelled pull request's run, or a dispatch that selects every job (`-f every-job=true`, or a dispatch of main or a tag), proves the machinery, on the same files the group merges, and ci.yaml's daily scheduled run, which selects every job too, proves it again at main's tip; it is the one held-back job whose result never comes from the queue.
+a labelled pull request's run, or a dispatch that selects every job (`-f every-job=true`, or a dispatch of main or a tag), proves the machinery, on the same files the group merges; it is the one held-back job whose result never comes from the queue or the daily run.
 The event test is in those outputs rather than in the job's `if:` because an `if:` that declines a merge group leaves the job selected and skipped, and .github/scripts/ci-ok.sh fails a selected job whose result is not success, reading that skip as a disagreement between the filter and the `if:` the author must fix;
 it admits a skip only for a job `changes` did not select, which is what 'false' there makes this one.
 
