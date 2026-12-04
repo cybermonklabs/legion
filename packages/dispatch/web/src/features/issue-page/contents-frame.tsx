@@ -75,8 +75,9 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
  * close it; so does a press on the Outline control while the sheet is open, as a disclosure
  * toggle; and so does a press on the page outside it, which goes on to what it pressed. The
  * toggle leaves the focus on the control, so the next Tab goes on from the control in the page:
- * the dialog gives the focus back to the element that held it as the sheet opened, and a press
- * does not focus a button in every browser (WebKit), so that element is not always the control.
+ * the dialog gives the focus back to the element that held it as the sheet opened, which is the
+ * control, since the control takes the focus as it opens the sheet where a press does not focus
+ * a button in every browser (WebKit).
  *
  * The sheet is open at the place it was opened at, the address's path and fragment, and only
  * there: a move to another view, a document or another node closes it in the render that draws
@@ -158,9 +159,17 @@ export function OutlineSheet({
         aria-expanded={open}
         aria-haspopup="dialog"
         className={`shrink-0 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
-        onClick={() => {
-          if (open) close(() => control.current?.focus());
-          else setOpenAt(place);
+        onClick={(event) => {
+          if (open) {
+            close(() => control.current?.focus());
+            return;
+          }
+          // The sheet gives the focus back to what held it as it opened. Safari focuses no button
+          // a pointer presses, and a press here that closed the view chooser's menu took the
+          // focus off the menu to the body: so the control takes it first, and Escape and Close
+          // come back to it.
+          event.currentTarget.focus();
+          setOpenAt(place);
         }}
         ref={control}
         type="button"

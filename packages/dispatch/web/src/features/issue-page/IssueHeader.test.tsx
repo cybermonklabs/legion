@@ -27,6 +27,7 @@ import {
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { pickNamed } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import {
   artifactRecordHandler,
@@ -688,7 +689,7 @@ test("the header keeps state actions available while approval awaits", async () 
     const stateActions = screen.getByTestId("issue-state-actions");
     expect(within(stateActions).getByRole("combobox", { name: "Status" })).not.toBeNull();
     expect(
-      within(stateActions).getByRole("combobox", { name: "Priority of CORE-1" })
+      within(stateActions).getByRole("button", { name: pickNamed("Priority of CORE-1") })
     ).not.toBeNull();
     // At happy-dom's 1024 px the approval control stands on row one (decision 612).
     expect(within(rowOne()).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
@@ -3571,7 +3572,7 @@ test("the header links the issue's pull request by its number and its state", as
       expect(link).toHaveAttribute("href", url);
       expect(link).toHaveTextContent(`#5545`);
       expect(link).toHaveTextContent(word);
-      const assignee = within(line).getByRole("combobox", { name: "Assignee of CORE-1" });
+      const assignee = within(line).getByRole("button", { name: pickNamed("Assignee of CORE-1") });
       const progress = within(line).getByTestId("issue-progress-children");
       const count = within(line).getByTestId("issue-whose-turn");
       expect(
