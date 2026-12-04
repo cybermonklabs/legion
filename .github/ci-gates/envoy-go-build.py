@@ -72,8 +72,9 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     ("packages/contracts/scripts/gen-go-tools.ts", "`packages/contracts/scripts/gen-go.ts#renderDispatchTools` imports renderDispatchTools, whose output --check compares"),
     ("packages/contracts/scripts/gen-go-dispatch-frame.ts", "`packages/contracts/scripts/gen-go.ts#renderDispatchFrameSchema`, `packages/contracts/scripts/gen-go.ts#renderDispatchFrameSchemaGo` and `packages/contracts/scripts/gen-go.ts#renderDispatchFrameVerdicts` import the Dispatch frame renderers, whose outputs --check compares"),
     ("packages/contracts/scripts/dispatch-frame-corpus.ts", "`packages/contracts/scripts/gen-go-dispatch-frame.ts#dispatchFrameCorpus` imports dispatchFrameCorpus, the payloads whose verdicts --check compares with fixtures/dispatch-frame-verdicts.json"),
+    ("packages/contracts/scripts/gen-go-event-payloads.ts", "`packages/contracts/scripts/gen-go.ts#renderEventPayloadsSchema` and `packages/contracts/scripts/gen-go.ts#renderEventPayloadsSchemaGo` import the event payload schema renderers, whose outputs --check compares"),
     (f"{FIX}/dispatch-frame-verdicts.json", "`packages/contracts/scripts/gen-go.ts#outputs` holds it, rendered by `packages/contracts/scripts/gen-go.ts#renderDispatchFrameVerdicts`: an output --check reads to compare with its render"),
-    ("packages/contracts/schemas/**", "packages/contracts/scripts/gen-go.ts's envelopeFile and blockSchemaFile read schemas/, and --check reads schemas/dispatch-frame.schema.json to compare"),
+    ("packages/contracts/schemas/**", "packages/contracts/scripts/gen-go.ts's envelopeFile and blockSchemaFile read schemas/, gen-go-event-payloads.ts reads schemas/dispatch-openapi.json, and --check reads schemas/dispatch-frame.schema.json and schemas/dispatch-event-payloads.schema.json to compare"),
     # The pinned step above compares the emitter's bytes with this file, so an edit of it alone
     # must start this job: the Run stands for what the command compiles, never for what it reads.
     ("packages/contracts/schemas/dispatch-openapi.json",

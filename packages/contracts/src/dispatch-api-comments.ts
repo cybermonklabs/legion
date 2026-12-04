@@ -181,6 +181,17 @@ export const commentEventPayloadFields = {
     })
     .readonly()
     .optional(),
+  /** The outbox's routing marks, which the server writes before the comment's event commits and
+   *  reads again when it publishes the event (`model.CommentEventPayload` in envoy): whether the
+   *  issue route's copy is left to a mention (`suppress_route`, which the server writes on every
+   *  comment event), the route string that mention reaches (`suppressed_route`) and its session
+   *  when known (`suppressed_route_session_id`), and whether the comment's mentions were resolved
+   *  before it committed so that they decide its other routes (`mentions_decide_routes`, written
+   *  only when true). No client reads them; they are declared because the server writes them. */
+  suppress_route: z.boolean().optional(),
+  suppressed_route: z.string().optional(),
+  suppressed_route_session_id: z.string().optional(),
+  mentions_decide_routes: z.boolean().optional(),
   ...referenceChangesFields,
   ...threadLoginsFields,
   ...carriedBodyFields,
