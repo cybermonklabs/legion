@@ -62,10 +62,13 @@ type stepRecordsLive struct {
 // TestStepRecordsLive drives the proof's steps against one booted daemon and one Dispatch, over
 // one issue that walks planning to done with one failed review. The handoff of planning,
 // implementing and testing is read from Dispatch at each completion, so Dispatch is stopped only
-// once the issue is in reviewing for the second time. The second review, the acceptance and
-// the retro run with Dispatch stopped. Their ended records must appear within the outbox's
-// longest backoff and one lease after Dispatch restarts. The merge then takes the issue to
-// done, and its ended record must appear within the same bound after the merge.
+// once the issue is in reviewing for the second time. The second review runs with Dispatch stopped;
+// the architect's sign-off writes the acceptance in Dispatch before the daemon records it, so it
+// must be refused with 502 DISPATCH_FAILED while Dispatch is stopped and is taken once Dispatch
+// starts; Dispatch then stops again and the retro runs with Dispatch stopped. Their ended records
+// must appear within the outbox's longest backoff and one lease after Dispatch restarts. The merge
+// then takes the issue to done, and its ended record must appear within the same bound after the
+// merge.
 func TestStepRecordsLive(t *testing.T) {
 	// Not parallel: a live proof of the whole daemon, whose steps hold wall-clock bounds (liveSettle's
 	// quiet watch and each wait's own) that the parallel tests' load could make it miss.
@@ -121,20 +124,40 @@ func (l *stepRecordsLive) walkToTheSecondReview() {
 	l.note("implementing and testing completed again: %s in reviewing for the second time", l.key)
 }
 
-// outage runs the second review, the architect's sign-off and the retro with Dispatch stopped.
-// While it is stopped, dispatch steps must fail naming the unreachable server and the outbox must
-// hold unfinished step records. Verify that the three ended records appear within the outbox's
-// longest backoff and one lease after Dispatch restarts on the same database. The merger's start
-// reads the design approval from Dispatch. Run the merge after verifying the outage records, then
-// verify that the ended merge record appears within the same bound after the merge.
+// outage runs the second review and the retro with Dispatch stopped. The architect's sign-off
+// writes the acceptance in Dispatch before the daemon records it, so while Dispatch is stopped it
+// is refused with 502 DISPATCH_FAILED and leaves the issue in accepting; Dispatch starts for the
+// sign-off and stops again for the retro. While it is stopped, dispatch steps must fail naming the
+// unreachable server and the outbox must hold unfinished step records. Verify that the three ended
+// records appear within the outbox's longest backoff and one lease after Dispatch restarts on the
+// same database. The merger's start reads the design approval from Dispatch. Run the merge after
+// verifying the outage records, then verify that the ended merge record appears within the same
+// bound after the merge.
 func (l *stepRecordsLive) outage() {
 	t := l.t
 	l.dispatch.stop()
 	l.note("Dispatch stopped (SIGINT) with %s in reviewing", l.key)
 	l.review("APPROVED", phase.Accepting)
-	l.accept()
+	architect := l.worker(claim.RoleArchitect)
+	architect.ownTurn()
+	status, body := l.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": l.key}, false)
+	if status != http.StatusBadGateway || !strings.Contains(string(body), `"DISPATCH_FAILED"`) {
+		t.Fatalf("the architect's sign-off of %s while Dispatch is stopped = %d %s, want 502 DISPATCH_FAILED", l.key, status, body)
+	}
+	if got := recordOf(t, l.st.Pool(), record.NewStore(), l.key).Phase; got != phase.Accepting {
+		t.Fatalf("%s after the refused sign-off stands at %s, want accepting: nothing is recorded", l.key, got)
+	}
+	l.note("control: sign_off with Dispatch stopped refused %d DISPATCH_FAILED and left %s in accepting", status, l.key)
+	l.dispatch.start()
+	status, body = l.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": l.key}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the architect's sign-off of %s once Dispatch started = %d %s, want 200", l.key, status, body)
+	}
+	l.waitPhaseOf(l.key, phase.Retro)
+	l.dispatch.stop()
+	l.note("Dispatch restarted for sign_off and stopped again with %s in retro", l.key)
 	l.retro()
-	l.note("the review, the acceptance and the retro ran with Dispatch stopped")
+	l.note("the review and the retro ran with Dispatch stopped")
 
 	out, code := l.steps()
 	if code == 0 || !strings.Contains(out, "is unreachable") {
