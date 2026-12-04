@@ -101,36 +101,43 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 	if err := prepareRoleNamespace(cfg); err != nil {
 		return fmt.Errorf("role-init: %w", err)
 	}
-	if err := roleWorkspace(stop, cfg); err != nil {
+	if err := roleWorkspace(stop); err != nil {
 		return fmt.Errorf("role-init: %w", err)
 	}
 	return runRoleShim(stop, cfg, exits)
 }
 
 // roleWorkspace readies the workspace the role is told it works in (LEGION_WORKSPACE), in the
-// role's own namespace once it is built, and makes it the directory the shim starts in. A
-// reviewer whose LEGION_WORKSPACE is its own clone of the issue (workspace.ReviewLocation of the
-// issue's workspace on the same volume) makes that clone from the issue's shared clone, or brings
-// the one there to the head the daemon gives it (workspace.ReviewHeadEnv), refusing to start
-// where the clone cannot stand there, with the first compiled git and jj on its PATH, the image's
-// own and never their wrappers (workspace.ProvisionReviewClone). Each of those git and jj
-// commands starts in the role's own unprivileged user namespace, as the role's shim does
-// (enterRoleUserNamespace), where the covers role-init made are locked: the clone's configuration
-// and the reviewer's home are the reviewer's to write, and a command either names runs with no
-// power over the mounts that hide every other role's credentials. This runs as the reviewer's
-// role-init, after the launcher has answered the start, so the wait counts against the
-// registration deadline a launching role is given, which holds the pod's provisioning bound.
-// Every other role covers the volume's reviews directory with an empty filesystem of its own, as
-// the roles directory is covered, so no role but the reviewer sees or writes a reviewer's clone. A
-// role told no workspace, the controller, has none to ready.
-func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
+// role's own namespace once it is built, and makes it the directory the shim starts in. What it
+// readies goes by the start's role, LEGION_ROLE, which the daemon tells the generation from the
+// spawn spec's role (runtime/sandbox's mainEnvironment) as it names the workspace by that role
+// (issuePod.prepare), and never by the slot whose directories role-init binds
+// (RoleInitConfig.Role): a keyed agent works every step of its key in one slot
+// (claim.Token.Slot), so the agent of tester:b reviewer:b runs its reviewer step in the tester's
+// slot, in the reviewer's own clone. A reviewer whose LEGION_WORKSPACE is its own clone of the
+// issue (workspace.ReviewLocation of the issue's workspace on the same volume) makes that clone
+// from the issue's shared clone, or brings the one there to the head the daemon gives it
+// (workspace.ReviewHeadEnv), refusing to start where the clone cannot stand there, with the first
+// compiled git and jj on its PATH, the image's own and never their wrappers
+// (workspace.ProvisionReviewClone). Each of those git and jj commands starts in the role's own
+// unprivileged user namespace, as the role's shim does (enterRoleUserNamespace), where the covers
+// role-init made are locked: the clone's configuration and the reviewer's home are the reviewer's
+// to write, and a command either names runs with no power over the mounts that hide every other
+// role's credentials. This runs as the reviewer's role-init, after the launcher has answered the
+// start, so the wait counts against the registration deadline a launching role is given, which
+// holds the pod's provisioning bound. A start of every other role, in any slot, covers the
+// volume's reviews directory with an empty filesystem of its own, as the roles directory is
+// covered, so no role but the reviewer sees or writes a reviewer's clone. A role told no
+// workspace, the controller, has none to ready.
+func roleWorkspace(ctx context.Context) error {
 	dir := os.Getenv("LEGION_WORKSPACE")
 	if dir == "" {
 		return nil
 	}
 	issue := workspace.IssueWorkspace(dir)
+	reviewer := os.Getenv("LEGION_ROLE") == string(claim.RoleReviewer)
 	switch {
-	case cfg.Role == string(claim.RoleReviewer) && issue != dir:
+	case reviewer && issue != dir:
 		request, err := workspace.ReviewRequestFor(dir, os.Getenv("LEGION_ISSUE"), os.Getenv("LEGION_DEFAULT_BRANCH"), os.Getenv(workspace.ReviewHeadEnv))
 		if err != nil {
 			return err
@@ -146,7 +153,7 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 		if err := workspace.ProvisionReviewClone(ctx, run, request); err != nil {
 			return fmt.Errorf("the reviewer's own clone: %w", err)
 		}
-	case cfg.Role != string(claim.RoleReviewer):
+	case !reviewer:
 		// A workspace outside a state directory's layout has no reviews directory beside it, and
 		// no reviewer's clone the layout could name.
 		if root, err := workspace.ReviewRootOf(issue); err == nil {

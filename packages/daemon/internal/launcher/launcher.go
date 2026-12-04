@@ -1444,6 +1444,9 @@ func (m *manager) remember(id string, body []byte, result shimwire.Frame) {
 func (m *manager) command(start shimwire.LauncherStart, env []string) (*roleProcess, error) {
 	if m.namespaced {
 		stdout, stderr := m.log.writers(m.role)
+		// Role is this launcher's slot, whose directories role-init binds at the fixed paths. The
+		// role of the step the start runs can be another (a keyed agent's later step), and
+		// role-init readies the workspace by that one, the start's LEGION_ROLE (roleWorkspace).
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: roleCoverFor(m.cfg.RolesDir), Role: m.role, Generation: start.Generation, Argv: start.Argv,
 			MicroVM: m.cfg.MicroVM,
