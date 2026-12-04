@@ -63,8 +63,9 @@ var stepWorkerReaders = map[readerSite]stepWorkerReader{
 		how: "the implementer's row of the completing task's own step (phaseRowOn), whose claim that task's completion wrote", test: "TestAMissingPullRequestIsToldAtTheImplementersRowNow"},
 	// Readers the claim slice has still to move to one task's agent: on a plan of several tasks each
 	// reads the role's row now, which can name another task's agent.
-	{file: "internal/workflow/idle.go", fn: "idlePhaseOpen"}: {calls: 1, how: "the role's row now, on a plan of several tasks too: still to move",
-		test: "TestTheIdleReleaseTakesNoClaimOfARunningStep"},
+	{file: "internal/workflow/idle.go", fn: "idlePhaseOpen"}: {calls: 1,
+		how:  "the fallback of the agent the plan names for each open step (record.StepAgentClaim), for a plan of one task, a run with no plan rows and a place no plan step works",
+		test: "TestTheIdleReleaseReadsEachTasksStepsAgent"},
 	{file: "internal/workflow/stranded.go", fn: "worksItsRolesStep"}: {calls: 1, how: "the role's row now, on a plan of several tasks too: still to move",
 		test: "TestEachResumePathReachesEachRunningStep"},
 	{file: "internal/record/news_holders.go", fn: "PhaseHolder"}: {calls: 1, how: "the role's row now, on a plan of several tasks too: still to move",
