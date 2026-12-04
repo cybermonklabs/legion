@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
@@ -233,7 +235,7 @@ func routerSignInRefusalRows(t *testing.T, rows routerRefusalRows) {
 	rows.record(t, "document-socket-signin-unavailable", "SIGNIN_UNAVAILABLE", 503, get(socket, "/ws/doc/11111111-1111-4111-8111-111111111111"), false, false)
 
 	response := httptest.NewRecorder()
-	writeCodeError(response, http.StatusInternalServerError, "state", codeSigninStartFailed)
+	apirefusal.Write(response, httptest.NewRequest(http.MethodGet, refusalOrigin+"/auth/start", nil), apirefusal.V1, apicode.SigninStartFailed, "state")
 	rows.record(t, "auth-signin-start-failed", "SIGNIN_START_FAILED", 500, response, true, false)
 }
 

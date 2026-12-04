@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
@@ -28,7 +29,7 @@ func (r *router) resolveClientAddress(next http.Handler) http.Handler {
 		address, err := auth.ResolveForwardedAddress(req, r.ctx.trustedProxies)
 		if err != nil {
 			accesslog.Refused(w, req, func(w http.ResponseWriter, req *http.Request) {
-				writeAPIRefusal(w, req, apicode.ForwardedForInvalid, forwardedForRefusal)
+				apirefusal.Write(w, req, routeAPIVersion(req), apicode.ForwardedForInvalid, forwardedForRefusal)
 			})
 			return
 		}
