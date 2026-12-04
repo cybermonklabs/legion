@@ -220,12 +220,14 @@ func TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreReadOnTheRu
 	for seq, past := range []string{"testing", "merging", "reviewing"} {
 		rig.publish("INFRA", change(31+seq, "INFRA-1", moved("phase", past)))
 	}
+	// JetStream can deliver the messages before Dispatch commits the hold and handles the drops.
 	rig.waitFor(20*time.Second, func() bool {
 		info := rig.consumerInfo()
-		return info.NumPending == 0 && info.NumAckPending == stateMaxWaiting+1
+		return info.NumPending == 0 && info.NumAckPending == stateMaxWaiting+1 &&
+			len(rig.logRecords(heldLine)) > 0 && len(rig.logRecords(crowdedLine)) > 0
 	}, func() string {
-		return fmt.Sprintf("INFRA holds %+v and %d messages went back, want %d messages waiting on its runner and one held",
-			rig.consumerInfo(), len(rig.logRecords(heldLine)), stateMaxWaiting)
+		return fmt.Sprintf("INFRA holds %+v, with %d hand-backs and %d drops logged, want %d messages waiting on its runner and one held",
+			rig.consumerInfo(), len(rig.logRecords(heldLine)), len(rig.logRecords(crowdedLine)), stateMaxWaiting)
 	})
 	if served := daemon.served(); served != 1 {
 		t.Errorf("INFRA's daemon served %d reads while its starting read was held, want that read alone: a message past the cap made a read beside the runner", served)
