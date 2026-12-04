@@ -1,6 +1,6 @@
 /** Every wall-clock limit of `e2e/__tests__` - every number a row or a hook of that directory
- *  stops at - read from the source of its test files, so a limit that says nothing about where
- *  it came from can be named, and so can a row that waits for a bounded child and states none.
+ *  stops at - read from every TypeScript and JavaScript source file under that directory.
+ *  The scan names unexplained limits and rows that wait for bounded children without a limit.
  *
  * A wall-clock limit is two different things wearing one face. It is the bound of the work when
  * the row waits for the subprocesses this directory starts: the limit is then read from the
@@ -52,10 +52,10 @@
  *   later, each of which takes a limit there;
  * - the second argument of a row call. Bun reads `test(title, options, body)` as well as
  *   `test(title, body, options)`, although `@types/bun` 1.4.2 declares only the second. So in
- *   either place an arrow, a function expression or the name of a function the file declares is
- *   read as the row's body, and anything else is read as a limit: a number, an options object, a
- *   name bound to either, and also a body passed any other way, such as `helpers.body` or an
- *   imported function, which is a false refusal (THE SHAPES THE SCAN READS);
+ *   either place an arrow, a function expression, the name of a function the file declares,
+ *   or a parameter with an explicit function type is read as the body. Other expressions are
+ *   read as limits, including some callback expressions the scan cannot resolve (THE SHAPES
+ *   THE SCAN READS);
  * - the second argument of `beforeAll`, `afterAll`, `beforeEach`, `afterEach` and
  *   `onTestFinished`, which are every export of `bun:test` that `test.d.ts` declares with a
  *   `HookOptions` limit, in the bun-types 1.4.2 this package installs and in 1.4.4 alike;
@@ -83,8 +83,8 @@
  * The variables are read to a fixpoint, so a name bound to a name bound to `test` is a row. The
  * scan follows no scope: a name bound anywhere in the file is read everywhere in it, and the first
  * binding read wins, which reads a call as a row more often rather than less. The bare spellings
- * are read whatever a file binds, because `bun test` declares them as globals and a file that
- * imports nothing still writes them. This is the shape `waitNames` of `e2e/fixed-waits.ts` reads
+ * are read as globals except where a value imported directly from `@playwright/test` binds the
+ * name. This is the shape `waitNames` of `e2e/fixed-waits.ts` reads
  * `node:timers/promises` by. `importedNames` below reads `rowLimit`, `runBounded`, `whether`,
  * `eventually` and `listing` the same two ways: from import declarations, and from a variable at
  * any scope bound to an `import()` or a `require` of their module, as a namespace or
@@ -125,8 +125,9 @@
  *   by a callee reached from one of those through dotted members and calls: `test.skipIf(<x>)`
  *   (fixture:55), `test.each(<x>)` (fixture:57) and `test.skip` (fixture:81).
  * - A row's second argument, where the third is its body (spellings:38). A body is an arrow
- *   (fixture:45) or the name of a function declaration of the file's (fixture:97), and is no
- *   limit.
+ *   (fixture:45), the name of a function declaration of the file's (fixture:97), or a parameter
+ *   with an explicit function type ("a parameter typed as a callback is a body, not a wall-clock
+ *   limit"), and is no limit.
  * - A hook's second argument: `beforeAll` (fixture:59), `afterAll` (fixture:61), `afterEach`
  *   (fixture:93, a hook that states none) and `onTestFinished` (spellings:33).
  * - The argument of `setDefaultTimeout` (fixture:43) and of `jest.setTimeout` (spellings:26),
@@ -143,9 +144,11 @@
  *   `setDefaultTimeout as cap` (spellings:30); under a `const` bound to such a name
  *   (spellings:42), read to a fixpoint, so a `const` bound to a name the file binds on a later
  *   line is read too (spellings:59); destructured under a name of its own off
- *   `await import("bun:test")` (spellings:45) or off `require("bun:test")` ("the scan reads
- *   every spelling of a test file the lane collects"); and as a member of a name bound to
+ *   `await import("bun:test")` (spellings:45) or off `require("bun:test")` ("source files are
+ *   parsed according to their extension"); and as a member of a name bound to
  *   `await import("bun:test")` (spellings:48) or to `require("bun:test")` (spellings:51).
+ * - A direct value import from `@playwright/test` is not a Bun global ("a direct Playwright
+ *   import is not a Bun global").
  * - A wait: a call, in a row's or a hook's body, of `runBounded` (fixture:93, fixture:129),
  *   `eventually` (fixture:171) or `whether` (fixture:175), which the fixture imports by an
  *   import declaration, or of `listing` (fixture:122, fixture:149), which it destructures off
@@ -161,16 +164,11 @@
  *   rows of the listing files are read as waiting for their listings"), or that a hook assigns
  *   with `=` (fixture:151, fixture:160, fixture:168). The hook that assigns the name waits for
  *   the call it makes and not for the name (fixture:149).
- * - Every file under `e2e/__tests__` that the lane's `bun test` collects, at any depth,
- *   `fixtures/` included, and no other ("the scan reads every test file of the directory,
- *   wherever it stands", "the scan reads a test file of a subdirectory, which the lane runs
- *   too"): a name with a `.test`, `_test`, `.spec` or `_spec` ending, in any case, under `.ts`,
- *   `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.mts` or `.cts`, outside `node_modules/` and a
- *   directory whose name begins with a dot, each parsed as its extension says, JSX in a `.tsx`
- *   or a `.jsx` ("the scan reads every spelling of a test file the lane collects", which plants
- *   one name under each of those eight extensions). No control of `fixtures/` is read
- *   ("the scan leaves out every control of fixtures/"), and a `test(` inside a template literal
- *   is a string and no row ("a number that is no row's or hook's own limit is read nowhere").
+ * - Every TypeScript or JavaScript source file under `e2e/__tests__`, at any depth, whatever its
+ *   name or directory ("the scan reads every file of e2e/__tests__ with a source extension").
+ *   Each is parsed as its extension says ("source files are parsed according to their extension").
+ *   A `test(` inside a template literal is a string and no row ("a number that is no row's or
+ *   hook's own limit is read nowhere").
  *
  * A shape not in this list is not promised: the scan either does not read it, or reads it in
  * code no row holds, so a limit or a wait written another way may go unchecked. A row that waits
@@ -190,10 +188,8 @@
  *   `const helper = ...`, where `helper` also names a waiting function of the file, and calls
  *   it, is read as waiting for what the file's `helper` reaches, and is refused where it states
  *   no `rowLimit`;
- * - a row body that is neither inline nor a function the file declares - `helpers.body`, an
- *   imported function, or `made` where `made` is bound to what a call answered. `isBody` reads
- *   it as no body, so `limitOf` reads it as the row's limit, and the row is refused as one whose
- *   limit is no call of `rowLimit` and has no reason on the line above it;
+ * - a row body that is neither inline, explicitly typed as a function parameter, nor a function
+ *   the file declares. For example, `helpers.body` or an imported function is read as a limit;
  * - a limit Bun honours in a spelling the scan does not read: the `timeout` of an options object
  *   under a quoted or a computed key or in a spread - `{ "timeout": n }`, `{ ["timeout"]: n }`,
  *   `{ ...{ timeout: n } }` - and a file limit called through a member in brackets -
@@ -202,8 +198,7 @@
  *   states no limit and that the lane's `--timeout` stops. Bun stops it at the limit written
  *   there. No refusal names such a limit itself, even one with no reason on the line above it.
  *
- * No test file of this directory writes any of them. The scan does these things with a limit it
- * reads, where Bun does otherwise:
+ * The scan does these things with a limit it reads, where Bun does otherwise:
  *
  * - it reads no order between a file limit and a row. It reads a `setDefaultTimeout` or
  *   `jest.setTimeout` for every row and hook of the file that waits and states no limit,
@@ -219,9 +214,6 @@
  * - it reads as a 0 only a limit written in the digit 0 and underscores, `0` or `0_000`. It reads
  *   a 0 written `0.0`, `0x0` or `0e0` as a limit that stops a row, so a refusal of such a limit
  *   says that it stops the row, although Bun 1.4.4 reads each as it reads `0`, as no clock.
- *
- * No test file of this directory writes `setDefaultTimeout` or `jest.setTimeout`, or a 0 written
- * any of those three ways.
  *
  * WHAT A ROWLIMIT COVERS. A `rowLimit` call is checked against the bounds of what its row waits
  * for wherever the scan reads them: a `listing` call is the `listing` bound, a `runBounded` call
@@ -239,27 +231,14 @@
  * is no bound's name and no `{ atOnce: [...] }` of names, such as
  * `rowLimit(...list.map(...))` - the names are not checked and the limit is taken as stated.
  *
- * WHAT IS NOT A LIMIT. A number that is not a row's or a hook's own. `check-slow-rows.test.ts`
- * hands `2_000` to the judge it tests and `local-instance-support.test.ts` hands `100` to the
- * stop of each supervisor its `afterEach` ends; both are arguments of ordinary calls, which none
- * of the five places above reaches. The scan parses rather than matching text, so a `test(`
- * written inside a template literal - `check-slow-rows.test.ts` holds two files' worth of them -
- * is a string and no call at all, and a row of `e2e/__tests__/row-limits.test.ts` holds that
- * over those two files.
+ * WHAT IS NOT A LIMIT. An ordinary call's argument, such as the `100` passed to the supervisor's
+ * `stop` in `local-instance-support.test.ts`, is not a row or hook limit. A `test(` inside a
+ * template literal is not a call. `e2e/__tests__/row-limits.test.ts` checks both.
  *
- * WHAT IS READ. Every file under `e2e/__tests__`, at any depth, that the lane's
- * `bun test e2e/__tests__` collects there, and no other: `collectedTestFile` and
- * `collectedDirectory` below say which names those are and how that was measured. That is more
- * than `*.test.ts`: a `*.spec.ts`, a `*_test.ts`, a `*_spec.ts` and a `*.test.tsx` run on the
- * lane like any other test file, so each is read like one, and each is parsed as what its
- * extension says - JSX in a `.tsx` or a `.jsx`, JavaScript in a `.js` - which
- * `ts.createSourceFile` reads off the file's name. Every directory below is read but the ones
- * `bun test` skips itself, `fixtures/` included: a test file planted there runs like any other.
- * The controls of `fixtures/` are left out because their names carry no `test` or `spec` token:
- * they are `*.fixture.ts` and its kin. The walk begins at `e2e/__tests__` itself, so nothing
- * beside that directory is read: no file of those is a test file of this rule's. `suiteFiles` of
- * `e2e/fixed-waits.ts` cannot serve, because it skips `__tests__` by name and walks the whole
- * browser suite below it.
+ * WHAT IS READ. The walk reads `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.mts` and `.cts`,
+ * in any case, anywhere below `e2e/__tests__`. It uses no Bun collection rule and skips no
+ * subdirectory. TypeScript parses each file according to its extension. The directory test
+ * allows refusals only in the exact paths of fixtures it reads as negative controls.
  *
  * A call is read as a row by the NAME its callee is reached from, unlike `e2e/no-browser-rows.ts`,
  * which asks TypeScript what a callee's type is. The question there is which calls declare a row
@@ -351,37 +330,12 @@ export type RefusedLimit = {
 /** The directory this rule is about, under the `e2e` directory every path here is read against. */
 const testsDirectory = "__tests__";
 
-/** The names `bun test <directory>` collects as test files: a name that ends `.test`, `_test`,
- *  `.spec` or `_spec` and then one of the extensions `ts`, `tsx`, `js`, `jsx`, `mjs`, `cjs`, `mts`
- *  and `cts`, in any case.
- *
- *  Measured with bun 1.4.4 on 2026-11-12: a scratch directory held one trivial row per name, and
- *  `bun test <directory> --reporter=junit` listed the files that ran. All 32 of those four
- *  endings crossed with those eight extensions ran; so did `m.TEST.ts`, `m.Test.ts`,
- *  `m.SPEC.ts`, `m_TEST.ts`, `m.Spec.Ts` and `m.test.TS`, and `.test.ts` and `_test.ts`, whose
- *  name is the token alone. None of `m.fixture.ts`, `test.ts`, `spec.ts`, `xtest.ts`,
- *  `m20test.ts`, `m.tests.ts`, `m.specs.ts`, `m-test.ts`, `m.testx.ts`, `test.m.ts`,
- *  `spec_m.ts`, `m.test.foo.ts`, `m.test.d.ts`, `m.test.ts.bak`, `m.test`, `m.test.json` or
- *  `m.test.mtsx` ran. */
-const collectedTestFile = /[._](?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/i;
-
-/** Whether `bun test <directory>` goes down a directory of this name. The measurement of
- *  `collectedTestFile` ran a `*.test.ts` in `fixtures/`, `sub/deeper/`, `dist/`, `build/` and
- *  `__snapshots__/`, and none in `node_modules/`, `.git/` or `.hidden/`. */
-function collectedDirectory(name: string): boolean {
-  return name !== "node_modules" && !name.startsWith(".");
-}
-
-/** Every file under `e2e/__tests__` that `bun test` collects, at any depth, relative to
- *  `directory` and sorted: what the lane's `bun test e2e/__tests__` runs there. Every directory
- *  below it that `bun test` goes down is walked, `fixtures/` included, because a test file
- *  planted there runs like any other. The walk begins at that one directory, so a test file
- *  beside the browser suite, were one ever written, is read nowhere, and the paths it answers
- *  begin `__tests__/` as the rest of this module reads them. */
+/** Every TypeScript or JavaScript source file under `e2e/__tests__`, relative to `directory`
+ *  and sorted. The walk includes every subdirectory, regardless of its name. */
 export function testFiles(directory: string): string[] {
   return sourceFiles(join(directory, testsDirectory), {
-    directory: collectedDirectory,
-    file: (name) => collectedTestFile.test(name),
+    directory: () => true,
+    file: (name) => /\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/i.test(name),
   }).map((file) => `${testsDirectory}/${file}`);
 }
 
@@ -669,7 +623,7 @@ function isRowCallee(callee: ts.Expression, names: TestNames): boolean {
 }
 
 /** What `sourceFile` reaches `bun:test` by, read from its import declarations, from its
- *  variables to a fixpoint, and from the bare spellings, which stand whatever a file binds. */
+ *  variables to a fixpoint, and from the bare spellings not bound by a Playwright import. */
 function testNames(sourceFile: ts.SourceFile): TestNames {
   const exports = new Map([...readExports].map((name) => [name, name]));
   const namespaces = new Set<string>();
@@ -677,9 +631,24 @@ function testNames(sourceFile: ts.SourceFile): TestNames {
   for (const statement of sourceFile.statements) {
     if (!ts.isImportDeclaration(statement)) continue;
     const specifier = statement.moduleSpecifier;
-    if (!ts.isStringLiteralLike(specifier) || specifier.text !== testModule) continue;
+    if (!ts.isStringLiteralLike(specifier)) continue;
     const clause = statement.importClause;
-    if (clause === undefined) continue;
+    if (clause === undefined || clause.isTypeOnly) continue;
+    if (specifier.text === "@playwright/test") {
+      if (clause.name !== undefined) exports.delete(clause.name.text);
+      const bindings = clause.namedBindings;
+      if (bindings !== undefined) {
+        if (ts.isNamespaceImport(bindings)) {
+          exports.delete(bindings.name.text);
+        } else {
+          for (const element of bindings.elements) {
+            if (!element.isTypeOnly) exports.delete(element.name.text);
+          }
+        }
+      }
+      continue;
+    }
+    if (specifier.text !== testModule) continue;
     if (clause.name !== undefined) namespaces.add(clause.name.text);
     const bindings = clause.namedBindings;
     if (bindings === undefined) continue;
@@ -937,12 +906,22 @@ function waitingNames(sourceFile: ts.SourceFile, directory: string): WaitingName
   return waiting;
 }
 
-/** Whether `argument` is a body rather than a limit: an arrow, a function expression, or the name
- *  of a function the file declares. */
+/** Whether `argument` is a body rather than a limit: an arrow, a function expression, a
+ *  declared function, or a parameter written with a function type. */
 function isBody(argument: ts.Expression, waiting: WaitingNames): boolean {
   const inner = unwrapped(argument);
   if (ts.isArrowFunction(inner) || ts.isFunctionExpression(inner)) return true;
-  return ts.isIdentifier(inner) && waiting.functions.has(inner.text);
+  if (!ts.isIdentifier(inner)) return false;
+  for (let scope = inner.parent; !ts.isSourceFile(scope); scope = scope.parent) {
+    if (!ts.isFunctionLike(scope)) continue;
+    const parameter = scope.parameters.find(
+      ({ name }) => ts.isIdentifier(name) && name.text === inner.text
+    );
+    if (parameter !== undefined) {
+      return parameter.type !== undefined && ts.isFunctionTypeNode(parameter.type);
+    }
+  }
+  return waiting.functions.has(inner.text);
 }
 
 /** What the bodies among `call`'s arguments wait for: each bounded call or waiting name as the
@@ -1104,8 +1083,8 @@ function totalOf(call: ts.CallExpression): number | undefined {
  *  Whether the file's own `rowLimit` covers such a row is `refusedLimits`' question.
  *
  * The walk is over the syntax tree rather than the text, because the text cannot tell a row from
- * the word in a comment or in a string - `check-slow-rows.test.ts` holds whole spec files inside
- * template literals - and because the comment above a limit is trivia the parser already has. */
+ *  the word in a comment or a template literal, and because the comment above a limit is trivia
+ *  the parser already has. */
 export function limitsOfFiles(directory: string, files: readonly string[]): WallClockLimit[] {
   const boundsPath = join(directory, boundsModule);
   const limits: WallClockLimit[] = [];

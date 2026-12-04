@@ -476,6 +476,12 @@ itself, whose tests import its sources by relative path.
   (`git grep -n setDefaultTimeout -- '*.ts'` lists the files); each moves to its command's guard as
   it is carried to the shared wait.
 
+- The Dispatch harness scans every TypeScript and JavaScript source file below `packages/dispatch/e2e/__tests__` for Bun row and hook limits, regardless of its name or directory.
+  The scan does not try to predict which files Bun will run.
+  Use `rowLimit` for a row or hook that waits for a bounded child.
+  For a row or hook that drives a process and uses a separate limit, explain what it drives and why that duration is enough on the line immediately above the limit.
+  The directory check allows refusals only in the explicitly listed fixtures that its tests read as negative controls.
+
 - The guard belongs on the command line, because Bun 1.4.4 gives no other way to raise it across a
   whole non-parallel run. It reads no `[test] timeout` from `bunfig.toml`, and a `setDefaultTimeout`
   from a preload holds only for the first file of a non-parallel (shared-process) `bun test`: a
