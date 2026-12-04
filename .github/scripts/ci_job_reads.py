@@ -270,7 +270,7 @@ def files_but_tests(directory, suffix=".go", tree=False, skip=()):
     and a change to a test file alone would start the job; no glob leaves the test files out, so
     the files are listed from the repository as it is on each run, and one added later is declared
     with no edit here. The repository is repo_files(): a build output a local run leaves in the
-    tree, such as the e2e harness's packages/envoy/out/dispatch-e2e-broker, is in no checkout CI
+    tree, such as the e2e harness's packages/envoy/out/dispatch-e2e-bin, is in no checkout CI
     makes, and rule 9 would refuse a read of it as matching no file. They come in the order a
     top-down walk visits them: a directory's own files, then each directory under it.
     `directory` is refused unless it is relative and in normal form (os.path.normpath), since
@@ -2706,57 +2706,35 @@ CLAIM_MODEL_SCRIPT = (f"{gotestsum_prefix('claim-model', verbose=True)} -count=1
                       f"{CLAIM_MODEL_PACKAGE}")
 
 
-RUN_SERVER = "packages/dispatch/e2e/run-server.sh"
+HARNESS_LAUNCHER = "packages/dispatch/e2e/harness-launcher.ts"
 BUILD_BINARIES = "docs/site/scripts/build-binaries.sh"
-DISPATCH_SERVER_BUILD = "flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch"
-# The commands of the real broker's harness rows, and the Dispatch server with them: the
-# binaries job of dispatch-browser.yaml builds them all, since the shard and alone jobs run
-# them in a container and so run no go command of their own (that file says why).
-BROKER_PKGS = ["./cmd/cipherd", "./cmd/dev-oidc-issuer", "./internal/cipher/ciphertest/requestseed"]
-# The bus the alone job's chromium-bus leg starts for its stack (packages/dispatch/e2e/harness-bus.ts),
-# built in the same job for the same reason.
-BUS_PKGS = ["./internal/testnats/cmd/natsd"]
+HARNESS_LAUNCHER_BUILD = '["go", "run", "./cmd/dispatch-stack", "build", "--out", defaultBinDir],'
+# The untagged commands `dispatch-stack build` builds beside `./cmd/dispatch` (`-tags testhooks`):
+# dispatch-stack itself (whose closure holds the four Go fakes and the in-process NATS server),
+# the real broker, its dev OIDC issuer and the seeding step.
+LAUNCHER_PKGS = ["./cmd/dispatch-stack", "./cmd/cipherd", "./cmd/dev-oidc-issuer", "./internal/cipher/ciphertest/requestseed"]
 # The steps of .github/workflows/dispatch-browser.yaml this table cites by name.
 BROWSER_BINARIES_STEP = "Build the binaries the browser suite runs"
-BROWSER_BINARIES_SCRIPT = """\
-mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
-CGO_ENABLED=0 go build -ldflags='-s -w' -tags testhooks -o "$RUNNER_TEMP/dispatch-e2e-bin/dispatchd-test" ./cmd/dispatch
-CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
-CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd"""
+BROWSER_BINARIES_SCRIPT = 'CGO_ENABLED=0 GOFLAGS=-ldflags=-s go run ./cmd/dispatch-stack build --out "$RUNNER_TEMP/dispatch-e2e-bin"'
 BROWSER_DASHBOARD_STEP = "Build dispatch dashboard"
-# The steps that read the stacks' connection limit before a browser step starts its stacks
-# (e2e/harness-postgres.ts takes it as DISPATCH_E2E_PG_CONNECTIONS): the binaries job's, for the
-# shard and alone jobs, whose containers have no Go, and the visual, multiprocess, embedder and
-# two-build jobs' own, outside their browser steps' budgets. One script; a name per job, since the
-# check finds a step by name across the workflow. Pinned whole, since `go run` is not a form the
-# simple form reduces.
-BROWSER_CONNECTIONS_STEP = "Read the connections each stack's Postgres must allow"
-BROWSER_VISUAL_CONNECTIONS_STEP = "Read the connections the visual stack's Postgres must allow"
-BROWSER_MP_CONNECTIONS_STEP = "Read the connections the multiprocess stack's Postgres must allow"
-BROWSER_EMBEDDER_CONNECTIONS_STEP = "Read the connections the embedder stack's Postgres must allow"
-TWO_BUILDS_CONNECTIONS_STEP = "Read the connections the two-build stack's Postgres must allow"
-BROWSER_CONNECTIONS_SCRIPT = """\
-connections=$(go run ./internal/dispatch/store/cmd/connections)
-[[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
-echo "connections=$connections" >> "$GITHUB_OUTPUT\""""
 # ci-caches.yaml's fill of the go-browser-binaries family, which rule 25 of check-ci-filters.sh
 # holds: each entry is (the fill's job, the workflow and the job whose restore it fills, the
 # directory both run in, and the step pairs, each (the reader's step, the fill's step, the text
-# both run)). The texts are the ones the binaries job's own Exact entries (the dispatch_browser
-# gate's pinned_step calls below) pin, so the fill and the job run one text, which the cache keys
+# both run)). The text is the one the binaries job's own Exact entry (the dispatch_browser
+# gate's pinned_step call below) pins, so the fill and the job run one text, which the cache keys
 # of the objects both make are computed from.
 BINARIES_FILL_JOB = "browser-binaries"
 BINARIES_FILLS = [(BINARIES_FILL_JOB, BROWSER_SITE, BROWSER_BINARIES, ENVOY, [
     (BROWSER_BINARIES_STEP, f"{BROWSER_BINARIES_STEP}, as the binaries job does", BROWSER_BINARIES_SCRIPT),
-    (BROWSER_CONNECTIONS_STEP, f"{BROWSER_CONNECTIONS_STEP}, as the binaries job does", BROWSER_CONNECTIONS_SCRIPT),
 ])]
 BROWSER_SHARD_SPECS = "Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})"
 BROWSER_ALONE_SPECS = "Browser-test dispatch dashboard (${{ matrix.project }})"
 BROWSER_MP_SPECS = "Browser-test dispatch dashboard against two server processes"
 BROWSER_MP_SIGNIN = "Browser-test a sign-in across two server processes"
 BROWSER_EMBEDDER_SPECS = "Browser-test the bar's two tiers against a counting embedder"
-BROWSER_MP_BUILD = "Build the Dispatch server"
-BROWSER_EMBEDDER_BUILD = "Build the Dispatch server for the embedder lane"
+BROWSER_MP_BUILD = "Build the binaries the multiprocess lane runs"
+BROWSER_EMBEDDER_BUILD = "Build the binaries the embedder lane runs"
+BROWSER_VISUAL_BUILD = "Build the binaries the visual lane runs"
 BROWSER_MERGE_STEP = "Merge the legs' blob reports into one report"
 BROWSER_SELECT_STEP = "Take the newest attempt of each leg's blob report"
 BROWSER_READ_ONE_STEP = "Reading one, the rows"
@@ -2775,10 +2753,9 @@ BROWSER_DASHBOARD_FETCH_STEP = "Download the dashboard again, after a first atte
 # One name, two steps: the shard job's and the alone job's, each running a script of its own,
 # since the shard job's machine also runs the file store whose log that job collects.
 BROWSER_RECORD_STEP = "What the run left behind"
-# The visual job's own step, which runs e2e/visual-run.sh: that script seeds on the host, where
-# `packages/dispatch/e2e/run-server.sh#go build` of the Dispatch server has already run, and then runs Playwright
-# in the pinned container. That build compiles ./cmd/dispatch, which the multiprocess job's
-# pinned build step in the gate below names already, so this job adds no command of its own.
+# The visual job's own step, which runs e2e/visual-run.sh: that script starts one stack on the
+# host from the directory BROWSER_VISUAL_BUILD wrote (DISPATCH_E2E_BIN_DIR), and then runs
+# Playwright in the pinned container.
 BROWSER_VISUAL_SPECS = "Browser-test dispatch dashboard against its baselines"
 # The steps that run the browser suite, named together wherever a Run or a read cites the
 # whole suite: one list, so a step renamed above reaches every citation of it. It is declared
@@ -2964,55 +2941,30 @@ def browser_gate(filter, job):
     # reads that over every job of the called workflow. The shard and alone jobs run in a
     # container (dispatch://INFRA-1443), which shell_reason counts as exactly such a thing, so a
     # script Run here would fall to reading every Go file of the repository. It costs this
-    # filter nothing. Those two jobs run no go command at all - run-server.sh and run-broker.sh
-    # execute the binaries the first entry below builds - and the scripts the multiprocess job
-    # and the visual job still start compile closures this filter already carries:
-    # run-server.sh, which both of them start, builds ./cmd/dispatch, which the multiprocess
-    # job's own pinned build step below names, and run-signin-issuer.sh builds
-    # ./cmd/dev-oidc-issuer, which that first entry names. No job's e2e/harness-postgres.ts runs
-    # a go command in CI: each job that starts stacks there hands it the connection limit that
-    # a pinned step below reads.
+    # filter nothing. Those two jobs run no go command at all - e2e/harness-launcher.ts starts
+    # the binaries the binaries job built (DISPATCH_E2E_BIN_DIR) - and the multiprocess, embedder
+    # and visual jobs each build that same directory in their own pinned step below before their
+    # browser steps run.
     gate_ = gate(filter, job, exact=[
-        # The commands the shard and alone jobs' scripts run, built once in the binaries job and
-        # downloaded by both: those the shard and alone jobs built before those jobs moved into a
-        # container, and natsd, the bus of the alone job's chromium-bus leg. This is the closure
-        # that build compiles and no other. The step names an output (-o) and pins
-        # CGO_ENABLED on the line, neither of which the simple form reduces, so the step is
-        # pinned whole; the Run carries that CGO_ENABLED, since the closure go lists without
-        # cgo is the one this build compiles.
-        pinned_step(BROWSER_BINARIES, BROWSER_BINARIES_STEP, ENVOY, BROWSER_BINARIES_SCRIPT, [
+        # The five binaries `dispatch-stack build` writes: dispatch-stack (whose closure holds the
+        # four Go fakes and the in-process NATS server), dispatchd-test (`-tags testhooks`),
+        # dev-oidc-issuer, cipherd and requestseed. Built once in the binaries job for the
+        # containerised shard and alone legs, and in one step of each host lane (multiprocess,
+        # embedder, visual) outside their browser steps' budgets. `go run` and inline env prefixes
+        # are outside the simple form, so each step is pinned whole with CGO_ENABLED=0, which
+        # matches what `dispatch-stack build` compiles.
+        *[pinned_step(build_job, step, ENVOY, BROWSER_BINARIES_SCRIPT, [
             (ENVOY, ["./cmd/dispatch"],
              "CGO_ENABLED=0 go build -tags testhooks of the Dispatch server, dispatchd-test",
              {"mode": "build", "tags": "testhooks", "env": {"CGO_ENABLED": "0"}}),
-            (ENVOY, BROKER_PKGS + BUS_PKGS,
-             "CGO_ENABLED=0 go build of the real broker, its dev OIDC issuer, the seeding step and natsd",
+            (ENVOY, LAUNCHER_PKGS,
+             "CGO_ENABLED=0 go build of dispatch-stack (with the four Go fakes and in-process NATS), the real broker, its dev OIDC issuer and the seeding step",
              {"mode": "build", "env": {"CGO_ENABLED": "0"}}),
-        ], workflow=BROWSER_SITE),
-        # The stacks' connection limit, read on the host for the shard and alone jobs, whose
-        # containers have no Go, and in the visual, multiprocess and embedder jobs before their
-        # timed browser steps.
-        *[pinned_step(job, step, ENVOY, BROWSER_CONNECTIONS_SCRIPT, [
-            (ENVOY, ["./internal/dispatch/store/cmd/connections"],
-             "go run ./internal/dispatch/store/cmd/connections, which prints testlimits.ServerConnections",
-             {"mode": "build"}),
         ], workflow=BROWSER_SITE)
-          for job, step in ((BROWSER_BINARIES, BROWSER_CONNECTIONS_STEP),
-                            (BROWSER_VISUAL, BROWSER_VISUAL_CONNECTIONS_STEP),
-                            (BROWSER_MP, BROWSER_MP_CONNECTIONS_STEP),
-                            (BROWSER_EMBEDDER, BROWSER_EMBEDDER_CONNECTIONS_STEP))],
-        # The multiprocess job builds the server once, so its two processes find it current and
-        # start in seconds rather than waiting out run-server.sh's own build in each boot wait.
-        # The line has an `-o`, which is no form this check reduces, so the entry pins the whole
-        # script and names the one package it compiles - which is the closure run-server.sh
-        # compiles in that same job.
-        pinned_step(BROWSER_MP, BROWSER_MP_BUILD, ENVOY, "go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch", [
-            (ENVOY, ["./cmd/dispatch"], "go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch", {"mode": "build", "tags": "testhooks"}),
-        ], workflow=BROWSER_SITE),
-        # The embedder job builds it once for the same reason, and names its step for its own
-        # lane because this check looks a step up by name across the workflow.
-        pinned_step(BROWSER_EMBEDDER, BROWSER_EMBEDDER_BUILD, ENVOY, "go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch", [
-            (ENVOY, ["./cmd/dispatch"], "go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch", {"mode": "build", "tags": "testhooks"}),
-        ], workflow=BROWSER_SITE),
+          for build_job, step in ((BROWSER_BINARIES, BROWSER_BINARIES_STEP),
+                                  (BROWSER_MP, BROWSER_MP_BUILD),
+                                  (BROWSER_EMBEDDER, BROWSER_EMBEDDER_BUILD),
+                                  (BROWSER_VISUAL, BROWSER_VISUAL_BUILD))],
     ], reads=reads(
         ("packages/dispatch/**", f"{BROWSER_SUITE_STEPS} run the suite, "
          f"{at_browser(BROWSER_DASHBOARD_STEP, BROWSER_DASHBOARD)} builds the SPA the rows read, and "
@@ -3037,10 +2989,7 @@ def browser_gate(filter, job):
          "resolves each visual row's read to the route the table serves it by"),
         (f"{ENVOY}/internal/dispatch/pmdoc/testdata/fixtures.json", "read at `packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts#pmdocFixtures` and `packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts#TABLE_PATH`, from the new URL TABLE_PATH holds, in the module the browser rows of the seven markdown parity families it holds import; the web unit tests that read the same table run in dispatch-ui, which declares it too"),
         (f"{ENVOY}/internal/dispatch/api/testdata/text-refusals.json", "read at `packages/dispatch/e2e/artifact-dry-run.e2e.ts#rows` and `packages/dispatch/e2e/artifact-dry-run.e2e.ts#textRefusalsFile`, from the new URL textRefusalsFile holds, for that spec's rows, which are the list's rows in each combination the spec runs"),
-        ("scripts/e2e/lib/held-port.py", "`packages/dispatch/e2e/run-server.sh#held_port` holds each stack's server port through it"),
-        (f"{ENVOY}/scripts/lib/pg-url.sh", "`packages/dispatch/e2e/run-broker.sh#$e2e_dir/../../envoy/scripts/lib/pg-url.sh` sources it, and `packages/dispatch/e2e/harness-listeners.ts#realBrokerListeners` "
-                                           f"starts that script in a one-process run on the fake broker: {at_browser(BROWSER_SHARD_SPECS)} and "
-                                           f"{at_browser(BROWSER_ALONE_SPECS, BROWSER_ALONE)}"),
+        ("scripts/e2e/lib/held-port.py", "`packages/dispatch/e2e/served-addresses.e2e.ts#held-port.py` holds each row's server port through it"),
         (".github/scripts/dispatch-browser-samples.sh",
          f"{at_browser(BROWSER_SHARD_SPECS)} and {at_browser(BROWSER_ALONE_SPECS, BROWSER_ALONE)} "
          "start it and read its two summaries"),

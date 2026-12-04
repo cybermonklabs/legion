@@ -38,8 +38,7 @@ LABEL org.opencontainers.image.description="Playwright v1.64.1-noble with Postgr
 
 # What the base image already carries, read from its own config history and then from the built
 # image rather than guessed: node 26 and npm (NODE_VERSION=26, not 24), yarn, curl, wget, gpg,
-# ca-certificates (so the openssl CLI too, which `packages/dispatch/e2e/run-server.sh#openssl genrsa`
-# needs), git,
+# ca-certificates (so the openssl CLI too), git,
 # openssh-client, zstd, `flock` (util-linux is an Ubuntu base package), a `pwuser` at
 # **uid 1001, gid 1001** -- not 1000 -- and the browsers at /ms-playwright. Its apt sources
 # point at azure.archive.ubuntu.com, which this build inherits. A stalled mirror here fails one
@@ -55,7 +54,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 
 # PostgreSQL's own apt repository (apt.postgresql.org), because Ubuntu noble carries 16 and the
 # harness's migration 0072 needs a `vector` extension built against the server it runs
-# (packages/dispatch/e2e/harness-postgres.ts). noble-pgdg carries postgresql-18 18.6 and
+# (packages/envoy/internal/dispatchstack/postgres.go). noble-pgdg carries postgresql-18 18.6 and
 # postgresql-18-pgvector 0.8.7.
 ARG PG_MAJOR=18
 # The SHA-256 of that repository's armored signing key, checked below before apt reads one index
@@ -178,7 +177,7 @@ RUN set -eux; \
         || { echo "::error::the GStreamer registry holds no $element"; exit 1; }; \
       echo "gst-inspect-1.0 --exists $element: present"; \
     done; \
-    # Every tool the Dispatch end-to-end harness and run-server.sh reach for, and the toolchain
+    # Every tool the Dispatch end-to-end harness and packages/envoy/cmd/dispatch-stack reach for, and the toolchain
     # a source build of a dependency reaches for, proven here so a missing one fails the build
     # rather than a job. make, gcc and g++ are what build-essential installs; cc and c++ are the
     # update-alternatives links gcc's and g++'s own postinst registers. A node-gyp build reaches

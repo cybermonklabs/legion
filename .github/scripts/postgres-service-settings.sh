@@ -37,7 +37,7 @@
 #     PostgreSQL's guide lists all three for such a site
 #     (https://www.postgresql.org/docs/current/non-durability.html), and the test Postgres of a
 #     devbox (packages/daemon/docker/legion-testpg) and the e2e harness's
-#     (packages/dispatch/e2e/harness-postgres.ts) run so. With them on, the tests wait on the
+#     (packages/envoy/internal/dispatchstack/postgres.go) run so. With them on, the tests wait on the
 #     disk: the daemon's tests clone each database from a template with `strategy file_copy`
 #     (packages/daemon/internal/testpg/testdb/template.go), which forces a checkpoint before and after
 #     the copy and another at the drop, and with fsync on each checkpoint waits for the disk.

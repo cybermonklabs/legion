@@ -78,20 +78,17 @@ architecture and on the Go version the family's own module installs (go-envoy-in
 of its module files too, for the reason its job gives): go-notices (lint's notices step),
 go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain and pi-legion), go-envoy
 (envoy-go-build, envoy-go-checks, listener-server-change, envoy-e2e-local, envoy-session-stall
-and envoy-refill, and the embedder job of .github/workflows/dispatch-browser.yaml), go-envoy-test
+and envoy-refill), go-envoy-test
 (envoy-go,
-envoy-go-claim-model, which builds the API's test binary of that set, the multiprocess and
-visual jobs of .github/workflows/dispatch-browser.yaml, which run on its full lane alone, the
-lane ci.yaml's dispatch-browser job and dispatch-browser-nightly.yaml call it with: those two
-build the Dispatch server with cgo on, whose packages
-the go-envoy entry's build of the listener and natsd alone does not hold, the two jobs of
+envoy-go-claim-model, which builds the API's test binary of that set, the two jobs of
 .github/workflows/ci-job-dispatch-two-builds.yaml, whose ceiling step and twobuild test step build
 out of that same set, and dispatch-memory and dispatch-multiprocess, whose ceiling step and tests
-read its modules and objects), go-browser-binaries (the binaries job of
-.github/workflows/dispatch-browser.yaml, which runs for every caller of the file and on every
-lane, and whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo build: net and
-os/user build other files without cgo, so they and every package above them have other keys, and
-on a go-envoy-test entry 427 of the 1,034 packages of the job's closure were stale;
+read its modules and objects), go-browser-binaries (the binaries, multiprocess, embedder and
+visual jobs of .github/workflows/dispatch-browser.yaml and the re-record job of
+.github/workflows/dispatch-browser-nightly.yaml, whose `CGO_ENABLED=0` `dispatch-stack build`
+shares most of its cache keys with a cgo build: net and os/user build other files without cgo,
+so they and every package above them have other keys, and on a go-envoy-test entry 427 of the
+1,034 packages of the job's closure were stale;
 .github/ci-notes/ci-caches.md#the-go-browser-binaries-family), go-envoy-smoke
 (envoy-smoke, whose three go commands build in two
 workspaces: the smoke test in the root one, envoy-infra's host live tests and plugin in the infra
@@ -590,16 +587,18 @@ them.
 
 ## The go-browser-binaries family
 
-What dispatch-browser.yaml's binaries job compiles, and nothing else: the two `CGO_ENABLED=0`
-builds (five binaries, natsd, the bus of the alone job's `chromium-bus` leg, among them) of its
-"Build the binaries the browser suite runs" step and the `go run` of its connections step. The
-job runs for every caller of that file - ci.yaml's dispatch-browser,
+What dispatch-browser.yaml's binaries job compiles, and nothing else: the `CGO_ENABLED=0`
+`go run ./cmd/dispatch-stack build` (five binaries: `dispatch-stack`, `dispatchd-test`,
+`dev-oidc-issuer`, `cipherd` and `requestseed`) of its "Build the binaries the browser suite
+runs" step. The job runs for every caller of that file - ci.yaml's dispatch-browser,
 dispatch-browser-pr and dispatch-references jobs and dispatch-browser-nightly.yaml - and on
-every lane. Each of the fill's two steps runs the text of the job's step whose name it starts
-with, in its directory, so the entry holds each object under the key that job asks for:
-ci_job_reads.py's BINARIES_FILLS gives the two texts, the binaries job's own Exact entries pin
-them, and rule 25 of check-ci-filters.sh fails the check when a step of either side runs another
-text, in another directory or under an env or an earlier step that can move what go compiles,
+every lane; the multiprocess, embedder, visual and nightly re-record jobs restore this same
+family for the same build step. The fill's build step runs the text of the binaries job's step
+whose name it starts with, in its directory, so the entry holds each object under the key that
+job asks for: ci_job_reads.py's BINARIES_FILLS gives the text, the binaries job's own Exact
+entry pins it, and rule 25 of check-ci-filters.sh fails the check when a step of either side runs
+another text, in another directory or under an env or an earlier step that can move what go
+compiles,
 when the two jobs set Go up from another go-version-file, go-version, go-download-base-url or
 architecture, which the readers' restore-keys do not carry (they carry `runner.arch`, not the
 architecture of the Go setup-go installs, whose default GOARCH changes the key of every object),

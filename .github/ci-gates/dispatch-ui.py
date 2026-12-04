@@ -59,8 +59,8 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
                                        "`packages/dispatch/e2e/acceptance/replace-blocks.sh#pg-url.sh` does, which e2e/__tests__/replace-blocks-guard.test.ts runs; "
                                        f"{DISPATCH_UI_HARNESS} runs both"),
     (f"{ENVOY}/scripts/fixtures/pg-url.json", "`packages/dispatch/e2e/__tests__/psql-password.test.ts#corpus` reads it at a new URL"),
-    ("scripts/e2e/lib/held-port.py", "`packages/dispatch/e2e/__tests__/psql-password.test.ts#serverSignIns` runs packages/dispatch/e2e/run-server.sh, "
-                                     f"which holds its server's port through it (`packages/dispatch/e2e/run-server.sh#held_port`); {DISPATCH_UI_HARNESS} runs that file"),
+    (f"{ENVOY}/internal/dispatchstack/fsync-stall.c", f"`packages/dispatch/e2e/__tests__/fsync-stall.test.ts#fsync-stall.c` reads and compiles it, and {DISPATCH_UI_HARNESS} runs that suite"),
+    (f"{ENVOY}/internal/dispatchstack/testdata/switches.json", f"`packages/dispatch/e2e/__tests__/harness-switches.test.ts#switches.json` reads the shared switch corpus, and {DISPATCH_UI_HARNESS} runs that suite"),
     ("packages/envoy-client/test/fake-dispatch.ts", f"`packages/dispatch/e2e/__tests__/delivery-live-probe.test.ts#startFakeDispatch` and `packages/dispatch/e2e/__tests__/local-instance-support.test.ts#startFakeDispatch` import @legion/envoy-client/test/fake-dispatch, and {DISPATCH_UI_HARNESS} runs both"),
     (TEST_FIXTURES_SRC, f"packages/dispatch's web and e2e/__tests__ suites import @legion/test-fixtures, and {at('dispatch-ui', 'Test dispatch dashboard')} and {DISPATCH_UI_HARNESS} run them; packages/proof-editor/tests/build-upstream-tarball.test.ts imports its temporary-directories fixture, and {at('dispatch-ui', 'Test proof editor')} runs it"),
 ) + envoy_client_dep("`packages/envoy-client/test/fake-dispatch.ts#DispatchServiceError` imports ../src/dispatch-http, which the two suites "

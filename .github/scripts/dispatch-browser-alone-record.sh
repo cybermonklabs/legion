@@ -21,16 +21,16 @@ set -euo pipefail
 echo "=== $RUNNER_TEMP ==="
 ls -l "$RUNNER_TEMP"
 echo "=== the stack's own logs (tail) ==="
-for log in "$RUNNER_TEMP"/dispatch-e2e-run-*/worker-*/log/*.log; do
+for log in "$RUNNER_TEMP"/dispatch-e2e-run-*/worker-*/*.log; do
   [ -f "$log" ] || continue
   echo "--- $log"
   tail -30 "$log"
 done
 record="$RUNNER_TEMP/dispatch-e2e-record"
 mkdir -p "$record/workers"
-for log in "$RUNNER_TEMP"/dispatch-e2e-run-*/worker-*/log/*.log; do
+for log in "$RUNNER_TEMP"/dispatch-e2e-run-*/worker-*/*.log; do
   [ -f "$log" ] || continue
-  worker=$(basename "$(dirname "$(dirname "$log")")")
+  worker=$(basename "$(dirname "$log")")
   mkdir -p "$record/workers/$worker"
   cp "$log" "$record/workers/$worker/"
 done

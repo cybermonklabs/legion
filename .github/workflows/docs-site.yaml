@@ -146,7 +146,7 @@ jobs:
         run: bunx playwright install chromium
         working-directory: docs/site
       # The service with crash safety off (.github/scripts/postgres-service-settings.sh), as the
-      # e2e harness's own Postgres runs (packages/dispatch/e2e/harness-postgres.ts), so no commit
+      # e2e harness's own Postgres runs (packages/envoy/internal/dispatchstack/postgres.go), so no commit
       # waits for the runner's disk. With it on, a write a closed page left in flight can hold a
       # table past the reset each shot set starts with (docs/site/media/shot-runner.ts), which
       # waits at most 5 s for it: dispatch-browser.yaml's multiprocess job failed so, a read mark

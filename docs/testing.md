@@ -46,6 +46,13 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   Its `Handler` is one arm of the test's switch: it answers the read of the repository, the read and create of a branch, a merge of one branch into another (201 with a merge commit, 204 where the base holds the head, 409 on a conflict) and the compare of two commits (`ahead_by`, `behind_by`, and a `status` of `ahead`, `behind`, `identical` or `diverged`) as GitHub's REST does, and it answers false for any other request.
   `Commit` adds a commit on a branch, `Head` reads one, and `Dir` is the repository a test clones or fetches as its origin.
   `internal/githubtest/testdata/captured` holds GitHub's own answers to the create and read of a branch, to merges and to compares, and `TestTheFakeAnswersEachShapeAsGitHubAnswered` holds the fake to them.
+  For Dispatch's browser harness and multi-route GitHub tests, `Fake` (`NewFake`) serves the 16 GitHub App routes Dispatch's clients call, seeded through `PUT /__fixture/repos` (holding a check-runs read on `{"hold": true}` rather than a fixed wait), and is held to Dispatch's real readers by `contract_test.go`; it verifies no App JWT and serves no repository until seeded.
+
+- A fake Envoy listener is `packages/envoy/listenerfake`'s `Fake` (`New`): it serves the `/v1` routes Dispatch's listener client calls from `listenerwire` types, seeded through `/__fixture/` (holding sends via `send_hold` rather than a fixed delay, and reading bus frames and role claims when given `Config.NATSURLs`), and is held to the real listener by `cmd/listener/fake_listener_contract_test.go`; it verifies no bearer token and runs no relay consumer of its own.
+
+- A fake secrets broker is `packages/envoy/cipherfake`'s `Fake` (`New`): it serves the broker routes Dispatch's server calls from `internal/cipher/wire` and `internal/cipher/oauthwire` types (with self-describing `fake-broker-token.` introspection from `Token`), seeded through `/__fixture/`, and is held to `ciphertest.NewRig` by `cipherfake/conformance_test.go`; it verifies no ServiceAccount token and does not serve the two approver-revoke routes.
+
+- A fake Bedrock embedder is `packages/envoy/internal/dispatch/embed/embedtest`'s `BedrockServer` (`NewBedrockServer`): it serves `POST /model/{modelId}/invoke` with deterministic 1536-width Cohere Embed v4 vectors and call and marker fixtures under `/__fixture/`, and is held to `embed.BedrockClient` by `embed/bedrock_fake_contract_test.go`; it verifies no AWS signature and computes no real model embeddings.
 
 - A test of the leak guard, or of code that runs it, names the fixture rule file of `packages/daemon/internal/leakguard/leakguardtest`.
   `WriteRules` writes the file into a directory of the test's and returns its path, which the test gives `LEGION_PRIVATE_NAME_RULES_FILE`, and `Rules` is the file's text, which a test compiles with `leakguard.LoadRules` where it runs a compiled set itself (`RuleSet.Check`) or hands one to the daemon's branch create.
@@ -289,9 +296,10 @@ itself, whose tests import its sources by relative path.
   `*_LISTEN_ADDR` of `127.0.0.1:0`, `moto_server -p 0`, `python3 -u -m http.server 0`,
   `Bun.serve({ port: 0 })`), or takes a socket the caller holds (`start_held` in
   `scripts/e2e/lib/rig.sh`), or listens on a unix socket in a directory of the run's own and on no
-  TCP port, as the Dispatch e2e harness's Postgres does in both providers
-  (`packages/dispatch/e2e/harness-postgres.ts`). A URL a server must hold before it binds names a
-  front bound first and pointed at the port the server reports (`dev-airlock-stands front`, as
+  TCP port, as `packages/envoy/cmd/dispatch-stack` (`packages/envoy/internal/dispatchstack/postgres.go`)
+  does in both Postgres providers for the Dispatch e2e harness, binding each fake and service on a
+  kernel-chosen loopback port or a held socket.
+  A URL a server must hold before it binds names a front bound first and pointed at the port the server reports (`dev-airlock-stands front`, as
   `packages/envoy/scripts/dev-broker.sh` and `lib/project-access-stack.sh` run it). A port a
   process names as closed for its whole life is held bound and never listening (`holdRefusedPort`
   in `@legion/test-fixtures/refused-port`, which the outside-path-reach tests' `closedPort` takes),

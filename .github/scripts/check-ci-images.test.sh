@@ -106,7 +106,7 @@ fixture() {
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/daemon/docker" "$root/packages/daemon/internal/testnats" \
     "$root/packages/daemon/internal/ompsessions" \
-    "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
+    "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg/testpgimage" \
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
     "$root/scripts/e2e/lib" "$root/packages/dispatch/e2e" \
     "$root/packages/pi-legion/scripts/skill-scenarios" "$root/packages/envoy/deploy/scripts" \
@@ -204,7 +204,7 @@ YAML
   local go_file
   for go_file in packages/daemon/internal/testnats/nats.go \
     packages/daemon/internal/ompsessions/searchpath_test.go \
-    packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
+    packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpgimage/image.go \
     packages/envoy/internal/tests3/seaweedfs.go \
     tools/quality/internal/tools/shellcheck.go tools/quality/internal/tools/sqruff.go; do
     cat > "$root/$go_file" <<YAML
@@ -352,8 +352,8 @@ echo "case: each mode runs its own half"
 # tree carries a refusal of the tree half (a Go string on another registry, rule 4) and a package
 # that holds every row, so each mode answers for its half alone.
 root=$(fixture mode-halves)
-cat > "$root/packages/envoy/internal/testpg/testpg.go" <<'YAML'
-package testpg
+cat > "$root/packages/envoy/internal/testpg/testpgimage/image.go" <<'YAML'
+package testpgimage
 
 const Image = "docker.io/pgvector/pgvector:pg17"
 YAML
@@ -694,8 +694,8 @@ check "a row for the next Bun and Go, beside the pinned rows, passes" "$(is "$st
 
 echo "case: rule 4 — a reference on another registry"
 root=$(fixture other-registry)
-cat > "$root/packages/envoy/internal/testpg/testpg.go" <<YAML
-package testpg
+cat > "$root/packages/envoy/internal/testpg/testpgimage/image.go" <<YAML
+package testpgimage
 
 const Image = "docker.io/pgvector/pgvector@$NATS"
 YAML

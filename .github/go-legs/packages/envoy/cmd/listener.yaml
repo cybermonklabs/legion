@@ -501,6 +501,8 @@
   - TestTheEdgeAndTheRelayReadAFramesFieldsAlike  # 0.0 s
   - TestTheEdgeRefusesToStartWithoutTheStream  # 0.9 s
   - TestTheEnvelopeReadTakesAWholeNumberAndNoStringHoldingOne  # 0.0 s
+  - TestTheFakeListenerAnswersAsTheListenerDoes
+  - TestTheFakeListenerServesEveryRouteDispatchCalls
   - TestTheFanoutRecordsARecipientItCannotReachBeforeItsException  # 0.6 s
   - TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublishedIt  # 3.5 s
   - TestTheGrantGuardRefusesARelaunchedProcessOnlyUntilItsPredecessorsLastFailureAges  # 0.6 s

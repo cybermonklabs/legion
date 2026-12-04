@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `scripts/skill-scenarios/rig.sh` now starts each run's Dispatch server through
+  `packages/envoy/cmd/dispatch-stack --components dispatch --no-peers` (using `DISPATCH_E2E_BIN_DIR`
+  when prebuilt, or `go run ./cmd/dispatch-stack build` otherwise), replacing the removed
+  `packages/dispatch/e2e/run-server.sh` script.
+time: 2026-12-04T12:00:01Z
+custom:
+    Issue: INFRA-7709

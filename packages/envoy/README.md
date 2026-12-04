@@ -101,6 +101,8 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `cmd/listener` — per-machine listener service, which serves the webhook routes
 
+- `cmd/dispatch-stack` (`internal/dispatchstack`) — test launcher that starts Dispatch browser-harness stacks with in-process Go fakes (`listenerfake`, `internal/githubtest`, `cipherfake`, `internal/dispatch/embed/embedtest`)
+
 - `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker and `agent-secrets`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
 
 - `deploy` — compose files and deploy scripts
@@ -404,6 +406,26 @@ Every other listener answers the path `404`, an upgrade included, so no shared l
 
 - **Rollout**: the socket holds each frame to the projects of the token that opened it before it holds the frame for its client (`edgeFrameVerdict`, called from `forward` before `enqueue`), as the relay holds each frame it sends (**Frames** above).
   A session's relay subject can carry a frame of a project the token does not list: a role message of another project's role, another project's subject in the session's consumer filter, a GitHub event judged against the session's stored projects, a message any user that publishes `notifications.>` puts on the subject, or a frame of a project the person has since lost, from an earlier registration. The socket answers each such frame on its receipt subject and forwards none of them.
+
+## Dispatch browser harness launcher
+
+`cmd/dispatch-stack` (`internal/dispatchstack`) is the Go launcher for Dispatch's browser harness (`packages/dispatch/e2e`) and acceptance drivers; it is a test fixture, not a shipped product.
+
+Run from `packages/envoy`:
+
+```bash
+go run ./cmd/dispatch-stack build --out out/dispatch-e2e
+```
+
+- `dispatch-stack build --out <dir>` builds `dispatch-stack`, `dispatchd-test` (`./cmd/dispatch` with `-tags testhooks`), `dev-oidc-issuer`, `cipherd` and `requestseed` into `<dir>` with `CGO_ENABLED=0`, serialized by `.build.lock`.
+  CI builds that directory once and passes it as `DISPATCH_E2E_BIN_DIR`; a local run builds it into `packages/envoy/out/dispatch-e2e` when `DISPATCH_E2E_BIN_DIR` is unset.
+
+- `dispatch-stack create-db --name <name>` creates `<name>` with the `vector` extension on `DATABASE_URL`'s server (loopback or unix socket only) and prints its connection URL.
+
+- `dispatch-stack drop-db --name <name>` terminates sessions on `<name>` and drops it on `DATABASE_URL`'s server (loopback or unix socket only), doing nothing if the database does not exist.
+
+- Without a subcommand, `dispatch-stack` starts `--stacks <n>` stacks (1 by default) with its in-process Go fakes, Postgres (given URL, binaries provider, or image provider pinned by `internal/testpg/testpgimage`), optional in-process NATS JetStream (`--bus`), `dispatchd-test`, sign-in and broker processes, and proxies.
+  It supports `--components <list>`, `--log-dir <dir>`, `--manifest-file <path>`, `--listen-from <unix socket>`, `--own-database <name>`, `--no-peers`, `--bin-dir <dir>` and `--dispatch-dir <dir>`, writing one JSON line per stack and `{"kind":"ready"}` on stdout until stopped by `SIGTERM`, `SIGINT` or `SIGHUP`.
 
 ## Local end-to-end
 

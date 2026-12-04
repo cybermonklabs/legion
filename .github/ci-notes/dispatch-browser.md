@@ -113,9 +113,10 @@ check.
 
 ## Why the binaries job builds what the suite runs
 
-The Go binaries the browser suite's stacks run: the Dispatch server, the real broker's
-three commands and natsd, the bus of the alone job's `chromium-bus` leg, built once here and
-handed to the shard and alone jobs in one artifact.
+The Go binaries the browser suite's stacks run: `dispatch-stack` (which serves the four Go fakes
+and the in-process NATS bus), `dispatchd-test` (the Dispatch server with test hooks),
+`dev-oidc-issuer`, `cipherd` (the real secrets broker) and `requestseed`, built once here with
+`go run ./cmd/dispatch-stack build` and handed to the shard and alone jobs in one artifact.
 
 Why the build is a job of this file rather than of each caller: an artifact is visible only
 inside the run that uploaded it, and every caller runs this file - ci.yaml's dispatch-browser,
@@ -129,9 +130,9 @@ Why those two jobs do not build the binaries themselves: they run in a container
 can move what a go command compiles, so a go command there would fall out of
 check-ci-filters.sh's reduction and be counted as reading every Go file of the repository,
 which is the opposite of what the `dispatch_browser` filter is for. So the builds live in
-this job, which takes no container, and the suite's own scripts execute what it built
-instead of building it (packages/dispatch/e2e/run-server.sh's DISPATCH_E2E_SERVER_BIN,
-run-signin-issuer.sh's DISPATCH_E2E_ISSUER_BIN and run-broker.sh's DISPATCH_E2E_BROKER_BIN_DIR).
+this job, which takes no container, and the suite's own scripts hand that directory to
+`packages/dispatch/e2e/harness-launcher.ts#resolveBinDir` as `DISPATCH_E2E_BIN_DIR` instead of
+building it.
 
 It carries no `if:` of its own, as no job of a reusable workflow needs one: the caller has
 already decided the call. ci.yaml's three callers hold the `dispatch_browser`,
@@ -154,10 +155,9 @@ its own retry arithmetic rather than its measured maximum.
 ## Why the binaries job restores go-browser-binaries
 
 go-browser-binaries, restored only: .github/workflows/ci-caches.yaml fills it on every push to
-main with the texts of this job's two steps, the build step's two `CGO_ENABLED=0` builds (five
-binaries) and the connections step's `go run`, each in this job's directory, and saves only what
-those builds used (.github/ci-notes/ci-caches.md#the-go-browser-binaries-family). No job here
-saves it.
+main with the text of this job's build step (`CGO_ENABLED=0 GOFLAGS=-ldflags=-s go run
+./cmd/dispatch-stack build`), in this job's directory, and saves only what that build used
+(.github/ci-notes/ci-caches.md#the-go-browser-binaries-family). No job here saves it.
 
 go-envoy is no answer: it is filled by a build of ./cmd/listener and
 ./internal/testnats/cmd/natsd alone (.github/workflows/ci-caches.yaml), so a job that restores it
@@ -171,18 +171,19 @@ go-envoy-test entry 427 of the 1,034 packages of this job's closure were stale
 
 ## What the binaries build writes, and why it is static
 
-The first build writes the Dispatch server, `dispatchd-test`, built with `-tags testhooks` so it
-serves the test hooks the suite drives. One `go build -o <directory>/` then writes one binary per
-package, each named after it: dev-oidc-issuer, requestseed and natsd; a last build names the
-broker's, from ./cmd/cipherd, broker. CGO_ENABLED=0 is pinned on each build
-rather than left to the runner's default, so each binary is static by construction: the
-shard and alone jobs run them in a container of this repository's own image, and a
-binary with a PT_INTERP has a glibc there to disagree with. They are written under
-$RUNNER_TEMP, so the checkout stays clean.
+One command (`go run ./cmd/dispatch-stack build --out "$RUNNER_TEMP/dispatch-e2e-bin"`) writes
+all five binaries (`packages/envoy/internal/dispatchstack/build.go#launcherBinaries`):
+`dispatch-stack`, `dispatchd-test` (built with `-tags testhooks` so it serves the test hooks the
+suite drives), `dev-oidc-issuer`, `cipherd` and `requestseed`. `CGO_ENABLED=0` is pinned on both
+the outer `go run` and each inner build, so each binary is static by construction: the shard and
+alone jobs run them in a container of this repository's own image, and a binary with a PT_INTERP
+has a glibc there to disagree with. They are written under `$RUNNER_TEMP`, so the checkout stays
+clean.
 
-`-ldflags='-s -w'` leaves out the symbol table and the DWARF debug information, which no
-leg reads: a panic's stack trace still names each function, file and line (Go keeps its own
-line table for that), and `go version -m` still reads the build information. Without them the
+`GOFLAGS=-ldflags=-s` leaves out the symbol table and the DWARF debug information (Go's linker
+`-s` implies `-w`), which no leg reads: a panic's stack trace still names each function, file
+and line (Go keeps its own line table for that), and `go version -m` still reads the build
+information. Without stripping the
 artifact every shard and alone leg downloads was 107,568,042 bytes zipped and 248,108,722
 unzipped (run 45062410823); stripped, it was 55,287,947 bytes zipped (run 45081810035), 49%
 less, both as the run's artifact list gives `size_in_bytes`. The download is where a leg's run
@@ -243,7 +244,7 @@ The shard, alone, two-process, embedder and visual jobs download the primary das
 instead of running `bun run build:web`. The action writes to
 `packages/dispatch/out/dispatch-e2e-dashboard-1`; the fallback writes to its own sibling,
 `dispatch-e2e-dashboard-2`. The placement step moves the completed directory to
-`packages/dispatch/web/dist`, which `run-server.sh` gives the server as `DISPATCH_WEB_DIST`.
+`packages/dispatch/web/dist`, which `dispatch-stack` gives the server as `DISPATCH_WEB_DIST`.
 
 The first read uses `actions/download-artifact` and has a two-minute limit. In
 [run 46566060205](https://github.com/cybermonklabs/legion/actions/runs/46566060205),
@@ -262,7 +263,7 @@ count, over four Playwright workers, and the run's `globalSetup` starts one stac
 with a Postgres, a harness and a file-store bucket of its own (packages/dispatch/e2e/
 harness-pool.ts), so this job has no `postgres:` service and no job-level DATABASE_URL:
 one database cannot serve stacks that truncate it per row, and a run of more than one
-stack starts a server per stack and hands each its own (e2e/harness-postgres.ts).
+stack starts a server per stack and hands each its own (packages/envoy/internal/dispatchstack/postgres.go).
 
 A leg's share is a share of the lane's row time, not of its rows. Playwright's own
 `--shard` cuts the rows into runs of equal count, and rows do not cost the same: at main
@@ -523,13 +524,11 @@ count, since the drift of the placement is a larger share of a smaller leg.
 
 What the binaries job built, in place of this job's own actions/setup-go
 and go-envoy cache restore, which are gone: with no go command left here they bought
-nothing, and the restore was there only for the build run-server.sh no longer does.
-The directory is the one run-broker.sh built the broker's three binaries in, which is
-the directory `packages/dispatch/e2e/real-broker.ts#requestseed` points into, so the suite runs requestseed from there; the server
-binary rides along in it and is named by path in DISPATCH_E2E_SERVER_BIN, and the dev-oidc-issuer
-of the broker's three is named by path in DISPATCH_E2E_ISSUER_BIN as well, for the sign-in issuer
-e2e/served-addresses.e2e.ts starts (.github/scripts/dispatch-browser-shard-suite.sh). natsd rides
-along in it too, which this job starts none of: only the alone job's `chromium-bus` leg runs a bus.
+nothing. The directory (`packages/envoy/out/dispatch-e2e-bin`, exported as `DISPATCH_E2E_BIN_DIR`
+by `.github/scripts/dispatch-browser-shard-suite.sh`) holds the five binaries `dispatch-stack
+build` wrote: `dispatch-stack`, `dispatchd-test`, `dev-oidc-issuer`, `cipherd` and `requestseed`
+(`packages/dispatch/e2e/real-broker.ts#requestseedBinary` reads `DISPATCH_E2E_REQUESTSEED_BIN` from
+each stack's record).
 
 A BOUND OF ITS OWN AND A SECOND ATTEMPT. A read of this artifact took 2 to 6 s on every
 leg but one, which took 428 s (the budget note above), so a slow read is answered by
@@ -546,7 +545,7 @@ EACH ATTEMPT INTO A DIRECTORY OF ITS OWN. A step that runs past its budget in a
 the container can outlive it (moby/moby#9098) and go on writing the files it was
 extracting. Into a directory of its own, those writes reach nothing a later step reads:
 the step after the two copies the attempt that succeeded into the directory
-run-broker.sh serves from.
+`packages/dispatch/e2e/harness-launcher.ts#resolveBinDir` serves from.
 
 ## Why the second read of the binaries is a script
 
@@ -592,7 +591,7 @@ for the 106 MB artifact of the unstripped build on a pod, measured when the arti
 ## Why the shard job makes the downloaded binaries executable
 
 actions/upload-artifact keeps no executable bit, so all five arrive at mode 0644.
-`packages/dispatch/e2e/run-server.sh#server_bin` and run-broker.sh refuse a path that is not executable, and that
+`packages/dispatch/e2e/harness-launcher.ts#resolveBinDir` and `packages/envoy/internal/dispatchstack/services.go` refuse a binary that is not executable, and that
 refusal would otherwise surface in a stack's own log, far from this cause.
 
 ## Why every job that runs the suite builds contracts first
@@ -613,14 +612,14 @@ block leaves out.
 ## What the shard job's PostgreSQL reading records, and why it is a script
 
 What the stacks' databases are, and who runs them, read from the same binaries they use
-and before they use them: packages/dispatch/e2e/harness-postgres.ts runs `initdb` once
+and before they use them: packages/envoy/internal/dispatchstack/postgres.go runs `initdb` once
 per run and copies the data directory per stack, and the script starts one of those
 clusters and asks it. The suite's own stacks leave nothing behind to read afterwards,
 since the run stops them and loses their data directories when it ends
 (e2e/global-teardown.ts), so the server version and the extension this job's image
 carries are recorded here or nowhere. It also prints the `id` this job's steps run as,
 which is what initdb stands or falls on, and times what the provider costs, which is the
-figure harness-postgres.ts records for itself.
+figure dispatch-stack records for itself.
 
 One script, called from here and from the alone job's step of this name, as this file's
 head says a body the two jobs share must be: it stood as a copy in each job's step
@@ -633,7 +632,7 @@ is this job's own.
 ## The file store the shard job starts, and the flags it needs
 
 The file store the browser suite uploads through: the server runs with
-DISPATCH_FILE_STORE_BUCKET set (e2e/run-server.sh reads
+DISPATCH_FILE_STORE_BUCKET set (packages/envoy/internal/dispatchstack/dispatch.go reads
 DISPATCH_E2E_FILE_STORE_ENDPOINT), so every upload and download the dashboard makes goes
 through the store, as production's does. CI ran it as a `docker run` of this
 repository's copy of the SeaweedFS image; a job inside a container can neither start a
@@ -745,7 +744,7 @@ The browser step's body, its command, flags and sampler included, is .github/scr
 
 `.github/scripts/dispatch-browser-shard-suite.sh#--workers 4` is how many stacks this leg starts, one per Playwright worker, each
 a harness, a bucket and a Postgres of its own, that last one an initdb and a pg_ctl out
-of DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts), this image's PostgreSQL 18
+of DISPATCH_E2E_PG_BIN (packages/envoy/internal/dispatchstack/postgres.go), this image's PostgreSQL 18
 with pgvector. They are set on the command line, not in this step's `env:`, for the
 reason the job's head gives.
 
@@ -883,11 +882,11 @@ same artifact carries them in place of the samples artifact this job uploaded be
 
 The log glob is the run directory e2e/harness-pool.ts made under $TMPDIR, which the browser step
 (.github/scripts/dispatch-browser-shard-suite.sh) pointed at $RUNNER_TEMP; mkdtempSync gives the directory a random suffix and each
-stack writes under `worker-<its index>/log`, so the glob matches them however many
+stack writes under `worker-<its index>`, so the glob matches them however many
 stacks ran.
 
 Each stack's Postgres log is collected beside them, from `worker-<its index>/postgres.log` (the
-binaries provider's `-l`, e2e/harness-postgres.ts). It holds every reset's own lines - `reset:
+binaries provider's `-l`, packages/envoy/internal/dispatchstack/postgres.go). It holds every reset's own lines - `reset:
 <phase> …`, each phase's time and the rows each table held at the reset's start (e2e/seed.ts) -
 and the plan auto_explain wrote of any statement of a reset that ran slow, so a reset that ran
 long names the statement it spent the time in. Those lines are in the server's log alone, at LOG.
@@ -1044,31 +1043,24 @@ holds the shard job's lanes to naming no bus project, and the shard split places
 rows. The merge job reads the leg as it reads every alone leg, `alone (chromium-bus)` becoming
 `alone-chromium-bus`, so no reading of it changes.
 
-Where its bus comes from. Each stack of a bus run starts one natsd of its own before its
-harness (`packages/dispatch/e2e/harness-pool.ts#startPool`), the nats-server of
-`packages/envoy/internal/testnats/cmd/natsd/main.go#run`, JetStream on and 127.0.0.1 alone, on a
-port the kernel chooses and read back from its log; the starter is
-packages/dispatch/e2e/harness-bus.ts, beside harness-postgres.ts. Its address reaches both
-readers as the stack's
-`DISPATCH_E2E_NATS_URLS`: `packages/dispatch/e2e/run-server.sh#nats_urls` hands it to the
-server as its NATS_URLS, and `packages/dispatch/e2e/fake-envoy.ts#readBusFrames` reads the
-frames the outbox publishes on `notifications.agent.>` off it, which the rows read through
-`GET /__fixture/bus-frames`; a listener started with no bus answers that read 409, and a row
-fails on it. The binary is the one the binaries job builds beside the server
-(`.github/scripts/ci_job_reads.py#BUS_PKGS` in `.github/scripts/ci_job_reads.py#BROWSER_BINARIES_SCRIPT`),
-from the go-browser-binaries objects that job restores, which ci-caches.yaml's fill builds with
-the same text, natsd included: this job runs no Go, for the container reason the binaries job's
-head gives, and no second build of nats-server is made. It lands in the directory the leg's
-script exports as DISPATCH_E2E_BROKER_BIN_DIR
-(`.github/scripts/dispatch-browser-alone-suite.sh#DISPATCH_E2E_BROKER_BIN_DIR`), made executable
-with the rest. A run outside CI builds natsd once itself, with the caller's toolchain, into
-packages/envoy/out.
+Where its bus comes from. Each stack of a bus run starts an in-process JetStream server inside
+`dispatch-stack --bus` (`packages/envoy/internal/dispatchstack/bus.go`), on 127.0.0.1 and a port
+the kernel chooses. Its address reaches both readers as the stack's `DISPATCH_E2E_NATS_URLS`:
+`packages/envoy/internal/dispatchstack/dispatch.go` hands it to the server as its `NATS_URLS`,
+and `packages/envoy/listenerfake` reads the frames the outbox publishes on `notifications.agent.>`
+off it, which the rows read through `GET /__fixture/bus-frames`; a listener started with no bus
+answers that read 409, and a row fails on it. Because the bus runs inside `dispatch-stack`
+itself, no standalone `natsd` binary is built or downloaded; the leg's script exports the
+downloaded directory as `DISPATCH_E2E_BIN_DIR`
+(`.github/scripts/dispatch-browser-alone-suite.sh#DISPATCH_E2E_BIN_DIR`), made executable with
+the rest. A run outside CI builds the five binaries once itself, with the caller's toolchain,
+into `packages/envoy/out/dispatch-e2e`.
 
 What it costs. It has no reading of this job yet. Three rows on one stack: the two answer rows,
 each an answer through the Inbox and the outbox's publish and record of it, and the answer
 box's row, a walk of the writing list's box with a question back and an answer, so 10 to 20 s
-each for the first two and 30 to 60 s for the third is the expectation, with natsd's start of
-well under a second added to the stack's. The leg takes the 3 minutes of the browser step and
+each for the first two and 30 to 60 s for the third is the expectation, with the in-process bus
+adding well under a second to the stack's start. The leg takes the 3 minutes of the browser step and
 the 15 of the job until its first full-lane run measures it, and that reading - the jobs API's
 time for the browser step of `alone (chromium-bus)`, and the list reporter's time for each row -
 replaces this estimate. Either way it is well under one shard leg, whose browser step took a
@@ -1085,8 +1077,7 @@ directory and why there is a second; the four steps are the same here.
 ## Why the alone job makes the downloaded binaries executable
 
 actions/upload-artifact keeps no executable bit, so all five arrive at mode 0644.
-`packages/dispatch/e2e/run-server.sh#server_bin` and run-broker.sh refuse a path that is not executable,
-and `packages/dispatch/e2e/harness-bus.ts#natsdBinary` refuses a natsd that is not, and that
+`packages/dispatch/e2e/harness-launcher.ts#resolveBinDir` and `packages/envoy/internal/dispatchstack/services.go` refuse a binary that is not executable, and that
 refusal would otherwise surface in a stack's own log, far from this cause.
 
 ## Why the alone job builds contracts
@@ -1121,7 +1112,7 @@ configuration's own default of the same number (`workers: 1`,
 e2e/playwright.config.ts). These projects' rows are read from the wall clock, and
 three other stacks on the machine would be in the reading. That stack is a harness and
 a Postgres of its own, that last one an initdb and a pg_ctl out of
-DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts), this image's PostgreSQL 18 with
+DISPATCH_E2E_PG_BIN (packages/envoy/internal/dispatchstack/postgres.go), this image's PostgreSQL 18 with
 pgvector; the binaries directory is set on the command line, not in this step's
 `env:`, for the reason the job's head gives.
 
@@ -1130,8 +1121,8 @@ legs run are clock specs, and neither they nor the bus leg's spec upload or down
 chromium-alone runs both wall-clock specs (`packages/dispatch/e2e/configurations.ts#clockSpecNames`:
 heavy-bodies and nested-directive, the list `clockSpecPattern` is built from, which is
 that project's `testMatch`), firefox-alone and webkit-alone run heavy-bodies alone.
-And `packages/dispatch/e2e/harness-pool.ts#stackBucket` makes no bucket at one stack: it
-answers `undefined` on `count === 1`. A store serving nothing would be charged
+And `packages/envoy/internal/dispatchstack/bucket.go#stackBucket` makes no bucket when no file
+store endpoint is given. A store serving nothing would be charged
 to the very reading these rows exist for, which is why the `weed` the image carries is
 started on the shard job's machines and not on these. A clock spec that later uploads
 fails here by name rather than quietly.
@@ -1187,7 +1178,7 @@ runs only the *.multiprocess.e2e.ts specs, in Chromium, in a job of its own so t
 suite's job does not wait on a second Vite build and two more servers.
 
 That Postgres is the harness's own, a `docker run` of the image the job's "Pull the multiprocess stack's Postgres image" step pulls, per Playwright run
-(e2e/harness-postgres.ts), as the visual job's is, and not a `services:` container. The
+(packages/envoy/internal/dispatchstack/postgres.go), as the visual job's is, and not a `services:` container. The
 harness starts its servers with crash safety off, so no commit waits for the runner's disk.
 With it on, merge-group run 44456291758 (job 135332117623) failed here: the disk stopped
 answering for about 5 s, the read mark a closed page left in flight could neither commit nor
@@ -1203,7 +1194,7 @@ library the harness preloads where DISPATCH_E2E_PG_STALL_DIR names a directory
 ## The two-process job's measured steps and its budgets
 
 The budgets of the install, dashboard and sign-in steps, and the job's `timeout-minutes` from them, are
-measured (the connections step's is the floor, as the end of this section says): GitHub's
+measured: GitHub's
 jobs API over the 397 of the newest 400 ci.yaml runs that could be read, created between
 2026-11-05T04:52:45Z and 2026-11-05T21:06:27Z (268 pull_request, 120 merge_group, 12
 push), over the 335 jobs of this name that concluded success. That window is before
@@ -1253,13 +1244,11 @@ full-lane run after this job's Go cache restore moved from go-envoy to go-envoy-
 sign-in, 96 s in the steps without a budget, 219 s whole - and that restore reads
 go-envoy-test-Linux-go1.27.3, 677,668,128 bytes, 22 s of those 96.
 
-## Why the two-process job restores go-envoy-test
+## Why the two-process job restores go-browser-binaries
 
-go-envoy-test, restored only: this job's `go build -tags testhooks -o ./dispatchd-test ./cmd/dispatch` builds with
-cgo on, as go-envoy-test's fill does, so that family's entry holds its closure. Measured in the
-4-CPU build-cluster pod of .github/ci-notes/ci-caches.md#the-go-browser-binaries-family (main
-1cd586b462b): 6.2 s and 1 compile on a go-envoy-test entry, against 26.7 s and 250 compiles on a
-go-browser-binaries entry, whose objects are `CGO_ENABLED=0` ones. It saves none.
+go-browser-binaries, restored only: this job's `CGO_ENABLED=0 GOFLAGS=-ldflags=-s go run
+./cmd/dispatch-stack build` builds the same `CGO_ENABLED=0` closure that family's fill writes. It
+saves none.
 
 ## Why the two-process job builds contracts
 
@@ -1272,9 +1261,10 @@ makes it (packages/dispatch's build:contracts).
 
 ## Why the two-process job builds the Dispatch server itself
 
-run-server.sh builds it too, inside the harness's boot wait for each server
-(e2e/harness-start.ts, bounded by the listener's bootMs); built here, both servers find it
-current and start in seconds.
+`e2e/harness-launcher.ts` builds the launcher's five binaries into `packages/envoy/out/dispatch-e2e`
+when `DISPATCH_E2E_BIN_DIR` is unset, which would run inside the browser steps' budgets; built
+here into `$RUNNER_TEMP/dispatch-e2e-bin` and passed as `DISPATCH_E2E_BIN_DIR`, both steps start
+in seconds.
 
 ## Why the Chromium install takes no apt and no cache, and what its budget is
 
@@ -1320,13 +1310,6 @@ same: a pull of another digest leaves the browser step to pull its own. Each new
 name carries the lane, as the embedder job's build step's does, for the reason
 .github/ci-notes/dispatch-browser.md#why-the-embedder-jobs-server-build-carries-the-lane-in-its-name gives.
 
-## Why the two-process job reads its stack's connection limit in a step of its own
-
-The stack's connection limit, read outside the browser steps' budgets, where
-e2e/harness-postgres.ts would otherwise compile it (DISPATCH_E2E_PG_CONNECTIONS), as the
-visual job reads it. Two processes fit in it: it is testlimits.ServerConnections, sized
-for four.
-
 ## What the two-process dashboard step runs against
 
 Runs the multiprocess specs through the round-robin proxy against A's dashboard, downloaded from
@@ -1335,7 +1318,7 @@ the dashboard job, and B's, `web/dist-b`, which the step before it builds under 
 a person runs, builds the contracts and both dashboards first (packages/dispatch/package.json).
 It runs against one Postgres the harness
 starts from the image the "Pull the multiprocess stack's Postgres image" step pulls. DISPATCH_E2E_PG_STALL_DIR is the directory the
-harness builds e2e/fsync-stall.c into and preloads into that server, which
+harness builds packages/envoy/internal/dispatchstack/fsync-stall.c into and preloads into that server, which
 e2e/read-marker-disk-stall.multiprocess.e2e.ts needs: on GitHub Actions
 (GITHUB_ACTIONS=true) the row fails without it, and elsewhere, an agent's shell
 included, it is skipped. The runner's own cc builds it.
@@ -1359,7 +1342,7 @@ and leave the job green.
 The rows that read what the bar costs a model, which no other lane runs. The two tiers of
 the command bar are a claim about embeddings - a keystroke makes none and a pause makes
 exactly one - and the only thing that can read a count back is the fake embedder
-(e2e/fake-embedder.ts) the server calls as it calls Bedrock, under DISPATCH_E2E_EMBEDDER=fake
+(packages/envoy/internal/dispatch/embed/embedtest's `BedrockServer`, served by `dispatch-stack`) the server calls as it calls Bedrock, under DISPATCH_E2E_EMBEDDER=fake
 (e2e/harness-embedder.ts). That switch is the server's, chosen before Playwright starts, so
 no project of another lane can carry it and e2e/search-tiers.e2e.ts skips everywhere else.
 This job is where it runs.
@@ -1400,10 +1383,10 @@ runs, makes both (packages/dispatch/package.json).
 
 ## Why the embedder job's server build carries the lane in its name
 
-run-server.sh builds it too, inside the harness's boot wait; built here, the server
-finds it current and starts in seconds. The name carries the lane because
-.github/scripts/check-ci-filters.sh names a step of this workflow by its own name, and
-the multiprocess job has a step that builds the same binary.
+`e2e/harness-launcher.ts` builds the launcher's binaries when `DISPATCH_E2E_BIN_DIR` is unset,
+inside the browser step's budget; built here, the browser step starts in seconds. The name
+carries the lane because `.github/scripts/check-ci-filters.sh` names a step of this workflow by
+its own name, and the multiprocess, embedder and visual jobs each build the same directory.
 
 ## The visual review, its docker run and its budgets
 
@@ -1501,11 +1484,10 @@ that table, 37 s at its maximum, now runs in the producer. The steps without a b
 333 - 37 + 1 = 297 s with dashboard placement. The browser step, those steps, the container pull
 and both downloads sum to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s. The job allows 15 minutes.
 
-## Why the visual job restores go-envoy-test
+## Why the visual job restores go-browser-binaries
 
-go-envoy-test, restored only, for the reason the two-process job's step of this name gives:
-this job's run-server.sh builds the Dispatch server with `go build -tags testhooks -o ./dispatchd-test
-./cmd/dispatch`, cgo on, the same build. It saves none.
+go-browser-binaries, restored only, for the reason the two-process job's step of this name gives:
+this job runs the same `CGO_ENABLED=0` `dispatch-stack build` that family fills. It saves none.
 
 ## Why the visual job builds contracts
 

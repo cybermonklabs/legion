@@ -581,8 +581,7 @@ request, not first in the merge queue.
 
 The Dispatch e2e client that scripts/skill-scenarios/seed.ts imports from
 ../../../dispatch/e2e/api: the suite reaches it (rig-isolation.test.ts names
-e2e/run-server.sh, and the seed.ts it names imports e2e/api.ts), and pi-legion-build's
-typecheck compiles it, a program that holds six modules of this directory (api.ts,
+seed.ts, which imports e2e/api.ts), and pi-legion-build's
 harness-ports.ts, harness-broker.ts, harness-processes.ts, harness-real-broker.ts
 and harness-signin.ts), so both filters name the directory rather than the two it
 reached when this entry was written.
@@ -742,11 +741,11 @@ What stood here was the file store's own image declaration and the
 pull-test-images action: no job of this suite pulls an image or runs a docker
 command now, since a job inside a container can do neither. The shard job starts
 the `weed` binary its own image carries instead, so neither file reaches it.
-The real secrets broker e2e/broker-approval.e2e.ts approves a request on, the dev
-OIDC issuer it trusts, and the seeding step that logs its service in and enrols its
-pods: the packages `go list -deps ./cmd/cipherd ./cmd/dev-oidc-issuer
-./internal/cipher/ciphertest/requestseed` lists in packages/envoy beyond the
-Dispatch server's, which e2e/run-broker.sh builds in one `go build`.
+The browser harness's launcher (`./cmd/dispatch-stack`, which holds the four Go fakes and the
+in-process NATS server), the real secrets broker `e2e/broker-approval.e2e.ts` approves a request
+on (`./cmd/cipherd`), the dev OIDC issuer (`./cmd/dev-oidc-issuer`) and the seeding step
+(`./internal/cipher/ciphertest/requestseed`): the packages `dispatch-stack build` compiles
+beside the Dispatch server (`./cmd/dispatch` under `-tags testhooks`).
 
 ## dispatch_browser_pr: The browser suite's pull-request lane shares the browser reads
 
@@ -897,9 +896,9 @@ The two-build job: its Go step's reads, the dispatch_two_builds_go filter's, nam
 change that starts the step, and the browser half,
 `bun run e2e:multiprocess:run -- cross-build.multiprocess` in packages/dispatch: the
 harness and spec under e2e/, the two SPA builds (web/, the editor package and the
-patches it takes, the notices script the build runs), the Dispatch server
-e2e/run-server.sh builds (dispatch_command_tests holds its packages) and the script
-that holds each server's socket (`packages/dispatch/e2e/run-server.sh#held_port`, e2e/harness-start.ts). Of
+patches it takes, the notices script the build runs) and the launcher's five binaries
+`dispatch-stack build` compiles (`dispatch-stack`, `dispatchd-test` under `-tags testhooks`,
+`dev-oidc-issuer`, `cipherd` and `requestseed`). Of
 packages/contracts it reads the manifest whose build:dispatch its contracts build runs
 (*bun_install holds it) and the modules of the dispatch_two_builds filter's `BEGIN listed` block.
 
