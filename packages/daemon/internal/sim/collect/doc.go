@@ -10,6 +10,8 @@
 // to GitHub, so an operator gathers all three outside the command and gives the files and the
 // clones to it. The simulator's page gives the export and the fetch as commands of their own, and
 // the provider's minutes as the shape of the file a deployment writes from its own record, which
-// no command of this repository makes. GitWants prints the heads a window needs that the clones
-// given hold none of, so that gathering is one fetch.
+// no command of this repository makes. GitWants prints what a window needs of git that the
+// clones given do not answer — each repository no clone holds, each commit none of them holds,
+// and, of a clone made without file contents, each merge the git phase will make in it — so
+// that gathering is one clone and one fetch.
 package collect

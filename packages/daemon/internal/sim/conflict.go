@@ -97,10 +97,12 @@ type ConflictDecision struct {
 	// request its merge would add a conflict to, 0 for a read of a head against its base.
 	PullRequest int `json:"pullRequest"`
 	With        int `json:"with,omitempty"`
-	// Head is the commit the pull request stood on, and Base the commit of the base branch it
-	// was read against, "" for a question between two heads.
-	Head string `json:"head,omitempty"`
-	Base string `json:"base,omitempty"`
+	// Head is the commit the pull request stood on, Base the commit of the base branch it was
+	// read against, "" for a question between two heads, and WithHead the commit the pull
+	// request With stood on, "" for a read of a head against its base.
+	Head     string `json:"head,omitempty"`
+	Base     string `json:"base,omitempty"`
+	WithHead string `json:"withHead,omitempty"`
 	// Phase is the phase the issue stood in when the run answered the question, "" for a
 	// question between two heads, which is of no issue's phase.
 	Phase phase.Phase `json:"phase,omitempty"`
@@ -117,14 +119,42 @@ type ConflictDecision struct {
 // ConflictReport is what a run answered of the conflicts of R2: how many decisions of each kind
 // it made, every kind named whether it reached it or not; the model it drew the questions git
 // could not answer from; how many of its decisions answered a read of a merge state the
-// daemon's log held and how many a read the reader built; and each decision in the order it
-// made them.
+// daemon's log held and how many a read the reader built; each decision in the order it made
+// them; and each read git could not answer, once.
 type ConflictReport struct {
 	Counts      map[ConflictSource]int `json:"counts"`
 	Model       ConflictModelSource    `json:"model"`
 	ReadsLogged int                    `json:"readsLogged"`
 	ReadsBuilt  int                    `json:"readsBuilt"`
 	Decisions   []ConflictDecision     `json:"decisions,omitempty"`
+	Unanswered  []UnansweredRead       `json:"unanswered,omitempty"`
+}
+
+// UnansweredRead is one read of a merge state, or one question between two heads, that the
+// window holds no verdict of git's for and the model decided: the pull request, the head the
+// read names, the base commit it would have been merged with or the other pull request with
+// its head, what the run's reading of the window's verdicts lacked, and what the window
+// records of the input it lacks for it.
+//
+// A reader of a forecast weighs the model's share of its conflicts by these: a window whose
+// repository has no clone names every head of that repository here, with the collection's own
+// words for it, and one whose merge git failed to make names that failure with git's.
+type UnansweredRead struct {
+	Repo        string `json:"repo"`
+	PullRequest int    `json:"pullRequest"`
+	// With is the pull request whose merge the question is of beside this one, 0 for a read
+	// of a merge state; Head the commit this pull request stood on, Base the commit of the
+	// base branch it would have been merged with, and OtherHead the commit With stood on.
+	With      int    `json:"with,omitempty"`
+	Head      string `json:"head,omitempty"`
+	Base      string `json:"base,omitempty"`
+	OtherHead string `json:"otherHead,omitempty"`
+	// Reason is what the run's reading of the window's verdicts lacked
+	// (ConflictDecision.Reason), and Lacks and Detail the reason and the words the window
+	// records of the input it lacks for that head or that pair, "" where it records none.
+	Reason string `json:"reason"`
+	Lacks  string `json:"lacks,omitempty"`
+	Detail string `json:"detail,omitempty"`
 }
 
 // ConflictStretch is one observation the conflict model is fitted on: one stretch of an issue's
@@ -755,8 +785,9 @@ func (c *conflicts) drawn(in phase.Phase, merges int, shares, boot bool) bool {
 // report is the run's conflicts as its output gives them: the count of each kind of decision,
 // every kind named whether the run reached it or not; the model the questions git could not
 // answer were drawn from; how many decisions answered a read of a merge state the daemon's log
-// held and how many a read the reader built (R2); and each decision in order.
-func (c *conflicts) report() ConflictReport {
+// held and how many a read the reader built (R2); each decision in order; and each read git
+// could not answer, with what the window w records of the input it lacks for it.
+func (c *conflicts) report(w window.Window) ConflictReport {
 	counts := make(map[ConflictSource]int, len(ConflictSources))
 	for _, source := range ConflictSources {
 		counts[source] = 0
@@ -772,7 +803,87 @@ func (c *conflicts) report() ConflictReport {
 			report.ReadsLogged++
 		}
 	}
+	report.Unanswered = unansweredReads(w, c.decisions)
 	return report
+}
+
+// unansweredReads is each read of a merge state, and each question between two heads, that the
+// decisions show the model answered for want of a verdict of git's, once however many
+// decisions a run made of it, in the order the run first met them. A decision the model made
+// where git's verdicts could have answered names no such want and is none of these: a run that
+// draws every outcome from the models makes such decisions throughout (decideRead,
+// addsConflict).
+//
+// Each one carries what the window records of the input it lacks: the collection writes a
+// missing input for each head of a repository with no clone, for a head or a base commit the
+// clone does not hold, for a merge git failed to make, for a pair past the bound it merges and
+// for a merge its guard killed, under the subject the reader gives it (raw's Build). A read
+// whose want the window records no input for — the merges the base branch took are not the
+// ones git read, or the pull request's own merge stands among them — carries its reason alone.
+func unansweredReads(w window.Window, decisions []ConflictDecision) []UnansweredRead {
+	var reads []UnansweredRead
+	seen := map[UnansweredRead]bool{}
+	lacking := unreadableGit(w)
+	for _, decision := range decisions {
+		if decision.Source != FromModel || decision.Reason == "" {
+			continue
+		}
+		read := UnansweredRead{
+			Repo: decision.Repo, PullRequest: decision.PullRequest, With: decision.With,
+			Head: decision.Head, Reason: decision.Reason,
+		}
+		if decision.With == 0 {
+			read.Base = decision.Base
+		} else {
+			read.OtherHead = decision.WithHead
+		}
+		if seen[read] {
+			continue
+		}
+		seen[read] = true
+		for _, key := range unreadableKeys(decision) {
+			if input, held := lacking[key]; held {
+				read.Lacks, read.Detail = input.Reason, input.Detail
+				break
+			}
+		}
+		reads = append(reads, read)
+	}
+	return reads
+}
+
+// unreadableGit is each input of git the window lacks, by the subject the reader writes it
+// under, folded to one case: a repository is named by the case GitHub gives it and a run reads
+// the name its record holds.
+func unreadableGit(w window.Window) map[string]window.UnreadableInput {
+	lacking := make(map[string]window.UnreadableInput)
+	for _, input := range w.Unreadable {
+		if input.Kind != "git" && input.Kind != "git-pair" {
+			continue
+		}
+		subject := strings.ToLower(input.Subject)
+		if _, held := lacking[subject]; !held {
+			lacking[subject] = input
+		}
+	}
+	return lacking
+}
+
+// unreadableKeys is the subjects the window's reader writes the input a decision lacks under,
+// the nearest first: a question between two heads is of the two pull requests in the order the
+// collection merged them, the lower number first, and a read of a merge state is of the pull
+// request and its head, or, for a base commit the clone does not hold, which belongs to no one
+// pull request, of the repository itself.
+func unreadableKeys(decision ConflictDecision) []string {
+	name := strings.ToLower(decision.Repo)
+	if decision.With != 0 {
+		low, high := min(decision.PullRequest, decision.With), max(decision.PullRequest, decision.With)
+		return []string{fmt.Sprintf("%s#%d+#%d", name, low, high)}
+	}
+	return []string{
+		strings.ToLower(fmt.Sprintf("%s#%d@%s", name, decision.PullRequest, decision.Head)),
+		name,
+	}
 }
 
 // decideRead answers the recorded read of a pull request's merge state that the run's work has
@@ -806,6 +917,11 @@ func (r *run) decideRead(iss *issueRun, read *window.MergeStateRead) bool {
 	recorded, known := recordedOutcome(*read)
 	switch conflict, reason := gitVerdict(r.w, repo, pull, head, base); {
 	case r.lengths != nil:
+		// A run that draws every outcome takes this answer from the model whatever git holds,
+		// and names what git's verdicts lack all the same: that want is a fact of the window
+		// and no outcome of it, and a forecast's reader weighs the model's share of its
+		// conflicts by it (unansweredReads). A read git could have answered names none.
+		decision.Reason = reason
 		r.drawnConflict(iss, &decision, pull)
 	case known && decision.Base == recordedBase:
 		// The head is the read's own whatever the rule did, so a base the branch stands at
@@ -934,25 +1050,32 @@ func (r *run) addsConflict(name string, pull, to int, at time.Time) bool {
 	}
 	decision := ConflictDecision{
 		At: at, Recorded: r.workMoment(*one, at), Issue: one.Issue, Repo: name,
-		PullRequest: pull, With: to, Head: head, Source: FromGitHeads,
+		PullRequest: pull, With: to, Head: head, WithHead: otherHead, Source: FromGitHeads,
 	}
-	// A run that takes its outcomes from the models reads no verdict of this window's own.
+	// Whether the window holds git's merge of the two heads is a fact of the window, which the
+	// decision names for a reader to weigh the model's share by (unansweredReads). A run that
+	// takes its outcomes from the models reads that and never the verdict itself: a forecast
+	// takes no outcome of the window it is about (reading 5).
 	git := r.lengths == nil
 	verdict, held := false, false
-	if git && head != "" && otherHead != "" {
+	if head != "" && otherHead != "" {
 		verdict, held = r.conflicts.verdict(r.w.Repositories[name], key)
 	}
+	noSharedPath := sharesNoPath(r.w, headRead(one, head), headRead(other, otherHead))
 	switch {
 	case git && held:
 		decision.Conflict = verdict
-	case git && sharesNoPath(r.w, headRead(one, head), headRead(other, otherHead)):
+	case git && noSharedPath:
 		decision.Source = FromNoSharedPath
 	default:
 		in := conflictBase
 		if iss := r.issues[one.Issue]; iss != nil {
 			in = iss.standsAt()
 		}
-		decision.Reason, decision.Source = reasonMissing, FromModel
+		decision.Source = FromModel
+		if !held && !noSharedPath {
+			decision.Reason = reasonMissing
+		}
 		decision.Conflict = r.conflicts.drawn(in, 1, true, false)
 	}
 	r.conflicts.asked[key] = decision.Conflict

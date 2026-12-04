@@ -157,19 +157,22 @@ type earlier struct {
 	takes   map[string]bool
 }
 
-// openOut makes the output directory ready to be written into: a resume reads what the
-// collection before it left, and every collection writes the marker of its own configuration.
+// openOut makes the output directory ready to be written into: a collection that takes what a
+// collection of this window left reads that first (readEarlier), and every collection that
+// writes a directory writes the marker of its own configuration.
 func (c *collection) openOut() error {
-	if c.out == "" {
-		return nil
+	if c.out != "" {
+		if err := os.MkdirAll(c.out, 0o755); err != nil {
+			return fmt.Errorf("collect: make %s: %w", c.out, err)
+		}
 	}
-	if err := os.MkdirAll(c.out, 0o755); err != nil {
-		return fmt.Errorf("collect: make %s: %w", c.out, err)
-	}
-	if c.cfg.Resume {
+	if c.resumes() {
 		if err := c.readEarlier(); err != nil {
 			return err
 		}
+	}
+	if c.out == "" {
+		return nil
 	}
 	content, err := json.MarshalIndent(c.marker(), "", "  ")
 	if err != nil {
@@ -204,14 +207,15 @@ func collectorsOf(held marker) []string {
 	return nil
 }
 
-// readEarlier is what the collection before this one left in the output directory, which this
-// one resumes: it refuses a directory whose marker is another collection's, naming each field
-// that differs. A directory with no marker at all is an unfinished collection of an older
-// collector, which is said on standard error, and its files are judged whole by their lines and
-// their times (scanEarlier). A directory whose collection finished, which holds the manifest,
-// is carried on too: every file of it is whole, so this collection sends no request for one of
-// them, and it reads again what git failed to give and the repositories a clone is given for
-// now (gitread.go). The answers of its walk of the base branches, which are no files of the
+// readEarlier is what a collection of this window left in the directory this one reads (in):
+// its own output directory, which a resume carries on, or the raw directory GitWants is given.
+// It refuses a directory whose marker is another collection's, naming each field that differs.
+// A directory with no marker at all is an unfinished collection of an older collector, which is
+// said on standard error, and its files are judged whole by their lines and their times
+// (scanEarlier). A directory whose collection finished, which holds the manifest, is carried on
+// too: every file of it is whole, so this collection sends no request for one of them, and it
+// reads again what git failed to give and the repositories a clone is given for now
+// (gitread.go). The answers of its walk of the base branches, which are no files of the
 // directory, are read with them (readWalk), and the collector commits that wrote it are carried
 // on with this collection's own.
 func (c *collection) readEarlier() error {
@@ -219,15 +223,15 @@ func (c *collection) readEarlier() error {
 	if err != nil {
 		return err
 	}
-	held, marked, err := readMarker(c.out)
+	held, marked, err := readMarker(c.in())
 	if err != nil {
 		return err
 	}
 	if marked {
 		if differ := markerOf(c.cfg).differences(held); len(differ) > 0 {
-			return fmt.Errorf("collect: the output directory %s holds the collection of another window, by its %s: %s. "+
-				"Resume the directory of this window, or collect it into an empty one",
-				c.out, CollectMarkerFile, strings.Join(differ, "; "))
+			return fmt.Errorf("collect: the directory %s holds the collection of another window, by its %s: %s. "+
+				"Read the directory of this window, or collect it into an empty one",
+				c.in(), CollectMarkerFile, strings.Join(differ, "; "))
 		}
 		c.collectors = collectorsOf(held)
 		if len(c.collectors) == 0 || c.collectors[len(c.collectors)-1] != c.cfg.Collector {
@@ -236,31 +240,41 @@ func (c *collection) readEarlier() error {
 	}
 	// A collection that finished wrote every file of the directory whole, whatever its collector
 	// marked it with.
-	left, err := scanEarlier(c.out, marked || finished)
+	left, err := scanEarlier(c.in(), marked || finished, c.out != "")
 	if err != nil {
 		return err
 	}
-	walked, err := readWalk(c.out)
+	walked, err := readWalk(c.in())
 	if err != nil {
 		return err
 	}
 	c.walked = walked
 	c.earlier = left
+	// A command that writes no directory reads this one for what it holds and carries nothing
+	// on (GitWants).
+	doing := "resuming"
+	if c.out == "" {
+		doing = "reading"
+	}
 	switch {
+	case finished && c.out == "":
+		fmt.Fprintf(c.stderr(), "collect: the collection in %s finished, and this command reads it: each of its %d "+
+			"files is whole, and it sends no request for one of them\n", c.in(), len(left.takes))
 	case finished:
 		fmt.Fprintf(c.stderr(), "collect: the collection in %s finished, and this one carries it on: each of its %d "+
 			"files is whole, and this collection sends no request for one of them; it reads again what git failed to "+
 			"give and each repository a clone is given for now, and writes %s again\n",
-			c.out, len(left.takes), raw.RawManifestFile)
+			c.in(), len(left.takes), raw.RawManifestFile)
 	case marked:
-		fmt.Fprintf(c.stderr(), "collect: resuming the collection in %s: %d of its files are whole, and this collection "+
-			"sends no request for one of them\n", c.out, len(left.takes))
+		fmt.Fprintf(c.stderr(), "collect: %s the collection in %s: %d of its files are whole, and this command "+
+			"sends no request for one of them\n", doing, c.in(), len(left.takes))
 	default:
-		fmt.Fprintf(c.stderr(), "collect: resuming the collection in %s, which holds no %s and so is the unfinished "+
+		fmt.Fprintf(c.stderr(), "collect: %s the collection in %s, which holds no %s and so is the unfinished "+
 			"collection of an older collector: %d of its %d files are taken as whole, each line of them parsing as what its "+
 			"kind holds, and the %d written in the %s before its newest file are read again, since a stop can cut a file at "+
 			"a line boundary\n",
-			c.out, CollectMarkerFile, len(left.takes), len(left.present), len(left.present)-len(left.takes), resumeCutWindow)
+			doing, c.in(), CollectMarkerFile, len(left.takes), len(left.present), len(left.present)-len(left.takes),
+			resumeCutWindow)
 	}
 	if len(c.collectors) > 1 {
 		fmt.Fprintf(c.stderr(), "collect: the collectors %s wrote the directory, in that order, and this collection "+
@@ -273,13 +287,13 @@ func (c *collection) readEarlier() error {
 	return nil
 }
 
-// readFinished says whether the output directory holds the manifest of a collection that
-// finished, and takes the inputs that collection could not read from it: they are the
-// manifest's alone, since the answers of its walk of the base branches, which name some of
-// them, went with the collection that finished (dropRecords), and this collection reads no
+// readFinished says whether the directory this collection reads holds the manifest of a
+// collection that finished, and takes the inputs that collection could not read from it: they
+// are the manifest's alone, since the answers of its walk of the base branches, which name some
+// of them, went with the collection that finished (dropRecords), and this collection reads no
 // file it holds whole again.
 func (c *collection) readFinished() (bool, error) {
-	content, err := os.ReadFile(filepath.Join(c.out, raw.RawManifestFile))
+	content, err := os.ReadFile(filepath.Join(c.in(), raw.RawManifestFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
@@ -319,7 +333,11 @@ func readMarker(dir string) (marker, bool, error) {
 // it was written more than resumeCutWindow before the directory's newest file. A file the layout
 // names nowhere is refused: the collection would leave a directory holding a file its manifest
 // does not name.
-func scanEarlier(dir string, marked bool) (*earlier, error) {
+//
+// writes says this collection writes the directory. A command that only reads it (GitWants)
+// leaves each part where it stands: a part is no input of the directory and no read it takes,
+// and a collection running beside that command may be writing that very file.
+func scanEarlier(dir string, marked, writes bool) (*earlier, error) {
 	left := &earlier{present: map[string]bool{}, takes: map[string]bool{}}
 	times := map[string]time.Time{}
 	var newest time.Time
@@ -341,7 +359,11 @@ func scanEarlier(dir string, marked bool) (*earlier, error) {
 		}
 		if strings.HasSuffix(name, partSuffix) {
 			// A file a stop cut before it was whole: it is no input of the directory, and what
-			// of it a resume carries on from is kept before it goes.
+			// of it a resume carries on from is kept before it goes. A command that only reads
+			// the directory leaves it where it stands.
+			if !writes {
+				return nil
+			}
 			if err := keepPartBlocks(dir, name); err != nil {
 				return err
 			}
@@ -492,7 +514,7 @@ func (c *collection) held(name string) ([]byte, bool, error) {
 	if !c.takes(name) {
 		return nil, false, nil
 	}
-	content, err := os.ReadFile(filepath.Join(c.out, filepath.FromSlash(name)))
+	content, err := os.ReadFile(filepath.Join(c.in(), filepath.FromSlash(name)))
 	if err != nil {
 		return nil, false, fmt.Errorf("collect: read %s of the collection before this one: %w", name, err)
 	}
@@ -745,14 +767,15 @@ func (c *collection) keepRecord(name string, block []byte) error {
 	return nil
 }
 
-// readRecord is what the record name holds, where this collection resumes a directory that holds
-// one: a collection that is no resume writes into an empty directory, which holds no record of a
-// collection before it.
+// readRecord is what the record name holds, where this collection carries on a directory that
+// holds one: a collection that is no resume writes into an empty directory, which holds no
+// record of a collection before it, and GitWants reads the records of the directory it is
+// given, whose blocks the collection that carries it on makes no merge of again.
 func (c *collection) readRecord(name string) ([]byte, bool, error) {
-	if c.out == "" || !c.cfg.Resume {
+	if !c.resumes() || c.in() == "" {
 		return nil, false, nil
 	}
-	content, err := os.ReadFile(filepath.Join(c.out, filepath.FromSlash(name)))
+	content, err := os.ReadFile(filepath.Join(c.in(), filepath.FromSlash(name)))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
 	}
@@ -765,8 +788,14 @@ func (c *collection) readRecord(name string) ([]byte, bool, error) {
 // cutRecord leaves the record name holding keep alone, and makes it where the directory holds
 // no such record: the blocks this collection took from it, which the blocks it appends follow.
 // What it cuts away is a block a stop cut, a record of blocks that are no prefix of the file
-// this collection writes, or the lines from the first a resume reads again (reusePairs).
+// this collection writes, or the lines from the first a resume reads again (reusePairs). A
+// collection with no output directory (GitWants) cuts nothing: it reads the records of the
+// raw directory it is given, so that a merge they hold is no merge it names, and leaves that
+// directory as it stands.
 func (c *collection) cutRecord(name string, keep []byte) error {
+	if c.out == "" {
+		return nil
+	}
 	file := filepath.Join(c.out, filepath.FromSlash(name))
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return fmt.Errorf("collect: make %s: %w", filepath.Dir(file), err)

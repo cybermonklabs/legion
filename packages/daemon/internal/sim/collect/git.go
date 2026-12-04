@@ -165,6 +165,33 @@ func (c *gitClone) present(ctx context.Context, shas []string) map[string]bool {
 	return held
 }
 
+// partial says whether the clone was made without its file contents (`git clone
+// --filter=blob:none`): one that holds the commits and the trees of the refs it fetched and
+// fetches a blob from its promisor remote as a command reads one. git marks such a clone by
+// the remote it fetches from, as `remote.<name>.promisor`, and older git by
+// `extensions.partialclone`. A collection's own git fetches nothing (GIT_NO_LAZY_FETCH), so
+// each merge in such a clone whose two sides touch one file is a git error until the blobs it
+// reads are fetched (GitWants).
+func (c *gitClone) partial(ctx context.Context) (bool, error) {
+	run := c.read(ctx, nil, "config", "--get-regexp", `^(extensions\.partialclone|remote\..*\.promisor)$`)
+	// git config --get-regexp exits 1 where no configuration matches, which is a clone that
+	// holds its file contents and no failure.
+	if !run.ok() && (run.err != nil || run.killed != "" || run.code != 1) {
+		return false, fmt.Errorf("collect: `git config --get-regexp` in %s exited %d: %s", c.dir, run.code,
+			stderrSummary(run.stderr))
+	}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(run.stdout)), "\n") {
+		name, value, _ := strings.Cut(strings.TrimSpace(line), " ")
+		switch {
+		case name == "extensions.partialclone" && value != "":
+			return true, nil
+		case strings.HasSuffix(name, ".promisor") && value == "true":
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // paths is the paths a git command run with -z --name-only names, sorted, each once, and whether
 // it gave them: whether it exited 0 by itself.
 func gitPaths(run gitRun) ([]string, bool) {

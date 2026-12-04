@@ -94,20 +94,21 @@ func (c *collection) shareVerdicts(name string) {
 		}
 	}
 	c.shared = share
-	c.takeRecorded()
+	c.takeRecorded(rawPath(CollectVerdictsDir, file))
 	c.takeVerdicts()
 }
 
-// takeRecorded takes the verdicts of this collection's own record, which the run it carries on
-// merged and recorded as it made them (CollectVerdictsDir): the blocks of a repository's git
-// file hold the verdicts of the pull requests that run reached, and this record holds those of
-// every batch after them as well, which the stop cut off from the block they belong to. A
-// collection that is no resume writes into a directory that holds no such record.
-func (c *collection) takeRecorded() {
-	if c.shared.record == "" || !c.cfg.Resume {
+// takeRecorded takes the verdicts of the record name of the directory this collection reads,
+// which the run it carries on merged and recorded as it made them (CollectVerdictsDir): the
+// blocks of a repository's git file hold the verdicts of the pull requests that run reached,
+// and this record holds those of every batch after them as well, which the stop cut off from
+// the block they belong to. A collection that is no resume writes into a directory that holds
+// no such record.
+func (c *collection) takeRecorded(name string) {
+	if !c.resumes() || c.in() == "" {
 		return
 	}
-	own := &sharedVerdicts{path: filepath.Join(c.out, filepath.FromSlash(c.shared.record)), kind: sharedVerdictsFile}
+	own := &sharedVerdicts{path: filepath.Join(c.in(), filepath.FromSlash(name)), kind: sharedVerdictsFile}
 	if err := own.read(c.verdicts); err != nil {
 		fmt.Fprintf(c.stderr(), "collect: %s of the collection this one carries on cannot be read (%v), and this "+
 			"collection merges again every verdict it holds\n", own.path, err)

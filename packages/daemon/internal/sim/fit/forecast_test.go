@@ -1,6 +1,7 @@
 package fit
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -309,5 +310,50 @@ func TestTheForecastDocumentHoldsEveryRowTheCheckNames(t *testing.T) {
 	}
 	if got.Agreement.Removals == 0 {
 		t.Error("the document counts no removal whose cause came from the classifier")
+	}
+}
+
+// A forecast draws every conflict from the models, so a reader weighs its conflicts by how
+// many of them git could have answered at all. The document names each read of a merge state
+// and each question between two heads the window holds no verdict of git's for: the pull
+// request, the head it names, the base commit or the other pull request with its own head,
+// and what the window records of the input it lacks, so that a window whose repository no
+// clone held says so of each of its reads.
+func TestTheDocumentNamesEachReadGitCouldNotAnswer(t *testing.T) {
+	t.Parallel()
+	lacking := "no clone of " + fixtureRepo + " was given, so git read nothing of it"
+	tooMany := "the repository holds more pairs than a collection merges"
+	held := fixture(t, "three", "2001-03-07", 10)
+	held.W.Unreadable = []window.UnreadableInput{{
+		Kind: "git", Subject: fmt.Sprintf("%s#%d@h1", fixtureRepo, firstPull), Reason: "head-unreachable",
+		Detail: lacking,
+	}}
+	got := forecastOf(t, held, fitted(t), []uint64{1, 2, 3})
+	want := sim.UnansweredRead{
+		Repo: fixtureRepo, PullRequest: firstPull, Head: "h1", Base: "c1", Reason: "missing",
+		Lacks: "head-unreachable", Detail: lacking,
+	}
+	if !slices.Contains(got.Unanswered, want) {
+		t.Errorf("the forecast named the reads git could not answer %+v; want %+v among them", got.Unanswered, want)
+	}
+	// A question between two heads names the other pull request with the head it stood on,
+	// where a read of a merge state names the base commit.
+	got.Unanswered = append(got.Unanswered, sim.UnansweredRead{
+		Repo: fixtureRepo, PullRequest: firstPull, With: secondPull, Head: "h1", OtherHead: "h2",
+		Reason: "missing", Lacks: "pair-bound", Detail: tooMany,
+	})
+	var doc strings.Builder
+	if err := got.Write(&doc); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	text := doc.String()
+	for _, says := range []string{
+		"## The reads git could not answer",
+		"| " + fixtureRepo + " | #10 | h1 | c1 | head-unreachable | " + lacking + " |",
+		"| " + fixtureRepo + " | #10 | h1 | #20 h2 | pair-bound | " + tooMany + " |",
+	} {
+		if !strings.Contains(text, says) {
+			t.Errorf("the document holds no %q:\n%s", says, text)
+		}
 	}
 }

@@ -17,7 +17,8 @@ import (
 // collectFlags is what `legion-sim collect` and `legion-sim collect git-wants` are told: the
 // window, where each system is read from, the files and clones an operator gathered, and what
 // the raw directory records beside its inputs. Both commands take the same flags, since
-// git-wants reads the same window to say which commits a clone still needs.
+// git-wants reads the same window to say what the clones given do not answer; git-wants takes
+// --raw besides, the raw directory it reads and never writes.
 type collectFlags struct {
 	project       string
 	from, to      string
@@ -50,6 +51,7 @@ type collectFlags struct {
 
 	out    string
 	resume bool
+	raw    string
 }
 
 // bind gives flags to the command every collection takes them from.
@@ -112,7 +114,7 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 		Logs: f.logs, LauncherLogs: f.launcher, Provider: f.provider, Manifests: f.manifests,
 		MemoryCap: f.memoryCap, VerdictsFrom: f.verdictsFrom, SkipRepositories: f.skip,
 		TickInterval: f.tickInterval, GateSteps: f.gateSteps, DefaultAssignee: f.defaultAssignee,
-		Collector: f.collector, Out: f.out, Resume: f.resume,
+		Collector: f.collector, Out: f.out, Resume: f.resume, Raw: f.raw,
 	}
 	var err error
 	if cfg.From, err = readTime("--from", f.from); err != nil {
@@ -247,8 +249,8 @@ func readParts(values []string) ([]raw.RawPart, error) {
 }
 
 // newCollectCommand is `legion-sim collect`, which reads a recorded window into a raw directory,
-// and `legion-sim collect git-wants`, which prints the commits that window needs and no clone
-// given holds, so an operator fetches them before the collection runs.
+// and `legion-sim collect git-wants`, which prints what that window needs of git and the clones
+// given do not answer, so an operator clones and fetches it before the collection runs.
 func newCollectCommand(stdout io.Writer) *cobra.Command {
 	flags := &collectFlags{}
 	cmd := &cobra.Command{
@@ -275,9 +277,17 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 	flags.bind(cmd)
 	wants := &cobra.Command{
 		Use:   "git-wants",
-		Short: "print the commits the window needs that no clone given holds",
-		Long: "Print one line for each commit the window needs that no clone given with --git-dir holds:\n" +
-			"the repository, the commit, and the pull request whose head it is. It writes nothing and takes no --out.",
+		Short: "print what the window needs of git that the clones given do not answer",
+		Long: "Print one line for each repository, commit and merge the window needs that the clones given with\n" +
+			"--git-dir do not answer:\n" +
+			"  clone <owner>/<repo>            a repository whose pull requests the window names and no clone holds\n" +
+			"  <owner>/<repo> <commit>         a base commit the clone of that repository does not hold\n" +
+			"  <owner>/<repo> <commit> #<n>    the head of the pull request <n>, which that clone does not hold\n" +
+			"  merge <owner>/<repo> <a> <b>    a merge the collection will make in a clone made without file\n" +
+			"                                  contents, whose blobs the fetch before the collection brings in\n" +
+			"The merges are named only for a clone made without file contents, and they rest on the window's own\n" +
+			"reading of the work the record holds, which --raw is read for. It makes no merge, writes nothing\n" +
+			"anywhere, and takes no --out.",
 		Args: noArguments,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if flags.resume {
@@ -293,15 +303,24 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 				return err
 			}
 			for _, want := range wanted {
-				if want.PR > 0 {
+				switch {
+				case want.SHA == "":
+					fmt.Fprintf(stdout, "clone %s\n", want.Repo)
+				case want.With != "":
+					fmt.Fprintf(stdout, "merge %s %s %s\n", want.Repo, want.SHA, want.With)
+				case want.PR > 0:
 					fmt.Fprintf(stdout, "%s %s #%d\n", want.Repo, want.SHA, want.PR)
-					continue
+				default:
+					fmt.Fprintf(stdout, "%s %s\n", want.Repo, want.SHA)
 				}
-				fmt.Fprintf(stdout, "%s %s\n", want.Repo, want.SHA)
 			}
 			return nil
 		},
 	}
+	wants.Flags().StringVar(&flags.raw, "raw", "",
+		"the raw directory of a collection of this window, which git-wants reads and never writes: it takes from "+
+			"it every file that collection wrote whole, so it sends no request for one of them, and the reading of "+
+			"the work it recorded, which names the merges the collection's git phase will make")
 	return holdsCommands(cmd, wants)
 }
 

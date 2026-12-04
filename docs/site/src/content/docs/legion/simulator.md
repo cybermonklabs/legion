@@ -119,7 +119,26 @@ A repository whose owner no flag names is one the collection reads nothing of: i
 ### 3. Clone each repository the window's pull requests live in
 
 The collection reads git from local bare clones, one for each repository, and fetches nothing itself.
-Clone each repository and fetch the heads of its pull requests:
+Which repositories those are comes from the window, not from a list made by hand: ask the tool first.
+It takes the window's own flags, reads Dispatch and GitHub, and writes nothing:
+
+```sh
+sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'read what a recorded window needs of git' collect git-wants \
+  --project '<PROJECT>' --from 2026-11-21T19:26:24Z --to 2026-11-25T06:01:15Z --before 168h --after 5h \
+  --tick-interval 1h --collector "$(git -C '<the legion checkout>' rev-parse HEAD)" \
+  --log logs --git-dir '<owner>/<repo>=git/<owner>__<repo>.git' > wants.txt
+```
+
+It prints one line for each repository, commit and merge the clones given do not answer:
+
+- `clone <owner>/<repo>`: a repository whose pull requests the window names and no `--git-dir` clone holds, so no repository of the window is left out of the clones without a word.
+
+- `<owner>/<repo> <commit>` and `<owner>/<repo> <commit> #<n>`: a base commit, or the head of the pull request `<n>`, that the clone of that repository does not hold.
+
+- `merge <owner>/<repo> <a> <b>`: a merge the collection's git phase will make in a clone made without file contents, whose blobs the fetch below brings in.
+  Such a clone takes `--raw`, below: which merges those are rests on the window's own reading of the work the record holds, and the tool refuses the clone without it.
+
+Clone each repository it names and fetch the heads of its pull requests:
 
 ```sh
 mkdir -p git
@@ -128,19 +147,7 @@ git -C "git/<owner>__<repo>.git" fetch origin '+refs/pull/*/head:refs/pull/*/hea
 ```
 
 `git clone --bare` writes no fetch refspec, so the second command names the refspec itself.
-
-Then ask the tool which commits are still missing.
-It takes the window's own flags, reads Dispatch and GitHub, and writes nothing:
-
-```sh
-sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'read the heads a recorded window needs' collect git-wants \
-  --project '<PROJECT>' --from 2026-11-21T19:26:24Z --to 2026-11-25T06:01:15Z --before 168h --after 5h \
-  --tick-interval 1h --collector "$(git -C '<the legion checkout>' rev-parse HEAD)" \
-  --log logs --git-dir '<owner>/<repo>=git/<owner>__<repo>.git'
-```
-
-It prints one line for each commit the window needs that no clone holds: the repository, the commit, and the pull request whose head it is.
-Fetch each of those pull requests by number, and run the command again until it prints nothing:
+Fetch a commit the tool names on its own by the number of its pull request, and run the tool again until it names none:
 
 ```sh
 git -C "git/<owner>__<repo>.git" fetch origin "+refs/pull/<n>/head:refs/pull/<n>/head"
@@ -149,8 +156,50 @@ git -C "git/<owner>__<repo>.git" fetch origin "+refs/pull/<n>/head:refs/pull/<n>
 A commit no fetch brings in stays an input the window lacks, which the collection counts and names.
 It is no failure of the collection.
 
+A repository too large to clone whole is cloned without its file contents, with the same two commands and the filter on each:
+
+```sh
+git clone --bare --filter=blob:none "https://github.com/<owner>/<repo>.git" "git/<owner>__<repo>.git"
+git -C "git/<owner>__<repo>.git" fetch --filter=blob:none origin '+refs/pull/*/head:refs/pull/*/head'
+```
+
+Such a clone holds every commit and tree of the refs it fetched and no file contents, and it fetches a blob from GitHub as a command reads one.
+The collection reaches no remote, so each of its merges that reads a blob the clone lacks is an input the window lacks of the reason `git-error`, naming the object git could not read.
+Fetch those blobs with the merges the tool names, before the collection reads them: run each merge in the clone with git's fetch on demand allowed, so that git fetches the blobs that merge reads and nothing else.
+Each merge writes its own trees and blobs into an object directory of its own, whose packs — what the fetch brought in — go into the clone, and the rest is thrown away:
+
+```sh
+awk '$1 == "merge" { print $2, $3, $4 }' wants.txt | while read -r repo one two; do
+  dir="git/$(printf '%s' "$repo" | sed 's|/|__|').git"
+  objects=$(mktemp -d "$TMPDIR/sim-fetch.XXXXXX")
+  GIT_OBJECT_DIRECTORY="$objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$PWD/$dir/objects" \
+    git -C "$dir" merge-tree --write-tree --no-messages --name-only -z "$one" "$two" >/dev/null
+  for pack in "$objects"/pack/*; do
+    if [ -e "$pack" ]; then mv "$pack" "$dir/objects/pack/"; fi
+  done
+  rm -rf "$objects"
+done
+```
+
+`git merge-tree` ends with status 1 for a merge that conflicts, which is a verdict and no failure of the fetch.
+Both steps only read from GitHub: a clone, a fetch of refs and a fetch of blobs, and no write of any kind.
+The tool names the merges the collection will make, which the fetch does not change: it names the same merges after the fetch, and the loop run again over them reads the clone alone and brings nothing in.
+
+The merges the tool names rest on the window's own reading of the work the record holds, so it names them for a window whose reads of Dispatch and GitHub are done, with `--raw <the raw directory>` of that collection, which it reads and never writes:
+
+```sh
+sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'read what a recorded window needs of git' collect git-wants \
+  --project '<PROJECT>' --from 2026-11-21T19:26:24Z --to 2026-11-25T06:01:15Z --before 168h --after 5h \
+  --tick-interval 1h --collector "$(git -C '<the legion checkout>' rev-parse HEAD)" \
+  --log logs --git-dir '<owner>/<repo>=git/<owner>__<repo>.git' --raw raw/w1 > wants.txt
+```
+
+It then sends no request for a file that directory holds whole, and the merges it names are the ones the collection that carries that directory on will make: a repository whose git file that collection takes as it stands is a repository it names no merge of.
+It is held to that collection's own configuration, as a resume is, so give it the flags of that collection with the new clone added: a `--git-dir` the directory was collected with and this run is given none of refuses it, and so does a window of another span.
+It may be run while that collection still runs: it reads that directory and leaves every file of it, the ones a collection is part way through writing included.
+So a repository cloned without file contents is collected in two passes: the first writes the raw directory and leaves each of its merges an input the window lacks of the reason `git-error`, and a `--resume` after the fetch reads every one of them again.
+
 The collections of several windows may read one clone at the same time, and a collection writes nothing of its own into it that outlasts it: each merge makes a directory of its own under `sim-merge-objects` in the clone's git directory, writes its merged trees and blobs there, and removes that directory as it ends, with `sim-merge-objects` itself when no merge beside it holds one.
-A blobless clone (`git clone --bare --filter=blob:none`) spares the fetch most of its bytes, and a merge that needs a blob it lacks is an input the window lacks of the reason `git-error`, naming the object git could not read: the collection fetches nothing, so no merge brings the blob in.
 
 ### 4. Write the provider record
 

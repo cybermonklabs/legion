@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strconv"
@@ -621,6 +622,165 @@ func TestTheOutputCountsEachKindOfConflictDecision(t *testing.T) {
 		t.Errorf("the run drew its conflicts from %q; want %q", given.Conflicts.Model, ModelGiven)
 	}
 }
+
+// A read git could not answer falls to the model whatever rule, seed or slowdown a run takes,
+// and the window records the input it lacks for it. A run's output names each of those reads
+// — the pull request, the head, the base it would have been merged with or the other pull
+// request with its own head, and what the window records of the input it lacks — so a reader
+// of a forecast sees which decisions rest on no verdict of git's, and why. They stay counted
+// under the model that decided them.
+func TestTheOutputNamesEachReadGitCouldNotAnswer(t *testing.T) {
+	t.Parallel()
+	noClone := "no clone of " + conflictRepo + " was given, so git read nothing of it"
+	noCommit := "the clone does not hold the commit, and a collection asks the remote for nothing"
+	tooMany := "the repository holds more pairs than a collection merges"
+	// A read of a merge state of a head no clone held: the collection records the input it
+	// lacks under that pull request and that head.
+	readWindow := func(t *testing.T) window.Window {
+		t.Helper()
+		return withPulls(
+			conflictWindow(t, 1,
+				ahead(t, "11:00", true),
+				reads(merger(t, "ACME-1"), stateRead(t, "11:10", firstPull, "h1", "c1", true))),
+			pull(firstPull, "ACME-1", []window.PRHead{{SHA: "h1", At: at(t, "09:30"), PathSet: -1}}),
+		)
+	}
+	// Two pull requests of one queue whose heads the window holds no merge of: the rule asks
+	// whether the merge of the one would add a conflict to the other, and the model answers.
+	pairWindow := func(t *testing.T) window.Window {
+		t.Helper()
+		return withPulls(
+			conflictWindow(t, 2, merger(t, "ACME-1"), merger(t, "ACME-2")),
+			pull(firstPull, "ACME-1", []window.PRHead{readHead(t, "h1")},
+				window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "13:00"), Merged: true, ExitCause: "merged"}),
+			pull(secondPull, "ACME-2", []window.PRHead{readHead(t, "h2")},
+				window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "12:00"), Merged: true, ExitCause: "merged"}),
+		)
+	}
+	for _, row := range []struct {
+		name    string
+		build   func(*testing.T) window.Window
+		lacking []window.UnreadableInput
+		merge   string
+		cap     string
+		want    []UnansweredRead
+	}{
+		{
+			name:  "a head no clone held",
+			build: readWindow,
+			lacking: []window.UnreadableInput{{
+				Kind: "git", Subject: fmt.Sprintf("%s#%d@h1", conflictRepo, firstPull),
+				Reason: "head-unreachable", Detail: noClone,
+			}},
+			merge: "recorded", cap: "test-cap+cap=1",
+			want: []UnansweredRead{{
+				Repo: conflictRepo, PullRequest: firstPull, Head: "h1", Base: "c2",
+				Reason: "missing", Lacks: "head-unreachable", Detail: noClone,
+			}},
+		},
+		{
+			// A base commit belongs to no one pull request, so the collection records it
+			// under the repository itself, and the read that wanted it carries that.
+			name:  "a base commit the clone does not hold",
+			build: readWindow,
+			lacking: []window.UnreadableInput{{
+				Kind: "git", Subject: conflictRepo, Reason: "base-unreachable", Detail: noCommit,
+			}},
+			merge: "recorded", cap: "test-cap+cap=1",
+			want: []UnansweredRead{{
+				Repo: conflictRepo, PullRequest: firstPull, Head: "h1", Base: "c2",
+				Reason: "missing", Lacks: "base-unreachable", Detail: noCommit,
+			}},
+		},
+		{
+			name:  "a pair of heads past the bound the collection merges",
+			build: pairWindow,
+			lacking: []window.UnreadableInput{{
+				Kind:    "git-pair",
+				Subject: fmt.Sprintf("%s#%d+#%d", conflictRepo, firstPull, secondPull),
+				Reason:  "pair-bound", Detail: tooMany,
+			}},
+			merge: "test-conflict-queue", cap: "test-cap+cap=2",
+			want: []UnansweredRead{{
+				Repo: conflictRepo, PullRequest: secondPull, With: firstPull, Head: "h2", OtherHead: "h1",
+				Reason: "missing", Lacks: "pair-bound", Detail: tooMany,
+			}},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := row.build(t)
+			w.Unreadable = row.lacking
+			got := runFixture(t, w, Options{
+				Admission: row.cap, Merge: row.merge, Priority: "test-arrival", Seed: 1,
+			})
+			if !reflect.DeepEqual(got.Conflicts.Unanswered, row.want) {
+				t.Errorf("the run named the reads git could not answer\n  %+v\nwant\n  %+v",
+					got.Conflicts.Unanswered, row.want)
+			}
+			if counted := got.Conflicts.Counts[FromModel]; counted != 1 {
+				t.Errorf("the model decided %d conflicts; want the one read git could not answer counted under it",
+					counted)
+			}
+		})
+	}
+}
+
+// A forecast draws every outcome from the models (R5), so every conflict of it is the model's.
+// The reads it names as ones git could not answer are the window's own wants all the same: a
+// question the window holds git's merge of is named nowhere, although the model decided it, so
+// a reader weighs the model's share of the conflicts by the merges the window really lacks.
+func TestAForecastNamesNoQuestionTheWindowHoldsTheMergeOf(t *testing.T) {
+	t.Parallel()
+	w := withPulls(
+		conflictWindow(t, 2, merger(t, "ACME-1"), merger(t, "ACME-2")),
+		pull(firstPull, "ACME-1", []window.PRHead{readHead(t, "h1")},
+			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "13:00"), Merged: true, ExitCause: "merged"}),
+		pull(secondPull, "ACME-2", []window.PRHead{readHead(t, "h2")},
+			window.QueueStay{Entered: at(t, "11:10"), Exited: at(t, "12:00"), Merged: true, ExitCause: "merged"}),
+	)
+	w.Repositories[conflictRepo].HeadSHAs = []string{"h1", "h2"}
+	w.Repositories[conflictRepo].PairVerdicts = []window.PairVerdict{
+		{PR1: secondPull, Head1: 1, PR2: firstPull, Head2: 0, Conflict: true, PathCount: 1},
+	}
+	got := runFixture(t, w, Options{
+		Admission: "test-cap+cap=2", Merge: "test-conflict-queue", Priority: "test-arrival",
+		Seed: 1, Lengths: drawnLengths{},
+	})
+	if counted := got.Conflicts.Counts[FromModel]; counted == 0 {
+		t.Fatal("the model decided no conflict of this forecast, so it proves nothing of what the window lacks")
+	}
+	if len(got.Conflicts.Unanswered) > 0 {
+		t.Errorf("the forecast named the reads git could not answer %+v; the window holds git's merge of each of them",
+			got.Conflicts.Unanswered)
+	}
+}
+
+// drawnLengths is the models of a forecast as a run reads them (R5): every length and every
+// outcome of the work comes from it and none from the window, which is what sets a forecast's
+// run apart from a run that keeps the record's own. One fixed answer each is enough: these
+// tests read what the run says of git's merges, not the work the models give it.
+type drawnLengths struct{}
+
+func (drawnLengths) Segment(phase.Phase, *rand.Rand) time.Duration { return 30 * time.Minute }
+
+func (drawnLengths) SendBack(phase.Phase, *rand.Rand) string { return "" }
+
+func (drawnLengths) Stay(string, bool, *rand.Rand) (time.Duration, bool) {
+	return 20 * time.Minute, true
+}
+
+func (drawnLengths) GroupRun(string, *rand.Rand) (time.Duration, bool) {
+	return 10 * time.Minute, false
+}
+
+func (drawnLengths) Removal(string, *rand.Rand) string { return "failed-checks" }
+
+func (drawnLengths) ReEnter(string, *rand.Rand) time.Duration { return 5 * time.Minute }
+
+func (drawnLengths) Answer(*rand.Rand) time.Duration { return time.Hour }
+
+func (drawnLengths) From(Drawn) string { return "the models of the other windows" }
 
 // A run counts the decisions that answered a read its reader built for a window whose log held
 // none apart from those that answered a read the log held (R2): the reader of this window built

@@ -121,6 +121,11 @@ type Config struct {
 	// each repository a clone is given for now; a directory whose marker is another
 	// collection's is refused.
 	Resume bool
+	// Raw is the raw directory of a collection of this window that GitWants reads and never
+	// writes: it takes from it every file that collection wrote whole, so it sends no request
+	// for one of them, and the reading of the work it recorded, which names the heads the git
+	// phase merges (raw.ReadWork). A collection that writes a raw directory takes none.
+	Raw string
 
 	// Wait is how a read a server refused for now waits before it is tried again; nil waits on a
 	// timer. OnGit, where set, is told the command line of each git command before it runs.
@@ -160,12 +165,17 @@ type Collected struct {
 	DispatchReads, GitHubReads int
 }
 
-// Want is a commit a window needs that no clone given holds: the repository, the commit, and the
-// pull request whose head it is (0 for a base commit).
+// Want is what a window needs of git that the clones given do not answer, one line of
+// `legion-sim collect git-wants`: a repository whose pull requests the window names that no
+// clone holds, which holds the repository alone; a commit no clone given holds, with the pull
+// request whose head it is (0 for a base commit); or a merge the git phase will make in a clone
+// made without file contents, which holds both its commits (With), whose blobs a fetch brings
+// into that clone before the collection reads it.
 type Want struct {
 	Repo string
 	SHA  string
 	PR   int
+	With string
 }
 
 // Collect reads the recorded window cfg names and writes it as the raw directory cfg.Out, the
@@ -212,10 +222,18 @@ func Collect(ctx context.Context, cfg Config) (Collected, error) {
 	return c.collected(), nil
 }
 
-// GitWants is each commit the window cfg names that no clone of cfg.GitDirs holds: the heads of
-// its pull requests and the base commits their verdicts rest on. It reads Dispatch, GitHub and
-// the clones as Collect does, writes nothing at all, and takes no cfg.Out: an operator fetches
-// what it prints into the clones, and the collection that follows reaches no remote.
+// GitWants is what the window cfg names that the clones of cfg.GitDirs do not answer: each
+// repository whose pull requests it names that no clone holds, each commit a clone given does
+// not hold, and, for a clone made without file contents, each merge the collection's git phase
+// will make in it, whose blobs the fetch before that collection brings in. It reads Dispatch,
+// GitHub and the clones as Collect does, makes no merge, writes nothing at all and takes no
+// cfg.Out: an operator clones and fetches what it prints, and the collection that follows
+// reaches no remote.
+//
+// The merges rest on the window's own reading of the work the record holds (raw.ReadWork),
+// which the raw directory cfg.Raw is read for; a collection of this window has written that
+// record by the time its git phase begins. That directory is read and never written, and every
+// file of it that is whole is a read this command sends no request for.
 func GitWants(ctx context.Context, cfg Config) ([]Want, error) {
 	cfg.Out = ""
 	c, err := newCollection(cfg)
@@ -224,6 +242,11 @@ func GitWants(ctx context.Context, cfg Config) ([]Want, error) {
 	}
 	if err := c.read(ctx); err != nil {
 		return nil, err
+	}
+	if c.in() != "" {
+		if c.work, err = raw.ReadWork(c.in(), c.manifest()); err != nil {
+			return nil, err
+		}
 	}
 	return c.wanted(ctx)
 }
@@ -274,10 +297,25 @@ type collection struct {
 	verdicts   map[commitPair]mergeVerdict
 	shared     verdictShare
 	collectors []string
-	counts     Collected
-	mu         sync.Mutex
-	files      map[string]string
+	// listing, where set, is the merges the git phase would make, which GitWants names: with it
+	// the phase makes no merge at all and reads each as clean, so it runs on as it will once
+	// the blobs those merges read are fetched (mergePairs).
+	listing *mergeListing
+	counts  Collected
+	mu      sync.Mutex
+	files   map[string]string
 }
+
+// in is the directory this collection reads what a collection of this window left in: its own
+// output directory, which a resume carries on, and the raw directory GitWants is given
+// (Config.Raw), which it reads and never writes.
+func (c *collection) in() string { return cmp.Or(c.out, c.cfg.Raw) }
+
+// resumes says whether this collection takes what the directory it reads holds: a resume of
+// its own output directory, and GitWants of the raw directory it is given. Every file of that
+// directory that is whole is then a read this collection sends no request for, and the records
+// of a git phase in it are the blocks it carries on from.
+func (c *collection) resumes() bool { return c.cfg.Raw != "" || c.cfg.Resume && c.out != "" }
 
 // newCollection is the run of cfg, with its configuration checked and its output directory ready
 // to be written into.
@@ -326,8 +364,9 @@ func (c *collection) read(ctx context.Context) error {
 // check refuses a Config no collection can run: a project that is no Dispatch project key, an
 // empty span, a negative reach or run-out, a memory cap below zero, no log, no Dispatch or
 // GitHub to read, a GitHub token that is empty, no collector, no tick interval, a part that
-// names no rule, a clone named for no repository, and an output directory that holds files
-// already, which only a resume carries on (readEarlier).
+// names no rule, a clone named for no repository, a raw directory to read beside the one the
+// collection writes, and an output directory that holds files already, which only a resume
+// carries on (readEarlier).
 func (cfg Config) check() error {
 	switch {
 	case !projectKey.MatchString(cfg.Project):
@@ -350,6 +389,9 @@ func (cfg Config) check() error {
 		return errors.New("collect: the collector's commit is not known")
 	case cfg.TickInterval <= 0:
 		return errors.New("collect: the tick interval must be above zero")
+	case cfg.Raw != "" && cfg.Out != "":
+		return errors.New("collect: a raw directory to read is no part of a collection that writes one; " +
+			"`collect git-wants` reads one, and a collection carries its own on with --resume")
 	}
 	for _, part := range cfg.Parts {
 		if part.Rule == "" || part.Start.IsZero() {

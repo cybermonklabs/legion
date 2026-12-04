@@ -125,14 +125,16 @@ type Result struct {
 	// Signals each signal's rates, Conflicts the conflicts by phase and Agreement the
 	// classifier's agreement with GitHub's reasons. ReadsLogged and ReadsBuilt are how many
 	// conflict decisions of the forecast's first seed answered a read of a merge state the
-	// daemon's log held and how many answered one the window's reader built (R2).
-	Conflicts   []PhaseConflicts `json:"conflicts"`
-	ReadsLogged int              `json:"readsLogged"`
-	ReadsBuilt  int              `json:"readsBuilt"`
-	Rows        []Row            `json:"rows"`
-	Largest     []Miss           `json:"largest"`
-	Signals     []SignalRate     `json:"signals"`
-	Agreement   Agreement        `json:"agreement"`
+	// daemon's log held and how many answered one the window's reader built (R2), and
+	// Unanswered each read of one the window holds no verdict of git's for.
+	Conflicts   []PhaseConflicts     `json:"conflicts"`
+	ReadsLogged int                  `json:"readsLogged"`
+	ReadsBuilt  int                  `json:"readsBuilt"`
+	Unanswered  []sim.UnansweredRead `json:"unanswered,omitempty"`
+	Rows        []Row                `json:"rows"`
+	Largest     []Miss               `json:"largest"`
+	Signals     []SignalRate         `json:"signals"`
+	Agreement   Agreement            `json:"agreement"`
 	// Distributions is each distribution the forecast drew a length or an outcome from.
 	Distributions []sim.Distribution `json:"distributions,omitempty"`
 }
@@ -182,6 +184,7 @@ func Forecast(opts Options) (Result, error) {
 		Conflicts:     conflictsByPhase(w, forecast),
 		ReadsLogged:   forecast.Conflicts.ReadsLogged,
 		ReadsBuilt:    forecast.Conflicts.ReadsBuilt,
+		Unanswered:    forecast.Conflicts.Unanswered,
 		Distributions: forecast.Distributions,
 	}
 	out.Rows = rowsOf(card, forecast, recorded)

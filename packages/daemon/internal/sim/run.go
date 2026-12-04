@@ -1467,7 +1467,7 @@ func (r *run) result(opts Options) Result {
 		Rules:     map[Kind]string{Admission: opts.Admission, Merge: opts.Merge, Priority: opts.Priority},
 		Seed:      opts.Seed,
 		Issues:    make(map[string]IssueResult, len(r.keys)),
-		Conflicts: r.conflicts.report(),
+		Conflicts: r.conflicts.report(r.w),
 		// The signals the window records nowhere, which gave no reading at any pass.
 		UnrecordedSignals: r.signals.unrecorded,
 		Distributions:     r.distributions(),
