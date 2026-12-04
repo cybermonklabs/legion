@@ -5,8 +5,10 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
+import { capturedAnswer } from "../../__tests__/captured-answers";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { whoami } from "../../__tests__/fake-answers/auth";
+import { seededIssue, seededOpenAsks } from "../../__tests__/fake-answers/dashboard-seed";
 import { issueChecks } from "../../__tests__/fake-answers/issues";
 import { serve, serveError, serveHeld } from "../../__tests__/fake-server";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -17,13 +19,6 @@ import type { Result } from "../../api/paths";
 import { issueQuery, myRepliesKey } from "../../api/queries";
 import type { AskV2, Comment, IssueCoverage, IssueDetails } from "../../api/types";
 import type { WholeList } from "../../api/whole-list";
-import asksOpenBody from "../dashboard/fixtures/asks-open-v2.json";
-import changesBody from "../dashboard/fixtures/changes-v2.json";
-import coverageBody from "../dashboard/fixtures/coverage-v2.json";
-import decisionsBody from "../dashboard/fixtures/decisions-v2.json";
-import handoffsBody from "../dashboard/fixtures/handoffs-v2.json";
-import issueBody from "../dashboard/fixtures/issue-v2.json";
-import myRepliesBody from "../dashboard/fixtures/my-replies-v2.json";
 import { type WaitingItem, waitingItems } from "../dashboard/useWaitingItems";
 import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -61,30 +56,17 @@ interface Store {
 }
 
 /** The captured `/api/v2` reads, as the client answers them: each list read whole, and the
- *  asks' and the comments' reads their rows alone (`api.listIssueAsks`, `api.listComments`). The
- *  captures predate the issue's `due_date` and the asks' `priority_from` and `resolved_priority`,
- *  which the routes' contract now holds, so each takes them as an issue and an ask with no due
- *  date and no priority answer them (`__tests__/fake-answers/issues.ts`). */
+ *  asks' and the comments' reads their rows alone (`api.listIssueAsks`, `api.listComments`). */
 function fixtures(): Store {
-  const unprioritised = <Ask extends object>(ask: Ask) => ({
-    priority_from: null,
-    resolved_priority: null,
-    ...ask,
-  });
-  const asks = (asksOpenBody as unknown as WholeList<"/api/v2/issues/{key}/asks">).items;
-  const issue = issueBody as unknown as IssueDetails;
   return structuredClone({
-    asks: asks.map(unprioritised),
-    changes: (changesBody as unknown as WholeList<"/api/v2/issues/{key}/comments">)
-      .items as unknown as Comment[],
-    coverage: coverageBody as unknown as IssueCoverage,
-    decisions: decisionsBody as unknown as WholeList<"/api/v2/issues/{key}/decisions">,
-    issue: {
-      ...issue,
-      due_date: issue.due_date ?? null,
-      open_asks: (issue.open_asks ?? []).map(unprioritised),
-    },
-    replies: myRepliesBody as unknown as WholeList<"/api/v2/me/threads">,
+    asks: seededOpenAsks().items ?? [],
+    changes: capturedAnswer("dashboard/changes-v2.json").items ?? [],
+    coverage: capturedAnswer("dashboard/coverage-v2.json"),
+    decisions: capturedAnswer(
+      "dashboard/decisions-v2.json"
+    ) as WholeList<"/api/v2/issues/{key}/decisions">,
+    issue: seededIssue() as IssueDetails,
+    replies: capturedAnswer("dashboard/my-replies-v2.json") as WholeList<"/api/v2/me/threads">,
   });
 }
 
@@ -171,10 +153,7 @@ afterEach(() => {
 /** The issue's asks as `GET /api/v2/issues/{key}/asks` answers them: every one on one page, in
  *  the captured page's envelope. */
 function asksPage(store: Store): Result<"/api/v2/issues/{key}/asks", "get"> {
-  return { ...asksOpenBody, items: [...store.asks], total: store.asks.length } as Result<
-    "/api/v2/issues/{key}/asks",
-    "get"
-  >;
+  return seededOpenAsks({ items: [...store.asks], total: store.asks.length });
 }
 
 /** The fake server's answers: each read answers what `store` holds when it is made, each list on
@@ -191,18 +170,19 @@ function answerStore(store: Store): void {
     total: store.decisions.items.length,
   }));
   serve("get", "/api/v2/issues/{key}/comments", () => ({
-    ...(changesBody as unknown as Result<"/api/v2/issues/{key}/comments", "get">),
-    items: store.changes as unknown as Result<"/api/v2/issues/{key}/comments", "get">["items"],
+    ...capturedAnswer("dashboard/changes-v2.json"),
+    items: store.changes,
   }));
   serve("get", "/api/v2/issues/{key}/coverage", () => store.coverage);
   serve("get", "/api/v2/me/threads", () => ({
     ...store.replies,
     total: store.replies.items.length,
   }));
+  const handoffs = capturedAnswer("dashboard/handoffs-v2.json") ?? [];
   serve("get", "/api/v2/issues/{key}/handoffs", {
     ...emptyPage,
-    items: handoffsBody as unknown as Result<"/api/v2/issues/{key}/handoffs", "get">["items"],
-    total: handoffsBody.length,
+    items: handoffs,
+    total: handoffs.length,
   });
   serve("get", "/api/v2/issues/{key}/checks", issueChecks({ issue: KEY }));
   serve("get", "/api/v2/issues/{key}/messages", emptyPage);

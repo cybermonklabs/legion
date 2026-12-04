@@ -4,11 +4,12 @@ import { render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { capturedAnswer } from "../../__tests__/captured-answers";
 import { whoami } from "../../__tests__/fake-answers/auth";
 import { issueChecks, issueCoverage, issueDecisions } from "../../__tests__/fake-answers/issues";
 import { serve, serveError } from "../../__tests__/fake-server";
 import { emptyPage } from "../../__tests__/network";
-import type { MessageThreadPage, MessageThreadV2 } from "../../api/types";
+import type { MessageThreadV2 } from "../../api/types";
 import type { WholeList } from "../../api/whole-list";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
@@ -17,10 +18,6 @@ import { PRESET_NAMES, THREADS_WORDS } from "./page-words";
 import { ProvidersSlot } from "./slots/providers";
 import { StageSlot } from "./slots/stage";
 import { AppProviders } from "./slots/stage-fixtures";
-import ask404Body from "./threads/fixtures/ask-404.json";
-import comment404Body from "./threads/fixtures/comment-404.json";
-import messagesListBody from "./threads/fixtures/messages-list.json";
-import messagesNoneBody from "./threads/fixtures/messages-none.json";
 import { KEY } from "./threads/thread-fixtures";
 import { agentsRead, answerThreads, ISSUE, stubWindow } from "./threads/threads-view-fixture";
 
@@ -36,7 +33,9 @@ import { agentsRead, answerThreads, ISSUE, stubWindow } from "./threads/threads-
 
 /** The issue's conversation as the outline reads it: every root with its replies, the rows of
  *  `GET /api/v2/issues/{key}/messages` (`api.listIssueMessages`). */
-const CONVERSATION_PAGE = messagesListBody as unknown as WholeList<"/api/v2/issues/{key}/messages">;
+const CONVERSATION_PAGE = capturedAnswer(
+  "threads/messages-list.json"
+) as WholeList<"/api/v2/issues/{key}/messages">;
 const CONVERSATION = CONVERSATION_PAGE.items;
 
 function threadOf(test: (thread: MessageThreadV2) => boolean, what: string): MessageThreadV2 {
@@ -131,14 +130,19 @@ function drawMessage(
   }
   serve("get", "/api/v2/issues/{key}/messages", { ...CONVERSATION_PAGE, items: [...conversation] });
   answerThreads();
-  serveError("get", "/api/v2/asks/{id}", 404, ask404Body);
-  serveError("get", "/api/v2/comments/{id}", 404, comment404Body);
+  serveError("get", "/api/v2/asks/{id}", 404, capturedAnswer("threads/ask-404.json"));
+  serveError("get", "/api/v2/comments/{id}", 404, capturedAnswer("threads/comment-404.json"));
   // The whole conversation of a message is `GET /api/v2/messages/{id}`: the root's own members
   // beside its replies.
   serve("get", "/api/v2/messages/{id}", BETWEEN_AGENTS);
-  serve("get", "/api/v2/issues/{key}/message-threads", messagesNoneBody as MessageThreadPage, {
-    when: agentsRead,
-  });
+  serve(
+    "get",
+    "/api/v2/issues/{key}/message-threads",
+    capturedAnswer("threads/messages-none.json"),
+    {
+      when: agentsRead,
+    }
+  );
   const held: Held = {};
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(

@@ -1,7 +1,8 @@
 # Dashboard's captured fixtures
 
 Each file here is an answer a real server gave, saved with the command that read it.
-The unit tables of `features/dashboard/` read these files and never a body written by hand.
+Each test reads a file through its route's schema (`capturedAnswer`, `web/src/__tests__/captured-answers.ts`, whose table names each file's route), and never a body written by hand.
+A capture the head's document has outgrown is replaced by a typed builder that holds the capture's values, and its row in that table names the builder (see "The reads of one Dashboard seed").
 The `-v2` in a name is the version of the route that answered: every read is `/api/v2`, as the web client sends it, and no `/api/v1` capture of these reads is kept.
 
 ## `handoffs-v2.json`
@@ -93,6 +94,11 @@ get /api/v2/issues/ACME-1/coverage > coverage-v2.json
 get /api/v2/issues/ACME-1/checks > results-v2.json
 get '/api/v2/me/threads?issue=ACME-1&state=unread' > my-replies-v2.json
 ```
+
+`issue-v2.json` and `asks-open-v2.json` are no longer kept: they predate the issue's `due_date` and each ask's `resolved_priority` and `priority_from`, which the head's document requires.
+Each is replaced by a typed builder of `web/src/__tests__/fake-answers/dashboard-seed.ts`, `seededIssue` and `seededOpenAsks`, whose default value is the captured body with those members added, each with the value a real server gives for the seeded issue: `null`, since `ACME-1` has no due date and no priority on its parent chain, and an ask's two priority members are its issue's.
+They are not captured again because production cannot serve this selection (the seeded issue `ACME-1` exists only in the harness), and a capture from the end-to-end harness builds the Go server, which the pod's rules send to a builds Job.
+The two `get` lines above are how the builders' values were captured.
 
 `changes-v2.json` is the comments of the decisions document, the read Dashboard finds a Change in, after one Change.
 At 2026-11-30T20:21:13Z that read answered no comment.

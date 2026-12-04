@@ -4,6 +4,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { capturedAnswer } from "../../../__tests__/captured-answers";
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { onFakeClock } from "../../../__tests__/fake-clock";
 import {
@@ -13,12 +14,8 @@ import {
   serveHeld,
   serveRouterRefusal,
 } from "../../../__tests__/fake-server";
-import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "../../../api/types";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
-import asksThreadBody from "./fixtures/asks-thread.json";
-import commentsInBody from "./fixtures/comments-in.json";
-import messagesInBody from "./fixtures/messages-in.json";
 import { KEY } from "./thread-fixtures";
 import { commentThreadsQuery, messageThreadsQuery, threadEventsQuery } from "./thread-reads";
 import {
@@ -35,7 +32,7 @@ import {
  */
 
 /** The newest thread of All's first pages, the reader's comment: a record a page holds. */
-const FIRST = (commentsInBody as unknown as CommentThreadPage).items?.[0]?.id ?? "";
+const FIRST = capturedAnswer("threads/comments-in.json").items?.[0]?.id ?? "";
 
 /** The widths the cases read: a desktop's, past R2's 1024 px, and a phone's, below it. */
 const DESKTOP_WIDTH = 1440;
@@ -159,10 +156,10 @@ describe("load, failure, an older build and empty", () => {
         }
       });
       expect(rows().length, "All drew rows with the asks' page out").toBe(0);
-      await act(async () => asks.release(asksThreadBody as AskThreadPage));
+      await act(async () => asks.release(capturedAnswer("threads/asks-thread.json")));
       await waitFor(() => expect(rows().length, "All drew no row once the asks answered").toBe(20));
     } finally {
-      asks.release(asksThreadBody as AskThreadPage);
+      asks.release(capturedAnswer("threads/asks-thread.json"));
       drawn.done();
       window.restore();
     }
@@ -188,9 +185,14 @@ describe("load, failure, an older build and empty", () => {
         "All drew its empty line with a read failed"
       ).toBeNull();
       const before = messageReads(false).length;
-      serve("get", "/api/v2/issues/{key}/message-threads", messagesInBody as MessageThreadPage, {
-        when: (request) => !agentsRead(request),
-      });
+      serve(
+        "get",
+        "/api/v2/issues/{key}/message-threads",
+        capturedAnswer("threads/messages-in.json"),
+        {
+          when: (request) => !agentsRead(request),
+        }
+      );
       await userEvent.setup().click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
       await waitFor(() => expect(rows().length, "Retry drew no row").toBe(20));
       expect(messageReads(false), "Retry did not read the messages' page once more").toHaveLength(

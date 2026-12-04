@@ -2,7 +2,9 @@
 
 Answers of the real Dispatch server, captured whole for the unit tests of Threads
 (dispatch://INFRA-5704, moved to `/api/v2` by dispatch://INFRA-4771). The unit tests read server
-shapes only from these files. Do not edit a file by hand: capture it again with its command below.
+shapes only from these files, each through its route's schema (`capturedAnswer` of
+`web/src/__tests__/captured-answers.ts`, whose table names each file's route). Do not edit a file
+by hand: capture it again with its command below.
 
 - **Commit**: `fac91489fc2a` (the head of `legion/INFRA-4771`), with the seed
   `seedThreads({ second: true })` of `packages/dispatch/e2e/issue-page-threads.ts` as the working

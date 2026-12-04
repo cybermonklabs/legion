@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 
+import { capturedAnswer } from "../../__tests__/captured-answers";
 import { handoffFields } from "../conversation/conversation-model";
-import capturedBodies from "./fixtures/handoff-bodies.json";
 import { type HandoffRow, handoffRows, jsonText } from "./handoff-rows";
 
 function nestedBody(depth: number): string {
@@ -79,6 +79,7 @@ test("jsonText writes a value nested 65,000 deep", () => {
 });
 
 test("handoffRows gives the rows handoffFields gives for each captured body", () => {
+  const capturedBodies = capturedAnswer("issue-page/handoff-bodies.json");
   expect(capturedBodies.length, "the fixture holds the captured shapes").toBeGreaterThan(5);
   for (const captured of capturedBodies) {
     expect(withoutEntries(handoffRows(captured.body)), `handoff ${captured.id}`).toEqual(

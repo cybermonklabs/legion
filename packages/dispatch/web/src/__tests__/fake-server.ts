@@ -188,9 +188,11 @@ export interface ReceivedRequest {
 }
 
 /** An answer the server holds: a default answer, a builder's default value or a named answer.
- *  `path` is the GitHub path a GitHub proxy answer is read for. */
+ *  `path` is the GitHub path a GitHub proxy answer is read for, and `member` the member of the
+ *  route's schema a member builder's value stands for (`memberPointer` in `contract.ts`). */
 export interface HeldAnswer {
   body: unknown;
+  member?: string;
   method: Method;
   path?: string;
   route: string;
@@ -1050,9 +1052,11 @@ installFakeServer(fakeServer);
 
 /** What a builder makes: its route's answer, from overrides of its default value. It carries its
  *  method, route and status, so `fake-server.test.ts` checks its default value against the
- *  route's contract, and `path`, the GitHub path a GitHub proxy answer is read for. */
+ *  route's contract, `path`, the GitHub path a GitHub proxy answer is read for, and `member`,
+ *  the member of the route's schema a member builder's value is. */
 export interface AnswerBuilder<M extends Method, P extends string, T> {
   (overrides?: Partial<T>): T;
+  readonly member?: string;
   readonly method: M;
   readonly path?: string;
   readonly route: P;
@@ -1070,6 +1074,21 @@ export function answerBuilder<M extends Method, P extends ServedRoute<M>>(
   const build = (overrides?: Partial<AnswerOf<M, P>>) =>
     ({ ...members, ...overrides }) as AnswerOf<M, P>;
   return Object.assign(build, { method, route, status: defaultStatus(method, route) });
+}
+
+/** A builder of one member of `route`'s success answer, whose default value is `defaults`:
+ *  `member` is the schema keywords that lead to it (`memberPointer` in `contract.ts`), as
+ *  `properties/items/items/properties/steps/items` leads to one run of a page of step tasks. Its
+ *  type is the one `defaults` is declared with, which no generated type of a member gives, so
+ *  `fake-server.test.ts` holds its default value to that member's schema. */
+export function memberAnswerBuilder<M extends Method, P extends PathsOf<M>, T extends object>(
+  method: M,
+  route: P,
+  member: string,
+  defaults: T
+): AnswerBuilder<M, P, T> {
+  const build = (overrides?: Partial<T>): T => ({ ...defaults, ...overrides });
+  return Object.assign(build, { member, method, route, status: defaultStatus(method, route) });
 }
 
 /** A builder of the GitHub proxy's answer to a read of `path`, whose default value is
@@ -1131,5 +1150,6 @@ function heldOf(value: object, body: () => unknown): HeldAnswer | undefined {
     return undefined;
   }
   const path = "path" in value && typeof value.path === "string" ? value.path : undefined;
-  return { body: body(), method, path, route, status };
+  const member = "member" in value && typeof value.member === "string" ? value.member : undefined;
+  return { body: body(), member, method, path, route, status };
 }

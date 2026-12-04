@@ -3,6 +3,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
+import { capturedAnswer } from "../../../__tests__/captured-answers";
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import {
   failTransport,
@@ -37,17 +38,6 @@ import {
   EMPTY_STATE_LINES,
   THREADS_WORDS,
 } from "../page-words";
-import ask404Body from "./fixtures/ask-404.json";
-import asksThreadBody from "./fixtures/asks-thread.json";
-import comment404Body from "./fixtures/comment-404.json";
-import commentReplyToBody from "./fixtures/comment-reply-to.json";
-import commentsInBody from "./fixtures/comments-in.json";
-import commentsInBeforeBody from "./fixtures/comments-in-before.json";
-import eventsBody from "./fixtures/events.json";
-import messagesInBody from "./fixtures/messages-in.json";
-import messagesNoneBody from "./fixtures/messages-none.json";
-import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
-import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { KEY } from "./thread-fixtures";
 import {
   agentsRead,
@@ -75,17 +65,17 @@ import {
 /** The reader the fixtures were read for. */
 const READER = "alice";
 
-const ASKS = asksThreadBody as unknown as AskThreadPage;
-const COMMENTS = commentsInBody as unknown as CommentThreadPage;
-const COMMENTS_NEXT = commentsInBeforeBody as unknown as CommentThreadPage;
-const MESSAGES = messagesInBody as unknown as MessageThreadPage;
-const AGENTS_PAGE = messagesNoneBody as unknown as MessageThreadPage;
+const ASKS = capturedAnswer("threads/asks-thread.json") as AskThreadPage;
+const COMMENTS: CommentThreadPage = capturedAnswer("threads/comments-in.json");
+const COMMENTS_NEXT: CommentThreadPage = capturedAnswer("threads/comments-in-before.json");
+const MESSAGES: MessageThreadPage = capturedAnswer("threads/messages-in.json");
+const AGENTS_PAGE: MessageThreadPage = capturedAnswer("threads/messages-none.json");
 /** The server's answer for a route that holds no thread. */
-const NO_THREAD = messagesNoneAuthorBody as unknown as MessageThreadPage;
+const NO_THREAD: MessageThreadPage = capturedAnswer("threads/messages-none-author.json");
 /** The issue's events as `GET /api/v2/issues/{key}/events` answers them, a page, newest first. */
-const EVENTS_PAGE = eventsBody as unknown as EventsPage;
+const EVENTS_PAGE = capturedAnswer("threads/events.json") as EventsPage;
 const EVENTS = EVENTS_PAGE.items ?? [];
-const REPLIES = repliesUnreadBody as unknown as MyThreadsV2;
+const REPLIES: MyThreadsV2 = capturedAnswer("threads/replies-unread.json");
 
 /** The comment thread of All's first comment page whose root's id begins with `prefix`, as the
  *  fixtures' README and `thread-merge.test.ts` name them. */
@@ -295,7 +285,7 @@ function answerServer(start: Partial<Server>): Server {
     messages: MESSAGES,
     messagesHeld: undefined,
     replies: REPLIES,
-    threads: new Map([[POST.id, { body: commentReplyToBody }]]),
+    threads: new Map([[POST.id, { body: capturedAnswer("threads/comment-reply-to.json") }]]),
     ...start,
   };
   answerThreads();
@@ -629,8 +619,8 @@ describe("live updates (R14)", () => {
     // R12's lookups of the address: the ask and the comment route answer their 404, and the
     // message route fails each time it is read, with the 503 the router answers while its
     // database is out of reach.
-    serveError("get", "/api/v2/asks/{id}", 404, ask404Body);
-    serveError("get", "/api/v2/comments/{id}", 404, comment404Body, {
+    serveError("get", "/api/v2/asks/{id}", 404, capturedAnswer("threads/ask-404.json"));
+    serveError("get", "/api/v2/comments/{id}", 404, capturedAnswer("threads/comment-404.json"), {
       when: ({ params }) => params.id === AGENTS,
     });
     serveRouterRefusal("get", `/api/v2/messages/${AGENTS}`, "DATABASE_UNAVAILABLE");

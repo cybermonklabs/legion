@@ -5,6 +5,7 @@ They were first captured on 2026-11-26, on `/api/v1`; this capture replaces that
 Every text is replaced by neutral words, every issue key by `ACME-<n>`, and every id, session, agent, host and path by a neutral one.
 Each shape is kept as captured: the keys and their order, the nesting, lists of strings, empty lists, lists of objects, and keys that hold spaces (each such key is now `Topic <n> of the round`).
 A list is cut to its first three items; a time, a version and a number are as captured.
+Each test reads a file through its route's schema (`capturedAnswer`, `web/src/__tests__/captured-answers.ts`), and a capture the head's document has outgrown is replaced by a typed builder that holds its values, as `step-with-report.json` below is.
 
 Every read below sends one header, built from the deployment's own credential, which only reads:
 
@@ -39,3 +40,7 @@ The capture, from the route the client reads (`api.listSteps`), a page of tasks:
 ```
 curl -fsS -H @<(auth) "$DISPATCH_URL/api/v2/issues/<KEY>/step-tasks?limit=200" | jq '.items[0].steps[0]'
 ```
+
+`step-with-report.json` is no longer kept: it predates `start_commit`, `end_commit` and `fix_check`, which the head's document requires of every run.
+It is replaced by `reportedStepRun` of `web/src/__tests__/fake-answers/steps.ts`, a typed builder of one run of `GET /api/v2/issues/{key}/step-tasks`, whose default value is the captured run with those three members added, each `null`, as a server answers a run that recorded no commit and fixed no check.
+It is not captured again because production serves no `ACME-1` (the name is this file's rewrite of a deployment's issue, and the seeded issue `ACME-1` exists only in the harness), and a capture from the end-to-end harness builds the Go server, which the pod's rules send to a builds Job.

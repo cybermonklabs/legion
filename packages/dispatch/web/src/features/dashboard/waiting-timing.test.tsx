@@ -5,6 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { capturedAnswer } from "../../__tests__/captured-answers";
+import { seededIssue, seededOpenAsks } from "../../__tests__/fake-answers/dashboard-seed";
 import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { myRepliesKey } from "../../api/queries";
@@ -21,12 +23,6 @@ import { NoTooltips } from "../issue-page/NoTooltips";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PublishedReferenceNames } from "../refs/reference-names";
-import asksOpenBody from "./fixtures/asks-open-v2.json";
-import changesBody from "./fixtures/changes-v2.json";
-import coverageBody from "./fixtures/coverage-v2.json";
-import decisionsBody from "./fixtures/decisions-v2.json";
-import issueBody from "./fixtures/issue-v2.json";
-import myRepliesBody from "./fixtures/my-replies-v2.json";
 import { PhaseTrack } from "./PhaseTrack";
 import { useDashboardNames } from "./useDashboardNames";
 import { useWaitingItems, waitingItems } from "./useWaitingItems";
@@ -58,13 +54,14 @@ interface Store {
  *  asks' and the comments' reads their rows alone (`api.listIssueAsks`, `api.listComments`). */
 function fixtures(): Store {
   return structuredClone({
-    asks: (asksOpenBody as unknown as WholeList<"/api/v2/issues/{key}/asks">).items,
-    changes: (changesBody as unknown as WholeList<"/api/v2/issues/{key}/comments">)
-      .items as unknown as Comment[],
-    coverage: coverageBody as unknown as IssueCoverage,
-    decisions: decisionsBody as unknown as WholeList<"/api/v2/issues/{key}/decisions">,
-    issue: issueBody as unknown as IssueDetails,
-    replies: myRepliesBody as unknown as WholeList<"/api/v2/me/threads">,
+    asks: seededOpenAsks().items ?? [],
+    changes: capturedAnswer("dashboard/changes-v2.json").items ?? [],
+    coverage: capturedAnswer("dashboard/coverage-v2.json"),
+    decisions: capturedAnswer(
+      "dashboard/decisions-v2.json"
+    ) as WholeList<"/api/v2/issues/{key}/decisions">,
+    issue: seededIssue() as IssueDetails,
+    replies: capturedAnswer("dashboard/my-replies-v2.json") as WholeList<"/api/v2/me/threads">,
   });
 }
 

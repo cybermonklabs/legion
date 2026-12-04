@@ -21,7 +21,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
+import { capturedAnswer } from "../../../__tests__/captured-answers";
 import {
   BODY,
   endAsAReload,
@@ -30,18 +30,14 @@ import {
 } from "../../../__tests__/draft-matrix-fixture";
 import { plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
-import type { CommentThreadPage, MessageThreadPage, MessageWithTrees } from "../../../api/types";
+import type { MessageThreadPage } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
-import asksThreadBody from "./fixtures/asks-thread.json";
-import commentsInBody from "./fixtures/comments-in.json";
-import messageCreatedBody from "./fixtures/message-created.json";
-import messagesInBody from "./fixtures/messages-in.json";
 import { KEY } from "./thread-fixtures";
 import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-view-fixture";
 
 const HOST = "Threads record";
-const COMMENTS = (commentsInBody as unknown as CommentThreadPage).items ?? [];
+const COMMENTS = capturedAnswer("threads/comments-in.json").items ?? [];
 
 /** The reader's remark and the reader's comment on the spec's text: two records whose roots
  *  are the reader's own, each with replies. */
@@ -51,7 +47,9 @@ const REMARK_ID = REMARK?.id ?? "";
 const TEXT_ID = TEXT?.id ?? "";
 const REPLY_ID = REMARK?.replies?.[0]?.id ?? "";
 /** The settled question with replies. */
-const SETTLED = asksThreadBody.items.find((row) => row.question.startsWith("Does the list keep"));
+const SETTLED = (capturedAnswer("threads/asks-thread.json").items ?? []).find((row) =>
+  row.question.startsWith("Does the list keep")
+);
 const SETTLED_ID = SETTLED?.id ?? "";
 const SETTLED_REPLY_ID = SETTLED?.thread?.replies?.[0]?.id ?? "";
 
@@ -226,10 +224,10 @@ test(`${HOST} · New thread opens, then the record again · typed`, async () => 
 
 test(`${HOST} · the thread New thread sent, then a page holds it · typed`, async () => {
   const window = stubWindow(1440);
-  const created = messageCreatedBody as unknown as MessageWithTrees;
-  const page = messagesInBody as unknown as MessageThreadPage;
+  const created = capturedAnswer("threads/message-created.json");
+  const page: MessageThreadPage = capturedAnswer("threads/messages-in.json");
   // The 201 answer carries `advice`, which a thread row of the messages' page does not.
-  const { advice: _advice, ...createdRow } = messageCreatedBody;
+  const { advice: _advice, ...createdRow } = created;
   // Once the case says the page holds the new thread, the messages' first page answers it first,
   // as the server orders a page by last activity.
   let held = false;
@@ -240,7 +238,7 @@ test(`${HOST} · the thread New thread sent, then a page holds it · typed`, asy
             ...page,
             items: [
               {
-                ...(createdRow as unknown as MessageWithTrees),
+                ...createdRow,
                 last_activity_at: created.created_at,
                 replies: [],
                 with_person: true,

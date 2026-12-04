@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
+import { capturedAnswer } from "../../../__tests__/captured-answers";
 import { agentsPage } from "../../../__tests__/fake-answers/agents";
 import { received, serve, serveError, serveHeld } from "../../../__tests__/fake-server";
 import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixture";
@@ -10,7 +11,6 @@ import type { Agent, CollaboratorV2, MessageWithTrees } from "../../../api/types
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { relativeTimeLabel } from "../../refs/relative-time";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
-import messageCreatedBody from "./fixtures/message-created.json";
 import { KEY } from "./thread-fixtures";
 import {
   answerThreads,
@@ -53,7 +53,7 @@ const REVIEWER: CollaboratorV2 = {
 };
 
 /** Dispatch's `201` to New thread's send. */
-const CREATED = messageCreatedBody as unknown as MessageWithTrees;
+const CREATED: MessageWithTrees = capturedAnswer("threads/message-created.json");
 
 /** What Dispatch refuses New thread's send with, and the words the panel shows of it. */
 const REFUSED = "Dispatch refused the message";

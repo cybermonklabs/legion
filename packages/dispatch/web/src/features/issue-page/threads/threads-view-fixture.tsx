@@ -13,18 +13,13 @@ import { act, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
+import { capturedAnswer } from "../../../__tests__/captured-answers";
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { whoami } from "../../../__tests__/fake-answers/auth";
 import { type ReceivedRequest, received, serve, serveError } from "../../../__tests__/fake-server";
 import { issueCollaborators } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
-import type { Result } from "../../../api/paths";
-import type {
-  AskThreadPage,
-  CommentThreadPage,
-  MessageThreadPage,
-  MyThreadsV2,
-} from "../../../api/types";
+import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "../../../api/types";
 import { parseIssuePath } from "../../refs/page-routes";
 import type { PublishedReferences } from "../../refs/reference-names";
 import { useKeymapScope } from "../../shell/keymap";
@@ -32,22 +27,24 @@ import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import { NoTooltips } from "../NoTooltips";
 import { Publisher } from "../projection-fixture";
 import { AppProviders } from "../slots/stage-fixtures";
-import asksThreadBody from "./fixtures/asks-thread.json";
-import comment404Body from "./fixtures/comment-404.json";
-import commentsInBody from "./fixtures/comments-in.json";
-import commentsInBeforeBody from "./fixtures/comments-in-before.json";
-import eventsBody from "./fixtures/events.json";
-import meStateBody from "./fixtures/me-state.json";
-import messagesInBody from "./fixtures/messages-in.json";
-import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
-import repliesLimitBody from "./fixtures/replies-limit-200.json";
-import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { ThreadsView } from "./ThreadsView";
 import { KEY, PROJECT } from "./thread-fixtures";
 
 /** The seeded issue the fixtures were read from (`thread-fixtures.ts`), as the page's issue read
  *  answers it. */
 export const ISSUE = { ...issueDetails(), key: KEY, project: PROJECT };
+
+/** The server's captured answers to the reads Threads sends, each read once. */
+const COMMENTS_PAGE = capturedAnswer("threads/comments-in.json");
+const COMMENTS_NEXT_PAGE = capturedAnswer("threads/comments-in-before.json");
+const MESSAGES_PAGE = capturedAnswer("threads/messages-in.json");
+const NO_THREAD_PAGE = capturedAnswer("threads/messages-none-author.json");
+const ASKS_PAGE = capturedAnswer("threads/asks-thread.json");
+const EVENTS_PAGE = capturedAnswer("threads/events.json");
+const UNREAD = capturedAnswer("threads/replies-unread.json");
+const UNREAD_LIMITED = capturedAnswer("threads/replies-limit-200.json");
+const MARKS = capturedAnswer("threads/me-state.json");
+const NO_COMMENT = capturedAnswer("threads/comment-404.json");
 
 /** The address of Threads, and of the record `id`. */
 export function threadsAt(id?: string): string {
@@ -83,34 +80,28 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
   // contracts as it sends them.
   serve("get", "/api/v2/issues/{key}/comment-threads", ({ query }) =>
     query.before === undefined
-      ? ((pages.comments?.() ?? commentsInBody) as CommentThreadPage)
-      : (commentsInBeforeBody as CommentThreadPage)
+      ? ((pages.comments?.() ?? COMMENTS_PAGE) as CommentThreadPage)
+      : COMMENTS_NEXT_PAGE
   );
   serve("get", "/api/v2/issues/{key}/message-threads", (request) =>
     agentsRead(request)
-      ? (messagesNoneAuthorBody as MessageThreadPage)
-      : ((pages.messages?.() ?? messagesInBody) as MessageThreadPage)
+      ? NO_THREAD_PAGE
+      : ((pages.messages?.() ?? MESSAGES_PAGE) as MessageThreadPage)
   );
   serve(
     "get",
     "/api/v2/issues/{key}/ask-threads",
-    () => (pages.asks?.() ?? asksThreadBody) as AskThreadPage
+    () => (pages.asks?.() ?? ASKS_PAGE) as AskThreadPage
   );
-  serve(
-    "get",
-    "/api/v2/issues/{key}/events",
-    eventsBody as unknown as Result<"/api/v2/issues/{key}/events", "get">
-  );
+  serve("get", "/api/v2/issues/{key}/events", EVENTS_PAGE);
   serve("get", "/api/v2/me/threads", ({ query }) =>
-    query.limit === undefined
-      ? (repliesUnreadBody as unknown as MyThreadsV2)
-      : (repliesLimitBody as unknown as MyThreadsV2)
+    query.limit === undefined ? UNREAD : UNREAD_LIMITED
   );
-  serve("get", "/api/v2/me/marks", meStateBody as Result<"/api/v2/me/marks", "get">);
+  serve("get", "/api/v2/me/marks", MARKS);
   // An edit reads its comment's blocks as it opens (`include=blocks`). A server that holds no
   // blocks refuses the read, and the edit then carries no block ids (`MentionComposer`); every
   // other read of a comment goes on to the answer a case serves for it.
-  serveError("get", "/api/v2/comments/{id}", 404, comment404Body, {
+  serveError("get", "/api/v2/comments/{id}", 404, NO_COMMENT, {
     when: ({ query }) =>
       [query.include ?? []]
         .flat()

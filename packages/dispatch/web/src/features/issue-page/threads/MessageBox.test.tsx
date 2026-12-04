@@ -3,16 +3,15 @@ import type { QueryClient } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
+import { capturedAnswer } from "../../../__tests__/captured-answers";
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import { plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
-import type { Message, MessageThreadPage } from "../../../api/types";
+import type { Message } from "../../../api/types";
 import { agentsQuery } from "../../refs/agent-registry";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { CONTROL_LABELS } from "../page-words";
-import messageCreatedBody from "./fixtures/message-created.json";
-import messagesInBody from "./fixtures/messages-in.json";
 import { KEY } from "./thread-fixtures";
 import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-view-fixture";
 
@@ -27,7 +26,7 @@ import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-vie
  * picker's test draws it (`__tests__/search-fixture.ts`).
  */
 
-const MESSAGES = (messagesInBody as unknown as MessageThreadPage).items ?? [];
+const MESSAGES = capturedAnswer("threads/messages-in.json").items ?? [];
 
 /** The root of the message thread of All's first page whose words begin with `words`. */
 function messageRoot(words: string) {
@@ -40,7 +39,7 @@ function messageRoot(words: string) {
 const ROOT = messageRoot("Can the list show");
 
 /** Dispatch's `201` to a box's send. */
-const CREATED = messageCreatedBody as unknown as Message;
+const CREATED: Message = capturedAnswer("threads/message-created.json");
 
 const WORDS = "Under the root.";
 

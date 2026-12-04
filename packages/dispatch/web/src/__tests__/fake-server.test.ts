@@ -14,11 +14,21 @@ import {
   RequestTimeoutError,
   UnreadableAnswerError,
 } from "../api/client";
+import {
+  capturedAnswer,
+  capturedAnswerRows,
+  capturedDirectories,
+  capturedPath,
+  capturedProblems,
+  checkedCapture,
+  readCapturedFile,
+} from "./captured-answers";
 import { checkAnswer, documentHolds, GITHUB_PROXY_ROUTE, problemLine } from "./contract";
 import { artifact, uploadedArtifact } from "./fake-answers/artifacts";
 import { whoami } from "./fake-answers/auth";
 import { pullRequest } from "./fake-answers/github";
 import { createdIssue, issue, patchedIssue } from "./fake-answers/issues";
+import { reportedStepRun } from "./fake-answers/steps";
 import { apiV1Ended } from "./fake-answers/v1-issues";
 import { onFakeClock, settle } from "./fake-clock";
 import {
@@ -163,6 +173,77 @@ test("the routes no document holds are a list that only shrinks", async () => {
   ]);
 });
 
+/** The name in the captured answers' table of each JSON file under `path`, at any depth: the
+ *  directory's name, then the file's path there. */
+function jsonFilesUnder(directory: string, path: string): string[] {
+  return readdirSync(new URL(`../${path}`, import.meta.url), { recursive: true })
+    .map(String)
+    .filter((name) => name.endsWith(".json"))
+    .map((name) => `${directory}/${name}`)
+    .sort();
+}
+
+test("every captured answer under web/src is read through its route's schema", async () => {
+  const rows = Object.entries(capturedAnswerRows);
+  const directories = Object.entries(capturedDirectories);
+  const builders = new Map(
+    (await fakeAnswerExports()).answers.map(({ answer, where }) => [where, answer])
+  );
+  const failures = rows
+    .filter(([file]) => !directories.some(([directory]) => file.startsWith(`${directory}/`)))
+    .map(([file]) => `${file}: its row names no directory of captured answers`);
+  const total = { files: 0, read: 0, replaced: 0 };
+  const lines: string[] = [];
+  const empty: string[] = [];
+  for (const [directory, path] of directories) {
+    const files = jsonFilesUnder(directory, path);
+    const counts = { files: files.length, read: 0, replaced: 0 };
+    for (const file of files) {
+      if (capturedAnswerRows[file] === undefined) {
+        failures.push(`${capturedPath(file)}: no row of captured-answers.ts names it`);
+      }
+    }
+    for (const [file, row] of rows.filter(([file]) => file.startsWith(`${directory}/`))) {
+      const where = capturedPath(file);
+      if ("builder" in row) {
+        // The builder's default value is read through its route's schema in place of the file.
+        counts.replaced += 1;
+        if (files.includes(file)) failures.push(`${where}: a builder replaced it, yet it is there`);
+        const held = builders.get(row.builder);
+        if (held === undefined) {
+          failures.push(
+            `${where}: its row names ${row.builder}, which fake-answers/ does not hold`
+          );
+        } else {
+          const found = checkHeldAnswer(held).problems;
+          failures.push(...found.map((problem) => `${where}'s builder: ${problemLine(problem)}`));
+        }
+      } else if (!files.includes(file)) {
+        failures.push(`${where}: its row names a file that is gone`);
+      } else {
+        const found = capturedProblems(row, readCapturedFile(file));
+        if (found.length === 0) counts.read += 1;
+        failures.push(...found.map((problem) => `${where}: ${problemLine(problem)}`));
+      }
+    }
+    if (counts.files === 0) empty.push(path);
+    total.files += counts.files;
+    total.read += counts.read;
+    total.replaced += counts.replaced;
+    lines.push(
+      `captured answers in ${path}: ${counts.read} read through their routes' schemas, ` +
+        `${counts.replaced} replaced by typed builders, ${counted(counts.files)} JSON files`
+    );
+  }
+  console.log(
+    `captured answers: ${total.read} read through their routes' schemas, ${total.replaced} ` +
+      `replaced by typed builders, ${counted(total.files)} JSON files`
+  );
+  for (const line of lines) console.log(line);
+  expect(failures).toEqual([]);
+  expect(empty, "directories of captured answers that hold no JSON file").toEqual([]);
+});
+
 test("a changed field type fails and names the route and the field", () => {
   const me = defaultAnswers.find(({ method, route }) => method === "get" && route === "/api/v2/me");
   expect(me).toBeDefined();
@@ -171,6 +252,24 @@ test("a changed field type fails and names the route and the field", () => {
   const changed = { ...me, body: { ...(me.body as object), scopes: "person approve p0" } };
   expect(checkAnswer({ ...changed, headers: {} }).map(problemLine)).toEqual([
     "GET /api/v2/me 200 /scopes: must be array,null",
+  ]);
+
+  // A captured answer: a member of its route's answer, read through that member's schema.
+  const planning = "dashboard/legion-issue/planning.json";
+  const captured = capturedAnswer(planning);
+  expect(() => checkedCapture(planning, { ...captured, runs_revision: "0" })).toThrow(
+    `${capturedPath(planning)} is not what its route answers:\n` +
+      "GET /api/v2/issues/{key} 200 /runs_revision: must be integer"
+  );
+
+  // A member builder's default value, read through the member's schema.
+  const run = heldAnswerOf(reportedStepRun);
+  expect(run).toBeDefined();
+  if (run === undefined) return;
+  expect(checkHeldAnswer(run).problems).toEqual([]);
+  const changedRun = { ...run, body: { ...reportedStepRun(), step: "2" } };
+  expect(checkHeldAnswer(changedRun).problems.map(problemLine)).toEqual([
+    "GET /api/v2/issues/{key}/step-tasks 200 /step: must be integer",
   ]);
 });
 

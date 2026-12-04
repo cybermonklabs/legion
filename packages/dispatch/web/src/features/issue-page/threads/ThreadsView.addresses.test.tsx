@@ -3,6 +3,7 @@ import { NO_ROUTE_RETRY_DELAYS_MS } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
+import { capturedAnswer } from "../../../__tests__/captured-answers";
 import { onFakeClock } from "../../../__tests__/fake-clock";
 import {
   received,
@@ -11,22 +12,9 @@ import {
   serveHeld,
   serveRouterRefusal,
 } from "../../../__tests__/fake-server";
-import type {
-  AskThreadPage,
-  CommentThreadPage,
-  MessageReadV2,
-  MessageThreadItemV2,
-  MessageThreadPage,
-} from "../../../api/types";
+import type { MessageReadV2, MessageThreadItemV2 } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, CONTROL_LABELS, DASHBOARD_WORDS, THREADS_WORDS } from "../page-words";
-import ask404Body from "./fixtures/ask-404.json";
-import asksThreadBody from "./fixtures/asks-thread.json";
-import comment404Body from "./fixtures/comment-404.json";
-import commentsInBody from "./fixtures/comments-in.json";
-import message404Body from "./fixtures/message-404.json";
-import messagesInBody from "./fixtures/messages-in.json";
-import messagesNoneBody from "./fixtures/messages-none.json";
 import { KEY } from "./thread-fixtures";
 import {
   agentsRead,
@@ -45,13 +33,16 @@ import {
  */
 
 /** The newest thread of All's first pages, the reader's comment: a record a page holds. */
-const FIRST = (commentsInBody as unknown as CommentThreadPage).items?.[0]?.id ?? "";
+const FIRST = capturedAnswer("threads/comments-in.json").items?.[0]?.id ?? "";
 /** The roots of All's message threads. */
 const MESSAGE_ROOTS = new Set(
-  ((messagesInBody as unknown as MessageThreadPage).items ?? []).map((row) => row.id)
+  (capturedAnswer("threads/messages-in.json").items ?? []).map((row) => row.id)
 );
-/** The thread between agents, Agents' one row, which no page of All holds. */
-const AGENTS_ROW = (messagesNoneBody as unknown as MessageThreadPage).items?.[0];
+/** The ask threads of All's first page. */
+const ASKS_PAGE = capturedAnswer("threads/asks-thread.json");
+/** Agents' page: the thread between agents, its one row, which no page of All holds. */
+const AGENTS_PAGE = capturedAnswer("threads/messages-none.json");
+const AGENTS_ROW = AGENTS_PAGE.items?.[0];
 const AGENTS = AGENTS_ROW?.id ?? "";
 /** An id that names nothing on the server. */
 const NOBODY = "00000000-0000-4000-8000-000000000000";
@@ -90,15 +81,15 @@ function lookupsRead(): { asks: number; comments: number; messages: number } {
  * server's own, the thread between agents. Every other read is Threads' own (`answerThreads`).
  */
 function answerLookups(): void {
-  serveError("get", "/api/v2/asks/{id}", 404, ask404Body);
-  serveError("get", "/api/v2/comments/{id}", 404, comment404Body);
-  serveError("get", "/api/v2/messages/{id}", 404, message404Body);
+  serveError("get", "/api/v2/asks/{id}", 404, capturedAnswer("threads/ask-404.json"));
+  serveError("get", "/api/v2/comments/{id}", 404, capturedAnswer("threads/comment-404.json"));
+  serveError("get", "/api/v2/messages/{id}", 404, capturedAnswer("threads/message-404.json"));
   if (AGENTS_ROW !== undefined) {
     serve("get", "/api/v2/messages/{id}", messageRead(AGENTS_ROW), {
       when: ({ params }) => params.id === AGENTS,
     });
   }
-  serve("get", "/api/v2/issues/{key}/message-threads", messagesNoneBody as MessageThreadPage, {
+  serve("get", "/api/v2/issues/{key}/message-threads", AGENTS_PAGE, {
     when: agentsRead,
   });
 }
@@ -225,7 +216,7 @@ describe("lookups in the view: record and line (R12, R15)", () => {
         comments: 0,
         messages: 0,
       });
-      asks.release(asksThreadBody as AskThreadPage);
+      asks.release(ASKS_PAGE);
       await waitFor(() => expect(record()).toHaveAttribute("data-thread-record", AGENTS));
       expect(choice(THREADS_WORDS.choices.agents)).toHaveAttribute("aria-pressed", "true");
       await waitFor(() => expect(rowIds(), "Agents draws no row of the record").toEqual([AGENTS]));
@@ -236,7 +227,7 @@ describe("lookups in the view: record and line (R12, R15)", () => {
         messages: 1,
       });
     } finally {
-      asks.release(asksThreadBody as AskThreadPage);
+      asks.release(ASKS_PAGE);
       drawn.done();
       window.restore();
     }
@@ -313,7 +304,7 @@ describe("lookups in the view: record and line (R12, R15)", () => {
       // The asks' pages read again are held until the case answers them.
       const before = asksRead().length;
       const asks = serveHeld("get", "/api/v2/issues/{key}/ask-threads");
-      releaseAsks = () => asks.release(asksThreadBody as AskThreadPage);
+      releaseAsks = () => asks.release(ASKS_PAGE);
       watch.observe(document.body, { characterData: true, childList: true, subtree: true });
       // An ask event of the issue reads the asks' pages again (`api/event-refresh.ts`).
       await act(async () => {

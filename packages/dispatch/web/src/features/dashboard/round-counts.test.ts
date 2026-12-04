@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
 
+import { capturedAnswer } from "../../__tests__/captured-answers";
 import type { HandoffSummary } from "../../api/types";
-import handoffsBody from "./fixtures/handoffs-v2.json";
 import { roundCounts } from "./round-counts";
 
 // Ten rows of a handoffs list production answered on `/api/v2` (`fixtures/README.md`): both `plan`
 // rows, three `implement`, three `test` and two `review`.
-const HANDOFFS: readonly HandoffSummary[] = handoffsBody;
+const HANDOFFS: readonly HandoffSummary[] = capturedAnswer("dashboard/handoffs-v2.json") ?? [];
 
 test("Planning, Implementing, Testing and Reviewing each count their phase's handoffs", () => {
   expect(new Set(HANDOFFS.map((handoff) => handoff.phase))).toEqual(

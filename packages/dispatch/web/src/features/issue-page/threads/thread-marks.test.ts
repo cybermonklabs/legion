@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
+import { capturedAnswer } from "../../../__tests__/captured-answers";
 import { marksById } from "../../../api/client";
 import type { EventPages } from "../../../api/event-feed";
 import type {
-  CommentThreadPage,
   CommentWithTrees,
   DispatchEvent,
   EventsPage,
@@ -12,12 +12,6 @@ import type {
   MyThreadsV2,
 } from "../../../api/types";
 import type { WholeList } from "../../../api/whole-list";
-import commentsInBody from "./fixtures/comments-in.json";
-import eventsBody from "./fixtures/events.json";
-import eventsPast200Body from "./fixtures/events-past-200.json";
-import meStateBody from "./fixtures/me-state.json";
-import meStateFreshBody from "./fixtures/me-state-fresh.json";
-import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { KEY, fixtureRecord as record, SECOND_KEY } from "./thread-fixtures";
 import { type MarkedRecord, type MarkReads, recordMark } from "./thread-marks";
 import { threadRecords } from "./thread-records";
@@ -27,11 +21,11 @@ type MarksPage = WholeList<"/api/v2/me/marks">;
 
 // The answers the server gave the reader, alice (fixtures/README.md), each as the page of its
 // `/api/v2` route.
-const EVENTS = (eventsBody as unknown as EventsPage).items ?? [];
-const EVENTS_PAST_200 = (eventsPast200Body as unknown as EventsPage).items ?? [];
-const REPLIES = repliesUnreadBody as unknown as MyThreadsV2;
-const STATE = marksById(meStateBody as unknown as MarksPage);
-const FRESH_STATE = marksById(meStateFreshBody as unknown as MarksPage);
+const EVENTS = (capturedAnswer("threads/events.json") as EventsPage).items ?? [];
+const EVENTS_PAST_200 = (capturedAnswer("threads/events-past-200.json") as EventsPage).items ?? [];
+const REPLIES: MyThreadsV2 = capturedAnswer("threads/replies-unread.json");
+const STATE = marksById(capturedAnswer("threads/me-state.json") as MarksPage);
+const FRESH_STATE = marksById(capturedAnswer("threads/me-state-fresh.json") as MarksPage);
 
 function page(events: readonly DispatchEvent[]): EventPages {
   return { pageParams: [null], pages: [[...events]] };
@@ -181,7 +175,7 @@ test("a page that holds the issue's first event draws no +, however many events 
 test("an edit after the read_through is no write", () => {
   // A copy of the reader's remark whose two replies were edited after the row's read_through,
   // which is moved past the replies' own times.
-  const row = (commentsInBody as unknown as CommentThreadPage).items?.find((one) =>
+  const row = capturedAnswer("threads/comments-in.json").items?.find((one) =>
     one.id.startsWith("641167d9")
   );
   if (row === undefined) throw new Error("The comments' first page holds no remark.");

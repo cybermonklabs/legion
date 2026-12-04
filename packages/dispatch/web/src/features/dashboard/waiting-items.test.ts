@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
+import { capturedAnswer } from "../../__tests__/captured-answers";
+import { seededIssue, seededOpenAsks } from "../../__tests__/fake-answers/dashboard-seed";
 import type {
   AskV2,
   Comment,
@@ -10,12 +12,6 @@ import type {
   MyThreadsV2,
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
-import asksOpenBody from "./fixtures/asks-open-v2.json";
-import changesBody from "./fixtures/changes-v2.json";
-import coverageBody from "./fixtures/coverage-v2.json";
-import decisionsBody from "./fixtures/decisions-v2.json";
-import issueBody from "./fixtures/issue-v2.json";
-import myRepliesBody from "./fixtures/my-replies-v2.json";
 import {
   type NodeStateRead,
   requestedDocument,
@@ -29,18 +25,12 @@ import {
 // its open asks, its decisions, the decisions document's comments after one Change, its coverage
 // and the reader's unread threads of the issue.
 const READER = "alice";
-const ISSUE: WaitingIssue = issueBody;
-// The capture was read before the server gave each ask `resolved_priority` and `priority_from`.
-// ACME-1 and its project set no priority, so the merged server answers both null on each.
-const ASKS: readonly AskV2[] = asksOpenBody.items.map((ask) => ({
-  ...ask,
-  priority_from: null,
-  resolved_priority: null,
-}));
-const DECISIONS: IssueDecisionsV2 = decisionsBody;
-const CHANGES: readonly Comment[] = changesBody.items;
-const COVERAGE: IssueCoverage = coverageBody;
-const REPLIES: MyThreadsV2 = myRepliesBody;
+const ISSUE: WaitingIssue = seededIssue();
+const ASKS: readonly AskV2[] = seededOpenAsks().items ?? [];
+const DECISIONS: IssueDecisionsV2 = capturedAnswer("dashboard/decisions-v2.json");
+const CHANGES: readonly Comment[] = capturedAnswer("dashboard/changes-v2.json").items ?? [];
+const COVERAGE: IssueCoverage = capturedAnswer("dashboard/coverage-v2.json");
+const REPLIES: MyThreadsV2 = capturedAnswer("dashboard/my-replies-v2.json");
 
 function askOf(question: string): AskV2 {
   const found = ASKS.find((ask) => ask.question === question);
