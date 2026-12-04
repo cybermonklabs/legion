@@ -930,8 +930,8 @@ no `<hostname>-tailnet-auth-key` or `<hostname>-tailnet-tls` Secret, neither the
 RoleBinding `<hostname>-tailnet-tls`, and no `<hostname>-serve` ConfigMap. Two Deployments
 remain, the app and the listener, each with its Service, its NetworkPolicy and the budget its own
 input turns on, and the app's policy admits the `allowedNamespaces` alone. The Secret
-`<hostname>-dispatch` holds `DATABASE_URL`, `DISPATCH_AGENT_TOKEN` and `DISPATCH_SIGNING_KEY`
-alone, since the mode takes no sign-in input.
+`<hostname>-dispatch` holds `DATABASE_URL`, `DISPATCH_SIGNING_KEY` and, unless `sharedAgentToken`
+is `false`, `DISPATCH_AGENT_TOKEN`, and nothing else, since the mode takes no sign-in input.
 A Dispatch at `publicOrigin` with the tailnet group unset builds what the sandbox builds but for its entrance's two inputs: with `networkEndpointGroupName` the app's Service carries
 the `cloud.google.com/neg` annotation, and with `loadBalancerSourceRanges` the app's policy carries
 a rule that admits those ranges to port 8766 ([Inputs](#inputs-1)). Its Secret adds
@@ -1710,6 +1710,22 @@ server refuses at its boot; each refusal is a `core.InputError` naming `signingK
 and the position and generation it refuses. Rotating the key is three applies of this input,
 under [The pods](#the-pods).
 
+`sharedAgentToken`, `true` by default, gives Dispatch the shared agent token: the `RandomPassword`
+`<hostname>-agent-token`, which the Secret `<hostname>-dispatch` holds as `DISPATCH_AGENT_TOKEN`,
+the app's `envoy-dispatch` container reads and the `agentToken` output carries. `false` declares
+no random password `<hostname>-agent-token`, puts no `DISPATCH_AGENT_TOKEN` in the Secret
+`<hostname>-dispatch` or in any container, and makes the output `agentToken` the empty string, so
+Dispatch accepts no shared agent token and every caller presents a credential of its own: a
+personal token, a service-account token, a broker-issued token or a signed-in person's cookie.
+Unset or `true`, the component renders exactly what it rendered before the input existed. On a
+stack that has applied, turning it `false` deletes `<hostname>-agent-token` and rolls the app's
+pods, and an agent that still sends the former token gets `401`, as any unknown bearer does;
+turning it back generates a new token rather than the former one. An `envoyImage` whose
+`envoy-dispatch` still requires `DISPATCH_AGENT_TOKEN`, one built before the Dispatch release that
+makes the setting optional (its `envoy-dispatch settings` marks the setting required), refuses to
+start with the input `false`, so the app's pods never start: set it `false` only with an
+`envoyImage` that carries that release. `clusterOnly` refuses the input by name.
+
 `appCpu` and `appMemory` size the app Deployment's `envoy-dispatch` container, and `proxyCpu` and
 `proxyMemory` its `cloud-sql-proxy` sidecar: plain Kubernetes quantities (`2`, `1500m`; `8Gi`,
 `6144Mi`), each rendered as both its request and its limit. `appCpu` and `appMemory` are 1 CPU and
@@ -2401,7 +2417,9 @@ an unchanged Secret never rolls a pod. The listener's bearer, `ENVOY_API_TOKEN` 
 `envoy-dispatch` sends it as `ENVOY_TOKEN`:
 the two Deployments roll in the same update, and until both have, a call from the app to a
 listener pod on the other token is refused. `DISPATCH_AGENT_TOKEN` is also the `agentToken`
-output, so a consumer that hands it to its agents passes them the new value too.
+output, so a consumer that hands it to its agents passes them the new value too. With
+`sharedAgentToken: false` there is no such value: no Secret and no container carries
+`DISPATCH_AGENT_TOKEN`, and `agentToken` is the empty string.
 `<hostname>-tailnet-tls` carries no checksum: a renewed certificate rolls no pod.
 
 `DISPATCH_SIGNING_KEY` rotates by a roll too, but the variable holds a key set rather than one

@@ -413,6 +413,14 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
+	// sharedAgentToken, false to generate no shared agent token and render DISPATCH_AGENT_TOKEN
+	// nowhere, is an optional plain boolean, not secret: it decides which resources register, so it
+	// is never another resource's output, and a stack that sets nothing sends no property, keeping
+	// the token it always had. The token itself stays the agentToken output's, a secret (below).
+	require.Equal(t, "boolean", dispatch.InputProperties["sharedAgentToken"].Type)
+	require.True(t, dispatch.InputProperties["sharedAgentToken"].Plain)
+	require.False(t, dispatch.InputProperties["sharedAgentToken"].Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "sharedAgentToken")
 	// region and hostname, which name every cloud resource, are the only inputs the schema
 	// requires: every other input configures Dispatch itself, which clusterOnly does not build.
 	require.ElementsMatch(t, []string{"region", "hostname"}, dispatch.RequiredInputs)
