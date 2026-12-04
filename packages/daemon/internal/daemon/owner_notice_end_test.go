@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -288,11 +289,13 @@ func TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves(t *testing
 }
 
 // A notice refused at its publish is no telling, and its end opens a silence of its own: the real
-// sweep's owner-step is answered, in one row each, 403 publish_denied, 403 capability, and 504
-// receipt_timeout until its copies are spent (noticeReholdDelays), so its last row finishes
-// undelivered at T and writes owner_notice_ended_at. The cause then clears, with no turn of the
-// owner and no relaunch. A pass before T plus the bound queues nothing, and the first pass after it
-// queues exactly one owner-step, which is published.
+// sweep's owner-step is answered, in one row each, 403 publish_denied, 403 capability, and 413 for
+// the notice itself (notify.ErrMessageRefused, which settle ends through finishRefused), so its
+// row finishes undelivered at T at its first run and writes owner_notice_ended_at. The cause then
+// clears, with no turn of the owner and no relaunch. A pass before T plus the bound queues
+// nothing, and the first pass after it queues exactly one owner-step, which is published. A 504
+// receipt_timeout is not among them: it ends no row, which waits for its architect while the
+// architect's claim stands (dispatch://INFRA-4131/spec#b-r-never-given-up).
 //
 // The control: a finish of an owner-step row undelivered that writes no owner_notice_ended_at: no
 // later pass queues a notice, since the owner's silence keeps the event id of the first telling.
@@ -306,7 +309,8 @@ func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
 			notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish under this listener's own permissions"})},
 		{name: "403 capability", refusal: fmt.Errorf(`publish notice: listener returned 403 Forbidden: {"reason":"capability","holder":"ses-owner"}: %w`,
 			notify.ErrRefusedByHolder{Holder: "ses-owner"})},
-		{name: "504 receipt_timeout until its copies are spent", refusal: confirmedAnswer(notify.ReasonReceiptTimeout, "ses-owner")},
+		{name: "413 the notice itself", refusal: fmt.Errorf("publish notice: listener returned 413 Request Entity Too Large: %w",
+			notify.ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: "bus: the message is too large: nats: maximum payload exceeded"})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -315,16 +319,9 @@ func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
 			r := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: stepped, started: base.Add(-2 * time.Hour)})
 			r.sweep(base, stepped)
 			publisher := &outboxPublisher{err: tc.refusal}
-			at := base.Add(time.Minute)
-			for attempt := 0; ; attempt++ {
-				if told, _ := r.told(); told == 0 {
-					break
-				}
-				if attempt > len(noticeReholdDelays)+1 {
-					t.Fatalf("the refused owner-step is still queued after %d attempts", attempt)
-				}
-				r.deliver(at, publisher)
-				at = at.Add(time.Hour)
+			r.deliver(base.Add(time.Minute), publisher)
+			if told, _ := r.told(); told != 0 {
+				t.Fatalf("the refused owner-step is still queued after its run (%d), want its row finished", told)
 			}
 			ended := noticeEndedOf(t, r.pool, r.issue.Key, 1)
 			if ended.IsZero() {
@@ -455,15 +452,16 @@ func (c *endCase) rehold() {
 // written in the transaction that finished it (finish, finishOwnerStep): each row drives the
 // owner-step of an open run of an acceptance to one end. The rows are the telling, published at T
 // and finished half the bound later, which ends at its finish and not at its publish, and each
-// end of a row without a telling: (a) the last copy of a receipt_timeout re-send, not held again;
-// (b) a copy not held again because its architect stopped with its finished tree, which an earlier
-// listener reports after the row finished, an hour later, so the end stays the finish; (c) a
-// holder that refuses the delivery mode; (d) NATS that denies the listener the forward; (e) no
-// holder, where the architect will not hold its role again; (f) an issue with no architect; (g) an
-// architect stopped with its finished tree; (h) a step that no longer runs. A last row holds a
-// stale notice: run 2 of the acceptance started while the owner-step of run 1 was queued, and the
-// end of the notice of run 1 leaves owner_notice_ended_at of run 2 as it was, so the owner's
-// silence over run 2 still runs from its own moments.
+// end of a row without a telling: (a) the listener's refusal of the notice itself, which no retry
+// repairs, so the row ends at its first run (finishRefused, endRefused); (b) a copy not held again
+// because its architect stopped with its finished tree, which an earlier listener reports after
+// the row finished, an hour later, so the end stays the finish; (c) a holder that refuses the
+// delivery mode; (d) NATS that denies the listener the forward; (e) no holder, where the architect
+// will not hold its role again; (f) an issue with no architect; (g) an architect stopped with its
+// finished tree; (h) a step that no longer runs. A last row holds a stale notice: run 2 of the
+// acceptance started while the owner-step of run 1 was queued, and the end of the notice of run 1
+// leaves owner_notice_ended_at of run 2 as it was, so the owner's silence over run 2 still runs
+// from its own moments.
 //
 // The controls: an end path that finishes its row outside the finish leaves its row's end
 // unwritten; an end written at the publish fails the telling, which then holds T; and a write not
@@ -471,6 +469,8 @@ func (c *endCase) rehold() {
 func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 	t.Parallel()
 	denied := fmt.Errorf("publish notice: listener returned 403 Forbidden: %w", notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish"})
+	refused := fmt.Errorf("publish notice: listener returned 413 Request Entity Too Large: %w",
+		notify.ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: "bus: the message is too large: nats: maximum payload exceeded"})
 	// endsAt delivers run 1's owner-step with publisher answering it, and answers the case's start,
 	// the moment the row finishes.
 	endsAt := func(publisher outboxNotices) func(c *endCase) time.Time {
@@ -492,11 +492,8 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 				c.deliver(ownerStepOf("default", 1, 0), &outboxPublisher{})
 				return c.at.Add(ownerBound / 2)
 			}},
-		{name: "(a) the last copy of a receipt_timeout re-send", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
-			end: func(c *endCase) time.Time {
-				c.deliver(ownerStepOf("default", 1, len(noticeReholdDelays)), &outboxPublisher{err: confirmedAnswer(notify.ReasonReceiptTimeout, "ses-owner")})
-				return c.at
-			}},
+		{name: "(a) the listener refuses the notice itself", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
+			end: endsAt(&outboxPublisher{err: refused})},
 		{name: "(b) a copy whose architect stopped with its finished tree, reported after its row finished", shape: endAtLingering, starts: 1,
 			end: func(c *endCase) time.Time {
 				c.deliver(ownerStepOf("default", 1, 0), &outboxPublisher{})

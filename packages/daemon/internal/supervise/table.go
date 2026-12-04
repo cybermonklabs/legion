@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -602,11 +603,14 @@ type RequestRegister struct {
 	PluginContract int
 }
 
-// RequestReady is the agent saying it can be prompted.
+// RequestReady is the agent saying it can be prompted. Arrived is when the ready route accepted
+// it, on the machine's clock (Machine.Now), before the route read its body or did any work of its
+// own; a zero Arrived is a ready the machine dates where it takes it, under mu (readyArrived).
 type RequestReady struct {
 	Claim      claim.Token
 	Generation uint64
 	Session    string
+	Arrived    time.Time
 }
 
 // RequestSuspend stops the claim's process and keeps its session. Reason is why, for the line the
@@ -3365,16 +3369,121 @@ func finishReady(m *Machine, ctx context.Context) error {
 	if err := m.durableWrite(ctx, StateReady, m.persist); err != nil {
 		return err
 	}
+	m.countReady()
 	if err := m.queueRelaunch(ctx); err != nil {
 		return err
 	}
 	return m.sendPending(ctx)
 }
 
+// countReady counts a ready of the claim's agent that a claim write landed (Machine.readies,
+// ClaimView.Readies), which publish puts on the view, and logs it under readyLine. A count is a
+// ready the store took, whichever claim write landed it: the write of the ready's own decision, or
+// a later write that lands it after its own write was owed, such as the write at the end of the
+// window that holds the claim's writes after a refused one. The count is what tells the daemon of
+// the ready at the end of the decision that counts it (claimChanged, Deps.ClaimChanged), which
+// makes due at once the outbox rows that wait for the claim's ready
+// (dispatch://INFRA-4131/spec#b-r-wait-ready).
+//
+// A ready counts once for its chain (readyChain), at the first landed write of any ready of it, so
+// a ready readyArrived reads as the plugin's retry of a counted ready moves no count and writes no
+// ready line.
+func (m *Machine) countReady() {
+	if c := m.readyChain; c != nil {
+		if c.counted {
+			return
+		}
+		c.counted = true
+	}
+	m.readies++
+	m.log.Info(readyLine, "generation", m.claim.Generation)
+}
+
+// readyRetries is how many times the agent's plugin asks a ready again after the ready route
+// answered it with a failure: READY_RETRY_ATTEMPTS, 3 attempts in all, less the first
+// (packages/pi-shared/src/daemon-client.ts, callReadyWithRetry).
+const readyRetries = 2
+
+// readyRetryBound is how long after the ready route answered a ready with a failure the route can
+// accept the plugin's retry of it (RequestReady.Arrived): the plugin's wait between attempts, at
+// least READY_RETRY_DELAY_MS, 1 s, and at most READY_RETRY_AFTER_MAX_MS, 30 s
+// (packages/pi-shared/src/daemon-client.ts), and the time the retry takes to reach the route once
+// sent, which the API bounds at its bound on a request's headers, 10 s (internal/api's
+// readHeaderTimeout). The route dates the ready before its own work, and before a decision in
+// flight holds it back on mu, so neither counts against the bound.
+const readyRetryBound = 40 * time.Second
+
+// readyChain is a ready of the claim's agent and the plugin's retries of it (Machine.readyChain):
+// the launch it is of, whether a ready of it has been counted (countReady), when the ready route
+// last answered a ready of it with a failure the plugin retries, zero where it has not, and how
+// many retries of it have come.
+type readyChain struct {
+	generation uint64
+	counted    bool
+	failedAt   time.Time
+	retries    int
+}
+
+// readyArrived starts the chain of a ready of the claim's launch, which the route accepted at
+// arrived, or continues the chain before it where the ready is the plugin's retry of that chain's
+// last ready. A zero arrived is a ready the route did not date, which is dated here, where the
+// machine takes it, on its clock. A ready is that retry only while the plugin can still be
+// retrying it: the route answered that ready with a failure the plugin retries (readyAnswered),
+// fewer than readyRetries retries of it have come, the ready is of the same launch, and the route
+// accepted it no earlier than that answer and no later than readyRetryBound after it. The plugin
+// sends a retry only once the answer it retries has come, so a ready the route accepted before
+// that answer, such as one a session sent while the decision that gave the answer held mu, is no
+// retry of it. Every other ready starts a chain of its own, which counts once (countReady). The
+// caller holds mu.
+func (m *Machine) readyArrived(arrived time.Time) {
+	if arrived.IsZero() {
+		arrived = m.deps.Clock.Now()
+	}
+	c := m.readyChain
+	if c != nil && c.generation == m.claim.Generation && !c.failedAt.IsZero() && c.retries < readyRetries &&
+		!arrived.Before(c.failedAt) && !arrived.After(c.failedAt.Add(readyRetryBound)) {
+		c.retries++
+		return
+	}
+	m.readyChain = &readyChain{generation: m.claim.Generation}
+}
+
+// readyAnswered records err, the answer the ready route gives the agent for the ready of the
+// chain readyArrived left: a failure the plugin retries dates the answer the plugin's retry waits
+// from, and any other answer, a success among them, leaves the chain no failed answer, so the next
+// ready starts a chain of its own (readyArrived). The caller holds mu.
+func (m *Machine) readyAnswered(err error) {
+	if err != nil && readyRetried(err) {
+		m.readyChain.failedAt = m.deps.Clock.Now()
+		return
+	}
+	m.readyChain.failedAt = time.Time{}
+}
+
+// readyRetried is whether the agent's plugin asks a ready again after the ready route answered it
+// err, at the status AnswerStatus gives err: the plugin retries the statuses of `outage` in
+// packages/contracts/src/http-status.ts, which callReadyWithRetry in
+// packages/pi-shared/src/daemon-client.ts reads, and httpoutage.Is is that set's Go twin, so the
+// chain reads the one set the plugin retries.
+func readyRetried(err error) bool {
+	return httpoutage.Is(AnswerStatus(err))
+}
+
+// readyLine is the message a ready is logged under, at Info, once it is counted (countReady), with
+// the claim, which the machine's own logger names, and the launch it is the ready of
+// (generation). It is pinned, as the turn lines are, because a reader of the daemon's log counts a
+// claim's readies by it against its launches (`supervise: launched`), and reads by the two how
+// often the daemon published to a role that was ready (dispatch://INFRA-4131/spec#b-r-production).
+const readyLine = "supervise: ready"
+
 // reready persists the in-memory ready state before answering an agent retry: a prior ready's
-// claim write may have failed after the machine made the transition. A retained launch-time
-// suspension still wins: the retry completes that suspension instead of publishing ready and
-// releasing notices to a claim the operator or workflow is stopping.
+// claim write may have failed after the machine made the transition. The agent also sends its
+// ready again each time its session takes its Envoy role back (the plugin's onRoleRegained), which
+// starts a chain of its own unless readyArrived reads it as the plugin's retry, so the rows that
+// wait for the claim's ready, a publish refused while the session had lost its role among them,
+// are due at once, as at the first ready (dispatch://INFRA-4131/spec#b-r-wait-ready). A retained
+// launch-time suspension still wins: the retry completes that suspension instead of publishing
+// ready and releasing notices to a claim the operator or workflow is stopping.
 func reready(m *Machine, ctx context.Context, _ Event) error {
 	if m.held != nil {
 		return m.suspendHeld(ctx)

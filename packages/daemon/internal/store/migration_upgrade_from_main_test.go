@@ -218,11 +218,13 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // of the merge holds (20261129041016), the controller publication (20261201022639, beside
 // 20261201022640, which adds controllers.publication_revision), the done-by-checks and
 // merged-new-work migrations and then the task copies (20261202072600), whose list, written after
-// every other, is the last word of the check. The stacked merge record and the branch refusals
-// write no such kind list, the outbox kinds write none of the old kind, and the database main
-// migrated holds no migration above migrations.OutboxKinds, which the loop below skips. Main has
-// recorded none of the versions this map names, and the upgrade applies each of them whatever
-// main's newest version is: Store.apply asks each migration whether its own version is recorded.
+// every other, is the last word of the check. Between the run retros and the removal,
+// dispatch://INFRA-4131's outbox waits (20261127174946) add the seven columns of a row's wait to
+// the outbox over those same rows. The stacked merge record and the branch refusals write no such
+// kind list, the outbox kinds write none of the old kind, and the database main migrated holds no
+// migration above migrations.OutboxKinds, which the loop below skips. Main has recorded none of
+// the versions this map names, and the upgrade applies each of them whatever main's newest version
+// is: Store.apply asks each migration whether its own version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	// The baseline predates the stacked merge record, which writes no kind list.
 	mergedIntoIssueBaseVersion: true,
@@ -239,6 +241,7 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 	doneByChecksVersion:   true,
 	mergedNewWorkVersion:  true,
 	migrations.TaskCopies: true,
+	outboxWaitsVersion:    true,
 }
 
 // A daemon of this release is also deployed over a database main migrated once main recorded each
@@ -257,13 +260,14 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // (20261201022639), the done-by-checks and merged-new-work migrations and then the task copies
 // (20261202072600) over those rows, and `ADD CONSTRAINT … CHECK` validates the rows the table
 // holds, so a list that left any of the eight kinds out would fail Migrate (SQLSTATE 23514) and
-// leave the daemon unable to boot. After the upgrade the outbox refuses a merge_holds_changed row,
-// the kind 20261126110259 adds: the removal's list, the controller publication's, the
-// done-by-checks and merged-new-work lists and the task copies' above them leave it out, and the
-// task copies' list is the last word of the check. The negative controls are each of the eight
-// kinds taken out of any of the eight lists, where the Migrate below then fails on that pending
-// row, and merge_holds_changed put back in the last one, where the row queued after the upgrade
-// is taken.
+// leave the daemon unable to boot. The outbox waits (20261127174946), between the run retros and
+// the removal, add the seven columns of a row's wait over the same rows, each of which waits for
+// nothing after it. After the upgrade the outbox refuses a merge_holds_changed row, the kind
+// 20261126110259 adds: the removal's list, the controller publication's, the done-by-checks and
+// merged-new-work lists and the task copies' above them leave it out, and the task copies' list is
+// the last word of the check. The negative controls are each of the eight kinds taken out of any
+// of the eight lists, where the Migrate below then fails on that pending row, and
+// merge_holds_changed put back in the last one, where the row queued after the upgrade is taken.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -292,12 +296,14 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 		t.Fatalf("upgrade the database main migrated with a row of each of %v pending: %v", kinds, err)
 	}
 	for _, kind := range kinds {
-		var pending int
-		if err := store.pool.QueryRow(ctx, `select count(*) from outbox where kind = $1`, kind).Scan(&pending); err != nil {
+		var pending, waiting int
+		if err := store.pool.QueryRow(ctx, `select count(*), count(*) filter (where wait_since is not null or wait_logged
+			or wait_step <> 0 or wait_ready is not null or wait_launch <> 0 or wait_for <> '' or wait_woken)
+			from outbox where kind = $1`, kind).Scan(&pending, &waiting); err != nil {
 			t.Fatalf("count the %s rows the upgrade left: %v", kind, err)
 		}
-		if pending != 1 {
-			t.Fatalf("%s rows after the upgrade = %d, want the pending one kept", kind, pending)
+		if pending != 1 || waiting != 0 {
+			t.Fatalf("%s rows after the upgrade = %d, %d of them waiting for something, want the pending one kept, waiting for nothing", kind, pending, waiting)
 		}
 	}
 	if _, err := store.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)

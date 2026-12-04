@@ -1609,7 +1609,10 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // and never that a person approved it: gateOpenedMessage writes the opening either way.
 //
 // No phase is moved and no turn is interrupted: the gate holds the merger's start while it is
-// closed (the daemon's supervise row) and releases it at the opening, and every other worker
+// closed (the daemon's supervise row) and releases it at the opening, when putGateTold makes due at
+// once, in the same transaction, every outbox row that waits for the tree's gate to open
+// (record.WaitForGate, record.Store.ExpediteWaits, dispatch://INFRA-4131/spec#b-r-wait-event): the
+// merger's start, and a held message to a released role (the daemon's deliverHeld). Every other worker
 // decides for itself what the version means for the work in hand. A phase no worker holds names
 // nobody. The gate is the root's, so the root's architect is told, once. A member in accepting is
 // passed over, since that phase is an architect's own: the root's is the root's architect, told
@@ -1951,7 +1954,9 @@ func gateClosedSentence(tree string, step record.DesignStep, document string, ve
 }
 
 // putGateTold writes gate's row and, when that write moves the standing gate of its tree, tells
-// every phase worker of the tree and the root's architect (tellGateMoved). It is the one way a
+// every phase worker of the tree and the root's architect (tellGateMoved). When the write opens the
+// standing that holds work (classify.StandingGate), told or by a digest that settles it, it makes
+// due at once every outbox row that waits for the tree's gate (record.WaitForGate). It is the one way a
 // gate row that can move the standing gate is written, so that no path writes one silently: the
 // artifact event's own apply (applyArtifact), the registration (gateRegistered) and the reset of a
 // gate recorded above the version Dispatch holds (gateAboveDispatch) all go through it, and the
@@ -2006,6 +2011,7 @@ func (e *Engine) putGateTold(ctx context.Context, tx pgx.Tx, gate record.DesignG
 	}
 	released := record.TreeGate{Steps: e.cfg.Steps, Rows: gates}.EverOpened()
 	stood := e.standingGateTold(gates)
+	_, heldClosedBefore := classify.StandingGate(e.cfg.Steps, gates)
 	before, held := gates[step]
 	if err := e.store.PutGate(ctx, tx, gate); err != nil {
 		return err
@@ -2017,12 +2023,27 @@ func (e *Engine) putGateTold(ctx context.Context, tx pgx.Tx, gate record.DesignG
 		}
 	}
 	stands := e.standingGateTold(gates)
+	_, heldClosedAfter := classify.StandingGate(e.cfg.Steps, gates)
 	due, facts, err := e.newsDue(ctx, tx, before, held, gate, stands && !stood)
 	if err != nil {
 		return err
 	}
 	if due {
 		if err := record.QueueDesignNews(ctx, e.store, tx, gate.Issue, e.now()); err != nil {
+			return err
+		}
+	}
+	// Every row that waits for the gate (record.WaitForGate: designGateHoldsStart,
+	// mergerHeldOnTheRecord, deliverHeld) reads the standing that holds work
+	// (classify.StandingGate), so the opening that makes them due is that standing's, here and
+	// nowhere else: a digest that settles the gate open while the told standing stays open moves
+	// nothing told, and an opening told moves both.
+	if heldClosedBefore && !heldClosedAfter || stands && !stood {
+		root, err := e.store.Issue(ctx, tx, gate.Issue)
+		if err != nil || root == nil {
+			return err
+		}
+		if _, err := e.store.ExpediteWaits(ctx, tx, []string{record.WaitForGate(root.Tree)}, e.now()); err != nil {
 			return err
 		}
 	}

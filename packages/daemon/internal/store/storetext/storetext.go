@@ -291,13 +291,20 @@ func FarSideErrorEnds(s string) string {
 const logPartBytes = 32 << 10
 
 // LogWhole writes to log the whole of text, a far side's error text, when FarSideError would cut
-// it, so that what the store does not keep is in the log: FarSideText(text), the text FarSideError
-// cuts. It is written at Info in parts of at most 32 KiB, cut at rune boundaries, one record of msg
-// for each part, with args, then "part" (from 1) and "parts" (their number), then the part itself
-// as "error". The parts in the order of "part" join to the whole text. A text FarSideError keeps
-// whole is not logged, because the store holds it whole.
+// it, so that what the store does not keep is in the log: LogWholeAt at Info.
 func LogWhole(log *slog.Logger, msg string, text string, args ...any) {
-	if !log.Enabled(context.Background(), slog.LevelInfo) {
+	LogWholeAt(log, slog.LevelInfo, msg, text, args...)
+}
+
+// LogWholeAt writes to log, at level, the whole of text, a far side's error text, when
+// FarSideError would cut it: FarSideText(text), the text FarSideError cuts. It is written in parts
+// of at most 32 KiB, cut at rune boundaries, one record of msg for each part, with args, then
+// "part" (from 1) and "parts" (their number), then the part itself as "error". The parts in the
+// order of "part" join to the whole text. A text FarSideError keeps whole is not logged, because
+// the store holds it whole, and nothing is read of text where log does not write level.
+func LogWholeAt(log *slog.Logger, level slog.Level, msg string, text string, args ...any) {
+	ctx := context.Background()
+	if !log.Enabled(ctx, level) {
 		return
 	}
 	text = FarSideText(text)
@@ -315,6 +322,6 @@ func LogWhole(log *slog.Logger, msg string, text string, args ...any) {
 	}
 	args = slices.Clip(args)
 	for i, part := range parts {
-		log.Info(msg, append(args, "part", i+1, "parts", len(parts), "error", part)...)
+		log.Log(ctx, level, msg, append(args, "part", i+1, "parts", len(parts), "error", part)...)
 	}
 }

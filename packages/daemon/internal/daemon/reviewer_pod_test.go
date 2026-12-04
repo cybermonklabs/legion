@@ -137,7 +137,7 @@ func TestAReviewerStartInAPodBelowTheFloorReplacesThePodFirst(t *testing.T) {
 }
 
 // A reviewer's process already running in an issue pod below the contract floor is handed nothing
-// there: its task and a held message wait, routinely, naming the pod and the floor
+// there: its task and a held message wait, naming the pod and the floor
 // (reviewerPods.waits), the pod is recorded as the one the issue's reviewer waits on (waitsFor),
 // and the stale-plugin lane leaves the reviewer to the pod's round (behind, staleForTheLane). A
 // tester in the same pod, a reviewer in a pod at the floor, and a reviewer whose pod the runtime
@@ -176,8 +176,8 @@ func TestAReviewerInAPodBelowTheFloorIsHandedNothingThere(t *testing.T) {
 			if !tc.holding {
 				return
 			}
-			if !routineWait(err) || !errors.Is(err, wait.ErrWaiting) {
-				t.Fatalf("the hold %v is not a routine wait", err)
+			if !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("the hold %v is not a wait", err)
 			}
 			if want := fmt.Sprintf("the reviewer of %s starts only in a pod at or above the contract floor 296, and its pod pod-a was made at contract 295, below the floor 296", podUpdateIssue); !strings.HasPrefix(err.Error(), want) {
 				t.Fatalf("the hold says %q, want it to begin %q", err, want)
@@ -228,8 +228,11 @@ func TestAReviewerBelowTheFloorIsToldItsTaskAndItsHeldMessageOnlyInThePodThatRep
 		token: token, role: reviewer, what: "the merge-forward hold of " + podUpdateIssue,
 		message: hold.Message(podUpdateIssue, podUpdateRepo), attributes: []any{"row", row.ID},
 		claimEnded: "ended", delivered: "delivered"}
-	if err := rig.lane.deliverHeld(rig.ctx, row, held); !errors.Is(err, wait.ErrWaiting) || !routineWait(err) {
-		t.Fatalf("the held message's attempt in the pod below the floor = %v, want a routine wait", err)
+	err := rig.lane.deliverHeld(rig.ctx, row, held)
+	var waiting eventWaiting
+	if !errors.Is(err, wait.ErrWaiting) || !errors.As(err, &waiting) || waiting.key != record.WaitForClaim(token) {
+		t.Fatalf("the held message's attempt in the pod below the floor = %v, want a wait for any change of the reviewer's claim (%s)",
+			err, record.WaitForClaim(token))
 	}
 	if sent := old.Prompts(); len(sent) != 0 {
 		t.Fatalf("the reviewer in the pod below the floor was sent %+v, want nothing", sent)

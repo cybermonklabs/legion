@@ -211,8 +211,14 @@ func (s *server) promptAgentsList() []string {
 // the issue's role sessions to Dispatch (Options.RoleHoldersChanged), before the machine takes the
 // ready and sends the first task; the daemon queues none for an issue of another project, whose
 // rows only that project's daemon runs. A queue the daemon could not write refuses the ready with
-// 503, so no task goes before the publication is queued, and the plugin tries the ready again.
+// 503, so no task goes before the publication is queued, and the plugin tries the ready again; the
+// machine records that answer as one of the ready's (supervise.Machine.ReadyFailedAtRoute).
+//
+// The ready is dated where the route accepted it, on the machine's clock, before the body read
+// and the publication's queue (supervise.RequestReady.Arrived): the machine tells the plugin's
+// retry of a ready from a new ready by when the route accepted it.
 func (s *server) ready(w http.ResponseWriter, r *http.Request) {
+	accepted := time.Now()
 	var req claim.ReadyRequest
 	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret},
@@ -224,6 +230,10 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}
+	ready := supervise.RequestReady{
+		Claim: req.ClaimToken, Generation: req.Generation, Session: req.SessionID,
+		Arrived: m.Now().Add(-time.Since(accepted)),
+	}
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {
 		return
 	}
@@ -234,14 +244,13 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 			if err := s.roleHoldersChanged(ctx, c); err != nil {
 				s.log.Warn("api: refused a ready: the daemon could not queue the publication of its issue's role sessions",
 					"claim", c.Token, "issue", c.Issue, "error", err)
+				m.ReadyFailedAtRoute(ready)
 				s.refuse(w, r, http.StatusServiceUnavailable, "the daemon could not queue the role publication; try the ready again")
 				return
 			}
 		}
 	}
-	err := m.Handle(ctx, supervise.RequestReady{
-		Claim: req.ClaimToken, Generation: req.Generation, Session: req.SessionID,
-	})
+	err := m.Handle(ctx, ready)
 	if err != nil {
 		s.claimFailure(w, r, "ready", req.ClaimToken, err)
 		return
@@ -682,24 +691,26 @@ func (s *server) authenticated(token claim.Token, secret string) (*supervise.Mac
 	return m, held, true
 }
 
-// claimFailure answers an agent request its machine did not take: a claim refusal with its own
-// status and sentence (the plugin exits on the registration's 403 or 409), a request the claim's
-// state does not allow with 409 and the machine's reason, and anything else — the store refusing
-// a write — with a 500 that says what failed and nothing the caller could use.
+// claimFailure answers an agent request its machine did not take, at the status
+// supervise.AnswerStatus gives err: a claim refusal with its own status and sentence (the plugin
+// exits on the registration's 403 or 409), a request the claim's state does not allow with 409
+// and the machine's reason, and anything else — the store refusing a write — with a 500 that says
+// what failed and nothing the caller could use.
 func (s *server) claimFailure(w http.ResponseWriter, r *http.Request, request string, token claim.Token, err error) {
+	status := supervise.AnswerStatus(err)
 	var refusal claim.Refusal
 	if errors.As(err, &refusal) {
 		s.log.Info("api: refused a claim request", "request", request, "claim", token, "reason", err)
-		s.writeAnswer(w, r, AnswerRefusal, refusal.Status, refusal)
+		s.writeAnswer(w, r, AnswerRefusal, status, refusal)
 		return
 	}
 	var refused *supervise.RefusedError
 	if errors.As(err, &refused) {
-		s.refuse(w, r, http.StatusConflict, refused.Error())
+		s.refuse(w, r, status, refused.Error())
 		return
 	}
 	s.logFailure("api: a claim request failed", "request", request, "claim", token, "error", err)
-	s.refuse(w, r, http.StatusInternalServerError, request+" failed: the daemon could not record it")
+	s.refuse(w, r, status, request+" failed: the daemon could not record it")
 }
 
 // capabilityHash is the one hash a registration's secret is stored and compared by.

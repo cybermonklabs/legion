@@ -441,6 +441,7 @@ func (m *Machine) settleOwedWrite(ctx context.Context, method string) {
 // oldest fact the daemon has not been told, and the whole of what is owed is told in the order
 // the decisions made it.
 func (m *Machine) makeOwedReports(reports []owedReport) {
+	ready := false
 	for _, r := range reports {
 		if r.claim.Generation != m.claim.Generation {
 			m.log.Info("supervise: an owed report is dropped; the claim has left the generation it was owed at",
@@ -448,6 +449,10 @@ func (m *Machine) makeOwedReports(reports []owedReport) {
 			continue
 		}
 		m.report(r.claim, r.state)
+		ready = ready || r.state == StateReady
+	}
+	if ready {
+		m.countReady()
 	}
 }
 

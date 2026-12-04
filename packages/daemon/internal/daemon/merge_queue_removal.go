@@ -209,21 +209,38 @@ type heldMessage struct {
 //
 // The row finishes undelivered, logging m.claimEnded, once the role's claim has failed or
 // retired. A reviewer whose issue pod is below the contract floor receives nothing there
-// (supervise.Deps.DeliveryWaits). A reviewer that is not released waits for replacement.
-// A released reviewer goes through the design gate and wake before the row waits for replacement.
-// A released merger is held by the rule that holds its start
-// (mergerWaitsForTheDesignGate: the design gate, and the news of the approved design it is owed),
+// (supervise.Deps.DeliveryWaits, reviewerPods.waits): the row waits for the pod's update round,
+// which ends with the reviewer relaunched in the pod that replaces it, registered and ready there,
+// each a change of the reviewer's claim, so the row waits for any change of that claim
+// (launchWait, record.WaitForClaim) and the reviewer is told in that pod. A reviewer that is not
+// released waits so at once; a released reviewer goes through the
+// design gate and the wake first, and then waits so. A released merger is held by the rule that
+// holds its start (mergerWaitsForTheDesignGate: the design gate, and the news of the approved
+// design it is owed),
 // and a released role of another kind while the root's design gate is closed (designGateClosed):
-// such a role is neither woken nor told, and the row waits, since a role the gate holds may not
-// know the gate closed, and woken by this message it would work against the gate. A role whose
-// session holds it is told at once, gate or none, and m.delivered is logged. A reviewer is told
-// nothing by a process launched at another head than the one its record holds now: its clone
-// stands where that launch made it, so the row waits while its machine starts it again, on its
-// session, at the record's head (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three
-// other answers of the confirmed publish route keep the ordinary retry, as they do for a hook
-// prompt: a holder that did not confirm in time (notify.ErrNotDelivered), one that does not
-// advertise the delivery mode (notify.ErrRefusedByHolder), and a forward the listener's own NATS
-// grant denies (notify.ErrPublishDenied).
+// such a role is neither woken nor told, and the row waits for the gate's opening, or the news
+// being recorded, which makes it due at once (record.WaitForGate, record.WaitForNews,
+// dispatch://INFRA-4131/spec#b-r-wait-event), since a role the gate holds may not know the gate
+// closed, and woken by this message it would work against the gate. A role whose session holds it
+// is told at once, gate or none, and m.delivered is logged. A reviewer is told nothing by a
+// process launched at another head than the one its record holds now: its clone stands where that
+// launch made it, so the row waits while its machine starts it again, on its session, at the
+// record's head (reviewerAtRecordedHead, supervise's ReviewHeadHolds), for a change of the
+// reviewer's claim (record.WaitForClaim): that relaunch, its registration and its ready are each
+// one, and a read of the head that finds the machine's lock held waits for the machine to tell
+// that refusal (machineBusyWait). Every other failed publish (publishFailed) keeps the row waiting
+// for its role (roleWait) on the capped backoff of a role wait
+// (dispatch://INFRA-4131/spec#b-r-capped), as it does for a hook prompt: no session holds the
+// role (notify.ErrNoHolder), its holder is unresponsive (notify.ErrHolderUnresponsive), a holder
+// did not confirm in time (notify.ErrNotDelivered), one does not advertise the delivery mode
+// (notify.ErrRefusedByHolder), a forward the listener's own NATS grant denies
+// (notify.ErrPublishDenied), any other refusal or 5xx of the listener's, and a publish that did
+// not reach the listener or could not read its answer, which its wait's lines name as the
+// listener's last answer. The one exception is a message the listener refuses for itself, a 400
+// or a 413 with its own error (notify.ErrMessageRefused): no retry of the same message changes
+// that answer, so settle ends the row undelivered at that run, with one line at Error and no wait
+// (messageRefused, permanentRefusal, finishRefused), and m.end, a merge-forward ask's, does not
+// run: its end would send the same ask again to the launch it reads (workflow.MergeForwardAskEnded).
 //
 // Each message is for the session of the role's current launch, and the listener's word is the one
 // evidence of who took it: its 200 names the session it stored the message for
@@ -236,7 +253,14 @@ type heldMessage struct {
 // another session tells this launch nothing: the row waits, and its next attempt under the same
 // key is answered from the listener's record while that session still holds the role, and
 // forwarded to this launch's session once it claims the role (the listener's
-// settledBeforeForward).
+// settledBeforeForward). It waits as a publish refused because no session holds the role waits,
+// its answer being the listener's word that it stored the message for that other session
+// (storedForAnotherSession, which reads as notify.ErrNoHolder): while the claim said it is ready
+// and has started no turn since, until the claim's first turn start or roleNameBound after its
+// ready, whichever comes first (roleWaiting.awaitsName), and from that run on on the capped
+// backoff from its first step, for the claim's next ready alone (record.WaitForReady), so no later
+// turn start makes it due again or restarts its step (the architect's rule,
+// dispatch://INFRA-4131/comment/fe3ac339-1061-4f33-bbbc-9287b6db62c5).
 //
 // Where m has an end, the row ends undelivered at a claim that failed or retired, or delivered
 // after the publish. The delivery credits the launch read before the publish if the listener
@@ -244,17 +268,24 @@ type heldMessage struct {
 // A failed end leaves the row to retry, including the publish if the row was delivered.
 // A row tells no launch below the one it was sent at. It ends undelivered instead (endUndelivered).
 func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMessage) error {
-	held := r.supervisedClaim(m.token)
-	if supervise.FailedOrRetired(held.State) {
+	// claimEnded ends the row undelivered for a claim that failed or retired, in state, read here
+	// or by the gate just before the publish, and logs m.claimEnded once that end is made.
+	claimEnded := func(state supervise.ClaimState) error {
 		if err := r.endUndelivered(ctx, row, m.end); err != nil {
 			return err
 		}
-		r.log.Info(m.claimEnded, append(m.attributes, "state", held.State)...)
+		r.log.Info(m.claimEnded, append(m.attributes, "state", state)...)
 		return nil
+	}
+	held := r.supervisedClaim(m.token)
+	if supervise.FailedOrRetired(held.State) {
+		return claimEnded(held.State)
 	}
 	var reviewerWait error
 	if m.role == claim.RoleReviewer && r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
-		reviewerWait = r.supervisor.deps.DeliveryWaits(held.Claim)
+		if err := r.supervisor.deps.DeliveryWaits(held.Claim); err != nil {
+			reviewerWait = launchWait(m.token, err)
+		}
 		if reviewerWait != nil && !held.Released() {
 			return reviewerWait
 		}
@@ -267,38 +298,41 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		} else if closed, err := r.designGateClosed(ctx, m.issue); err != nil {
 			return err
 		} else if closed {
-			return wait.Errorf("%s waits for the design gate of %s to open before it wakes the released %s", m.what, m.issue.Tree, m.role)
+			return eventWait(record.WaitForGate(m.issue.Tree),
+				wait.Errorf("%s waits for the design gate of %s to open before it wakes the released %s", m.what, m.issue.Tree, m.role))
 		}
 	}
 	// This runs before the publish, which would otherwise answer ErrNoHolder for the released
 	// role on every attempt and wait for a session nothing brings back. A launch the wake pacing
 	// holds is waited for until it runs, the claim read again at its turn or parkedWakeBound on,
-	// whichever comes first (parkedWait).
-	// A released reviewer still needs this wake: its launch can record the pod that must
-	// be replaced. The floor wait blocks publication even if the wake has nothing to do.
+	// whichever comes first (parkedWait). Either wait, for the launch this row's wake asked or for
+	// the one the pacing holds, is one for any change of the role's claim (launchWait), so that
+	// launch and its ready make the row due at once. A released reviewer still needs this wake: its
+	// launch can record the pod that must be replaced. The floor wait blocks publication even if the
+	// wake has nothing to do.
 	if waits, turn, err := r.wakeForDelivery(ctx, m.token, m.what, row.HeldByPause); err != nil {
 		if reviewerWait != nil && errors.Is(err, runtime.ErrAwaitingPodRound) {
 			return reviewerWait
 		}
 		return err
 	} else if !turn.IsZero() {
-		return r.parkedWait(turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
-			m.what, m.role, turn.UTC().Format(time.RFC3339)))
+		return launchWait(m.token, r.parkedWait(turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
+			m.what, m.role, turn.UTC().Format(time.RFC3339))))
 	} else if waits {
-		return wait.Errorf("%s waits for its %s's released pod to come back", m.what, m.role)
+		return launchWait(m.token, wait.Errorf("%s waits for its %s's released pod to come back", m.what, m.role))
 	}
 	if reviewerWait != nil {
 		return reviewerWait
 	}
-	launch := r.supervisedClaim(m.token)
-	if launch.Generation == 0 {
-		return wait.Errorf("%s waits for its %s's claim's first launch to register its session: no launch of that claim holds the role yet",
-			m.what, m.role)
+	topic := notify.RoleTopicPrefix + string(m.token)
+	gate := r.roleWaitGate(row, topic)
+	if gate.ended != "" {
+		return claimEnded(gate.view.State)
 	}
-	if supervise.Unregistered(launch.State) {
-		return wait.Errorf("%s waits for its %s's launch %d, which is %s, to register its session: a publish now would reach an earlier launch's session or none",
-			m.what, m.role, launch.Generation, launch.State)
+	if gate.wait != nil {
+		return gate.wait
 	}
+	launch := gate.view
 	if launch.Generation < m.sentLaunch {
 		if err := r.endUndelivered(ctx, row, m.end); err != nil {
 			return err
@@ -311,11 +345,12 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			return err
 		}
 	}
-	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxKey(row.ID))
+	holder, published := r.publishTo(ctx, topic, m.message, m.message, record.OutboxKey(row.ID))
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
-		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",
-			m.what, holder, launch.Session, m.role, launch.Generation)
+		return r.roleWait(topic, launch, storedForAnotherSession{holder: holder, session: launch.Session},
+			wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",
+				m.what, holder, launch.Session, m.role, launch.Generation))
 	case published == nil:
 		r.log.Info(m.delivered, m.attributes...)
 		if m.end != nil {
@@ -327,18 +362,45 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		}
 		return nil
 	case errors.Is(published, notify.ErrNoHolder):
-		return wait.Errorf("%s waits for a session to hold its %s's role: %w", m.what, m.role, published)
+		return r.roleWait(topic, launch, published, wait.Errorf("%s waits for a session to hold its %s's role: %w", m.what, m.role, published))
 	case errors.Is(published, notify.ErrHolderUnresponsive):
-		return wait.Errorf("%s waits for its %s, whose session the listener reports %s: %w", m.what, m.role, notify.StateUnresponsive, published)
+		return r.roleWait(topic, launch, published, wait.Errorf("%s waits for its %s, whose session the listener reports %s: %w",
+			m.what, m.role, notify.StateUnresponsive, published))
 	}
-	return fmt.Errorf("publish %s to its %s: %w", m.what, m.role, published)
+	return r.roleWait(topic, launch, published, wait.Errorf("%s waits for its %s to take it: %w", m.what, m.role, published))
 }
+
+// storedForAnotherSession is the listener's 200 to a held message's publish (deliverHeld) naming
+// holder, a session other than session, the one the role's claim records: the listener stored the
+// message for the session that holds the role there, such as an earlier launch's whose stop has
+// not landed, so the claim's session does not hold its role's name yet. It is that publish's answer
+// in its role wait (roleWait, roleWaiting.answer), which marks the publish as the launch's one
+// where the launch is one that is published to once (markPublished), and it reads as
+// notify.ErrNoHolder, since no session of the claim holds the role: a row the claim said it is
+// ready for waits for its session to take the role's name as a refused publish does
+// (roleWaiting.awaitsName, failedReady).
+type storedForAnotherSession struct{ holder, session string }
+
+func (e storedForAnotherSession) Error() string {
+	return fmt.Sprintf("the listener stored it for session %s, which holds the role, and not for %s, the claim's session", e.holder, e.session)
+}
+
+// Is reads the answer as notify.ErrNoHolder: no session of the claim holds the role.
+func (e storedForAnotherSession) Is(target error) bool { return target == notify.ErrNoHolder }
 
 // reviewerAtRecordedHead is nil once the reviewer m is for works at the head its record holds now,
 // and otherwise the wait deliverHeld returns: while the machine raises the relaunch at that head,
 // while it is deciding something else (supervise.ErrMachineBusy), or while the record does not
 // answer. A reviewer with no machine here holds nothing back: the publish that follows waits for
 // its holder.
+//
+// Each of its two waits is one for any change of the reviewer's claim (record.WaitForClaim,
+// dispatch://INFRA-4131/spec#b-r-wait-event). The relaunch at the record's head is a launch of the
+// claim, and its registration and its ready change the claim again, each told to the daemon's
+// claim-change hook (supervise.Deps.ClaimChanged) at the end of its decision (launchWait). A lock
+// the machine refused is told to the same hook by the next section of the machine to end in unlock
+// (machineBusyWait). So the row runs at each of them, and between them on the capped backoff of a
+// wait.
 func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) error {
 	if r.supervisor == nil {
 		return nil
@@ -350,11 +412,11 @@ func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) erro
 	holds, err := machine.ReviewHeadHolds(ctx)
 	switch {
 	case errors.Is(err, supervise.ErrMachineBusy):
-		return wait.Errorf("%s waits for its reviewer's machine, which is deciding something else", m.what)
+		return machineBusyWait(m.token, wait.Errorf("%s waits for its reviewer's machine, which is deciding something else", m.what))
 	case err != nil:
 		return fmt.Errorf("read which head %s's reviewer works at: %w", m.what, err)
 	case !holds:
-		return wait.Errorf("%s waits for its reviewer to be started again at the head its record holds, so its clone stands there", m.what)
+		return launchWait(m.token, wait.Errorf("%s waits for its reviewer to be started again at the head its record holds, so its clone stands there", m.what))
 	}
 	return nil
 }

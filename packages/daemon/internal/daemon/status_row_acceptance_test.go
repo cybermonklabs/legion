@@ -159,7 +159,8 @@ func TestASetBackDroppedWhileItWaitsOnTheLockRunsNothing(t *testing.T) {
 			return records.DropStatusWrites(ctx, tx, row.Issue)
 		}},
 		{name: "the route deletes it once nothing is left to undo", key: "LEGION-805", drop: func(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
-			return records.DropOutboxRows(ctx, tx, []int64{row.ID})
+			_, err := records.DropOutboxRows(ctx, tx, []int64{row.ID}, time.Now().UTC())
+			return err
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

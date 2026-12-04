@@ -250,6 +250,14 @@ func (m *Machine) giveBackHeld() {
 //   - view: readers hold the pointer, and build publishes the rebuilt claim into it.
 //   - stopping: true only inside a runtime call of this decision.
 //   - turnsEnded: a count the daemon reads across decisions (internal/daemon's supervisor.add).
+//   - readies: the count of the readies the store took in this machine's life, of which a refused
+//     write takes none back; a count that fell would be read as a ready (claimChanged).
+//   - readyChain: the claim's last ready and the plugin's retries of it, which is what this daemon
+//     answered the agent, not a fact of the row.
+//   - told: the view the claim's change is read against, so what the rebuilt claim changes is
+//     told at the end of the decision in which the read of the row lands (unlock, tellChanged).
+//   - busyRefused: a caller refused mu while the refused decision held it, which that decision's
+//     end tells (tellChanged).
 //   - seq: a timer armed before the rebuild must stay fenced out by its sequence.
 //   - goroutines: sends and revocations still running report to it, and Wait waits on it.
 //   - startMu, cancelStart, startStopped: a start's cancel belongs to the decision that holds mu.

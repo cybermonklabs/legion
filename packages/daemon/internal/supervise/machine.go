@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -1098,6 +1099,18 @@ type ClaimView struct {
 	// launch waits (api's relaunchWaits); and the daemon's delivery wake reads it to hold a row
 	// until the turn of a launch that waits over no process (internal/daemon's wakeForDelivery).
 	WakeWaiting *WakeWaiting
+	// Readies is how many readies of its agent the store took in this machine's life, as countReady
+	// counts them (its doc says what a count is). A session sends its ready again each time it
+	// takes its Envoy role back (the plugin's onRoleRegained), and that ready moves neither the
+	// claim's state nor its LastReady, so this count is how a reader of the view tells that it
+	// came, unless readyArrived reads it as the plugin's retry of a counted ready. It is
+	// memory only (Machine.readies): every machine, one the daemon restores at boot
+	// included, starts at 0, so a restart moves it for no claim; the rebuild after a refused claim
+	// write keeps it, so it never falls. A move of it is the claim's ready to a reader of the
+	// claim's changes (claimChanged, Deps.ClaimChanged): the daemon makes due at once, once for each
+	// move, the outbox rows that wait for the claim's ready
+	// (dispatch://INFRA-4131/spec#b-r-wait-ready).
+	Readies uint64
 }
 
 // treeRoot is whether the claim is its tree's root claim (claim.IsTreeArchitect), which ends only
@@ -1610,6 +1623,32 @@ type Deps struct {
 	// is followed by. It is called inside the machine's decision, so it returns at once. nil is
 	// told nothing.
 	WakeQueued func(token claim.Token, issue string, role claim.Role)
+	// ClaimChanged is told each change of the claim that a row of the daemon's outbox waiting for
+	// that claim waits on (internal/daemon's claimChanged, dispatch://INFRA-4131/spec#b-r-wait-ready
+	// and #b-r-wait-event), with the view the change replaced and the view it published (claimChanged
+	// names them): the state, the launch (Generation), the ready (ClaimView.Readies, each ready the
+	// store took, a ready the agent sends again when its session takes its Envoy role back among
+	// them), the turn's start (LastTurnStart), the pending delivery (another delivery, or its
+	// confirmation), the end of a send in flight (ClaimView.SendInFlight), the end of a suspension
+	// that holds (RuleHolds), and a caller that waits for no decision refused the machine's lock
+	// while the decision held it (PublishUpdateAsk's and ReviewHeadHolds' ErrMachineBusy). A
+	// decision that changed none of them, a turn's tool step among them, tells nothing.
+	//
+	// It is told at the end of the decision that made the change, once the machine's lock is
+	// released (unlock), never inside the decision: a reader woken inside it would read the claim as
+	// it stood before it, which is why the daemon also posts the end of a turn to an issue's other
+	// claims after the decision (internal/daemon's wakeIssue). So the callback may read the machine,
+	// Claim included. It is called on the goroutine that made the decision, so it returns at once.
+	// The daemon also tells its own hook of each machine it makes while it runs (internal/daemon's
+	// supervisor.Create), and of none it restores at boot, which is no change of its claim: a
+	// restored machine's count of readies starts at 0, as every machine's does, so no ready of it
+	// is told before its agent's next. nil tells no one.
+	//
+	// The two views are the machine's published views themselves, shared rather than copied, as
+	// Published shares one: publish stores a view built fresh and nothing writes a stored one again.
+	// They are read-only: a callback that would write either copies it first. The daemon's hook
+	// reads the token, the trees, the state and the count of readies.
+	ClaimChanged func(before, after ClaimView)
 	// Worker is the context a goroutine the machine starts applies its decision on: a timer that
 	// fires (arm) and a prompt's send (startSend) each call Handle from a goroutine of their own,
 	// beside whatever goroutine feeds the machine its events, and the decision writes the claim
@@ -1727,6 +1766,24 @@ func (e *RefusedError) Error() string {
 }
 
 func (e *RefusedError) Unwrap() error { return e.Err }
+
+// AnswerStatus is the HTTP status an API route answers err with, the error of an agent's request
+// its machine did not take (internal/api's claimFailure): a claim refusal its own status
+// (claim.Refusal.Status), a request the claim does not allow (RefusedError) 409, and any other
+// error, a claim write the store did not take among them, 500. They are read in that order, the
+// claim refusal first, as claimFailure reads them. It is the one home of that mapping: the ready
+// chain reads by it the answer the agent's plugin was given (readyRetried).
+func AnswerStatus(err error) int {
+	var refusal claim.Refusal
+	if errors.As(err, &refusal) {
+		return refusal.Status
+	}
+	var refused *RefusedError
+	if errors.As(err, &refused) {
+		return http.StatusConflict
+	}
+	return http.StatusInternalServerError
+}
 
 // ErrDeliveryPending is a delivery refused because the claim already holds one: a wait, not a
 // fault — the claim takes the next task once its pending delivery's turn is over, so the caller
@@ -2369,6 +2426,32 @@ type Machine struct {
 	// ended them, for the daemon to read across a decision (TurnsEnded). It is atomic so that read
 	// never waits on mu.
 	turnsEnded atomic.Uint64
+	// readies counts the readies of the claim's agent the store took (ClaimView.Readies), as
+	// countReady counts them, and publish puts it on the view. It is written and read under mu, and
+	// memory only, so a restored machine starts at 0. The rebuild after a refused claim write keeps
+	// it (rebuild): that write takes back none of the readies the store took, and a count that fell
+	// would be read as a ready (claimChanged).
+	readies uint64
+	// readyChain is the claim's last ready and the plugin's retries of it (readyArrived), which
+	// count once (countReady); nil before the claim's first ready. It is what this daemon answered
+	// the agent, written and read under mu, memory only, and kept by the rebuild (rebuild).
+	readyChain *readyChain
+	// told is the view current when the last decision ended (unlock), or the one NewMachine
+	// published: what the next decision's change of the claim is read against (claimChanged). That
+	// is the view unlock published, or, while a read of the claim's row is owed after a refused
+	// claim write (Machine.rereadOwed), the view last published before or during that decision. A
+	// view a decision publishes at a write in its middle (publishAnswered) is not it while the
+	// decision runs, since a change that write published is still that decision's to tell. It is
+	// written and read under mu. The rebuild after a refused claim write keeps it (rebuild), so what
+	// the rebuilt claim changes is told at the end of the decision in which the read of the row
+	// lands: the decision that met the refusal, or a later one where that read failed (awaitRead).
+	told *publishedView
+	// busyRefused is whether a caller that waits for no decision was refused mu while a section
+	// held it (PublishUpdateAsk's and ReviewHeadHolds' ErrMachineBusy) since the end of a section
+	// last told one (tellChanged). It is atomic, since the caller it refused holds no lock to write
+	// it under. The rebuild after a refused claim write keeps it (rebuild): a refusal made while
+	// that decision held mu is told at its end.
+	busyRefused atomic.Bool
 	// launchWritten is the channel of the decision HandleStart runs, which the first try of a
 	// launch that decision writes closes once the store took the claim launching (writeTry), and
 	// nil for every other decision. It is set and read under mu, by that one decision alone, so no
@@ -2460,6 +2543,7 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	m := &Machine{ctx: ctx, deps: deps, log: deps.Log.With("claim", string(c.Token))}
 	m.idle = sync.NewCond(&m.mu)
 	m.build(c)
+	m.told = m.view.Load()
 	return m, nil
 }
 
@@ -2643,6 +2727,14 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	m.mu.Lock()
 	defer m.unlock()
+	// A ready of the claim's launch starts a chain or continues the one it retries, by when the
+	// route accepted it (RequestReady.Arrived), or, for one the route did not date, by when the
+	// machine takes it here, under mu (readyArrived); the answer the ready route gives it is the
+	// error this decision returns, whatever adds to it after the row (readyAnswered).
+	if r, ok := ev.(RequestReady); ok && r.Claim == m.claim.Token && r.Generation == m.claim.Generation {
+		m.readyArrived(r.Arrived)
+		defer func() { m.readyAnswered(err) }()
+	}
 	if read != nil {
 		defer read()
 	}
@@ -2875,8 +2967,7 @@ const (
 // whose lock it runs under. The outbox's update-ask row is the one caller (internal/daemon's
 // updateAsk). The sweep only enqueues the row and marks nothing (internal/daemon's askRound): an
 // ask counts once it reached a session, and an ask that reached none is lost, not given, so the
-// claim stays unasked and a later sweep asks it again (dispatch://INFRA-4109 R4,
-// dispatch://INFRA-4131 R4).
+// claim stays unasked and a later sweep asks it again (dispatch://INFRA-4109 R4).
 //
 // The order is what keeps an ask from being lost or given twice, and every step of it is inside
 // one locked section of this machine:
@@ -2890,7 +2981,11 @@ const (
 //     again, while they are held after a claim write the store refused: a read of the claim's
 //     row owed (rereadWait), the window after a read that landed (writesWait), and a repair the
 //     store refuses at the head of this section, before anything is read. A publish then would be
-//     marked by no write the store takes.
+//     marked by no write the store takes. A refusal of the lock is marked (busyRefused), and the
+//     next section of this machine to end in unlock tells the daemon of it (tellChanged,
+//     Deps.ClaimChanged), which the row waits for on its backoff (internal/daemon's
+//     machineBusyWait, dispatch://INFRA-4131/spec#b-r-wait-event); a wait of held writes names
+//     its end (askHeld), and the row runs again then at the latest.
 //  2. The claim is read under the lock: a claim no longer in round is published nothing, and so
 //     is one an earlier ask of round already reached. Two rows of one round — a row left by an
 //     older daemon beside the sweep's own — therefore deliver one ask between them, whichever
@@ -2941,6 +3036,7 @@ const (
 // mark is bookkeeping of it.
 func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, publish func(context.Context) (bool, error)) (UpdateAskOutcome, error) {
 	if !m.mu.TryLock() {
+		m.busyRefused.Store(true)
 		return 0, ErrMachineBusy
 	}
 	defer m.unlock()
@@ -3375,6 +3471,27 @@ func (m *Machine) Claim() Claim {
 	return m.current()
 }
 
+// Now is the machine's clock (Deps.Clock), which the ready route dates a ready by
+// (RequestReady.Arrived), so the plugin's retry bound is measured on one clock (readyArrived).
+func (m *Machine) Now() time.Time {
+	return m.deps.Clock.Now()
+}
+
+// ReadyFailedAtRoute records that the ready route answered r with a failure the agent's plugin
+// retries before the machine took it, the route's 503 for a role publication the daemon could not
+// queue: that answer is one of r's chain (readyArrived, readyAnswered), so the plugin's next
+// attempt is read as its retry. r is dated as handle dates a ready: by its Arrived, or, where the
+// route left that zero, under mu (readyArrived). It decides nothing of the claim.
+func (m *Machine) ReadyFailedAtRoute(r RequestReady) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if r.Claim != m.claim.Token || r.Generation != m.claim.Generation {
+		return
+	}
+	m.readyArrived(r.Arrived)
+	m.readyChain.failedAt = m.deps.Clock.Now()
+}
+
 // View is a copy of the claim as the machine last published it: as its latest decision left it, or
 // as the decision in flight last tried to write it to the store. It never waits, where Claim waits
 // out a decision that holds the machine through its runtime call — a Sandbox relaunch waits minutes
@@ -3511,7 +3628,7 @@ func StoredClaim(c Claim) Claim {
 // (dispatch://INFRA-5297's decision; the start and load-end lines are its record). The caller
 // holds mu.
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil}}
+	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil, Readies: m.readies}}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	}
@@ -3571,20 +3688,26 @@ func (m *Machine) stoppingProcess() func() {
 // load of a process the decision left registered, or ends the load of one it left no longer
 // booting, which gives its issue pod's start to the next role (endPodLoad), tells the daemon of a
 // wait for the wake pacing that began or ended in the decision (tellWakeQueue), publishes the
-// claim, says the machine decides nothing, then releases mu. While a read of the claim's row is
-// owed after a refused claim write (Machine.rereadOwed), it publishes nothing: memory holds what
-// that decision left, and the view stays the one published before it.
+// claim, says the machine decides nothing, releases mu, and then tells the daemon of each change
+// of the claim a row waiting for it waits on, and of a caller refused mu meanwhile
+// (tellChanged). While a read of the claim's row is owed after a refused claim write
+// (Machine.rereadOwed), it publishes nothing more: memory holds what that decision left, and the
+// view current at the section's end is the one last published before or during that decision.
+// tellChanged tells the change from the view current when the section before it ended
+// (Machine.told) to that view; what the rebuilt claim changes is told at the end of the decision
+// in which the read of the row lands (awaitRead).
 //
 // Every decision of a machine ends here, which is what makes it the place those are kept: every
-// locked section that can change the wake, the credit, the intent or the claim's process, or write
-// the claim, ends in unlock, and a section that takes mu without it reads the claim or counts
-// goroutines and changes none of them. The sections that defer it are Handle, which every event
-// and every timer of this package comes through, ReleaseUncertainLaunch, markRound
-// (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven, RetireStoppedTask, ReleaseNames,
-// ReadProcess, Retree and the refresh gate's reclaimCredit; the sections that take mu without it
-// are Claim, OnDurableState, Wait, compaction and the two goroutine tails in delivery.go and
-// secrets.go. It is that rule a section added later has to keep, rather than this list of the
-// sections there are now.
+// locked section that can change the wake, the credit, the intent, the claim's process or what a
+// waiting row waits on, or write the claim, ends in unlock, and a section that takes mu without it
+// reads the claim or counts goroutines and changes none of them. The sections that defer it are
+// Handle, which every event and every timer of this package comes through,
+// ReleaseUncertainLaunch, markRound (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven,
+// RetireStoppedTask, RetireLookTask, ReleaseNames, ReadProcess, Retree and the refresh gate's
+// reclaimCredit; the sections that take mu without it are Claim, OnDurableState, Wait,
+// ReadyFailedAtRoute, which changes only the ready chain, compaction and the three goroutine tails
+// in delivery.go, secrets.go and reviewhead.go (raiseReviewRelaunch's). It is that rule a section
+// added later has to keep, rather than this list of the sections there are now.
 func (m *Machine) unlock() {
 	if m.refusal != nil {
 		m.settleRefusal(m.worker())
@@ -3597,8 +3720,58 @@ func (m *Machine) unlock() {
 	if m.rereadOwed == "" {
 		m.publish()
 	}
+	before, after := m.told, m.view.Load()
+	m.told = after
 	m.decide(nil)
 	m.mu.Unlock()
+	m.tellChanged(before, after)
+}
+
+// tellChanged tells the daemon the change of the claim the section made, after being the view
+// current at the section's end and before the view current when the section before it ended
+// (Deps.ClaimChanged), where it changed what a row waiting for the claim waits on (claimChanged)
+// or a caller was refused mu meanwhile (busyRefused), whose mark it clears. It runs once mu is
+// released (unlock), so the daemon's hook may read the machine and a row it makes due reads the
+// claim the section left. The mark is read after the release, so no refusal is lost between two
+// sections: one made before the release is this section's, and one made under the next holder is
+// told by whichever end reads it first. A refusal made under a section that takes mu without
+// unlock (Claim, Wait) is told at the end of the next section that ends in unlock, and the row it
+// refused waits its backoff until then.
+func (m *Machine) tellChanged(before, after *publishedView) {
+	refused := m.busyRefused.Swap(false)
+	if m.deps.ClaimChanged == nil || !refused && !claimChanged(before.ClaimView, after.ClaimView) {
+		return
+	}
+	// A stored view is never written again (publish), so the callback is handed the two views
+	// themselves, read-only (Deps.ClaimChanged), rather than a copy of each at every change.
+	m.deps.ClaimChanged(before.ClaimView, after.ClaimView)
+}
+
+// claimChanged is whether the claim as after shows it differs from before in what a row of the
+// daemon's outbox waiting for the claim waits on (Deps.ClaimChanged,
+// dispatch://INFRA-4131/spec#b-r-wait-ready and #b-r-wait-event): its state, its launch
+// (Generation), its ready (Readies, as countReady counts them), its turn's start (LastTurnStart),
+// its pending delivery or that delivery's confirmation, the end of its send in flight, or the end
+// of a suspension that holds (RuleHolds).
+// A ready is read by its count alone: the first ready of a launch also moves LastReady, but always
+// with the state, which it moves out of registered, and a ready sent again (reready) moves
+// neither. A send or a hold that begins ends no row's wait, and a decision that records a turn's
+// tool step alone (toolStepped) changes none of these.
+func claimChanged(before, after ClaimView) bool {
+	return before.State != after.State || before.Generation != after.Generation ||
+		before.Readies != after.Readies || !before.LastTurnStart.Equal(after.LastTurnStart) ||
+		pendingChanged(before.Pending, after.Pending) ||
+		before.SendInFlight && !after.SendInFlight || before.RuleHolds() && !after.RuleHolds()
+}
+
+// pendingChanged is whether the pending delivery after is another than before, or the same with
+// its confirmation changed: a task queued, retired or replaced, confirmed by a turn, or its
+// confirmation taken back.
+func pendingChanged(before, after *Delivery) bool {
+	if before == nil || after == nil {
+		return (before == nil) != (after == nil)
+	}
+	return before.ID != after.ID || !before.ConfirmedAt.Equal(after.ConfirmedAt)
 }
 
 // OnDurableState installs the daemon callback for the durable transitions it acts on: ready,

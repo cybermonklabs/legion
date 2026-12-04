@@ -2096,7 +2096,8 @@ func (s *server) retireSetBack(ctx context.Context, a acceptAct, row int64) {
 		return
 	}
 	if err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return s.records.DropOutboxRows(ctx, tx, []int64{row})
+		_, err := s.records.DropOutboxRows(ctx, tx, []int64{row}, time.Now().UTC())
+		return err
 	}); err != nil {
 		s.log.Warn("could not delete the set-back of a settled request; the outbox runs it, finds Dispatch at its status or past the request, and writes nothing",
 			"issue", a.issue, "act", a.act, "row", row, "error", err)

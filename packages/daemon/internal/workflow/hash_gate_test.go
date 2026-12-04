@@ -331,12 +331,30 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 
 	// A prose edit: the version owes its digest, which then reports the approval current. The
 	// gate reads closed to the work while the digest is owed (the merger's start hold) and tells
-	// nobody; once the digest settles it, it reads open again, and nobody was told anything.
+	// nobody; once the digest settles it, it reads open again, and nobody was told anything. A
+	// row the hold left waiting for the gate (record.WaitForGate) stays where it waits while the
+	// digest is owed, and is due at the settle, though the told standing never moved.
 	t.Run("W1", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := rig(t)
 		hashTree(t, pool, 5)
 		seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 5, ApprovedVersion: new(5), ApprovedMark: hashMark(10), EverOpened: true})
+		later := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+		var waiting int64
+		if err := pool.QueryRow(t.Context(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error, wait_for)
+			values ('supervise', $1, $2, 0, $3, '', $4) returning id`, gatedRoot,
+			fmt.Sprintf(`{"op":"start","tree":%q,"role":"merger","generation":4,"phase":"merging","task":"Continue."}`, gatedRoot),
+			later, record.WaitForGate(gatedRoot)).Scan(&waiting); err != nil {
+			t.Fatalf("queue the start that waits for the gate: %v", err)
+		}
+		heldNextAt := func() time.Time {
+			t.Helper()
+			var at time.Time
+			if err := pool.QueryRow(t.Context(), `select next_at from outbox where id = $1`, waiting).Scan(&at); err != nil {
+				t.Fatalf("read the waiting start: %v", err)
+			}
+			return at.UTC()
+		}
 
 		apply("version-6", versionOf(t, owedVersion, gatedRoot, gateDoc, 6, 20))
 		if gate := assertHashGate(t, pool, gatedRoot, false, true, 5); !record.DigestOwed(gate) {
@@ -347,6 +365,9 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 			t.Fatal("while the digest is owed, want the merger's start held and the tree's standing told open")
 		}
 		assertNothingSent(t, pool)
+		if at := heldNextAt(); !at.Equal(later) {
+			t.Fatalf("the start waiting for the gate runs at %s while the digest is owed, want it left at %s", at, later)
+		}
 
 		apply("digest-6", digestOf(t, gatedRoot, gateDoc, 6, 21, true, 5))
 		assertHashGate(t, pool, gatedRoot, true, true, 5)
@@ -354,6 +375,9 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 			t.Fatal("once the digest reports the approval current, want the merger's start released")
 		}
 		assertNothingSent(t, pool)
+		if at, now := heldNextAt(), engine.now().UTC(); !at.Equal(now) {
+			t.Fatalf("the start waiting for the gate runs at %s once the digest settles the gate open, want it due at once, %s", at, now)
+		}
 	})
 
 	// A requirement edit: the digest reports the approval not current. The gate closes, and the
