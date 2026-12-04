@@ -17,7 +17,11 @@ body: |-
   its offset and limit, their count, and the summaries of its own issues alone, and under
   `route_status` the keys and routes of its matches and no summary; every page of it reads each
   item's summary, components and `advances` relations by the item's key, and no other issue's,
-  with the answers it gave before. The unpaged `GET /api/v1/issues` of the present (no `as_of`)
+  with the answers it gave before. `issues` carries its own autovacuum settings
+  (`autovacuum_vacuum_scale_factor = 0` and `autovacuum_vacuum_threshold = 100`), since with the
+  defaults autovacuum never ran on it under the append's heap-only updates, and once 25% to 30% of
+  its pages were not all-visible the planner left those indexes for a sequential scan and a sort.
+  The unpaged `GET /api/v1/issues` of the present (no `as_of`)
   and with no judged `route_status` (`live`, `holder_unresponsive` or `no_holder`) streams its
   body from one snapshot, with the bytes it answered before, under `DISPATCH_ISSUE_STREAM_BOUND`
   (default `130s`); a failure after its first write, a stored row it cannot resolve among them,
