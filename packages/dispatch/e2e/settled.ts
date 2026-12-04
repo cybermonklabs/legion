@@ -19,9 +19,14 @@
  * A measurement has no list of states to choose between - a gap in pixels, the heights of a
  * toolbar's controls - so `settledValue` reads it until two reads a poll apart agree: the page
  * has come to rest on that answer, and a loop over it runs over a settled state.
+ *
+ * A settled click does more: it waits for ordinary actionability first, then separates a renderer
+ * that stops processing input from a click whose responsive page does not reach its expected state.
  */
 
-import { expect, type Locator } from "@playwright/test";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { expect, type Locator, type Page } from "@playwright/test";
 
 /** The name of the first of `states` whose locator is visible, read until one is or the project's
  *  expect timeout ends. No page is passed: each locator already reads its own. `what` names what
@@ -62,6 +67,193 @@ export function expandedState(what: string, control: Locator): Promise<"open" | 
     ["open", control.and(page.locator('[aria-expanded="true"]'))],
     ["shut", control.and(page.locator('[aria-expanded="false"]'))],
   ]);
+}
+
+// The actionability preflight stays on the suite's measured 45-second action timeout. The stub
+// control proves that a 1,500 ms readiness delay still opens; after that preflight 1 s distinguishes
+// a stalled input handler, with 250 ms for each client/server timeout to report before its watchdog.
+const clickActionTimeoutMs = 1_000;
+const clickCompletionTimeoutMs = 1_250;
+const rendererProbeTimeoutMs = 1_000;
+const landingTimeoutMs = 1_000;
+const landingCompletionTimeoutMs = 1_250;
+
+type Bounded<Value> =
+  | { readonly state: "finished"; readonly value: Value }
+  | { readonly state: "failed"; readonly error: unknown }
+  | { readonly state: "timed-out" };
+
+async function settlesWithin<Value>(
+  action: Promise<Value>,
+  timeoutMs: number
+): Promise<Bounded<Value>> {
+  const cancellation = new AbortController();
+  // The watchdog ends an action whose renderer ignores Playwright's own deadline.
+  const deadline = sleep(timeoutMs, { state: "timed-out" } as const, {
+    signal: cancellation.signal,
+  });
+  try {
+    return await Promise.race([
+      action.then(
+        (value) => ({ state: "finished", value }) as const,
+        (error: unknown) => ({ error, state: "failed" }) as const
+      ),
+      deadline,
+    ]);
+  } finally {
+    cancellation.abort();
+  }
+}
+
+async function rendererProbe(page: Page): Promise<Bounded<void>> {
+  return settlesWithin(
+    page.evaluate(() => 1 + 1).then(() => undefined),
+    rendererProbeTimeoutMs
+  );
+}
+
+async function boundedClick(what: string, control: Locator): Promise<Bounded<void>> {
+  // Do the normal actionability wait before the short input bound: a page still drawing its
+  // control is not a renderer that stopped handling a click.
+  await control.click({ trial: true });
+  const click = await settlesWithin(
+    control.click({ timeout: clickActionTimeoutMs }),
+    clickCompletionTimeoutMs
+  );
+  if (click.state === "finished") return click;
+  if (
+    click.state === "failed" &&
+    !(click.error instanceof Error && click.error.name === "TimeoutError")
+  ) {
+    throw click.error;
+  }
+
+  const probe = await rendererProbe(control.page());
+  if (probe.state === "timed-out") {
+    throw new Error(
+      `${what}: the renderer stopped answering after its click did not finish within ` +
+        `${clickCompletionTimeoutMs} ms; page.evaluate(() => 1 + 1) did not answer within ` +
+        `${rendererProbeTimeoutMs} ms`
+    );
+  }
+  if (probe.state === "failed") {
+    const reason = probe.error instanceof Error ? probe.error.message : String(probe.error);
+    throw new Error(
+      `${what}: the click did not finish and its page JavaScript probe failed: ${reason}`
+    );
+  }
+  return click;
+}
+
+/** Clicks a control with a short bound that identifies whether a renderer stopped answering. */
+export async function clickWithRendererDiagnosis(what: string, control: Locator): Promise<void> {
+  const click = await boundedClick(what, control);
+  if (click.state === "finished") return;
+  const reason =
+    click.state === "failed" && click.error instanceof Error
+      ? ` Playwright said: ${click.error.message}`
+      : "";
+  throw new Error(
+    `${what}: the renderer answers, but the click did not finish within ` +
+      `${clickCompletionTimeoutMs} ms.${reason}`
+  );
+}
+
+/**
+ * Clicks an `aria-expanded` control toward `expected`, but reports a renderer that stops
+ * answering instead of spending the suite's full action timeout at the click.
+ *
+ * A retry is sound only after Playwright ended the first action before it reached `performing
+ * click action`; that log proves it did not dispatch an input that could arrive late. One retry
+ * distinguishes a transient pre-action delay from a stable fault. More retries hide that fault.
+ */
+export async function clickExpandedControl(
+  what: string,
+  control: Locator,
+  expected: "open" | "shut",
+  expectedElement: Locator = control
+): Promise<void> {
+  const expectedAttribute = expected === "open" ? "true" : "false";
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const click = await boundedClick(what, control);
+
+    const reached = await settlesWithin(
+      expect(expectedElement).toHaveAttribute("aria-expanded", expectedAttribute, {
+        timeout: landingTimeoutMs,
+      }),
+      landingCompletionTimeoutMs
+    );
+    if (reached.state === "finished") return;
+
+    // A completed click (or an earlier successful probe) does not prove the renderer is still
+    // answering after the state check: a handler can schedule work that wedges it afterwards.
+    const probe = await rendererProbe(control.page());
+    if (probe.state === "timed-out") {
+      throw new Error(
+        `${what}: the renderer stopped answering while checking ` +
+          `aria-expanded="${expectedAttribute}"; page.evaluate(() => 1 + 1) did not answer within ` +
+          `${rendererProbeTimeoutMs} ms`
+      );
+    }
+    if (probe.state === "failed") {
+      const reason = probe.error instanceof Error ? probe.error.message : String(probe.error);
+      throw new Error(
+        `${what}: the control's state could not be verified and its page JavaScript probe failed: ` +
+          reason
+      );
+    }
+
+    if (click.state === "finished") {
+      throw new Error(
+        `${what}: the renderer answered the click, but the control did not read ` +
+          `aria-expanded="${expectedAttribute}" within ${landingCompletionTimeoutMs} ms`
+      );
+    }
+
+    // Playwright 1.64.1 logs `performing click action` immediately before input dispatch
+    // (playwright-core/lib/server/dom.ts); no such marker is the only retry-safe timeout.
+    const retryIsSafe =
+      attempt === 0 &&
+      click.state === "failed" &&
+      click.error instanceof Error &&
+      click.error.name === "TimeoutError" &&
+      click.error.message.includes("Call log:") &&
+      !click.error.message.includes("performing click action");
+    if (retryIsSafe) continue;
+
+    const detail =
+      click.state === "failed" && click.error instanceof Error
+        ? ` Playwright said: ${click.error.message}`
+        : "";
+    if (click.state === "failed") {
+      const dispatched =
+        click.error instanceof Error && click.error.message.includes("performing click action");
+      throw new Error(
+        dispatched
+          ? `${what}: the renderer answers, but the click still did not land after dispatch; ` +
+              `the control did not reach aria-expanded="${expectedAttribute}" within ` +
+              `${landingCompletionTimeoutMs} ms.${detail}`
+          : `${what}: the renderer answers, but the click still did not land` +
+              (attempt === 0 ? "" : " after one retry") +
+              ` because Playwright never dispatched it within ${clickActionTimeoutMs} ms.${detail}`
+      );
+    }
+    throw new Error(
+      `${what}: the renderer answers, but the click still did not land: it did not finish and the ` +
+        `control did not reach aria-expanded="${expectedAttribute}" within ${landingCompletionTimeoutMs} ms`
+    );
+  }
+}
+
+/** Moves an `aria-expanded` control to `expected` only when it does not already show that state. */
+export async function setExpanded(
+  what: string,
+  control: Locator,
+  expected: "open" | "shut",
+  expectedElement: Locator = control
+): Promise<void> {
+  if ((await expandedState(what, expectedElement)) === expected) return;
+  await clickExpandedControl(what, control, expected, expectedElement);
 }
 
 /** What `read` answers once two reads of it a poll apart agree, read until they do or the
