@@ -43,7 +43,7 @@ const (
 	// BuildSnapshot and the check run's copy. Raise it on any change to them. A stamped build is a
 	// new identity at each release on its own (Evaluator.Build); an unstamped one, a test's or a
 	// build from a changed checkout, has only this and conflicts.MethodVersion to tell it apart.
-	verdictRules = 1
+	verdictRules = 2
 )
 
 // connectionBuild is this binary's build, read once: the commit the image build stamps.
