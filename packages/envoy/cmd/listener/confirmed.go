@@ -270,10 +270,18 @@ func (s *roleSend) settle(outcome sendOutcome) {
 
 // delivered answers 200 with the envelope, the holder shown names and the state that holder's
 // record put it in, which GET /v1/roles/<role> names the same way: the send's own resolution
-// (shown), or none for a frame of another role (deliveredCopy).
+// (shown), or none for a frame of another role (deliveredCopy). An answer that names no holder
+// carries no holder_epoch: an edge listener's holder the scope hides (shownHolder) and a frame of
+// another role are answered with a copy of the envelope without it, so the epoch of a claim the
+// answer does not name never reaches the sender. s.item itself, which the request's record keeps,
+// is left whole.
 func (s *roleSend) delivered(outcome sendOutcome, shown roles.Resolution) {
 	s.record.holder = s.holder
-	s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Holder: shown.Holder, HolderState: shown.HolderState, Duplicate: s.duplicate, Warnings: s.warnings})
+	answered := s.item
+	if shown.Holder == "" {
+		answered.HolderEpoch = nil
+	}
+	s.record.accept(s.w, listenerwire.PublishResponse{Envelope: answered, ExpectsReply: expectsReplyAnswer(s.expectsReply, answered.ExpectsReply), Holder: shown.Holder, HolderState: shown.HolderState, Duplicate: s.duplicate, Warnings: s.warnings})
 	s.settle(outcome)
 }
 
@@ -955,7 +963,8 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 					return
 				}
 				// The 200 is the forward the stream stored, its holder epoch included, as the
-				// answer of a repeat that reads that forward back (deliveredCopy) is.
+				// answer of a repeat that reads that forward back (deliveredCopy) is; an answer
+				// that names no holder (an edge listener's hidden holder) carries none (delivered).
 				send.item.HolderEpoch = attempt.HolderEpoch
 				send.delivered(sendDelivered, send.shown)
 				return

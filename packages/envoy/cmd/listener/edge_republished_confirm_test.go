@@ -248,8 +248,11 @@ func TestAnEdgeClaim409NamesNoRePublishedHolder(t *testing.T) {
 }
 
 // R1-T: a role send's answer names the holder only when the leader read confirms its record
-// (roleSend.shownHolder). The send still forwards to the holder; over a RePublished holder record
-// the answer names no holder. Control: a confirmed holder is named.
+// (roleSend.shownHolder), and carries the holder epoch of the forward only where it names the
+// holder. The send still forwards to the holder; over a RePublished holder record the answer names
+// no holder and carries no holder_epoch, on a publish under a dedupe_key of its own and on its
+// repeat, which answers the stored forward (roleSend.deliveredCopy). Control: a confirmed holder is
+// named, with its claim's epoch.
 func TestAnEdgeRoleSendNamesNoRePublishedHolder(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -262,23 +265,54 @@ func TestAnEdgeRoleSendNamesNoRePublishedHolder(t *testing.T) {
 	requireStatus(t, rig.call(t, http.MethodPost, holderToken, "/v1/roles/set",
 		fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true}`, holder, role)), http.StatusOK, "the holder's claim")
 	topic := contracts.RoleSubject("PRIV", role)
-	named := func(when string) string {
+	// publish posts one message to the role, under dedupeKey where it is not empty, and returns
+	// the 200's answer, its body, and whether that body holds a holder_epoch key at all.
+	publish := func(when, dedupeKey string) (answer listenerwire.PublishResponse, body string, epochKey bool) {
 		t.Helper()
+		key := ""
+		if dedupeKey != "" {
+			key = fmt.Sprintf(`,"dedupe_key":%q`, dedupeKey)
+		}
 		rec := rig.call(t, http.MethodPost, token, "/v1/messages/publish",
-			fmt.Sprintf(`{"topic":%q,"message":"for the holder","source":"agent","source_session":%q}`, topic, sender))
+			fmt.Sprintf(`{"topic":%q,"message":"for the holder","source":"agent","source_session":%q%s}`, topic, sender, key))
 		requireStatus(t, rec, http.StatusOK, when+": a publish to "+topic)
-		var answer listenerwire.PublishResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil {
 			t.Fatalf("%s: decode %s: %v", when, rec.Body.String(), err)
 		}
-		return answer.Holder
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(rec.Body.Bytes(), &fields); err != nil {
+			t.Fatalf("%s: decode %s as fields: %v", when, rec.Body.String(), err)
+		}
+		_, epochKey = fields["holder_epoch"]
+		return answer, rec.Body.String(), epochKey
 	}
-	if got := named("control"); got != holder {
-		t.Fatalf("control: the role send names holder %q, want %s", got, holder)
+	control, body, _ := publish("control", "")
+	if control.Holder != holder {
+		t.Fatalf("control: the role send names holder %q, want %s", control.Holder, holder)
+	}
+	if control.HolderEpoch == nil || *control.HolderEpoch <= 0 {
+		t.Fatalf("control: the role send's 200 names holder %s with no positive holder_epoch, want its claim's epoch: %s", holder, body)
 	}
 	republishSessionRecord(t, rig, holder, "PRIV")
-	if got := named("after the RePublish"); got != "" {
-		t.Errorf("after a RePublish of %s's record, the role send names holder %q: shownHolder took the cached entry unconfirmed", holder, got)
+	const dedupeKey = "edge-role-send-own-key"
+	for _, row := range []struct {
+		when, dedupeKey string
+		duplicate       bool
+	}{
+		{"after the RePublish", "", false},
+		{"after the RePublish, a publish under a dedupe_key of its own", dedupeKey, false},
+		{"after the RePublish, the same publish again under that dedupe_key", dedupeKey, true},
+	} {
+		got, body, epochKey := publish(row.when, row.dedupeKey)
+		if got.Holder != "" {
+			t.Errorf("%s: after a RePublish of %s's record, the role send names holder %q: shownHolder took the cached entry unconfirmed", row.when, holder, got.Holder)
+		}
+		if epochKey {
+			t.Errorf("%s: the role send's 200 names no holder but carries holder_epoch, the hidden claim's: %s", row.when, body)
+		}
+		if got.Duplicate != row.duplicate {
+			t.Errorf("%s: the role send's 200 answers duplicate %t, want %t: %s", row.when, got.Duplicate, row.duplicate, body)
+		}
 	}
 }
 
