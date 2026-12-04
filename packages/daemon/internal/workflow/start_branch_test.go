@@ -108,7 +108,7 @@ func TestAStartOfAStepThePlanDoesNotRunIsRefused(t *testing.T) {
 func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 	t.Parallel()
 	const key, branch, dir = "LEGION-209", "legion/LEGION-209.b", "/work/legion-209.b"
-	for _, kind := range []string{"first start", "transition", "move back", "restart", "retry", "resume", "relaunch", "silence repair", "claim ready", "news only"} {
+	for _, kind := range []string{"first start", "transition", "move back", "restart", "retry", "resume", "relaunch", "silence repair", "claim ready", "news only", "task joined"} {
 		t.Run(kind, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
@@ -119,13 +119,16 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 			if kind == "transition" {
 				at, position = phase.Implementing, 1
 			}
+			if kind == "task joined" {
+				position = 1
+			}
 			if kind == "move back" {
 				role = claim.RoleImplementer
 			}
 			issue := stepRootOf(t, pool, key, at)
 			seedSlot(t, pool, record.Slot{Issue: key, Index: 0})
 			steps, agents := []string{"implementer", "reviewer"}, []claim.Agent{"implementer", "reviewer"}
-			if kind == "first start" {
+			if kind == "first start" || kind == "task joined" {
 				steps, agents = []string{"reviewer"}, []claim.Agent{"reviewer"}
 			}
 			seedTasks(t, pool, key, 1,
@@ -167,6 +170,11 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					intake.ClaimReady{Issue: key, Role: role, Launch: 2}, engine, admissionStub{}); err != nil {
 					t.Fatal(err)
 				}
+			case "task joined":
+				// The join of b ended: b's step, at its first place, waited for it.
+				joinWaits(t, pool, key, 1, "b")
+				spent(t, "the end of b's join", applyFacts(t, pool, engine)("task-joined:b",
+					intake.TaskJoined{Issue: key, Generation: 1, Task: "b", Branch: branch, Attempt: 1}))
 			default:
 				onTask(t, pool, engine, key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 					switch kind {
@@ -192,6 +200,10 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					}
 					return nil
 				})
+			}
+			if kind == "first start" {
+				// The first start of b queued its join and started nothing: b's start is the one its join's end makes.
+				joinEnds(t, pool, engine, key, "b")
 			}
 			for _, got := range superviseRowsOf(t, pool, key, "start") {
 				if got.Role != role {

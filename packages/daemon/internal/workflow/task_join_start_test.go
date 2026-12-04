@@ -43,6 +43,23 @@ func joinEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string
 		intake.TaskJoined{Issue: key, Generation: issue.Generation, Task: task, Branch: row.BranchOf(key), Needs: row.Needs, Attempt: row.JoinAttempt}))
 }
 
+// joinsEnd applies the end of the join of each task of key whose step waits for its join (joinEnds),
+// in task id order, as the outbox applies the end of each join it ran: what a test whose act starts
+// tasks on branches of their own reads once those joins ended.
+func joinsEnd(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
+	t.Helper()
+	var waiting []string
+	for id, row := range tasksOf(t, pool, engine, key) {
+		if row.State == record.TaskRunning && row.StepWait == record.StepWaitJoin {
+			waiting = append(waiting, id)
+		}
+	}
+	slices.Sort(waiting)
+	for _, id := range waiting {
+		joinEnds(t, pool, engine, key, id)
+	}
+}
+
 // roleBlock is the plan_task block of task id as a version gives it: "Do <id>." with text added,
 // one step of role whose agent key is id, and needs.
 func roleBlock(id, role, text string, needs ...string) plan.Task {
