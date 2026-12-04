@@ -2,7 +2,7 @@
  * Inbox selection, and the server-rendered records behind each post surface. */
 import { createComment, createIssue, createProject } from "./api";
 import { documentEditor } from "./editor";
-import { type TablePlaceGroup, visitTablePlaces } from "./markdown-table-places";
+import { POST_TABLE, type TablePlaceGroup, visitTablePlaces } from "./markdown-table-places";
 import { isPhone } from "./reading-pane";
 import { conversationTurn, expandedComment } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
@@ -93,18 +93,18 @@ async function openCommentTable(page: Page, key: string, id: string): Promise<Lo
   if (isPhone(page)) {
     const comment = conversationTurn(page, "comment", id);
     await comment.getByRole("button", { name: "Expand thread" }).click();
-    return page.getByRole("dialog", { name: "Thread" }).locator("div.dispatch-markdown table");
+    return page.getByRole("dialog", { name: "Thread" }).locator(POST_TABLE);
   }
   const turn = await expandedComment(page, id);
-  return turn.locator("div.dispatch-markdown table");
+  return turn.locator(POST_TABLE);
 }
 
 async function expectPageFits(page: Page, place: string): Promise<void> {
   const width = await page.evaluate(() => ({
-    page: document.documentElement.scrollWidth,
-    viewport: window.innerWidth,
+    visible: document.documentElement.clientWidth,
+    content: document.documentElement.scrollWidth,
   }));
-  expect(width.page, `${place}: page scrolls sideways`).toBeLessThanOrEqual(width.viewport);
+  expect(width.content, `${place}: page scrolls sideways`).toBeLessThanOrEqual(width.visible);
 }
 
 function expectPixels(actual: number, expected: number, message: string): void {
@@ -242,7 +242,7 @@ async function expectWideColumns(table: Locator, place: string): Promise<void> {
   expect(scroll.width, `${place}: table content is wider than its frame`).toBeGreaterThan(
     scroll.client
   );
-  expect(scroll.lastRightBefore, `${place}: last column starts beyond the frame`).toBeGreaterThan(
+  expect(scroll.lastRightBefore, `${place}: last column ends beyond the frame`).toBeGreaterThan(
     scroll.frameRight
   );
   expect(scroll.after, `${place}: table actually scrolled`).toBeGreaterThan(scroll.before);

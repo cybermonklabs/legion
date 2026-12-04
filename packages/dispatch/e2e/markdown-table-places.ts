@@ -15,7 +15,6 @@ import {
   createProjectDocument,
   editArtifact,
   editAsk,
-  getArtifact,
   replyToMessageDelivery,
   requestApproval,
   resolveAsk,
@@ -24,7 +23,7 @@ import {
 } from "./api";
 import { connectedDot, documentEditor, openSpec } from "./editor";
 import { askCard, inboxPane, selectRow } from "./inbox-pane";
-import { replyRowId } from "./inbox-threads";
+import { asSession, replyRowId } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { blockNode, focusRow, nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
 import { daemonOf, historyItem } from "./issue-page-m";
@@ -36,7 +35,7 @@ import {
   SESSION_ID,
   SESSION_TITLE,
 } from "./reference-surfaces";
-import { type Browser, expect, type Locator, type Page, test } from "./test";
+import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const PROJECT = "CORE";
@@ -45,8 +44,8 @@ const STATEMENT = "table-layout";
 const TABLE_NOTE = "table-note";
 const DECISION = "Store the release checks";
 const QUESTION = "Which checks should run first?";
-const AGENT = { actor: { id: SESSION_ID, kind: "session" as const }, as: "agent" as const };
-const POST_TABLE = "div.dispatch-markdown table";
+const AGENT = asSession(referenceSession);
+export const POST_TABLE = "div.dispatch-markdown table";
 
 type OpenPlace = () => Promise<Locator>;
 
@@ -128,13 +127,20 @@ export async function visitTablePlaces(
     ].join("\n"),
     title: "Release table places",
   });
-  const spec = await getArtifact(host.primary_artifact_id);
+  const spec = { id: host.primary_artifact_id, slug: "spec" };
   const key = host.key;
   const conversation = `/issues/${key}/conversation`;
-  const outline = await asUser(browser, READER, { viewport: page.viewportSize() });
+  let outline: BrowserContext | undefined;
+  let outlinePage: Page | undefined;
+  const getOutlinePage = async () => {
+    if (outlinePage === undefined) {
+      outline = await asUser(browser, READER, { viewport: page.viewportSize() });
+      await withIssuePage(outline, READER);
+      outlinePage = await outline.newPage();
+    }
+    return outlinePage;
+  };
   try {
-    await withIssuePage(outline, READER);
-    const outlinePage = await outline.newPage();
     const ask = (question = QUESTION) => createAsk(key, { question }, AGENT);
     const answer = (id: string, text: string) =>
       answerAsk(id, { expected_edited_at: null, selected: [], text });
@@ -212,6 +218,7 @@ export async function visitTablePlaces(
         return page.getByRole("textbox", { exact: true, name: "Description" }).locator("table");
       },
       "new issue page's editor box": async () => {
+        const outlinePage = await getOutlinePage();
         await openIssue(outlinePage, key);
         const row = await focusRow(outlinePage, blockNode(spec.slug, TABLE_NOTE));
         await outlinePage.keyboard.press("Enter");
@@ -249,12 +256,12 @@ export async function visitTablePlaces(
           .getByRole("listitem")
           .filter({ hasText: "commented on" });
         await expect(event).toHaveCount(1);
-        return (await openPinned(event)).locator(POST_TABLE);
+        return openPinned(event);
       }),
       "agents-row-message": agents(async () => {
         const message = await targetedMessage(markdown, "aside");
         const row = await openAgentRow();
-        return row.locator(`li[data-turn="message:${message.id}"]`).locator(POST_TABLE);
+        return row.locator(`li[data-turn="message:${message.id}"]`);
       }),
       "agents-row-reply": agents(async () => {
         const message = await targetedMessage("Report on the checks.", "aside");
@@ -266,18 +273,18 @@ export async function visitTablePlaces(
         // The endpoint can also answer a delivery receipt; only its stored message can be a turn.
         if (!("id" in reply)) throw new Error("the delivery did not create a reply turn");
         const row = await openAgentRow();
-        return row.locator(`li[data-reply][data-turn="message:${reply.id}"]`).locator(POST_TABLE);
+        return row.locator(`li[data-reply][data-turn="message:${reply.id}"]`);
       }),
       "answered-ask": inbox(async () => {
         const asked = await ask(markdown);
         await answer(asked.id, "Run every check.");
-        return (await openAskRecord(asked.id)).locator(POST_TABLE);
+        return openAskRecord(asked.id);
       }),
       "answers-answer": inbox(async () => {
         const asked = await ask();
         await answer(asked.id, markdown);
         await page.goto("/answers");
-        return page.locator(`[data-answer-row="${asked.id}"]`).locator(POST_TABLE);
+        return page.locator(`[data-answer-row="${asked.id}"]`);
       }),
       "approval-ask-question": inbox(async () => {
         const { artifact } = await createIssueArtifact(
@@ -296,7 +303,7 @@ export async function visitTablePlaces(
         );
         await page.goto("/");
         await selectRow(page, requested.ask.id);
-        return inboxPane(page).getByTestId("pane-approval-question").locator(POST_TABLE);
+        return inboxPane(page).getByTestId("pane-approval-question");
       }),
       "approval-review-reason": documents(async () => {
         const { artifact } = await createProjectDocument(
@@ -311,7 +318,7 @@ export async function visitTablePlaces(
         );
         await page.goto(`/projects/${PROJECT}/documents/${artifact.slug}`);
         await page.getByRole("button", { name: "Changes requested" }).click();
-        return page.getByRole("dialog", { name: "Reviews" }).locator(POST_TABLE);
+        return page.getByRole("dialog", { name: "Reviews" });
       }),
       "ask-answer-history": inbox(async () => {
         const asked = await ask();
@@ -325,24 +332,24 @@ export async function visitTablePlaces(
         });
         const record = await openAskRecord(asked.id);
         await record.getByText("Show 1 earlier answer").click();
-        return record.locator("details").locator(POST_TABLE);
+        return record.locator("details");
       }),
       "ask-card-question": inbox(async () => {
         const asked = await ask(markdown);
-        return (await openAsk(asked.id)).locator(POST_TABLE);
+        return openAsk(asked.id);
       }),
       "ask-edit-history": inbox(async () => {
         const asked = await ask(markdown);
         await editAsk(asked.id, { question: QUESTION }, AGENT);
         const card = await openAsk(asked.id);
         await card.getByText("Show 1 previous version").click();
-        return card.locator("details").locator(POST_TABLE);
+        return card.locator("details");
       }),
       "ask-thread-reply": inbox(async () => {
         const asked = await ask();
         await createComment(key, { ask_id: asked.id, body: markdown }, AGENT);
         const card = await openAsk(asked.id);
-        return card.getByTestId(`thread-${asked.id}`).locator("li[data-reply]").locator(POST_TABLE);
+        return card.getByTestId(`thread-${asked.id}`).locator("li[data-reply]");
       }),
       "broadcast-recipient-reply": agents(async () => {
         const sent = await createBroadcast({
@@ -360,13 +367,12 @@ export async function visitTablePlaces(
         await page.goto(`/agents/broadcasts/${sent.id}`);
         return page
           .getByRole("region", { name: "Broadcast" })
-          .getByRole("article", { name: SESSION_TITLE })
-          .locator(POST_TABLE);
+          .getByRole("article", { name: SESSION_TITLE });
       }),
       "conversation-message": turns(async () => {
         const message = await createMessage(key, { body: markdown }, AGENT);
         await page.goto(conversation);
-        return conversationTurn(page, "message", message.id).locator(POST_TABLE);
+        return conversationTurn(page, "message", message.id);
       }),
       "conversation-reply": turns(async () => {
         const root = await createMessage(key, { body: "Report on the checks." });
@@ -374,34 +380,33 @@ export async function visitTablePlaces(
         await page.goto(conversation);
         const turn = conversationTurn(page, "message", reply.id);
         await expect(turn).toHaveAttribute("data-reply", "");
-        return turn.locator(POST_TABLE);
+        return turn;
       }),
       "conversation-targeted-message": turns(async () => {
         const message = await targetedMessage(markdown, "steer");
         await page.goto(conversation);
         const turn = conversationTurn(page, "message", message.id);
         await expect(turn).toContainText(`Sent to ${SESSION_TITLE} (Send)`);
-        return turn.locator(POST_TABLE);
+        return turn;
       }),
       "inbox-thread-turn": inbox(async () => {
         const root = await createComment(key, { body: "Report on the checks." });
         const reply = await createComment(key, { body: markdown, reply_to: root.id }, AGENT);
         await page.goto("/");
         await selectRow(page, replyRowId(root.id));
-        return inboxPane(page)
-          .locator(`[data-inbox-thread-turn="${reply.id}"]`)
-          .locator(POST_TABLE);
+        return inboxPane(page).locator(`[data-inbox-thread-turn="${reply.id}"]`);
       }),
       "issue-decision": documents(async () => {
         await page.goto(`/issues/${key}/decisions`);
         const card = page.locator("[data-decision]").filter({ hasText: DECISION });
         await expect(card.getByRole("heading", { name: DECISION })).toBeVisible();
-        return card.locator(POST_TABLE);
+        return card;
       }),
       "issue-page-history-turn": turns(async () => {
         const turn = await createMessage(key, { body: markdown }, daemonOf(PROJECT));
+        const outlinePage = await getOutlinePage();
         await outlinePage.goto(`/issues/${key}/activity`);
-        return historyItem(outlinePage, turn.id).locator(POST_TABLE);
+        return historyItem(outlinePage, turn.id);
       }),
       "margin-comment-body": documents(async () => {
         const { artifact } = await createProjectDocument(
@@ -417,26 +422,26 @@ export async function visitTablePlaces(
         await page.goto(`/projects/${PROJECT}/documents/${artifact.slug}`);
         await expect(documentEditor(page)).toContainText(ANCHOR);
         await expect(connectedDot(page)).toHaveText("connected");
-        return (await openMarginThread(page, project, root.id)).locator(POST_TABLE);
+        return openMarginThread(page, project, root.id);
       }),
       "margin-decision-passage": documents(async () => {
         await openSpec(page, key, ANCHOR);
         return page
           .getByRole("article", { name: `Decision: ${DECISION}` })
-          .locator("[data-decision-text]")
-          .locator(POST_TABLE);
+          .locator("[data-decision-text]");
       }),
       "margin-pinned-conversation": turns(async () => {
         const lead = "Pinned release checks";
         const message = await createMessage(key, { body: `${lead}\n\n${markdown}` }, AGENT);
         await page.goto(conversation);
         const pinned = await openPinned(conversationTurn(page, "message", message.id));
-        return pinned.filter({ hasText: lead }).locator(POST_TABLE);
+        return pinned.filter({ hasText: lead });
       }),
       "node-row-words": turns(async () => {
         const comment = await createComment(key, { body: markdown });
+        const outlinePage = await getOutlinePage();
         await openIssue(outlinePage, key);
-        return rowWords(nodeRow(outlinePage, comment.id)).locator(POST_TABLE);
+        return rowWords(nodeRow(outlinePage, comment.id));
       }),
       "referenced-by-excerpt": documents(async () => {
         const target = await createIssue({ project: PROJECT, title: "Cited by the release table" });
@@ -448,7 +453,7 @@ export async function visitTablePlaces(
         await details.getByRole("button", { name: /^Referenced by/ }).click();
         const panel = details.getByRole("region", { name: "Referenced by" });
         await panel.getByRole("button", { name: "Show more" }).click();
-        return panel.locator(POST_TABLE);
+        return panel;
       }),
       "resolved-ask": inbox(async () => {
         const asked = await ask(markdown);
@@ -459,14 +464,16 @@ export async function visitTablePlaces(
         await selectRow(page, replyRowId(asked.id));
         const record = inboxPane(page).getByTestId(`ask-${asked.id}`);
         await expect(record.getByTestId("ask-resolution-badge")).toHaveText("Resolved");
-        return record.locator(POST_TABLE);
+        return record;
       }),
     };
     for (const { record, rendered, surface } of DISPATCH_READING_SURFACES) {
       if (!record || !rendered) continue;
       const route = routes[surface];
       if (route?.group === group) {
-        await test.step(surface, async () => visit(surface, await route.open()));
+        await test.step(surface, async () =>
+          visit(surface, (await route.open()).locator(POST_TABLE))
+        );
       } else if (route === undefined) {
         expect(
           noBlockTable[surface],
@@ -475,6 +482,6 @@ export async function visitTablePlaces(
       }
     }
   } finally {
-    await outline.close();
+    await outline?.close();
   }
 }
