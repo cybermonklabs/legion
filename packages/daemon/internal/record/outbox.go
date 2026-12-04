@@ -1411,8 +1411,8 @@ type SuperviseRequest struct {
 	// role's own (workflow's claimTargets); and a pause's stop names the claim it stops
 	// (pause.StopRow); all through SuperviseClaimNamed. A row that names none stands for Role's own
 	// token (ClaimOf), so a row of a role's own claim carries no claim key, and with no plan that
-	// names a key no row carries one. validateOutboxPayload allows it a claim of the claim's issue
-	// (ClaimIssue). A release before this field refuses a row that carries it (DisallowUnknownFields),
+	// names a key no row carries one. validateOutboxPayload checks a named claim against ClaimIssue.
+	// A release before this field refuses a row that carries it (DisallowUnknownFields),
 	// so a rollback past this field needs no such row queued.
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
@@ -1767,10 +1767,9 @@ func ClaimOrOwn(project, issue string, role claim.Role, named claim.Token) (clai
 	return claim.NewToken(project, issue, role)
 }
 
-// ClaimIssue is the issue the claim r acts on belongs to: the issue its payload names
-// (SuperviseRequest.Issue, set only on a pause_stop row keyed by the project, pause.StopKey), else
-// key, the row's own. validateOutboxPayload checks a named claim against it, and pauseStop reads
-// the claim from it (ClaimOf).
+// ClaimIssue is the issue a named claim (SuperviseRequest.Claim) must belong to: the issue its
+// payload names (SuperviseRequest.Issue) where it carries one, as a pause_stop row keyed by the
+// project does, else key, the row's own.
 func (r SuperviseRequest) ClaimIssue(key string) string {
 	return cmp.Or(r.Issue, key)
 }
