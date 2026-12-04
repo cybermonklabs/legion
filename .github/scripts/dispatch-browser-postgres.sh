@@ -15,8 +15,9 @@
 #   .github/scripts/dispatch-browser-postgres.sh <stack count>
 #
 # <stack count> is the number of stacks the calling job's browser step runs, which is its
-# Playwright worker count: four on a shard leg, which passes `--workers 4`, and one on an alone
-# leg, which takes the configuration's own default of one. It is the one thing the two callers
+# Playwright worker count: on a shard leg the output `count` of the shard job's step "Name the
+# stacks and the file store's buckets", which its browser step passes as `--workers`, and one on an
+# alone leg, which takes the configuration's own default of one. It is the one thing the two callers
 # differ in, and it decides how many data directories are copied below, so the copy time
 # printed is that job's own copy time and not some other shape's.
 #

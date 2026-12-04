@@ -12,6 +12,11 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 )
 
+// collection is the one collection of every server TestOneCollectionFailsWhenTheRuleDoesNotHold
+// starts: the server's -filer.collection (startServer), the collection its cases' script grows and
+// holds the store to, and the bucket a case that writes writes into.
+const collection = "tests3"
+
 // storeCase is one case of TestOneCollectionFailsWhenTheRuleDoesNotHold: one-collection.sh with
 // parts cut, and the failure it must end in.
 type storeCase struct {
@@ -22,11 +27,11 @@ type storeCase struct {
 	write bool
 	// shared says the case runs on the one server the shared cases start between them, and that it
 	// makes that store write nothing: it writes no object, grows no collection and stores nothing in
-	// the filer, not a rule, not a directory. An entry stored in the filer makes the filer write a
-	// file of its own log at its next minute: after the rule of "the rule never in force" that file
-	// went into tests3, which had no volume there, so the master grew tests3 for it, and every later
-	// check of that server failed by that growth. A shared case reads nothing of the server that
-	// another case sets either. A case that does any of these runs in a server of its own.
+	// the filer, not a bucket, not a directory. An entry stored in the filer makes the filer write a
+	// file of its own log at its next minute, into its -filer.collection, tests3: where tests3 has no
+	// volume, as on the shared server, the master grows tests3 for that file, and every later check
+	// of that server fails by that growth. A shared case reads nothing of the server that another
+	// case sets either. A case that does any of these runs in a server of its own.
 	shared bool
 	// deadline is runScript's for the case's steps; scriptDeadline when it is zero. It counts the
 	// docker exec's own start too, which took up to minutes on a loaded host, so a case leaves it
@@ -39,11 +44,11 @@ type storeCase struct {
 
 // growElsewhere aims the grow at another collection, so the collection has no volumes of its own
 // before the first write. The grow still runs, with the steps before it.
-var growElsewhere = [2]string{"collection=$collection&count=7", "collection=elsewhere&count=7"}
+var growElsewhere = [2]string{"collection=$c&count=1", "collection=elsewhere&count=1"}
 
-// noGrow cuts the grow, for a case that fails after it and needs no volumes: every volume the
-// grow makes preallocates its 1 GiB in the container (the image's -master.volumePreallocate).
-var noGrow = [2]string{"\n  grow\n  configure\n", "\n  configure\n"}
+// noGrow cuts the grow, for a case that fails after it and needs no volumes: a shared case may
+// grow no collection (shared).
+var noGrow = [2]string{"\n  grow\n  alone_before_writes\n", "\n  alone_before_writes\n"}
 
 // noPrepare makes prepare do nothing, for a case that fails in check and needs no state.
 var noPrepare = [2]string{"  prepare) prepare ;;", "  prepare) : ;;"}
@@ -59,18 +64,11 @@ var storeCases = []storeCase{{
 	cuts: [][2]string{growElsewhere},
 	step: "prepare", want: "::error::before the first write the store holds no volumes of tests3 alone",
 }, {
-	// weed shell exits 0 over the command it does not know, and the rule is not stored. Its own
-	// server: it reads the filer's rule, which a shared case may not store (shared).
-	name: "rule misspelt: prepare fails by the rule read back",
-	cuts: [][2]string{{"fs.configure -locationPrefix=/", "fs.configurx -locationPrefix=/"}},
-	step: "prepare", want: "::error::the filer holds no rule putting every path into tests3",
-}, {
-	// Suppress the first marker event, so prepare must issue another. Cut the check before the
-	// first write, so only check's reading of the log can see that the write grew the collection.
+	// Cut the check before the first write, so only check's reading of the log can see that the
+	// write grew the collection; the log is read before the collections are.
 	name: "a write grew storage: check fails by the server's log",
 	cuts: [][2]string{
 		growElsewhere,
-		{`-apply" "fs.mkdir /etc/seaweedfs/$marker"`, `-apply"`},
 		{"\n  alone_before_writes\n", "\n"},
 	},
 	write:    true,
@@ -122,28 +120,18 @@ var storeCases = []storeCase{{
 }, {
 	// A shell whose master does not answer it, with the shell's bound cut to 3 s: the bound ends
 	// it by KILL, which reads as a failure. By TERM it read as a success, and the case would fail
-	// later, by the rule read back; with no bound it would wait for ever and meet runScript's
-	// deadline.
+	// later, by the collections it listed; with no bound it would wait for ever and meet
+	// runScript's deadline.
 	name:   "a shell that hangs: prepare fails by its bound",
-	cuts:   [][2]string{noGrow, {`shell 60 "$work/rule.txt"`, `shell 3 "$work/rule.txt"`}, {"weed shell -master=127.0.0.1:9333 ", "weed shell -master=127.0.0.1:1 "}},
+	cuts:   [][2]string{noGrow, {"timeout -s KILL 60 weed shell -master=127.0.0.1:9333 ", "timeout -s KILL 3 weed shell -master=127.0.0.1:1 "}},
 	shared: true,
 	step:   "prepare", want: "::error::weed shell could not run",
 }, {
 	// A master that refuses every grow, with the grow's 10 s cut to 3 s: its tries end by name.
 	name:   "the grow refused: prepare fails at the end of its tries",
-	cuts:   [][2]string{{`within 10 "the master grew no volumes for $collection" "$work/grow.txt" master "/vol/grow?`, `within 3 "the master grew no volumes for $collection" "$work/grow.txt" false "/vol/grow?`}},
+	cuts:   [][2]string{{`within 10 "the master grew no volumes for $c" "$work/grow.txt" master "/vol/grow?`, `within 3 "the master grew no volumes for $c" "$work/grow.txt" false "/vol/grow?`}},
 	shared: true,
 	step:   "prepare", want: "::error::the master grew no volumes for tests3",
-}, {
-	// A filer that never logs the marker, with the wait's minute cut to 3 s: it ends by name. Its
-	// own server: it stores the rule, and the filer's next log file then grows tests3 (shared).
-	name: "the rule never in force: prepare fails at the end of its wait",
-	cuts: [][2]string{
-		noGrow,
-		{`within 60 "the filer did not put the rule`, `within 3 "the filer did not put the rule`},
-		{`grep -q "procesing.*name:\"$marker\""`, `grep -q "a line no filer logs.*$marker"`},
-	},
-	step: "prepare", want: "::error::the filer did not put the rule for tests3 in force within a minute",
 }, {
 	// A step that never ends, which the script cannot bound: runScript's deadline ends it, here
 	// after 5 s rather than scriptDeadline's minutes, by name.
@@ -158,7 +146,7 @@ var storeCases = []storeCase{{
 // waits for never comes, on the plain server and not only on the rare run where the growth race
 // comes. Each case runs the script with parts cut; the cases that make their store write nothing
 // share one server, each with its script at a path of its own, and the rest run in a server each,
-// so the test starts six servers, not one a case. TestS3AgainstAnS3CompatibleServer
+// so the test starts four servers, not one a case. TestS3AgainstAnS3CompatibleServer
 // (internal/dispatch/files) runs the whole script through Start, which is the case that must
 // pass. The shard job of .github/workflows/dispatch-browser.yaml runs the same script, so these
 // cases hold for its server too. Every weed shell of the script runs behind its wait for a
@@ -169,7 +157,7 @@ func TestOneCollectionFailsWhenTheRuleDoesNotHold(t *testing.T) {
 	}
 	t.Run("on one shared server", func(t *testing.T) {
 		t.Parallel()
-		server, endpoint := startServer(context.Background(), t, oneCollection)
+		server, endpoint := startServer(context.Background(), t, oneCollection, collection)
 		for i, c := range storeCases {
 			if !c.shared {
 				continue
@@ -190,7 +178,7 @@ func TestOneCollectionFailsWhenTheRuleDoesNotHold(t *testing.T) {
 		}
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			server, endpoint := startServer(context.Background(), t, cutScript(t, c))
+			server, endpoint := startServer(context.Background(), t, cutScript(t, c), collection)
 			runCase(t, c, server, endpoint, scriptPath)
 		})
 	}
@@ -230,7 +218,7 @@ func runCase(t *testing.T, c storeCase, server testcontainers.Container, endpoin
 	// run answers a step's exit and output, and an error of runScriptWithin as an exit of -1
 	// with the error for output, so a case can want it.
 	run := func(step string) (int, string) {
-		code, output, err := runScriptWithin(ctx, server, path, step, deadline)
+		code, output, err := runScriptWithin(ctx, server, path, step, collection, deadline)
 		if err != nil {
 			return -1, err.Error()
 		}
@@ -251,7 +239,10 @@ func runCase(t *testing.T, c storeCase, server testcontainers.Container, endpoin
 		t.Fatalf("prepare: exit %d, want 0:\n%s", code, output)
 	}
 	if c.write {
-		const bucket = "cut-bucket"
+		// The bucket of the store's one collection, which a case that writes has grown no volume of
+		// (growElsewhere): made here after prepare, since the server refuses a bucket whose
+		// collection exists, and then written into.
+		const bucket = collection
 		if status, body := call(ctx, t, http.MethodPut, endpoint+"/"+bucket, ""); status != http.StatusOK {
 			t.Fatalf("create bucket %s: %d %s", bucket, status, body)
 		}
