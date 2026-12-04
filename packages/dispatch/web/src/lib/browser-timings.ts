@@ -605,10 +605,10 @@ function startWatchingNamedWrite(press: NamedWritePress): void {
       if (key === undefined) return;
       const prior = candidates.get(key);
       if (prior !== undefined && (!("lower" in prior) || prior.frame === frame)) return;
-      if (!visible(element)) return;
       if (prior?.element === element && prior.frame === frame - 1) {
+        // A scroll can move the same result off-screen between samples.
         keep(key, boundedDraw(prior.lower, at));
-      } else {
+      } else if (visible(element)) {
         keep(key, { element, frame, lower: at });
       }
     });
