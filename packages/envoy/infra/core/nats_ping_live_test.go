@@ -30,6 +30,8 @@ import (
 //
 // The other two freeze a keyed client for 15 s, as a client whose event loop blocks, and then let
 // it go on.
+//
+// Each of the four builds a rig of its own (newCalloutRig), so the four run beside each other.
 
 const (
 	// calloutQueue is the queue group both replicas answer authorization requests in.

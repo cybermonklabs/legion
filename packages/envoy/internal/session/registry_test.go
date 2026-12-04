@@ -925,5 +925,7 @@ func captureSessionRegistryLogs(t *testing.T) *lockedBuffer {
 
 type lockedBuffer = logtest.Buffer
 
-// TestMain removes the NATS server the package's tests share (testnats.Main).
+// TestMain removes the NATS server the package's tests share (testnats.Main). Each test takes a
+// JetStream account of its own on that server (setupNATS, testnats.URL), so no test reads another
+// test's buckets.
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
