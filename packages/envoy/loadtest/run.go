@@ -52,7 +52,8 @@ type runConfig struct {
 	// It is set by -seed and -loop-seed together. Then events and requests are the step's
 	// totals and baselineEvents and baselineRequests the portion of each the baseline sends,
 	// the loop's being the remainder; with one seed the step has one population, which sends
-	// the whole of events and requests with mix and routes, as it always has.
+	// the whole of events and requests over routes, as it always has, with mix for seed.json and
+	// loopMix for the loop seed (loopMix is mix unless the step names -loop-event-mix).
 	bothSeeds                        bool
 	loopMix                          eventMix
 	baselineRoutes                   routeMix
@@ -175,6 +176,17 @@ const (
 	lockProbeDelay    = 20 * time.Second
 )
 
+// writeMix is the event mix the step's one population draws its writes with, or the baseline's
+// in a step that drives both: loopMix for a step whose only population is the loop's, which is
+// -loop-event-mix when the step names it and -event-mix otherwise, and mix for every other step.
+// newStep draws with it, and summary.json's config and run.log's config line record it.
+func (c runConfig) writeMix() eventMix {
+	if c.loop != nil && !c.bothSeeds {
+		return c.loopMix
+	}
+	return c.mix
+}
+
 func runLoad(args []string) error {
 	fs := newCommandFlagSet("run", "-out <dir> -events <rate> -requests <rate> [flags]", fmt.Sprintf(`Measures one load step against a test stack. There are no positional arguments.
 
@@ -285,8 +297,8 @@ Other environment:
 	warmup := fs.Duration("warmup", 30*time.Second, "warm-up before the measured window")
 	duration := fs.Duration("duration", 180*time.Second, "measured window (ignored for replay)")
 	grace := fs.Duration("grace", 20*time.Second, "wait for late deliveries once the generators finish")
-	mixFlag := fs.String("event-mix", defaultEventMix, "event mix of the baseline population, drawn from seed.json: a preset ("+eventMixPresetNames()+") or kind=weight,... (a step whose only population is the loop's draws it with this mix too)")
-	loopMixFlag := fs.String("loop-event-mix", loopEventMix, "event mix of the loop population, drawn from the loop seed, when the step drives both (-seed with -loop-seed): a preset ("+eventMixPresetNames()+") or kind=weight,...; it applies only with -loop-seed")
+	mixFlag := fs.String("event-mix", defaultEventMix, "event mix of the baseline population, drawn from seed.json: a preset ("+eventMixPresetNames()+") or kind=weight,... (a step whose only population is the loop's draws it with this mix too, unless it names -loop-event-mix)")
+	loopMixFlag := fs.String("loop-event-mix", loopEventMix, "event mix of the loop population, drawn from the loop seed, when the step drives both (-seed with -loop-seed), or when the step's only population is the loop's and the step names it: a preset ("+eventMixPresetNames()+") or kind=weight,...; it applies only with -loop-seed")
 	routeFlag := fs.String("route-mix", "", "route-mix file for a step with one population, or for the loop only with both -seed and -loop-seed (default: the committed "+defaultRouteMixName+"); with both seeds the baseline uses the embedded production routes")
 	human := fs.Float64("human", 0.1, "share of writes made by a person")
 	live := fs.Int("live", -1, fmt.Sprintf("dashboard live sockets (default: max(1, round(requests × the highest -schedule factor / %d)) for synthetic steps; %d for replay; saved-mix steps use the mix)", requestsPerLive, replayDefaultLive))
@@ -759,9 +771,11 @@ type summaryConfig struct {
 	// /ws/live) or sse (GET /api/v1/events, a build before that route was removed). The harness
 	// probes the build under test once before the window (probeDashboard).
 	Dashboard string `json:"dashboard"`
-	// EventMix is -event-mix and RouteMix the source of -route-mix. For a step that drove both
-	// populations they are the baseline's write mix and the loop's read mix, the two flags name;
-	// each population's own pair is under populations.
+	// EventMix is the event mix the step's one population drew its writes with (writeMix):
+	// -event-mix for seed.json, and for a step whose only population is the loop's,
+	// -loop-event-mix when the step named it, else -event-mix. RouteMix is the source of
+	// -route-mix. For a step that drove both populations they are the baseline's write mix and
+	// the loop's read mix, the two flags name; each population's own pair is under populations.
 	EventMix eventMix `json:"event_mix"`
 	RouteMix string   `json:"route_mix"`
 	// LoopSeed is the -loop-seed file the step's proposals and their records came from, and
@@ -993,7 +1007,7 @@ func execute(cfg runConfig, sf seedFile) error {
 		schedText = cfg.schedule.String()
 	}
 	lg.Printf("config: step=%s source=%s sessions=%d events=%g/s requests=%g/s schedule=%s event-mix=%s route-mix=%s warmup=%s duration=%s grace=%s human=%.2f live=%d live-resume=%t live-stale=%d restart-at=%s mention-frac=%.2f mentions=%d rng-seed=%d xact-interval=%s editors=%d editor-rate=%g editor-docs=%d heap-samples=%t marker-nonce=%s",
-		cfg.name, cfg.sourceName(), cfg.sessions, cfg.events, cfg.requests, schedText, cfg.mix.Name, cfg.routes.Source, cfg.warmup, cfg.duration, cfg.grace, cfg.human,
+		cfg.name, cfg.sourceName(), cfg.sessions, cfg.events, cfg.requests, schedText, cfg.writeMix().Name, cfg.routes.Source, cfg.warmup, cfg.duration, cfg.grace, cfg.human,
 		cfg.live, cfg.liveResume, cfg.liveStale, cfg.restartAt, cfg.mentionFrac, cfg.mentions, cfg.rngSeed, cfg.xactInterval,
 		cfg.editors.editors, cfg.editors.rate, cfg.editors.docs, cfg.heapSamples, formatNonce(nonce))
 	if cfg.loop != nil {
@@ -1220,17 +1234,40 @@ const (
 	populationLoop     = "loop"
 )
 
-// The PRNG streams the generators draw their schedules from. A step's one population draws its
-// writes on stream 1 and its reads on stream 2, whichever seed it is, so one -rng-seed gives the
-// schedule it always has; the loop sessions' starts are stream 3 (unitStartStream); and a step
-// that drives both populations draws the loop's writes and reads on streams 4 and 5, the
-// baseline keeping 1 and 2.
+// The PRNG streams a step draws under its -rng-seed. Every generator of a step draws
+// rand.NewPCG(-rng-seed, stream) on a stream that no other generator of the step draws, so no
+// generator repeats another's draws, and a new generator takes a stream, or a range of streams,
+// that no other one draws.
+//
+// The fixed streams are 1 to 5. A step's one population draws its writes on stream 1 and its
+// reads on stream 2, whichever seed it is, so one -rng-seed gives the schedule it always has; the
+// unit sessions' starts are stream 3 (planUnitStarts); and a step that drives both populations
+// draws the loop's writes and reads on streams 4 and 5, the baseline keeping 1 and 2. -source mix
+// also draws its rest keys, its document rooms and its messages' times on streams 0x6d6978,
+// 0x646f63 and 0x6d7367 (restKeys, docRooms, startMessages), and -source replay each uploaded
+// file's bytes on the 64-bit hash of the file's logged id (fileBytes), which meets another stream
+// only by a collision of that hash.
+//
+// A generator with one instance per editor or per live socket has a range of streams of its own
+// and draws instance i on instanceStream(streams, i), streams<<32 | i: the range in the high half
+// of the stream id and the instance in the low half, as loopStream lays out a plan's streams.
+// Editor i's positions are in range 1, editor i's updates and their words in range 2, and live
+// socket i's reconnect jitter in range 3. Streams 1 to 5 and -source mix's are below 1<<32, so no
+// instance draws one of them or a stream of another range.
 const (
 	eventStream       = 1
 	requestStream     = 2
+	unitStartStream   = 3
 	loopEventStream   = 4
 	loopRequestStream = 5
+
+	editorPositionStreams = 1
+	editorUpdateStreams   = 2
+	socketJitterStreams   = 3
 )
+
+// instanceStream is instance i's stream in a per-instance generator's range of streams.
+func instanceStream(streams uint64, i int) uint64 { return streams<<32 | uint64(i) }
 
 // population is one of the step's two load populations: the seed its writes and reads are drawn
 // from, the mixes they are drawn with, the rates they are driven at, the streams their schedules
@@ -1292,7 +1329,8 @@ func newPopulation(name, seedPath string, sf seedFile, loop *loopSeed, mix event
 // with -event-mix and the embedded production routes, and the spec loop's, drawn from the loop
 // seed at the remainder of the step's rates with -loop-event-mix and -route-mix. A step given
 // one seed drives that one population at the step's whole rates, on streams 1 and 2, exactly as
-// it always has.
+// it always has, with the mix runLoad checked against its seed: -event-mix for seed.json, and for
+// the loop seed loopMix (-loop-event-mix when the step names it, else -event-mix).
 func newStep(cfg runConfig, sf seedFile, lg *log.Logger, nonce int64) *step {
 	switch {
 	case cfg.replay != nil:
@@ -1317,7 +1355,7 @@ func newStep(cfg runConfig, sf seedFile, lg *log.Logger, nonce int64) *step {
 	if cfg.loop != nil {
 		name, seedPath = populationLoop, cfg.loopSeedPath
 	}
-	st.pops = []*population{newPopulation(name, seedPath, sf, cfg.loop, cfg.mix, cfg.routes,
+	st.pops = []*population{newPopulation(name, seedPath, sf, cfg.loop, cfg.writeMix(), cfg.routes,
 		cfg.events, cfg.requests, eventStream, requestStream, cfg.sessions)}
 	return st
 }
@@ -1751,20 +1789,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		watchers: watcherCount, windows: windows, deadline: cfg.receiptDeadline, durationS: durS}
 	events, lost := join.join()
 	sum := summary{
-		Config: summaryConfig{
-			Step: cfg.name, EventsPerS: cfg.events, Sessions: cfg.sessions, RequestsPerS: cfg.requests, Live: cfg.live,
-			Dashboard: cfg.dashboard,
-			EventMix:  cfg.mix, RouteMix: cfg.routes.Source, Human: cfg.human, WarmupS: cfg.warmup.Seconds(),
-			LoopSeed: cfg.loopSeedPath, LoopPlanID: cfg.loopPlanID(),
-			LoopFactor: cfg.loopFactor, GeneratorRole: cfg.generatorRole,
-			DurationS: durS, GraceS: cfg.grace.Seconds(), RNGSeed: cfg.rngSeed, NATSConns: cfg.natsConns,
-			Schedule:   cfg.schedule,
-			LiveResume: cfg.liveResume, LiveStale: cfg.liveStale, RestartAtS: cfg.restartAt.Seconds(),
-			MentionFrac: cfg.mentionFrac, Mentions: cfg.mentions,
-			Editors: cfg.editors.editors, EditorRate: cfg.editors.rate, EditorDocs: cfg.editors.docs,
-			MarkerNonce: formatNonce(st.nonce), Source: cfg.sourceName(),
-			ServerCPUs: cfg.serverCPUs, GeneratorCPUs: cfg.generatorCPUs,
-		},
+		Config:   st.summaryConfig(),
 		Events:   events,
 		Requests: summarizeRequests(reqs, dropped, cfg.requests*cfg.schedule.meanFactor(), durS),
 		Sessions: sessionsSummary{
@@ -1856,6 +1881,25 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		writeJSONFile(filepath.Join(cfg.out, effectsInputFile), st.mix.effects(st.nonce, commits, sum.Mix.Frames), 0o644, st.lg)
 	}
 	return sum
+}
+
+// summaryConfig is summary.json's config: what the step was asked to run, as it ran it.
+func (st *step) summaryConfig() summaryConfig {
+	cfg := st.cfg
+	return summaryConfig{
+		Step: cfg.name, EventsPerS: cfg.events, Sessions: cfg.sessions, RequestsPerS: cfg.requests, Live: cfg.live,
+		Dashboard: cfg.dashboard,
+		EventMix:  cfg.writeMix(), RouteMix: cfg.routes.Source, Human: cfg.human, WarmupS: cfg.warmup.Seconds(),
+		LoopSeed: cfg.loopSeedPath, LoopPlanID: cfg.loopPlanID(),
+		LoopFactor: cfg.loopFactor, GeneratorRole: cfg.generatorRole,
+		DurationS: cfg.duration.Seconds(), GraceS: cfg.grace.Seconds(), RNGSeed: cfg.rngSeed, NATSConns: cfg.natsConns,
+		Schedule:   cfg.schedule,
+		LiveResume: cfg.liveResume, LiveStale: cfg.liveStale, RestartAtS: cfg.restartAt.Seconds(),
+		MentionFrac: cfg.mentionFrac, Mentions: cfg.mentions,
+		Editors: cfg.editors.editors, EditorRate: cfg.editors.rate, EditorDocs: cfg.editors.docs,
+		MarkerNonce: formatNonce(st.nonce), Source: cfg.sourceName(),
+		ServerCPUs: cfg.serverCPUs, GeneratorCPUs: cfg.generatorCPUs,
+	}
 }
 
 // arrivals sums every generator's pacer, the requests' and the event writes' of each population,

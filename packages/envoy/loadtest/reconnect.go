@@ -265,7 +265,7 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 	var sockEnd time.Time
 	opened, staleDue := false, i < s.stale
 	attempt, failed := 0, 0
-	jitter := rand.New(rand.NewPCG(s.seed, uint64(i)))
+	jitter := s.jitter(i)
 	header := http.Header{"X-Dispatch-User": {viewerName(i)}}
 	for ctx.Err() == nil {
 		reconnect := opened && s.resume
@@ -360,6 +360,12 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 		opened = true
 		sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 	}
+}
+
+// jitter is socket i's reconnect jitter, drawn on the socket's own stream of the step's RNG seed
+// (range socketJitterStreams), which no schedule of the step draws.
+func (s *liveSockets) jitter(i int) *rand.Rand {
+	return rand.New(rand.NewPCG(s.seed, instanceStream(socketJitterStreams, i)))
 }
 
 // nextDelay is the wait before a socket's next attempt: retry without resume, the dashboard's
