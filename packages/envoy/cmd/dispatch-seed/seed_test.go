@@ -307,6 +307,86 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	}
 }
 
+// TestSeedOnTheSchemaBeforeTheVersionForm seeds, with --no-migrate, the schema the release before
+// the version form leaves, which the measurement protocol's "before" side seeds (Seed): this
+// tree's runner migrated the database through the migration before
+// 20261203203220_artifact_versions_text_form (storetest.BeforeVersionForm), so it holds none of
+// the columns that give a document version its form, none of the functions that read one, and the
+// trigger bodies the version form's migrations replace as they were before it. The seed reads the
+// form from the catalogue (versions.ReadForm), and its writes, the two store passes it settles
+// with (the document_search fill and the search table's drain) and its report are written for it.
+// The command runs whole, as the protocol runs it: it succeeds, settles what it owes, and
+// reports every table it names at the count the database holds, and the database is still the
+// one it was given, migrated no further and holding none of the form's columns.
+func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.OpenThrough(t, storetest.BeforeVersionForm)
+	requireBeforeTheVersionForm(t, database, "before the seed")
+	var stdout, stderr bytes.Buffer
+	if status := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--scale", fmt.Sprint(testScale), "--no-migrate"},
+		&stdout, &stderr); status != 0 {
+		t.Fatalf("dispatch-seed --no-migrate answered %d: %s", status, stderr.String())
+	}
+	requireBeforeTheVersionForm(t, database, "after the seed")
+	assertNoOwedWork(t, database)
+
+	report := stdout.String()
+	for _, settled := range []string{"\n  document_search fill rows ", "\n  search items queue rows "} {
+		if !strings.Contains(report, settled) {
+			t.Errorf("the report holds no line %q, so the seed did not settle that pass:\n%s", strings.TrimSpace(settled), report)
+		}
+	}
+	_, counted, found := strings.Cut(report, "\nrow counts\n")
+	counted, _, ended := strings.Cut(counted, "\ndistributions\n")
+	if !found || !ended || !strings.Contains(report, "\ndatabase size ") {
+		t.Fatalf("the report holds no whole row counts section and no closing database size line:\n%s", report)
+	}
+	reported := map[string]string{}
+	for _, line := range reportCountLine.FindAllStringSubmatch(counted, -1) {
+		reported[line[1]] = line[2]
+	}
+	held := rowCountsOf(t, database)
+	for _, table := range reportTables {
+		if want := fmt.Sprint(held[table]); reported[table] != want {
+			t.Errorf("the report counts %q rows of %s, which holds %s", reported[table], table, want)
+		}
+	}
+	if held["artifact_versions"] == 0 || held["document_blocks"] == 0 || held["search_items"] == 0 {
+		t.Errorf("the seed wrote %d document versions, %d document blocks and %d search table rows, want each above 0",
+			held["artifact_versions"], held["document_blocks"], held["search_items"])
+	}
+}
+
+// reportCountLine is one line of the report's row counts: a table and its count.
+var reportCountLine = regexp.MustCompile(`(?m)^  (\S+) +(\d+)$`)
+
+// requireBeforeTheVersionForm holds database to the schema before the version form, at when: its
+// newest migration is storetest.BeforeVersionForm, it holds none of the columns the version form's
+// migrations add to artifact_versions and server_processes, none of the functions they create,
+// and none of the trigger functions they replace reads text_form yet.
+func requireBeforeTheVersionForm(t *testing.T, database *store.Store, when string) {
+	t.Helper()
+	var newest, columns, functions, replaced int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select (select max(version) from schema_migrations),
+		       (select count(*) from information_schema.columns
+		         where table_schema = 'public'
+		           and ((table_name = 'artifact_versions'
+		                 and column_name in ('text_form', 'delta_base', 'delta', 'text_sha256', 'text_length', 'schema_version'))
+		             or (table_name = 'server_processes' and column_name = 'version_forms'))),
+		       (select count(*) from pg_proc where proname in ('artifact_version_text', 'artifact_version_search')),
+		       (select count(*) from pg_proc
+		         where proname in ('artifact_version_text_sha256', 'artifact_versions_search', 'artifact_versions_issues_search')
+		           and prosrc like '%text_form%')`).Scan(&newest, &columns, &functions, &replaced); err != nil {
+		t.Fatalf("%s: read the schema: %v", when, err)
+	}
+	if newest != storetest.BeforeVersionForm || columns != 0 || functions != 0 || replaced != 0 {
+		t.Fatalf("%s: the newest migration is %d, and the database holds %d of the version form's columns, %d of its functions and %d trigger function(s) reading text_form; want %d and none",
+			when, newest, columns, functions, replaced, storetest.BeforeVersionForm)
+	}
+}
+
 func TestSeedReplyPlansInheritTheirOwnersAndAskThreads(t *testing.T) {
 	t.Parallel()
 	plan := newPlan(newSizes(testScale))
