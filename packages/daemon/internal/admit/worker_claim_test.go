@@ -598,6 +598,91 @@ func TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole(t *testing.T) {
 	}
 }
 
+// A promotion starts the step whose plan names no agent on the role's own claim, and never on the
+// claim the role's phases row names (startMidPhaseMembers, whose claim.NewToken stands where
+// record.StepAgentClaim names none): LEGION-308, a member of the running tree in implementing with
+// tasks a and b each at its implementer step, a's under impl-a and b's naming no agent, while the
+// implementer's row names impl-a's claim, has two owners, impl-a for task a and the role's own claim
+// for task b, each claim suspended by the daemon, so a start of each task goes out, a's then b's.
+// Only the planTask of each start is held here, since the claim a start names is the workflow's
+// (workflow's StartPromotedWorker reads it from the role's row for a step with no agent).
+//
+// The fault it catches is the owner of a step with no named agent read from the role's phases row,
+// which names a's impl-a (its control: `token, err = claim.NewToken(project, member.Key,
+// step.Role)` in startMidPhaseMembers in internal/admit/admit.go read as `token, err =
+// record.ReadWorkerClaim(ctx, a.store, tx, project, member.Key, step.Role)`, under which b's owner
+// is impl-a too, which a's step already holds, so no start of task b goes out).
+func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+		Clock: func() time.Time { return fixedNow }}, log)
+	admission := New(record.NewStore(), engine, 1, testProject, log)
+	admission.now = func() time.Time { return fixedNow }
+	runningTree(t, pool, false)
+	const member = "LEGION-308"
+	parent := rmRoot
+	putIssue(t, pool, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: member, Tree: rmRoot, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+		DispatchStatus: "in_progress", Rank: "B8", LastDispatchSeq: 1})
+	implA := keyedToken(t, member, "impl-a")
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := claim.NewToken(project, member, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		records := record.NewStore()
+		v := record.PlanVersion{Issue: member, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+			Source: record.PlanSourceOwner, GivenBy: keyedToken(t, member, claim.Agent(claim.RoleArchitect)), GivenAt: fixedNow}
+		var tasks []record.PlanTask
+		var steps []record.PlanStep
+		for _, task := range []string{"a", "b"} {
+			tasks = append(tasks, record.PlanTask{Issue: member, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
+				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+		}
+		steps = append(steps,
+			record.PlanStep{Issue: member, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-a"},
+			record.PlanStep{Issue: member, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation"})
+		if err := records.PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
+			t.Fatalf("seed the plan of %s: %v", member, err)
+		}
+		if err := records.PutPhase(context.Background(), tx,
+			record.PhaseRow{Issue: member, Role: claim.RoleImplementer, Claim: implA, StepTask: "a", StepPlace: 1, Entry: 1}); err != nil {
+			t.Fatalf("seed the implementer's row of %s: %v", member, err)
+		}
+	})
+	for _, token := range []claim.Token{implA, own} {
+		seedStoredClaim(t, pool, rmRoot, member, token, claim.RoleImplementer, "suspended", string(supervise.SuspendedByDaemon))
+	}
+	root := issue(t, pool, rmRoot)
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		ctx = admission.OpenFact(ctx)
+		issues, _, _, err := admission.reread(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, nil, false, fixedNow); err != nil {
+			return err
+		}
+		return admission.SettleFact(ctx, tx)
+	}); err != nil {
+		t.Fatalf("promote the members of %s: %v", rmRoot, err)
+	}
+
+	var got []string
+	for _, start := range agentStartsOf(t, pool, member, claim.RoleImplementer) {
+		got = append(got, start.planTask)
+	}
+	if want := []string{"a", "b"}; !slices.Equal(got, want) {
+		t.Fatalf("the promotion of %s started the tasks %v, want %v: task b's step names no agent, so its owner is the role's own claim, which is not impl-a", member, got, want)
+	}
+}
+
 func TestAdmissionFencesHeldStartsAgainstTheirOwnTaskPhase(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

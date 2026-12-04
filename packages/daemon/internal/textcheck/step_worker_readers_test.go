@@ -19,14 +19,16 @@ type stepWorkerReader struct {
 }
 
 // stepWorkerReaders is every non-test reader in the daemon of the claim of the worker on a role's
-// step from that role's phases rows: each call of internal/workflow's stepWorkers.of and
-// Engine.workerClaim, and of record's WorkerClaim, WorkerClaimOf and ReadWorkerClaim. The role's
-// one phases row now names the claim of the last completion on it, which on a plan of several tasks
-// can be another task's agent, so each reader says how it reads: as the fallback of a read by the
-// agent the plan names for its own task's step (the workflow's taskStepWorker and stepWorker, or
-// record.StepWorkerClaim, which every reader of a step's worker outside the workflow reads, and
-// record.PlanAgentClaim), for a plan of one task, a run with no plan rows and a role no task has a
-// step of; or why the role's row is right where it stands.
+// step: each call of internal/workflow's stepWorkers.of and Engine.workerClaim, and of record's
+// WorkerClaim, WorkerClaimOf and ReadWorkerClaim, which read it from that role's phases rows, and
+// of record's StepAgentClaim, which names the agent the plan gives the step and leaves the
+// fallback to its caller. The role's one phases row now names the claim of the last completion on
+// it, which on a plan of several tasks can be another task's agent, so each reader says how it
+// reads: as the fallback of a read by the agent the plan names for its own task's step (the
+// workflow's taskStepWorker and stepWorker, or record.StepWorkerClaim, which every reader of a
+// step's worker outside the workflow reads, and record.PlanAgentClaim), for a plan of one task, a
+// run with no plan rows and a role no task has a step of; or why the role's row, or the role's own
+// claim, is right where it stands.
 var stepWorkerReaders = map[readerSite]stepWorkerReader{
 	// The record's own rule and its two forms over a batched read and a read in tx.
 	{file: "internal/record/record.go", fn: "WorkerClaimOf"}: {calls: 1, how: "the rule itself over a batched read of many issues' rows (WorkerClaim)",
@@ -36,7 +38,7 @@ var stepWorkerReaders = map[readerSite]stepWorkerReader{
 	// The record's rule of a step's worker, which every reader of a running or stopped step outside
 	// the workflow reads: the idle views, the paused cancel, the pod keep, the news holders, the
 	// projection, admission's phase workers and Stranded.
-	{file: "internal/record/plan.go", fn: "StepWorkerClaim"}: {calls: 1,
+	{file: "internal/record/plan.go", fn: "StepWorkerClaim"}: {calls: 2,
 		how:  "the fallback of the agent the plan names for the step (StepAgentClaim), for a plan of one task, a run with no plan rows and a place no plan step works",
 		test: "TestPhaseHolderAnswersEachTasksStepsAgentClaim"},
 	// The workflow's readers of one issue's rows, and the fallbacks of a read by task.
@@ -72,6 +74,9 @@ var stepWorkerReaders = map[readerSite]stepWorkerReader{
 	{file: "internal/admit/admit.go", fn: "owedStartClaim"}: {calls: 1,
 		how:  "the start row's own claim where claims go by task, else the fallback of its task's running step (record.StepWorkerClaimOf) and of the role's row, for a plan of one task, whatever claim its start names (TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsRolesWorker), a run with no plan rows, and a row naming neither its claim nor a task with a running step of its role",
 		test: "TestFinishFencedStartsReadsEachTasksStepsAgent"},
+	{file: "internal/admit/admit.go", fn: "Admission.startMidPhaseMembers"}: {calls: 1,
+		how:  "the role's own claim (claim.NewToken) where the plan names no agent for the step (StepAgentClaim), for a plan of one task, a run with no plan rows and a step the plan gave no name, and never the role's phases row: the promotion starts each role of a step by its own claim",
+		test: "TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim"},
 	{file: "internal/api/stepworker.go", fn: "server.workerToken"}: {calls: 1,
 		how:  "the fallback of the agent the plan names for the step of the request's task, or of the one running step of its role (record.PlanAgentClaim), for a plan of one task, a run with no plan rows and a step no plan step names an agent for (a merge, a retro, the key owner's); a planTask that is no task of the plan, or has no step of the role, is refused before it (planTaskOfRole) and reads no row",
 		test: "TestARequestByRoleOfAnIssueOfSeveralTasksReachesTheAgentOfItsTask"},
@@ -119,16 +124,18 @@ func TestEveryReaderOfAStepsWorkerNamesHowItReads(t *testing.T) {
 	}
 }
 
-// readsStepWorker is whether node reads the claim of the worker on a role's step from the role's
-// phases rows: a call of record's WorkerClaim, WorkerClaimOf or ReadWorkerClaim, through the
-// package or by its bare name inside record; of internal/workflow's stepWorkers.of, on the
-// variable every holder of one read of an issue's rows names workers; or of Engine.workerClaim.
+// readsStepWorker is whether node reads the claim of the worker on a role's step: a call of
+// record's WorkerClaim, WorkerClaimOf or ReadWorkerClaim, which read it from the role's phases
+// rows, or of StepAgentClaim, which names the agent the plan gives the step and leaves the fallback
+// to the caller, through the package or by its bare name inside record; of internal/workflow's
+// stepWorkers.of, on the variable every holder of one read of an issue's rows names workers; or of
+// Engine.workerClaim.
 func readsStepWorker(node ast.Node) bool {
 	call, ok := node.(*ast.CallExpr)
 	if !ok {
 		return false
 	}
-	rowReads := []string{"WorkerClaim", "WorkerClaimOf", "ReadWorkerClaim"}
+	rowReads := []string{"WorkerClaim", "WorkerClaimOf", "ReadWorkerClaim", "StepAgentClaim"}
 	switch fun := call.Fun.(type) {
 	case *ast.Ident:
 		return slices.Contains(rowReads, fun.Name)
