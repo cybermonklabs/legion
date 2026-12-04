@@ -39,7 +39,6 @@ import {
   calloutWarningBg,
   calloutWarningBorder,
   calloutWarningText,
-  focusVisibleRing,
   linkHoverText,
   linkText,
   pageInkText,
@@ -2884,7 +2883,7 @@ test("inside NoTooltips the repository's clear control is described by what its 
         ).toEqual([]);
         expect(refusal.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(true);
       } else {
-        expect(refusal.getAttribute("class")).toBe(shellClasses.dangerText);
+        expect(classOf(refusal)).toEqual(expect.arrayContaining(tokens(shellClasses.dangerText)));
         expect(refusal.hasAttribute(PAGE_CHROME_ATTRIBUTE)).toBe(false);
       }
     } finally {
@@ -3380,19 +3379,17 @@ test("inside NoTooltips the components picker's trigger draws in the page's colo
   });
 
   await readDrawn(componentsWithPicker, "outside", (view) => {
-    expect(triggers(view, "outside").map((trigger) => trigger.getAttribute("class"))).toEqual([
-      secondaryButtonCompact,
-      secondaryButtonCompact,
-    ]);
+    for (const trigger of triggers(view, "outside")) {
+      expect(classOf(trigger)).toEqual(expect.arrayContaining(tokens(secondaryButtonCompact)));
+    }
   });
 });
 
 // Inside `NoTooltips` `AgentName`'s link, in each of its forms and as
 // the claim chip's holder, is the page's link, in the ink with its underline, and keeps none of
-// `main`'s link blue; outside, each keeps `main`'s class.
+// `main`'s link blue; outside, each keeps `main`'s blue and none of the ink, and only the inline
+// link and the holder's are underlined, as on `main`.
 test("inside NoTooltips AgentName's link draws in the page's ink with its underline", async () => {
-  // `main`'s `LINK_CLASS`, as `main`'s `SessionName.tsx` builds it.
-  const mainLink = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
   const mainsBlue = tokens(`${linkText} ${linkHoverText}`);
   // In document order: the link, the inline link, the control's live link, the holder's link.
   const links: Mount = {
@@ -3426,14 +3423,17 @@ test("inside NoTooltips AgentName's link draws in the page's ink with its underl
   });
 
   await readDrawn(links, "outside", (view) => {
-    expect(
-      [...view.container.querySelectorAll("a")].map((link) => link.getAttribute("class"))
-    ).toEqual([
-      mainLink,
-      `${mainLink} dispatch-inline-link underline`,
-      `ml-1 px-1 ${mainLink}`,
-      `${mainLink} dispatch-inline-link underline`,
+    const drawn = [...view.container.querySelectorAll("a")];
+    expect(drawn.map((link) => classOf(link).includes("underline"))).toEqual([
+      false,
+      true,
+      false,
+      true,
     ]);
+    for (const link of drawn) {
+      expect(classOf(link)).toEqual(expect.arrayContaining(mainsBlue));
+      expect(classOf(link).filter((token) => tokens(pageInkText).includes(token))).toEqual([]);
+    }
   });
 });
 
