@@ -86,14 +86,15 @@ export function IssuePropertiesRow({
   return (
     <div
       // The `state` part stands inside the identity block, which has the header's own padding
-      // already, so it draws bare there, 8 px below the row above it and 8 px above the title:
-      // a control is 36 px tall below 768 px and its touch target 44 px (the design's 15.1),
-      // so a line of controls drawn against the next has the two targets overlap, and a press
-      // beside a control reaches the other line (Part 5, 22.3's hit targets). Every other part
-      // is the bordered line under the title.
+      // already, so it draws bare there, 12 px below the row above it and 8 px above the
+      // title. A control is 36 px tall below 768 px and its press square 44 px (the design's
+      // 15.1), so each line's squares reach 4 px past it: at 8 px the waiting count's square,
+      // which `styles.css` centres a pixel above its box, reached 1 px into the square of the
+      // copy control and of Pin on the row above (step 9's review, the 390 px hit targets of
+      // Part 5, 22.3). 12 px is the step of the scale that leaves the two lines apart.
       className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-2 text-sm leading-5 empty:hidden ${
         part === "state"
-          ? "mt-2 pb-2"
+          ? "mt-3 pb-2"
           : `border-b px-4 pt-1 pb-2 min-[761px]:gap-x-3 min-[761px]:px-8 min-[761px]:pt-0.5 min-[761px]:pb-2 ${pageLineBorder}`
       } ${pageMutedText}`}
       data-testid={part === "pull" ? "issue-pull-line" : "issue-state-actions"}

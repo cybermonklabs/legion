@@ -1337,6 +1337,9 @@ export function ProofDocument({
             {(question) => (
               <a
                 className={`block min-w-0 max-w-[90ch] ${tooltips ? "truncate" : "break-words"} text-sm font-medium underline ${tooltips ? `${linkText} ${linkHoverText}` : pageInkText}`}
+                // The one value that breaks at its spaces and nowhere else, which the wrap
+                // reading of `shared-controls.tooltips.test.tsx` knows by this mark.
+                data-open-decision-link=""
                 href={blockFragment(openDecision.block_id ?? "")}
                 onClick={(event) => {
                   event.preventDefault();

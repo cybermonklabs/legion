@@ -8856,6 +8856,7 @@ test("row 37: a closed issue's status draws no chevron and no menu, and says its
   const seeded = await seedEachStatus();
   const closed = seeded.find((made) => made.status === "done");
   expect(closed, "no closed issue was seeded").toBeDefined();
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     const named = `the new page at ${width} px`;
     await at(page, width);
@@ -8884,6 +8885,7 @@ test("row 37: a closed issue's status draws no chevron and no menu, and says its
 // the screen.
 test("row 38: the header's ⋯ menu opens inside the window @phone", async ({ page }) => {
   const key = await seedRootIssue();
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     const named = `the new page at ${width} px`;
     await at(page, width);
@@ -8960,6 +8962,7 @@ test("row 41: Jump to latest stands inside the Conversation's column and over no
   page,
 }) => {
   const seed = await seedAnswerActs(5);
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     const named = `today's page at ${width} px`;
     await at(page, width);
@@ -9090,6 +9093,7 @@ test("row 44: the sidebar's Review group names each gated document and the step 
   page,
 }) => {
   const { issueKey } = await seedGatedTree();
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths().filter((read) => read !== 1024)) {
     for (const [where, address] of [
       ["the new page", `/issues/${issueKey}?issue_page=new`],
@@ -9248,6 +9252,7 @@ test("row 46: the sidebar's rules stand alone and Referenced by keeps the scale'
   page,
 }) => {
   const key = await seedRootIssue();
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     const named = `at ${width} px`;
     await at(page, width);
@@ -9261,6 +9266,9 @@ test("row 46: the sidebar's rules stand alone and Referenced by keeps the scale'
     // Where the width folds the groups to one line, the line is opened first (the design's
     // 11.2), as rows 34 and 44 do.
     const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
+    // Whether the sidebar folds at this width is the page's own layout rule, which the row
+    // does not set, and the page has settled before this read: the fold is pressed open only
+    // where it stands drawn and closed.
     if ((await fold.count()) > 0 && (await fold.getAttribute("aria-expanded")) !== "true") {
       await fold.click();
       await nextFrames(page);
@@ -9375,6 +9383,7 @@ test("row 47: the block ask's head holds the session's copy handles, and the blo
   const copied = await recordClipboard(page);
   const seed = await seedDecisionBlock({ handles: true, replies: 0 });
   const block = page.locator(`[data-dispatch-ask-block="${seed.blockId}"]`).first();
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     const named = `the block at ${width} px`;
     await at(page, width);
@@ -9456,6 +9465,7 @@ test("row 48: the header's acts and the sidebar's Release are ghost controls @ph
   page,
 }) => {
   const { issueKey: key } = await seedClaimedIssue();
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths().filter((read) => read !== 1024)) {
     const named = `the new page at ${width} px`;
     await at(page, width);
@@ -9480,6 +9490,9 @@ test("row 48: the header's acts and the sidebar's Release are ghost controls @ph
     // The sidebar's Release, which the claim's row draws; the width folds the groups away, so
     // the fold is opened first, as rows 34, 44 and 46 do.
     const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
+    // Whether the sidebar folds at this width is the page's own layout rule, which the row
+    // does not set, and the page has settled before this read: the fold is pressed open only
+    // where it stands drawn and closed.
     if ((await fold.count()) > 0 && (await fold.getAttribute("aria-expanded")) !== "true") {
       await fold.click();
       await nextFrames(page);
@@ -9504,6 +9517,7 @@ test("row 49: a session with no title is named by the page's word, never by its 
   // to its short address unless the page's own word stands there. The Inbox narrowed to that
   // session names it in its filter chip, which is drawn whatever the list holds.
   const seed = await seedDecisionBlock({ replies: 2 });
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     const named = `the Inbox at ${width} px`;
     await at(page, width);
@@ -9535,6 +9549,7 @@ test("row 50: the sidebar says Add a priority and None where a row has no value 
 }) => {
   // An issue of its own, which advances nothing and has no child under it.
   const { issueKey: key } = await seedOpenAsk({ replies: 0 });
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths().filter((read) => read !== 1024)) {
     for (const [where, address] of [
       ["the new page", `/issues/${key}?issue_page=new`],
@@ -9549,6 +9564,9 @@ test("row 50: the sidebar says Add a priority and None where a row has no value 
       ).toBeVisible();
       await page.waitForLoadState("networkidle");
       const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
+      // Whether the sidebar folds at this width is the page's own layout rule, which the row
+      // does not set, and the page has settled before this read: the fold is pressed open only
+      // where it stands drawn and closed.
       if ((await fold.count()) > 0 && (await fold.getAttribute("aria-expanded")) !== "true") {
         await fold.click();
         await nextFrames(page);
@@ -9586,6 +9604,7 @@ test("row 51: a closed issue's line stands on a neutral surface, never a yellow 
   const seeded = await seedEachStatus();
   const key = seeded.find((made) => made.status === "done")?.issueKey;
   expect(key, "no closed issue was seeded").toBeDefined();
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths().filter((read) => read !== 1024)) {
     for (const [where, address] of [
       ["the new page", `/issues/${key}?issue_page=new`],
@@ -9646,6 +9665,7 @@ test("row 52: what a question is about stands under the question and under the b
   page,
 }) => {
   const seed = await seedAnchoredAsk();
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     const named = `the reading pane at ${width} px`;
     await at(page, width);
@@ -9674,6 +9694,7 @@ test("row 53: a record's options start their words on one column @phone", async 
   // An answered question is no Inbox item, so its record is read where a settled ask stands:
   // its own Threads page, which draws the card with its record (`surfaces`, "Threads").
   const seed = await seedAnsweredQuestion(0);
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     const named = `the record at ${width} px`;
     await at(page, width);
@@ -9708,6 +9729,7 @@ test("row 53: a record's options start their words on one column @phone", async 
 // so.
 test("row 54: the answer box says which keys send it @phone", async ({ page }) => {
   const seed = await seedOpenAsk({ replies: 0 });
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     const named = `the open question at ${width} px`;
     await at(page, width);
@@ -9728,6 +9750,7 @@ test("row 55: in a thread an agent's name and a person's start on one column @ph
   page,
 }) => {
   const seed = await seedOpenAsk({ replies: 2 });
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     const named = `the thread at ${width} px`;
     await at(page, width);
@@ -9770,6 +9793,7 @@ test("row 56: grouped by priority, the band says it and every row's issue starts
   // three rows wear urgencies of different widths, so a row whose marks keep no column would
   // start its issue somewhere else.
   await seedThreeOpenQuestions();
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     const named = `the Inbox at ${width} px`;
     await at(page, width);
@@ -9876,13 +9900,14 @@ test("row 57: at 390 px a Dashboard card's words start one card inset inside the
       `${named}: the boxes that nest between the page's column and the card`
     ).toEqual([]);
     // One card inset: the card's own 12 px content edge and the 1 px of its frame, which is the
-    // whole of what stands between the page's column and the words.
-    const inset =
+    // whole of what stands between the page's column and the words. The name is the words' own,
+    // not `inset`, which the box walk above binds inside its own evaluate.
+    const wordsInset =
       Math.round((await wordsAtContentEdge(page, seed.askId)).wordsLeft) -
       Math.round(nesting.columnLeft);
     expect(
-      inset,
-      `${named}: the card's words start ${inset} px inside the page's column, against one card inset`
+      wordsInset,
+      `${named}: the card's words start ${wordsInset} px inside the page's column, against one card inset`
     ).toBeLessThanOrEqual(16);
     expect(
       Math.round(nesting.textWidth),

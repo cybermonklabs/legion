@@ -467,7 +467,7 @@ test("an approval entry links its document at the version the request asks about
 // draws the label on either issue page, since the sidebar that passes it is today's page's too
 // (step 9's review, fix 11). What it draws there is the row below, "inRow draws no label and the
 // words of Details", and the e2e row that reads today's sidebar.
-test("outside NoTooltips inRow, author, versions and exact change nothing", async () => {
+test("outside NoTooltips inRow, author, versions and exact change nothing but the Advances trigger's words", async () => {
   const waiting = waitingLiveness();
   const throughAgent: Actor = { act: { session: LIVE_SESSION }, id: "alice", kind: "user" };
   const steps = () => [specEntry({ latest_version: 2, state: "awaiting", waiting_on: "human" })];
@@ -596,7 +596,14 @@ test("outside NoTooltips inRow, author, versions and exact change nothing", asyn
       sameInside.push(name);
     }
   }
-  expect(changedOutside).toEqual([]);
+  // `inRow` changes one drawing outside `NoTooltips`: in a row of Details the Advances trigger
+  // says what it adds while the issue advances none ("Add a priority"), on today's page as well
+  // as on the new one, where a bare "+" said nothing and the row raises no tooltip to say it
+  // (the design's 11.2, Where it sits; step 9's review, fix 29). Everything else is the same
+  // drawing with the property and without it.
+  expect(changedOutside.map(({ name }) => name)).toEqual([
+    "IssuePriorityLine inRow, advancing none",
+  ]);
   expect(sameInside).toEqual([
     "ClaimChip author, a session nothing names",
     "ClaimChip author, waiting to come free",
@@ -711,8 +718,10 @@ test("the compact size draws the chip and both actions at the header's size, wit
       expect(approve).toContain("min-h-6");
       expect(approve).toContain("bg-page-ink");
       expect(approve).not.toContain("bg-sky-700");
+      // Outlined beside the one primary, which is what the design's rule 3 asks of a secondary
+      // (step 9's review, fix 17): ghost everywhere it stands alone.
       expect(scope.getByRole("button", { name: "Request changes" }).getAttribute("class")).toBe(
-        pageHeaderControl
+        `${pageHeaderControl} border border-page-line`
       );
       // The chip is a button, so it takes the design language's one control height, not the
       // pill's own 24 px (Part 3, 15.1; the audit of control heights read it at 26 px). That
@@ -1504,12 +1513,12 @@ test("the priorities' trigger has the height of its siblings in Details", async 
         // padding (Part 3, 15.1).
         expect(classOf(trigger)).toEqual(expect.arrayContaining(["ds-control", "px-2"]));
       } else {
-        // Outside, the trigger is the design language's control around the bordered square it
-        // draws, whose hover and dimming it keys (`group`): 28 px square, 36 px below 768 px,
-        // with the 44 px press square `ds-control` draws (Part 3, 15.1); on a phone, after a
-        // chip, its square stands 8 px after it.
+        // Outside, the trigger is the design language's ghost control, at one control height
+        // and with the 44 px press square `ds-control` draws, in place of the outlined 22 px
+        // square it drew among ghost controls (Part 5, 21.2 rule 3; step 9's review, fix 17);
+        // on a phone, after a chip, its square stands 8 px after it.
         expect(trigger.getAttribute("class")).toBe(
-          "ds-control group inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative max-md:h-9 max-md:w-9 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400"
+          "ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 hover:bg-page-hair group max-md:relative w-7 justify-center px-0 max-md:w-9 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2"
         );
       }
     } finally {
@@ -2173,10 +2182,11 @@ test("the default shapes keep their recorded class strings", async () => {
       "rounded-sm border px-1.5 py-0.5 text-xs font-semibold tabular-nums whitespace-nowrap group-hover:underline border-transparent bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
     "IssuePriorityLine inherited chip":
       "rounded-sm border px-1.5 py-0.5 text-xs font-semibold tabular-nums whitespace-nowrap group-hover:underline border-dashed border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400",
+    // The ghost control of Part 5's rule 3, which draws no bordered square of its own any more
+    // (step 9's review, fix 17), so the square's own recording is gone with it.
     "IssuePriorityLine trigger":
-      "ds-control group inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg outline-none focus-visible:ring-2 max-md:relative max-md:h-9 max-md:w-9 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
-    "IssuePriorityLine trigger square":
-      "inline-flex size-5.5 items-center justify-center rounded-lg border text-xs leading-none font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 group-not-refused:group-hover:border-sky-500 dark:group-not-refused:group-hover:border-sky-400 group-refused:text-slate-400 dark:group-refused:text-slate-600",
+      "ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 hover:bg-page-hair group max-md:relative w-7 justify-center px-0 max-md:w-9 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2",
+    "IssuePriorityLine trigger square": null,
     "IssuePriorityLine priorities unread":
       "max-w-full [overflow-wrap:anywhere] text-xs text-rose-700 dark:text-rose-400",
     "IssuePriorityLine not saved":

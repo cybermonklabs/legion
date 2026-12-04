@@ -2050,6 +2050,16 @@ const NOT_VALUES: readonly (readonly [what: string, selector: string])[] = [
 const ONE_LINE_BY_ROW_25 = "[data-one-line-name]";
 
 /**
+ * The one value that breaks at its spaces and nowhere else, on purpose: a document's
+ * open-decision link (`data-open-decision-link`, `features/doc/ProofDocument.tsx`). Breaking
+ * anywhere put "INFRA-" over "481" and cut a question mid-word, which the design's rules 4 and
+ * 10 refuse, so the link wraps on its word bounds (`break-words`; step 9's review, fix 28). It
+ * still wraps inside its row, which is what R21 asks of a value, so only the first of the
+ * readings below passes over it.
+ */
+const WORD_BOUNDS_BY_FIX_28 = "[data-open-decision-link]";
+
+/**
  * The one element that carries the mark of a value and is no value: the card's avatar tile
  * (`data-ask-avatar`, `ask-body/ask-agent.tsx`). It is a mark of the author, a 20 px square of
  * the one or two first letters of their name, drawn beside the name itself and hidden from a
@@ -2124,7 +2134,11 @@ function wrapOffences(mountName: string, value: Element, root: Element): string[
   const named = `${mountName}: ${described(value)}`;
   const offences: string[] = [];
   const own = classOf(value);
-  if (!(value instanceof HTMLInputElement) && !own.includes(BREAKS_ANYWHERE)) {
+  if (
+    !(value instanceof HTMLInputElement) &&
+    !value.matches(WORD_BOUNDS_BY_FIX_28) &&
+    !own.includes(BREAKS_ANYWHERE)
+  ) {
     offences.push(`${named} does not break anywhere (${BREAKS_ANYWHERE})`);
   }
   if (!own.some((token) => STAYS_IN_ITS_LINE.includes(token))) {

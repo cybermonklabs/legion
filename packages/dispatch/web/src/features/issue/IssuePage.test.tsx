@@ -667,7 +667,10 @@ test("IssuePage's sidebar, folded over an open priorities picker, closes the pic
   try {
     const details = await openIssueDetails(user);
     const row = sidebarRow(details, "Advances");
-    await user.click(within(row).getByRole("button", { name: "Edit priorities" }));
+    // In a row of Details the trigger says what it adds while the issue advances none, with
+    // the issue's key in its name (the design's 11.2, Where it sits; step 9's review, fix 29);
+    // "Edit priorities" is its name everywhere else.
+    await user.click(within(row).getByRole("button", { name: "Add a priority to CORE-1" }));
     await user.click(await screen.findByRole("option", { name: /Ship the layout rule/ }));
 
     await closeIssueDetails(user);
@@ -2665,7 +2668,7 @@ test("IssuePage draws the priorities' chips in the Advances row of the sidebar, 
     const row = sidebarRow(await openIssueDetails(user), "Advances");
     expect(within(row).getByText("Advances").tagName).toBe("SPAN");
     const line = within(row).getByTestId("issue-advances");
-    expect(within(line).getByRole("button", { name: "Edit priorities" })).not.toBeNull();
+    expect(within(line).getByRole("button", { name: "Add a priority to CORE-1" })).not.toBeNull();
   } finally {
     view.unmount();
     restore();

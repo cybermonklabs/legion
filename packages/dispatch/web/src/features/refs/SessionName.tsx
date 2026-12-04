@@ -219,8 +219,11 @@ function AgentStateMark({
   return (
     <span
       aria-label={tooltips ? words.labels[state] : reading}
-      className={`${(tooltips ? STATE_MARK_CLASS : PAGE_STATE_MARK_CLASS)[state]} ${
-        after ? "mr-0 ml-1" : ""
+      // The room swaps sides where the mark follows the name, and the class ends with the
+      // state's own tokens where it does not: a trailing space would be a class string of its
+      // own against the recorded shapes (`shared-controls.options.test.tsx`).
+      className={`${(tooltips ? STATE_MARK_CLASS : PAGE_STATE_MARK_CLASS)[state]}${
+        after ? " mr-0 ml-1" : ""
       }`}
       role="img"
       title={tooltips ? reading : undefined}
