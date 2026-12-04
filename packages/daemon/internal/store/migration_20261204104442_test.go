@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -20,6 +21,15 @@ const taskPullRequestKindsRelease = "the release whose merge closes the pull req
 // taskPullRequestKinds are the two outbox kinds the migration inserts into outbox_kinds, as the
 // daemon writes them (record.OutboxKindTaskPullRequestsClose and OutboxKindTaskCopyRemove).
 var taskPullRequestKinds = []string{"task_pull_requests_close", "task_copy_remove"}
+
+// addedByTaskPullRequestKinds says whether kind is one of the two kinds this migration inserts
+// (taskPullRequestKinds). Both are kinds of a lane (record.LaneKinds), and no database below this
+// migration admits either, so the test of a migration below it that reads a release's kinds from
+// the lanes leaves them out, as it leaves out the kinds each later migration added before them
+// (task_branch, of the task copies' 20261202072600).
+func addedByTaskPullRequestKinds(kind record.OutboxKind) bool {
+	return slices.Contains(taskPullRequestKinds, string(kind))
+}
 
 // taskPullRequestRows is each row of the outbox as text in the order they were queued: its kind,
 // its issue and its payload.
@@ -76,7 +86,10 @@ func TestMigrationTaskPullRequestKindsAdmitsBothKindsAndItsWayBackDeletesTheirRo
 	if got := rowsAsText(t, st, taskPullRequestRows); !slices.Equal(got, pending) {
 		t.Fatalf("the pending rows after the migration = %v, want the release before's rows whole: %v", got, pending)
 	}
-	held := rowsAsText(t, st, `select kind from outbox_kinds order by kind`)
+	// The table's order by follows the database's collation, which can put gated_steps_publish
+	// before gate_seed, and Go's sort the bytes, so the kinds are compared in Go's order.
+	held := rowsAsText(t, st, `select kind from outbox_kinds`)
+	slices.Sort(held)
 	if want := slices.Sorted(slices.Values(slices.Concat(known, taskPullRequestKinds))); !slices.Equal(held, want) {
 		t.Fatalf("outbox_kinds after the migration holds %v, want the kinds it held and %v: %v", held, taskPullRequestKinds, want)
 	}

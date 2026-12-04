@@ -95,10 +95,11 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 		t.Fatalf("queueing a task_branch row before the migration = %v, want the kind constraint to refuse it (23514): it is the row the migration exists for", err)
 	}
 	// Every kind the check admits before the migration, asked of the schema by queueing each kind
-	// the lanes run and each kind of the close wait, which no lane runs.
+	// the lanes run and each kind of the close wait, which no lane runs, but the two kinds the later
+	// 20261204104442 adds (addedByTaskPullRequestKinds), which the release before knows nothing of.
 	var kinds []record.OutboxKind
 	for _, lane := range record.OutboxLanes() {
-		kinds = append(kinds, record.LaneKinds(lane)...)
+		kinds = append(kinds, slices.DeleteFunc(slices.Clone(record.LaneKinds(lane)), addedByTaskPullRequestKinds)...)
 	}
 	kinds = append(kinds, verifyingOutboxKinds...)
 	var before []string
@@ -251,14 +252,14 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 	if err := queue(string(record.OutboxKindTaskBranch)); !refusedBy(err, "23514", "outbox_kind_check") {
 		t.Fatalf("queueing a task_branch row after the way back = %v, want the kind constraint to refuse it (23514), as the release before's does", err)
 	}
-	// Every kind of 20261201223438's list: each kind the lanes run but task_branch, and the three
-	// of the close wait.
+	// Every kind of 20261201223438's list: each kind the lanes run but task_branch and the two kinds
+	// the later 20261204104442 adds (addedByTaskPullRequestKinds), and the three of the close wait.
 	kinds := slices.Clone(verifyingOutboxKinds)
 	for _, lane := range record.OutboxLanes() {
 		kinds = append(kinds, record.LaneKinds(lane)...)
 	}
 	for _, kind := range kinds {
-		if kind == record.OutboxKindTaskBranch {
+		if kind == record.OutboxKindTaskBranch || addedByTaskPullRequestKinds(kind) {
 			continue
 		}
 		if err := queue(string(kind)); err != nil {
