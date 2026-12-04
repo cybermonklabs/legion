@@ -127,14 +127,26 @@ export const Reach = z.strictObject({
 });
 export type Reach = z.infer<typeof Reach>;
 
+/** A write the replay stand-in refused (`answered: false` in `case/dispatch-writes.jsonl`): its
+ * method, its path with its query, as the request sent it, and the stand-in's reason. */
+export const RefusedWrite = z.strictObject({
+  method: z.string().regex(/^[A-Z]+$/),
+  path: absolutePath,
+  reason: nonEmpty,
+});
+export type RefusedWrite = z.infer<typeof RefusedWrite>;
+
 /** What a run of a replayed case met that the case's records did not answer, reported beside its
  * clauses and changing none (owner-cases, scored-runs.ts ownerCases): `uncaptured`, the path of
  * each Dispatch read the replay stand-in answered `REBUILD_NOT_CAPTURED` (the `captured: false`
  * rows of `case/dispatch-reads.jsonl`), each once in the order first read; `noRoute`, each line of
- * the gh stand-in's `case/no-route.log` as gh-standin.ts writes it, one a call no route matched. */
+ * the gh stand-in's `case/no-route.log` as gh-standin.ts writes it, one a call no route matched;
+ * `refusedWrites`, each write the stand-in refused (the `answered: false` rows of
+ * `case/dispatch-writes.jsonl`), in log order. */
 const replayRecords = {
   uncaptured: z.array(nonEmpty).optional(),
   noRoute: z.array(nonEmpty).optional(),
+  refusedWrites: z.array(RefusedWrite).optional(),
 };
 
 /** `score.json`: the run's clauses, what is reported beside them, and its reach; for a run of a
@@ -184,7 +196,7 @@ export const ScoredRow = z
       });
     }
     const replay = REPLAY_SCENARIOS.includes(row.scenario);
-    for (const field of ["uncaptured", "noRoute"] as const)
+    for (const field of ["uncaptured", "noRoute", "refusedWrites"] as const)
       if (replay !== (row[field] !== undefined))
         context.addIssue({
           code: "custom",
@@ -654,25 +666,54 @@ export const OwnerCasesRun = z.strictObject({
 });
 export type OwnerCasesRun = z.infer<typeof OwnerCasesRun>;
 
-/** A line of the replay stand-in's `dispatch-reads.jsonl` (rebuild.ts): one GET or HEAD, its
- * status, and whether the case's records held an answer for it (`captured: false` for a 404
- * `REBUILD_NOT_CAPTURED`). `path` holds the query, as the request sent it. */
-export const DispatchReadLine = z.strictObject({
-  at: instant,
-  method: z.enum(["GET", "HEAD"]),
-  path: absolutePath,
-  status: httpStatus,
-  captured: z.boolean(),
-});
+/** The two round trips the replay stand-in answers (rebuild.ts ROUND_TRIPS): `POST`s that write
+ * nothing, kept as reads. */
+const ROUND_TRIPS: readonly string[] = [
+  "/api/v1/markdown/round-trip",
+  "/api/v1/markdown/file-round-trip",
+];
+/** A line of the replay stand-in's `dispatch-reads.jsonl` (rebuild.ts): one GET or HEAD, or one of
+ * Dispatch's round trips (a POST of ROUND_TRIPS), its status, whether the case's records held an
+ * answer for it (`captured: false` for a 404 `REBUILD_NOT_CAPTURED`), and `from: "writes"` for a
+ * read the run's own answered writes served (replay-writes.ts). `path` holds the query, as the
+ * request sent it. */
+export const DispatchReadLine = z
+  .strictObject({
+    at: instant,
+    method: z.enum(["GET", "HEAD", "POST"]),
+    path: absolutePath,
+    status: httpStatus,
+    captured: z.boolean(),
+    from: z.literal("writes").optional(),
+  })
+  .refine((line) => line.method !== "POST" || ROUND_TRIPS.includes(line.path.split("?")[0] ?? ""), {
+    path: ["path"],
+    message: "a POST the stand-in keeps as a read is one of Dispatch's round trips",
+  });
 export type DispatchReadLine = z.infer<typeof DispatchReadLine>;
-/** A line of a replay stand-in's `<service>-writes.jsonl` (rebuild.ts serviceStandIn): one write,
- * recorded and never sent. `path` holds the query, and `body` is the request's body as text. */
-export const DispatchWriteLine = z.strictObject({
+const writeLine = {
   at: instant,
   method: z.string().regex(/^[A-Z]+$/),
   path: absolutePath,
   body: z.string(),
-});
+};
+/** A line of a replay stand-in's `<service>-writes.jsonl` (rebuild.ts serviceStandIn): one write,
+ * recorded and never sent. `path` holds the query, and `body` is the request's body as text. A
+ * case whose writes are answered (`world.writes: "answered"`) gives each Dispatch write
+ * `answered` and `status`, the HTTP status the stand-in answered it with: `answered: true` for
+ * one it answered as Dispatch does (replay-writes.ts), Dispatch's own refusals (409, 400) among
+ * them; `answered: false`, status 403 `REBUILD_WRITE_RECORDED`, with the stand-in's `reason`, for
+ * one it refused. Any other case's rows carry none of the three, each write answered 403. */
+export const DispatchWriteLine = z.union([
+  z.strictObject(writeLine),
+  z.strictObject({ ...writeLine, answered: z.literal(true), status: httpStatus }),
+  z.strictObject({
+    ...writeLine,
+    answered: z.literal(false),
+    status: z.literal(403),
+    reason: nonEmpty,
+  }),
+]);
 export type DispatchWriteLine = z.infer<typeof DispatchWriteLine>;
 
 /** One of a case's captured Dispatch answers, as the staged case holds it (rebuild.ts

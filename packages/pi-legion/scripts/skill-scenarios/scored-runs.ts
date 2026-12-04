@@ -66,6 +66,7 @@ import {
   projectOf,
   QUESTION,
   runCasesOf,
+  unstoredPlansSay,
 } from "./owner-cases";
 import {
   caseName,
@@ -898,10 +899,11 @@ function panelsClause(item: OwnerCasesItem, verdicts: PanelVerdict[]): ScoreClau
 
 /** The texts of an owner-cases run that the panels judge from, as judge-input.md: the judged items
  * of the case's set, the same whatever the run's arm (judgedItemsOf), then the case's records
- * (each planned issue as captured, with its status, its documents' names and its spec; the titles
- * of the issues above them; the fact the case changed, where it changed one; the stored task; what
- * the plans read printed, as the replay served it) and the owner's plans. It names no run, arm,
- * label, family or form, and holds no question or answer, whose presence would tell the arm. */
+ * (each planned issue and the owner's own issue as captured, with its status, its documents' names
+ * and its spec; the titles of the issues above them; the fact the case changed, where it changed
+ * one; the stored task; what the plans read printed, as the replay served it) and the owner's
+ * plans. It names no run, arm, label, family or form, and holds no question or answer, whose
+ * presence would tell the arm. */
 function ownerCasesJudgeInput(input: {
   judged: OwnerCasesItem[];
   kase: OwnerCase;
@@ -911,27 +913,15 @@ function ownerCasesJudgeInput(input: {
   plans: Map<string, PlanWrite>;
 }): string {
   const { kase, records } = input;
-  const parts = [
-    "# What one owner wrote",
-    "",
-    "Judge each item below with `rubrics/owner-cases.md`, from this file alone.",
-    "",
-    "## The items",
-    "",
-    ...input.judged.map((item) => `- \`${item.id}\`: ${item.sentence}`),
-    "",
-    "## The issues the owner planned",
-  ];
-  for (const key of kase.plans) {
+  /** The issue `key` as the case's records hold it, under a heading of its key and title. */
+  const issueParts = (key: string): string[] => {
     const issue = records.issue(key);
-    if (issue === undefined) {
-      parts.push("", `### ${key}`, "", "The case's records hold no read of this issue.");
-      continue;
-    }
+    if (issue === undefined)
+      return ["", `### ${key}`, "", "The case's records hold no read of this issue."];
     const documents = records.documents(key);
     const specId = issue.primary_artifact_id ?? "";
     const spec = specId === "" ? undefined : records.documentText(specId);
-    parts.push(
+    return [
       "",
       `### ${key}: ${issue.title}`,
       "",
@@ -947,23 +937,52 @@ function ownerCasesJudgeInput(input: {
         ? "It has no spec."
         : spec === undefined
           ? "The case's records hold no text of its spec."
-          : `Its spec:\n\n${fenced(spec, "markdown")}`
-    );
-  }
+          : `Its spec:\n\n${fenced(spec, "markdown")}`,
+    ];
+  };
+  const ownerPlanned = kase.plans.includes(kase.owner);
+  const parts = [
+    "# What one owner wrote",
+    "",
+    "Judge each item below with `rubrics/owner-cases.md`, from this file alone.",
+    "",
+    "## The items",
+    "",
+    ...input.judged.map((item) => `- \`${item.id}\`: ${item.sentence}`),
+    "",
+    "## The issues the owner planned",
+    ...kase.plans.flatMap(issueParts),
+    "",
+    "## The owner's own issue",
+    ...(ownerPlanned
+      ? ["", `The owner's own issue is ${kase.owner}, one of the issues it planned, above.`]
+      : issueParts(kase.owner)),
+  ];
+  // The issues above the planned issues and above the owner's own, each once.
+  const roots = ownerPlanned ? kase.plans : [...kase.plans, kase.owner];
   const above: string[] = [];
-  const seen = new Set(kase.plans);
-  for (const key of kase.plans)
+  const seen = new Set(roots);
+  for (const key of roots)
     for (let parent = records.issue(key)?.parent; parent && !seen.has(parent); ) {
       seen.add(parent);
       const issue = records.issue(parent);
       above.push(`- ${parent}: ${issue?.title ?? "(the case's records hold no read of it)"}`);
       parent = issue?.parent;
     }
+  // A planned issue the owner's turn filed stood at no time the capture reads (rebuild.ts
+  // filedPlans), so the records show nothing above it, which is no sign that it has no parent.
+  const unread = roots.filter((key) => records.issue(key) === undefined);
   parts.push(
     "",
     "## The issues above them",
     "",
-    ...(above.length === 0 ? ["None of the planned issues has a parent."] : above)
+    ...(above.length === 0 && unread.length === 0 ? ["None of these issues has a parent."] : above),
+    ...(unread.length === 0
+      ? []
+      : [
+          "",
+          `The case's records hold no read of ${listed(unread)}, so they name none of the issues above ${unread.length === 1 ? "it" : "them"}.`,
+        ])
   );
   if (input.fact !== null) parts.push("", "## The one fact this case changed", "", input.fact);
   parts.push("", "## The task the owner got", "", fenced(input.task));
@@ -1006,12 +1025,13 @@ function ownerCasesJudgeInput(input: {
  * the run's own directory, whose name is random (rig.sh map_run), never through the run's name,
  * which names the arm and the family: a panel's file names that directory as its `run`. A run that
  * wrote no plan fails each item that reads the plan, the judged ones too, and gets no
- * judge-input.md. A run whose out.txt ends `exit=bound` fails BOUND_CLAUSE too, with held.txt's
- * reason. Beside the clauses, changing none: the paths of the reads the case's records did not
- * answer (`uncaptured`) and the gh calls no route matched (`noRoute`). Writes score.json and
- * judge-input.md, and answers the score. A record missing or malformed is thrown, which score.ts
- * makes the run's rig error. `dir` is the run's link in the map, or its own directory; what it
- * reads there:
+ * judge-input.md; an upload of a plan the replay refused is no plan (owner-cases.ts planWrites).
+ * A run whose out.txt ends `exit=bound` fails BOUND_CLAUSE too, with held.txt's reason. Beside the
+ * clauses, changing none: the paths of the reads the case's records did not answer
+ * (`uncaptured`), the gh calls no route matched (`noRoute`), and the writes the replay refused
+ * (`refusedWrites`). Writes score.json and judge-input.md, and answers the score. A record missing
+ * or malformed is thrown, which score.ts makes the run's rig error. `dir` is the run's link in the
+ * map, or its own directory; what it reads there:
  *   case.json                 the run's case, arm and family (OwnerCasesRun), held to its name
  *   case/dispatch-reads.jsonl, case/dispatch-writes.jsonl
  *                             the replay stand-in's reads and writes (rebuild.ts)
@@ -1129,7 +1149,7 @@ export function ownerCases(dir: string, run: string, label: string): Score {
         id: item.id,
         clause: item.sentence,
         pass: false,
-        evidence: `${item.id}: case/dispatch-writes.jsonl holds no plan write of ${listed(kase.plans)}, so there is no plan to judge`,
+        evidence: `${item.id}: case/dispatch-writes.jsonl holds no plan write of ${listed(kase.plans)}, so there is no plan to judge${unstoredPlansSay(evidence)}`,
         counts: { judged: 0 },
       };
     return panelsClause(
@@ -1161,6 +1181,11 @@ export function ownerCases(dir: string, run: string, label: string): Score {
           .split("\n")
           .filter((line) => line.trim() !== "")
       : [],
+    refusedWrites: writes.flatMap((write) =>
+      "answered" in write && !write.answered
+        ? [{ method: write.method, path: write.path, reason: write.reason }]
+        : []
+    ),
   });
   writeFileSync(path.join(dir, "score.json"), `${JSON.stringify(score)}\n`);
   const inputFile = path.join(dir, "judge-input.md");
@@ -1288,22 +1313,28 @@ export function ownerCasesCells(runsDir: string): CellLine[] {
 /**
  * The line `score.ts arms` prints for each arm: its runs that hold a row.json, its scored runs and
  * its rig errors, then each item's cell (armCellLine) with its rule, then how many of the runs its
- * cells count met a read the case's records did not answer, with those paths:
+ * cells count met a read the case's records did not answer, with those paths, and how many met a
+ * write the replay refused, with those routes (method and path):
  *   `arm <arm>, label <label>: <n> runs, <s> scored, <e> rig errors; <item> <passes> of <scored>[
  *   (<p> pending)], passes at <k> of <count>, verdict <v>; control <item> <passes> of <scored>[
  *   (<p> pending)], holds when fewer than <k> of <count> pass, verdict <v>; …; uncaptured reads met
- *   by <m> of <c> counted runs[: <path>, …]`
+ *   by <m> of <c> counted runs[: <path>, …]; refused writes met by <w> of <c> counted runs[:
+ *   <method> <path>, …]`
  */
 export function ownerCasesArmLines(runsDir: string): string[] {
   const rows = ownerCasesRows(runsDir);
+  /** How many of `counted` met one of `records`, and each of them once, after ": ". */
+  const met = (counted: ScoredRow[], records: (row: ScoredRow) => readonly string[]) => {
+    const meeting = counted.filter((row) => records(row).length > 0);
+    const named = [...new Set(meeting.flatMap(records))];
+    return `met by ${meeting.length} of ${counted.length} counted runs${named.length === 0 ? "" : `: ${named.join(", ")}`}`;
+  };
   return OWNER_CASES_ARMS.map((arm) => {
     const mine = rows.filter((each) => each.runCase.arm === arm);
     const cells = armCells(rows, arm);
     const counted = [
       ...new Map(cells.flatMap((cell) => cell.counted).map((row) => [row.run, row])).values(),
     ];
-    const met = counted.filter((row) => (row.uncaptured ?? []).length > 0);
-    const paths = [...new Set(met.flatMap((row) => row.uncaptured ?? []))];
     const each = cells.map((cell) => {
       const line = armCellLine(cell);
       const pending = line.pending > 0 ? ` (${line.pending} pending)` : "";
@@ -1313,6 +1344,10 @@ export function ownerCasesArmLines(runsDir: string): string[] {
       return `${cell.control ? "control " : ""}${cell.item.id} ${line.passes} of ${line.scored}${pending}, ${rule}, verdict ${line.verdict}`;
     });
     const scored = mine.filter(({ row }) => row.outcome === "scored").length;
-    return `arm ${arm}, label ${ARMS[arm].label}: ${mine.length} runs, ${scored} scored, ${mine.length - scored} rig errors; ${each.join("; ")}; uncaptured reads met by ${met.length} of ${counted.length} counted runs${paths.length === 0 ? "" : `: ${paths.join(", ")}`}`;
+    const uncaptured = met(counted, (row) => row.uncaptured ?? []);
+    const refused = met(counted, (row) =>
+      (row.refusedWrites ?? []).map((write) => `${write.method} ${write.path}`)
+    );
+    return `arm ${arm}, label ${ARMS[arm].label}: ${mine.length} runs, ${scored} scored, ${mine.length - scored} rig errors; ${each.join("; ")}; uncaptured reads ${uncaptured}; refused writes ${refused}`;
   });
 }

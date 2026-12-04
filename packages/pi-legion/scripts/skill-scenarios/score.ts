@@ -43,8 +43,9 @@
 //     owner-walk's alone: owner-cases counts by arm.
 //   score.ts arms <runs dir>
 //     The line of each arm of owner-cases (scored-runs.ts ownerCasesArmLines): each item's passes
-//     with v15's rule and its verdict, and the counted runs that met a read the case's records did
-//     not answer, with those paths.
+//     with v15's rule and its verdict, the counted runs that met a read the case's records did not
+//     answer, with those paths, and the counted runs that met a write the replay refused, with
+//     those routes.
 import {
   existsSync,
   readdirSync,
@@ -3530,6 +3531,7 @@ function scoreScoredRun(runsDir: string, name: string): void {
         reach: score.reach,
         ...(score.uncaptured === undefined ? {} : { uncaptured: score.uncaptured }),
         ...(score.noRoute === undefined ? {} : { noRoute: score.noRoute }),
+        ...(score.refusedWrites === undefined ? {} : { refusedWrites: score.refusedWrites }),
       };
     } else row = { outcome: "rig-error", ...common, error: reason };
   } catch (error) {

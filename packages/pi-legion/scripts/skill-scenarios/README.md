@@ -1,7 +1,7 @@
 # Skill scenarios
 
 `rig.sh` lists the commands for building profiles, running scenarios, and scoring their records.
-`scored-job.sh` runs the owner-walk batch in a build Job.
+`scored-job.sh` runs the owner-walk batch, or the owner-cases batch (below), in a build Job.
 
 ## Rebuild a recorded case
 
@@ -82,7 +82,8 @@ A planning case's bundle also answers `GET /api/v1/whoami` as Dispatch answers a
 Each read command of `dispatch` reads whoami first and then reads at the cut it names: it adds `as_of=<at>` to each read of a route that keeps history, and leaves out the parts that only a route without history answers (the issue's references, the reference graph, coverage, whether a session runs), printing `Left out at <at>: …` and `left out at <at>` in their place.
 `dispatch` reads whoami for no write, so the agent's writes go out as before.
 
-Optional `world.writes: "answered"` has the Dispatch stand-in answer the agent's writes as Dispatch answers them, in the status and shape each route declares (`replay-writes.ts`), keep each in `dispatch-writes.jsonl` with `answered: true`, and send none anywhere.
+Optional `world.writes: "answered"` has the Dispatch stand-in answer the agent's writes as Dispatch answers them, in the status and shape each route declares (`replay-writes.ts`), keep each in `dispatch-writes.jsonl` with `answered: true` and the `status` it answered, and send none anywhere.
+A refusal Dispatch makes, such as `409 PRECONDITION_FAILED` for an upload naming an older token, is answered too: its row is `answered: true` with that `status`, and the stand-in stores nothing of it.
 Without it every write answers `403 REBUILD_WRITE_RECORDED`, as before.
 The routes answered are the ones the write commands of the owners' real planning turns send:
 
@@ -94,7 +95,7 @@ The routes answered are the ones the write commands of the owners' real planning
 - `POST /api/v1/artifacts/<id>/edits` (`dispatch doc-edit`), applied to the document's top-level blocks: `replace`, `insert`, `delete`, `move` and `retype`.
 - `POST /api/v1/artifacts/<id>/approval-requests` (`dispatch request-approval`).
 
-Every other write, and one the stand-in cannot answer as Dispatch would (a filing past every key the case names, an edit of a document whose text the capture lacks, a table edit), answers `403 REBUILD_WRITE_RECORDED` and is kept with `answered: false` and its `reason`.
+Every other write, and one the stand-in cannot answer as Dispatch would (a filing past every key the case names, an edit of a document whose text the capture lacks, a table edit), answers `403 REBUILD_WRITE_RECORDED` and is kept with `answered: false`, `status: 403` and its `reason`.
 Optional `world.filed` lists the keys the real turn's filings got, in order, and optional `world.spareKeys` keys no issue holds: the n-th filing of a project gets the n-th key of that project in `world.filed`, then the next spare key.
 An issue of `world.plans` that `world.filed` names stood at no time the cut reads: the stage captures none of its reads, checks the repository on `world.owner`'s issue (which such a case must name), and the run serves the issue from the agent's own filing.
 The stand-in makes up every id, version, token and time it answers with (times run on from `at`) and reads nothing to build an answer.
@@ -161,3 +162,28 @@ It makes none of the round trips' refusals, and answers a text Dispatch would st
 `rebuilt-from.json` names the case before checkout and records the run's `head` once checkout and any patch finish, alongside the digest of the exact case bundle it received.
 Give every run a new record directory outside every git or jj checkout (both `stage` and `run` refuse a record directory inside a checkout); a repeated invocation never overwrites an earlier run or retries it for a different verdict.
 Keep those records under the same access restrictions as the original case.
+
+## Real owners' planning turns (owner-cases)
+
+A case of owner-cases is the turn of a real Legion owner, a root architect or a child's architect, just before it wrote the first version of its issue's plan, rebuilt as a planning case (above).
+`worlds/owner-cases/cases.json` lists the cases: each names its planned issues (`plans`), the owner's issue, its tree, its kind (`root` or `child`) and its set (`twelve` or `b2`).
+A run is one owner agent on one case, in one arm, on one model family (`claude` or `gpt`).
+The arms `h` and `n` run on the label `head`, the label checkout's commit as it is; `d` runs on `ctl-d`, the tree of its `controls/owner-cases-D.txt`, and `e` on `ctl-e`, the tree of its `controls/owner-cases-E.txt`.
+Arms `h` and `d` get the plan guidance file, and arms `h` and `n` are asked, after the plan, the question `owner-cases.ts question h` prints.
+`owner-cases.ts cases` prints each run case, `<case>-<arm>-<family>`, with the runs it takes: a case of the twelve takes each arm once on each family, and a case of B2 takes `h`, `n` and `e` twice on each family.
+
+A Job runs them with `scored-job.sh owner-cases <group> [--case <case>-<arm>-<family> | --case <case>-<family>] [--count <n>]`, the group `head` (arms `h` and `n`), `controls` (`d` and `e`) or `all`.
+Set `SKILL_SCENARIOS_OWNER_CASES_BUNDLES` to a directory of the cases' staged bundles, `<case>.json` each as `rebuild.ts stage` stages one, with `world.task: "stored"`.
+Set `SKILL_SCENARIOS_OWNER_CASES_GUIDANCE` to the plan guidance file for arms `h` and `d`; the run's built-from records its sha256 as `plan-guidance`.
+
+Each run's files are in `<work>/runs/<16 hex digits>`, which the map names `<work>/maps/runs/owner-cases-<case>-<arm>-<family>-<label>-<n>`.
+`case/` is the rebuild's run directory, with `dispatch-reads.jsonl` and `dispatch-writes.jsonl`; beside it are `case.json`, `captured-reads.json`, `task.txt`, `system-prompt.md`, `questions.txt` (arms `h` and `n`), the transcript under `sessions/` and `out.txt`.
+`score.ts runs <work>/maps/runs --run <name>` scores one run: it writes `score.json`, `judge-input.md` and `row.json`.
+A plan is an upload of a document that holds a `plan_task` block to a planned issue, which the replay answered with a 2xx; an upload it refused (`answered: false`) or answered with another status (a 409 or a 400) is no plan.
+In a case whose writes are not answered, each write is kept with no `answered` field, and an upload that holds a plan still counts as a plan.
+The program decides `read`, `review-step`, `families` and `answer-families`.
+The row also lists the reads the capture did not answer (`uncaptured`), the `gh` calls no route matched (`noRoute`) and the writes the replay refused (`refusedWrites`), and none of them changes a verdict.
+`score.ts arms <work>/maps/runs` prints each arm's line: each item's passes against its rule, and the runs that met an uncaptured read or a refused write, with their paths.
+
+Two blind panels judge the other items from `judge-input.md` with `rubrics/owner-cases.md`, and write `judgment-1.json` and `judgment-2.json` in the run's own directory.
+An item they judge takes a verdict only when both panels agree; until then it is `pending`.
