@@ -9,6 +9,7 @@
 package cmdtest
 
 import (
+	"bytes"
 	"fmt"
 	"net"
 	"os"
@@ -115,11 +116,31 @@ type Command struct {
 var built sync.Map
 
 // builtBinary is one memoised build: once runs it and makes callers wait for its result.
-// path is what it wrote, empty where it failed, and failure is why.
+// path is what it wrote, empty where it failed, and failure is why. mu guards asked, set once a
+// test has asked for the build (BuildCommand), and niced, the build's go command while it runs
+// under nice (StartBuild's early build), which ask stops.
 type builtBinary struct {
 	once    sync.Once
 	path    string
 	failure string
+	mu      sync.Mutex
+	asked   bool
+	niced   *exec.Cmd
+}
+
+// ask records that a test waits for b's build, and stops the build's go command where it runs
+// under nice -n 19, so that runBuild builds it again at the test's priority from what the stopped
+// command left in the build cache. Beside busy processes at nice 0, a command at nice 19 gets
+// about 1.4 % of each CPU they share (CFS weights 15 and 1024): cmd/dispatch's early build of its
+// next schema version was still running after 18 minutes in a loaded build pod, past the test
+// binary's deadline.
+func (b *builtBinary) ask() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.asked = true
+	if b.niced != nil {
+		stopGroup(b.niced)
+	}
 }
 
 // buildCount numbers the builds, so each is written into a directory of its own: two builds of
@@ -133,14 +154,17 @@ var buildCount struct {
 // asks for the same build shares and none may change. ENVOY_TEST_GO_OVERLAY, when set, is passed
 // to go build -overlay, so a probe can build it from changed sources without editing the tree.
 // The build is the same when the command's name, absolute directory, target, flags, environment
-// and overlay are; the environment is the process's at the call when c.Env is nil.
+// and overlay are; the environment is the process's at the call when c.Env is nil. A test that
+// asks for a build StartBuild runs under nice stops it and builds it again at the test's own
+// priority (builtBinary.ask).
 func BuildCommand(t testing.TB, c Command) string {
 	t.Helper()
 	c, overlay, binary, err := buildEntry(c)
 	if err != nil {
 		t.Fatalf("build %s: %v", c.Name, err)
 	}
-	binary.once.Do(func() { binary.path, binary.failure = runBuild(c, overlay, false) })
+	binary.ask()
+	binary.once.Do(func() { binary.path, binary.failure = runBuild(c, overlay, binary) })
 	if binary.path == "" {
 		t.Fatalf("build %s: %s", c.Name, binary.failure)
 	}
@@ -149,10 +173,12 @@ func BuildCommand(t testing.TB, c Command) string {
 
 // StartBuild starts the memoised build of c in a goroutine unless it is already built or in
 // flight. When it builds, it logs the start and end to stderr and runs the go command under
-// nice -n 19 where nice is on the path, so the build can run beside serial tests. BuildCommand
-// and the returned function both wait for the result; call the returned function before Main
-// or Run removes the build directory. Outside those harnesses, StartBuild logs the refusal
-// and returns a function that does nothing.
+// nice -n 19 where nice is on the path, so the build can run beside serial tests, until a test
+// asks for it: BuildCommand then stops the niced command and the build runs again without nice,
+// as it runs from the start where a test asked first. BuildCommand and the returned function
+// both wait for the result; the returned function does not ask, so the build stays niced while
+// only it waits. Call it before Main or Run removes the build directory. Outside those
+// harnesses, StartBuild logs the refusal and returns a function that does nothing.
 func StartBuild(c Command) func() {
 	copyEnv := c.Env != nil
 	c, overlay, binary, err := buildEntry(c)
@@ -168,7 +194,7 @@ func StartBuild(c Command) func() {
 		binary.once.Do(func() {
 			started := time.Now()
 			fmt.Fprintf(os.Stderr, "cmdtest: early build %s started\n", c.Name)
-			binary.path, binary.failure = runBuild(c, overlay, true)
+			binary.path, binary.failure = runBuild(c, overlay, binary)
 			if binary.path != "" {
 				fmt.Fprintf(os.Stderr, "cmdtest: early build %s ended after %s: %s\n", c.Name, time.Since(started), binary.path)
 			} else {
@@ -210,9 +236,11 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 // changed, as a developer's often is: internal/buildversion names a connection's build from that
 // record, and a test that reads a connection's name or a log line's name field would otherwise
 // pass on one checkout and fail on the other. A test that needs a stamped build passes its
-// -ldflags in Command.Flags, as BuildStamped does. With niced, for StartBuild's early builds, it
-// runs the go command under nice -n 19 where nice is on the path; every other build runs go as is.
-func runBuild(c Command, overlay string, niced bool) (string, string) {
+// -ldflags in Command.Flags, as BuildStamped does. While no test has asked for entry's build
+// (builtBinary.ask), as for StartBuild's early builds, it runs the go command under nice -n 19
+// where nice is on the path (start); where a test's ask stops that command, it builds again with
+// go as is, as every other build runs.
+func runBuild(c Command, overlay string, entry *builtBinary) (string, string) {
 	buildCount.Lock()
 	buildCount.n++
 	dir := filepath.Join(builds, strconv.Itoa(buildCount.n))
@@ -231,18 +259,54 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 		target = "."
 	}
 	args = append(args, target)
-	name := "go"
-	if niced {
+	for {
+		var out bytes.Buffer
+		cmd, niced, err := entry.start(c, dir, args, &out)
+		if err == nil {
+			err = cmd.Wait()
+		}
+		entry.mu.Lock()
+		entry.niced = nil
+		// A niced command that failed as a test asked is built again too, so the test reads the
+		// failure of its own build.
+		stopped := niced && err != nil && entry.asked
+		entry.mu.Unlock()
+		if !stopped {
+			if err != nil {
+				return "", fmt.Sprintf("%v\n%s", err, out.Bytes())
+			}
+			return binary, ""
+		}
+		fmt.Fprintf(os.Stderr, "cmdtest: early build %s stopped, as a test asks for it: building it again without nice\n", c.Name)
+	}
+}
+
+// start starts the go command of c's build with args, its output into out. While no test has
+// asked for b's build and nice is on the path, the command runs under nice -n 19, in a process
+// group of its own, which ask stops whole (stopGroup), and with GOTMPDIR set to dir, the build's
+// own directory, so the work directory a stopped go command leaves goes when Run removes builds.
+// b.niced then holds the command until runBuild has waited for it. b.mu is held from the choice
+// to the start, so an ask either finds the niced command or keeps the command from being niced.
+func (b *builtBinary) start(c Command, dir string, args []string, out *bytes.Buffer) (*exec.Cmd, bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	name, niced := "go", false
+	if !b.asked {
 		if nice, err := exec.LookPath("nice"); err == nil {
-			name, args = nice, append([]string{"-n", "19", "go"}, args...)
+			name, args, niced = nice, append([]string{"-n", "19", "go"}, args...), true
 		}
 	}
 	cmd := exec.Command(name, args...)
-	cmd.Dir, cmd.Env = c.Dir, c.Env
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Sprintf("%v\n%s", err, out)
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = c.Dir, c.Env, out, out
+	if niced {
+		cmd.Env = append(slices.Clip(c.Env), "GOTMPDIR="+dir)
+		inOwnGroup(cmd)
 	}
-	return binary, ""
+	err := cmd.Start()
+	if err == nil && niced {
+		b.niced = cmd
+	}
+	return cmd, niced, err
 }
 
 // Process is a binary a test started, with its combined output.

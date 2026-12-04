@@ -13,8 +13,9 @@ import (
 // startDispatchEarlyBuilds starts the builds likely to be needed (selectedTopLevel): the overlay
 // for TestAnOlderBuildServesOverANewerStoreSchema, then the stamped build for
 // TestAProcessStartedWhileNATSIsDownServesAndConnectsLater, so the builds can run beside the
-// serial tests but not beside each other. Each test takes its binary from cmdtest's memo,
-// waits there for a build still in flight, or builds it itself if it asks first.
+// serial tests but not beside each other. Each test takes its binary from cmdtest's memo, or
+// builds it itself if it asks first; a test that asks while its build still runs under nice stops
+// that build and builds it again without nice (cmdtest's builtBinary.ask).
 // The returned function waits until every started build has ended.
 func startDispatchEarlyBuilds() func() {
 	// Without a database URL, both tests skip at storetest.Open before they ask for a binary.
