@@ -29,12 +29,16 @@ const invalidOperatorToken = "Invalid operator token"
 // SpawnRequest is the operator's spawn: the claim on Role of Issue, in the tree Tree roots.
 // Prompt is an optional test override; without it the daemon composes the role prompt itself.
 // Task, when set, is its first delivery, queued before the agent is ready and sent once it is.
+// PlanTask, when set, names the task of the issue's plan whose step of Role the claim works, which
+// an issue whose plan holds several tasks needs where two or more of them run a step of Role
+// (workerToken).
 type SpawnRequest struct {
-	Tree   string     `json:"tree"`
-	Issue  string     `json:"issue"`
-	Role   claim.Role `json:"role"`
-	Prompt string     `json:"prompt,omitempty"`
-	Task   string     `json:"task,omitempty"`
+	Tree     string     `json:"tree"`
+	Issue    string     `json:"issue"`
+	Role     claim.Role `json:"role"`
+	Prompt   string     `json:"prompt,omitempty"`
+	Task     string     `json:"task,omitempty"`
+	PlanTask string     `json:"planTask,omitempty"`
 }
 
 // DeliverRequest gives a claim a task.

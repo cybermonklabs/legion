@@ -21,11 +21,15 @@ import (
 // the role's step, while a notice of provider errors can name the other (record.Notice.Claim). It
 // must be a claim of Issue that holds Role. Without it the request reaches the worker on the role's
 // step, as it did before that entry; a daemon below it refuses the member as unknown.
+// PlanTask, when set, names the task of the issue's plan whose step of Role the request reaches;
+// an issue whose plan holds several tasks needs it, or Claim, where two or more of them run a step
+// of Role (workerToken), and is refused 409 TASK_REQUIRED naming those tasks without either.
 type ClaimRequest struct {
-	GrantID string `json:"grantId"`
-	Issue   string `json:"issue"`
-	Role    string `json:"role"`
-	Claim   string `json:"claim,omitempty"`
+	GrantID  string `json:"grantId"`
+	Issue    string `json:"issue"`
+	Role     string `json:"role"`
+	Claim    string `json:"claim,omitempty"`
+	PlanTask string `json:"planTask,omitempty"`
 }
 
 // agentAction is one of the six agent actions in the words its own refusals name it by, which
