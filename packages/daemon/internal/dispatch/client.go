@@ -443,9 +443,9 @@ func (c *HTTPClient) PutDesignGates(ctx context.Context, key string, gates []Des
 // Dispatch refuses a body that names no list, and the empty list is the publication that removes
 // every holder. Dispatch answers 400 INVALID_ROLE_HOLDER for a set it will not take and 404
 // ISSUE_NOT_FOUND for an issue it does not know; a Dispatch older than the route, which serves no
-// path for it, answers its router's 404 NOT_FOUND, which the outbox's row waits on (it is no
-// ISSUE_NOT_FOUND) until the server release that has the route, so the daemon and Dispatch deploy in
-// either order.
+// path for it, answers its router's 404 NO_ROUTE (the /api/v2 no-route code, not ISSUE_NOT_FOUND),
+// which the outbox's row waits on until the server release that has the route, so the daemon and
+// Dispatch deploy in either order.
 func (c *HTTPClient) PutRoleHolders(ctx context.Context, key string, holders []RoleHolder) error {
 	if holders == nil {
 		holders = []RoleHolder{}

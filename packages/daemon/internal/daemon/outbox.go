@@ -993,8 +993,9 @@ func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKin
 // purpose, because this is computed before settle tests wait.ErrWaiting and a wait that let the
 // refusal through here would be finished rather than retried. A 404, and every other coded 4xx,
 // stay permanent and end the row. A step record and a plan record end on exactly the refusals
-// their routes make for good (recordRefused), so a credential answer retries. The router's 404 of a
-// Dispatch that has no route for a record's or the role holders' write never reaches this: execute
+// their routes make for good (recordRefused), so a credential answer retries. The router's
+// 404 of a Dispatch that has no route for a record's or the role holders' write (NOT_FOUND for an
+// /api/v1 path, NO_ROUTE for an /api/v2 one, both dispatch.NoRoute) never reaches this: execute
 // makes it a wait (waitsForTheRoute), which wraps nothing of it. For every other kind it is the
 // coded 404 it says.
 func permanentRefusal(row record.OutboxRow, err error) bool {

@@ -11,8 +11,7 @@
 -- This is the expanding half of an expand-then-contract change (internal/dispatch/store/README.md),
 -- so it drops, renames and narrows nothing. issue_role_holders keeps its primary key (issue_key,
 -- role), its unique index on (issue_key, session) and its columns, exactly as the release before
--- has them, and that release reads and writes it unchanged. No migration is the one exception to
--- the two-build rule; this one is not.
+-- has them, and that release reads and writes it unchanged.
 --
 -- The new table issue_role_session_holders is keyed by (issue_key, session), so a role can have
 -- several sessions, and a session still holds one role of an issue. For each session it holds the
@@ -24,7 +23,7 @@
 -- A server of this release writes both tables (api/issue_role_holders.go, putIssueRoleHoldersFrom):
 -- it replaces the issue's rows in issue_role_session_holders, then writes issue_role_holders one
 -- row per role — the holder whose claim works the role's step, else the newest (recorded_at, then
--- session), the fold the way back names. A server of the release before writes issue_role_holders
+-- session), the fold it keeps. A server of the release before writes issue_role_holders
 -- alone, with its PUT's `on conflict (issue_key, role)` insert, which the kept primary key still
 -- takes, so while both builds serve during this release's roll that server answers 200 and loses
 -- nothing. Its write reaches issue_role_session_holders through the trigger below.
@@ -43,18 +42,15 @@
 -- The new table holds no row at this schema and the migration fills it from issue_role_holders,
 -- which it only reads, and the function and the trigger are catalogue writes: nothing existing is
 -- refused or rewritten, and the census answers 0. It cannot name the table, the function or the
--- trigger, which do not exist when the census is taken. The create holds issues in SHARE ROW
--- EXCLUSIVE for the short transaction of the migration, through its foreign key, and the fill reads
--- one row of issue_role_holders for each role a daemon published. The identifier is the UTC moment
--- this file was created, as every migration past the numbered series is named.
+-- trigger, which do not exist when the census is taken. The migration takes SHARE ROW EXCLUSIVE on
+-- issue_role_holders first, then the create holds issues in SHARE ROW EXCLUSIVE through its foreign
+-- key: the order a writer takes them, so the roll and an old server's write cannot deadlock. The
+-- fill reads one row of issue_role_holders for each role a daemon published. The identifier is the
+-- UTC moment this file was created, as every migration past the numbered series is named.
 --
--- The contract half is slice G2 of INFRA-4377
--- (dispatch://INFRA-4377/comment/c6c1f3ce-9466-4ad5-979e-6294d45fc26e). Once every running Dispatch
--- server and every daemon that publishes role holders runs this release or a later one, G2 ends the
--- dual write and the trigger, drops issue_role_holders' own key and serves the v1 routes from
--- issue_role_session_holders. This expanding half ships now; G2, the contract half, drops the
--- legacy table's own key and ships no earlier than the release after every running Dispatch server
--- and every publishing daemon runs this one.
+-- The contract half ends the dual write and the trigger, drops issue_role_holders' own key and
+-- serves the v1 routes from issue_role_session_holders, no earlier than the release after every
+-- running Dispatch server and every daemon that publishes role holders runs this one.
 --
 -- There is no down file. The way back is the one transaction that closes this header, run against
 -- Dispatch's database with this release's servers stopped and before the release before starts,
@@ -69,6 +65,11 @@
 -- drop table issue_role_session_holders;
 -- delete from schema_migrations where version = 20261203183106;
 -- commit;
+-- Take issue_role_holders' lock before the create below locks issues through the foreign key, the
+-- order an old server's write takes them (ROW EXCLUSIVE on issue_role_holders by its write, then
+-- issues by the event it appends), so this roll and that write cannot deadlock.
+lock table issue_role_holders in share row exclusive mode;
+
 create table issue_role_session_holders (
   issue_key text not null references issues(key) on delete cascade,
   role text not null check (role ~ '^[a-z][a-z0-9-]{0,31}$' and role <> 'controller'),

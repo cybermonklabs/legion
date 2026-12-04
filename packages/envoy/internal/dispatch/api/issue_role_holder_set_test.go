@@ -94,8 +94,8 @@ func TestV2RoleHolderSetCarriesClaimAndWorksStep(t *testing.T) {
 }
 
 // The /api/v2 route refuses a claim named twice, a claim of another issue and a claim that is no
-// claim token, each 400 INVALID_ROLE_HOLDER, and stores nothing — the claim checks the /api/v1
-// route carried before the by-session change moved them here.
+// claim token, each 400 INVALID_ROLE_HOLDER, and stores nothing — the claim checks the
+// by-session route carries.
 func TestV2RoleHolderSetRefusesABadClaim(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
