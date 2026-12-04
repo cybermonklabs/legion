@@ -24,13 +24,10 @@ on:
 jobs:
   claude-envoy:
     runs-on: ubuntu-24.04-arm
-    # Frozen sample: 2026-11-26T04:30:20Z to 2026-12-03T04:30:20Z, with 1,033 successful queue runs
-    # plus saved successful jobs from other runs. The longest remainder was 445 s (490 s minus
-    # 10 s for Bun and 35 s for Zsh). This measurement does not guarantee future run times.
-    # https://github.com/cybermonklabs/legion/actions/runs/46735161915/job/142958587361
-    timeout-minutes: 10 # 445 s + 60 s for Zsh + 90 s for Bun (2 × (40 s + 5 s)) = 595 s < 600 s.
+    # why: .github/ci-notes/ci.md#the-claude-envoy-frozen-bun-install-budget
+    timeout-minutes: 12 # 445 s + 60 s for Zsh + 2 × (90 s + 5 s) for Bun = 695 s < 720 s.
     env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 12 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,7 +38,7 @@ jobs:
       # .claude-code-pin, the repository's one copy of it (.github/actions/install-claude-code).
       - uses: ./.github/actions/install-claude-code
       - name: Run bun install --frozen-lockfile
-        run: .github/scripts/install-frozen-bun.sh 40
+        run: .github/scripts/install-frozen-bun.sh 90
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
       - name: Lint Claude Envoy plugin
         run: bun run lint --diagnostic-level=warn --max-diagnostics=none
