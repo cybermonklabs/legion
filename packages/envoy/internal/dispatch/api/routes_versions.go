@@ -464,6 +464,13 @@ type routeRow struct {
 	// /delivery/pipeline and /delivery/timeline write theirs as a readEntry literal, a read that
 	// writes state with its note; every other row takes readNoHistory or readNoHistoryNoted.
 	Read readEntry
+	// CallerIntrospection marks a caller-introspection route, which every credential class reaches:
+	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
+	// and a cut token past it, and the document names none of their refusals
+	// (openAPIOperationCodes). It changes neither the route's Auth nor its resource Kind, and only
+	// the routes callerIntrospectionRoutes names may state it (readClassRefusals). Its handler
+	// applies the credential's own limits inside its answer.
+	CallerIntrospection bool
 
 	// BodyLimit is the largest body the route reads, where its Body is a JSON body larger than a
 	// JSON body's own bound; zero takes the bound of its Body (routeRow.bodyLimit). On an

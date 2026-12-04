@@ -1,12 +1,11 @@
 // read_only_token_test.go holds Dispatch to its read class: a read-only token — one the secrets
 // broker minted from a read entry, or narrowed to reading because its trade asked for read, or a
 // personal token a person minted holding read — reaches the routes whose declarations class them
-// as reads (routeDecl.Read) and
-// nothing else. Every other row of the table and GET /ws/live answer it 403 READ_ONLY_TOKEN before
-// the route's handler, before the row's scopes and the sign-in check and before its
-// Idempotency-Key is read. A token that carries a cut is answered as of its cut on the routes of
-// kind answers and named by GET /api/v1/whoami and GET /api/v2/me, and every other read and GET
-// /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED (refuseLimitedToken, as_of_token_test.go).
+// as reads (routeDecl.Read) and the caller-introspection routes. Every other row of the table and
+// GET /ws/live answer it 403 READ_ONLY_TOKEN before the route checks scopes, sign-in or
+// Idempotency-Key, and before it runs the handler. A token that carries a cut is answered at its cut on the routes of
+// kind answers and named by GET /api/v1/whoami and GET /api/v2/me. Caller-introspection routes
+// answer with no cut; every other read and GET /ws/live answer 403 AS_OF_TOKEN_NOT_SERVED.
 // register refuses a table whose GET routes are not all classed, and a personal token the gate
 // resolves before the route keeps the answer it had before the gate.
 //
@@ -212,26 +211,28 @@ func readOnlyPersonalTokens(t *testing.T, rig *brokerTokenRig) []readOnlyWalkTok
 }
 
 // readOnlyAnswer is the refusal the gate, or the row's own scopes, answer token on route, and
-// empty where the row's handler runs: READ_ONLY_TOKEN on every row that is not a read, every
-// write among them; AS_OF_TOKEN_NOT_SERVED on every read but GET /api/v1/whoami, GET /api/v2/me
-// and the routes of kind answers for a token that carries a cut; OAUTH_SCOPE_REQUIRED on a read
-// whose scopes the token's credential does not hold, the scopes of an authority rule the probe
-// meets among them: each rule that holds, as gateV2Authorities holds it (holdsFor), for the probe
+// empty where the row's handler runs. Caller-introspection routes skip the read-class and cut
+// refusals. Elsewhere, a row that is not a read answers READ_ONLY_TOKEN. For a token with a cut,
+// a read other than the two identity reads or a route of kind answers returns
+// AS_OF_TOKEN_NOT_SERVED. A read whose scopes the token's credential does not hold returns
+// OAUTH_SCOPE_REQUIRED. This includes each authority rule that holds (holdsFor) for the probe
 // as the decoder reads it, which names no query key and no body member a read takes, so a rule
 // that holds for a key's absence (a list form that names no slug) holds for it. The class and the
 // kind are read from the declarations (declaredClass) and not from the mounted route, so a table
 // routes() or mountRow built wrong fails the walks rather than agreeing with the gate.
 func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
-	if route.Method != http.MethodGet {
-		return contracts.DispatchReadOnlyToken
-	}
-	name := route.Method + " " + route.Pattern
-	read := declaredClass(route)
-	switch {
-	case read.Writes != readWritesNothing:
-		return contracts.DispatchReadOnlyToken
-	case token.cut != "" && read.AsOf != asOfAnswers && name != asOfCallerRow && name != asOfCallerV2Row:
-		return contracts.DispatchAsOfTokenNotServed
+	if !route.CallerIntrospection {
+		if route.Method != http.MethodGet {
+			return contracts.DispatchReadOnlyToken
+		}
+		name := route.Method + " " + route.Pattern
+		read := declaredClass(route)
+		switch {
+		case read.Writes != readWritesNothing:
+			return contracts.DispatchReadOnlyToken
+		case token.cut != "" && read.AsOf != asOfAnswers && name != asOfCallerRow && name != asOfCallerV2Row:
+			return contracts.DispatchAsOfTokenNotServed
+		}
 	}
 	for _, scope := range route.OAuthScopes {
 		if !token.credential.Holds(scope) {
@@ -427,6 +428,9 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 				if why := notTheGatesRefusal(response, want, token.cut); why != "" {
 					t.Errorf("%s: %s %s, want 403 %s", token.name, name, why, want)
 				}
+			}
+			if name == introspectionDocument && response.Code != http.StatusOK {
+				t.Errorf("%s: %s answered %d %s, want 200", token.name, name, response.Code, response.Body.String())
 			}
 			if name == asOfCallerRow || name == asOfCallerV2Row {
 				wantCut := "null"
@@ -677,10 +681,10 @@ var agentTokenLookup = regexp.MustCompile(`(?is)\bfrom\s+agent_(read_)?tokens\s+
 // TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate: the read-only gate resolves a personal
 // token before the route does, and a token that does not resolve is answered as it was before the
 // gate, by the layer that answered it then. An unknown dsp_ bearer, a revoked one and a revoked
-// read-only one are each sent to the two rows that take no credential (GET /api/v1 and GET
-// /api/v1/schema/blocks), which answer 200, and to GET /api/v1/limits, GET /api/v1/issues/{key}
-// and a keyed POST /api/v1/issues, which answer the refusal optionalActor gives each: 401
-// UNAUTHORIZED "invalid bearer token" for the unknown one, 401 TOKEN_REVOKED for the revoked ones.
+// read-only one are each sent to the rows that take no credential (GET /api/v1, GET
+// /api/v1/schema/blocks and GET /api/v2/openapi), which answer 200. GET /api/v1/limits,
+// GET /api/v1/issues/{key} and a keyed POST /api/v1/issues answer the refusal optionalActor gives
+// each: 401 UNAUTHORIZED "invalid bearer token" for the unknown one, 401 TOKEN_REVOKED for the revoked ones.
 // Every statement each request ran, its handler's and the work it detached, is read through a
 // tracer on the server's pool: none writes, and exactly one looks the token up, so the gate
 // resolved it once and every later layer read the refusal it carried.
@@ -727,6 +731,7 @@ func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/v1", "", true},
 		{http.MethodGet, "/api/v1/schema/blocks", "", true},
+		{http.MethodGet, "/api/v2/openapi", "", true},
 		{http.MethodGet, "/api/v1/limits", "", false},
 		{http.MethodGet, "/api/v1/issues/" + issue, "", false},
 		{http.MethodPost, "/api/v1/issues", `{"project":"TEST","title":"Never created"}`, false},

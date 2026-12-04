@@ -17946,14 +17946,11 @@
         },
         "x-auth": "public",
         "x-refusal-codes": {
-          "APPROVE_ONLY_TOKEN": 403,
-          "AS_OF_TOKEN_NOT_SERVED": 403,
           "INTERNAL": 500,
           "INVALID_QUERY": 400,
           "INVALID_UTF8": 400,
           "NUL_CHARACTER": 400,
-          "QUERY_KEY_UNKNOWN": 400,
-          "RESULTS_ONLY_TOKEN": 403
+          "QUERY_KEY_UNKNOWN": 400
         }
       }
     },

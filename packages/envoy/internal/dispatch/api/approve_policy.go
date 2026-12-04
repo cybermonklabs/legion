@@ -60,11 +60,11 @@ type approveRoute struct {
 // approveList is the approve list: every /api/v1 route an approve-only token may call, each route
 // file whose declaration states ApproveOnly, in the order declared walks them, with what it takes
 // of the /api/v2 route that answers for it (ApproveState, ApproveApprovalAsks). Every other route
-// of the table, and GET /ws/live beside it, answers the token 403 APPROVE_ONLY_TOKEN
-// (refuseLimitedToken), so a route added later stays closed to it until its
-// file states ApproveOnly. The token may call, on /api/v2, the route each entry has as its
-// Successor and no other, whole or for the state its entry names, so
-// the two versions cannot drift.
+// of the table but a caller-introspection route (routeRow.CallerIntrospection), and GET /ws/live
+// beside them, answers the token 403 APPROVE_ONLY_TOKEN (refuseLimitedToken), so a route added
+// later stays closed to it until its file states ApproveOnly. The token may call, on /api/v2, the
+// route each entry has as its Successor and no other but the caller-introspection routes, whole or
+// for the state its entry names, so the two versions cannot drift.
 //
 // The list is the routes whose OAuthScopes name approve, the routes that settle what a person
 // settles, less two: the mint and the change of a personal token, since a token they made or
@@ -181,8 +181,10 @@ func applyApprovePolicy(table []apiRoute, list []approveRoute) []string {
 // approveOnlyRefusalFor is the message of a 403 APPROVE_ONLY_TOKEN the route check answers
 // (refuseLimitedToken, server.approveRefusal): the approve list in words, the /api/v1 routes it
 // names and the /api/v2 routes each has as its successor, the states of a route that takes
-// several by state beside it. It reads the rows applyApprovePolicy stamped and derives nothing.
-func approveOnlyRefusalFor(routes []apiRoute) string {
+// several by state beside it, and then introspectionSuffix (callerIntrospectionRefusalSuffix),
+// which names the caller-introspection routes the server mounts and ends the message. It reads the
+// rows applyApprovePolicy stamped and derives nothing.
+func approveOnlyRefusalFor(routes []apiRoute, introspectionSuffix string) string {
 	var v1, v2 []string
 	for _, route := range routes {
 		if !route.ApproveOnly {
@@ -201,7 +203,7 @@ func approveOnlyRefusalFor(routes []apiRoute) string {
 	slices.Sort(v1)
 	slices.Sort(v2)
 	return "this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (on /api/v1: " +
-		strings.Join(v1, ", ") + "; on /api/v2: " + strings.Join(v2, ", ") + "): nothing ran"
+		strings.Join(v1, ", ") + "; on /api/v2: " + strings.Join(v2, ", ") + ")" + introspectionSuffix
 }
 
 // gateApproveOnlyStates is the state check of a /api/v2 row the list names by state

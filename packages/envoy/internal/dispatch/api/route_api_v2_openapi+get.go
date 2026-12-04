@@ -14,7 +14,7 @@ const OpenAPIV2Path = "/api/v2" + openAPIV2Pattern
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: openAPIV2Pattern, Auth: authPublic, Versions: onlyV2,
-		Read: readNoHistory,
+		Read: readNoHistory, CallerIntrospection: true,
 		Description: "Read the OpenAPI 3.1 document of this server's mounted /api/v2 routes. " +
 			"The answer is plain JSON or gzip, each with its own strong ETag and Cache-Control: max-age=300. " +
 			"If-None-Match for the chosen representation answers 304 without a body.",

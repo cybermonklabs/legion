@@ -82,6 +82,19 @@ func asOfCallerRows(name string) bool {
 	return name == asOfCallerRow || name == asOfCallerV2Row
 }
 
+// callerIntrospectionRoutes reports whether the route name, "<method> <pattern>" as mounted, may
+// state CallerIntrospection (readClassRefusals): only the routes that tell a caller what its own
+// credential may do, which every credential class must reach (dispatch://INFRA-7639/spec, R2).
+// They are the OpenAPI document, the capability checks of dispatch://INFRA-7640 and the invocation
+// read of dispatch://INFRA-7352; a route of the three that is not mounted yet is no fault.
+func callerIntrospectionRoutes(name string) bool {
+	switch name {
+	case "GET " + OpenAPIV2Path, "POST /api/v2/me/capability-checks", "GET /api/v2/me/invocations/{id}":
+		return true
+	}
+	return false
+}
+
 // readEntry is the read class of one GET row of the table: what the row writes, the note that
 // says so where the class alone does not, how the row answers a read at a past time, and, for a
 // row that answers one, what it answers at a cut.
