@@ -126,6 +126,23 @@ func (h *memoryHarness) waitForSettled(t *testing.T, artifactID string) {
 	})
 }
 
+// waitForBlockIndex waits, through the shared wait, until no document is owed a block index (no
+// document_block_versions row with a null version): the running server's own block-index pass has
+// indexed every version written so far. A write that leaves a document's blocks to that pass marks
+// the document owed in the write's own transaction, so right after the write answers the row stands
+// and the wait cannot pass before the pass has run; a settlement can write a version too, so a
+// caller that waits for one (waitForSettlement) does that first. A test calls this between two
+// writes to the harness's issue on one running server: the pass indexes a heavy document under the
+// issue's owner lock, and a write sent while it runs waits on that lock until the server's
+// write-request bound ends the wait. Its reading is how many documents are still owed.
+func (h *memoryHarness) waitForBlockIndex(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "the server's block-index pass to index every document owed one (no document_block_versions row with a null version)", func() (string, bool) {
+		owed := h.readOwed(t).documents
+		return fmt.Sprintf("%d documents owed a block index", owed), owed == 0
+	})
+}
+
 // memoryTestCollectEnv makes a memory test's server collect its heap each time it is sent SIGUSR1
 // and then report that collection on its standard error (collectOnSignal).
 const memoryTestCollectEnv = "DISPATCH_MEMORY_TEST_COLLECT_ON_SIGNAL"

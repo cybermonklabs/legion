@@ -30,6 +30,9 @@ func TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBound(t *testing.T) 
 	type stored struct{ name, artifactID string }
 	var documents []stored
 	for _, shape := range heaviestAdmittedShapes(t) {
+		// The writer indexes the document it stored before this one in a pass of its own, under
+		// the issue's owner lock, which this upload would otherwise wait on.
+		memory.waitForBlockIndex(t)
 		upload := writer.upload(t, "json", memory.issue, withSentinelWord(t, shape.markdown))
 		if upload.status != http.StatusCreated {
 			t.Fatalf("upload of the heaviest %s the limit admits: status %d body %.300s, want 201", shape.name, upload.status, upload.body)

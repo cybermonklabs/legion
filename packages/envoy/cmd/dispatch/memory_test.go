@@ -906,6 +906,9 @@ func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.
 				if err != nil {
 					t.Fatalf("encode the suggestion: %v", err)
 				}
+				// A pass of the writer's own that indexes a document of the issue holds the issue's
+				// owner lock, which this suggestion would otherwise wait on.
+				memory.waitForBlockIndex(t)
 				answer := writer.send(t, http.MethodPost, "/api/v1/issues/"+memory.issue+"/comments", "application/json", bytes.NewReader(body), http.Header{"X-Dispatch-User": {"alice"}})
 				if answer.status == http.StatusCreated && taken < 8 {
 					taken++
