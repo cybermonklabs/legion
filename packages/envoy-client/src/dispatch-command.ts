@@ -739,7 +739,9 @@ function appendedItem(
     };
   }
   if (typeof kind !== "object" || kind.array === "string") return { value };
-  if (kind.array === "number-or-null" && value === "none") return { value: null };
+  if (kind.array === "number-or-null" && (value === "none" || value === "null")) {
+    return { value: null };
+  }
   const parsed = number(flag, value);
   return parsed === undefined ? undefined : { value: parsed };
 }

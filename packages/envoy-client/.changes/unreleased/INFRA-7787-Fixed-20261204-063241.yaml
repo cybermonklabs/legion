@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Number-or-null list flags such as `dispatch issues --priority` now accept `null` as well as
+  `none` to find issues with no priority. The command used to reject `null` as not a number,
+  even though its help listed `null`.
+time: 2026-12-04T06:32:41Z
+custom:
+    Issue: INFRA-7787
