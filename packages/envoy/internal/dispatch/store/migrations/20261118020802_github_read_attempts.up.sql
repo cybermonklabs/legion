@@ -23,10 +23,11 @@
 --               holds the pair to.
 --
 -- A new table nothing before this release names: the release before this one neither reads nor
--- writes it, so the two roll side by side (`internal/dispatch/store/README.md`), and
--- the census answers 0 because the table holds no row at this schema. Rolling back past it is an
--- image rollback alone. The identifier is the UTC moment this file was created, as every
--- migration past the numbered series is named.
+-- writes it, so the two roll side by side
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`), and the census answers 0
+-- because the table holds no row at this schema. Rolling back past it is an image rollback alone.
+-- The identifier is the UTC moment this file was created, as every migration past the numbered
+-- series is named.
 --
 -- The probe answers these attempts in `github` (`healthzHandler` in `cmd/dispatch/main.go`); with
 -- no GitHub App configured, that member is null. A row trigger notifies

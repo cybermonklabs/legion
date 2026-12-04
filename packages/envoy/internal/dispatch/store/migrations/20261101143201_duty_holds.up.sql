@@ -1,4 +1,5 @@
 -- replaces: 20261101143201_duty_holds.up.sql sha256:2bb23bad46427383233cbd305612fcfde83e1dd80ae42c50962f75b47a1ccb00
+--
 -- One holder per name, a lease a process keeps by renewing it (duty.Hold). The events outbox's
 -- single publisher holds "dispatch-outbox" here, and other singleton duties can hold one name each.
 -- The loop leases (duty.Exclusive, migration 0115) are session advisory locks,
@@ -15,9 +16,9 @@
 -- Release deletes the row and sends pg_notify('dispatch_duty_holds', name) in the same statement,
 -- so a standby listening there takes the name at once rather than at the lapse.
 --
--- A new table: nothing existing is read, locked or rewritten here, and the release before this one
--- neither reads nor writes it, which is what a rolling update requires of a migration
--- (internal/dispatch/store/README.md).
+-- A new table: nothing existing is read, locked or rewritten here, and the release before this
+-- one neither reads nor writes it, which is what a rolling update requires of a migration
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
 --
 -- Each delivery intake holds one name per durable (`delivery.intakeHoldName`). While a take-over is
 -- pending its token is `<subject> start=<seq>`, from just before deleting the durable until
@@ -25,7 +26,7 @@
 -- `internal/dispatch/delivery/held_durable.go`).
 --
 -- Its census answers `0`. Its identifier is its UTC creation time, as for migrations added after
--- the numbered series closed (`internal/dispatch/store/README.md`).
+-- the numbered series closed (`internal/dispatch/store/`internal/dispatch/store/README.md`).
 create table duty_holds (
     name text primary key,
     holder uuid not null,

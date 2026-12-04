@@ -5,7 +5,7 @@
 -- the table's primary key is (ask_id, session_id), whose leading column cannot serve a session_id
 -- predicate, and its only other index, ask_followers_ask_id_text (0032), is on the ask. Without
 -- this index every count of a session's backlinks scans ask_followers.
--- A plain `create index` (the runner applies this migration inside one
+-- A plain `create index`, as every migration's is (the runner applies each inside one
 -- transaction, where `concurrently` cannot run): the build holds `SHARE` on ask_followers, so it
 -- waits out a write of a follower already open and holds off a new one for the moment it reads
 -- the table; reads are not held.

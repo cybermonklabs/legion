@@ -21,11 +21,11 @@
 -- A plain nullable add with no default is a catalog change that rewrites no row, so it holds
 -- events ACCESS EXCLUSIVE for milliseconds. The release before this one neither reads nor writes
 -- the column (its batch read names the columns it takes), so the two roll side by side
--- (`internal/dispatch/store/README.md`). While they do, the old build still records a
--- refused destination in published_destinations, as it always has. No backfill moves those
--- rows: this migration refuses and rewrites none, and its census answers 0.
--- Rolling back past this migration is an image rollback alone; the column left behind
--- is read by nothing.
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`). While they do, the old build
+-- still records a refused destination in published_destinations, as it always has. No backfill
+-- moves those rows: a census that rewrites a row refuses the deploy
+-- (`docs/site/src/content/docs/dispatch/server/pre-deploy-census.md`). Rolling back past this
+-- migration is an image rollback alone; the column left behind is read by nothing.
 --
 -- `events.refused_destinations` is `jsonb`. In `internal/dispatch/outbox/publisher.go`,
 -- `publishBatch` skips subjects in both destination columns and `recordBatch` records the outcome.

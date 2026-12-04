@@ -1,4 +1,5 @@
 -- replaces: 20261127133240_delivery_changes_drain_at.up.sql sha256:5215100d27c09b0a74bddfb0df0cda44883f718b80b8a7e731668f1171d6d5e0
+--
 -- Stamp moved rows when the drain writes them. A pending row can be older than a change already
 -- in the log, and retention must not remove a newer sequence first on account of that delay.
 -- The log's clock_timestamp() default runs after the drain has taken 6900. A transaction can

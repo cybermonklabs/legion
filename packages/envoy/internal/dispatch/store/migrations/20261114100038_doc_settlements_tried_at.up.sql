@@ -24,20 +24,21 @@
 --
 -- A row owed before this migration carries null here, so the first pass after the deploy takes
 -- the rows as the release before took them, oldest marked_at first. No backfill writes the
--- column: a census that counts rows the migration would rewrite refuses the deploy
--- (`pgmigrate.Census`, run by `envoy-dispatch census`).
+-- column: a census that rewrites a row refuses the deploy
+-- (`docs/site/src/content/docs/dispatch/server/pre-deploy-census.md`).
 --
 -- Adding a nullable column with no default is a catalog change that rewrites no row. The ALTER
 -- takes ACCESS EXCLUSIVE on doc_settlements_pending, which every document append and every
 -- settlement writes, and holds it only for the catalog write. It must first wait for every
 -- transaction that holds the table, as 0129's alter of this table does: the runner bounds that
--- wait at pgmigrate.LockTimeout and tries again up to
--- pgmigrate.LockTimeoutAttempts times, after which the migration fails the boot, and every append
--- queued behind the ALTER waits as long as it does. The table holds one row per document that
--- owes a settlement, a few dozen in production.
+-- wait at pgmigrate.LockTimeout and tries again up to pgmigrate.LockTimeoutAttempts times, after
+-- which the migration fails the boot, and every append queued behind the ALTER waits as long as
+-- it does. The table holds one row per document that owes a settlement, a few dozen in
+-- production.
 --
 -- The release before this one neither reads nor writes the column, so the two roll side by side
--- (`internal/dispatch/store/README.md`). While a process of that release holds the
--- resumption's lease, its pass arms every owed row and stamps none, as it does today. Rolling
--- back past this migration is an image rollback alone; the column left behind is read by nothing.
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`). While a process of that release
+-- holds the resumption's lease, its pass arms every owed row and stamps none, as it does today.
+-- Rolling back past this migration is an image rollback alone; the column left behind is read by
+-- nothing.
 alter table doc_settlements_pending add column tried_at timestamptz;

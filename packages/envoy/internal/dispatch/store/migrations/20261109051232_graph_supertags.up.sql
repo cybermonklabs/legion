@@ -5,14 +5,14 @@
 -- attribute a supertag holds is a node of its own, tied to its supertag by an `attribute_of`
 -- tuple. The server reads these nodes at start and installs the block schema it builds from
 -- them (internal/dispatch/pmdoc/schemanodes), so `pmdoc/schema/blocks.json` is the seed of these
--- rows; it also supplies the build's schema version, nodes and marks. No route and no
+-- rows and nothing more: the file is no longer the only place a type exists. No route and no
 -- command writes one of these nodes; a type changes by a migration, in the release of the binary
 -- that handles its version.
 --
 -- The block schema's own text is copied in below rather than read from the file, because a
 -- migration states what the database held at one version and must not change when the file does.
 -- The test that holds the two together is
--- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt: it compares the fully migrated store with
+-- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt: it compares these nodes with
 -- blocks.json field by field and fails in either direction, so a change to the file that ships
 -- without a migration of its own is caught there.
 --
@@ -21,19 +21,18 @@
 -- is the order a typed block's opening line writes its attributes in. `json` keeps the text as
 -- written, so `json_each ... with ordinality` reads that order back.
 --
--- Running this file again before later type migrations leaves the same rows: the upsert keeps
--- the primary key, `made_at` and `made_by`, and each tuple insert appends only a fact the
+-- Running this file again writes the same rows: the node upsert moves every column but `made_at`
+-- and `made_by`, as the store's own writer does, and each tuple insert appends only a fact the
 -- node does not already carry. The seed records no event, so every tuple it writes carries the
 -- `source_event` sentinel 0, whose rows the two repeat keys of 20261109013400 leave alone.
-
--- The channel a change to these nodes announces itself on at commit, which each server's
--- reinstall waits on (pmdoc/schemanodes.Channel). A notification carries no payload: the reader
--- reads the whole schema back, and Postgres delivers one notification per channel and payload
--- however many rows a transaction changed; the seed writes 27 supertag and 19 attribute nodes.
 --
 -- Each later change to a type is a migration of its own. The store applies pending migrations
 -- in version order, and each type migration names the earlier type migration it requires.
 
+-- The channel a change to these nodes announces itself on at commit, which each server's
+-- reinstall waits on (pmdoc/schemanodes.Channel). A notification carries no payload: the reader
+-- reads the whole schema back, and Postgres delivers one notification per channel and payload
+-- however many rows a transaction changed, so a seed of 48 rows wakes each process once.
 create or replace function block_schema_changed() returns trigger language plpgsql as $$
 begin
   perform pg_notify('dispatch_block_schema', '');

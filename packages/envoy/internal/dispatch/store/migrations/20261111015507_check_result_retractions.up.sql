@@ -23,8 +23,9 @@
 -- reader.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (`internal/dispatch/store/README.md`).
--- The census answers 0, and rolling back past it is an image rollback alone.
+-- neither reads nor writes it, so it rolls beside this one
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`). The census answers 0, and
+-- rolling back past it is an image rollback alone.
 create table check_result_retractions (
     result_id uuid primary key references check_results (id) on delete cascade,
     reason text not null check (reason <> ''),

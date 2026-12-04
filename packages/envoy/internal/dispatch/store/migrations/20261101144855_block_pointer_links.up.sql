@@ -7,8 +7,6 @@
 -- shows the link with no rewrite of the citing document's rows. Additive while the previous build
 -- serves: a nullable column it neither reads nor writes (its rows keep null: no limit), a
 -- function, and the view restated with its block_refs arm filtered.
-
--- The block types the link may point at, the attribute's targets; null points at any block.
 --
 -- This migration adds `block_refs.to_types text[]` with no default, so it rewrites no row.
 -- `block_ref_listed(to_types, to_id)` is true if `to_types` is null or no current `document_blocks`
@@ -23,6 +21,8 @@
 -- The shipped `plan_task` declares `serves` and `needs` as `block[]`; `check` declares `serves`. A
 -- document using them can hold pointer rows, which an older build that does not read `to_types`
 -- lists like every other `block_refs` row.
+
+-- The block types the link may point at, the attribute's targets; null points at any block.
 alter table block_refs add column to_types text[];
 
 -- Whether a block link is listed: it has no limit, or no current block row of its target has a

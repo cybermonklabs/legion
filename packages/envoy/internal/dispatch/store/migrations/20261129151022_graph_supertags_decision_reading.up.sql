@@ -4,7 +4,7 @@
 -- The block schema moves from version 11 to version 12, for the decision and reading block
 -- types. `pmdoc/schema/blocks.json` adds two typed blocks and one attribute of `ask`, each read
 -- from version 12. `decision` and `reading`, every attribute of `decision`, and `ask`'s `shaped`
--- had a creation gate of 13 (`creatable_since`), so a build of version 12 reads and
+-- are created only from version 13 (`creatable_since` 13), so a build of version 12 reads and
 -- validates a stored one and refuses to create one:
 --
 -- - `decision`, an agent's decision, holding any blocks (`block+`), with the attributes
@@ -52,29 +52,28 @@
 -- type migration, 20261129030553 the newest of them, so it runs after all of them on every store,
 -- fresh and upgraded alike. Both ways it finds what 20261129030553 left and leaves the same values.
 -- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it after
--- a backfill, with the census at a one-byte limit, and compares the fully migrated store to the
--- file.
+-- a backfill, with the census at a one-byte limit, and holds what it leaves to the file.
 --
 -- The change is stated here as rows rather than read from the file, for the reason the seed
 -- copies its text in: a migration states what the database held at one version and must not
 -- change when the file does. What it leaves is what the seed would build from the file as it
--- stands at version 12. TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt checks the fully
--- migrated store against the current file. Every value a row carries is also stated as a `value`
+-- stands at version 12, and TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the two
+-- together field by field. Every value a row carries is also stated as the tuple it is, a `value`
 -- tuple whose kind is the attribute's name and whose far end is its value as text, since a node
 -- row's attributes column is the projection of its tuples.
 --
 -- The runner applies a migration in one transaction, so the commit is the one moment the schema
--- changes, and the triggers of 20261109051232 announce it once, at that commit, so each running
--- server can reinstall the new types and version together at its own build version.
+-- changes, and the triggers of 20261109051232 announce it once, at that commit, so every running
+-- server installs the new types and the new version together.
 --
 -- Every statement is one of the two shapes the pre-deploy census admits on a table past
 -- pgmigrate.CensusTableLimit, which graph_nodes and graph_tuples can be once the node store's
 -- backfill has filled them: an `insert … values` of literal rows, and an `update` that sets
 -- columns to literals on the row its `where` names by its primary key, `(kind, id)`
--- (20261109013400), in literal values. No write computes values from another row: each node and
+-- (20261109013400), in literal values. So no statement reads a row to write one: each node and
 -- each tuple is written out below as the row it is, a tuple states the value the node row above
 -- it carries, and an update sets a node's whole `attributes`, the value the node held before this
--- migration with this migration's values in it. New nodes and tuples carry now(), the start of the
+-- migration with this migration's values in it. Every row carries now(), the start of the runner's
 -- transaction, as the moment it was made or stated, as the rows of 20261123080000, 20261125125701,
 -- 20261127114415, 20261128205540 and 20261129030553 do. A reader at a moment (graphstore.AsOfOut,
 -- in graphstore/read.go) orders a node's tuples by `at` first (`order by kind, to_kind, to_id, at
@@ -87,8 +86,12 @@
 -- (the file applied by hand) stops at its first insert into graph_nodes, on the primary key of a
 -- row the first run wrote, and the runner's one transaction takes back everything it wrote. The
 -- migration records no event, so every tuple it writes carries the `source_event` sentinel 0, and
--- its new nodes and tuples carry their own writer, so a reader can tell them from the seed's
+-- its rows carry a writer of their own, so a reader of the store can tell them from the seed's
 -- and from the earlier type migrations'.
+--
+-- `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` runs `pgmigrate.Census`
+-- for this file after applying the migrations through `20261129073743`.
+-- The creation gate this migration recorded as 13 is now 14, from `20261201075933`.
 
 -- The two supertag nodes become block types: what the seed builds for a type of the file, its
 -- content rule, who draws it, the schema's version and its place among the types (callout, ask,
@@ -97,11 +100,6 @@
 -- attribute (20261109051232), so each value below is the whole of what the node carries. Each
 -- node is changed in place and keeps the `made_at` and `made_by` the seed gave it. The two take
 -- different values, so each is a statement of its own.
---
--- `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` runs `pgmigrate.Census`
--- for this file after applying the migrations through `20261129073743`.
--- The creation gate this migration recorded as 13 is now 14, from `20261201075933`.
-
 update graph_nodes
 set attributes = '{"block_type": true, "content": "block+", "render": "host", "version": 12, "position": 5, "since": 12, "creatable_since": 13}'::jsonb
 where kind = 'supertag' and id = 'decision';

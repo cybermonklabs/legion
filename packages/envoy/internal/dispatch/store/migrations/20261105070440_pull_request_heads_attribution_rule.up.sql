@@ -9,30 +9,28 @@
 --                     before this column has, is the rule that took the first candidate the
 --                     five sources named outright, whatever repository that issue resolved to.
 --
--- Before this release, most merged rows were not revisited. Open rows came round regularly, but
+-- A merged row is the one row nothing revisits. An open row comes round every five minutes, but
 -- ListStalePullRequestHeads (delivery/pull_request_heads.go) took a merged row only while its
--- checked_at was null, a merge envelope that named a head repository stamped checked_at, and a
--- recorded result was read through only for a commit no head Dispatch knew. So a pull request
--- merged before the attribution changed could keep whatever the rule of its day concluded —
+-- checked_at was null, a merge envelope that named a head repository stamps checked_at, and a
+-- recorded result reads through only for a commit no head Dispatch knows. So a pull request
+-- merged before the attribution changed keeps for ever whatever the rule of its day concluded —
 -- for a title that named another repository's issue first, no issue at all, and every
--- `before_merge` result at that merged head kept reading `older` (INFRA-1240's own witness,
+-- `before_merge` result at that merged head reads `older` for ever (INFRA-1240's own witness,
 -- example-org/deployment#2131 for INFRA-1219, merged at 2026-11-05T01:09:12Z, is such a row).
 --
--- This column is what bounds the repair. That release's reconcile took a merged row credited to
--- nobody
--- whose attribution_rule was below the rule it judged by, and the read stamped the
--- row at that rule whether or not it could attribute it, so each eligible row stored before this
--- deploy
--- was re-judged once and then left: one offer per rule version, not a merged row re-read every
+-- This column is what bounds the repair. The reconcile takes a merged row credited to nobody
+-- whose attribution_rule is below the rule the running build judges by, and the read stamps the
+-- row at that rule whether or not it could attribute it, so every row stored before this deploy
+-- is re-judged once and then left: one offer per rule version, not a merged row re-read every
 -- pass for ever. A later change to the attribution reaches the merged rows already stored by
--- raising that constant by one.
+-- raising that constant by one, which is the only writer that ever revisits one.
 --
 -- Adding a column with a constant default writes the catalog alone (Postgres 11 on), so the
--- statement takes pull_request_heads' ACCESS EXCLUSIVE lock and rewrites no
--- row, `not null` included: every stored row reads as the default. The release before this one
--- neither reads nor writes the column, and its insert names its columns
--- (UpsertPullRequestHead), so the default serves every row it writes while it still serves
--- (`internal/dispatch/store/README.md`).
+-- statement holds pull_request_heads' ACCESS EXCLUSIVE lock for milliseconds and rewrites no row,
+-- `not null` included: every stored row reads as the default. The release before this one neither
+-- reads nor writes the column, and its insert names its columns (UpsertPullRequestHead), so the
+-- default serves every row it writes while it still serves
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
 --
 -- `attribution_rule` is not null and defaults to `0`. Before
 -- `20261129203708_pull_request_heads_open_unread`, the open rows came round on successive reconcile

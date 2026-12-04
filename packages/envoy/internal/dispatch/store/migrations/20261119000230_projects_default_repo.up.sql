@@ -1,5 +1,6 @@
--- 20261119000230_projects_default_repo.up.sql — a project's default repository, on the project.
 -- replaces: 20261119000230_projects_default_repo.up.sql sha256:9e4f0178e37c786bebf43196ad4ccf9889eab0cbd5ab4833f0175e014f9ea5ef
+--
+-- 20261119000230_projects_default_repo.up.sql — a project's default repository, on the project.
 --
 -- INFRA-4402: Dispatch stops reading the repository mapping (repo_projects, 0005) for a project's
 -- default repository. This column holds it instead: the `owner/name` an issue resolves to when
@@ -20,8 +21,8 @@
 -- default: the rule 0116_project_default_assignee states.
 --
 -- The ALTER takes projects' ACCESS EXCLUSIVE lock, and the migration holds it to commit, the fill
--- included. projects holds one row per project, so the fill is short, and the runner's lock_timeout
--- (`pgmigrate.LockTimeout`) bounds the wait for the lock. The fill takes no lock on
+-- included. projects holds one row per project, so the fill is short, and the runner's
+-- lock_timeout (pgmigrate.LockTimeout) bounds the wait for the lock. The fill takes no lock on
 -- repo_projects above ACCESS SHARE. The identifier is the UTC moment this was written, as
 -- `migrationid` requires of every migration past the numbered series.
 --

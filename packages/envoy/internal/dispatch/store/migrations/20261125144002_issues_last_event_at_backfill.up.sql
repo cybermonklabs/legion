@@ -1,5 +1,6 @@
--- 20261125144002_issues_last_event_at_backfill.up.sql — the time and the seq of the newest event
 -- replaces: 20261125144002_issues_last_event_at_backfill.up.sql sha256:e6e7eeae9f03190d03735cba3ff6f62c4ba6f848ed96d0d2e35034fdf9520d86
+--
+-- 20261125144002_issues_last_event_at_backfill.up.sql — the time and the seq of the newest event
 -- of every issue that has one, on the rows written before 20261125143901.
 --
 -- Each row whose last_seq names an event and whose pair does not already name it takes that

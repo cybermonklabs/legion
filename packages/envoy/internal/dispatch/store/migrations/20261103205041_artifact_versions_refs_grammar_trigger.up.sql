@@ -6,9 +6,9 @@
 -- short ids it writes, and its question blocks are the map every `#id` written in its scope
 -- resolves against, which this version can have added, renamed or dropped. An image or file
 -- version carries no markdown and owes nothing, which is 0122's predicate.
--- A version the shipping release wrote indexed its own text in the transaction, which deleted the
+-- A version this build writes indexes its own text in the same transaction, which deletes the
 -- document's row (refs.replaceRefs); the scope row it leaves is the work the sources around it
--- are owed, and the drain re-indexes only texts with a question-reference candidate.
+-- are owed, and the drain writes only the ones whose text holds a `#id`.
 -- Its own migration, so the transaction holds artifact_versions' lock alone (0122's precedent).
 --
 -- Migrations `20261103205038_comments_refs_grammar_trigger`,

@@ -18,17 +18,18 @@
 --                  no process of has left since this migration.
 --
 -- A statement trigger over the deleted rows rather than a row trigger, as
--- 20261117025906_refs_forms_delete_trigger's: the prune deletes every lapsed row in one statement,
--- and each build is stamped once for it. It fires for the release before this one too, whose
--- Deregister and prune delete the same rows, so a build of either release that leaves during the
--- roll is stamped. That release names its columns in every statement on dashboard_builds and never
--- reads this one, so the two roll side by side (internal/dispatch/store/README.md).
+-- 20261117025906_refs_forms_delete_trigger's: the prune deletes every lapsed row in one
+-- statement, and each build is stamped once for it. It fires for the release before this one too,
+-- whose Deregister and prune delete the same rows, so a build of either release that leaves
+-- during the roll is stamped. That release names its columns in every statement on
+-- dashboard_builds and never reads this one, so the two roll side by side
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
 --
 -- A plain nullable add with no default is a catalog change that rewrites no row, under
--- dashboard_builds' ACCESS EXCLUSIVE for milliseconds; create trigger takes SHARE ROW EXCLUSIVE on
--- server_processes, a few rows, which waits for a heartbeat in flight and holds back the next for as
--- long as it waits, under pgmigrate.LockTimeout. Rolling back past it is an image rollback
--- alone: the earlier release does not read the column left behind, and the trigger only writes it.
+-- dashboard_builds' ACCESS EXCLUSIVE for milliseconds; create trigger takes SHARE ROW EXCLUSIVE
+-- on server_processes, a few rows, which waits for a heartbeat in flight and holds back the next
+-- for as long as it waits, under pgmigrate.LockTimeout. Rolling back past it is an image rollback
+-- alone: the column left behind is read by nothing, and the trigger only writes it.
 --
 -- The migration refuses no row, and its census answers `0`.
 alter table dashboard_builds add column last_live_at timestamptz;

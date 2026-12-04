@@ -9,7 +9,7 @@
 -- as a tab address in another (`CORE-1` ... `dispatch://CORE-1/plan`), keeps its refs edge, which
 -- the bare key still finds, while the block holding the tab address loses its own.
 -- This build re-indexes a document's blocks only beside its references, and settles the row after
--- both deletes, in the same transaction (docs.replaceVersionRefs after the block index), so only a
+-- both deletes, in the same transaction (refs.replaceRefs, after refs.IndexBlocks), so only a
 -- delete by a build that does not settle this table stays owed.
 --
 -- A statement trigger over the deleted rows, whose insert keeps an owed row's enqueued_at (`do

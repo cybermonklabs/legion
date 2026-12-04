@@ -6,7 +6,7 @@
 -- before its question settled resolves now and was indexed by no build that stored it.
 -- It enqueues every row rather than the ones whose text looks like a citation: no SQL predicate
 -- finds a bare issue key, a `#id` or a short id, which is why the four triggers before it enqueue
--- without matching text too. The drain reads each text once and writes only what moved.
+-- unconditionally too. The drain reads each text once and writes only what moved.
 -- Those triggers are live by now, so a write that lands while this runs is owed by its trigger,
 -- and a row a trigger already wrote keeps its enqueued_at.
 -- Reads comments, asks, messages, artifacts and artifact_versions (ACCESS SHARE) and writes only

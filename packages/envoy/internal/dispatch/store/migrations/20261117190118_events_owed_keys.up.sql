@@ -33,7 +33,7 @@
 -- the outbox's fallback pass - so it is held behind the earlier events of its owner that still
 -- owe a send its session may take (model.MentionCopyHolderSQL), and these columns are what say
 -- so: only the outbox computes an event's destinations. An earlier event holds the copy while its
--- owed_keys name a send that session may take, or while its owed_seq is behind the seq of the
+-- owed_keys name a send that session may take, and while its owed_seq is behind the seq of the
 -- owner's newest event, until a batch that read the owner's last write records it again. A
 -- pending subscription command is not counted: it makes no session a destination and no batch
 -- reads it. The read walks events_outbox_owner, whose rows are the owner's unpublished events,
@@ -41,23 +41,23 @@
 --
 -- An event written before this migration carries null in both, which holds every mention copy of
 -- a later comment of its owner until the outbox publishes it or records it again. No backfill
--- writes the columns. The pre-deploy census, `pgmigrate.Census` (`envoy-dispatch census`), counts
--- `0` rows refused or rewritten.
+-- writes the columns: a census that rewrites a row refuses the deploy
+-- (`docs/site/src/content/docs/dispatch/server/pre-deploy-census.md`).
 --
 -- Adding nullable columns with no default is a catalog change that rewrites no row; one ALTER
 -- adds both. It takes ACCESS EXCLUSIVE on events, which every write appends to and the outbox
 -- reads, and holds it only for the catalog write. It must first wait for every transaction that
--- holds the table: the runner bounds that wait at `pgmigrate.LockTimeout` and tries
--- again up to pgmigrate.LockTimeoutAttempts times, after which the migration fails the boot, and
--- every append queued behind the ALTER waits as long as it does.
+-- holds the table: the runner bounds that wait at pgmigrate.LockTimeout and tries again up to
+-- pgmigrate.LockTimeoutAttempts times, after which the migration fails the boot, and every append
+-- queued behind the ALTER waits as long as it does.
 --
 -- The release before this one neither reads nor writes the columns, so the two roll side by side
--- (`internal/dispatch/store/README.md`). An event a process of that release records
--- keeps the values this release last wrote, or null, and a write that process's API makes moves
--- the owner's last_seq past them as any write does, so a copy this release sends waits until this
--- release records the event again: a copy waits longer while that release holds the publisher
--- hold, and passes no earlier event for it. Rolling back past this migration is an image rollback
--- alone; the columns left behind are read by nothing.
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`). An event a process of that
+-- release records keeps the values this release last wrote, or null, and a write that process's
+-- API makes moves the owner's last_seq past them as any write does, so a copy this release sends
+-- waits until this release records the event again: a copy waits longer while that release holds
+-- the publisher hold, and passes no earlier event for it. Rolling back past this migration is an
+-- image rollback alone; the columns left behind are read by nothing.
 --
 -- `events.owed_keys` is `text[]` and `events.owed_seq` is `integer`. The literal destination names
 -- for the owner topic family and a failed session lookup are `topic-family` and `any-session`.

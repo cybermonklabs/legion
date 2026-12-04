@@ -2,18 +2,16 @@
 -- replaces: 20261117025901_comments_refs_forms_trigger.up.sql sha256:ec72e64e818c4376f6749e8f88d8491f4f13e8527794ca79698bd385f61bd665
 -- A comment any build writes is owed an index with the forms 20261117025900 adds
 -- (refs_forms_owed), on the writes 20261103205038's triggers owe refs_grammar_owed for: every
--- change to the body or the columns that say which document a `#id` in it resolves against
+-- write of the body, and of the columns that say which document a `#id` in it resolves against
 -- (the anchor's artifact_id, the document or the ask that owns it, the comment it replies to, and
 -- its issue). These forms resolve against none of those columns, but a build that predates them
 -- re-reads the comment's whole text on each such write, and that index deletes the rows these
 -- forms wrote, so each owes the text again. Whatever the text says: no cheap SQL predicate finds a
--- tab address or a document's dashboard URL. A write that indexes the whole source deletes its row
--- in the
--- write transaction (refs.Replacement.SettlingForms).
+-- tab address or a document's dashboard URL. A write this build makes deletes the row in its own
+-- transaction (refs.replaceRefs), so only a write of an older build stays owed.
 -- The update is a trigger of its own with a WHEN of its own, and the insert one of its own, for
 -- 20261103205038's reasons: `update of ... anchor` fires on every anchor write, and a settlement's
--- anchor writes (docs/anchor_refresh.go, docs/anchor_blocks.go) re-index nothing; a WHEN clause of
--- an
+-- anchor writes (docs/marks.go, docs/anchor_blocks.go) re-index nothing; a WHEN clause of an
 -- insert trigger may not name OLD.
 -- Its own migration, so the transaction holds comments' lock alone (0123's precedent).
 --

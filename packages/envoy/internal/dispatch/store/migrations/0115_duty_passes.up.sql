@@ -1,4 +1,5 @@
 -- replaces: 0115_duty_passes.up.sql sha256:753eb5f49e3fe883643ceb7db0fbdfd3fe59bdaecdaad5d8dcefceb2e1cbf24b
+--
 -- INFRA-66: when each leased maintenance loop's pass last began, one row per lease. The lease the
 -- loops take (duty.Exclusive) is a session advisory lock, which excludes only passes that overlap:
 -- two processes whose tickers are out of phase - the ordinary case, since each draws its phase at
@@ -59,10 +60,11 @@
 -- be, because a pass that spans a boundary holds its lease while the boundary moves on. The row
 -- says a period has been served; the lease says no two passes run at once.
 --
--- A new table: nothing existing is read, locked or rewritten here, and the release before this one
--- neither reads nor writes it, which is what a rolling update requires of a migration
--- (`internal/dispatch/store/README.md`) - the earlier build keeps taking the lease and
--- running every pass, as it does today, while the newer one skips the periods it finds served.
+-- A new table: nothing existing is read, locked or rewritten here, and the release before this
+-- one neither reads nor writes it, which is what a rolling update requires of a migration
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`) - the earlier build keeps taking
+-- the lease and running every pass, as it does today, while the newer one skips the periods it
+-- finds served.
 create table duty_passes (
     lease text primary key,
     boundary timestamptz not null,

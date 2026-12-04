@@ -40,10 +40,11 @@
 -- sort after it.
 --
 -- One new table: nothing existing is read or rewritten, and the release before this one neither
--- reads nor writes it, so the two builds roll together (`internal/dispatch/store/README.md`).
--- The foreign key to projects takes SHARE ROW EXCLUSIVE on projects for the length
--- of this transaction, which holds a project write and no project read. The census answers 0, and
--- rolling back past it is an image rollback alone.
+-- reads nor writes it, so the two builds roll together
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`). The foreign key to projects
+-- takes SHARE ROW EXCLUSIVE on projects for the length of this transaction, which holds a project
+-- write and no project read. The census answers 0, and rolling back past it is an image rollback
+-- alone.
 create table issue_filings (
     issue_key text primary key,
     project_key text not null references projects (key) on delete cascade,

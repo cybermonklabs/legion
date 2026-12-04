@@ -3,21 +3,18 @@
 -- The five triggers that fill 20261101182508's search_term_queue: one for each kind of item the
 -- related-terms refresh counts.
 --
--- Each item trigger fires for INSERT, DELETE or UPDATE naming columns its search vector was
+-- Each fires only when an item's search text changes, on the columns that item's search vector is
 -- built from (0057-0061) and on the vector itself: issues on key, title and search, comments on
 -- body and search, asks on question, options, answer and search, messages on body and search. The
--- event broker updates issues.last_seq or artifacts.last_seq for the relevant owner, and neither
--- column
+-- event broker updates issues.last_seq and artifacts.last_seq on every event, and neither column
 -- is in a list here, so an event append queues nothing. Inserts and deletes carry no column list,
 -- because every one of them changes what the project holds.
 --
 -- search is in each list for the reason 20261101182454 gives for artifact_versions: a write that
 -- sets the vector directly is a change to what the project holds, and nothing else would see it.
 -- Before this release a full rebuild every ten minutes repaired such a write; now a project that
--- has a snapshot and matching timestamp uses only step passes, so a write no trigger sees stays
--- counted wrong
--- until a full rebuild. Postgres fires a column-list trigger on the columns the UPDATE command
--- names,
+-- has a snapshot is counted by step passes alone, so a write no trigger sees stays counted wrong
+-- with no limit. Postgres fires a column-list trigger on the columns the UPDATE command names,
 -- so an ordinary title or body edit, which does not name search, still fires the trigger exactly
 -- once.
 --
@@ -45,22 +42,18 @@
 -- EXCLUSIVE on document_search, and recordTaskProgress (docs/task_progress.go) then updates
 -- issues, which takes ROW EXCLUSIVE there even when it matches no row.
 --
--- Under pgmigrate.LockTimeout either side can lose that race, and the runner retries
--- only 55P03 (internal/pgmigrate RetryLockTimeouts), so a deadlock either answers a request 500 or
--- fails the boot. Half a second, shorter than deadlock_timeout (1 s by default), makes this
--- migration give up first instead, before either deadlock check runs: it fails with 55P03 having
--- applied nothing, the writer finishes, and the runner applies it again, up to
+-- Under pgmigrate.LockTimeout either side can lose that race, and the runner retries only 55P03
+-- (store/store.go RetryLockTimeouts), so a deadlock either answers a request 500 or fails the
+-- boot. Half a second, shorter than deadlock_timeout (1 s by default), makes this migration give
+-- up first instead, before either deadlock check runs: it fails with 55P03 having applied
+-- nothing, the writer finishes, and the runner applies it again, up to
 -- pgmigrate.LockTimeoutAttempts times in the same boot, then at the next boot. This is 0074's
--- rule - never hold one table's lock while waiting for another's - kept the way 0066 keeps it.
--- The original release also carried 0066's cost: Postgres cancels an autovacuum that holds a lock
--- only after the
--- waiter has waited deadlock_timeout, so an autovacuum of asks, comments, issues or messages
--- could outlast the statement wait. The runner now takes a SHARE UPDATE EXCLUSIVE first lock on
--- each table under pgmigrate.FirstLockTimeout. The census judges holders against this bound. An
--- autovacuum Postgres cannot cancel on any of the five tables, including document_search, that
--- lasts
--- through
--- every attempt fails that boot; the release before keeps serving, and the next boot applies it.
+-- rule - never hold one table's lock while waiting for another's - kept the way 0066 keeps it. It
+-- carries 0066's cost too: Postgres cancels an autovacuum that holds a lock only after the waiter
+-- has waited deadlock_timeout, so an autovacuum of asks, comments, issues or messages outlasts
+-- this migration's wait. The census refuses the migration while one holds a lock on those tables
+-- (internal/pgmigrate/census.go, cancelsAutovacuum), and one that holds it through every attempt
+-- fails that boot; the release before keeps serving, and the next boot applies it.
 --
 -- The pre-deploy census exempts the migration from its table-size limit because every statement
 -- in it is a set, a create function or a create trigger
@@ -71,8 +64,7 @@
 -- commit, and the migration waits for the writes already in flight, for the half second above.
 --
 -- The functions come first and the triggers after, because creating a plpgsql function writes
--- pg_proc and locks no table, so the write-blocking lock window begins with the first create
--- trigger statement.
+-- pg_proc and locks no table, so the lock window is the five create trigger statements alone.
 --
 -- The first four trigger definitions use `insert or delete or update of` their listed columns; the
 -- `document_search` trigger uses `insert or update of search` only. The eleven statements are one

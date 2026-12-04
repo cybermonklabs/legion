@@ -26,7 +26,7 @@
 --   a delete carries the old row's closed_at and null,
 --   an update carries the old row's closed_at and the new row's,
 -- so an open issue's change carries null in both and names no day, though it is logged all the
--- same, since the Legion board serves every open issue's row (legionfacts.ReadOpen). The evals
+-- same, since the Legion board serves every open issue's row (legionfacts.Read). The evals
 -- refresher rewrites exactly the days the two name (evals' refresher_work.go), and reads no row to
 -- find them.
 --

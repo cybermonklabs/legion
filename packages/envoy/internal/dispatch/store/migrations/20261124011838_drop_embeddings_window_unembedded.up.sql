@@ -20,14 +20,13 @@
 -- census lets the migration through whatever embeddings has grown to, because the time the
 -- statement holds its lock does not grow with the table.
 --
--- ACCESS EXCLUSIVE waits for every reader of embeddings, so the drop sets its own lock bound,
--- 120 s, which holds on each of store.Migrate's 3 tries (pgmigrate.RetryLockTimeouts), for the
+-- ACCESS EXCLUSIVE waits for every reader of embeddings, so the drop sets its own lock bound, 120
+-- s, which holds on each of store.Migrate's 3 tries (pgmigrate.RetryLockTimeouts), for the
 -- reasons 20261120222733_drop_block_refs_to gives: Dispatch's shutdown cancels no statement in
 -- flight, production sets no server statement_timeout, so a read of embeddings that the stopped
 -- pod left (a meaning search, a coverage statement, an embed-queue scan) can still run when the
--- drop asks for its lock. Under the runner's ordinary `pgmigrate.LockTimeout`, a reader that
--- outlasted all attempts would make the boot exit and start again. The drop waits only while such a
--- read still runs. The
+-- drop asks for its lock, and under pgmigrate.LockTimeout a read that outlasts about 19 s would
+-- make the boot exit and start again. The drop waits only while such a read still runs. The
 -- bound's cost is the one 20261120222733 names: under Recreate nothing serves while the drop
 -- waits, and where two builds serve at once its queued lock holds off the earlier build's reads
 -- and writes of embeddings for as long as it waits.

@@ -1,9 +1,9 @@
--- 0113_repo_projects_default_and_issue_repo.up.sql — a project's default repository and an issue's own.
 -- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:1d2e48919696b2f869f6363ac5a1f5c43fd96fb8cceaa7ffb8237b5f02c08bc1
 --
--- A project maps many repositories (0005). This migration let it mark at most one as its default,
--- which an issue
--- with no repository of its own and none on its parent chain resolved to. An issue's own repository
+-- 0113_repo_projects_default_and_issue_repo.up.sql — a project's default repository and an issue's own.
+--
+-- A project maps many repositories (0005) and names at most one of them its default, which an issue
+-- with no repository of its own and none on its parent chain resolves to. An issue's own repository
 -- must be a mapping of its project: the composite foreign key makes that a database invariant, so a
 -- mapping an issue names cannot be deleted or moved to another project (23503, which the API answers
 -- REPO_PROJECT_IN_USE). Resolution through the parent chain is computed on read
@@ -17,20 +17,19 @@
 --
 -- It takes both tables it changes in ACCESS EXCLUSIVE before it counts, and holds them to commit,
 -- so no earlier release's write commits between the count and the ALTERs: a create that commits
--- while this waits for the lock is in the count. ACCESS EXCLUSIVE, not EXCLUSIVE, because
--- the ALTER TABLEs below take it anyway, and taking it later would be an upgrade an old server's
+-- while this waits for the lock is in the count. ACCESS EXCLUSIVE, not EXCLUSIVE, because the
+-- ALTER TABLEs below take it anyway, and taking it later would be an upgrade an old server's
 -- read-then-write transaction on issues can deadlock with (the read granted beside EXCLUSIVE, the
--- write then queued behind it). repo_projects first, as the earlier release's mapping writes touch
--- it alone and its one read of it outside them holds no transaction. Reads of both tables queue for
--- as long as the count and the ALTERs take; the runner's pgmigrate.LockTimeout
--- bounds the wait for the lock per attempt, and fails boot if the final attempt times out.
+-- write then queued behind it). repo_projects first, as the earlier release's mapping writes
+-- touch it alone and its one read of it outside them holds no transaction. Reads of both tables
+-- queue for as long as the count and the ALTERs take; the runner's lock_timeout
+-- (pgmigrate.LockTimeout) bounds the wait for the lock, and fails the boot past it.
 --
--- The API holds the cap; nothing here does. An earlier release serving once this
+-- Only this release's API holds the cap; nothing here does. An earlier release serving once this
 -- commits, left running or started again by a rollback, could build a chain past it again, so the
 -- earlier release stops before this one boots and a failed deploy recovers forward
--- (unlike a rolling migration under internal/dispatch/store/README.md). A chain built anyway, or by
--- direct SQL, fails the
--- affected issue reads (500) until repaired by detaching an ancestor, as described here.
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`). A chain built anyway, or by
+-- direct SQL, fails the reads of its issues (500) until it is repaired as that README says.
 --
 -- `0113` adds `repo_projects.is_default` and `issues.repo`. The current project default lives in
 -- `projects.default_repo` (`20261119000230_projects_default_repo`). A write exceeding the
@@ -39,9 +38,9 @@
 -- `0113` was deployed with no server of the earlier release running. Do not start a release older
 -- than `0113` over it again. This was `0113`'s own instruction, not the rule for the migrations
 -- from `0114` onward: `0113` is applied in production, and releases whose migrations follow the
--- rolling-release rule in `internal/dispatch/store/README.md` can roll. The `0113` deploy stopped
--- or scaled the earlier release to zero before the new release booted and migrated, with a
--- Kubernetes Deployment's `strategy: Recreate`.
+-- rolling-release rule in `internal/dispatch/store/`internal/dispatch/store/README.md` can roll.
+-- The `0113` deploy stopped or scaled the earlier release to zero before the new release booted
+-- and migrated, with a Kubernetes Deployment's `strategy: Recreate`.
 --
 -- Boot has no check that refuses a schema newer than the binary knows. The runner applies the
 -- migrations the build knows whose versions are not recorded (`internal/dispatch/store/store.go`,

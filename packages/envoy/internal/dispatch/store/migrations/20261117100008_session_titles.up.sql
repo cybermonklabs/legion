@@ -4,7 +4,7 @@
 -- Each session's title, stored on a row of its own keyed by the session (dispatch://INFRA-2916,
 -- R13). A page that names a session reads its title here by primary key, beside the rows it names
 -- it on, rather than resolving it out of the events table on every read: the read before
--- cybermonklabs/legion#3517 cost 42 to 133 ms a paint, and #3517's still read events on each
+-- cybermonklabs/legion#3517 cost 42 to 133 ms a paint, and #3517's still reads events on each
 -- one. The row is written in the transaction that inserts an event whose actor is a session
 -- stamping a title, the newest event winning.
 --   session_id      the session, and the row's identity.
@@ -16,8 +16,8 @@
 --
 -- One new table: nothing existing is read or rewritten, and the release before this one neither
 -- reads nor writes it, so the two builds run over it together
--- (`internal/dispatch/store/README.md`).
--- The census answers 0, and rolling back past it is an image rollback alone.
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`). The census answers 0, and
+-- rolling back past it is an image rollback alone.
 --
 -- `delivery.ResolveSessionTitles` makes one `session_id = any($1)` read of `session_titles_pkey`
 -- for a page's whole list. The measured `distinct on` read before #3517 used three projects and

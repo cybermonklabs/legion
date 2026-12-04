@@ -3,8 +3,8 @@
 -- The duplicate-title check reads each stored title's lexemes instead of parsing every title in the
 -- project on each creation (LEGION-505).
 --
--- The duplicate-title check that shipped with this migration compared a new title's lexemes with
--- the other titles in its project. Before then it parsed each title as it ran, several times
+-- The check (duplicateQuery, api/duplicates.go) compares a new title's lexemes with those of every
+-- other issue in its project, and it built each title's from the title as it ran, several times
 -- over once Postgres inlined the query's CTEs: in a project of 2,000 titles at the 1,000-character
 -- cap that took 1.3-2.5 s for every creation. issues.search cannot stand in for it, since it holds
 -- the key's lexemes beside the title's, and a title holding a word of its own key would lose that
@@ -15,8 +15,7 @@
 -- column, a binary older than this one included; like search, it keeps the lexemes the english
 -- configuration gave when the row was written.
 --
--- This migration made the trigger build search with search_vector, so no title past the limit on
--- one
+-- The trigger builds search with search_vector too, so no title past Postgres's limit on one
 -- tsvector fails its write. It weights the one vector A where it weighted the key's and the title's
 -- apiece and joined them, which is the same vector: each of this repository's 77,925 markdown lines
 -- of 1 to 1,999 characters and eight edge shapes, as a title under six keys, gives the same vector

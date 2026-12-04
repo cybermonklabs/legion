@@ -1,5 +1,6 @@
--- 0116_project_default_assignee.up.sql — a project's default assignee.
 -- replaces: 0116_project_default_assignee.up.sql sha256:3fa965d93926e13c13ca94158f02d4bad55765fb8e85dde8c6d8485a499f63e0
+--
+-- 0116_project_default_assignee.up.sql — a project's default assignee.
 --
 -- The last step of the assignee chain an issue create walks (api.defaultAssignee): the create's
 -- own assignee, the person who created it, the person the creating session acts for, the parent's
@@ -14,9 +15,9 @@
 --
 -- A plain nullable add: it rewrites no row, refuses nothing, and its census answers 0. The ALTER
 -- takes ACCESS EXCLUSIVE on `projects` only for the catalog write, so no lock block and no
--- refusal is needed and the rolling-deploy rule (`internal/dispatch/store/README.md`)
--- is satisfied by the column being invisible to the release running now: an older server selects
--- its own columns and writes rows whose default_assignee is null, which the chain reads as no
--- default.
+-- refusal is needed and the rolling-deploy rule
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`) is satisfied by the column being
+-- invisible to the release running now: an older server selects its own columns and writes rows
+-- whose default_assignee is null, which the chain reads as no default.
 alter table projects add column default_assignee text
   check (default_assignee <> '' and default_assignee = lower(default_assignee));

@@ -1,10 +1,10 @@
 -- 0095_user_threads.up.sql
 -- replaces: 0095_user_threads.up.sql sha256:48962aced5778c690fd414e428eb6cc3faeb1d3873e2d449fae64a716109c248
--- LEGION-687: Inbox Reply rows. One row per person per thread they wrote in (an ask's thread, a
+-- LEGION-687: the Replies page. One row per person per thread they wrote in (an ask's thread, a
 -- comment thread by its root, or an issue message thread by its root), holding how far they have
 -- read it (read_through) and the newest write anyone else made there (replied_at, last_reply_id).
 -- A row is unread while someone else wrote after the person's read mark; the stored flag and its
--- partial index let the Inbox's unread view and count read only a person's unread rows.
+-- partial index let the page and its count read only a person's unread rows.
 --
 -- Triggers keep the rows, so no read scans comments: a write by anyone else (a comment, an issue
 -- message, an answer) moves every other participant's replied_at, and a person's own write moves

@@ -1,8 +1,9 @@
 -- replaces: 0150_dpop_proofs.up.sql sha256:5be63df1d0e6facdbb4587da2cbb2079b13ee319e20bce9ab70b6191cf67f6f9
+--
 -- INFRA-264: one row per RFC 9449 DPoP proof Dispatch has accepted, the replay record the
 -- library's own resource check writes through rfc9449.DPoPReplayStorage (store.DPoPProofs). A
 -- caller presenting an access token the secrets broker issued signs a fresh proof of the key that
--- token is bound to for every request (internal/ciphertoken); a proof presented a second time is a
+-- token is bound to for every request (internal/brokertoken); a proof presented a second time is a
 -- replay, and refusing it is the whole of what this table does.
 --
 -- jti and htu are the proof's own claims, and together they are the context RFC 9449 Section 4.2
@@ -15,15 +16,15 @@
 -- this database's, so a record outlives every presentation its proof could still be accepted on.
 -- The insert takes over a record of the same key whose expires_at has passed, which is what lets
 -- one statement both check and set, as the broker's own does
--- (internal/cipher/oauthstore/store.go, CheckAndSetDPoPProofUsed).
+-- (internal/broker/oauthstore/store.go, CheckAndSetDPoPProofUsed).
 --
 -- dpop_proofs_expires_at is the sweep's index (store.DPoPProofs.Sweep, run by the maintenance pass
 -- beside the idempotency-key sweep), so the table holds the proofs of the last few minutes rather
 -- than every proof ever presented.
 --
--- A new table: nothing existing is read, locked or rewritten here, and the release before this one
--- neither reads nor writes it, which is what a rolling update requires of a migration
--- (internal/dispatch/store/README.md).
+-- A new table: nothing existing is read, locked or rewritten here, and the release before this
+-- one neither reads nor writes it, which is what a rolling update requires of a migration
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
 --
 -- Its census answers `0`.
 create table dpop_proofs (

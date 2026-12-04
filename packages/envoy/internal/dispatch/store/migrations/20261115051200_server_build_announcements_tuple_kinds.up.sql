@@ -17,13 +17,12 @@
 --                 answers.
 --
 -- A plain nullable add with no default is a catalog change that rewrites no row, so it holds
--- server_build_announcements (one row per announced build) ACCESS EXCLUSIVE for milliseconds.
--- The release before this one inserts naming `commit` alone and reads only `commit`, `seq`,
+-- server_build_announcements (one row per announced build) ACCESS EXCLUSIVE for milliseconds. The
+-- release before this one inserts naming `commit` alone and reads only `commit`, `seq`,
 -- `announced_at` and `published_at`, so the two roll side by side
--- (internal/dispatch/store/README.md),
--- and a row it inserts during a roll or after a rollback lists no kinds,
--- which is true of it. Rolling back past this migration is an image rollback alone; the column
--- left behind is read by neither the preceding release nor a build that predates it.
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`), and a row it inserts during a
+-- roll or after a rollback lists no kinds, which is true of it. Rolling back past this migration
+-- is an image rollback alone; the column left behind is read by nothing.
 --
 -- `server_build_announcements.tuple_kinds` has type `text[]`. The migration's census answers `0`.
 alter table server_build_announcements add column tuple_kinds text[];

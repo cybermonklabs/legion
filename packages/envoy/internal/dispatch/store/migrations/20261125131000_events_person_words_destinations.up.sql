@@ -1,5 +1,6 @@
 -- pgmigrate:non-transactional
 -- replaces: 20261125131000_events_person_words_destinations.up.sql sha256:dcc22fed49a2e1a1c3d3459aada0e07e4d37b70426963011daddb0e8ff96676e
+--
 -- GET /api/v1/agents/{session_id}/answers (sessionanswers.List) finds the events a person wrote to
 -- one session within its window through this index on a database of production's size and shape.
 -- The index holds a person's events of the five types the read names, the predicate of
@@ -17,9 +18,9 @@
 -- GIN has no operator class of its own for timestamptz. The operator class of created_at here is
 -- btree_gin's, which 20261125125703 creates, and a deploy before the one that applies this
 -- migration must apply 20261125125703. A pending migration that creates an extension takes the
--- census's concurrent index exemption from every pending migration after it
--- (pgmigrate/exempt.go, takesLaterExemptions), and the census then refuses this build while events
--- is above its table limit (the pre-deploy census, pgmigrate.Census, via `envoy-dispatch census`).
+-- census's concurrent index exemption from every pending migration after it (pgmigrate/exempt.go,
+-- takesLaterExemptions), and the census then refuses this build while events is above its table
+-- limit (`docs/site/src/content/docs/dispatch/server/pre-deploy-census.md`).
 --
 -- 0145 did not put a GIN index on published_destinations, because the outbox writes that array of
 -- every event it publishes, and each of those writes would then write the index too: a cost of
@@ -30,13 +31,12 @@
 --
 -- fastupdate is off. With the pending list on, GIN keeps new entries in a list beside the index
 -- until a vacuum or the list's size limit moves them into it, and every search reads the whole
--- list as well as the index. The read ran 28 to 29 times a second when measured, and inserts that
--- matched the predicate were few, so each writes its entries into the index at once and no read
--- pays
+-- list as well as the index. The read runs 28 to 29 times a second, and the inserts that match the
+-- predicate are few, so each of them writes its entries into the index at once and no read pays
 -- for a list.
 --
 -- It is built `concurrently`, outside the runner's transaction, for the reason 20261111002444's
--- header gives: events was the largest table when this index was added, a plain build holds SHARE
+-- header gives: events is the largest table a Dispatch deployment holds, a plain build holds SHARE
 -- on it, which blocks every write to it, for as long as the build reads the table, and a
 -- concurrent build takes no lock that blocks a write. A failed concurrent build leaves an INVALID
 -- index of this name on events, which the runner drops with DROP INDEX CONCURRENTLY and builds

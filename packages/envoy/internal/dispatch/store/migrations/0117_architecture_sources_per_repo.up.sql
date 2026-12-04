@@ -1,5 +1,6 @@
--- 0117_architecture_sources_per_repo.up.sql — a project imports its components from more than one
 -- replaces: 0117_architecture_sources_per_repo.up.sql sha256:c5994ab4b5b10342c3dff500716de149c9ece176aaacdbf5894a099f58b5a26d
+--
+-- 0117_architecture_sources_per_repo.up.sql — a project imports its components from more than one
 -- repository.
 --
 -- An architecture source was one row per project (0036). It becomes one row per repository of a
@@ -19,11 +20,11 @@
 -- component written by direct SQL can lack one (the importer writes components under its source's
 -- row lock, and the delete route removes them with the source), and the census counts those.
 --
--- This is a stop-the-world migration (unlike the roll rule in internal/dispatch/store/README.md):
--- the earlier
--- release's save upserts on (project_key), which no unique index covers once this commits, and its
--- importer replaces every component of a project from one row. It is deployed with no server of
--- the earlier release running, and a failed deploy recovers forward.
+-- This is a stop-the-world migration
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`): the earlier release's save
+-- upserts on (project_key), which no unique index covers once this commits, and its importer
+-- replaces every component of a project from one row. It is deployed with no server of the
+-- earlier release running, and a failed deploy recovers forward.
 --
 -- Both tables are taken in ACCESS EXCLUSIVE first, the source before its components as the
 -- importer orders them, since each ALTER below takes that lock anyway and taking them one by one

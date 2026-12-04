@@ -4,7 +4,7 @@
 --
 -- Settlement (docs.Service.settleRoom) versions a document and indexes its ask blocks after the
 -- updates a write appends. Its timer lives in memory, so a settlement a shutdown cuts short would
--- otherwise be lost. Every durable document update that owes settlement records here, in its own
+-- otherwise be lost. Every durable document update records here, in its own transaction, that a
 -- settlement is still owed; the settlement that covers it deletes the row in the transaction that
 -- commits its writes, and a room's load and the server's resumption settle a document whose row is
 -- here. The row is derived from the document's updates, so it goes with the document. A new table:

@@ -6,8 +6,7 @@
 -- dashboard URLs of an issue's document (`https://<origin>/issues/CORE-50/artifact/notes-md`, with
 -- `?v=` and `#b-`). A build that predates them reads none of them, so when it rewrites a text it
 -- deletes the refs rows those forms wrote. The triggers of the four migrations after this one
--- enqueue qualifying writes from any build, and the seed after them enqueues the text already
--- stored,
+-- enqueue every write any build makes, and the seed after them enqueues the text already stored,
 -- so a text an older build indexed gets those edges back with no edit and no command run. A row
 -- stays owed until a build that reads these forms has indexed that text itself.
 --

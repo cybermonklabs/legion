@@ -8,7 +8,7 @@
 -- waits for that session instead of being thrown away.
 --
 -- Every statement widens what the schema allows and narrows nothing, which is what a rolling
--- update requires (internal/dispatch/store/README.md): the release
+-- update requires (`internal/dispatch/store/`internal/dispatch/store/README.md`): the release
 -- before this one writes only 'pending', 'sent' and 'failed' and never names the new column, all
 -- of which this schema still takes, so the old build and the new build run against it at once.
 --
@@ -18,8 +18,8 @@
 -- wider than the one it was written under, so the read a validation makes would find nothing.
 --
 -- message_deliveries gains `connected_only`: null, or 'connected_only' where the request that
--- stored the message asked for a session that is running now; the live view's model and thinking
--- switch sets it on the agents route (api/messages.go, createAgentMessageInput.ConnectedOnly).
+-- stored the message asked for a session that is running now - the live view's model and thinking
+-- switch alone asks it, on the agents route (api/messages.go, createAgentMessageInput.ConnectedOnly).
 -- The flag is attempt 1's, which every later attempt inherits: a Retry or a mode change opens its
 -- attempt with the first attempt's value (api/message_delivery.go, insertMessageDeliveryAttempt),
 -- so a refused switch is refused again and nothing is stored for it. It is persisted because a
@@ -30,8 +30,7 @@
 -- the mode that attempt is sent in
 -- (api/messages.go, isSessionSwitch; api/message_delivery.go, deliverMessageResuming), so a switch
 -- whose rows carry no flag is still never stored for a stopped session to apply at an unknown
--- later time. Without the flag, other sends, a BTW or an issue message among them, can be queued.
--- A nullable
+-- later time, and every other message, a BTW or an issue message among them, is queued. A nullable
 -- text column with no default is written into the catalogue alone and rewrites no row; null is
 -- every stored row's own answer, since no earlier release sent a request that asked. Its check is
 -- added `not valid` for the same reason as the state checks: no stored row holds a value.
@@ -39,12 +38,11 @@
 --
 -- Every statement is one of the census's catalog-only forms (pgmigrate's catalogOnlyAlterTable:
 -- drop constraint without cascade, add check not valid, add nullable text column without a
--- default), so it is exempt from the table size limit unless a DDL event trigger voids the
--- exemption; each takes ACCESS EXCLUSIVE on
+-- default), so it is exempt from the table size limit at any size; each takes ACCESS EXCLUSIVE on
 -- its table for its catalogue write alone, under the runner's lock_timeout. No row is refused or
--- rewritten, so the census answers 0. An image rollback leaves the widened checks in place.
--- Once a row carries 'queued', the old checks cannot be restored
--- without handling those rows first.
+-- rewritten, so the census answers 0. Rolling back past this migration is an image rollback alone
+-- while no row carries 'queued'; once one does, the checks have to be widened again by hand
+-- before an earlier set is restored.
 --
 -- The index the session's answers read over these states is the next migration's
 -- (20261114081435), built concurrently, and the one it replaces is dropped after it

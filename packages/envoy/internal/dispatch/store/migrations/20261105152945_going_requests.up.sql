@@ -1,5 +1,6 @@
--- 20261105152945_going_requests.up.sql — one answer run and the frames of its stream.
 -- replaces: 20261105152945_going_requests.up.sql sha256:85ed4817aecb66ab34f969e810596e219acb79fa5980c3d52ce7a6fed7566539
+--
+-- 20261105152945_going_requests.up.sql — one answer run and the frames of its stream.
 --
 -- INFRA-1279: a reader asks a question (POST) and reads its answer (GET), two HTTP requests a
 -- deployment of more than one pod spreads across pods (cmd/dispatch/conn_age.go: kube-proxy and
@@ -39,10 +40,11 @@
 -- reports that one.
 --
 -- Two new tables no earlier release names: nothing existing is read or rewritten, and the release
--- before this one never names them, so it rolls (`internal/dispatch/store/README.md`)
--- and the census answers 0. going_events' foreign key holds going_requests, created by this same
--- migration, in SHARE ROW EXCLUSIVE while the table is created. The identifier is the UTC moment
--- this was written, as `migrationid` requires of every migration past the numbered series.
+-- before this one never names them, so it rolls
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`) and the census answers 0.
+-- going_events' foreign key holds going_requests, created by this same migration, in SHARE ROW
+-- EXCLUSIVE while the table is created. The identifier is the UTC moment this was written, as
+-- `migrationid` requires of every migration past the numbered series.
 create table going_requests (
   id uuid primary key default gen_random_uuid(),
   author jsonb not null,

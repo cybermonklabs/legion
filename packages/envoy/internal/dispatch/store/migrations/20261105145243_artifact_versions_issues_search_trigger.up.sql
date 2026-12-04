@@ -7,10 +7,9 @@
 -- title, and a spec edit writes neither.
 --
 -- A function and a trigger and nothing else, as 20261101182454 is, and its own migration for that
--- migration's reason: artifact_versions was then 5.2 GiB, far above the largest table a migration
--- may
+-- migration's reason: artifact_versions is 5.2 GiB, far above the largest table a migration may
 -- touch (pgmigrate.CensusTableLimit), and a migration made only of statements that change the
--- catalog and read no row is exempt if no enabled DDL event trigger runs on it. The re-index
+-- catalog and read no row is exempt from that limit (pgmigrate.tableSizeExemption). The re-index
 -- of the rows already stored is an update, which is not such a statement, so it ships in
 -- 20261105145242 instead and this migration's transaction holds artifact_versions' SHARE ROW
 -- EXCLUSIVE alone: a version write waits for the commit, a read does not.

@@ -9,8 +9,7 @@
 -- The fill itself is store.FillSessionTitles, which the boot runs in committed batches after the
 -- migrations and before the server serves (cmd/dispatch/main.go), as it runs
 -- store.FillDocumentSearch for 20261101182501. It is not a migration for that one's reason: a
--- transactional migration is one transaction (store/store.go applyMigrationOnce), the statement
--- would read
+-- migration is one transaction (store/store.go applyMigrationOnce), the statement would read
 -- every session's events, events being the largest table a deployment holds, and 20261117100015's
 -- trigger is live by then, so a write of a session the statement had already written would wait
 -- at its commit for the whole statement while holding its owner's row, and every other write on

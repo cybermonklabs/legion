@@ -2,9 +2,8 @@
 -- replaces: 0122_artifact_versions_block_index_trigger.up.sql sha256:906e0b2990a93ae7874bcfc4456dca887342cf3cff869992f04c7774db7cf128
 -- Every document version any build writes marks its document's blocks owed (0121's
 -- document_block_versions), so a version a build that predates the block index writes during the
--- roll is indexed by the reconciliation. A block-aware build can index it in the same transaction
--- after the insert and settle the mark, or leave that to reconciliation. An image or file version
--- carries no
+-- roll is indexed by the reconciliation, and a block-aware build's own index, in the same
+-- transaction after the insert, leaves the row indexed. An image or file version carries no
 -- markdown and owes nothing. Its own migration, so the transaction holds artifact_versions' lock
 -- alone (0074's precedent).
 --

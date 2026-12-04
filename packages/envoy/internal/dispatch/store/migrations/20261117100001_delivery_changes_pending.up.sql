@@ -41,8 +41,7 @@
 --
 -- delivery_changes_pending holds exactly the columns a delivery_changes row takes: kind, run_kind,
 -- repo, ref, t_old, t_new and at, set by clock_timestamp() when the pending row is written, which
--- the original move kept. Its kinds are the five above, the ones the eval and Legion tables'
--- triggers
+-- the move keeps. Its kinds are the five above, the ones the eval and Legion tables' triggers
 -- write. Every other change
 -- of the delivery intake is written into delivery_changes directly: pull_request, run, run_job and
 -- session_group, and the settings change of a delivery_settings write, which logs it last, in its
@@ -61,9 +60,8 @@
 -- delivery_changes and answers how many it moved. It reads first whether any row is pending and,
 -- where none is, returns at once, taking no lock. Otherwise it takes 6900 and, in one statement,
 -- deletes those pending rows and inserts them into delivery_changes in id order, keeping each
--- row's at in the original definition; 20261127133240 uses the log's database clock. Where it
--- moved any rows, it notifies 'delivery_changes' at commit. Its caller runs it as a statement of
--- its own
+-- row's at; where it moved any, it notifies 'delivery_changes', as every insert into
+-- delivery_changes does at its commit. Its caller runs it as a statement of its own
 -- (delivery.DrainPendingBatch, 250 rows a batch, and delivery.DrainPending, again while a whole
 -- batch moved), so each call holds 6900 for one batch's statement and its commit alone, whatever
 -- the burst: on the pod it was measured on, a batch of 1,000 answered in up to 94 ms under load,

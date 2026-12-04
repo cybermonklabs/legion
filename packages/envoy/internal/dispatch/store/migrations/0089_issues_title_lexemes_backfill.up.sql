@@ -21,11 +21,10 @@
 -- EXCLUSIVE blocks no read. It holds every write of an issue row, and every write of a row whose
 -- key names one (its foreign-key check takes the row's key share), until this commits: on 2,905
 -- issues holding production's titles the update took 0.58 s at load 85, 0088 3 ms. Such writes
--- already wait for it, since the event each appends locks and updates its issue's row. It waits for
--- the lock at most the runner's pgmigrate.LockTimeout on each attempt; boot fails if the final
--- attempt times out,
--- as for 0088. Its own migration, so the ACCESS EXCLUSIVE lock 0088 takes is not held while it
--- runs.
+-- already wait for it, since the event each appends locks and updates its issue's row. It waits
+-- for the lock at most the runner's lock_timeout (pgmigrate.LockTimeout) and fails the boot past
+-- that, as 0088 does. Its own migration, so the ACCESS EXCLUSIVE lock 0088 takes is not held
+-- while it runs.
 --
 -- Migrations `0088_issues_title_lexemes` and `0089_issues_title_lexemes_backfill` store the title
 -- lexemes that the duplicate-title check reads (`api/duplicates.go`). Neither migration refuses a

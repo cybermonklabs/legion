@@ -1,5 +1,6 @@
--- 20261202010920_pull_request_window_facts_closed_head.up.sql — the head at which the merge
 -- replaces: 20261202010920_pull_request_window_facts_closed_head.up.sql sha256:c1d1f2469d419003419d25ef473ab626f4de8e2265144a354d391c0a06583daa
+--
+-- 20261202010920_pull_request_window_facts_closed_head.up.sql — the head at which the merge
 -- window's read of GitHub answered a pull request closed or merged.
 --
 -- The window reconcile reads a pull request it holds an approval, a queue place or
@@ -16,15 +17,14 @@
 --                    row's head_sha, no chain steps onto the pull request (windowLayers).
 -- It says nothing of a merge and writes nothing in pull_request_heads.
 --
--- The column is nullable with no default and no check, so the ALTER writes only the catalog.
--- It reads and rewrites no rows. The migration holds the table lock through commit.
--- The runner bounds its first lock with `pgmigrate.FirstLockTimeout` and the ALTER's lock wait
--- with `pgmigrate.LockTimeout`.
--- Every row holds null, which is what the release before this one leaves: it names
--- its own columns of the table in every write, so it serves on this schema, and a rollback finds the
--- column unread. A reopen that release records leaves the column as it is, so a pull request this
--- release read closed stays out of chains until a read or an event of this release says it is
--- open: the window then judges the pull requests stacked on it Not judged, never passed.
+-- The column is nullable with no default and no check, so the ALTER writes only the catalog. It
+-- reads and rewrites no rows. The migration holds the table lock through commit. The runner's
+-- lock_timeout (pgmigrate.LockTimeout) bounds the wait for the lock. Every row holds null, which
+-- is what the release before this one leaves: it names its own columns of the table in every
+-- write, so it serves on this schema, and a rollback finds the column unread. A reopen that
+-- release records leaves the column as it is, so a pull request this release read closed stays
+-- out of chains until a read or an event of this release says it is open: the window then judges
+-- the pull requests stacked on it Not judged, never passed.
 --
 -- The pre-deploy census, `pgmigrate.Census` (`envoy-dispatch census`), counts `0` rows refused or
 -- rewritten.

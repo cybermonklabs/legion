@@ -31,13 +31,12 @@
 --                      everywhere else.
 --   event_seq          the seq of the result.recorded event on the check's issue, so a reader
 --                      can find the event a row was written by.
--- The results writer inserts another row for another run. A repository rename can update
--- the later-added commit_repo.
+-- Nothing updates a row: a result is a record of one run, and another run is another row.
 --
--- A new table: its foreign keys lock issues and artifacts, but read or rewrite no existing row.
--- The release before this one
--- neither reads nor writes it, so it rolls beside this one (`internal/dispatch/store/README.md`).
--- The census answers 0, and rolling back past it is an image rollback alone.
+-- A new table: nothing existing is read, locked or rewritten, and the release before this one
+-- neither reads nor writes it, so it rolls beside this one
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`). The census answers 0, and
+-- rolling back past it is an image rollback alone.
 --
 -- Since `20261128161114_check_results_no_role`, `POST /api/v1/issues/{key}/results` stores the role
 -- the session held on the recording issue, or `""` for none. Older rows retain the role the request

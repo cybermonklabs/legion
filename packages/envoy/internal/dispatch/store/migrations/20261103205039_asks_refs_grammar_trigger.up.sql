@@ -8,8 +8,7 @@
 -- document that owns it, else its issue, whose spec it belongs to then.
 -- The update is a trigger of its own with a WHEN of its own, as the comments trigger's is, because
 -- `update of ... anchor` fires on every anchor write and the anchor writes a settlement makes
--- change no edge: docs/anchor_refresh.go rewrites anchor.quote and anchor.orphaned as a quote
--- moves, and
+-- change no edge: docs/marks.go rewrites anchor.quote and anchor.orphaned as a quote moves, and
 -- docs/anchor_blocks.go writes anchor.block_id. Neither calls refs.replaceRefs, so without the
 -- WHEN each such row stays owed until a drain re-indexes a text that has not changed. Only the
 -- anchor's artifact_id is read, so only that part of it is compared. The insert is a trigger of

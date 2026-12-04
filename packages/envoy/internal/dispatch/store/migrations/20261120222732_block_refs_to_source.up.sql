@@ -19,15 +19,14 @@
 -- it every read it read through block_refs_to, while it still serves and after the drop.
 --
 -- The build is plain, in the runner's one transaction, and not concurrent. It takes SHARE on
--- block_refs, which waits only for writers and holds them off, for one scan of the table. At ship,
--- production ran one replica of the app under Recreate, and the boot migrated before it listened,
--- so
--- nothing wrote block_refs while the one pod booted and the scan was time Dispatch was down either
--- way; where two builds serve at once, the earlier build's writes of block_refs wait for that one
--- scan. A concurrent build scans the table twice, and first waits for every transaction with an
--- older snapshot, under pgmigrate.IndexBuildLockTimeout on each of pgmigrate.LockTimeoutAttempts,
--- including one a stopped pod can leave running: refs.Edges' read of graph_edges
--- took 22.3 s per call in production on 2026-11-20.
+-- block_refs, which waits only for writers and holds them off, for one scan of the table.
+-- Production runs one replica of the app under Recreate, and the boot migrates before it listens,
+-- so nothing writes block_refs while the one pod boots and the build's time is time Dispatch is
+-- down either way; where two builds serve at once, the earlier build's writes of block_refs wait
+-- for that one scan. A concurrent build scans the table twice, and first waits for every
+-- transaction with an older snapshot, up to pgmigrate.LockTimeout on each of
+-- pgmigrate.LockTimeoutAttempts, behind a statement the stopped pod can leave running for longer:
+-- refs.Edges' read of graph_edges took 22.3 s per call in production on 2026-11-20.
 --
 -- The census admits the plain build only while block_refs, with its indexes and TOAST, is under
 -- pgmigrate.CensusTableLimit (1 GiB), and refuses it above that, in the census taken before the

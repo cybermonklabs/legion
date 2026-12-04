@@ -18,12 +18,14 @@
 --   event_at           the pull request's updated_at as the event reported it; an older event
 --                      arriving after a newer one leaves the row as it is.
 --   checked_at         when the reconcile or a read-through last read the pull request through
---                      the App, or when a complete envelope settled the read; null if unread.
+--                      the App, null when none ever has; the reconcile re-reads an open row
+--                      older than five minutes, and reads a never-read merged row that is
+--                      attributed to nobody once.
 --
--- A new table: the foreign key locks issues in SHARE ROW EXCLUSIVE, but no old row is rewritten,
--- and the release before this one neither reads nor writes it, so the builds can run together
--- (`internal/dispatch/store/README.md`). The census answers 0, and rolling back past it is an
--- image rollback alone.
+-- A new table: nothing existing is read, locked or rewritten, and the release before this one
+-- neither reads nor writes it, so it rolls beside this one
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`). The census answers 0, and
+-- rolling back past it is an image rollback alone.
 --
 -- `repo` uses the name `refs.Renames.Canonical` resolves over the rename pairs read at boot
 -- (`20261105075455_repo_projects_renamed_to`), so one repository stored under two names keeps one

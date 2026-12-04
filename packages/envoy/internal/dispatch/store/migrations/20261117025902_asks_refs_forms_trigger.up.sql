@@ -1,13 +1,12 @@
 -- 20261117025902_asks_refs_forms_trigger.up.sql
 -- replaces: 20261117025902_asks_refs_forms_trigger.up.sql sha256:36f5a6665018459e49ccb41670cf84b3693a43d10e1929d5eef61c52fc9b965b
 -- An ask any build writes is owed an index with the forms 20261117025900 adds (refs_forms_owed),
--- on the writes 20261103205039's first two triggers owe refs_grammar_owed for: inserts and changes
--- to the
--- question or the columns that say which document a `#id` in it resolves against (the
+-- on the writes 20261103205039's first two triggers owe refs_grammar_owed for: every write of the
+-- question, and of the columns that say which document a `#id` in it resolves against (the
 -- document its block is on, the anchor's artifact_id, the document that owns it, its issue). A
 -- build that predates these forms re-reads the question on each such write and deletes the rows
 -- they wrote, so each owes the text again, as the comments trigger before it says.
--- It owes a change to the options or the answer as well, which 20261103205039 does not
+-- It owes every write of the options and of the answer as well, which 20261103205039 does not
 -- watch: they are the ask's other parts (refs.AskParts), and a build that predates these forms
 -- re-indexes every part with the grammar it knows on such a write - an answer through the one row
 -- write its transition makes (`update asks set state = 'answered', answer = ...`, api's

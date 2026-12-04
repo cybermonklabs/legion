@@ -1,5 +1,6 @@
--- 20261124011834_search_coverage_counts.up.sql — the counts GET /api/v1/search/coverage reads,
 -- replaces: 20261124011834_search_coverage_counts.up.sql sha256:1ad2985d28064e25036cc5eac65f44f81689fa35b668e43824d7b13484b7dc4a
+--
+-- 20261124011834_search_coverage_counts.up.sql — the counts GET /api/v1/search/coverage reads,
 -- kept by triggers on the tables they count.
 --
 -- Why it exists. The coverage route counted every item of the five covered kinds and every row
@@ -119,20 +120,16 @@
 -- into embeddings), as 20261101182522_search_term_queue_triggers takes its five in one order. The
 -- migration still holds each table's lock while it waits for the next, so a writer that takes two
 -- of these tables in another order closes a cycle with it. The lock_timeout below, 500 ms, is
--- shorter than deadlock_timeout (1 s by default), so on a wait that lasts that long the migration
--- gives
--- up before its own deadlock check: it fails with 55P03 having applied nothing, the
+-- shorter than deadlock_timeout (1 s by default), so against any such writer the migration gives
+-- up first, before either deadlock check runs: it fails with 55P03 having applied nothing, the
 -- writer finishes, and pgmigrate applies it again, up to pgmigrate.LockTimeoutAttempts times in
--- the same boot, then at the next boot. This migration shipped with one replica under Recreate, so
--- no writer
--- of this server's own ran during the migration there; the rule holds for two builds at once,
--- for several processes and for a writer outside the server. The runner now takes SHARE UPDATE
--- EXCLUSIVE on existing tables before running the statements. Its `pgmigrate.FirstLockTimeout`,
--- capped by `pgmigrate.LockTimeout`, lets PostgreSQL cancel a routine autovacuum before the
--- migration's own timeout applies. The census checks the applicable bound against
--- `deadlock_timeout`
--- (`internal/pgmigrate/census.go`). The four new tables no other session can reach before the
--- commit. Once
+-- the same boot, then at the next boot. Production runs one replica under Recreate, so no writer
+-- of this server's own runs during the migration there; the rule holds for two builds at once,
+-- for several processes and for a writer outside the server. It carries 20261101182522's cost
+-- too: Postgres cancels an autovacuum that holds a lock only after the waiter has waited
+-- deadlock_timeout, so an autovacuum of one of the seven tables outlasts the migration's wait, and
+-- the census refuses the migration while one holds a lock on them (internal/pgmigrate/census.go,
+-- cancelsAutovacuum). The four new tables no other session can reach before the commit. Once
 -- applied, a write that refreshes an issue holds that issue's state row until it commits, so two
 -- writers of one issue's inputs take that row in turn; the writes of Dispatch that change an
 -- issue's text take its embeddings row first (embeddings_enqueue), as the embed commit does, so

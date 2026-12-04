@@ -1,8 +1,7 @@
 -- 0139_related_checks.up.sql
 -- replaces: 0139_related_checks.up.sql sha256:553125f4eb1774e4cccc4be19b60f40dca57bb6f6894b41959b3d3a79854e2d8
 -- The related-item check that runs on every issue create, ask and new decision block
--- searches by the project's rarest words and, when available, by meaning, and says what it did.
--- These tables
+-- searches by meaning first and by the project's rarest words, and says what it did. These tables
 -- record each check, so how often it completed, how long it took and why it was not made can be
 -- counted, and hold the word statistics it picks its keywords from.
 --

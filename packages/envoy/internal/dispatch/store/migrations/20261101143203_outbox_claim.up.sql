@@ -1,4 +1,5 @@
 -- replaces: 20261101143203_outbox_claim.up.sql sha256:811ce7807b8286f945e6e1defffd8772c8322fa7fbfb5e067dedcbf4b2fbaf99
+--
 -- The outbox reads its batch through three partial indexes and writes an event once,
 -- when it records what the event came to (outbox.readBatch, outbox.recordBatch). One process
 -- publishes at a time (the dispatch-outbox hold, migration 20261101143201_duty_holds), so no row is claimed any more:
@@ -21,17 +22,17 @@
 -- alone, and held every pending command for good; nothing reads them now.
 --
 -- The migration runs in one transaction, so every lock it takes is held until it commits. The
--- three index builds come first: each reads every row of events under SHARE, which holds writes to
--- events while it runs (no `concurrently`) and lets reads go on. The column and the two drops come
--- last, because each takes ACCESS EXCLUSIVE on events, which holds reads too: reads of events wait
--- only for those last statements, which rewrite no row, and for the commit. The release before
--- this one reads neither the new column nor the new indexes, and its claim, which read the two
--- dropped indexes, still runs without them, at a cost: its predicate
+-- three index builds come first: each reads every row of events under SHARE, which holds writes
+-- to events while it runs (no `concurrently`) and lets reads go on. The column and the two drops
+-- come last, because each takes ACCESS EXCLUSIVE on events, which holds reads too: reads of
+-- events wait only for those last statements, which rewrite no row, and for the commit. The
+-- release before this one reads neither the new column nor the new indexes, and its claim, which
+-- read the two dropped indexes, still runs without them, at a cost: its predicate
 -- coalesce(payload ->> 'pending', 'false') <> 'true' proves none of these indexes' predicates, so
 -- each of its scans reads all of events in a sequential scan (125 ms on 1,000,000 rows, against
 -- 3.4 ms through events_unpublished). It pays that while it serves beside this release in a
 -- rolling update, one more reason to deploy this release with `strategy: Recreate`
--- (the ordinary rolling-release rule is in `internal/dispatch/store/README.md`).
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
 --
 -- The three index keys are `(id)`, `(next_attempt_at, id)`, and `(coalesce(issue_key,
 -- artifact_id::text, project_key), id)`, respectively. None holds a published event.

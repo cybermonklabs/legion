@@ -16,16 +16,17 @@
 --                     the run's check run, workflow run and attempt, from the token.
 --   verdict           'pass', 'fail' or 'could_not_run'.
 --   attestation       the in-toto statement the read answers, whole.
---   session           the CI job token's own workflow session, if the job wrote the result.
+--   session           the session of the token, its workflow's own.
 --   recorded_at       when the row was written.
 -- Nothing updates or deletes a row: a result is a record of one run, and another run, another
--- attempt or another leg is another row. One writer inserts them (specresults.Insert). The
+-- attempt or another leg is another row. One writer inserts them (insertSpecCheckResult). The
 -- table has no foreign key, so no delete elsewhere removes a row and no write here locks another
 -- table; the route has already found the project the token names.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (`internal/dispatch/store/README.md`).
--- The census answers 0, and rolling back past it is an image rollback alone.
+-- neither reads nor writes it, so it rolls beside this one
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`). The census answers 0, and
+-- rolling back past it is an image rollback alone.
 --
 -- Dispatch can also write results from its own CI run read since
 -- `20261201131239_spec_check_run_reads`. Such a result has session `dispatch:ci-results-read`

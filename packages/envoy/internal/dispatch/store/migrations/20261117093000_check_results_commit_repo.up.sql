@@ -4,8 +4,7 @@
 -- #4426: the repository a result's commit is taken to be of, where that is not the repository
 -- the check's issue resolves to (api/results.go, recordCheckResult).
 --
---   commit_repo   at this migration, the canonical `owner/repo` of a repository the check's issue
---   links a pull
+--   commit_repo   the canonical `owner/repo` of a repository the check's issue links a pull
 --                 request in and did not resolve to at the write, which the record route took
 --                 the commit to be of (api/results_linked.go, refuseUnknownCommit): one with an
 --                 open or merged linked pull request that GitHub said holds the commit, and no
@@ -18,24 +17,24 @@
 --                 of the issue's own repository, GitHub answers 404 for such a commit and the
 --                 result reads unknown.
 --
--- A row recorded before this migration carries null here, and so does every result at a commit
--- of the issue's own repository: the read compares such a row in the repository the check's
--- issue resolves to, as the release before this one compares every row, at the same cost. No
--- backfill writes the column: which repository held a stored row's commit is GitHub's to say,
--- and a nonzero count of rows it would rewrite or refuse stops deployment when returned by
--- `pgmigrate.Census` (`envoy-dispatch census`).
+-- A row recorded before this migration carries null here, and so does every result at a commit of
+-- the issue's own repository: the read compares such a row in the repository the check's issue
+-- resolves to, as the release before this one compares every row, at the same cost. No backfill
+-- writes the column: which repository held a stored row's commit is GitHub's to say, and a census
+-- that rewrites a row refuses the deploy
+-- (`docs/site/src/content/docs/dispatch/server/pre-deploy-census.md`).
 --
 -- Adding a nullable column with no default is a catalog change that rewrites no row. The ALTER
 -- takes ACCESS EXCLUSIVE on check_results, which every recorded result writes and every results
 -- read reads, and holds it only for the catalog write. It must first wait for every transaction
--- that holds the table: the runner bounds that wait at `pgmigrate.LockTimeout` and
--- tries again up to pgmigrate.LockTimeoutAttempts times, after which the migration fails the
--- boot, and every write queued behind the ALTER waits as long as it does.
+-- that holds the table: the runner bounds that wait at pgmigrate.LockTimeout and tries again up
+-- to pgmigrate.LockTimeoutAttempts times, after which the migration fails the boot, and every
+-- write queued behind the ALTER waits as long as it does.
 --
 -- The release before this one neither reads nor writes the column, so the two roll side by side
--- (`internal/dispatch/store/README.md`): a result that release records during the roll
--- carries null and is compared as it compares every row. Rolling back past this migration is an
--- image rollback alone; the column left behind is read by nothing.
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`): a result that release records
+-- during the roll carries null and is compared as it compares every row. Rolling back past this
+-- migration is an image rollback alone; the column left behind is read by nothing.
 --
 -- The current record route also considers stored and attributed heads in `refuseUnknownCommit`. A
 -- linked read failure with no repository shown to hold the commit refuses with `502

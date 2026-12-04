@@ -44,20 +44,18 @@
 -- How the merge columns fill. This release raises delivery.AttributionRuleVersion, so the
 -- reconcile's rule arm offers each stored merged row once more (ListStalePullRequestHeads), and its
 -- refresh writes the merge commit and its time from GitHub's answer. Until the offer reaches a row,
--- a read that must order it can try a refresh while its stored attribution rule is stale. A write
--- that carries neither keeps both as stored.
--- No result recorded before this migration could name a subject or a program, since no earlier
--- build let an
--- author write either, so no backfill is owed.
+-- a read that must order it refreshes it first. A write that carries neither keeps both as stored.
+-- No result recorded before this migration can name a subject or a program, since no build lets an
+-- author write either yet, so no backfill is owed.
 --
 -- Adding a column with a constant default, or a nullable one, writes the catalog alone and
--- rewrites no row; each ALTER holds ACCESS EXCLUSIVE on its table for that write. Each create index
--- on an existing table holds SHARE on it while it reads it, inside the runner's one transaction:
--- pull_request_heads holds a row per pull request Dispatch has seen an event for, and check_results
--- a row per recorded result. commit_holds and deploys are new. The release before this one neither reads nor
--- writes any of it, and names its columns in each insert (upsertHeadRow, insertCheckResult), so the
--- defaults serve every row it writes while it still serves (`internal/dispatch/store/README.md`).
--- The census answers 0.
+-- rewrites no row; each ALTER holds ACCESS EXCLUSIVE on its table for that write. Each create
+-- index on an existing table holds SHARE on it while it reads it, inside the runner's one
+-- transaction: pull_request_heads holds a row per pull request Dispatch has seen an event for,
+-- and check_results a row per recorded result. commit_holds and deploys are new. The release
+-- before this one neither reads nor writes any of it, and names its columns in each insert
+-- (upsertHeadRow, insertCheckResult), so the defaults serve every row it writes while it still
+-- serves (`internal/dispatch/store/`internal/dispatch/store/README.md`). The census answers 0.
 --
 -- The way back is an image rollback alone. By hand, with no process of this release serving, the
 -- block below, which is 20261125125702_after_merge_states.down.sql, also takes the schema back: it

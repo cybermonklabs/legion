@@ -1,5 +1,6 @@
--- 20261203101734_priority_members_fill.up.sql — the single progress row for the batched boot fill
 -- replaces: 20261203101734_priority_members_fill.up.sql sha256:17d7b538712cc2abaa18dea39eefdd307cd689417a8a481f6f71c141a21ba975
+--
+-- 20261203101734_priority_members_fill.up.sql — the single progress row for the batched boot fill
 -- of `priority_members` (store.FillPriorityMembers).
 --
 -- Migration 20261203101732 created `priority_members` and its deferred constraint triggers on

@@ -17,13 +17,14 @@
 -- changes, which costs a write to this index on those updates alone.
 --
 -- It is built `concurrently`, outside the runner's transaction, because issues is the table every
--- issue write, claim, route and status change writes. A plain build holds SHARE on it for one read
--- of the table, which blocks every one of those writes until it ends. A concurrent build takes
--- SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, at the cost of two passes over
--- the table and a wait for the open transactions, bounded by pgmigrate.IndexBuildLockTimeout and
--- tried again as the runner tries every lock wait (pgmigrate.ExecNonTransactional). A failed build
--- can leave an INVALID index of this name on issues, which the runner drops with DROP INDEX
--- CONCURRENTLY and builds again on its next attempt or boot.
+-- issue write, claim, route and status change writes. A plain build holds SHARE on it for one
+-- read of the table, which blocks every one of those writes until it ends. A concurrent build
+-- takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, at the cost of two
+-- passes over the table and a wait for the transactions already open, each wait bounded by
+-- pgmigrate.LockTimeout and tried again as the runner tries every lock wait
+-- (pgmigrate.ExecNonTransactional). A failed build leaves an INVALID index of this name on
+-- issues, which the runner drops with DROP INDEX CONCURRENTLY and builds again on its next
+-- attempt or boot.
 --
 -- `issues_done_p0` keys `issues (key) where priority = 0 and status = 'done'`. Its census answers
 -- `0` (`select 0;`): an ordinary non-unique index refuses and rewrites no row, whereas counting its

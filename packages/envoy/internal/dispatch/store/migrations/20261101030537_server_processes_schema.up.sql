@@ -5,8 +5,7 @@
 -- may do while two builds serve it.
 --
 -- schema_version is the document manifest version the process reads (pmdoc.SchemaVersion, V) and
--- schema_creatable the highest `creatable_since` among the elements it may create
--- (pmdoc.SchemaCreatable,
+-- schema_creatable the highest `since` among the elements it may create (pmdoc.SchemaCreatable,
 -- R). A document socket is writable only when the page reads what every live process creates and
 -- every live process reads what the page creates (docs.Service.authorize). embedder_identity is
 -- the identity of the process's embedder (embed.Embedder.Identity), '' when it has none.
@@ -21,7 +20,7 @@
 -- no row, so the ALTER takes ACCESS EXCLUSIVE on server_processes only for the catalog write. The
 -- release before this one names its columns in every insert and select it makes on the table, so
 -- it neither reads nor writes these, which is what a rolling update requires of a migration
--- (`internal/dispatch/store/README.md`).
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
 --
 -- Nothing else is read, locked or rewritten, and the census answers `0`.
 alter table server_processes

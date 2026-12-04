@@ -7,8 +7,7 @@
 --
 -- The fill itself is store.FillDocumentSearch, which the boot runs in committed batches after
 -- the migrations and before the server serves (cmd/dispatch/main.go). It is not a migration
--- because a transactional migration is one transaction (store/store.go applyMigrationOnce), and the
--- one
+-- because a migration is one transaction (store/store.go applyMigrationOnce), and the one
 -- statement this file used to carry - `insert … select distinct on (artifact_id) … from
 -- artifact_versions` - measured 35.5 s on a production-shaped database (artifact_versions
 -- 3337 MB, 200,000 versions, 40,000 documents), with every row it wrote uncommitted for those

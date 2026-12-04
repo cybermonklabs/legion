@@ -5,9 +5,8 @@
 -- The index behind the read of the deploy runs' named jobs (dispatch://INFRA-2916, R14). A deploy
 -- run is judged by its production jobs, which are read by name (delivery.runJobsNamedForRunsQuery:
 -- `repo = $1 and run_id = any($2) and name = any($3)`), and a delivery settings change reads them
--- for every deploy run its rewrite rebuilds. In the former plan on the primary key (repo, run_id,
--- name) the read
--- descended once for each run, and each run's few named jobs sit on a heap page of their own among
+-- for every deploy run its rewrite rebuilds. Through the primary key (repo, run_id, name) that read
+-- descends once for each run, and each run's few named jobs sit on a heap page of their own among
 -- the pull-request runs' jobs, so a cold read reads about one heap page per run: at ten times the
 -- stated run rate one settings change's 80 such reads answered 159,989 rows in 1,123 ms and read
 -- 54,677 blocks from disk.
@@ -25,8 +24,8 @@
 -- table every job listing the intake and the reconcile store writes. A plain build holds SHARE on
 -- it for one read of the table, which blocks every one of those writes until it ends. A concurrent
 -- build takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, at the cost of two
--- passes over the table and a wait for the transactions already open, each wait bounded by
--- pgmigrate.IndexBuildLockTimeout and retried on lock timeout (pgmigrate.ExecNonTransactional). A
+-- passes over the table and a wait for the transactions already open, each wait bounded at five
+-- seconds and tried again as the runner tries every lock wait (pgmigrate.ExecNonTransactional). A
 -- failed build leaves an INVALID index of this name on delivery_run_jobs, which the runner drops
 -- with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
 --

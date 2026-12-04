@@ -33,7 +33,7 @@
 --
 -- Nor is there anything for the clear to protect: a trigger runs once, inside the writing
 -- transaction, so every mark this statement can reach was written before this write committed,
--- by a dismiss that had not seen it. A dismiss that had not seen it is turned away by the version
+-- by a dismiss that had not seen it. A dismiss that had seen it is turned away by the version
 -- instead - its update writes only rows whose version is still the one the list answered - and
 -- the increment below moves that version under the row lock that dismissal holds.
 --

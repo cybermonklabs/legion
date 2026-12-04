@@ -34,7 +34,7 @@
 -- literal. It needs the census's size exemptions, which a pending `create extension` takes from
 -- every later pending migration, so, as 20261127114415 does, it sorts above
 -- 20261125125703_btree_gin, whose release note requires its release to be applied before any
--- release that holds a later migration that needs those exemptions. It also sorts above
+-- release that holds a later migration. It also sorts above
 -- 20261129073743_pull_request_window_facts, whose `create sequence`, a statement of a kind off the
 -- census's keep-on list, takes the same exemptions from every later pending migration while it is
 -- pending. Over a store where 20261129073743 is pending, the census therefore refuses this
@@ -42,18 +42,16 @@
 -- requires legion-envoy-v35.69.0, the first release that holds 20261129073743, to be applied
 -- first. The rows are stated here rather than read from the file, since a migration states what
 -- the database held at one version and must not change when the file does;
--- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt checks the fully migrated store
--- against the current file.
+-- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds what it leaves to the file.
 -- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file
 -- after a backfill, with the census at a one-byte limit, and
 -- TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs it over a
 -- backfilled store of the release before (releaseBeforePlanRole in
--- cmd/dispatch/supertag_nodes_test.go), where it is the one pending type migration through this
--- file's version. The runner
+-- cmd/dispatch/supertag_nodes_test.go), where it is the one pending type migration. The runner
 -- applies the file once, in one transaction, and the triggers of 20261109051232 announce the
 -- change at its commit; its inserts are not repeatable, so it joins no second run (typeMigrations
 -- in cmd/dispatch/supertag_nodes_test.go), and a run by hand stops at its first insert, on
--- graph_nodes' primary key (kind, id), and writes nothing. Each new row carries the transaction's
+-- graph_nodes' primary key (kind, id), and writes nothing. Every row carries the transaction's
 -- time, the `source_event` sentinel 0, since the migration records no event, and a writer of its
 -- own, so a reader of the store can tell its rows from the seed's and from the earlier type
 -- migrations'.
@@ -69,13 +67,6 @@
 -- attributes and `ask`'s `shaped` from version 12 and creates none of them at 12, whether their
 -- nodes hold `creatable_since` 13 or 14. A later return to this release finds the migration
 -- recorded and runs nothing.
-
--- The type node. Its attributes are what the seed builds for a type of the file, with what
--- 20261115130000 adds for a type that says from which version a build reads and creates it:
--- `block_type`, its content and its render, the schema's version, 13, its position among the
--- file's types counted from 0 (callout, ask, requirement, plan_task and check hold 0 to 4, and
--- 20261129151022 gives decision 5 and reading 6, so plan_role holds 7), its `since`, 13, and its
--- `creatable_since`, 14.
 --
 -- The `plan_role/type` and `plan_role/model` nodes have no separate element-version fields;
 -- the 13/14 gates belong to the `plan_role` type. Each update sets the whole `attributes` of a
@@ -85,6 +76,12 @@
 -- `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` runs `pgmigrate.Census`
 -- for this file after applying the migrations through `20261129073743`.
 
+-- The type node. Its attributes are what the seed builds for a type of the file, with what
+-- 20261115130000 adds for a type that says from which version a build reads and creates it:
+-- `block_type`, its content and its render, the schema's version, 13, its position among the
+-- file's types counted from 0 (callout, ask, requirement, plan_task and check hold 0 to 4, and
+-- 20261129151022 gives decision 5 and reading 6, so plan_role holds 7), its `since`, 13, and its
+-- `creatable_since`, 14.
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('supertag', 'plan_role', 'supertag', 'project', 'live',
         '{"block_type": true, "content": "block+", "render": "host", "version": 13, "position": 7, "since": 13, "creatable_since": 14}'::jsonb,

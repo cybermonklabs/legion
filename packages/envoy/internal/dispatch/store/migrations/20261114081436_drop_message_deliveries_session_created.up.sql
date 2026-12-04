@@ -4,7 +4,7 @@
 -- (message_id)` where `state = 'sent'` (0147), was built for the one read that lists a session's
 -- sent message deliveries (sessionanswers.List). That read takes queued deliveries too now and
 -- reads message_deliveries_session_taken (20261114081435) instead, whose predicate holds both
--- states, so this index serves nothing and adds write cost to qualifying deliveries.
+-- states, so this index serves nothing and is write cost on every delivery Dispatch records.
 --
 -- Dropping it in the same release as the wider index is safe while the release before this one
 -- still serves: that build's read names `state = 'sent'`, which implies the wider index's

@@ -1,5 +1,6 @@
--- 20261105083800_comments_answers_text.up.sql
 -- replaces: 20261105083800_comments_answers_text.up.sql sha256:9d839526008070cb3dcda163e267e60d66ec0543d6c0d4e539f03ad57c08a76c
+--
+-- 20261105083800_comments_answers_text.up.sql
 --
 -- Migration `20261105083800_comments_answers_text` adds the partial expression index on
 -- `answers::text` used by graph reads and backlink counts, retaining the UUID index for foreign-key

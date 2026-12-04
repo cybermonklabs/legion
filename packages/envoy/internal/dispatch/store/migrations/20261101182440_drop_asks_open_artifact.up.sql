@@ -3,7 +3,7 @@
 -- asks_open_artifact, `asks (artifact_id) where state = 'open' and artifact_id is not null`
 -- (0009), was built for the one read that lists a document's open asks
 -- (api/asks.go listArtifactAsksQueryOpen). That read uses asks_artifact_id (0032) instead, which
--- api.TestTheAuditedReadsSearchTheirIndex holds it to, and the index audit of
+-- api.TestListArtifactAsksOpenQueryUsesAsksArtifactIDIndex holds it to, and the index audit of
 -- 2026-10-25 found asks_open_artifact unused from 2026-10-16 to 2026-10-25. An index nothing
 -- reads is write cost on every ask that opens, closes or changes its document, and one more
 -- plan the planner costs on every read of asks.
@@ -14,8 +14,8 @@
 -- the runner's one transaction, so every read and write of an ask waits behind it for that
 -- moment; it reads no row of the table and rewrites none.
 --
--- The expand-then-contract rule for rolling releases is in `internal/dispatch/store/README.md`.
--- This index drop's census answers `0` and still reports `asks`, the table it locks. Nothing needs
--- rebuilding, and a rollback past it is an image rollback alone: no release depends on the dropped
--- index.
+-- The expand-then-contract rule for rolling releases is in
+-- `internal/dispatch/store/`internal/dispatch/store/README.md`. This index drop's census answers
+-- `0` and still reports `asks`, the table it locks. Nothing needs rebuilding, and a rollback past
+-- it is an image rollback alone: no release depends on the dropped index.
 drop index asks_open_artifact;

@@ -19,8 +19,8 @@
 -- A row whose head is not an open pull request's head is deleted 72 hours after its last write.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (`internal/dispatch/store/README.md`).
--- The census answers 0.
+-- neither reads nor writes it, so it rolls beside this one
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`). The census answers 0.
 create table pull_request_window_checks (
     repo text not null,
     number integer not null,

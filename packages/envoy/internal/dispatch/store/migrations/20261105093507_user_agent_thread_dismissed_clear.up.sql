@@ -13,15 +13,14 @@
 --
 -- Somebody else, on this half, is the session: an Agent row is a one-off message the person sent a
 -- session, and the only writes the Inbox reads in that thread are the session's own replies
--- (api/replies_agent.go). So the trigger clears a mark only on a session's reply, which is what
+-- (api/replies_agent.go). So the trigger fires on a session's write and on nothing else, which is what
 -- leaves the person's own reply from the Dismissed view with the thread still dismissed, exactly as
 -- their own reply leaves a Reply thread's mark where it stands.
 --
 -- The delete takes the root's mark whatever its time: it compares the mark with nothing. A
 -- trigger runs once, at this insert and inside the writing transaction, so every mark it can
 -- reach was written before this reply committed, by a dismiss that cannot have seen it. A
--- dismiss that had not seen this reply is turned away before it writes a mark at all, by the check
--- it
+-- dismiss that had seen this reply is turned away before it writes a mark at all, by the check it
 -- makes under the root lock against the thread's own replies (inboxDismissCheckAgentRoots,
 -- api/inbox_dismiss.go), which is a comparison of reply ids and not of times. A time could
 -- decide nothing here, for the reason written on 20261105093501's increment.

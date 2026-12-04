@@ -17,5 +17,5 @@
 --
 -- The migration holds this one statement and ships in a release before the index: a pending
 -- migration that creates an extension takes the census's size exemptions from every pending
--- migration after it (`pgmigrate.Census`, run by `envoy-dispatch census`).
+-- migration after it (`docs/site/src/content/docs/dispatch/server/pre-deploy-census.md`).
 create extension if not exists btree_gin;

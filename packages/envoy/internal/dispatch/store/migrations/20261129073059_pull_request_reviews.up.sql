@@ -25,9 +25,9 @@
 -- changed no row, an update that matched none or an insert that found its row already there,
 -- wakes no one.
 --
--- A new table and function: nothing existing is read, locked or rewritten, and the release
--- before this one neither reads nor writes them, so it rolls beside this one
--- (`internal/dispatch/store/README.md`). The census answers 0.
+-- A new table and function: nothing existing is read, locked or rewritten, and the release before
+-- this one neither reads nor writes them, so it rolls beside this one
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`). The census answers 0.
 create table pull_request_reviews (
     repo text not null,
     number integer not null,

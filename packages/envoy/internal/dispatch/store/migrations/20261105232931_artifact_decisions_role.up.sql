@@ -1,5 +1,6 @@
--- 20261105232931_artifact_decisions_role.up.sql — the decisions document joins the roles.
 -- replaces: 20261105232931_artifact_decisions_role.up.sql sha256:51a14b71f0ecbca1eea8a5eedc7511c06ac233396cd6943a09c31db1555c7ffb
+--
+-- 20261105232931_artifact_decisions_role.up.sql — the decisions document joins the roles.
 --
 -- INFRA-1272: a Legion deployment's design gate becomes a list of steps, each naming one document
 -- of a root issue, and the `decisions` step names the issue's decisions document. The daemon binds
@@ -11,7 +12,8 @@
 -- release before this migration: that release knows two roles and writes `verification`, `plan`
 -- or null on every row it creates, each of which the wider check admits, and it reads the column
 -- without asking what values the column may hold. It is the next release that writes `decisions`,
--- and by then every server runs with this check (internal/dispatch/store/README.md).
+-- and by then every server runs with this check
+-- (internal/dispatch/store/`internal/dispatch/store/README.md`).
 --
 -- No row is backfilled. A decisions document stored before the role existed keeps its null role:
 -- every reader of a role finds such a row by its slug as well (documentRolePredicate and
@@ -27,9 +29,9 @@
 --
 -- Adding a check constraint scans artifacts under the ACCESS EXCLUSIVE lock this statement takes,
 -- so the hold grows with the table; every stored row satisfies the new check, since the one it
--- replaces is narrower, so the scan refuses none. Its identifier is the UTC moment it was written,
--- as `migrationid` requires of every migration past the numbered series, which closed at 0161
--- (`migrationid.Check`).
+-- replaces is narrower, so the scan refuses none. Its identifier is the UTC moment it was
+-- written, as `migrationid` requires of every migration past the numbered series, which closed at
+-- 0161 (`internal/dispatch/store/`internal/dispatch/store/README.md`).
 alter table artifacts
     drop constraint artifacts_role_check,
     add constraint artifacts_role_check check (role is null or role in ('verification', 'plan', 'decisions'));

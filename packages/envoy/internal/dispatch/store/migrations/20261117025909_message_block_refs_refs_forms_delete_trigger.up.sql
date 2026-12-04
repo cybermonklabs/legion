@@ -4,7 +4,7 @@
 -- whose block edges it deleted, as 20261117025908 owes each comment, for that migration's reasons.
 -- A direct message holds no block edge and is indexed by nothing, so only a message with an issue
 -- is owed, the messages 20261117025903 and the seed owe. This build re-indexes a message's blocks
--- only beside its references and settles the row after both (refs.Replacement.SettlingForms, after
+-- only beside its references and settles the row after both (refs.replaceRefs, after
 -- refs.IndexItem), so only a delete by a build that does not settle this table stays owed.
 -- A statement trigger over the deleted rows, whose insert keeps an owed row's enqueued_at, and a
 -- delete that cascades from the message's own delete owes nothing (20261117025907's rules).

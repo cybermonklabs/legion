@@ -1,5 +1,6 @@
--- 20261203101732_priority_members.up.sql — the stored projection of `advances` priority
 -- replaces: 20261203101732_priority_members.up.sql sha256:82d269c1695ce4f5b990b10c435be8a446c70bfe83ce0f4f2478126722237273
+--
+-- 20261203101732_priority_members.up.sql — the stored projection of `advances` priority
 -- membership, the function that writes it, and the deferred constraint triggers on
 -- `issues.parent_key` that keep it equal to that source. The trigger on its other source,
 -- `priority_tuples`, is migration 20261203101733's.

@@ -1,5 +1,6 @@
--- 20261203101733_priority_members_tuples.up.sql — the deferred constraint trigger on
 -- replaces: 20261203101733_priority_members_tuples.up.sql sha256:008760f3210a3d83ede58b81ad9a017d3b611aec7bca45d179ffec3a849d3542
+--
+-- 20261203101733_priority_members_tuples.up.sql — the deferred constraint trigger on
 -- `priority_tuples` that keeps 20261203101732's `priority_members` equal to its `advances` facts.
 --
 -- After insert of an `advances` fact (`from_kind = 'issue'`, `kind = 'advances'`,

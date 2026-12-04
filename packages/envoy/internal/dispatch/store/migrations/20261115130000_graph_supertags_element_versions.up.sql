@@ -26,22 +26,21 @@
 -- The change is stated here as rows rather than read from the file, for the reason the seed
 -- copies its text in: a migration states what the database held at one version and must not
 -- change when the file does. What it leaves is what the seed would build from the file as it
--- stood. TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt checks the fully migrated store
--- against the current file. The runner applies a migration in one transaction, and the triggers of
--- 20261109051232 announce the change once, at its commit, so each running server can reinstall the
+-- stands, and TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the two together field
+-- by field. The runner applies a migration in one transaction, and the triggers of
+-- 20261109051232 announce the change once, at its commit, so every running server installs the
 -- numbers together.
 --
 -- Running this file again writes the same rows: each node takes the values it already holds, and
 -- each tuple insert appends only a fact the node does not already carry. The migration records no
 -- event, so every tuple it writes carries the `source_event` sentinel 0, and its tuples carry a
 -- writer of their own, so a reader of the store can tell them from the seed's.
+--
+-- Apply `20261113230000` first; it creates the `check/ci_check` node this migration updates.
 
 -- The values, on the node rows. Neither version is the name of a base attribute
 -- (graphstore.IsBaseAttribute), so each is stored under its own name. A node is changed in place
 -- and keeps the `made_at` and `made_by` the seed gave it.
---
--- Apply `20261113230000` first; it creates the `check/ci_check` node this migration updates.
-
 update graph_nodes node
 set attributes = node.attributes || jsonb_build_object('since', versions.since, 'creatable_since', versions.creatable_since)
 from (values ('supertag', 'requirement', 3, 3),

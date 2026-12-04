@@ -6,7 +6,7 @@
 -- comment's blocks with the grammar it knows - its block-index pass of a comment left owed one, its
 -- drain of a `scope` row - and deletes the block edges of those forms, and where the comment names
 -- the same target elsewhere no refs row goes with them. This build re-indexes a comment's blocks
--- only beside its references and settles the row after both (refs.Replacement.SettlingForms, after
+-- only beside its references and settles the row after both (refs.replaceRefs, after
 -- refs.IndexItem), so only a delete by a build that does not settle this table stays owed.
 -- A statement trigger over the deleted rows, whose insert keeps an owed row's enqueued_at, and a
 -- delete that cascades from the comment's own delete owes nothing (20261117025907's rules).

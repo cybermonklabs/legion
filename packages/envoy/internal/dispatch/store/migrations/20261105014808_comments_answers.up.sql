@@ -21,7 +21,7 @@
 --
 -- graph_edges is re-stated from 20261101183525, the arm list a later migration re-states from,
 -- with every one of its arms and the `answers` arm added beside the comment reply arm.
-
+--
 -- A focused read of a reply also follows `answers` below it. Earlier replies without an `answers`
 -- value still follow `reply_to`. A reply whose `answers` and `reply_to` name the same comment is
 -- listed once, by `replies_to`, wherever `replies_to` is listed; an explicit `answers` query still
@@ -31,6 +31,7 @@
 -- Adding the column takes `ACCESS EXCLUSIVE` on `comments`. The partial `comments_answers` index
 -- takes `SHARE` while it builds. Re-stating `graph_edges` holds `ACCESS EXCLUSIVE` on the view
 -- until commit, so a reference read waits behind it.
+
 alter table comments add column answers uuid references comments(id);
 create index comments_answers on comments (answers) where answers is not null;
 

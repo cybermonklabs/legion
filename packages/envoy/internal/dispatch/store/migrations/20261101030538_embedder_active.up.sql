@@ -14,7 +14,7 @@
 -- One row at most: one is the primary key and can only be true.
 --
 -- A new table: the release before this one neither reads nor writes it, which is what a rolling
--- update requires of a migration (`internal/dispatch/store/README.md`).
+-- update requires of a migration (`internal/dispatch/store/`internal/dispatch/store/README.md`).
 --
 -- Nothing existing is read, locked or rewritten, and the census answers `0`.
 create table embedder_active (

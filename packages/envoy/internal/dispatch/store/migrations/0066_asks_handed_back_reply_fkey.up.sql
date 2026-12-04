@@ -10,16 +10,15 @@
 -- column, so the key is validated as it is added.
 --
 -- A transaction that writes comments and then writes asks (accepting a suggestion, or a document
--- edit under a comment's anchor, whose version moves the approval request) can still close a cycle
--- with this migration while it waits for comments. Under the runner's pgmigrate.LockTimeout either
--- side can then lose: Postgres checks a session for a deadlock once, deadlock_timeout (1 s by
--- default) after it starts to wait, so a write that closes the cycle within that second fails this
+-- edit under a comment's anchor, whose version moves the approval request) can still close a
+-- cycle with this migration while it waits for comments. Under pgmigrate.LockTimeout either side
+-- can then lose: Postgres checks a session for a deadlock once, deadlock_timeout (1 s by default)
+-- after it starts to wait, so a write that closes the cycle within that second fails this
 -- migration, and one that closes it later fails itself, answered 500. Half a second, shorter than
--- the default
--- deadlock_timeout, makes this migration give up first instead, before either check runs: it fails
--- the attempt with 55P03, applying nothing; the comment write finishes, and the next attempt or
--- boot can apply it.
--- The same bound fails boot if a comment write holds comments past it on every attempt.
+-- deadlock_timeout, makes this migration give up first instead, before either check runs: it
+-- fails the boot with 55P03, applying nothing, the comment write finishes, and the next boot
+-- applies it. The same bound fails the boot when any comment write holds comments for longer than
+-- that.
 --
 -- Migrations `0064`–`0066` let an approval request follow its document's versions. This migration
 -- sets its own `lock_timeout` of 500 ms. An autovacuum of either table fails the boot if it holds

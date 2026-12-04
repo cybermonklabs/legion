@@ -7,8 +7,9 @@
 -- the old person-run subcommand did, so dropping it in the same release breaks no running build.
 --
 -- Dropping a table in the same release as the code that stopped using it is what
--- `internal/dispatch/store/README.md` forbids for a table a serving build reads; this table was
--- only for the person-run subcommand, so the drop broke no build serving through the roll.
+-- `internal/dispatch/store/`internal/dispatch/store/README.md` forbids for a table a serving
+-- build reads; this table was only for the person-run subcommand, so the drop broke no build
+-- serving through the roll.
 --
 -- Migrations `0118_embeddings_pending_since` and `0119_drop_embeddings_backfill_progress` moved
 -- meaning search's coverage into the server (`internal/dispatch/embedqueue`). Both censuses answer

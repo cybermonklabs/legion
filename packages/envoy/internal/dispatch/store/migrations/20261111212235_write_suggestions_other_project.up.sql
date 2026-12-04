@@ -1,5 +1,6 @@
--- 20261111212235_write_suggestions_other_project.up.sql — a cross-project offer joins the roles.
 -- replaces: 20261111212235_write_suggestions_other_project.up.sql sha256:7ebceff136c1da98dbc5e6312e4a4b65d6db2bd7319c802acc1903d60eec7284
+--
+-- 20261111212235_write_suggestions_other_project.up.sql — a cross-project offer joins the roles.
 --
 -- INFRA-2337: the related-item check of a question also offers the answered asks of the other
 -- projects, and api.persistSuggestions records every item a check offered, one row per item. Such
@@ -9,10 +10,10 @@
 --
 -- The check is dropped and added again in one statement, so no moment passes with the column
 -- unchecked, and the new one admits everything the old one did. Widening it is safe beside the
--- release before this migration. That release writes `related` and `decision` alone, each of which
--- the wider check admits, and it reads the column without asking what values the column may hold.
--- It is the next release that writes `other_project`, and by then every server runs with this
--- check (internal/dispatch/store/README.md).
+-- release before this migration. That release writes `related` and `decision` alone, each of
+-- which the wider check admits, and it reads the column without asking what values the column may
+-- hold. It is the next release that writes `other_project`, and by then every server runs with
+-- this check (internal/dispatch/store/`internal/dispatch/store/README.md`).
 --
 -- The new check keeps `decision`, so every row already written stays valid. No release after this
 -- one writes a new row of that role, because the check no longer claims that an earlier answer
@@ -24,13 +25,14 @@
 --
 -- The add records the check in the catalog and scans no stored row (`not valid`), which is the
 -- rule for a constraint a migration adds to a table that already has rows
--- (`internal/pgmigrate/exempt.go`): the statement takes ACCESS EXCLUSIVE on
--- write_suggestions for the catalog write alone, so its hold does not grow with the table. The
--- check still refuses every row written or updated after it, which is what the new role needs.
--- That no stored row would violate it is what the census beside this file shows, and no release
--- validates it: the check it replaces is narrower, so every row the table holds already satisfies
--- the new one. Its identifier is the UTC moment it was written, as `migrationid` requires of every
--- migration past the numbered series, which closed at 0161 (`migrationid.Check`).
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`): the statement takes ACCESS
+-- EXCLUSIVE on write_suggestions for the catalog write alone, so its hold does not grow with the
+-- table. The check still refuses every row written or updated after it, which is what the new
+-- role needs. That no stored row would violate it is what the census beside this file shows, and
+-- no release validates it: the check it replaces is narrower, so every row the table holds
+-- already satisfies the new one. Its identifier is the UTC moment it was written, as
+-- `migrationid` requires of every migration past the numbered series, which closed at 0161
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
 alter table write_suggestions
     drop constraint write_suggestions_role_check,
     add constraint write_suggestions_role_check check (role in ('related', 'decision', 'other_project')) not valid;

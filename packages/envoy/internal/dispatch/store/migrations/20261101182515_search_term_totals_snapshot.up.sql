@@ -3,8 +3,7 @@
 -- What a refresh pass of this release writes beside a project's item count, and what tells a
 -- later pass whether that count is its own work.
 --
--- Every full rebuild or step with visible changes, whether it rebuilds the project in full or
--- applies
+-- Every pass of the new code, whether it rebuilds the project in full or applies
 -- 20261101182508's queue, writes items, refreshed_at, snapshot and snapshot_at in the one
 -- statement that counts: refreshed_at and snapshot_at both from that statement's
 -- statement_timestamp(), and snapshot from the pg_current_snapshot() it takes there. A pass then
@@ -12,8 +11,8 @@
 -- one moment.
 --
 -- The signal that somebody else wrote the row is refreshed_at is distinct from snapshot_at, not a
--- null snapshot. The release before this one updated items and refreshed_at and nothing else
--- at the time, so during a roll its rebuild leaves this
+-- null snapshot. The release before this one updates items and refreshed_at and nothing else
+-- (api/related_terms.go searchTermStatsRebuild), so during a roll its rebuild leaves this
 -- release's snapshot in place while it moves refreshed_at, and a rule keyed on a null snapshot
 -- would read the row as this release's own and apply the queued changes that rebuild had already
 -- counted. A pass therefore rebuilds a project in full when snapshot is null, which is a project

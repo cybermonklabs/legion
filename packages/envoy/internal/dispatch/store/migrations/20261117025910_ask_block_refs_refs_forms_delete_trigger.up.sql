@@ -8,7 +8,7 @@
 -- resolution writes no column the asks trigger watches (20261117025902), and where the question
 -- names the same target elsewhere no refs row goes with them, so this delete is all such a
 -- re-index leaves to see. This build re-indexes an ask's parts only beside its question and settles
--- the row after both (refs.PlanAskParts), so only a delete by a build that does not settle this
+-- the row after both (refs.IndexAskParts), so only a delete by a build that does not settle this
 -- table stays owed.
 -- A statement trigger over the deleted rows, whose insert keeps an owed row's enqueued_at, and a
 -- delete that cascades from the ask's own delete owes nothing (20261117025907's rules).

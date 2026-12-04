@@ -102,7 +102,7 @@
 --     board's read of a project's open rows, its range where closed_at is null.
 --   issue_facts_root, (project_key, root_key), is the board's read of the rows of the trees it
 --     shows (R22, legionfacts.Read): the board serves the facts of every open issue, through
---     shows (R22, legionfacts.ReadShownClosed): the board serves the facts of every open issue,
+--     issue_facts_closed, and of the issues it shows, which are the issue of each card, read by
 --     key through the primary key, and every issue of a tree a card stands in, read by that tree's
 --     root through this index. Without it the read of a tree would be the project's whole range of
 --     the primary key with root_key filtered after it, which grows with every issue the project's
@@ -134,14 +134,14 @@
 -- (delivery.ChangeCursor's ReadAt), which a full page leaves where it stood. at is, on the
 -- `delivery_changes` row, when the change at that position was recorded (its
 -- delivery_changes.at), and null on the other rows and for a position no change holds: a pass that
--- delivery_changes.at), and is null on that row for a position no change holds: a pass that
+-- finds the change at its cursor gone from the log, or another change at its seq, reads the two to
 -- tell a change pruned after its 24 hours (delivery.PruneChanges), which loses nothing, from a log
 -- that lost changes the cursor never read (delivery.CursorLost).
 --
 -- Two new tables and their indexes, all built over no row: nothing existing is read, locked or
 -- rewritten, and the release before this one neither reads nor writes either table, so the two
--- builds roll together (`internal/dispatch/store/README.md`). The census answers 0, and
--- rolling back past it is an image rollback alone.
+-- builds roll together (`internal/dispatch/store/`internal/dispatch/store/README.md`). The census
+-- answers 0, and rolling back past it is an image rollback alone.
 --
 -- `internal/dispatch/legionfacts` also records `stamped_builds_roll` in `issue_facts_cursor`. Its
 -- `at` is the last moment a pass found at least two stamped builds serving at once.

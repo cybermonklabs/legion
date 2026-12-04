@@ -1,4 +1,5 @@
 -- replaces: 0137_request_keys.up.sql sha256:a50e844ef0ba7898d1f2e29d356deaac4b83deccba07c64eda51404e0afba12f
+--
 -- INFRA-258: one row per write a caller named with an Idempotency-Key header, which every POST and
 -- PATCH route takes (api/request_keys.go). The dashboard and the agents' client mint one key per
 -- intent and retry under it after a failed fetch, a timeout, a 5xx or a 429, none of which says
@@ -39,7 +40,7 @@
 -- owed resumed, then what it made read again - however its first request ended, so a send is never
 -- made twice and never left unmade when the process died between its commit and this row's answer.
 --
--- created_at bounds a key's life: the maintenance pass deletes every row older than
+-- created_at bounds a key's life: the suggestion-outcome sweep's pass deletes every row older than
 -- IdempotencyKeyTTL (24 hours), on the created_at index, and a repeat that finds an older row not
 -- yet swept treats the key as unused.
 --
@@ -48,9 +49,9 @@
 -- process died before its first delivery attempt (api/delivery_sweep.go, owedKeyedSend). Without
 -- it that read would scan every key of the last day.
 --
--- A new table: nothing existing is read, locked or rewritten here, and the release before this one
--- neither reads nor writes it, which is what a rolling update requires of a migration
--- (internal/dispatch/store/README.md).
+-- A new table: nothing existing is read, locked or rewritten here, and the release before this
+-- one neither reads nor writes it, which is what a rolling update requires of a migration
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`).
 --
 -- `request_keys_created_at` is the sweep's `created_at` index. The partial
 -- `request_keys_owed_sends` index also keys `created_at`. The migration's census answers `0`.

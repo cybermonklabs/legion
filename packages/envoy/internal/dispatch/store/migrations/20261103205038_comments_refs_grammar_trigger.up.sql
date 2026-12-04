@@ -4,8 +4,8 @@
 -- refs_grammar_owed). It enqueues on every write of what the index reads, whatever that text
 -- says: no cheap SQL predicate finds a bare issue key, a `#id` or a short id, which is what 0123's
 -- `like '%#b-%'` could do for the block grammar, and 0122's document trigger is the precedent for
--- a trigger that enqueues each markdown version. The shipping release settled its own row in the
--- write transaction (refs.replaceRefs), so only a write of an older build stayed owed.
+-- a trigger that enqueues every write. A write this build makes deletes the row in its own
+-- transaction (refs.replaceRefs), so only a write of an older build stays owed.
 -- What the index reads is the body and the document a `#id` in it resolves against
 -- (refs.ScopeOf, refs.commentScope): the anchor's artifact_id, the document or the ask that owns
 -- the comment, the comment it replies to, and its issue, whose spec a comment naming none belongs
@@ -13,8 +13,7 @@
 -- block, say - owes the document's whole scope instead (20261103205039's
 -- asks_refs_grammar_scope_update), which re-indexes this comment with the rest of that scope.
 -- The update is a trigger of its own with a WHEN of its own because `update of ... anchor` fires
--- on every anchor write, and the two anchor writes a settlement makes change no edge:
--- docs/anchor_refresh.go
+-- on every anchor write, and the two anchor writes a settlement makes change no edge: docs/marks.go
 -- rewrites anchor.quote and anchor.orphaned as a quote moves, and docs/anchor_blocks.go writes
 -- anchor.block_id. Neither calls refs.replaceRefs, so without the WHEN each such row stays owed
 -- until a drain re-indexes a text that has not changed. Only the anchor's artifact_id is read, so

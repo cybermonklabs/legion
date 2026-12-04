@@ -1,5 +1,6 @@
 -- pgmigrate:non-transactional
 -- replaces: 20261120140006_events_ask_follower.up.sql sha256:ec7edb7ab63cbabe0e413fec0b88002b01ace5e343b912e9430cea304e2bcb96
+--
 -- 20261120140006_events_ask_follower.up.sql: the index on events through which a read at a cut
 -- finds the follows and unfollows of each ask, built concurrently.
 --
@@ -21,10 +22,9 @@
 --
 -- What it costs at boot. Dispatch applies its migrations before it serves, and the deployment
 -- runs one replica under a Kubernetes Deployment's `strategy: Recreate`
--- (`infra/gcp/dispatch.go`, `dispatchStrategyFor`). So the build's time is downtime. The build
--- reads all of
--- events two times; on the copy, events and its indexes were 1,459 MB, and a plain build of this
--- index took 2.2 s on the pod.
+-- (packages/envoy/infra/`internal/dispatch/store/README.md`). So the build's time is downtime.
+-- The build reads all of events two times; on the copy, events and its indexes were 1,459 MB, and
+-- a plain build of this index took 2.2 s on the pod.
 --
 -- Why it is exempt from the census's size limit. events is larger than the 1 GiB that a
 -- migration may touch (pgmigrate.CensusTableLimit). A migration whose first line is

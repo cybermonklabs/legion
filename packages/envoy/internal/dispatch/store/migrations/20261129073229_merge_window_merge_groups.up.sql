@@ -19,8 +19,8 @@
 --                 delivery nor a queue read older than the event records the group open again.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (`internal/dispatch/store/README.md`).
--- The census answers 0.
+-- neither reads nor writes it, so it rolls beside this one
+-- (`internal/dispatch/store/`internal/dispatch/store/README.md`). The census answers 0.
 create table merge_window_merge_groups (
     repo text not null,
     head_sha text not null,

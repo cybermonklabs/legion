@@ -24,9 +24,9 @@
 -- The partial index holds the unsettled rows alone, in the order the pass reads them: a pass with
 -- nothing to decide reads an empty index, and a settled row leaves it.
 --
--- One new table and its index: nothing existing is read, locked or rewritten here, and the release
--- before this one neither reads nor writes the table, which is what a rolling update requires of a
--- migration (`internal/dispatch/store/README.md`).
+-- One new table and its index: nothing existing is read, locked or rewritten here, and the
+-- release before this one neither reads nor writes the table, which is what a rolling update
+-- requires of a migration (`internal/dispatch/store/`internal/dispatch/store/README.md`).
 --
 -- `comment_fallback_copies` can also hold a copy whose queued send a Retry overtook. The fallback
 -- pass settles it without publishing if the author deleted the comment (`publishFallbackCopies` and

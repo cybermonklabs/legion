@@ -22,8 +22,9 @@
 -- (nameWrite); its count of the rows that still name an old name reads the table too.
 --
 -- A new table the release before this migration neither reads nor writes, so the two roll side by
--- side (`internal/dispatch/store/README.md`), and the census answers 0 because the table
--- holds no row at this schema. Rolling back past this migration is an image rollback alone.
+-- side (`internal/dispatch/store/`internal/dispatch/store/README.md`), and the census answers 0
+-- because the table holds no row at this schema. Rolling back past this migration is an image
+-- rollback alone.
 create table commit_pull_reads (
     repo text not null,
     sha text not null,

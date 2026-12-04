@@ -2,9 +2,8 @@
 -- replaces: 20261103205037_refs_grammar_owed.up.sql sha256:cbd1eeed81b2725a6796f748e33669c5fe94865c7c80720f8eb212a1a4c6ebe7
 -- The queue of text owed an index with this build's whole grammar: the bare issue keys, the
 -- `#id`s naming a document's question blocks and the short ids a text writes, which a build that
--- predates them indexes without (refs.Reader.Mentions). The triggers of the four migrations after
--- this
--- one enqueue qualifying writes from any build, and the seed after them enqueues the text already
+-- predates them indexes without (refs.Mentions). The triggers of the four migrations after this
+-- one enqueue every write any build makes, and the seed after them enqueues the text already
 -- stored, so text written before this release gets its links and its edges with no edit and no
 -- command run.
 --
