@@ -2598,6 +2598,10 @@ This section is a file of its own: [`docs/rollbacks/20261119003157_conflict_read
 
 This section is a file of its own: [`docs/rollbacks/20261120144241_intake_failures.md`](rollbacks/20261120144241_intake_failures.md#rolling-back-the-release-that-gives-up-on-intake-messages).
 
+#### Rolling back the release that tells the controller of a start that waits for its pod
+
+This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-tells-the-controller-of-a-start-that-waits-for-its-pod.md`](rollbacks/sections/rolling-back-the-release-that-tells-the-controller-of-a-start-that-waits-for-its-pod.md#rolling-back-the-release-that-tells-the-controller-of-a-start-that-waits-for-its-pod).
+
 #### Rolling back the release that publishes each issue's role sessions to Dispatch
 
 This section is a file of its own: [`docs/rollbacks/20261116165926_role_holders_publish.md`](rollbacks/20261116165926_role_holders_publish.md#rolling-back-the-release-that-publishes-each-issues-role-sessions-to-dispatch).
@@ -2713,6 +2717,10 @@ This section is a file of its own: [`docs/rollbacks/20261126164240_run_retros.md
 #### Rolling back the release that holds a parent's start while a child of it is open
 
 This section is a file of its own: [`docs/rollbacks/20261114064234_design_gate_basis.md`](rollbacks/20261114064234_design_gate_basis.md#rolling-back-the-release-that-holds-a-parents-start-while-a-child-of-it-is-open).
+
+#### Rolling back the release that reads the slots
+
+This section is a file of its own: [`docs/rollbacks/20261121103000_slots_reading_times.md`](rollbacks/20261121103000_slots_reading_times.md#rolling-back-the-release-that-reads-the-slots).
 
 #### Rolling back the release whose design gate follows Dispatch's approval verdict
 
@@ -8666,6 +8674,10 @@ On a kept volume, a new pod finds the workspace as the last pod left it, unpushe
 
 A near-full disk slows jj's working-copy snapshot before a push, which is why `legion push`'s grant lives `credential.pushTTL` (5 minutes) in place of the usual 60 seconds (`internal/credential/grants.go`;
 `docs/solutions/legion/worker-pane-shell-gotchas.md` has the mechanics).
+
+#### Rolling back the release that continues the roles of a pod the cluster ended
+
+This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-continues-the-roles-of-a-pod-the-cluster-ended.md`](rollbacks/sections/rolling-back-the-release-that-continues-the-roles-of-a-pod-the-cluster-ended.md#rolling-back-the-release-that-continues-the-roles-of-a-pod-the-cluster-ended).
 
 ### A kept volume on a microVM pod
 

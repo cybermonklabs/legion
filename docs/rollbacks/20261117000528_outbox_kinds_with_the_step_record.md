@@ -29,7 +29,7 @@ Where the rollback also goes past the release that keys a phases row by its step
 The witness reads the implementer's pass from one phases row, in a subquery that takes at most one row, and while that key stands the implementer of every issue with plan rows has two rows once its retro is entered: its step's row and its retro's, at place 0.
 So on almost every database that ran that release the `insert` below fails with `more than one row returned by a subquery used as an expression` (SQLSTATE 21000) and keeps no witness.
 A wrong order fails loudly and keeps nothing; run that way back, then this block again.
-Run this with every daemon of the database stopped, before the earlier image is pinned, and before the block of any older release below, which can drop the phase entries the witness reads:
+Run this with every daemon of the database stopped, before the earlier image is pinned, and before the block of any older release, each in its file of [`docs/rollbacks/`](README.md) or in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses), which can drop the phase entries the witness reads:
 
 ```sql
 insert into step_starts_rollback (issue, tree, witness, taken_at)
