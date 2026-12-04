@@ -2063,6 +2063,7 @@ test("ready_for_update answers for the round its task named, with the branch hea
       route,
       body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
     });
+    if (RECORD_ROUTE.test(route)) return Response.json({ phase: "implementing" });
     return new Response(null, { status: 204 });
   }) as typeof fetch;
   const head = "9f1c0a7d4b2e6f8a3c5d1e7b9a0f2c4d6e8b1a35";
@@ -2079,7 +2080,7 @@ test("ready_for_update answers for the round its task named, with the branch hea
     },
     branchHead,
   });
-  // The claim authenticates the signal, so no grant is minted: the one request is the signal.
+  // The record names the step, and the claim authenticates the signal without a grant.
   // The round is the agent's own word, read from the update message it answers, and it travels as
   // it was given.
   await expect(
@@ -2089,6 +2090,7 @@ test("ready_for_update answers for the round its task named, with the branch hea
     )
   ).resolves.toEqual({});
   expect(posted).toEqual([
+    { route: "/legion/v1/issues/LEGION-208/record", body: undefined },
     {
       route: "/legion/v1/claims/ready-for-update",
       body: {
@@ -2124,7 +2126,7 @@ test("ready_for_update answers for the round its task named, with the branch hea
       { op: "ready_for_update", round, head }
     )
   ).rejects.toThrow(new Error('ready_for_update does not accept field "head"; it takes round'));
-  expect(posted).toHaveLength(2);
+  expect(posted).toHaveLength(4);
 });
 
 // The answer counts for the round the worker read and for no other, so the daemon refuses one
@@ -2163,10 +2165,12 @@ test("ready_for_update with no round is refused before any daemon request", asyn
 test("ready_for_update signals without a head when the branch-head lookup fails, and says so", async () => {
   const posted: { route: string; body: unknown }[] = [];
   const stub = (async (input, init) => {
+    const route = new URL(input.toString()).pathname;
     posted.push({
-      route: new URL(input.toString()).pathname,
+      route,
       body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
     });
+    if (RECORD_ROUTE.test(route)) return Response.json({ phase: "implementing" });
     return new Response(null, { status: 204 });
   }) as typeof fetch;
   const failure =
@@ -2198,6 +2202,7 @@ test("ready_for_update signals without a head when the branch-head lookup fails,
       `one. Repair what the lookup's message names before your next jj command. The lookup said: ${failure}`,
   });
   expect(posted).toEqual([
+    { route: "/legion/v1/issues/LEGION-208/record", body: undefined },
     {
       route: "/legion/v1/claims/ready-for-update",
       body: {

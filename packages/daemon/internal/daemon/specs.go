@@ -399,7 +399,7 @@ func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.R
 func (w *workflowRuntime) reviewHead(ctx context.Context, issue string) (string, error) {
 	var head string
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		pr, err := w.records.PullRequest(ctx, tx, issue)
+		pr, err := w.records.MergePullRequestRow(ctx, tx, issue)
 		if err != nil || pr == nil {
 			return err
 		}
@@ -803,25 +803,19 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 		"Your issue's branch and your issue's pull request are on %s. "+
 		"Your work on this issue is on %s now.",
 		corrected.Before, corrected.At.UTC().Format(time.RFC3339), corrected.Before, repo.String())
-	if corrected.PullRequest == nil {
-		return fragment
+	for _, pr := range corrected.PullRequests {
+		fragment += fmt.Sprintf(" The pull request %s#%d is open on %s. "+
+			"The daemon does not apply GitHub events of that pull request to this issue.",
+			pr.Repo, pr.Number, pr.Repo)
 	}
-	return fragment + " " + fmt.Sprintf("The pull request %s#%d is open on %s. "+
-		"The daemon does not apply GitHub events of that pull request to this issue.",
-		corrected.PullRequest.Repo, corrected.PullRequest.Number, corrected.PullRequest.Repo)
+	return fragment
 }
 
-// RepositoryCorrection is what a correction of an issue's repository left on its record
-// (record.Issue.RepoCorrection: the repository the issue left and the moment the daemon applied
-// that correction) and the pull request that correction left open on a repository the issue has
-// left (PullRequest), where the record holds one. A caller holds a correction or nil, and nil is
-// an issue no correction has reached.
+// RepositoryCorrection is the repository the issue left, the time of the correction, and the
+// open pull requests it left behind. It is absent for an issue no correction has reached.
 type RepositoryCorrection struct {
 	record.RepositoryCorrection
-	// PullRequest is the issue's recorded pull request while it is open on a repository the
-	// issue no longer works, and nil otherwise: no pull request recorded, one that is merged or
-	// closed, or one on the repository the issue works now.
-	PullRequest *LeftPullRequest
+	PullRequests []LeftPullRequest
 }
 
 // LeftPullRequest is an issue's open pull request on a repository the issue has left: the

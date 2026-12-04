@@ -76,7 +76,7 @@ func onTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, 
 func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
 	t.Helper()
 	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		pr, err := engine.store.PullRequest(ctx, tx, key)
+		pr, err := engine.scopePullRequest(ctx, tx, s)
 		if err != nil {
 			return err
 		}

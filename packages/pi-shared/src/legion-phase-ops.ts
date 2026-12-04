@@ -19,7 +19,7 @@ import {
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
 } from "./daemon-client";
-import type { HandoffReport } from "./handoff-record";
+import { type HandoffReport, type StepCopy, stepCopy } from "./handoff-record";
 
 /** The claim a session registered, as the phase ops need it, and as the claim boot
  * (`legion-claim-core`) records it: its own id, the daemon's answer for tree, issue and role (one
@@ -495,6 +495,7 @@ export interface PhaseOpRuntime {
   readonly claim: ClaimCapability;
   /** The build this process loaded, which `read_build` answers with (`pluginBuildOf`). */
   readonly build: PluginBuild;
+  readonly env?: NodeJS.ProcessEnv;
   /** What a completion by `role` reports beside its summary while the issue stands at `phase`
    * (`findHandoffReport` with the pane's environment and Dispatch): the newest record of the
    * phase the role works or, once the issue has moved on, of the phase it left, or `@-` alone where
@@ -502,12 +503,12 @@ export interface PhaseOpRuntime {
    * handoff record, Dispatch does not answer, or, while the issue stands in implementing, the
    * implementer's record names no head, the commit its workspace stands on is not pushed, or its
    * record's head is not that pushed commit. */
-  readonly handoffReport: (phase: LegionPhase, role: LegionStepRole) => Promise<HandoffReport>;
-  /** The head of `legion/<issue>@origin` the `ready_for_update` signal reports
+  readonly handoffReport: (phase: LegionPhase, role: LegionStepRole, step: StepCopy) => Promise<HandoffReport>;
+  /** The head of the step's branch at origin the `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. A
    * throw leaves the head out of the signal, which is still sent, and the throw's message goes
    * to the agent in the answer's `note`. */
-  readonly branchHead: () => Promise<string>;
+  readonly branchHead: (step: StepCopy) => Promise<string>;
   /** How `handoff_complete` waits out a daemon restart (`retryWhileDaemonRestarts`): the host's
    * sentence to the agent, and a test's clock. */
   readonly restart?: DaemonRestartRetry;
@@ -539,6 +540,10 @@ async function recordFrom(daemon: LegionDaemonClient, issue: string): Promise<Le
   const record = await daemon.record(issue);
   if (record === undefined) throw new Error(`The daemon has no record for ${issue}`);
   return record;
+}
+
+function claimStep(runtime: PhaseOpRuntime, record: LegionIssue): StepCopy {
+  return stepCopy(runtime.env ?? { LEGION_ISSUE: runtime.claim.issue }, record, runtime.claim.claimToken);
 }
 
 const ROOT_COMPLETION_REFUSAL =
@@ -741,7 +746,8 @@ export async function executePhaseOp(
       let head = "";
       let failure: string | undefined;
       try {
-        head = await runtime.branchHead();
+        const record = await recordFrom(daemon, claim.issue);
+        head = await runtime.branchHead(claimStep(runtime, record));
       } catch (error) {
         failure = error instanceof Error ? error.message : String(error);
       }
@@ -989,9 +995,9 @@ async function completeHandoff(
       ...rating,
     });
   }
-  // The record and the commit are found before the grant is minted. The phase is the issue
-  // record's, the role the claim's.
-  const report = await runtime.handoffReport(record.phase, claim.role);
+  // Find the report of the delivered step before minting a grant.
+  const step = claimStep(runtime, record);
+  const report = await runtime.handoffReport(step.phase, claim.role, step);
   return daemon.handoffComplete({
     grantId: await mintClaimGrant(daemon, claim),
     summary: args.summary,

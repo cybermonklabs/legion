@@ -74,7 +74,7 @@ func cwTransition(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, 
 		if err != nil || issue == nil {
 			return fmt.Errorf("read %s: %v", key, err)
 		}
-		pr, err := engine.store.PullRequest(ctx, tx, key)
+		pr, err := engine.store.MergePullRequest(ctx, tx, key)
 		if err != nil {
 			return err
 		}
@@ -524,7 +524,7 @@ func TestFactsDuringTheWaitStartNothing(t *testing.T) {
 			got.Phase, got.ChildrenWait)
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		pr, err := record.NewStore().PullRequest(t.Context(), tx, cwParent)
+		pr, err := record.NewStore().MergePullRequest(t.Context(), tx, cwParent)
 		if err != nil || pr == nil {
 			return fmt.Errorf("read the pull request of %s: %v", cwParent, err)
 		}

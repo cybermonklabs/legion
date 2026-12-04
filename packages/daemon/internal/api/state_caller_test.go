@@ -1393,6 +1393,9 @@ func servedShape(want map[string]any, contract int) {
 	}
 	for _, issue := range want["issues"].(map[string]any) {
 		issue := issue.(map[string]any)
+		if contract < entryNumber(tasksContract) {
+			delete(issue, "tasks")
+		}
 		if pull, carries := issue["pullRequest"].(map[string]any); carries {
 			if contract < fixAttemptsContract {
 				pull["fixAttempts"] = float64(0)

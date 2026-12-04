@@ -344,6 +344,10 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	store := projectionStore{
 		issues:      []record.Issue{tree, issue, waitingIssue, stepIssue},
 		assignments: map[string][]record.Assignment{root: {drawn}},
+		planTasks: []record.PlanTask{
+			{Issue: issue.Key, Task: "a", State: record.TaskRunning, Place: issue.Running[0].Place},
+		},
+		taskActs: map[string]map[string]record.RunningStep{issue.Key: {"a": issue.Running[0]}},
 	}
 	state, err := Project(context.Background(), Inputs{
 		Store: store, Project: "LEGION",
@@ -461,6 +465,10 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			"memoryGroup":    drawn.Variant,
 			"memoryDrawMode": drawn.Mode,
 			"memoryDrawnAt":  drawn.DrawnAt,
+			"tasks": []api.TaskView{{
+				ID: "a", State: "running", Needs: []string{}, Kind: "step", Phase: "step",
+				Branch: "legion/" + issue.Key, Position: 2, Role: "checker", Agent: "checker",
+			}},
 			"assignments": []map[string]any{{
 				"experiment": drawn.Experiment, "variant": drawn.Variant,
 				"mode": drawn.Mode, "drawnAt": drawn.DrawnAt, "plan": drawn.Plan,

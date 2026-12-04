@@ -2912,6 +2912,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         claim: () => claim?.capability(),
         // The pane's own environment and PATH's jj, and the Dispatch this session's envoy.json
         // names, which the pane's `dispatch handoff-write` wrote the record to.
+        env: process.env,
         handoffReport: paneHandoffReport(
           configFile,
           process.env,
@@ -2919,7 +2920,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           identity.id,
           CLAUDE_ENVOY_USER_AGENT,
         ),
-        branchHead: () => findPushedBranchHead({ env: process.env }),
+        branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
       }
       // The request's signal aborts on the client's notifications/cancelled, which ends a wait
       // for a restarting daemon.

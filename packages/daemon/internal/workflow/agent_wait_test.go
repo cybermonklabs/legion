@@ -128,7 +128,7 @@ func assertNothingStarted(t *testing.T, pool *pgxpool.Pool, key, task string, pl
 func ownersMoveBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task, reason string) {
 	t.Helper()
 	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		pr, err := engine.store.PullRequest(ctx, tx, key)
+		pr, err := engine.scopePullRequest(ctx, tx, s)
 		if err != nil {
 			return err
 		}

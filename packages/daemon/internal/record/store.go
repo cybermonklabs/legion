@@ -1081,6 +1081,41 @@ func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (ste
 	return RunningStep{}, false, nil
 }
 
+func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (map[string]map[string]RunningStep, error) {
+	rows, err := tx.Query(ctx, `select i.key, `+pods.ActsColumn("i.key", "i.generation")+`
+		from issues i where i.project = $1 and exists (
+			select 1 from plan_tasks t where t.issue = i.key and t.generation = i.generation and t.running_kind <> ''
+		)`, project)
+	if err != nil {
+		return nil, fmt.Errorf("list the task acts of %s: %w", project, err)
+	}
+	defer rows.Close()
+	acts := make(map[string]map[string]RunningStep)
+	for rows.Next() {
+		var key string
+		var raw []byte
+		if err := rows.Scan(&key, &raw); err != nil {
+			return nil, fmt.Errorf("read the task acts of %s: %w", project, err)
+		}
+		steps, _, err := pods.DecodeRunning(raw)
+		if err != nil {
+			return nil, fmt.Errorf("decode the task acts of %s: %w", key, err)
+		}
+		if len(steps) == 0 {
+			continue
+		}
+		byTask := make(map[string]RunningStep, len(steps))
+		for _, row := range steps {
+			byTask[row.Task] = stepOfRow(row)
+		}
+		acts[key] = byTask
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list the task acts of %s: %w", project, err)
+	}
+	return acts, nil
+}
+
 // WorkingRoles is the role of each step that works issue at p: each running step there, held or
 // not (Issue.RolesAt), and, where issue is held at p for its stopped task, the step the stop
 // ended (Store.StoppedStep, read in tx on s; the architect at accepting among them). A stopped
@@ -1483,21 +1518,8 @@ const pullRequestPlan = `(select coalesce(json_agg(json_build_object('task', t.t
 	'place', json_build_object('kind', t.running_kind, 'position', t.position)) order by t.task), '[]')
 	from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation where t.issue = pull_requests.issue)`
 
-// PullRequest, PullRequestByBranch and PullRequestByNumber each read one pull request whole, with
-// what it remembers of its settled heads (loadSettledHeads), so each record they answer is one a
-// write may keep (PutPullRequest). PullRequest reads the issue's own pull request, its row on the
-// issue's branch (claim.IssueBranch), which is the one pull request of an issue of one task.
-func (s *Postgres) PullRequest(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
-	pr, err := onePullRequest(ctx, tx, pullRequestByIssue, issue, claim.IssueBranch(issue))
-	if err != nil {
-		return nil, fmt.Errorf("read pull request for %s: %w", issue, err)
-	}
-	return pr, nil
-}
-
-// pullRequestByIssue is the query of the reads of one pull request of an issue by its branch, the
-// table's key: PullRequest and PullRequestOnBranch read it whole, PullRequestRow and
-// PullRequestRowOnBranch its row alone, PullRequest and PullRequestRow on the issue's own branch.
+// pullRequestByIssue reads one pull request of an issue by its branch, the table's key.
+// PullRequestOnBranch reads it whole and PullRequestRowOnBranch reads its row alone.
 const pullRequestByIssue = "select " + pullRequestColumns + " from pull_requests where issue = $1 and branch = $2"
 
 // PullRequestOnBranch reads the pull request of issue on branch whole, the row a write of that
@@ -1658,21 +1680,13 @@ func (s *Postgres) PullRequestByNumber(ctx context.Context, tx pgx.Tx, repo stri
 	return pr, nil
 }
 
-// PullRequestRow, MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch,
-// PullRequestRowByBranch and PullRequestRowByNumber read the pull requests PullRequest,
-// MergePullRequest, TaskPullRequests, PullRequestOnBranch, PullRequestByBranch and
+// MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch, PullRequestRowByBranch and
+// PullRequestRowByNumber read the pull requests MergePullRequest, TaskPullRequests,
+// PullRequestOnBranch, PullRequestByBranch and
 // PullRequestByNumber read, by the same query, each as its row alone: with none of what it
 // remembers of its settled heads, and marked with the read that made it (PullRequest.readBy), so
 // PutPullRequest refuses it. They are a reader's that never writes the record back and reads
 // neither its SettledHeads nor its head run's Settled, which the whole read would load for nothing.
-func (s *Postgres) PullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
-	pr, err := queryPullRequestRow(ctx, tx, "PullRequestRow", pullRequestByIssue, issue, claim.IssueBranch(issue))
-	if err != nil {
-		return nil, fmt.Errorf("read the pull request of %s: %w", issue, err)
-	}
-	return pr, nil
-}
-
 func (s *Postgres) MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
 	pr, err := pullRequestWhere(ctx, tx, issue, "MergePullRequestRow", func(pr PullRequest) bool { return pr.merges })
 	if err != nil {
@@ -1825,6 +1839,46 @@ func (s *Postgres) PullRequestsOf(ctx context.Context, tx pgx.Tx, issues []strin
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	return requests, nil
+}
+
+// ProjectedPullRequests distinguishes the issue's merge from each task's own pull request.
+type ProjectedPullRequests struct {
+	Merge *PullRequest
+	Tasks map[string]*PullRequest
+}
+
+func (s *Postgres) ProjectionPullRequests(ctx context.Context, tx pgx.Tx, issues []string) (map[string]ProjectedPullRequests, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, "select "+pullRequestColumns+" from pull_requests where issue = any($1) order by issue, branch", issues)
+	if err != nil {
+		return nil, fmt.Errorf("list the pull requests for the projection: %w", err)
+	}
+	defer rows.Close()
+	requests := make(map[string]ProjectedPullRequests)
+	for rows.Next() {
+		pr, err := scanPullRequest(rows)
+		if err != nil {
+			return nil, fmt.Errorf("read a pull request for the projection: %w", err)
+		}
+		pr.readBy = "ProjectionPullRequests"
+		set := requests[pr.Issue]
+		if pr.merges && set.Merge == nil {
+			set.Merge = pr
+		}
+		if pr.Task != "" {
+			if set.Tasks == nil {
+				set.Tasks = make(map[string]*PullRequest)
+			}
+			set.Tasks[pr.Task] = pr
+		}
+		requests[pr.Issue] = set
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list the pull requests for the projection: %w", err)
 	}
 	return requests, nil
 }

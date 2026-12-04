@@ -280,7 +280,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 		return false, err
 	}
 	last, _ := record.StepRowOf(rows, claim.Role(w.Steps[len(steps)-1].Role), w.Task, len(steps))
-	pr, err := e.store.PullRequestRow(ctx, tx, parent.Key)
+	pr, err := e.store.MergePullRequestRow(ctx, tx, parent.Key)
 	if err != nil {
 		return false, err
 	}

@@ -307,6 +307,11 @@ func StoppedColumn(key, generation string) string {
 	return stepsColumn(key, generation, `t.state = 'stopped'`, `t.task`)
 }
 
+// ActsColumn reads every act of a plan, including waits and stopped steps.
+func ActsColumn(key, generation string) string {
+	return stepsColumn(key, generation, `true`, `t.task`)
+}
+
 // AgentWaitersColumn is RunningColumn's read of the tasks of the run in the state running whose
 // step waits for its agent (plan_tasks.step_wait is agent) instead, the step that has waited
 // longest first: by the moment its wait began (plan_tasks.step_wait_since), then by task id

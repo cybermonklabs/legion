@@ -1999,6 +1999,46 @@ const stateAt = (phase: LegionPhase) => ({
   },
 });
 
+test("a reviewer of a task that stands behind the issue's phase reports its own step", async () => {
+  const fixture = daemonFixture("task-dirs.json") as {
+    cases: { name: string; workspace: string; branch: string; dir?: string }[];
+  };
+  const row = fixture.cases.find((row) => row.name === "a slug's first give");
+  if (row?.dir === undefined) throw new Error("the task-dirs fixture has no directory for a first give");
+  const branch = row.branch.replace("WIDGETS-42", "LEGION-208");
+  const workspace = row.dir.replace("widgets-42", "legion-208");
+  const { calls, daemon } = recordingDaemon({
+    state: {
+      issues: {
+        "LEGION-208": {
+          phase: "implementing",
+          tasks: [{ agent: "reviewer", state: "running", phase: "reviewing", branch }],
+        },
+      },
+    },
+  });
+  const env = {
+    LEGION_ISSUE: "LEGION-208",
+    LEGION_WORKSPACE: row.workspace.replace("widgets-42", "legion-208"),
+  };
+  const reports: unknown[] = [];
+  const tool = createLegionTool({
+    pi, daemon, env, controllerGrant: noControllerGrant, onUpdateAnswered: () => undefined,
+    handoffReport: async (phase, role, step) => {
+      reports.push({ phase, role, step });
+      return { commit: TIP };
+    },
+    branchHead: noBranchHead, dispatch: noDispatch, session: () => claimSession("reviewer"),
+  });
+  const result = await tool.execute("", { op: "handoff_complete", summary: "Reviewed." }, undefined, undefined, context());
+  expect(result).not.toHaveProperty("isError", true);
+  expect(reports).toEqual([{
+    phase: "reviewing", role: "reviewer",
+    step: { phase: "reviewing", workspace, bookmark: branch },
+  }]);
+  expect(calls.at(-1)).toMatchObject(["handoffComplete", { commit: TIP }]);
+});
+
 /** A look id as the daemon makes one (`rand.Text()`): 26 base32 characters, which only the task
  * of its look gives the checking role. */
 const LOOK_ID = "AW4FVNJMOMMYLHJQ7XVPHX5RIA";

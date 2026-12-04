@@ -18,6 +18,9 @@
 
 - The Legion modules here read no host type, so each harness stays a thin adapter over them.
 
+- Both plugin hosts use `stepCopy` in `src/handoff-record.ts` to choose the working copy for a delivered claim.
+  Keep its path rules in sync with `workspace.TaskDir`; `task-dirs.json` records that Go function's answers.
+
 - Resolve the interface with `envoyPluginInterface()` at each use, and never cache it at module scope: each plugin bundles its own copy of this module.
 
 - Store only process-wide state on the interface, never a function bound to one extension instance:

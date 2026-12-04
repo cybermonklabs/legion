@@ -217,6 +217,16 @@ const schemas: Record<string, z.ZodType> = {
   // One issue's record (`GET /legion/v1/issues/{key}/record`), which answers the very value the
   // state holds under `issues.<key>`: the issue schema the state response already carries.
   "issue-record.json": LegionIssueRecordResponse,
+  "issue-task-record.json": LegionIssueRecordResponse,
+  "task-dirs.json": z.object({
+    cases: z.array(z.object({
+      name: z.string(),
+      workspace: z.string(),
+      branch: z.string(),
+      dir: z.string().optional(),
+      refused: z.boolean().optional(),
+    })),
+  }),
   // The typed health body (`api.Health`, `GET /healthz`): that the daemon is serving, and the
   // project it serves, which the controller's boot check reads.
   "health.json": LegionHealthResponse,
@@ -539,6 +549,15 @@ test("every Go-written fixture parses to a value equal to the file", () => {
     expect(dropped, `${name}: the Go field ${dropped} has no line in its schema`).toBeUndefined();
     expect(parsed?.data, `${name} parses to a value the file does not equal`).toEqual(file);
   }
+});
+
+test("the state parser preserves served tasks", () => {
+  const state = fixtureBody("state.json");
+  const issues = state.issues as Record<string, Record<string, unknown>>;
+  const issue = issues["LEGION-208"];
+  if (issue === undefined) throw new Error("state fixture has no LEGION-208");
+  issue.tasks = [{ id: "a", state: "running", needs: [], counts: { pass: 3, rounds: 2 } }];
+  expect(droppedFromState(state)).toBeUndefined();
 });
 
 // The populated state golden holds LEGION-220 with a start of `checker` that waits for its pod,
@@ -3821,6 +3840,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         repoChangeReason: _repoChangeReason,
         claimLeft: _claimLeft,
         startWaitsForPod: _startWaitsForPod,
+        tasks: _tasks,
         ...kept
       } = issue;
       const narrowed: Record<string, unknown> = { ...kept };
