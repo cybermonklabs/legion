@@ -936,7 +936,11 @@ func foldTitles(p *pullRead, items []ghItem) []TextAt {
 }
 
 // foldQueue is p's merge queue stays: each AddedToMergeQueueEvent opens one, which the next
-// RemovedFromMergeQueueEvent closes with its reason, or its merge with the reason "merged".
+// RemovedFromMergeQueueEvent closes with its reason, or its merge with the reason "merged". GitHub
+// cannot add a queued pull request to the queue, so an AddedToMergeQueueEvent while a stay is open
+// says that p left the queue at a time its timeline does not give: the open stay closes at this
+// event with no reason, p's queue stays are unread from its entry to this event, and a new stay
+// opens at this event.
 func (r *recorder) foldQueue(p *pullRead, items []ghItem) []QueueStay {
 	var stays []QueueStay
 	queued := false
@@ -945,8 +949,12 @@ func (r *recorder) foldQueue(p *pullRead, items []ghItem) []QueueStay {
 		switch it.Typename {
 		case "AddedToMergeQueueEvent":
 			if queued {
-				r.note("#%d: its timeline adds it to the merge queue at %s while it is queued; the stay goes on", p.Number, stamp(at))
-				continue
+				open := &stays[len(stays)-1]
+				open.Left = &at
+				fact := pullFact(UnreadQueue, p.Number)
+				r.addUnread(Unread{Fact: fact, Pull: p.Number, Kind: UnreadQueue, From: open.Entered, To: at})
+				r.note("%s: unread from %s to %s: its timeline adds it to the merge queue again then, with no removal since it entered; GitHub cannot add a queued pull request to the queue, so it left the queue at a time its timeline does not give, and its stay ends at the new entry with no reason",
+					fact, stamp(open.Entered), stamp(at))
 			}
 			stays, queued = append(stays, QueueStay{Entered: at}), true
 		case "RemovedFromMergeQueueEvent":

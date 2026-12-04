@@ -251,7 +251,7 @@ func (r Report) String() string {
 		baseFrom := " (base from " + m.BaseFrom + ")"
 		line("- #%d (%s) merged at %s onto %s%s and %s; it adds a conflict in %s to #%d at %s (%s), ready from %s; the window's verdict on #%d then: %s%s",
 			m.Merged, m.MergedRank, stamp(m.At), short(m.Base), baseFrom, entry, strings.Join(m.Files, ", "), m.Broken, short(m.BrokenHead), m.BrokenRank,
-			stamp(m.ReadySince), m.Merged, m.VerdictText(), undecided)
+			stamp(m.ReadySince), m.Merged, m.VerdictText(r.From), undecided)
 	}
 	return b.String()
 }

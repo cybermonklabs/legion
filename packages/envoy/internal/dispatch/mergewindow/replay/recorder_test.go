@@ -1564,6 +1564,44 @@ func TestRecorderClosesAPullRequestFromClosedAtWithoutClosedEvent(t *testing.T) 
 	}
 }
 
+// GitHub cannot add a queued pull request to the merge queue, so where a timeline adds one again
+// with no removal between (cybermonklabs/legion#4601 on 2026-11-25), it left the queue at a time
+// the timeline does not give: the recorder ends the stay at the second entry with no reason,
+// opens a stay there that the merge ends, and records the pull request's queue stays as unread
+// from the first entry to the second.
+func TestRecorderEndsAQueueStayUnreadAtAnEntryWithNoRemovalBefore(t *testing.T) {
+	t.Parallel()
+	min := func(n int) time.Duration { return time.Duration(n) * time.Minute }
+	f := recorderFixture(t)
+	f.graphQL["RecorderTimeline|1|t1"] = map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"timelineItems": page("",
+		item("RemovedFromStackEvent", min(20), map[string]any{"stackId": "S_7", "stackNumber": 7}),
+		item("AddedToMergeQueueEvent", min(30), nil),
+		item("AddedToMergeQueueEvent", min(35), nil),
+		item("MergedEvent", min(40), map[string]any{"commit": map[string]any{"oid": m1}}),
+		item("ClosedEvent", min(40)+time.Second, nil))}}}
+	rec, _, err := recordFixture(f, RecordOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	same(t, "#1's Queue", rec.Pulls[0].Queue, []QueueStay{
+		{Entered: at(min(30)), Left: atPtr(min(35)), Reason: ""},
+		{Entered: at(min(35)), Left: atPtr(min(40)), Reason: "merged"},
+	})
+	var unread []Unread
+	for _, u := range rec.Unread {
+		if u.Kind == UnreadQueue {
+			unread = append(unread, u)
+		}
+	}
+	same(t, "the Unread of the merge queue", unread, []Unread{
+		{Fact: "the merge queue stays of #1", Pull: 1, Kind: UnreadQueue, From: at(min(30)), To: at(min(35))},
+	})
+	note := "the merge queue stays of #1: unread from " + ts(min(30)) + " to " + ts(min(35)) + ": its timeline adds it to the merge queue again then"
+	if !slices.ContainsFunc(rec.Notes, func(n string) bool { return strings.Contains(n, note) }) {
+		t.Errorf("the notes say nothing of %q:\n%s", note, strings.Join(rec.Notes, "\n"))
+	}
+}
+
 // Where a pull request's commits no longer list a head commit (for instance after a later force
 // push), the recorder reads the commit alone by oid and bounds its push by the same first
 // pull_request or pull_request_target check suite rule. A failed oid read, a missing object, or

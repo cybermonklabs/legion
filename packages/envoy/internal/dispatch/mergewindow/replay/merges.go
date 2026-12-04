@@ -49,9 +49,14 @@ type BrokenMerge struct {
 
 // VerdictText is the window's verdict on Merged when it entered, in words: Held with its holders,
 // Not judged with its unread facts, another kind by its name (kindName), or no verdict posted.
-func (b BrokenMerge) VerdictText() string {
+// Where none was posted and Merged's queue entry came before from, the record's From, it says so:
+// the replay begins at From, so it posted no verdict then.
+func (b BrokenMerge) VerdictText(from time.Time) string {
 	v := b.Verdict
 	if v == nil {
+		if b.Queued && b.Entered.Before(from) {
+			return "its queue entry came before the window began, so the replay posted no verdict then"
+		}
 		return "no verdict posted"
 	}
 	switch v.Kind {
