@@ -273,6 +273,7 @@
         "micromark-util-html-tag-name": "^2.0.1",
         "micromark-util-symbol": "^2.0.1",
         "micromark-util-types": "^2.0.2",
+        "parse5": "^7.3.0",
         "proof-sdk-upstream": "file:./proof-sdk-dc6a852b2ab45463dc9d3d17762235450c8ff0d6.tgz",
         "prosemirror-model": "^1.25.11",
         "remark-frontmatter": "^5.0.0",

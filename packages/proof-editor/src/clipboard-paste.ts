@@ -25,6 +25,12 @@ import {
 import { Transform } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import {
+  type DefaultTreeAdapterTypes,
+  defaultTreeAdapter,
+  html as parse5Html,
+  parseFragment,
+} from "parse5";
 
 /**
  * What a paste into the editor means, beyond what `@milkdown/plugin-clipboard` does: a paste keeps
@@ -222,34 +228,155 @@ function fitCells(cells: __Area, rect: TableRect): __Area {
   };
 }
 
+type HtmlElement = DefaultTreeAdapterTypes.Element;
+type HtmlParent = DefaultTreeAdapterTypes.ParentNode;
+
+/** The element clipboard HTML is parsed into the content of: a `<template>`, as a browser parses
+ *  markup set on one, so rows and cells stand wherever they are written and a page's `<html>`,
+ *  `<head>` and `<body>` tags leave their content in place. parse5 only reads it. It parses with
+ *  scripting disabled, as Chromium parses a template's markup: a `<noscript>` holds elements, not
+ *  text. */
+const TEMPLATE_CONTEXT = defaultTreeAdapter.createElement("template", parse5Html.NS.HTML, []);
+
+// Sets, not records: a tag or attribute name is whatever the clipboard spells, `constructor` too.
+const CELL_TAGS: ReadonlySet<string> = new Set(["td", "th"]);
+
+/** What a copy of cells holds beside them: their tables, and the style, script and head elements
+ *  a spreadsheet or a page puts there. Any of these inside a cell is that cell's own content. */
+const BESIDE_CELLS: ReadonlySet<string> = new Set([
+  "table",
+  "style",
+  "script",
+  "meta",
+  "link",
+  "title",
+]);
+
+/** Elements of a copied cell that would run, frame or embed something; a cell is rebuilt without
+ *  them. The editor's parser reads nothing of `script`, `style` and `object` (prosemirror-model's
+ *  ignored tags) and `embed` holds nothing, so only an `<iframe>`'s fallback text, which a browser
+ *  never shows, is left out of what the cell reads. */
+const UNREAD_ELEMENTS: ReadonlySet<string> = new Set([
+  "script",
+  "style",
+  "iframe",
+  "object",
+  "embed",
+]);
+
+/** Attributes whose value is a URL that a browser follows. */
+const URL_ATTRIBUTES: ReadonlySet<string> = new Set([
+  "href",
+  "src",
+  "action",
+  "formaction",
+  "data",
+]);
+
+function childElements(node: HtmlParent): HtmlElement[] {
+  return node.childNodes.filter(defaultTreeAdapter.isElementNode);
+}
+
+function isCell(element: HtmlElement): boolean {
+  return CELL_TAGS.has(element.tagName);
+}
+
+// Each row that holds a cell, in document order. A table nested in a copied cell is that cell's
+// content, not rows of the grid, so no cell is searched.
+function cellRows(node: HtmlParent, rows: HtmlElement[]): HtmlElement[] {
+  for (const child of childElements(node)) {
+    if (isCell(child)) continue;
+    if (child.tagName === "tr" && childElements(child).some(isCell)) rows.push(child);
+    cellRows(child, rows);
+  }
+  return rows;
+}
+
+// Whether the HTML holds text or an image outside its cells and what stands beside them.
+// `inCell` is whether `node` is a cell or inside one.
+function holdsMoreThanCells(node: HtmlParent, inCell: boolean): boolean {
+  return node.childNodes.some((child) => {
+    if (defaultTreeAdapter.isTextNode(child)) return /\S/.test(child.value);
+    if (!defaultTreeAdapter.isElementNode(child)) return false;
+    if (!inCell && BESIDE_CELLS.has(child.tagName)) return false;
+    return child.tagName === "img" || holdsMoreThanCells(child, inCell || isCell(child));
+  });
+}
+
+/** Whether following `value` runs script. `URL` parses it as a browser parses a link, dropping the
+ *  same control characters and spaces; a relative URL, which it refuses, runs nothing. */
+function isScriptUrl(value: string): boolean {
+  try {
+    const { protocol } = new URL(value);
+    return protocol === "javascript:" || protocol === "vbscript:";
+  } catch {
+    return false;
+  }
+}
+
+/** `source` as an element of `inert`, without its event handlers and script URLs; null when the
+ *  DOM refuses its name, which the HTML parser takes as it is written. */
+function inertElement(inert: Document, source: HtmlElement): Element | null {
+  let element: Element;
+  try {
+    element =
+      source.namespaceURI === parse5Html.NS.HTML
+        ? inert.createElement(source.tagName)
+        : inert.createElementNS(source.namespaceURI, source.tagName);
+  } catch {
+    return null;
+  }
+  for (const { name, namespace, prefix, value } of source.attrs) {
+    if (/^on/i.test(name) || (URL_ATTRIBUTES.has(name) && isScriptUrl(value))) continue;
+    try {
+      if (namespace) element.setAttributeNS(namespace, prefix ? `${prefix}:${name}` : name, value);
+      else element.setAttribute(name, value);
+    } catch {
+      // An attribute name the DOM refuses names nothing the editor's parser reads.
+    }
+  }
+  return element;
+}
+
+/** Rebuilds the children of `source` under `target`, in `target`'s document. An element the DOM
+ *  refuses to create leaves its children in its place, as the editor's parser reads an element it
+ *  has no rule for. */
+function appendInert(target: Element, source: HtmlParent): void {
+  const inert = target.ownerDocument;
+  for (const child of source.childNodes) {
+    if (defaultTreeAdapter.isTextNode(child)) {
+      target.append(inert.createTextNode(child.value));
+    } else if (defaultTreeAdapter.isElementNode(child) && !UNREAD_ELEMENTS.has(child.tagName)) {
+      const element = inertElement(inert, child);
+      appendInert(element ?? target, child);
+      if (element) target.append(element);
+    }
+  }
+}
+
+// The cells of clipboard HTML that is only a copy of cells, or null. parse5 parses the HTML in
+// JavaScript, building no DOM, running nothing and loading nothing; only the copied cells are
+// rebuilt as DOM for the editor's parser, in a document of their own, which has no window, so
+// nothing in it runs or loads either.
 function htmlTableCells(html: string, schema: Schema): __Area | null {
   if (html.length === 0) return null;
-  const template = document.createElement("template");
-  template.innerHTML = html;
-  // A table nested in a copied cell is that cell's content, not rows of the grid.
-  const inCell = (element: Element) => element.parentElement?.closest("td, th") != null;
-  const rows = [...template.content.querySelectorAll("tr")].filter(
-    (tr) => !inCell(tr) && tr.querySelector(":scope > td, :scope > th") !== null
-  );
-  if (rows.length === 0) return null;
-  for (const element of template.content.querySelectorAll(
-    "table, style, script, meta, link, title"
-  ))
-    if (!inCell(element)) element.remove();
-  if (
-    (template.content.textContent ?? "").trim() !== "" ||
-    template.content.querySelector("img") !== null
-  )
-    return null;
+  const fragment = parseFragment(TEMPLATE_CONTEXT, html, { scriptingEnabled: false });
+  const rows = cellRows(fragment, []);
+  if (rows.length === 0 || holdsMoreThanCells(fragment, false)) return null;
   const { cell, row } = tableNodeTypes(schema);
   const parser = DOMParser.fromSchema(schema);
+  const inert = document.implementation.createHTMLDocument("");
   return gridCells(
     rows.map((tr) =>
       row.create(
         null,
-        [...tr.children]
-          .filter((child) => child.matches("td, th"))
-          .map((td) => fitCell(cell, inlineSlice(parser.parseSlice(td).content, schema)))
+        childElements(tr)
+          .filter(isCell)
+          .map((td) => {
+            const dom = inert.createElement(td.tagName);
+            appendInert(dom, td);
+            return fitCell(cell, inlineSlice(parser.parseSlice(dom).content, schema));
+          })
       )
     )
   );
