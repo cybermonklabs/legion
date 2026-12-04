@@ -1743,8 +1743,15 @@ func (b *builder) ignore(kind eventKind, reason string, states ...ClaimState) {
 // connection — when nothing else will come: the retry is bounded by the sweep's interval and by
 // the prompt budget, never made on the spot. In a working claim it asks whether the turn is over
 // where a mark arms the question (askTurnOver): the turn an earlier daemon saw start, when the
-// last ask went unanswered, and a turn recorded from the agent's word (recordAgentTurn), at every
-// sweep until the agent says it is not streaming or the turn's own start is read.
+// last ask went unanswered, a turn recorded from the agent's word (recordAgentTurn), and a held
+// prompt (holdsPrompt), at every sweep until the agent says it is not streaming or the turn's own
+// start is read.
+//
+// A ready or idle claim that holds a prompt with no wait for its turn armed — the wait ran out and
+// the agent did not say whether it is in a prompt (noTurn, askOverHeld) — is asked the wait's own
+// question again here (askOverHeld), since nothing else would ask it. While the wait is armed the
+// sweep asks nothing, so it never cuts the wait short. A claim under a compaction is working, and
+// askTurnOver asks nothing of its hold (compactEnded arms the wait).
 func observe(m *Machine, ctx context.Context, ev Event) error {
 	return m.judge(ctx, ev.(RuntimeObservation).Observation, func(ctx context.Context) error {
 		if err := m.ensureEnrolled(ctx); err != nil {
@@ -1752,6 +1759,9 @@ func observe(m *Machine, ctx context.Context, ev Event) error {
 		}
 		if m.claim.State == StateWorking {
 			return m.askTurnOver(ctx, ev)
+		}
+		if _, armed := m.timers[TimerTurn]; m.holdsPrompt() && !armed {
+			return m.askOverHeld(ctx)
 		}
 		return m.sendPending(ctx)
 	}, TimerProbe, m.deps.Timeouts.Probe)
@@ -1811,32 +1821,41 @@ func reconnectedMidTurn(m *Machine, ctx context.Context, ev Event) error {
 const unansweredAsksWarn = 3
 
 // askTurnOver asks the agent of a working claim whether its turn is still running, and ends it
-// when the agent says it is not, where one of two marks arms the question: a restored claim's
-// (askFirst), whose turn an earlier daemon saw start, and busyTurn, whose turn the agent said it
-// was in — by a busy answer, or when asked before a phase task's adoption — and whose start no
-// frame has shown (recordAgentTurn). An ask the agent does not answer says nothing about the turn:
-// the claim stays working, the question stays armed, and the next sweep asks again. Taken as "not
-// streaming", it would end a turn still running and set the claim idle, and the sweep would then
-// send the task into the busy agent every interval.
+// when the agent says it is not, where one of three marks arms the question: a restored claim's
+// (askFirst), whose turn an earlier daemon saw start; busyTurn, whose turn the agent said it was
+// in — by a busy answer, or when asked before a phase task's adoption — and whose start no frame
+// has shown (recordAgentTurn); and a held prompt (holdsPrompt) while no compaction runs, whose
+// turn may never come: the agent's own run it was parked behind may end with no frame this daemon
+// reads, and a run the agent is in no longer holds nothing up. An ask the agent does not answer
+// says nothing about the turn: the claim stays working, the question stays armed, and the next
+// sweep asks again. Taken as "not streaming", it would end a turn still running and set the claim
+// idle, and the sweep would then send the task into the busy agent every interval.
 //
 // An agent that says it is streaming answers askFirst's question for good: the agent is still in
 // the turn an earlier daemon saw start, and that turn's own end ends it (turnEnded). It does not
-// answer busyTurn's: the record stands on the agent's word alone, and the turn may send no frame
-// this daemon reads, so the question stays armed and the next sweep asks again, until the turn's
-// own start disarms it (turnStartedWhileBusy) or the agent says it is in no prompt. At the pin a
-// session counts as streaming from a prompt's admission through its turn, pre-turn work such as a
-// memory recall included, so the ask does not end a turn still being prepared. So a claim recorded
-// working from the agent's word is bounded by one sweep after its agent stops streaming, by the
-// stall backstop from the step the record wrote, and by a death.
+// answer busyTurn's or the hold's: the record stands on the agent's word alone, and the turn may
+// send no frame this daemon reads, so the question stays armed and the next sweep asks again,
+// until the turn's own start disarms it (turnStartedWhileBusy) or the agent says it is in no
+// prompt. At the pin a session counts as streaming from a prompt's admission through its turn,
+// pre-turn work such as a memory recall included, so the ask does not end a turn still being
+// prepared. So a claim recorded working from the agent's word is bounded by one sweep after its
+// agent stops streaming, by the stall backstop from the step the record wrote, and by a death.
 //
 // A turn that is over is ended through turnEnded, which clears askFirst and busyTurn with the
-// turn. The agent is in no prompt, so no prompt of the task it acknowledged has a result still to
-// come (Machine.outstanding): the wait for them ends with the turn, so a prompt lost on the way
-// cannot hold the task, which the end sends again (afterTurn). The end is counted as every end is
+// turn. Where a prompt of the task is held, the agent in no prompt ends the hold and nothing else
+// (releaseHold): the held entries go with the hold-end line holdEndNoPrompt, every acknowledged
+// entry stays with its confirmation and its credit, and a confirmation that rested on held prompts
+// alone goes back and is written. So the turn's end retires nothing while an acknowledged prompt
+// still waits on its result (settle, resultPending) and nothing as served where the confirmation
+// went back, and it sends the task where nothing holds it (afterTurn). With no prompt held, the
+// agent is in no prompt, so no prompt of the task it acknowledged has a result still to come
+// (Machine.outstanding): the wait for them ends with the turn, so a prompt lost on the way cannot
+// hold the task, which the end sends again (afterTurn). The end is counted as every end is
 // (TurnsEnded), so the daemon posts it to the issue's other claims, whose phase tasks may have
 // been held for this turn (its wakeIssue).
 func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
-	if !m.askFirst && !m.busyTurn {
+	held := m.holdsPrompt() && m.compacting == nil
+	if !m.askFirst && !m.busyTurn && !held {
 		return nil
 	}
 	conn, ok := m.deps.Conns.Conn(m.claim.Token)
@@ -1846,9 +1865,13 @@ func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 	}
 	unanswered := "supervise: the agent did not say whether the turn an earlier daemon saw start is over; the claim stays working and the next sweep asks again"
 	over := "supervise: the turn an earlier daemon saw start is over"
-	if m.busyTurn {
+	switch {
+	case m.busyTurn:
 		unanswered = "supervise: the agent did not say whether the turn it reported is over; the claim stays working and the next sweep asks again"
 		over = "supervise: the agent is in no prompt; the turn it reported is over"
+	case !m.askFirst:
+		unanswered = "supervise: the agent did not say whether it is in a prompt; the claim stays working, its prompt stays held and the next sweep asks again"
+		over = "supervise: the agent is in no prompt; its turn is over and the task's held prompt never started one"
 	}
 	streaming, answered := m.streaming(ctx, conn)
 	if !answered {
@@ -1864,7 +1887,7 @@ func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 	if streaming {
 		// Streaming answers askFirst's question for good: the agent is still in the turn an
 		// earlier daemon saw start, and its agent_end ends it (turnEnded). It leaves busyTurn's
-		// armed, as the doc above says.
+		// and the hold's armed, as the doc above says.
 		m.askFirst = false
 		return nil
 	}
@@ -1873,7 +1896,13 @@ func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 	} else {
 		m.log.Info(over)
 	}
-	m.forgetOutstanding()
+	if held {
+		if err := m.releaseHold(ctx); err != nil {
+			return err
+		}
+		return turnEnded(m, ctx, ev)
+	}
+	m.forgetOutstanding(holdEndNoPrompt)
 	return turnEnded(m, ctx, ev)
 }
 
@@ -1969,7 +1998,8 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 
 // refused is a send that did not reach a turn from its own goroutine: the agent refused the prompt
 // (runtime.ErrPromptRefused), the shim refused to adopt the working copy ahead of it
-// (runtime.ErrAdoptRefused), or the transport lost the send. Either way a turn that confirmed the
+// (runtime.ErrAdoptRefused), the transport lost the send, or the prompt was written and its wait
+// ran out with no answer, which holds it (below). Short of that last, a turn that confirmed the
 // send meanwhile was not this send's, and the delivery keeps its id — the shim drops a refused
 // delivery's record, and answers a lost one it did see without a second turn. The confirmation
 // goes with it unless another prompt of the task is still outstanding (Machine.outstanding): the
@@ -1990,7 +2020,8 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // is the runtime's sentinel, or is no answer at all (sendOutcome). Charged are the two answers the
 // far side gave about this very workspace: a refused prompt (OutcomePromptRefused) and a refused
 // adoption (OutcomeAdoptionRefused). Uncharged are the failures that are no answer at all
-// (OutcomeTransportLost) — no reply within the RPC timeout, a closed connection, a frame lost on
+// (OutcomeTransportLost) — no reply within the RPC timeout before the prompt was written, a closed
+// connection, a frame lost on
 // the way — and a failure to mint the role's App identity (OutcomeIdentityUnavailable), which
 // never leaves the daemon and is an outage of the GitHub App rather than a fault of this
 // workspace. Nothing is ever re-sent on the spot: every retry waits for the next sweep, hello,
@@ -2064,22 +2095,53 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // together (putClaimAndPending), under the same mark and the same carrying on. A confirmation it
 // keeps for an outstanding prompt keeps the handshake's as well: that prompt's turn is the task's.
 //
-// A send the compaction held whose prompt frame was written and whose answer did not come within
-// its wait is not taken for a loss (heldSend, keepHeldPrompt, runtime.ErrPromptUnanswered): the
-// write proves the frame went out, not that Oh My Pi received it, and where it did, the pinned Oh
-// My Pi parks a prompt that reaches it while a handoff runs and admits and acknowledges it only
-// once the handoff ends, so the send's wait can run out with the prompt still to start its turn.
-// Nothing is taken back, recorded or charged, and the prompt is kept as the task's held prompt.
-// Every other end of a held send takes the path below as any send's does, a wait that ran out
-// before the prompt was written among them — an adoption of the working copy, an identity mint, a
-// protocol negotiation (startSend) — since no prompt went out: the task is not sent, waits for the
-// next send, and no turn is taken for its own on the strength of a prompt that does not exist.
+// A send whose prompt frame was written and whose answer did not come within its wait
+// (runtime.ErrPromptUnanswered) is not taken for a loss, whatever held it: the write proves the
+// frame went out, not that Oh My Pi received it, and where it did, the pinned Oh My Pi parks a
+// client's prompt that reaches it while a run the agent started itself goes on, or while a
+// handoff runs, and admits it only once that run or the handoff ends, so the send's wait can run
+// out with the prompt still to start its turn. The prompt is kept as the task's held prompt, with
+// the held line (keepHeldPrompt), under its id. It is charged nothing and recorded as no failed
+// send (SendFailures, LastSendFailureAt and LastSendError stay), names no outcome
+// (sendOutcome, agentRefusalOutcome, chargePrompt and recordBusyTurn are not asked), and nothing
+// goes again at a hello that came while the send was out (helloDuringSend). Where no compaction
+// held the send (heldSend) and no prompt of the task is outstanding (awaitsResult), a turn that
+// confirmed the task while the send was out may have been the agent's own run's, so the
+// confirmation, the handshake's and the telling go back in memory first (takeBackUnproven): the
+// held prompt's own turn confirms the task again, tentatively (turnAnswers). That comes before
+// the held entry is added, so copyTurnNews finds no entry's news to credit. A send a compaction
+// held keeps the confirmation a turn took while it was out: that turn ran under the handoff, which
+// parks the prompt, so it was the task's. awaitsResult is read rather than sendUnproven, since
+// fenceOutcome has already forgotten the send.
+//
+// The entry is added before any write, so a write the store refuses finds the hold to end in the
+// rebuild (giveBackHeld). Then the delivery is written as below (writeTakeBack): an owed failure
+// is carried and the decision goes on, and a refused write ends the decision with the rebuild,
+// sending nothing. Where the write did not end the decision, the wait for the held prompt's turn
+// is armed if the agent is in no run (armHeldWait); in a run of the agent's own it waits for that
+// run's end (turnEnded).
+//
+// Every other end of a send takes the path below, a wait that ran out before the prompt was written
+// among them — an adoption of the working copy, an identity mint, a protocol negotiation
+// (startSend) — and a closed connection (stream.ErrClosed), since nothing says a prompt went out:
+// the task is not sent, waits for the next send, and no turn is taken for its own on the strength
+// of a prompt that does not exist.
 func refused(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(PromptRefused)
-	held := m.heldSend == r.DeliveryID && errors.Is(r.Err, runtime.ErrPromptUnanswered)
+	compactionHeld := m.heldSend == r.DeliveryID
 	m.heldSend = ""
-	if held {
-		m.keepHeldPrompt(r)
+	if errors.Is(r.Err, runtime.ErrPromptUnanswered) {
+		m.helloDuringSend = false
+		p := m.claim.Pending
+		cleared, withClaim := false, false
+		if !compactionHeld && !m.awaitsResult() {
+			cleared, withClaim = m.takeBackUnproven(p)
+		}
+		m.keepHeldPrompt(r, compactionHeld)
+		if err := m.writeTakeBack(ctx, cleared, withClaim); err != nil {
+			return err
+		}
+		m.armHeldWait()
 		return nil
 	}
 	resend := m.helloDuringSend
@@ -2165,6 +2227,12 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 // again rather than retiring it as served — unless another prompt of the task is still
 // outstanding, whose turn that one is (takeBackPending).
 //
+// A replayed refusal of the pending prompt that Oh My Pi may still run, on a connection no send of
+// the task went through (replayedOnNewer), is no part of this: it answers that very prompt, a held
+// one or one whose send is still in flight, since no newer prompt of the task went out on that
+// connection or a later one. It reports not done, so the caller's own path takes it as a refusal
+// of the pending prompt (lateRefused), which ends the hold.
+//
 // None of them is a charge, and that is no outcome question but which prompt the refusal
 // answers: the prompt it names was charged already, when the wait for its turn ran out, or is a
 // send of an earlier connection's that this claim's budget never counted. So nothing here asks the
@@ -2172,17 +2240,20 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 // of the refusal paths (agentRefusalOutcome): an outstanding prompt's busy answer records a ready
 // or idle claim working for the turn it names (waitedOutAnswer), and one that says the agent is in
 // a turn of its own while the pending prompt still waits for its turn is kept for that wait's end
-// (answeredBusy, noTurn).
+// (answeredBusy, noTurn). A held prompt that any of them removes ends its hold with the end
+// holdEndRefusal (answered).
 func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal) (bool, error) {
 	p := m.claim.Pending
 	switch {
+	case m.replayedOnNewer(r):
+		return false, nil
 	case m.takesBackConfirmed(r):
 		m.log.Warn("supervise: a replayed refusal names the prompt a foreign turn confirmed; the task goes back unread",
 			"delivery", r.DeliveryID, "outcome", string(r.Outcome), "error", r.Error)
-		m.answered(r.DeliveryID)
+		m.answered(r.DeliveryID, holdEndRefusal)
 		return true, m.takeBackPending(ctx, taskUnread)
 	case r.DeliveryID != p.ID && m.outstandingPrompt(r.DeliveryID):
-		return true, m.waitedOutAnswer(ctx, r.DeliveryID, taskUnread, m.agentRefusalOutcome(ctx, r.Outcome), "refused: "+r.Error)
+		return true, m.waitedOutAnswer(ctx, r.DeliveryID, taskUnread, m.agentRefusalOutcome(ctx, r.Outcome), "refused: "+r.Error, holdEndRefusal)
 	case r.Replayed || r.DeliveryID != p.ID:
 		m.log.Warn("supervise: a refused prompt had marked the task as read; the mark is cleared",
 			"delivery", r.DeliveryID, "replayed", r.Replayed, "outcome", string(r.Outcome), "error", r.Error)
@@ -2210,12 +2281,29 @@ func (m *Machine) takesBackConfirmed(r StreamLateRefusal) bool {
 		m.send == nil && m.sentThrough < r.ConnSequence
 }
 
+// replayedOnNewer is whether a replayed refusal of the pending delivery answers the prompt of it
+// that Oh My Pi may still run: the refusal came on a connection no send of the task went through
+// (sentThrough below its sequence), so the prompt it refused is the one an older connection sent,
+// and that prompt is still the task's, held (heldOf) or with its send still in flight under that
+// id. The send's wait runs out at the stream before the shim redials, and its outcome can reach
+// the machine after the replay does, so the send in flight counts as the hold to come. The fence
+// passes such a refusal (fence), and refusedElsewhere leaves it to the caller's path as a refusal
+// of the pending prompt, which marks the send answered (lateRefused), so the timeout behind it
+// makes no hold. A refusal replayed on the connection a send went through, or an older one, may
+// answer an earlier prompt of the same id and is fenced as before.
+func (m *Machine) replayedOnNewer(r StreamLateRefusal) bool {
+	p := m.claim.Pending
+	return r.Replayed && p != nil && r.DeliveryID == p.ID && m.sentThrough < r.ConnSequence &&
+		(m.heldOf(p.ID) || (m.send != nil && m.send.id == r.DeliveryID))
+}
+
 // refusedUnprompted is a refusal landing while the claim cannot be prompted: relaunching after the
 // process that refused died, or stopped. Nothing is charged or re-sent here, since the process that
 // refused is not the one that will be prompted next: that is no outcome question, so the policy is
 // not asked, and the outcome is logged and decides nothing. It still says the prompt never ran, so
-// the mark it set goes; a task still carrying that prompt's id also goes back under a new one, so
-// the next send is a new prompt that no refusal of the old one can name.
+// the mark it set goes, and a held prompt it names ends its hold (holdEndRefusal); a task still
+// carrying that prompt's id also goes back under a new one, so the next send is a new prompt that
+// no refusal of the old one can name.
 func refusedUnprompted(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(StreamLateRefusal)
 	if done, err := refusedElsewhere(m, ctx, r); done {
@@ -2223,7 +2311,7 @@ func refusedUnprompted(m *Machine, ctx context.Context, ev Event) error {
 	}
 	m.log.Warn("supervise: a prompt was refused while no process can be prompted; the task goes back unread",
 		"delivery", r.DeliveryID, "state", string(m.claim.State), "outcome", string(r.Outcome), "error", r.Error)
-	m.answered(r.DeliveryID)
+	m.answered(r.DeliveryID, holdEndRefusal)
 	return m.takeBackPending(ctx, taskUnread)
 }
 
@@ -2251,6 +2339,12 @@ func refusedUnprompted(m *Machine, ctx context.Context, ev Event) error {
 // the claim is recorded working for it as for any other, and that prompt's start confirms the
 // task and its result settles it.
 //
+// The prompt it refuses may be a held one (keepHeldPrompt), whose wait ran out after its frame was
+// written: the stream keeps it as the connection's unanswered prompt, and pushes its refusal as a
+// late one (stream's Conn.answer), or the shim replays it on a newer connection (replayedOnNewer).
+// The refusal ends the hold (holdEndRefusal) and takes the paths above: a busy answer costs
+// nothing and the task goes again at the turn's end, any other is charged.
+//
 // No turn running is the agent refusing the work, under the outcome the stream minted
 // (OutcomePromptRefused, or OutcomeUnrecognised for a refusal with no code). It is charged like
 // any acknowledged prompt that becomes no turn, and the retry waits for the sweep that follows, so
@@ -2265,14 +2359,16 @@ func lateRefused(m *Machine, ctx context.Context, ev Event) error {
 	// otherwise, and an earlier prompt's no-turn answer would then find the turn the task was
 	// confirmed by still waiting on a send whose prompt has said it ran none (waitedOutAnswer). A
 	// replayed refusal is an earlier connection's, of a prompt sent before this send under the
-	// same id, so it answers nothing of this one.
-	if send := m.send; send != nil && send.id == r.DeliveryID && !r.Replayed {
+	// same id, so it answers nothing of this one, unless no send went through that connection or a
+	// later one (replayedOnNewer): then it answers this send's own prompt, and the send's timeout
+	// that follows makes no hold of a refused prompt (fenceOutcome).
+	if send := m.send; send != nil && send.id == r.DeliveryID && (!r.Replayed || m.replayedOnNewer(r)) {
 		send.resulted = true
 	}
 	if done, err := refusedElsewhere(m, ctx, r); done {
 		return err
 	}
-	m.answered(r.DeliveryID)
+	m.answered(r.DeliveryID, holdEndRefusal)
 	outcome := m.agentRefusalOutcome(ctx, r.Outcome)
 	if outcome != runtime.OutcomeAgentBusy {
 		m.log.Warn("supervise: the agent refused an acknowledged prompt and is in no turn",
@@ -2307,7 +2403,8 @@ func (m *Machine) recordBusyTurn(ctx context.Context) error {
 // recordAgentTurn records a ready or idle claim working from the agent's word that it is in a
 // turn, logged with line, which says what told the daemon of it: a busy answer to a prompt of the
 // pending task (recordBusyTurn), or the agent's get_state answer, asked before a phase task's
-// adoption (adoptionHeld) or before a held prompt goes again (noTurn). Either answer is the agent's
+// adoption (adoptionHeld) or at the end of the wait for a held prompt's turn and at the sweep that
+// asks it again (askOverHeld). Either answer is the agent's
 // own statement that its session is in a prompt — the pinned Oh My Pi counts a session as streaming
 // from a prompt's admission through its turn, pre-turn work such as a memory recall included — so
 // the claim is in a turn this daemon has not seen begin, and sendPending's first guard holds the
@@ -2321,7 +2418,7 @@ func (m *Machine) recordBusyTurn(ctx context.Context) error {
 // that prompt's, so the task keeps its confirmation and its read mark for it (takeBackPending),
 // and no further adoption or send of the task may go into it any more than into a turn of the
 // agent's own; its start confirms the task and its result settles it, as from a ready claim
-// (turnStartedWhileBusy, promptResulted). noTurn decides when a held prompt counts as one.
+// (turnStartedWhileBusy, promptResulted). askOverHeld decides when a held prompt counts as one.
 //
 // It is not answerAskFirstAfterDrop, which records the same state for a claim whose task was
 // dropped and refuses one that holds a delivery: every claim here holds the task it was recorded
@@ -2423,7 +2520,15 @@ func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 // turn recorded from the agent's word, in place of the start line recordAgentTurn already wrote. A
 // callback that only wrote a line would leave the turn timed from that record, or from the turn
 // before it.
+//
+// A held prompt's wait (armHeldWait) is disarmed by every start, also one of a task a turn already
+// confirmed, which confirmCarrying does not reach: no wait runs during a run of the agent's, and
+// the turn's end arms it again (turnEnded). A timer that fires in a working claim is ignored by
+// the table all the same.
 func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStart func(delivery string)) error {
+	if m.holdsPrompt() {
+		m.disarm(TimerTurn)
+	}
 	p := m.claim.Pending
 	news, inFlight := m.turnAnswers()
 	own := p != nil && p.ConfirmedAt.IsZero() && (start.DeliveryID == p.ID || (start.DeliveryID == "" && inFlight))
@@ -2669,6 +2774,13 @@ func (m *Machine) busyTurnBegun(delivery string) {
 // can post it to the issue's other claims once this decision is published (its wakeIssue): a phase
 // task one of them holds rather than adopt the working copy they share under this turn may go now.
 //
+// A held prompt (keepHeldPrompt) waits for this end: the pinned Oh My Pi parks a client's prompt
+// behind a run the agent started itself and admits it only once that run ends. So where the end
+// leaves a prompt of the task outstanding (resultPending), the wait for the held prompt's turn is
+// armed from here (armHeldWait), and a turn that does not start within it is asked about (noTurn).
+// The turn the held prompt's own run starts disarms it again (beginTurn), and its end arms it
+// once more, so the wait never runs during a run of the agent's.
+//
 // A claim working because its session is being compacted is left exactly where it is: a turn
 // can start and end under the compaction — an Envoy follow-up, or the turn of a prompt Oh My Pi
 // parked until the handoff ended (turnStartedWhileBusy) — and taking that turn's end for
@@ -2716,7 +2828,9 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	if m.resultPending() {
 		// Oh My Pi has not said yet which turn this prompt's was, so settle retired nothing and
 		// the task is still in the worker's hands. What is held for the turn waits for that
-		// answer: a pause's hold as stopWaitsForResult says, and the rest as afterTurn says.
+		// answer: a pause's hold as stopWaitsForResult says, and the rest as afterTurn says. A
+		// held prompt's turn can start now that the agent's run is over, so its wait starts.
+		m.armHeldWait()
 		return nil
 	}
 	return m.afterTurn(ctx)
@@ -2779,7 +2893,15 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 // send that has not reached the agent — one waiting for the shim's hello, one held for another
 // claim's turn on the issue, one lost on the way — and this end is the first word that the agent
 // can take it.
+//
+// A held prompt (keepHeldPrompt) is not sent again here: the turn that ended was a run of the
+// agent's own that the prompt was parked behind, so its turn can start now. The wait for it starts
+// again from this end (armHeldWait), and nothing is sent while the hold lasts (sendPending).
 func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
+	if m.holdsPrompt() {
+		m.armHeldWait()
+		return nil
+	}
 	p := m.claim.Pending
 	if p == nil || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
 		return nil
@@ -2846,7 +2968,15 @@ func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.s
 // while a resend of the same task is still in flight. A result reporting a turn, successful or
 // not, ends the wait for every prompt of that task, including the resend (sending.resulted,
 // resultPending). A result reporting no turn answers only its own prompt. The fence has already
-// checked that the result names the pending delivery or an outstanding prompt of its task.
+// checked that the result names the pending delivery or an outstanding prompt of its task. A held
+// prompt the result removes, its own or another of the task's, ends its hold with the end
+// holdEndResult (answered, forgetOutstanding, waitedOutAnswer), whether its turn ran, ran none or
+// ended in a provider error: only a turn that ran with no provider error serves the task. A result
+// that ran a turn also ends the wait for a turn (TimerTurn): the turn it names has run. A held
+// prompt's wait is armed at the end of that very turn when the result comes after it, the usual
+// order (turnEnded, armHeldWait), and the task's confirmation stands, so no confirmCarrying
+// disarms it; left armed under a task the settle below retires, its timer would be fenced as
+// stale and never cleared, and would hold every later send of the claim (sendPending).
 //
 // A turn that ended in a provider error does not retire its task (providerErrored): the work is
 // still owed, and the daemon owes the worker another prompt of it rather than an idle claim
@@ -2887,9 +3017,9 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 			if r.Error != "" {
 				why += ": " + r.Error
 			}
-			return m.waitedOutAnswer(ctx, r.DeliveryID, outcome != runtime.OutcomeAgentBusy, outcome, why)
+			return m.waitedOutAnswer(ctx, r.DeliveryID, outcome != runtime.OutcomeAgentBusy, outcome, why, holdEndResult)
 		}
-		m.answered(r.DeliveryID)
+		m.answered(r.DeliveryID, holdEndResult)
 		if outcome != runtime.OutcomeAgentBusy {
 			m.log.Warn("supervise: acknowledged, and Oh My Pi ran no turn for the prompt",
 				"delivery", r.DeliveryID, "outcome", string(outcome), "error", r.Error)
@@ -2905,7 +3035,8 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		return errors.Join(m.promptFailed(ctx, outcome, taskUnread), m.recordBusyTurn(ctx))
 	}
 	ran, acknowledged := m.promptNews(r.DeliveryID)
-	m.forgetOutstanding()
+	m.forgetOutstanding(holdEndResult)
+	m.disarm(TimerTurn)
 	m.resulted = r.DeliveryID
 	if r.Error != "" {
 		if err := m.providerErrored(ctx, r); err != nil {
@@ -2988,8 +3119,11 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 // working while that turn runs, and recorded working only if it is ready; one left idle had that
 // turn's end come already, and the answer names the turn that end closed, so the task goes from
 // here as before rather than waiting a sweep for a turn that is over.
-func (m *Machine) waitedOutAnswer(ctx context.Context, id string, read bool, o runtime.Outcome, why string) error {
-	m.answered(id)
+//
+// end is how a held entry of id ends with the answer (answered): holdEndResult for a result,
+// holdEndRefusal for a refusal.
+func (m *Machine) waitedOutAnswer(ctx context.Context, id string, read bool, o runtime.Outcome, why string, end holdEnd) error {
+	m.answered(id, end)
 	p := m.claim.Pending
 	busy := o == runtime.OutcomeAgentBusy
 	record := busy && p.ConfirmedAt.IsZero()
@@ -3162,22 +3296,17 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 
 // noTurn is the wait for an outstanding prompt's turn running out with no turn started.
 //
-// A held prompt is its own case, and the first (heldPrompt, keepHeldPrompt): the prompt of a send
-// the compaction held, whose frame was written and whose acknowledgement never came. Nothing says
-// Oh My Pi ever took it, so no prompt of the task came to nothing, and that is no outcome
-// question: the site names no outcome, asks the policy nothing and takes nothing back. A busy
-// answer the wait kept goes with that wait (answeredBusy), so the wait the re-send arms reads none.
-//
-// A phase task's agent is asked whether it is streaming here, before sendPending's adoption hold
-// can apply (adoptionHeld). At the pin a session streams from a prompt's admission, so one that
-// says it is has admitted the parked prompt and is in its pre-turn work: the held entry stays
-// outstanding and the claim is recorded working for that prompt's turn (recordAgentTurn), whose
-// start confirms the task and whose result settles it, and nothing is adopted under it. Otherwise
-// the prompt never arrived, or the agent cannot say: the held entry goes, so no turn that starts
-// while a hold keeps the task can confirm it (turnAnswers), and sendPending sends the task again
-// under its id once nothing holds it. The shim answers a prompt it has a record of from that
-// record, without a second turn (shimwire's dedupe), so a task that adopts nothing goes again
-// unasked: its re-send moves no edits.
+// A held prompt is its own case, and the first (holdsPrompt, keepHeldPrompt): the prompt of a send
+// whose frame was written and whose answer never came, of any task, held by a run of the agent's
+// own or by a compaction. Nothing says Oh My Pi ever took it, so no prompt of the task came to
+// nothing, and that is no outcome question: the site names no outcome and asks the policy
+// nothing. A busy answer the wait kept goes with that wait (answeredBusy). The wait ran outside
+// any run of the agent's (armHeldWait), so the agent is asked whether it is in a prompt
+// (askOverHeld): streaming, it has admitted the parked prompt or is in a run of its own, the hold
+// continues and the claim is recorded working for that turn; in no prompt, the hold ends
+// (releaseHold), the confirmation it alone held goes back, and the task goes again under its id
+// (sendPending), unless new news of it takes a new one, or is dropped where its look has ended;
+// with no answer, the hold continues and the next sweep asks again (observe).
 //
 // For an acknowledged prompt the site names OutcomeNoTurnStarted, which the policy charges, unless
 // the agent said within the wait that it is in a turn of its own (answeredBusy, a refusal of this
@@ -3196,19 +3325,9 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 // and the next trigger's send stand as they were: nothing here holds the task for that prompt,
 // so one that never starts a turn and never answers still walks the budget to the retirement.
 func noTurn(m *Machine, ctx context.Context, _ Event) error {
-	if id, held := m.heldPrompt(); held {
+	if m.holdsPrompt() {
 		m.answeredBusy = ""
-		if p := m.claim.Pending; p != nil && m.adopts(*p) {
-			if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
-				if streaming, _ := m.streaming(ctx, conn); streaming {
-					return m.recordAgentTurn(ctx, adoptionOutstandingTurnLog)
-				}
-			}
-		}
-		m.answered(id)
-		m.log.Warn("supervise: the prompt the handoff held started no turn; its task goes again under its id once nothing holds it, charged nothing",
-			"delivery", id)
-		return m.sendPending(ctx)
+		return m.askOverHeld(ctx)
 	}
 	outcome, read := runtime.OutcomeNoTurnStarted, taskRead
 	if p := m.claim.Pending; p != nil && m.answeredBusy == p.ID {

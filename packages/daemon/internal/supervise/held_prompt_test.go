@@ -2221,3 +2221,51 @@ func TestANewerTaskWaitsBehindAHeldPromptOnEveryPathOfQueue(t *testing.T) {
 		}
 	}
 }
+
+// A held prompt's own turn usually ends before its result comes. That end, with the result still
+// to come, arms the wait for the held prompt's turn (turnEnded), and the result then retires the
+// task as served. The wait goes with that result, since the turn it waited for has run: left armed
+// under the retired id, its timer would be fenced as stale and never cleared, and every later task
+// would wait behind it (sendPending). So a newer task queued after the result is sent at once, and
+// no wait for a turn is left armed.
+func TestAHeldPromptsResultAfterItsTurnsEndLeavesNoWaitThatHoldsTheNextTask(t *testing.T) {
+	r := heldInOwnRun(t, queuedClaim(), heldTask())
+	h := r.h
+	h.mustQuiet(StreamTurnEnd{Claim: h.token}) // the agent's own turn
+	h.must(StreamTurnStart{Claim: h.token})    // the held prompt's turn
+	if p := h.pending(); p.ID != r.sent || p.ConfirmedAt.IsZero() {
+		t.Fatalf("the held prompt's turn left %+v, want %s confirmed tentatively: this test proves nothing", p, r.sent)
+	}
+	h.mustQuiet(StreamTurnEnd{Claim: h.token}) // the held prompt's turn ends before its result
+	if _, armed := h.turnWait(); !armed {
+		t.Fatal("no wait for the held prompt's turn is armed at its turn's end with its result still to come: this test proves nothing")
+	}
+	if p := h.claim().Pending; p == nil || p.ID != r.sent {
+		t.Fatalf("at the end of the held prompt's turn, before its result, the claim holds %+v, want %s pending still", p, r.sent)
+	}
+
+	h.must(StreamPromptResult{Claim: h.token, DeliveryID: r.sent, AgentInvoked: true})
+
+	h.wantHoldEnds("after the held prompt's result,", r.sent, holdEndResult)
+	if p := h.claim().Pending; p != nil {
+		t.Fatalf("after the held prompt's result the claim holds %+v, want %s retired as served", p, r.sent)
+	}
+	if log := h.store.deliveryLog(); !slices.Contains(log, "retire "+r.sent) {
+		t.Fatalf("the delivery writes are %v, want %s retired", log, r.sent)
+	}
+	if due, armed := h.turnWait(); armed {
+		// Not fatal: the newer task below shows what the wait left armed does.
+		t.Errorf("after the held prompt's result retired the task a wait for a turn is armed, due %s, want none: the turn it waited for has run", due)
+	}
+
+	r.conn.open()
+	newer := nextEntry()
+	newer.Claim = h.token
+	h.must(newer)
+	if p := h.pending(); p.ID != newer.ID {
+		t.Fatalf("after the task retired the claim holds %+v, want the newer task %s queued", p, newer.ID)
+	}
+	if sent := r.conn.prompted(); !slices.Equal(sent, []string{r.sent, newer.ID}) {
+		t.Fatalf("the stand-in was sent %v, want the held task once and then the newer task %s at once", sent, newer.ID)
+	}
+}
