@@ -135,13 +135,10 @@ only_walk as (
 )`
 
 // CensusPriorityMembers compares priority_members against the recursive walk over priority_tuples
-// and issues on database, in one repeatable-read read-only transaction. Zero differences means
-// the projection equals its sources, counted and digested.
+// and issues on database, in the store's Snapshot: one repeatable-read read-only transaction.
+// Zero differences means the projection equals its sources, counted and digested.
 func CensusPriorityMembers(ctx context.Context, database *store.Store) (*PriorityMembersReport, error) {
-	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{
-		IsoLevel:   pgx.RepeatableRead,
-		AccessMode: pgx.ReadOnly,
-	})
+	tx, err := database.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin priority_members census transaction: %w", err)
 	}
