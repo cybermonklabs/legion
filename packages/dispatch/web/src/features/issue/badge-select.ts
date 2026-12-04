@@ -46,13 +46,12 @@ export const badgeSelectPageBadge = `${badgeSelectBadge} max-w-full [overflow-wr
 const badgeSelectTriggerFrame =
   "flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed";
 /** The trigger of a list laid over the badge in `badgeSelectWrapper` (the priority, the issue
- *  header's assignee, the ask card's hand-on, an Inbox Snooze): it shows the badge. Below
- *  1280 px every button is at least 44 px tall (`styles.css`), and from `layout-md` the wrapper
- *  is 32 px: there the trigger overhangs it by 6 px above and below rather than make its line
- *  12 px taller, so the line is the height it was when a native select lay over the badge, and
- *  the trigger is still the 44 px target that select was. It reads `layout-md` as the wrapper
- *  does, so beside Details, where the frame is narrower than the window, the two switch at one
- *  width. */
+ *  header's assignee, the ask card's hand-on, an Inbox Snooze): it shows the badge. From
+ *  `layout-md` the wrapper is 32 px, and below 1280 px the trigger overhangs it by 6 px above and
+ *  below, so it is a 44 px target without making its line 12 px taller. The overhang holds at any
+ *  pointer, while the 44 px floor of `styles.css` holds below 1280 px only where a pointer of the
+ *  device is coarse. It reads `layout-md` as the wrapper does, so beside Details, where the frame
+ *  is narrower than the window, the two switch at one width. */
 export const badgeSelectTrigger = `${badgeSelectTriggerFrame} layout-md:max-xl:-my-1.5`;
 /** The same trigger in `badgeSelectPageWrapper`, which is `badgeSelectWrapper`'s height: it
  *  narrows with its wrapper, so the badge inside it wraps within the line. */
