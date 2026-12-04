@@ -85,6 +85,7 @@ export function anchorAt(anchor: ComposerAnchor, mark: RetypedMark): ComposerAnc
 
 /** What the composer says when its kind cannot change, in the reader's words. */
 const KIND_SWITCH_REFUSALS: Record<RetypeRefusal["refused"], string> = {
+  held: "The document did not take the new highlight, so this one keeps its kind. Close this composer and select the text again.",
   missing:
     "That highlight is gone from the document. Close this composer and select the text again.",
   unmarkable:
@@ -98,7 +99,7 @@ const DRAFT_KEPT = "Your draft is kept — select the text again to attach it.";
 /** What the composer says in place of the server's `ANCHOR_MISSING` words when the margin could
  *  not write the mark again: what became of the words the send is anchored to, about the thing
  *  the reader is writing. A `ComposerKind` reads as its own word - comment, ask, suggestion -
- *  and this is the one place that puts it in a sentence. The six cases are six different
+ *  and this is the one place that puts it in a sentence. The seven cases are seven different
  *  things to be told: the words read nowhere in the document; the block the reader selected in
  *  still reads them, but the text around them changed, so nothing says which reading was theirs;
  *  they read in two places with the same text around both - two readings of that block, or two
@@ -106,15 +107,17 @@ const DRAFT_KEPT = "Your draft is kept — select the text again to attach it.";
  *  beside both and nothing kept of the selection says which of the two the draft is about;
  *  they read in more than one place and the composer kept nothing of where they were selected,
  *  so there is nothing to tell those readings apart by; they read somewhere else, but not in
- *  the block the reader selected in; or they cannot carry a suggestion's mark at all. Only
- *  `"unplaceable"` says the words are no longer where they were selected, because only there
- *  is that true. The server's own message is unchanged - agents' clients read it - and this
- *  one is the reader's. */
+ *  the block the reader selected in; they cannot carry a suggestion's mark at all; or the
+ *  document did not take the mark written over them. Only `"unplaceable"` says the words are no
+ *  longer where they were selected, because only there is that true. The server's own message is
+ *  unchanged - agents' clients read it - and this one is the reader's. */
 export const REANCHOR_REFUSALS: Record<RemarkRefusal["refused"], (kind: ComposerKind) => string> = {
   ambiguous: (kind) =>
     `The words you selected read in more than one place with the same text around them, so nothing says which one this ${kind} is about. ${DRAFT_KEPT}`,
   gone: (kind) =>
     `The text you selected was changed or deleted, so this ${kind} has nothing to attach to. ${DRAFT_KEPT}`,
+  held: (kind) =>
+    `The document did not take a new highlight over the text you selected, so this ${kind} cannot be attached there. ${DRAFT_KEPT}`,
   unmarkable: (kind) =>
     `A suggestion needs whole words inside one table cell, so this ${kind} cannot be marked over the text you selected. ${DRAFT_KEPT}`,
   unplaceable: (kind) =>

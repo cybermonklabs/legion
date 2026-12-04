@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { EditorState } from "@milkdown/kit/prose/state";
+import { EditorState, Plugin, type Transaction } from "@milkdown/kit/prose/state";
+import { RemoveMarkStep } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { comment, getMarks, marksPluginKey } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { createAskMark } from "../src/dispatch-marks";
@@ -175,6 +176,55 @@ test("removeRecordMark removes a provisional comment the unified marks system ca
     expect(removeRecordMark(view, start.id)).toBe(true);
     expect(marksInDoc(view)).toEqual([]);
     expect(removeRecordMark(view, start.id)).toBe(false);
+  });
+});
+
+// A filter of the editor's transactions can refuse a record-mark write: a frozen table's refused
+// every change to it, the marks with it, while the margin read the retype and the re-mark as
+// written and the removal as done.
+test("a record-mark write the editor refuses is answered as refused, with the old mark where it was", async () => {
+  await withMarksEditor(SENTENCE, ({ view }) => {
+    const start = comment(view, "quick brown", BY, "", RANGE);
+    const placement = placementOf(view.state.doc, RANGE, "quick brown");
+    const before = marksInDoc(view);
+    let refuses: (transaction: Transaction) => boolean = () => true;
+    view.updateState(
+      view.state.reconfigure({
+        plugins: [
+          ...view.state.plugins,
+          new Plugin({
+            filterTransaction: (transaction) => !transaction.docChanged || !refuses(transaction),
+          }),
+        ],
+      })
+    );
+
+    // Every write refused: the fresh mark is never written, and the old one stays.
+    expect(retypeMark(view, start.id, "ask", BY)).toEqual({ refused: "held" });
+    expect(remarkRecordMark(view, start.id, "suggest", BY, "quick brown", placement)).toEqual({
+      refused: "held",
+    });
+    expect(removeRecordMark(view, start.id)).toBe(false);
+    expect(marksInDoc(view)).toEqual(before);
+
+    // The fresh mark written and the old one's removal refused: the fresh one is taken out again.
+    refuses = (transaction) =>
+      transaction.steps.some(
+        (step) => step instanceof RemoveMarkStep && step.mark.attrs.id === start.id
+      );
+    expect(retypeMark(view, start.id, "ask", BY)).toEqual({ refused: "held" });
+    expect(remarkRecordMark(view, start.id, "ask", BY, "quick brown", placement)).toEqual({
+      refused: "held",
+    });
+    expect(marksInDoc(view)).toEqual(before);
+
+    // The control: nothing refused, and the retype is written.
+    refuses = () => false;
+    const ask = retypeMark(view, start.id, "ask", BY);
+    if ("refused" in ask) throw new Error(`the ask retype was refused: ${ask.refused}`);
+    expect(marksInDoc(view)).toEqual([
+      expect.objectContaining({ type: "dispatchAsk", id: ask.markId, from: 5, to: 16 }),
+    ]);
   });
 });
 

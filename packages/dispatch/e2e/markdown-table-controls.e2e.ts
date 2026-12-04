@@ -1784,6 +1784,66 @@ test("takes no edits: keys typed after a press on the bar's empty end, after a r
   expect((await getArtifactText(artifactId)).markdown, "the stored text").toBe(stored);
 });
 
+// SLOW(>=2s): a sorted spec table with the editor's caret in the words before it, a press on a
+// copied row, Enter, Backspace and a letter, and the stored text read back.
+test("takes no edits: Enter and Backspace after a click on a copied row change nothing", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize(DESKTOP);
+  const { issue } = await seedTableSpecAndComment({ beforeTable: BEFORE_TABLE });
+  const artifactId = issue.primary_artifact_id;
+  const table = (await openSpecTables(page, issue.key)).first();
+  await expect(connectedDot(page)).toHaveText("connected");
+  const frame = frameOf(table);
+  const stored = (await getArtifactText(artifactId)).markdown;
+  // The editor's caret inside the words before the table, where Enter would split them and
+  // Backspace would take a letter, then a sort.
+  await placeCaret(page, "after", "Words");
+  await frame.getByRole("button", { name: "Sort by Mixed" }).click();
+  await expect(frame).toHaveAttribute("data-markdown-table-active", "true");
+  /** The editor's blocks, each a table or its words. */
+  const blocks = () =>
+    documentEditor(page).evaluate((root) =>
+      [...root.children].map((child) =>
+        child.matches("[data-markdown-table-frame]") ? "a table" : (child.textContent ?? "")
+      )
+    );
+  const blocksBefore = await blocks();
+  expect(blocksBefore, "the words before the table, then the two tables").toEqual([
+    BEFORE_TABLE,
+    "a table",
+    "a table",
+  ]);
+  // A press on a copied row puts the page's caret there; the editor keeps its own in the words.
+  await table
+    .locator("tbody[data-markdown-table-projected] > tr")
+    .first()
+    .locator(":scope > td")
+    .nth(TAG)
+    .click();
+  expect(
+    await page.evaluate(() => {
+      const anchor = document.getSelection()?.anchorNode ?? null;
+      const element = anchor instanceof Element ? anchor : (anchor?.parentElement ?? null);
+      return element?.closest("tbody[data-markdown-table-projected]") != null;
+    }),
+    "the press put the page's caret in the copied row"
+  ).toBe(true);
+  for (const key of ["Enter", "Backspace", "x"]) {
+    await page.keyboard.press(key);
+    await nextFrames(page);
+    expect(await blocks(), `${key} after a click on a copied row`).toEqual(blocksBefore);
+  }
+  await expect(
+    documentEditor(page).locator(":scope > p").first(),
+    "the keys pressed after a click on a copied row changed the words before the table"
+  ).toHaveText(BEFORE_TABLE);
+  // A key the editor took reaches the stored text within a second, so three leave it the time.
+  await page.waitForTimeout(3_000);
+  expect((await getArtifactText(artifactId)).markdown, "the stored text").toBe(stored);
+});
+
 /** Search "middle" keeps the rows whose Center reads "Middle of row", and Team Gamma keeps rows 7,
  *  8, 9, 17, 18, 19, 27 and 28, of which row 8's Center reads "cobalt solo": 7 rows, among them
  *  row 28's worded reference and row 18's empty Mixed cell. */

@@ -182,9 +182,10 @@ function select(range: Range): void {
   selection.addRange(range);
 }
 
-/** A copy, dispatched at `target` as the browser dispatches it at the selection's start. */
-function copyAt(target: Element): ClipboardEvent {
-  const event = new ClipboardEvent("copy", {
+/** A copy, or a cut, dispatched at `target` as the browser dispatches it at the selection's
+ *  start. */
+function copyAt(target: Element, type: "copy" | "cut" = "copy"): ClipboardEvent {
+  const event = new ClipboardEvent(type, {
     bubbles: true,
     cancelable: true,
     clipboardData: new DataTransfer(),
@@ -397,6 +398,60 @@ test("a copy of a sorted table writes its rows in the order they show, and one o
     const unfrozen = copyAt(handle.view.dom);
     expect(unfrozen.clipboardData?.getData("text/html")).toContain("data-pm-slice");
     expect(firstCells(unfrozen.clipboardData?.getData("text/plain") ?? "")).not.toEqual(sorted);
+  } finally {
+    await done();
+  }
+});
+
+// ProseMirror's own cut writes every row in the order of the document, then deletes the
+// selection, which a frozen table refuses. The page's handler writes the cut as it writes a copy,
+// and nothing is deleted: not the table, nor the words the selection takes before it.
+test("a cut of a sorted table writes its rows in the order they show, and deletes nothing", async () => {
+  const user = userEvent.setup();
+  const ydoc = new Y.Doc();
+  const { done, frame, handle } = await editorWith(`Words before the table.\n\n${FRUIT}`, ydoc);
+  try {
+    await user.click(headerControl(frame, 0, "Sort by Fruit"));
+    const first = handle.view.state.doc;
+    let updates = 0;
+    ydoc.on("update", () => {
+      updates += 1;
+    });
+    const sorted = ["apple", "banana", "cherry", "date"];
+    const fruit = /apple|banana|cherry|date/g;
+
+    const whole = document.createRange();
+    whole.selectNode(frame);
+    select(whole);
+    const table = copyAt(handle.view.dom, "cut");
+    expect(table.defaultPrevented).toBe(true);
+    expect(firstCells(table.clipboardData?.getData("text/plain") ?? "")).toEqual([
+      "Fruit",
+      ...sorted,
+    ]);
+
+    const words = [...handle.view.dom.querySelectorAll("p")].find(
+      (paragraph) => paragraph.textContent === "Words before the table."
+    )?.firstChild;
+    if (words == null) throw new Error("no words before the table");
+    const across = document.createRange();
+    across.setStart(words, 0);
+    across.setEndAfter(frame);
+    select(across);
+    const both = copyAt(handle.view.dom, "cut");
+    expect(both.defaultPrevented).toBe(true);
+    for (const format of ["text/plain", "text/html"]) {
+      const written = both.clipboardData?.getData(format) ?? "";
+      expect(written, format).toContain("Words before the table.");
+      expect(
+        [...written.matchAll(fruit)].map(([word]) => word),
+        format
+      ).toEqual(sorted);
+    }
+
+    await act(settled);
+    expect(handle.view.state.doc.eq(first), "a cut changed the document").toBe(true);
+    expect(updates, "a cut sent an update").toBe(0);
   } finally {
     await done();
   }

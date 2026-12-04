@@ -11,9 +11,11 @@
  * part of the document, so none of what the host does there reaches the document or Yjs.
  *
  * While a host has frozen a table (`setActive(true)`, a sort, a search or a filter), a filter of
- * transactions refuses each local change to it, and an undo or a redo that would fall through to
- * y-prosemirror's undo manager - which writes the shared document before ProseMirror hears of it
- * - is consumed before it runs.
+ * transactions refuses each local change to it - a comment's, a suggestion's or an ask's mark
+ * changes no text, and passes - and an undo or a redo that would fall through to y-prosemirror's
+ * undo manager - which writes the shared document before ProseMirror hears of it - is consumed
+ * before it runs. A key pressed while the page's caret stands in its copied rows or its bar
+ * reaches none of the editor's key handlers, which would act at the editor's own selection.
  */
 
 import { redoDepth, undoDepth } from "@milkdown/kit/prose/history";
@@ -31,6 +33,7 @@ import type {
 import { $prose } from "@milkdown/kit/utils";
 import { ySyncPluginKey } from "y-prosemirror";
 import { blockIdOf } from "./editor/schema/block-ids";
+import { isRecordMarkStep } from "./record-mark-history";
 import {
   FRAMED_TABLE_CLASS,
   frameHeaderCell,
@@ -223,20 +226,32 @@ class TableFrames {
   /**
    * Whether the browser must not write what the reader types: the editor's selection touches a
    * frozen table, or the page's selection stands in a frozen frame outside the rows that take
-   * edits - its copied rows among them. A caret in a frozen table stands in a body row the sheet
-   * hides, and the browser writes what is typed at the nearest place that shows, before or after
-   * the table, where the filter reads it as an edit outside the table and lets it through.
+   * edits (`outsideRows`). A caret in a frozen table stands in a body row the sheet hides, and the
+   * browser writes what is typed at the nearest place that shows, before or after the table, where
+   * the filter reads it as an edit outside the table and lets it through.
    */
   holdsInput(view: EditorView): boolean {
     if (this.frozen.size === 0) return false;
     const { from, to } = view.state.selection;
-    const anchor = view.dom.ownerDocument.getSelection()?.anchorNode ?? null;
     for (const table of this.frozen) {
       const at = table.getPos();
       if (at !== undefined && from < at + table.node.nodeSize && to > at) return true;
-      if (anchor !== null && table.dom.contains(anchor) && !table.contentDOM.contains(anchor)) {
-        return true;
-      }
+    }
+    return this.outsideRows(view);
+  }
+
+  /**
+   * Whether the page's selection stands in a frozen frame outside the rows that take edits: in its
+   * copied rows or its bar. The editor does not read a selection there (the table view's
+   * `ignoreMutation`), so its own selection stays where it was, outside the frame, and a key
+   * command would act there.
+   */
+  outsideRows(view: EditorView): boolean {
+    if (this.frozen.size === 0) return false;
+    const anchor = view.dom.ownerDocument.getSelection()?.anchorNode ?? null;
+    if (anchor === null) return false;
+    for (const table of this.frozen) {
+      if (table.dom.contains(anchor) && !table.contentDOM.contains(anchor)) return true;
     }
     return false;
   }
@@ -257,15 +272,18 @@ class TableFrames {
 
   /**
    * The filter: refuses `tr`, applied to `state`, when it changes a frozen table. A transaction
-   * that changes no document passes, and so do the ones that are not the reader's: y-prosemirror's
-   * own, which Yjs already holds and which must never be refused, and a host's whole load or mark
-   * projection (`asHostLoad`). Each frozen table is read where its view stands, mapped through the
-   * transactions applied since the view's document: an appended transaction is filtered as any
-   * other. A whole document drawn again (a sync, a load) maps the table as deleted, so the round's
-   * appended normalization of that accepted change is not held against the table it replaced.
+   * that changes no document passes, and so does one that only writes or takes off a comment's, a
+   * suggestion's or an ask's mark, which changes no text. So do the ones that are not the
+   * reader's: y-prosemirror's own, which Yjs already holds and which must never be refused, and a
+   * host's whole load or mark projection (`asHostLoad`). Each frozen table is read where its view
+   * stands, mapped through the transactions applied since the view's document: an appended
+   * transaction is filtered as any other. A whole document drawn again (a sync, a load) maps the
+   * table as deleted, so the round's appended normalization of that accepted change is not held
+   * against the table it replaced.
    */
   accepts(tr: Transaction, state: EditorState): boolean {
     if (!tr.docChanged || this.frozen.size === 0) return true;
+    if (tr.steps.every(isRecordMarkStep)) return true;
     // y-prosemirror's sync (a peer's edit, the binding's render, the progressive build's batches)
     // is already in Yjs and must never be refused; host whole loads carry HOST_LOAD.
     const sync = tr.getMeta(ySyncPluginKey) as { isChangeOrigin?: boolean } | undefined;
@@ -543,10 +561,23 @@ class TableHeaderView implements NodeView {
 }
 
 /**
+ * The keys that go on to the editor's own handlers while the page's caret stands in a frozen
+ * frame's copied rows or its bar: an undo and a redo, which the plugin's gate answers, and
+ * select-all, which moves the editor's selection over the whole document and writes nothing.
+ */
+const KEYS_FROM_COPIES = keydownHandler({
+  "Mod-a": () => true,
+  "Mod-Shift-z": () => true,
+  "Mod-y": () => true,
+  "Mod-z": () => true,
+});
+
+/**
  * The editor's table frames: the node views of `table` and `table_header` (a `table_cell` keeps
  * ProseMirror's own), the filter of transactions that refuses a local change to a frozen table,
- * and the undo gate. `./lib.ts` installs it with the editor's other plugins, before the document
- * is built and before the Yjs binding, whose keymap comes after every plugin of the editor's.
+ * the undo gate, and the hold of the keys pressed from a frozen table's copied rows. `./lib.ts`
+ * installs it with the editor's other plugins, before the document is built and before the Yjs
+ * binding, whose keymap comes after every plugin of the editor's.
  */
 export function tableFramePlugin(options: TableFrameOptions) {
   return $prose(() => {
@@ -568,6 +599,15 @@ export function tableFramePlugin(options: TableFrameOptions) {
           "Mod-z": (state) => frames.consumesHistory(state, false),
         }),
         handleDOMEvents: {
+          // A key pressed while the page's caret stands in a frozen frame's copied rows or its bar
+          // reaches none of the editor's key handlers, which run only after every plugin's
+          // `keydown` declines: a keymap command (Enter, Backspace, a block shortcut) and the
+          // keypress handler's insert would act at the editor's own selection, which stays
+          // outside the frame. The key's default stays the browser's: an arrow or Tab moves the
+          // caret or the focus, Mod-c and Mod-x copy and cut through the page's copy handler, and
+          // what it would write is held as input below.
+          keydown: (view, event) => frames.outsideRows(view) && !KEYS_FROM_COPIES(view, event),
+          keypress: (view) => frames.outsideRows(view),
           // An undo or a redo is held only where it would reach Yjs's undo manager; any other
           // input the browser would write is held while it would land in a frozen table.
           beforeinput: (view, event) => {

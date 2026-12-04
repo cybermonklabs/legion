@@ -15,6 +15,7 @@ const KINDS: readonly ComposerKind[] = ["ask", "comment", "suggestion"];
 const REASONS: readonly RemarkRefusal["refused"][] = [
   "ambiguous",
   "gone",
+  "held",
   "unmarkable",
   "unplaceable",
   "unremembered",
@@ -37,6 +38,8 @@ test("every re-anchor refusal names what the reader is writing, in its own word"
       "attach it.",
     "The text you selected was changed or deleted, so this ask has nothing to attach to. " +
       "Your draft is kept — select the text again to attach it.",
+    "The document did not take a new highlight over the text you selected, so this ask cannot " +
+      "be attached there. Your draft is kept — select the text again to attach it.",
     "A suggestion needs whole words inside one table cell, so this ask cannot be marked over " +
       "the text you selected. Your draft is kept — select the text again to attach it.",
     "The text you selected is still in the document, but no longer where you selected it, so " +
@@ -54,6 +57,8 @@ test("every re-anchor refusal names what the reader is writing, in its own word"
       "again to attach it.",
     "The text you selected was changed or deleted, so this suggestion has nothing to attach " +
       "to. Your draft is kept — select the text again to attach it.",
+    "The document did not take a new highlight over the text you selected, so this suggestion " +
+      "cannot be attached there. Your draft is kept — select the text again to attach it.",
     "A suggestion needs whole words inside one table cell, so this suggestion cannot be marked " +
       "over the text you selected. Your draft is kept — select the text again to attach it.",
     "The text you selected is still in the document, but no longer where you selected it, so " +
@@ -72,6 +77,8 @@ test("every re-anchor refusal names what the reader is writing, in its own word"
       "again to attach it.",
     "The text you selected was changed or deleted, so this comment has nothing to attach to. " +
       "Your draft is kept — select the text again to attach it.",
+    "The document did not take a new highlight over the text you selected, so this comment " +
+      "cannot be attached there. Your draft is kept — select the text again to attach it.",
     "A suggestion needs whole words inside one table cell, so this comment cannot be marked " +
       "over the text you selected. Your draft is kept — select the text again to attach it.",
     "The text you selected is still in the document, but no longer where you selected it, so " +

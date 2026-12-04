@@ -122,7 +122,9 @@ const framedTables = new Map<object, () => readonly FramedTableCopy[]>();
  * one handler on the document, in the capture phase, so it writes the copy before the editor's
  * own copy and the page's copy of references (`copy-references.ts`) read the selection, which
  * both leave a copy written already alone; a selection that covers no such table it leaves to
- * them and the browser.
+ * them and the browser. A cut of such a selection writes the same copy and deletes nothing: the
+ * editor's own cut would write every row in the order of the document, then delete the selection,
+ * which a frozen table refuses whole, the words around the table with it.
  */
 function copyShownTables(event: ClipboardEvent): void {
   const engine = loadedEngine();
@@ -144,6 +146,7 @@ export function registerFramedTables(
 ): () => void {
   if (framedTables.size === 0) {
     document.addEventListener("copy", copyShownTables, true);
+    document.addEventListener("cut", copyShownTables, true);
   }
   framedTables.set(owner, read);
   return () => {
@@ -152,6 +155,7 @@ export function registerFramedTables(
     }
     if (framedTables.size === 0) {
       document.removeEventListener("copy", copyShownTables, true);
+      document.removeEventListener("cut", copyShownTables, true);
     }
   };
 }

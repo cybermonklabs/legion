@@ -7,6 +7,7 @@ import { yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import type { DocumentJSON } from "../src/document-json";
 import { type EditorTableFrame, tableFrameNodeViews } from "../src/lib";
+import { findRecordMark, removeRecordMark, retypeMark } from "../src/record-mark-retype";
 import { withMarksEditor } from "./marks-editor";
 import { cellPositions, pastePlainText, placeCaret, withDomGlobals } from "./paste";
 
@@ -825,6 +826,184 @@ test("a press on a frozen table's copied rows or bar collapses a range of the pa
       expect(pressInRange(copiedCell, { shiftKey: true })).toBe(true);
       expect(pressInRange(copiedCell, { button: 2 })).toBe(true);
       expect(pressInRange(bodyCell)).toBe(true);
+    },
+    { tableFrame: { onTablesChange: (tables) => (reported = tables) } }
+  );
+});
+
+// The editor reads no selection in a frozen table's copied rows (the table view's
+// `ignoreMutation`), so a press there leaves the editor's own selection where it was, outside the
+// table. A key command (Enter, Backspace, Delete) prevents its keydown's default, so no
+// `beforeinput` follows that the hold could refuse, and ProseMirror's keypress handler inserts a
+// typed letter itself over a selection that spans blocks: each acted at that selection, outside
+// the table, where the filter let it through.
+test("keys pressed from a frozen table's copied rows reach none of the editor's key handlers", async () => {
+  let reported: readonly EditorTableFrame[] = [];
+
+  await withMarksEditor(
+    `First words\n\nSecond words\n\n${TWO_ROW_TABLE}`,
+    ({ handle, view, ydoc }) => {
+      const stopErrors = captureWindowErrors();
+      expect(reported).toHaveLength(1);
+      const table = reported[0];
+      const doc = view.dom.ownerDocument;
+      const selection = doc.getSelection();
+      if (selection === null) throw new Error("Expected the page's selection");
+      const win = testWindow();
+      table.projected.replaceChildren(projectedRow(doc, ["a", "1"]), projectedRow(doc, ["b", "2"]));
+      const copiedWords = table.projected.querySelector("td p")?.firstChild;
+      if (copiedWords === null || copiedWords === undefined) throw new Error("No copied row");
+      /** The page's caret put in the first copied row, as a press there puts it. */
+      const caretInCopies = () => selection.collapse(copiedWords, 0);
+      /** A typed letter as ProseMirror's keypress handler reads it: happy-dom's event has no
+       *  `charCode`. */
+      const keypress = (letter: string): KeyboardEvent => {
+        const event = new win.KeyboardEvent("keypress", {
+          bubbles: true,
+          cancelable: true,
+          key: letter,
+        });
+        Object.defineProperty(event, "charCode", { value: letter.charCodeAt(0) });
+        withDomGlobals(["KeyboardEvent", "MouseEvent"], () => view.dom.dispatchEvent(event));
+        return event;
+      };
+      const held = (inputType: string): boolean => {
+        const input = new win.InputEvent("beforeinput", {
+          bubbles: true,
+          cancelable: true,
+          inputType,
+        });
+        view.dom.dispatchEvent(input);
+        return input.defaultPrevented;
+      };
+
+      // The editor's caret inside the words before the table, then the table frozen and the
+      // page's caret in a copied row.
+      const caret = findText(view.state.doc, "First").to;
+      placeCaret(view, caret);
+      table.setActive(true);
+      caretInCopies();
+      const frozenDoc = view.state.doc;
+      const frozenMarkdown = handle.getMarkdown();
+      let updates = 0;
+      ydoc.on("update", () => {
+        updates += 1;
+      });
+
+      for (const key of [
+        { key: "Enter", keyCode: 13 },
+        { key: "Backspace", keyCode: 8 },
+        { key: "Delete", keyCode: 46 },
+      ]) {
+        const pressed = dispatchKeydown(view.dom, key);
+        expect(view.state.doc.eq(frozenDoc), key.key).toBe(true);
+        expect(view.state.selection.from, key.key).toBe(caret);
+        expect(updates, key.key).toBe(0);
+        // The browser keeps the key's default, and the input it would write is held.
+        expect(pressed.defaultPrevented, key.key).toBe(false);
+      }
+      expect(held("insertParagraph")).toBe(true);
+      expect(held("deleteContentBackward")).toBe(true);
+
+      // The editor's selection across the two paragraphs before the table, where ProseMirror's
+      // keypress handler replaces it with a typed letter itself, and where Backspace deletes it.
+      view.dispatch(
+        view.state.tr.setSelection(
+          TextSelection.create(
+            view.state.doc,
+            findText(view.state.doc, "First").from,
+            findText(view.state.doc, "Second").to
+          )
+        )
+      );
+      caretInCopies();
+      keypress("x");
+      dispatchKeydown(view.dom, { key: "Backspace", keyCode: 8 });
+      expect(view.state.doc.eq(frozenDoc)).toBe(true);
+      expect(updates).toBe(0);
+
+      // An arrow and Tab move the page's caret or the focus, as the browser moves them.
+      expect(dispatchKeydown(view.dom, { key: "ArrowDown", keyCode: 40 }).defaultPrevented).toBe(
+        false
+      );
+      expect(dispatchKeydown(view.dom, { key: "Tab", keyCode: 9 }).defaultPrevented).toBe(false);
+      expect(view.state.doc.eq(frozenDoc)).toBe(true);
+
+      // Select-all goes on to the editor, and selects the whole document, the frozen table with
+      // it, which writes nothing.
+      caretInCopies();
+      dispatchKeydown(view.dom, { ctrlKey: true, key: "a", keyCode: 65 });
+      expect([view.state.selection.from, view.state.selection.to]).toEqual([
+        0,
+        view.state.doc.content.size,
+      ]);
+      expect(view.state.doc.eq(frozenDoc)).toBe(true);
+      expect(handle.getMarkdown()).toBe(frozenMarkdown);
+      expect(updates).toBe(0);
+
+      // The control: with the page's caret in the words, where the editor's is, Enter splits them.
+      placeCaret(view, findText(view.state.doc, "First").to);
+      selection.collapse(view.domAtPos(findText(view.state.doc, "First").to).node, 0);
+      dispatchKeydown(view.dom, { key: "Enter", keyCode: 13 });
+      expect(view.state.doc.child(0).textContent).toBe("First");
+      expect(view.state.doc.child(1).textContent).toBe(" words");
+      expect(updates).toBeGreaterThan(0);
+      expect(stopErrors()).toEqual([]);
+    },
+    { tableFrame: { onTablesChange: (tables) => (reported = tables) } }
+  );
+});
+
+// A comment's, a suggestion's or an ask's mark changes no text, and the header row of a frozen
+// table still shows and takes a selection, where the selection bar offers Comment, Suggest and
+// Ask: each writes its mark there, while an edit of the header's text is still refused.
+test("a record mark on a frozen table's header is written, and an edit of its text is refused", async () => {
+  let reported: readonly EditorTableFrame[] = [];
+
+  await withMarksEditor(
+    SURROUNDED_TABLE,
+    ({ view, ydoc }) => {
+      expect(reported).toHaveLength(1);
+      const table = reported[0];
+      table.setActive(true);
+      let updates = 0;
+      ydoc.on("update", () => {
+        updates += 1;
+      });
+      const header = findText(view.state.doc, "Name");
+
+      const written = comment(view, "Name", "alice", "", header);
+      expect(findRecordMark(view.state.doc, written.id)).toEqual({
+        range: header,
+        type: "proofComment",
+      });
+      expect(updates).toBeGreaterThan(0);
+      const ask = retypeMark(view, written.id, "ask", "alice");
+      if ("refused" in ask) throw new Error(`the ask retype was refused: ${ask.refused}`);
+      expect(findRecordMark(view.state.doc, ask.markId)?.type).toBe("dispatchAsk");
+      expect(findRecordMark(view.state.doc, written.id)).toBeNull();
+      expect(removeRecordMark(view, ask.markId)).toBe(true);
+      expect(findRecordMark(view.state.doc, ask.markId)).toBeNull();
+
+      // Text typed into the header, a mark that is no record's, and a record mark written with a
+      // change of the text are each refused.
+      const frozenDoc = view.state.doc;
+      updates = 0;
+      view.dispatch(view.state.tr.insertText("X", header.to, header.to));
+      view.dispatch(
+        view.state.tr.addMark(header.from, header.to, view.state.schema.marks.strong.create())
+      );
+      view.dispatch(
+        view.state.tr
+          .addMark(
+            header.from,
+            header.to,
+            view.state.schema.marks.proofComment.create({ by: "alice", id: "mixed" })
+          )
+          .insertText("Y", header.to, header.to)
+      );
+      expect(view.state.doc.eq(frozenDoc)).toBe(true);
+      expect(updates).toBe(0);
     },
     { tableFrame: { onTablesChange: (tables) => (reported = tables) } }
   );

@@ -500,12 +500,18 @@ export function installTypedBlocks(
   const plugins = [...(view.props.plugins ?? []), askBlockEditingPlugin];
   if (tables !== undefined) {
     // The page's copy of framed tables (`useRenderedMarkdown`'s `copyShownTables`) writes, in the
-    // capture phase, the copy of a selection that covers a frozen table - the rows that show, in
-    // their order - before ProseMirror hears it. ProseMirror's own copy, which writes the table in
-    // the order of the document, honours `defaultPrevented` only where a plugin handles `copy`.
+    // capture phase, the copy or the cut of a selection that covers a frozen table - the rows that
+    // show, in their order - before ProseMirror hears it. ProseMirror's own copy, which writes the
+    // table in the order of the document, and its cut, which then deletes the selection, honour
+    // `defaultPrevented` only where a plugin handles that event.
     plugins.push(
       new Plugin({
-        props: { handleDOMEvents: { copy: (_view, event) => event.defaultPrevented } },
+        props: {
+          handleDOMEvents: {
+            copy: (_view, event) => event.defaultPrevented,
+            cut: (_view, event) => event.defaultPrevented,
+          },
+        },
       })
     );
   }
