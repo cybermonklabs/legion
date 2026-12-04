@@ -835,7 +835,7 @@ the head's, and it holds the run lock for its whole run (One run at a time, abov
 | `<step>/` | The step directory (Run one step, above) |
 | `<step>-latency.txt` | `loadgen server-latency`'s report of the step |
 | `routes-polls-judged.txt` | The two polls, the routes a polls step must cover (`--routes`) |
-| `head-cache-stats.txt` | `dispatch_question_blocks_cache_entries` and `dispatch_question_blocks_cache_bytes` of the head polls step, read every 30 s from its window's start on Dispatch's own `/metrics`, and the last reading at or before the window's end |
+| `head-cache-stats.txt` | `envoy_dispatch_question_blocks_cache_entries` and `envoy_dispatch_question_blocks_cache_bytes` of the head polls step, read every 30 s from its window's start on Dispatch's own `/metrics`, and the last reading at or before the window's end |
 | `revision-tables-stat.txt` | `pg_stat_user_tables`' `relname`, `n_live_tup`, `n_dead_tup`, `last_autovacuum` and `autovacuum_count` of `question_document_revisions`, `question_owner_revisions`, `question_project_revisions` and `question_version_revisions` in database `dispatch` after `head-writes` |
 | `verdicts.txt` | One line a step |
 

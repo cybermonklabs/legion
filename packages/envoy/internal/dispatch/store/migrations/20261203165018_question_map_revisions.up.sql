@@ -1,12 +1,10 @@
 -- 20261203165018_question_map_revisions.up.sql
 --
--- The kept revisions a question-map poll answers 304 from (INFRA-7292). GET
--- /api/v1/references/questions is read by every open page for each source it shows, and until now
--- each read ran the scope walk and the map's statements to find out whether the answer had
--- changed. A reader that holds the last answer's tag can be told "unchanged" from a few rows
--- alone, if the database keeps, for each thing a map is made of, a number that rises with every
--- write of it. This migration keeps those numbers, in the database, so that every writer moves
--- them, a process of the release before included, and raw SQL included.
+-- The kept revisions a question-map poll (GET /api/v1/references/questions) answers 304 from. A
+-- reader that holds the last answer's tag can be told "unchanged" from a few rows alone, if the
+-- database keeps, for each thing a map is made of, a number that rises with every write of it.
+-- This migration keeps those numbers, in the database, so that every writer moves them, a process
+-- of the release before included, and raw SQL included.
 --
 -- Three kinds of key, one table each:
 --
@@ -52,10 +50,14 @@
 -- with storage parameters that make autovacuum follow each thousand dead rows of the table,
 -- whatever its size, rather than a fraction of it, and take no cost delay.
 --
--- The triggers are plain row triggers, after the write, each with a WHEN clause so that a write
--- that changes no input of a map runs no function. They are not deferred: a bump waits on nothing,
--- so there is nothing to gain from holding it to commit, and a reader sees a write and its
--- revision together or neither. A trigger moves the keys its own row's old and new values name.
+-- The triggers are plain row triggers, after the write. Seventeen of the twenty-three carry a WHEN
+-- clause, so that a write that changes no input of a map runs no function. The six that carry none
+-- are the inserts and deletes of artifact_versions, asks and project_access and the deletes of
+-- artifacts, comments and messages: each runs its function for every row it is handed, and a bump
+-- whose key the row leaves null (a direct message's issue, an ask's missing document) returns at
+-- once. They are not deferred: a bump waits on nothing, so there is nothing to gain from holding
+-- it to commit, and a reader sees a write and its revision together or neither. A trigger moves
+-- the keys its own row's old and new values name.
 -- Where it must read another row to find a key it reads by an index, and only a column that is
 -- written once or in the transaction of the write it watches: the graph_nodes trigger reads an
 -- artifact's row by ref_key (artifacts_ref_key_key) and an ask's, comment's or message's row by

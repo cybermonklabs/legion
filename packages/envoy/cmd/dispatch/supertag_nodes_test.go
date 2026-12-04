@@ -467,12 +467,11 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // hold the type migrations 20261129151022_graph_supertags_decision_reading and
 // 20261201075933_graph_supertags_plan_role follow legion-envoy-v35.69.0 (the change entries
 // pr5542-block-schema-12 and plan-role-reader of packages/envoy say so).
-// 20261202010918_pull_request_link_reads, first in legion-envoy-v35.108.0, opens with a `create
-// sequence` too, and production's store holds it: its Dispatch's /healthz read schema_version
-// 20261202061244 on 2026-12-04, before 20261203101733_priority_members_tuples and
-// 20261203165018_question_map_revisions, a catalog-only migration of triggers on graph_nodes and
-// graph_tuples among other tables. A deployment meets each migration numbered above one of these
-// over a store where it is applied already, and the census judges it there
+// 20261202010918_pull_request_link_reads opens with a `create sequence` too, a statement off the
+// census's keep-on list (pgmigrate's listedKind), so it takes the size exemptions from every
+// pending migration after it, and a deployment applies it before any later migration that needs
+// them. A deployment meets each migration numbered above one of these over a store where it is
+// applied already, and the census judges it there
 // (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
 var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918}
 

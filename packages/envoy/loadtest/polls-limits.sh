@@ -34,11 +34,11 @@
 #      poll's p95, p99 and 5xx limits, its 200s against 95% of its schedule, no 304, and a request
 #      line for every sent request. For a writes step, every route's server time, as evidence of the
 #      revision triggers' cost beside the base's: it gates nothing.
-#   5. <out>/head-cache-stats.txt: dispatch_question_blocks_cache_entries and
-#      dispatch_question_blocks_cache_bytes, read every 30 s from the head polls step's window start
-#      on Dispatch's own /metrics, which this tree serves on Dispatch's HTTP port (cmd/dispatch's
-#      dispatchHandler; it reads no DISPATCH_METRICS_ADDR, so the stack's metrics port answers
-#      nothing), and the last reading at or before the window's end.
+#   5. <out>/head-cache-stats.txt: envoy_dispatch_question_blocks_cache_entries and
+#      envoy_dispatch_question_blocks_cache_bytes, read every 30 s from the head polls step's
+#      window start on Dispatch's own /metrics, which this tree serves on Dispatch's HTTP port
+#      (cmd/dispatch's dispatchHandler; it reads no DISPATCH_METRICS_ADDR, so the stack's metrics
+#      port answers nothing), and the last reading at or before the window's end.
 #   6. <out>/revision-tables-stat.txt: pg_stat_user_tables' relname, n_live_tup, n_dead_tup,
 #      last_autovacuum and autovacuum_count of the four question-map revision tables in the
 #      database the head writes step loaded (`dispatch`), read after that step.
@@ -169,8 +169,8 @@ read_cache_stats() {
   printf '# reading\tunix_time\ttime\tentries\tbytes (http://127.0.0.1:%s/metrics)\n' "$port" >"$file"
   while lock_pid_alive "$pid"; do
     if ((tick++ % 30 == 0)) && body=$(curl -fsS --max-time 5 "http://127.0.0.1:$port/metrics" 2>/dev/null); then
-      entries=$(awk '$1 == "dispatch_question_blocks_cache_entries" { print $2 }' <<<"$body")
-      bytes=$(awk '$1 == "dispatch_question_blocks_cache_bytes" { print $2 }' <<<"$body")
+      entries=$(awk '$1 == "envoy_dispatch_question_blocks_cache_entries" { print $2 }' <<<"$body")
+      bytes=$(awk '$1 == "envoy_dispatch_question_blocks_cache_bytes" { print $2 }' <<<"$body")
       printf 'reading\t%s\t%s\t%s\t%s\n' "$(date -u +%s)" "$(date -u +%FT%TZ)" "${entries:--}" "${bytes:--}" >>"$file"
     fi
     sleep 1
@@ -186,9 +186,9 @@ cache_stats() {
   {
     printf "# Dispatch's question-blocks cache in %s (window %s to %s), read from Dispatch's own /metrics every 30 s from the window's start.\n" "$dir" "$start" "$end"
     if [ -n "$last" ]; then
-      awk -F'\t' '{ printf "dispatch_question_blocks_cache_entries %s\ndispatch_question_blocks_cache_bytes %s\nread at %s, the last reading at or before the window end\n", $4, $5, $3 }' <<<"$last"
+      awk -F'\t' '{ printf "envoy_dispatch_question_blocks_cache_entries %s\nenvoy_dispatch_question_blocks_cache_bytes %s\nread at %s, the last reading at or before the window end\n", $4, $5, $3 }' <<<"$last"
     else
-      printf 'no reading: /metrics gave no dispatch_question_blocks_cache_* gauge in the window\n'
+      printf 'no reading: /metrics gave no envoy_dispatch_question_blocks_cache_* gauge in the window\n'
     fi
     printf '\n'
     cat -- "$readings" 2>/dev/null || true
