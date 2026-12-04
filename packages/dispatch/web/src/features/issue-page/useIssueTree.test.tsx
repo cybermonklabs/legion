@@ -1804,6 +1804,60 @@ test("two components reading one issue's answers are given one tree, a new one w
   }
 });
 
+// The names the page publishes are made from the documents, the issue and the names a read
+// answered, which every component that calls `useIssueTree` reads from the one client, and each
+// of them made its own, a chip for every target the batched read named. They publish one value
+// once the names land, and one new value when a names read answers again with another name.
+test("two components reading one issue's answers publish one value, a new one when a names read answers with another name", async () => {
+  const cited = "dispatch://CORE-7";
+  let name = "The cited issue";
+  const stubs = stubTreeReads(
+    async (refs) => ({
+      targets: namedTargets(refs).targets.map((target) =>
+        target.ref === cited ? { ...target, kind: "issue", name } : target
+      ),
+    }),
+    { comments: [{ ...comment, body: `Read ${cited} first.` }] }
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const names = (published: PublishedReferences): boolean => published.readings.has(cited);
+  try {
+    // Both are mounted before any read has answered.
+    const one = renderHook(() => useIssueTree(issue).published, { wrapper });
+    const other = renderHook(() => useIssueTree(issue).published, { wrapper });
+    await waitFor(() =>
+      expect(names(one.result.current) && names(other.result.current)).toBe(true)
+    );
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    const before = one.result.current;
+    expect(other.result.current === before, "both components publish one value").toBe(true);
+
+    // The names read answers again, with another name for the cited issue.
+    name = "The cited issue, renamed";
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["reference-targets"] });
+    });
+    const renamed = (published: PublishedReferences): boolean =>
+      published.readings.get(cited) !== before.readings.get(cited);
+    await waitFor(() =>
+      expect(renamed(one.result.current) && renamed(other.result.current)).toBe(true)
+    );
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    const after = one.result.current;
+    expect(after !== before, "the first component is given a new value").toBe(true);
+    expect(other.result.current === after, "both components publish the new value as one").toBe(
+      true
+    );
+    one.unmount();
+    other.unmount();
+  } finally {
+    for (const stub of stubs) stub.mockRestore();
+  }
+});
+
 /** An event of the feed on the issue, with the payload its rules read; `owner` puts it on another
  *  owner. The page's rows are not the contract's payloads, so it is cast as the feed's own tests
  *  cast theirs (`event-feed.test.ts`). */

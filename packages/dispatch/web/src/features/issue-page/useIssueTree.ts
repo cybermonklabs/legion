@@ -199,6 +199,11 @@ function collectTreeReferences(root: TreeNode, asks: readonly TreeAsk[]): string
  *  moving from one set of answers to the next still draws from, and two to spare. */
 const TREES_KEPT = 8;
 
+/** How many namings `sharedNaming` keeps, and how many published values `sharedPublished` keeps:
+ *  one set of answers makes one of each, the set before it is the one a page moving on to the
+ *  next still draws from, and two to spare. */
+const NAMINGS_KEPT = 4;
+
 function sameEntries<T>(
   one: readonly T[] | undefined,
   other: readonly T[] | undefined,
@@ -213,13 +218,13 @@ function sameEntries<T>(
 }
 
 /**
- * How a field of the reads a tree is built from is told to be the same as another caller's. A
- * read is the same by reference: the answers' own data, which every caller of one query holds
- * as one value. The documents are the same entry by entry, each by its artifact and its blocks
- * by reference (`useDocumentBlocks`), and the names list entry by entry, since each caller makes
- * its own list (`useIssueTree`'s `first` and `named`) of targets that are the reads' own, in
- * one order. A field `IssueTreeReads` gains must be given its rule here, or this does not
- * compile.
+ * How a field of the reads a tree or a naming is built from (`sharedTree`, `sharedNaming`) is
+ * told to be the same as another caller's. A read is the same by reference: the answers' own
+ * data, which every caller of one query holds as one value. The documents are the same entry by
+ * entry, each by its artifact and its blocks by reference (`useDocumentBlocks`), and the names
+ * list entry by entry, since each caller makes its own list (`useIssueTree`'s `first` and
+ * `named`) of targets that are the reads' own, in one order. A field `IssueTreeReads` gains must
+ * be given its rule here, or this does not compile.
  */
 const SAME_READ: {
   readonly [Field in keyof IssueTreeReads]-?: (
@@ -261,8 +266,34 @@ function sameRead<Field extends keyof IssueTreeReads>(
   return same(one[field], other[field]);
 }
 
+/** What `sharedAnswer` keeps of one answer: the reads it was made of, and the answer. */
+interface Made<Answer> {
+  readonly answer: Answer;
+  readonly reads: IssueTreeReads;
+}
+
+/**
+ * The answer `make` gives `reads`, made once for every caller that gives it the same `fields` of
+ * them, each by its rule in `SAME_READ`. `kept` holds the answers made, the oldest first, and
+ * drops the oldest once it holds more than `limit`.
+ */
+function sharedAnswer<Answer>(
+  kept: Made<Answer>[],
+  limit: number,
+  fields: readonly (keyof IssueTreeReads)[],
+  reads: IssueTreeReads,
+  make: (reads: IssueTreeReads) => Answer
+): Answer {
+  const held = kept.find((made) => fields.every((field) => sameRead(field, made.reads, reads)));
+  if (held !== undefined) return held.answer;
+  const answer = make(reads);
+  kept.push({ answer, reads });
+  if (kept.length > limit) kept.shift();
+  return answer;
+}
+
 /** The trees `sharedTree` keeps, the oldest first, each with the reads it was built from. */
-const builtTrees: { readonly reads: IssueTreeReads; readonly tree: TreeNode }[] = [];
+const builtTrees: Made<TreeNode>[] = [];
 
 /**
  * The tree `buildIssueTree` makes of `reads`, made once for every caller that gives it the same
@@ -276,15 +307,90 @@ const builtTrees: { readonly reads: IssueTreeReads; readonly tree: TreeNode }[] 
  * that sorts, reverses or appends to a list of its nodes does so on a copy of the list.
  */
 function sharedTree(reads: IssueTreeReads): TreeNode {
-  const held = builtTrees.find((built) =>
-    READ_FIELDS.every((field) => sameRead(field, built.reads, reads))
-  );
-  if (held !== undefined) return held.tree;
-  const tree = buildIssueTree(reads);
-  builtTrees.push({ reads, tree });
-  if (builtTrees.length > TREES_KEPT) builtTrees.shift();
-  return tree;
+  return sharedAnswer(builtTrees, TREES_KEPT, READ_FIELDS, reads, buildIssueTree);
 }
+
+/** What the page publishes of its batched names read, but for the addresses it asks for
+ *  (`targetNaming`). */
+type PageNaming = Omit<PublishedReferences, "asked">;
+
+/** The fields of the reads a naming is built from: a chip's reading is read from the issue, the
+ *  documents' blocks and the names alone (`treeContext`), so an answer of any other read gives
+ *  the same naming. */
+const NAMING_FIELDS: readonly (keyof IssueTreeReads)[] = ["documents", "issue", "targets"];
+
+/**
+ * The namings `targetNaming` made, the oldest first, each with the reads it was built from
+ * (`NAMING_FIELDS`). A naming is made once for every caller that reads the same documents, issue
+ * and names, as a tree is (`sharedTree`), where each caller built a chip for every target of the
+ * batched read in its own `useMemo`; `useIssueTree` takes it from here with `sharedAnswer`, and
+ * `NAMINGS_KEPT` of them are kept, the oldest dropped first.
+ *
+ * A naming is shared, so it is read-only: its sets and maps are `ReadonlySet`s and
+ * `ReadonlyMap`s, and the store that takes them (`refs/reference-names.tsx`) joins them into sets
+ * and maps of its own and writes into none of them.
+ */
+const builtNamings: Made<PageNaming>[] = [];
+
+/** The values `sharedPublished` keeps, the oldest first, each with what it was made of. */
+const builtPublished: {
+  readonly extra: readonly string[];
+  readonly naming: PageNaming;
+  readonly published: PublishedReferences;
+  readonly refs: readonly string[];
+}[] = [];
+
+/**
+ * What the page publishes: `naming` with every address the page asks the read for, the tree's
+ * (`refs`) and those the one more read names (`extra`). Made once for every caller that gives it
+ * the same naming, which is the one `builtNamings` holds for the same answers, and the same
+ * addresses entry by entry, so such callers publish one value, and the set of addresses is made
+ * once. The values are kept in `builtPublished` (`NAMINGS_KEPT` of them, the oldest dropped
+ * first). It is read-only as `naming` is.
+ */
+function sharedPublished(
+  naming: PageNaming,
+  refs: readonly string[],
+  extra: readonly string[]
+): PublishedReferences {
+  const held = builtPublished.find(
+    (built) =>
+      built.naming === naming &&
+      sameEntries(built.refs, refs, Object.is) &&
+      sameEntries(built.extra, extra, Object.is)
+  );
+  if (held !== undefined) return held.published;
+  const published: PublishedReferences = { ...naming, asked: new Set([...refs, ...extra]) };
+  builtPublished.push({ extra, naming, published, refs });
+  if (builtPublished.length > NAMINGS_KEPT) builtPublished.shift();
+  return published;
+}
+
+/**
+ * `make`, remembered for each set of addresses it is given, by the set itself: a set is shared
+ * by every caller whose tree is shared (`treeReferences`), so the answer is made once for all of
+ * them, and again only for a set made anew. The answer is shared, so a caller must not change
+ * it.
+ */
+function remembered<Value>(
+  make: (refs: readonly string[]) => Value
+): (refs: readonly string[]) => Value {
+  const made = new WeakMap<readonly string[], Value>();
+  return (refs) => {
+    let held = made.get(refs);
+    if (held === undefined) {
+      held = make(refs);
+      made.set(refs, held);
+    }
+    return held;
+  };
+}
+
+/** The names read of a set of addresses (`referenceTargetsQuery`), its options made once for
+ *  each set. They sort the whole set and hold it as their key, and the observers of the answers
+ *  held (`enabled: false`) asked for them on every render of every caller. A query reads its
+ *  options and writes none. */
+const namesQuery = remembered(referenceTargetsQuery);
 
 /** The set of addresses the batched names read is given until the gate first opens: none, and
  *  the same empty set on every render, so the read's options are made once meanwhile. */
@@ -540,13 +646,13 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // on a new set, and the line stays while the read under it is out, with the same alert and the
   // focus its Retry holds (`useLineRefusals`). Until the gate first opens the set is none.
   const askedFor = useLastAnswer(treeRead ? refs : undefined) ?? NO_REFS;
-  const targetsQuery = useMemo(() => referenceTargetsQuery(askedFor), [askedFor]);
+  const targetsQuery = namesQuery(askedFor);
   const targetsHash = useMemo(() => hashKey(targetsQuery.queryKey), [targetsQuery]);
   const targets = useQuery({ ...targetsQuery, ...EVENT_FRESH });
   const targetsAnswered = targets.data !== undefined;
   const firstAnsweredSet = useLastAnswered(askedFor, targetsAnswered);
   const firstHeld = useQuery({
-    ...referenceTargetsQuery(firstAnsweredSet),
+    ...namesQuery(firstAnsweredSet),
     ...EVENT_FRESH,
     enabled: false,
   });
@@ -585,7 +691,7 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     );
   }, [askedFor, first, firstTree, refs]);
   kept.current = extra;
-  const moreQuery = useMemo(() => referenceTargetsQuery(extra), [extra]);
+  const moreQuery = namesQuery(extra);
   const moreHash = useMemo(() => hashKey(moreQuery.queryKey), [moreQuery]);
   const more = useQuery({ ...moreQuery, ...EVENT_FRESH });
   // Both answers, the second's standing for an address both name that it is asked for now
@@ -601,7 +707,7 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   const moreAnswered = extra.length === 0 || more.data !== undefined;
   const moreAnsweredSet = useLastAnswered(extra, moreAnswered);
   const moreHeld = useQuery({
-    ...referenceTargetsQuery(moreAnsweredSet),
+    ...namesQuery(moreAnsweredSet),
     ...EVENT_FRESH,
     enabled: false,
   });
@@ -675,19 +781,27 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // answer on. A chip's reading is read from the issue, the documents' blocks and the names alone
   // (`treeContext`), so it is built from those and nothing else: an answer of any other read - an
   // ask, a comment, the coverage, the reader's login - names nothing new.
+  // One naming for every caller that reads the same documents, issue and names (`builtNamings`):
+  // each caller built a chip for every target of the batched read from them.
   const naming = useMemo(
     () =>
       named === undefined
         ? NO_TARGET_NAMING
-        : targetNaming({ documents: documents.blocks, issue, targets: named }),
+        : sharedAnswer(
+            builtNamings,
+            NAMINGS_KEPT,
+            NAMING_FIELDS,
+            { documents: documents.blocks, issue, targets: named },
+            targetNaming
+          ),
     [documents.blocks, issue, named]
   );
   // The tree is read anew whenever any of its reads answers, and so is each set of references
   // published from it; the store hands readers the set it already holds where a new one holds
   // the same references (`refs/reference-names.tsx`'s `merged`), so such a set draws nothing
-  // again.
+  // again. Callers that read the same answers publish one value (`sharedPublished`).
   const published = useMemo<PublishedReferences>(
-    () => ({ ...naming, asked: new Set([...refs, ...extra]) }),
+    () => sharedPublished(naming, refs, extra),
     [extra, naming, refs]
   );
   usePublishReferenceNames(published);
