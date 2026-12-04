@@ -7,17 +7,20 @@ import { timeLeft } from "@legion/test-fixtures/wait";
 import { configure, getConfig, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import ts from "typescript";
-import { sourceFiles } from "../../../e2e/source-files";
+import { collectedDirectory, collectedTestFile, sourceFiles } from "../../../e2e/source-files";
 import { definedPeriods } from "../lib/periods";
 import {
-  collectedTestFile,
-  findClockMoversInSources,
+  type ClockMoverFacts,
+  clockMoverFacts,
+  findClockMoversInFacts,
   findClockMoversInVirtualFiles,
   memberName,
   parseListedClockMovers,
   parseSource,
+  propertyReceiver,
   visitSource,
 } from "./clock-movers";
+import { suiteArguments } from "./suite-arguments";
 import { decide, isCountedTimerArm } from "./timer-crossings";
 
 const dispatchDir = resolve(import.meta.dir, "../../..");
@@ -25,38 +28,51 @@ const webSrc = join(dispatchDir, "web/src");
 const registry = join(webSrc, "lib/periods.ts");
 const setup = join(import.meta.dir, "setup.ts");
 const makeDirectory = temporaryDirectories("dispatch-timer-inventory");
-const fixturePackage = resolve(dispatchDir, "../test-fixtures/src/row-deadline.ts");
 const waitBudget = 5_000;
 const waitRefusal =
   /(?:deadline|guard).*(?:refus|left)|(?:no(?:t enough)? time left|refus).*(?:deadline|guard)/i;
 
-const directory = (name: string) => name !== "node_modules" && !name.startsWith(".");
-const parsedSources = new Map<string, ts.SourceFile>();
-let webFiles: string[] | undefined;
-let webClockMovers: string[] | undefined;
+type WebSourceFacts = {
+  product: Map<string, ts.SourceFile>;
+  movers: string[];
+  injected: Map<string, readonly string[]>;
+  waitFailures: string[];
+};
+
+let webScan: WebSourceFacts | undefined;
 let productAnalysis: PeriodAnalysis | undefined;
 
 function sourceAt(file: string): ts.SourceFile {
-  const existing = parsedSources.get(file);
-  if (existing) return existing;
-  const source = parseSource(file, readFileSync(file, "utf8"));
-  parsedSources.set(file, source);
-  return source;
+  return parseSource(file, readFileSync(file, "utf8"));
 }
 
-function webSourceFiles(): readonly string[] {
-  webFiles ??= sourceFiles(webSrc, {
-    directory,
+function webSources(): WebSourceFacts {
+  if (webScan !== undefined) return webScan;
+  const files = sourceFiles(webSrc, {
+    directory: collectedDirectory,
     file: (name) => /\.tsx?$/i.test(name) || collectedTestFile.test(name),
   });
-  return webFiles;
-}
-
-function clockMovers(): readonly string[] {
-  webClockMovers ??= findClockMoversInSources(
-    new Map(webSourceFiles().map((file) => [`web/src/${file}`, sourceAt(join(webSrc, file))]))
-  );
-  return webClockMovers;
+  const product = new Map<string, ts.SourceFile>();
+  const movers = new Map<string, ClockMoverFacts>();
+  const injected = new Map<string, readonly string[]>();
+  const waitFailures: string[] = [];
+  // Keep only the product trees the checker needs. For tests and helpers keep the facts.
+  for (const file of files) {
+    const source = sourceAt(join(webSrc, file));
+    const fromDispatch = `web/src/${file}`;
+    if (collectedTestFile.test(file)) {
+      const facts = inspectWebTest(source, waitFailures);
+      movers.set(fromDispatch, facts.mover);
+      if (facts.injected.length > 0) injected.set(fromDispatch, facts.injected);
+    } else {
+      movers.set(fromDispatch, clockMoverFacts(source));
+      if (/\.tsx?$/.test(file) && !/^__tests__\/|fixture|\.d\.ts$/i.test(file)) {
+        product.set(source.fileName, source);
+      }
+    }
+  }
+  webScan = { product, movers: findClockMoversInFacts(movers), injected, waitFailures };
+  return webScan;
 }
 
 const timingKeys = new Set([
@@ -112,21 +128,9 @@ function location(node: ts.Node): string {
   return `${relative(dispatchDir, source.fileName)}:${line}`;
 }
 
-function propertyObject(expression: ts.Expression): ts.Expression | undefined {
-  return ts.isPropertyAccessExpression(expression) || ts.isElementAccessExpression(expression)
-    ? expression.expression
-    : undefined;
-}
-
 function productSources() {
-  const files = webSourceFiles()
-    .filter(
-      (name) =>
-        /\.tsx?$/.test(name) &&
-        !collectedTestFile.test(name) &&
-        !/^__tests__\/|fixture|\.d\.ts$/i.test(name)
-    )
-    .map((name) => join(webSrc, name));
+  const { product } = webSources();
+  const files = [...product.keys()];
   if (files.length === 0) throw new Error("UNKNOWN: no web/src product files read");
   const options: ts.CompilerOptions = {
     target: ts.ScriptTarget.ESNext,
@@ -140,10 +144,7 @@ function productSources() {
   const fileExists = host.fileExists;
   host.fileExists = (file) => file.startsWith(`${webSrc}/`) && fileExists(file);
   const getSourceFile = host.getSourceFile;
-  host.getSourceFile = (file, ...args) => {
-    if (file.startsWith(`${webSrc}/`) && fileExists(file)) return sourceAt(file);
-    return getSourceFile(file, ...args);
-  };
+  host.getSourceFile = (file, ...args) => product.get(file) ?? getSourceFile(file, ...args);
   const program = ts.createProgram(files, options, host);
   return { program, sources: files.flatMap((file) => program.getSourceFile(file) ?? []) };
 }
@@ -452,7 +453,7 @@ test("every timer, refetch interval, retry delay and debounce of web/src product
     visitSource(source, (node) => {
       if (ts.isCallExpression(node)) {
         const name = memberName(node.expression);
-        const owner = propertyObject(node.expression)?.getText();
+        const owner = propertyReceiver(node.expression)?.getText();
         if (
           (name === "setTimeout" || name === "setInterval") &&
           (owner === undefined || owner === "window" || owner === "globalThis")
@@ -532,21 +533,17 @@ test("each registered period is injected and crossed by a web/src test row", asy
   for (const file of definitions) await import(file);
   const names = new Set(definedPeriods().map(({ name }) => name));
   if (names.size === 0) throw new Error("web/src product registered no periods");
-  for (const file of clockMovers()) {
-    const source = sourceAt(join(dispatchDir, file));
-    visitSource(source, (node) => {
-      if (!ts.isCallExpression(node) || memberName(node.expression) !== "setPeriodForTests") return;
-      const name = node.arguments[0];
-      if (name && ts.isStringLiteralLike(name)) names.delete(name.text);
-    });
+  const { movers, injected } = webSources();
+  for (const file of movers) {
+    for (const name of injected.get(file) ?? []) names.delete(name);
   }
   if (names.size > 0)
     throw new Error(`Periods no clock-moving test injects:\n${[...names].sort().join("\n")}`);
 });
 
-function constantNumber(source: ts.SourceFile) {
+function constantReader() {
   const values = new Map<string, ts.Expression>();
-  visitSource(source, (node) => {
+  function record(node: ts.Node): void {
     if (
       ts.isVariableDeclaration(node) &&
       ts.isIdentifier(node.name) &&
@@ -556,7 +553,7 @@ function constantNumber(source: ts.SourceFile) {
     ) {
       values.set(node.name.text, node.initializer);
     }
-  });
+  }
   function read(input: ts.Expression, seen = new Set<string>()): number | undefined {
     const expression = unwrap(input);
     if (ts.isNumericLiteral(expression)) return Number(expression.text);
@@ -588,19 +585,54 @@ function constantNumber(source: ts.SourceFile) {
     }
     return undefined;
   }
-  return read;
+  return { record, read };
+}
+
+function inspectWebTest(source: ts.SourceFile, waitFailures: string[]) {
+  const { record, read } = constantReader();
+  const injected: string[] = [];
+  const timeouts: [ts.PropertyAssignment | ts.ShorthandPropertyAssignment, ts.Expression][] = [];
+  const mover = clockMoverFacts(source, (node) => {
+    record(node);
+    if (!ts.isCallExpression(node)) return;
+    const callee = memberName(node.expression) ?? "";
+    if (callee === "setPeriodForTests") {
+      const name = node.arguments[0];
+      if (name && ts.isStringLiteralLike(name)) injected.push(name.text);
+    }
+    if (!/^(?:waitFor|waitForElementToBeRemoved|find(?:All)?By\w+)$/.test(callee)) return;
+    for (const argument of node.arguments.slice(1)) {
+      const value = unwrap(argument);
+      if (!ts.isObjectLiteralExpression(value)) continue;
+      for (const property of value.properties) {
+        if (
+          (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) &&
+          propertyName(property.name) === "timeout"
+        )
+          timeouts.push([property, node.expression]);
+      }
+    }
+  });
+  // A const can be declared below the call that uses it.
+  for (const [property, callee] of timeouts) {
+    const ms = read(ts.isPropertyAssignment(property) ? property.initializer : property.name);
+    if (ms !== undefined && ms > waitBudget)
+      waitFailures.push(`${location(property)} ${callee.getText()} timeout: ${ms} ms`);
+  }
+  return { mover, injected };
 }
 
 test("setup.ts sets asyncUtilTimeout to one fixed constant of at most 5000 ms and no web/src test passes a timeout above 5000 ms", () => {
   const setupSource = sourceAt(setup);
-  const setupNumber = constantNumber(setupSource);
+  const { record, read } = constantReader();
+  visitSource(setupSource, record);
   const failures: string[] = [];
   const budgets = new Set<number>();
   visitSource(setupSource, (node) => {
     if (!ts.isPropertyAssignment(node) && !ts.isShorthandPropertyAssignment(node)) return;
     if (propertyName(node.name) !== "asyncUtilTimeout") return;
     const amount = ts.isPropertyAssignment(node) ? node.initializer : node.name;
-    const ms = setupNumber(amount);
+    const ms = read(amount);
     if (ms === undefined || ms <= 0 || ms > waitBudget)
       failures.push(`${location(node)} asyncUtilTimeout: ${amount.getText()}`);
     else budgets.add(ms);
@@ -609,39 +641,12 @@ test("setup.ts sets asyncUtilTimeout to one fixed constant of at most 5000 ms an
     failures.push(
       "setup.ts must configure exactly one fixed asyncUtilTimeout value at or below 5000 ms"
     );
-  for (const file of webSourceFiles()) {
-    if (!collectedTestFile.test(file)) continue;
-    const source = sourceAt(join(webSrc, file));
-    const read = constantNumber(source);
-    visitSource(source, (node) => {
-      if (
-        !ts.isCallExpression(node) ||
-        !/^(?:waitFor|waitForElementToBeRemoved|find(?:All)?By\w+)$/.test(
-          memberName(node.expression) ?? ""
-        )
-      )
-        return;
-      for (const argument of node.arguments.slice(1)) {
-        const value = unwrap(argument);
-        if (!ts.isObjectLiteralExpression(value)) continue;
-        for (const property of value.properties) {
-          if (
-            (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property)) ||
-            propertyName(property.name) !== "timeout"
-          )
-            continue;
-          const ms = read(ts.isPropertyAssignment(property) ? property.initializer : property.name);
-          if (ms !== undefined && ms > waitBudget)
-            failures.push(`${location(property)} ${node.expression.getText()} timeout: ${ms} ms`);
-        }
-      }
-    });
-  }
+  failures.push(...webSources().waitFailures);
   if (failures.length > 0) throw new Error(`Testing Library wait budgets:\n${failures.join("\n")}`);
 });
 
 test("setup.ts's head comment lists exactly the test files of web/src that move a clock", () => {
-  const actual = clockMovers();
+  const actual = webSources().movers;
   const listed = parseListedClockMovers(sourceAt(setup).text);
   const actualSet = new Set(actual);
   const listedSet = new Set(listed);
@@ -925,21 +930,7 @@ async function runPlanted(name: string, text: string): Promise<ChildRun> {
   writeFileSync(path, text);
   const { FORCE_COLOR: _forceColor, DISPATCH_TIMER_STACK_DUMP: _dump, ...env } = process.env;
   const child = Bun.spawn(
-    [
-      process.execPath,
-      "test",
-      "--timeout",
-      "10000",
-      "--preload",
-      join(import.meta.dir, "timer-crossings.ts"),
-      "--preload",
-      join(import.meta.dir, "register-dom.ts"),
-      "--preload",
-      setup,
-      "--preload",
-      fixturePackage,
-      `./${relative(dispatchDir, path)}`,
-    ],
+    [process.execPath, ...suiteArguments(10_000), `./${relative(dispatchDir, path)}`],
     {
       cwd: dispatchDir,
       env: { ...env, NO_COLOR: "1" },

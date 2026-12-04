@@ -1110,7 +1110,7 @@ export class ViewportAnchor extends Component<
 
   /** True when a scroll of the box heard now is the reader's own: a press of theirs is down, or
    *  they turned the wheel, pressed a key or ended a press, or a scroll that act made was heard,
-   *  within the last `READER_SCROLL_MS`. Such a scroll keeps the act going, so a smooth scroll
+   *  within the last `readerScroll()`. Such a scroll keeps the act going, so a smooth scroll
    *  or a fling stays the reader's for as long as its events come. Anything else that scrolls
    *  the box is the page's: the browser's own anchoring, another script, a pull-back. */
   private readerScrolls(): boolean {

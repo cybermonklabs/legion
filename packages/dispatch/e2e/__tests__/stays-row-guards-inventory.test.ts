@@ -3,33 +3,24 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import ts from "typescript";
-import {
-  collectedTestFile,
-  memberName,
-  parseSource,
-  staysHarnessFiles,
-  visitSource,
-} from "../../web/src/__tests__/clock-movers";
+import { memberName, parseSource, visitSource } from "../../web/src/__tests__/clock-movers";
+import { staysHarnessFiles } from "../harness-lane-files";
 import { limitsOfFiles } from "../row-limits";
-import { sourceFiles } from "../source-files";
+import { collectedDirectory, collectedTestFile, sourceFiles } from "../source-files";
 
 const dispatchDir = resolve(import.meta.dir, "../..");
 const temporary = temporaryDirectories("dispatch-guard-inventory");
 
 function guardSites(directory: string, files: readonly string[]): string[] {
-  const limits = limitsOfFiles(directory, files);
   const sites = new Map<string, string>();
-  for (const limit of limits) {
-    if (limit.stated) {
-      const at = `${limit.file}:${limit.line} ${limit.stated.text}`;
-      sites.set(
-        at,
-        `${limit.file}:${limit.line} ${limit.kind} ${limit.title}: ${limit.stated.text}`
-      );
-    }
-  }
   for (const file of files) {
     const source = parseSource(file, readFileSync(join(directory, file), "utf8"));
+    for (const { stated, line, kind, title } of limitsOfFiles(directory, [file], () => source)) {
+      if (stated) {
+        const at = `${file}:${line} ${stated.text}`;
+        sites.set(at, `${file}:${line} ${kind} ${title}: ${stated.text}`);
+      }
+    }
     const callbackFactories = new Set<string>();
     visitSource(source, (node) => {
       if (
@@ -54,7 +45,7 @@ function guardSites(directory: string, files: readonly string[]): string[] {
   return [...sites.values()].sort();
 }
 
-function assertNoOwnGuards(files: string[]): void {
+function assertNoOwnGuards(files: readonly string[]): void {
   if (files.length === 0) throw new Error("UNKNOWN: read no files for row guards");
   const sites = guardSites(dispatchDir, files);
   if (sites.length > 0) throw new Error(`Found row, hook or file guards:\n${sites.join("\n")}`);
@@ -62,7 +53,7 @@ function assertNoOwnGuards(files: string[]): void {
 
 test("no web/src test file sets a row, hook or file guard of its own", () => {
   const files = sourceFiles(join(dispatchDir, "web/src"), {
-    directory: (name) => name !== "node_modules" && !name.startsWith("."),
+    directory: collectedDirectory,
     file: (name) => collectedTestFile.test(name),
   });
   assertNoOwnGuards(files.map((file) => `web/src/${file}`));
@@ -115,15 +106,11 @@ function timeoutFlags(command: string): number[] {
 
 test("package.json's test scripts and ci-job-dispatch-ui.yaml's DISPATCH_TEST_ lines hold no --timeout above 60000, and the four commands match", () => {
   const { scripts } = readManifest(dispatchDir);
-  const workflow = readFileSync(
-    resolve(dispatchDir, "../../.github/workflows/ci-job-dispatch-ui.yaml"),
-    "utf8"
-  );
+  const workflow = Bun.YAML.parse(
+    readFileSync(resolve(dispatchDir, "../../.github/workflows/ci-job-dispatch-ui.yaml"), "utf8")
+  ) as { env: Record<string, string> };
   const workflowCommands = new Map(
-    [...workflow.matchAll(/^ {2}(DISPATCH_TEST_\w+):\s+([^\r\n]+)$/gm)].map((match) => [
-      match[1],
-      match[2].trim(),
-    ])
+    Object.entries(workflow.env).filter(([name]) => name.startsWith("DISPATCH_TEST_"))
   );
   const names = [
     "DISPATCH_TEST_BUILD",

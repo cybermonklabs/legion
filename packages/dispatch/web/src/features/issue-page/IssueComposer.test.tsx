@@ -1,5 +1,4 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { setImmediate } from "node:timers/promises";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
@@ -394,7 +393,7 @@ test("under a view or a document the box is hidden until the reader asks to writ
   // the box then hides and gives the focus back: both inside `act`.
   await act(async () => {
     out.resolve(commentRecord("comment-9", ALICE, "Sent at rest"));
-    await setImmediate();
+    await realTurn();
   });
   await waitFor(() => expect(composerBox()).toHaveAttribute("hidden"));
 });

@@ -1178,7 +1178,7 @@ test("edit Composer saves the text in the field at Save time, not the text of th
 });
 
 // The composer writes what the reader types into the held-send store a keystroke's wait later
-// (`KEEP_DRAFT_MS`), and the margin's own re-send carries what that store holds. So a reader who
+// (the `keepDraft` period), and the margin's own re-send carries what that store holds. So a reader who
 // goes on typing while the margin waits for its new mark to reach the server would have that text
 // sent nowhere and then cleared off the screen by the send that lands. The margin asks the
 // composer for its draft first; this is the row that fails without that.

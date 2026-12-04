@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, type Mock, mock, spyOn, test } from "bun:test";
-import { setImmediate } from "node:timers/promises";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { Schema } from "@milkdown/kit/prose/model";
 import { EditorState } from "@milkdown/kit/prose/state";
 import { EditorView } from "@milkdown/kit/prose/view";
@@ -2368,7 +2368,7 @@ test("a drag that selects a statement's words keeps the selection and opens no e
     expect(window.getSelection()?.toString(), "the drag selected no words").toBe("The page");
     // The task an editor the press opened would open in.
     await act(async () => {
-      await setImmediate();
+      await turn();
     });
     expect(onEditing, "the drag opened the editor").not.toHaveBeenCalledWith(
       "artifact-spec",
@@ -3490,7 +3490,7 @@ test("the body drawn again after its reads' answers have aged past 30 s sends no
     redraw(true);
     // A task's turn, in which a read asked for on the new body's mount would be sent.
     await act(async () => {
-      await setImmediate();
+      await turn();
     });
     expect(askedOf(read)).toEqual(before);
     expect(rowOf(view, "spec#b-r1").getAttribute("data-spec-mark")).toBe("met");
@@ -3725,7 +3725,7 @@ test("the body drawn again over a refused read asks for it no more times", async
     redraw(true);
     // A task's turn, in which a read asked for on the new body's mount would be sent.
     await act(async () => {
-      await setImmediate();
+      await turn();
     });
     expect(read.coverage.mock.calls.length).toBe(before);
   } finally {

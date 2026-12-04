@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { minimumReasonWords } from "../fixed-waits";
 import { limitsOfFiles, refusedLimits, testFiles, type WallClockLimit } from "../row-limits";
@@ -11,6 +12,7 @@ import { limitsOfFiles, refusedLimits, testFiles, type WallClockLimit } from "..
 // Playwright config: it reads this directory from its own source, so the whole file is a parse
 // of the directory's test files and states no limit of its own.
 const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
+const laneDirectory = temporaryDirectories("row-limits-lanes");
 
 const scannedFiles = testFiles(e2eDirectory);
 const realLimits = limitsOfFiles(e2eDirectory, scannedFiles);
@@ -42,7 +44,7 @@ test("the scan reads files and limits of the real directory", () => {
 });
 
 /** The extensions `bun test` 1.4.4 collects a test file under, in any case, measured on
- *  2026-11-12 as `collectedTestFile` of `e2e/row-limits.ts` records. */
+ *  2026-11-12 as `collectedTestFile` in `e2e/source-files.ts` records. */
 const collectedExtensions = new Set(["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"]);
 
 /** The endings of a name, before its extension, that make it a test file under that measure. */
@@ -234,67 +236,57 @@ test("the harness inherits its guard and each remaining guard is derived or says
 });
 
 test("a STAYS row that waits with no guard of its own passes, and a driver row's guard is still held to its bounds", () => {
-  const scratch = mkdtempSync(join(tmpdir(), "row-limits-lanes-"));
+  const scratch = laneDirectory();
   const directory = join(scratch, "e2e");
   const stays = "__tests__/harness.test.ts";
   const driver = "__tests__/driver.test.ts";
-  try {
-    mkdirSync(join(directory, "__tests__"), { recursive: true });
-    const imports = [
-      'import { beforeAll, jest, setDefaultTimeout, test } from "bun:test";',
-      'import { eventually, rowLimit, runBounded, whether } from "./bounded-subprocess";',
-      'import { listing } from "./playwright-listing";',
-    ];
-    writeFileSync(
-      join(directory, stays),
-      [
-        ...imports,
-        'test("waits for a child", () => runBounded({ bound: "harnessChild" }));',
-        'test("polls for a state", () => whether(() => true, "harnessChild"));',
-        'test("polls with an exit check", () => whether(() => true, () => false, "harnessChild"));',
-        'test("awaits a state", () => eventually("state", () => true, "harnessChild"));',
-        'test("lists a fixture", () => listing("", "", {}, [], [], "fixturePlaywright"));',
-        'test("uses a derived guard", () => {}, rowLimit("harnessChild"));',
-        'test("uses a numeric guard", () => {}, 60_000);',
-        'test("uses an options guard", () => {}, { timeout: 60_000 });',
-        "beforeAll(() => {}, 60_000);",
-        "setDefaultTimeout(60_000);",
-        "jest.setTimeout(60_000);",
-      ].join("\n")
-    );
-    writeFileSync(
-      join(directory, driver),
-      [
-        ...imports,
-        `const script = "e2e/${"acceptance"}/driver.sh";`,
-        'test("guard covers the poll", () => whether(() => true), rowLimit("short"));',
-        'test("guard is too short", () => eventually("state", () => true, "short"), rowLimit("harnessChild"));',
-      ].join("\n")
-    );
-    const limits = limitsOfFiles(directory, [stays, driver]);
-    expect(
-      limits.filter(({ file, stated }) => file === stays && !stated).map(({ bound }) => bound)
-    ).toEqual([
-      "harnessChild",
-      "harnessChild",
-      "harnessChild",
-      "harnessChild",
-      "fixturePlaywright",
-    ]);
-    const refused = refusedLimits(limits, directory);
-    expect(refused.map(({ limit }) => `${limit.file}:${limit.line}`)).toEqual([
-      `${stays}:9`,
-      `${stays}:10`,
-      `${stays}:11`,
-      `${stays}:12`,
-      `${stays}:13`,
-      `${stays}:14`,
-      `${driver}:6`,
-    ]);
-    expect(refused.at(-1)?.why).toContain('the row needs `rowLimit("short")`, 90000 ms');
-  } finally {
-    rmSync(scratch, { force: true, recursive: true });
-  }
+  mkdirSync(join(directory, "__tests__"), { recursive: true });
+  const imports = [
+    'import { beforeAll, jest, setDefaultTimeout, test } from "bun:test";',
+    'import { eventually, rowLimit, runBounded, whether } from "./bounded-subprocess";',
+    'import { listing } from "./playwright-listing";',
+  ];
+  writeFileSync(
+    join(directory, stays),
+    [
+      ...imports,
+      'test("waits for a child", () => runBounded({ bound: "harnessChild" }));',
+      'test("polls for a state", () => whether(() => true, "harnessChild"));',
+      'test("polls with an exit check", () => whether(() => true, () => false, "harnessChild"));',
+      'test("awaits a state", () => eventually("state", () => true, "harnessChild"));',
+      'test("lists a fixture", () => listing("", "", {}, [], [], "fixturePlaywright"));',
+      'test("uses a derived guard", () => {}, rowLimit("harnessChild"));',
+      'test("uses a numeric guard", () => {}, 60_000);',
+      'test("uses an options guard", () => {}, { timeout: 60_000 });',
+      "beforeAll(() => {}, 60_000);",
+      "setDefaultTimeout(60_000);",
+      "jest.setTimeout(60_000);",
+    ].join("\n")
+  );
+  writeFileSync(
+    join(directory, driver),
+    [
+      ...imports,
+      `const script = "e2e/${"acceptance"}/driver.sh";`,
+      'test("guard covers the poll", () => whether(() => true), rowLimit("short"));',
+      'test("guard is too short", () => eventually("state", () => true, "short"), rowLimit("harnessChild"));',
+    ].join("\n")
+  );
+  const limits = limitsOfFiles(directory, [stays, driver]);
+  expect(
+    limits.filter(({ file, stated }) => file === stays && !stated).map(({ bound }) => bound)
+  ).toEqual(["harnessChild", "harnessChild", "harnessChild", "harnessChild", "fixturePlaywright"]);
+  const refused = refusedLimits(limits, directory);
+  expect(refused.map(({ limit }) => `${limit.file}:${limit.line}`)).toEqual([
+    `${stays}:9`,
+    `${stays}:10`,
+    `${stays}:11`,
+    `${stays}:12`,
+    `${stays}:13`,
+    `${stays}:14`,
+    `${driver}:6`,
+  ]);
+  expect(refused.at(-1)?.why).toContain('the row needs `rowLimit("short")`, 90000 ms');
 });
 
 // Each limit of this fixture is written in a spelling `bun test` honours beyond a bare `test`,
@@ -384,7 +376,7 @@ test("a limit stated through a modifier of `test` is read like any other row's",
 // The one way out that needs no prose, planted both ways: a call of the name this fixture binds
 // `rowLimit` to is a limit read from the bounds, and the fixture's own `rowLimit`, which that
 // import does not bind, is no such call at all. The alias here is `boundedBy` rather than the
-// `rowLimit` every test file uses, so this row fails on a reading that matched the word.
+// exported `rowLimit` name, so this row fails on a reading that matched the word.
 test("a rowLimit is read from the import, and a same-named local function is not", () => {
   expect(planted(79).stated?.text).toBe('boundedBy("short")');
   expect(planted(79).stated?.fromBounds).toBe(true);

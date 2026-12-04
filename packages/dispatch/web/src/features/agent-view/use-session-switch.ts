@@ -141,7 +141,7 @@ function storedAnswer(
  *    answered.
  * 3. The message's latest attempt turns failed with an error: the session's own error reply, or a
  *    failure Dispatch recorded itself, which means no answer came.
- * 4. `SWITCH_ANSWER_DEADLINE_MS` passes from the send's answer with none of these.
+ * 4. `switchAnswerDeadline()` passes from the send's answer with none of these.
  *
  * A reply to the latest switch that lands after its deadline replaces the no-answer line. Only the
  * latest switch is watched, so an earlier switch's late reply shows in the thread and never

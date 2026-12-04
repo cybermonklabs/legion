@@ -504,7 +504,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
         store.readdress(held.mutationKey, { ...request, anchor: anchorAt(anchor, outcome) });
         await bridge.whenSent(reanchorSendWait());
         // The retry carries the draft the store holds, and the composer writes what the reader
-        // has typed there only a short wait after each keystroke (`KEEP_DRAFT_MS`): words typed
+        // has typed there only a short wait after each keystroke (the `keepDraft` period): words typed
         // while the margin waited would go nowhere, and the landed send would then clear the
         // composer they are in. So the composer writes its draft now, before the retry takes it.
         composers.current.get(composerNameOf(held.mutationKey))?.keepDraft();

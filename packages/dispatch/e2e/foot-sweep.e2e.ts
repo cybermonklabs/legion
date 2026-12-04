@@ -1026,7 +1026,7 @@ const PENDING_CHANGES = '[aria-label="Pending changes"]';
 
 /** The two ways a half-typed chord goes without completing, each the name of its cell and what
  *  the row does for it: a key that continues no chord and is bound to nothing ends it (`F2`), or
- *  it is left to time out (`CHORD_TIMEOUT_MS` in `web/src/features/shell/keymap.ts`). */
+ *  it is left to time out (`chordTimeout` in `web/src/features/shell/keymap.ts`). */
 const CHORD_ENDS = [
   { name: "chord-ended", end: (page: Page) => page.keyboard.press("F2") },
   { name: "chord-timed-out", end: () => Promise.resolve() },

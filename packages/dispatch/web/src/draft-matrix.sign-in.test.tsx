@@ -95,9 +95,8 @@ beforeAll(async () => {
 
 beforeEach(holdDraftPeriods);
 
-/** When the page's first sign-in check answers, on the held clock. It is later than every wait
- *  before bob types moves that clock (a `findBy` moves it 50 ms a step), and within the 10 s a
- *  wait gives up after, so a page that waits for this answer draws its shell inside that wait. */
+/** The first sign-in check answers on the held clock after Bob has typed. The checks before he
+ *  types advance the clock in 50 ms steps; setup.ts gives Testing Library waits a 5 s budget. */
 const OLDER_ANSWER_MS = 5_000;
 
 /** The person this page's whoami names while it answers one. */

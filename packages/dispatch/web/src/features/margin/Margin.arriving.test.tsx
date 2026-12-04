@@ -171,9 +171,9 @@ function busy(): string | null {
 }
 
 /**
- * Waits until the margin's card list is on screen and no longer `aria-busy`, through setup.ts's
- * budget: a list still busy at the row's deadline fails naming its `aria-busy`, and a margin the
- * error boundary took away fails naming the boundary's alert.
+ * Waits for the margin's card list to appear and clear `aria-busy`, within setup.ts's 5 s wait
+ * budget. A list still busy at the end fails naming its `aria-busy`; if the error boundary took
+ * the margin away, the failure names the boundary's alert.
  */
 async function marginArrives(): Promise<void> {
   await waitFor(() => {

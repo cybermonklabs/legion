@@ -1,4 +1,4 @@
-import { setImmediate } from "node:timers/promises";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { act } from "@testing-library/react";
 
 /** One rendering frame. happy-dom runs animation frames as immediates, so this is one turn of the
@@ -14,8 +14,8 @@ export async function nextFrame(): Promise<void> {
  *  it on the fake clock and advance that clock instead. */
 export async function frameAndTasks(): Promise<void> {
   await nextFrame();
-  await setImmediate();
-  await setImmediate();
+  await turn();
+  await turn();
 }
 
 /** `frameAndTasks` inside `act`. A row waits it out where a control's hold, or the page around

@@ -2,12 +2,12 @@ import { jest } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { collectedTestFile } from "../../../e2e/source-files";
 import type { hasZeroDelaySlot } from "./zero-delay-slot";
 
 const root = resolve(import.meta.dir, "../../../../..");
 const dispatch = join(root, "packages/dispatch");
 const modules = "/node_modules/";
-const collectedTestFile = /[._](?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/i;
 const productPath =
   /^packages\/(?:dispatch\/web\/src|proof-editor\/src|contracts\/src|envoy-client\/src)\//;
 const retrySleep = /\n\s*at sleep \([^)]*@tanstack\/query-core\/build\/modern\/utils\.js:/;

@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { setImmediate } from "node:timers/promises";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -1717,7 +1717,7 @@ test("a row lets go of its mark when the focus leaves the chart for another cont
     expect([marked(), curve()]).toEqual([true, "2"]);
     await user.pointer({ keys: "[/MouseLeft]", target: chart });
     await act(async () => {
-      await setImmediate();
+      await turn();
     });
     expect([marked(), curve(), place?.getAttribute("data-focused")]).toEqual([false, "1.4", ""]);
   } finally {
@@ -1912,7 +1912,7 @@ test("the written order reads the cached blocks and sends no blocks read of its 
         ["artifact", PLAN_ARTIFACT, "blocks"],
         ["t3", "t1", "t2"].map((id) => ({ id }))
       );
-      await setImmediate();
+      await turn();
     });
     expect(rowIds(view.container)).toEqual([D("t1"), D("t3"), D("t2")]);
     expect(read, "the body sends a read of the plan's blocks of its own").not.toHaveBeenCalled();

@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
-import { setImmediate } from "node:timers/promises";
+import { turn as afterTask } from "@legion/test-fixtures/fake-clock";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -4431,11 +4431,6 @@ async function pressFor100ms(
   });
 }
 
-/** Lets the event loop turn before reading what the last task queued. */
-function afterTask(): Promise<void> {
-  return setImmediate();
-}
-
 /** The checkbox of the List's row `key`. */
 function listMark(key: string): HTMLElement {
   return screen.getByRole("checkbox", { name: `Select ${key}` });
@@ -7248,7 +7243,7 @@ test("the bar's Start next over ten issues at 7 s a step lands on the mark of th
 
 /** The bar's Start next over one queued issue, whose one write is answered 70 s after it went
  *  out, on the fake clock; `meanwhile` runs 50 s after the press. Answers whether the press is
- *  armed a second short of the bound counted from that write (`ACTION_BOUND_MS`, 60 s) and a
+ *  armed a second short of the bound counted from that write (`actionBoundMs()`, 60 s) and a
  *  second past it, and where the focus rests once the write is answered and the bar has gone. */
 async function startNextOfOneSlowWrite(
   meanwhile: (client: QueryClient) => void = () => undefined

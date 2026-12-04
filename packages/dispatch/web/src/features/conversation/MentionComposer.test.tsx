@@ -4069,7 +4069,7 @@ test("a stopped reply the reader cancels is sent anew from there, saying the fir
 });
 
 // The composer writes what the reader types over a refusal into its held send a short wait after
-// each edit (`KEEP_DRAFT_MS`, 300 ms). A host that moves a composer with no look - the
+// each edit (the `keepDraft` period). A host that moves a composer with no look - the
 // Conversation tab's reply - off the refused reply to one that keeps nothing writes the field into
 // the held send as it goes, and the field holds it as the reader left it: the words typed since
 // the last keep stay, where the held send's last kept draft would lose them.

@@ -65,13 +65,10 @@ function pidOf(running: { readonly child: { readonly pid?: number } }): number {
   return pid;
 }
 
-/** How long each `sleep` the `Supervisor.stop` rows start runs, and how long the held process's
- *  `read` waits for the line that releases it, in seconds: the limit of the first two of those
- *  rows, the largest of the four, so every such sleep and `read` outlasts its own row. A sleep no
- *  stop ended is then still running at every check its row makes, and never meets a check that it
- *  is gone by ending on its own. No held process ends by itself inside its row either: the line
- *  that releases it ends it, or the row's own kill does, and where the run is killed first it
- *  ends by itself once its `read` gives up, after its row. */
+/** How long each `sleep` runs and the held process's `read` waits for its release line, in
+ *  seconds. Both outlast the `test:harness` command's guard, so a sleep still running cannot
+ *  satisfy a check for its exit by ending on its own. The held process ends on its row's
+ *  release line or signal, or when `read` gives up after the row. */
 const outlastsRow = (5 * bounds.harnessChild + 30_000) / 1000;
 
 /** Sends SIGKILL to `pid`, a process or, when negative, a process group, where it is still

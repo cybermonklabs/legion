@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import { setImmediate } from "node:timers/promises";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -201,8 +201,8 @@ function outsideAct(update: () => void): void {
  *  one task, the commit's passive effects in the next. Under Bun the scheduler's tasks are
  *  immediates, which the fake clock does not hold. */
 async function reactTasks(): Promise<void> {
-  for (let turn = 0; turn < 10; turn += 1) {
-    await setImmediate();
+  for (let step = 0; step < 10; step += 1) {
+    await turn();
   }
 }
 

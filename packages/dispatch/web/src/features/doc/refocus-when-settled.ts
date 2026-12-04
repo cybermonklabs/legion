@@ -252,7 +252,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
   /** A scroll this watch owns has just been made - its own correction, or the page's own
    *  place-keeping - and `at` is where that left the box, where it is already read. Where it
    *  leaves the box is where the box is meant to stand, and every position it reports on the
-   *  way there is the same scroll's (`CORRECTION_SCROLL_MS`). Nothing to record with no box. */
+   *  way there is the same scroll's (`correctionScroll()`). Nothing to record with no box. */
   const corrected = (at?: number) => {
     if (drawn === undefined) return;
     remember(at ?? whereTheReaderIs(carryingBox()));

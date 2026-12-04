@@ -1,4 +1,4 @@
-import { setImmediate } from "node:timers/promises";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { act } from "@testing-library/react";
 
 import { nextFrame } from "../../__tests__/frames";
@@ -70,6 +70,6 @@ export async function settleFocus(): Promise<void> {
   await act(async () => {
     await nextFrame();
     await nextFrame();
-    await setImmediate();
+    await turn();
   });
 }

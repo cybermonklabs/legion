@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Subprocess } from "bun";
 import {
   beforeDeadline,
@@ -34,6 +35,7 @@ import {
 } from "./bounded-subprocess";
 
 const boundedModule = fileURLToPath(new URL("./bounded-subprocess.ts", import.meta.url));
+const exitDirectory = temporaryDirectories("bounded-exit");
 
 /** Whether `path` exists: false only where it is missing (ENOENT), as `/proc` is on a machine that
  *  lists its processes with `ps`. Any other failure of the check, EACCES among them, throws, so a
@@ -200,7 +202,7 @@ test.skipIf(!present("/proc/self/stat"))(
   "a process that exits while its bounded child runs kills what that child started before it ends",
   async () => {
     const seconds = `120.${randomInt(10_000_000, 100_000_000)}`;
-    const dir = mkdtempSync(join(tmpdir(), "bounded-exit-"));
+    const dir = exitDirectory();
     let child: Subprocess | undefined;
     try {
       const script = join(dir, "exits.ts");
@@ -240,7 +242,6 @@ process.exit(0);
         await child.exited;
       }
       for (const [pid] of holding(seconds)) kill(pid, "SIGKILL");
-      rmSync(dir, { recursive: true, force: true });
     }
   }
 );
@@ -285,14 +286,17 @@ test("a bounded child at its bound reports its last output and the processes it 
 });
 
 test("every bound a STAYS row may name is below 55 s", () => {
-  for (const name of [
-    "harnessChild",
-    "fixturePlaywright",
-    "listing",
-    "generation",
-    "stuckOnPurpose",
-  ] as const) {
-    expect(bounds[name], name).toBeLessThan(55_000);
+  // Acceptance and repeat drivers have their own guards; their bounds are listed in the header.
+  const driverBounds = [
+    "short",
+    "edgeRun",
+    "codexRun",
+    "stoppedLeg",
+    "publicRun",
+    "publicT5Diagnostic",
+  ];
+  for (const [name, ms] of Object.entries(bounds)) {
+    if (!driverBounds.includes(name)) expect(ms, name).toBeLessThan(55_000);
   }
 });
 

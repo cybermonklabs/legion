@@ -47,7 +47,7 @@ type Standing = "queued" | "out" | "waiting";
  * follows: that id leads the first request. An entry that comes into the band is asked for at
  * once, or as the request out answers, with every other that came in meanwhile. The ids past one
  * request's limit, and the ids an answer left to keep within `HANDOFF_BODIES_MAX_BYTES`, are asked
- * for at the reader's next scroll, or `LEFT_WAIT_MS` after an answer is drawn, and only while
+ * for at the reader's next scroll, or `leftWait()` after an answer is drawn, and only while
  * their entries are still in the band: one that goes out of it is dropped, and asked for at once
  * when it comes back. A failed request fails each id it asked for, and an answer's `null` fails
  * its id; a Retry asks again for every id of that failure still in the band, its own among them.

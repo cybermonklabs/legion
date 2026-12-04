@@ -3,13 +3,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { rowsOfListing, titleSeparator } from "../configurations";
-import { legRowFaults } from "../leg-rows";
+import { legRowFaults, rowKey } from "../leg-rows";
 import type { Row } from "../shard-split";
 import { listing } from "./playwright-listing";
 
 const scratch = temporaryDirectories("row-keys");
-const rowKey = ({ project, file, title }: Pick<Row, "project" | "file" | "title">) =>
-  JSON.stringify([project, file, title]);
 
 test("a serial describe, a default-mode describe and a file of a project that is not fully parallel each stay on one leg, two serial describes of one title are placed apart, and free rows spread", async () => {
   const config = "e2e/__tests__/fixtures/shard-groups.config.ts";

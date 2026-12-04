@@ -388,9 +388,8 @@ export function mermaidDrawsWaiting(): boolean {
 
 /**
  * Terminates the worker and forgets it, every cached drawing, every remembered opening, every
- * waiting draw and a failure, so a test starts from a page that has drawn nothing. `timeLimitMs`
- * replaces `RENDER_TIME_LIMIT_MS` until the next reset, so a test of the time limit need not
- * wait 5 s.
+ * waiting draw and a failure, so a test starts from a page that has drawn nothing. `limitMs`
+ * sets the `mermaidRenderLimit` period for the test, defaulting to `RENDER_TIME_LIMIT_MS`.
  */
 export function resetMermaidDiagrams(limitMs = RENDER_TIME_LIMIT_MS): void {
   mermaidQueue.clear();

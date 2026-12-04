@@ -645,7 +645,7 @@ const A_DRAG_PX = 333;
  * and moves that box: this watch reads a scroll by where it left the box before it asks the
  * table (`scrolled()`, `refocus-when-settled.ts`), and a scroll that moved nothing is nobody's
  * drag. In a link's landing it drags it inside the window in which the movement the landing's
- * own scroll started is still that scroll's (`CORRECTION_SCROLL_MS`), which does not excuse a
+ * own scroll started is still that scroll's (the `correctionScroll` period), which does not excuse a
  * drag.
  */
 async function deliver(

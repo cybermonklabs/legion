@@ -44,8 +44,7 @@ export interface SectionHold {
  * Holds `column` at its section until its drawing settles, the limit passes, the reader presses,
  * scrolls, touches or types in it, or the hold is released.
  *
- * `bounds` is there for a row that proves the limit without waiting the column's bound out, as
- * `resetMermaidDiagrams(limitMs)` is for the worker's own.
+ * `limitMs` and `quietMs` default to the `columnLimit` and `columnQuiet` periods.
  */
 export function holdSection(
   column: HTMLElement,

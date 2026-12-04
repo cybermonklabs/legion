@@ -32,6 +32,11 @@ export function rowId(titlePath: readonly string[]): string {
   return JSON.stringify(titlePath.slice(1));
 }
 
+/** A listed row's identity, with any joined title kept as one field. */
+export function rowKey(row: { project: string; file: string; title: string }): string {
+  return JSON.stringify([row.project, row.file, row.title]);
+}
+
 /** A row as Playwright's list reporter prints it, `[project] › file › titles`, for a fault. */
 export function shownRow(row: string): string {
   try {

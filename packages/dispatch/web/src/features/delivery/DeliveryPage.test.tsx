@@ -252,11 +252,10 @@ afterEach(() => {
 
 /**
  * A row of this file: `bun:test`'s own, but its body ends by unmounting the page inside act
- * (`cleanup`), not in `afterEach`. DeliveryPage's search debounce (`useSettled`, 250 ms from
- * mount) and SourceFreshness's 1 s tick are real timers, and Bun gives the event loop a turn
- * between a row's body and its `afterEach`: a timer due then fires with the act environment on
- * and no act scope open, and React reports its setState as an update outside act. The unmount
- * clears both timers before that turn.
+ * (`cleanup`), not in `afterEach`. A search edit can arm the debounce, and the source freshness
+ * ticker is set to 60 s in `beforeEach`. Bun gives the event loop a turn between the body and
+ * `afterEach`; a timer due then can update React outside `act`. Unmounting in the body clears
+ * both timers before that turn.
  */
 const test = (name: string, body: () => Promise<void>): void =>
   bunTest(name, async () => {

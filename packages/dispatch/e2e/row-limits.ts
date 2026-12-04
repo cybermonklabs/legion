@@ -236,9 +236,9 @@
  *
  * WHAT IS READ. Every file under `e2e/__tests__`, at any depth, that the lane's
  * `bun test e2e/__tests__` collects there, and no other: `collectedTestFile` and
- * `collectedDirectory` below say which names those are and how that was measured. That is more
- * than `*.test.ts`: a `*.spec.ts`, a `*_test.ts`, a `*_spec.ts` and a `*.test.tsx` run on the
- * lane like any other test file, so each is read like one, and each is parsed as what its
+ * `collectedDirectory` in `e2e/source-files.ts` say which names those are and how that was
+ * measured. That is more than `*.test.ts`: `.spec.ts`, `_test.ts`, `_spec.ts` and `.test.tsx`
+ * all run on the lane, so each is read and parsed as what its
  * extension says - JSX in a `.tsx` or a `.jsx`, JavaScript in a `.js` - which
  * `ts.createSourceFile` reads off the file's name. Every directory below is read but the ones
  * `bun test` skips itself, `fixtures/` included: a test file planted there runs like any other.
@@ -268,10 +268,10 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import * as ts from "typescript";
-import { staysHarnessFiles } from "../web/src/__tests__/clock-movers";
 import { type BoundName, bounds, rowLimit } from "./__tests__/bounded-subprocess";
 import { reasonEndingAbove, shortReason } from "./fixed-waits";
-import { sourceFiles } from "./source-files";
+import { staysHarnessFiles } from "./harness-lane-files";
+import { collectedDirectory, collectedTestFile, sourceFiles } from "./source-files";
 
 /** What states a limit: a row, a hook, or the file itself through `setDefaultTimeout`. */
 export type LimitKind = "row" | "hook" | "file";
@@ -337,27 +337,6 @@ export type RefusedLimit = {
 
 /** The directory this rule is about, under the `e2e` directory every path here is read against. */
 const testsDirectory = "__tests__";
-
-/** The names `bun test <directory>` collects as test files: a name that ends `.test`, `_test`,
- *  `.spec` or `_spec` and then one of the extensions `ts`, `tsx`, `js`, `jsx`, `mjs`, `cjs`, `mts`
- *  and `cts`, in any case.
- *
- *  Measured with bun 1.4.4 on 2026-11-12: a scratch directory held one trivial row per name, and
- *  `bun test <directory> --reporter=junit` listed the files that ran. All 32 of those four
- *  endings crossed with those eight extensions ran; so did `m.TEST.ts`, `m.Test.ts`,
- *  `m.SPEC.ts`, `m_TEST.ts`, `m.Spec.Ts` and `m.test.TS`, and `.test.ts` and `_test.ts`, whose
- *  name is the token alone. None of `m.fixture.ts`, `test.ts`, `spec.ts`, `xtest.ts`,
- *  `m20test.ts`, `m.tests.ts`, `m.specs.ts`, `m-test.ts`, `m.testx.ts`, `test.m.ts`,
- *  `spec_m.ts`, `m.test.foo.ts`, `m.test.d.ts`, `m.test.ts.bak`, `m.test`, `m.test.json` or
- *  `m.test.mtsx` ran. */
-const collectedTestFile = /[._](?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/i;
-
-/** Whether `bun test <directory>` goes down a directory of this name. The measurement of
- *  `collectedTestFile` ran a `*.test.ts` in `fixtures/`, `sub/deeper/`, `dist/`, `build/` and
- *  `__snapshots__/`, and none in `node_modules/`, `.git/` or `.hidden/`. */
-function collectedDirectory(name: string): boolean {
-  return name !== "node_modules" && !name.startsWith(".");
-}
 
 /** Every file under `e2e/__tests__` that `bun test` collects, at any depth, relative to
  *  `directory` and sorted: what the lane's `bun test e2e/__tests__` runs there. Every directory
@@ -1112,7 +1091,12 @@ function totalOf(call: ts.CallExpression): number | undefined {
  * The walk is over the syntax tree rather than the text, because the text cannot tell a row from
  * the word in a comment or in a string - `check-slow-rows.test.ts` holds whole spec files inside
  * template literals - and because the comment above a limit is trivia the parser already has. */
-export function limitsOfFiles(directory: string, files: readonly string[]): WallClockLimit[] {
+export function limitsOfFiles(
+  directory: string,
+  files: readonly string[],
+  readSource = (path: string) =>
+    ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true)
+): WallClockLimit[] {
   const boundsPath = join(directory, boundsModule);
   const limits: WallClockLimit[] = [];
   for (const file of files) {
@@ -1121,12 +1105,7 @@ export function limitsOfFiles(directory: string, files: readonly string[]): Wall
     // for `.tsx`, JSX for `.jsx`, JS for `.js`, `.mjs` and `.cjs`, and TS for `.ts`, `.mts` and
     // `.cts` (`ensureScriptKind` of typescript 5.9.3), so a JSX element in a `*.test.tsx` row
     // parses as one.
-    const sourceFile = ts.createSourceFile(
-      path,
-      readFileSync(path, "utf8"),
-      ts.ScriptTarget.Latest,
-      true
-    );
+    const sourceFile = readSource(path);
     const derived = importedNames(sourceFile, boundsPath, boundsExport);
     const names = testNames(sourceFile);
     const waiting = waitingNames(sourceFile, directory);

@@ -1,7 +1,7 @@
 import { onTestFinished } from "bun:test";
-import { setImmediate } from "node:timers/promises";
 
 import { createHeadlessProof, type HeadlessProofEditor } from "@legion/proof-editor/headless";
+import { turn } from "@legion/test-fixtures/fake-clock";
 
 import { compiledBlockSchema } from "../doc/schema";
 import { setParseWorkerFactory, warmMarkdownRenderer } from "./markdown-engine";
@@ -267,12 +267,12 @@ export function installFakeParseWorker({
         doc = undefined;
       }
       const reply: ParseReply = { doc, id: request.id };
-      await setImmediate();
+      await turn();
       worker.emit("message", { data: reply });
     },
     async crash(index) {
       const { worker } = await sent(index);
-      await setImmediate();
+      await turn();
       worker.emit("error", new Event("error"));
     },
     waitForRequests,
@@ -296,6 +296,6 @@ export function restoreParseWorker(): void {
  *  The queued immediates run in order. A wait for a body is `waitForRequests`. */
 export async function flushTasks(): Promise<void> {
   for (let tries = 0; tries < 5; tries += 1) {
-    await setImmediate();
+    await turn();
   }
 }

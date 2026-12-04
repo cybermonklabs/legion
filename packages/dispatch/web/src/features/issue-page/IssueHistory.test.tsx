@@ -8,7 +8,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { setImmediate } from "node:timers/promises";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -5589,8 +5589,8 @@ function handoffFold(id: string): HTMLElement {
 /** Lets the reads a draw started answer, and the effects of what they drew run, so a row can say
  *  that the page sent no other read. */
 async function settle(): Promise<void> {
-  for (let turn = 0; turn < 5; turn += 1) {
-    await act(setImmediate);
+  for (let step = 0; step < 5; step += 1) {
+    await act(turn);
   }
 }
 

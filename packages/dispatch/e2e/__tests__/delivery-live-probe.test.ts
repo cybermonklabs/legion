@@ -2,12 +2,12 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   type FakeDispatchServer,
   startFakeDispatch,
 } from "@legion/envoy-client/test/fake-dispatch";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import type { ServerWebSocket } from "bun";
 
 import after from "../../../contracts/fixtures/live/after.json";
@@ -138,11 +138,10 @@ async function readLines(
   if (pending !== "") onLine(pending);
 }
 
-/** The probe as the seven rows that drive it start it: a process of its own, which the row reads
- *  line by line and signals itself, so it is no bounded child, since a bound would kill a process
- *  the row still uses. Each of those rows waits for the line it needs through `lineBy` and for the
- *  probe's exit through `exitAfter`. Both end at the `harnessChild` bound, failing with
- *  the name of what it waited for. `afterEach` kills the probe after every row. */
+/** Ten rows start the probe directly so they can drive it without a child timeout killing it
+ *  mid-test. Nine use `lineBy` and `exitAfter`, each under the `harnessChild` bound. The late
+ *  socket row drives the probe's clock over IPC and waits for it to exit on its own.
+ *  `afterEach` kills any probe still running. */
 function runProbe(args: readonly string[], clock?: { preload: string; onTick: () => void }): Run {
   const argv = [process.execPath, ...(clock ? ["--preload", clock.preload] : []), probe, ...args];
   const child = Bun.spawn(argv, {
@@ -956,7 +955,7 @@ test("a --compare read that receives nothing ends the probe by itself after SIGI
 // A body sent in 16 pieces on separate event loop turns is read whole and compared.
 // The read gets the page's own deadline, `REQUEST_DEADLINE_MS`. `silence-read.test.ts`
 // proves on a fake clock that the deadline starts over on the headers and each piece.
-test("a --compare read whose body keeps arriving is read whole, however long it takes", async () => {
+test("a --compare read whose body arrives in pieces is read whole", async () => {
   const text = JSON.stringify(heldBody);
   const count = 16;
   const pieces = Array.from({ length: count }, (_, index) =>
@@ -968,7 +967,7 @@ test("a --compare read whose body keeps arriving is read whole, however long it 
     const encoder = new TextEncoder();
     const body = new ReadableStream<Uint8Array>({
       async pull(controller) {
-        if (sent > 0) await setImmediate();
+        if (sent > 0) await turn();
         controller.enqueue(encoder.encode(pieces[sent] ?? ""));
         sent += 1;
         if (sent === pieces.length) controller.close();

@@ -3,32 +3,24 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import ts from "typescript";
 import {
-  collectedTestFile,
   memberName,
   parseSource,
-  staysHarnessFiles,
+  propertyReceiver,
   visitSource,
 } from "../../web/src/__tests__/clock-movers";
-import { sourceFiles } from "../source-files";
+import { isFixedWait, waitNames } from "../fixed-waits";
+import { staysHarnessFiles } from "../harness-lane-files";
+import { collectedDirectory, collectedTestFile, sourceFiles } from "../source-files";
 
 const dispatchDir = resolve(import.meta.dir, "../..");
 
 // Exact arming expressions, not exemptions for the whole test or even its enclosing function.
 // Reasons describe the code under test or the behavior supplied by its stub.
 const subjects: Record<string, readonly [call: string, reason: string][]> = {
-  "web/src/features/shell/keymap.test.ts": [
+  "e2e/__tests__/bounded-subprocess.ts": [
     [
-      "setTimeout: (callback, ms) => { const handle = nextHandle++; timers.push({ at: now + ms, callback, handle }); return handle; }",
-      "The fake scheduler records arms and never waits.",
-    ],
-  ],
-  "web/src/__tests__/testing-library-fake-timers.test.tsx": [
-    ["setTimeout(() => setShown(true), 100)", "The subject draws after the fake clock moves."],
-  ],
-  "web/src/__tests__/act-rule.fixture.tsx": [
-    [
-      "setTimeout(() => setLanded(true), 20)",
-      "The subject produces a React update for the act-rule test.",
+      "setTimeout( () => timeUp.resolve(pastDeadline), Math.max(0, deadline - performance.now()) )",
+      "This deadline ends the race only if the awaited operation has not finished first.",
     ],
   ],
   "web/src/api/query-refresh.test.ts": [
@@ -49,16 +41,6 @@ const subjects: Record<string, readonly [call: string, reason: string][]> = {
       "The stub sends a delayed answer for each write retried on the fake clock.",
     ],
   ],
-  "web/src/features/refs/mermaid-diagrams.test.tsx": [
-    [
-      'setTimeout(() => { if (fails) this.emit("error", new Event("error")); else this.emit("message", { data: { ready: true } }); }, FakeWorker.readyDelayMs)',
-      "The stub supplies the worker's ready or error event.",
-    ],
-    [
-      'setTimeout(() => { const reply = FakeWorker.answer(request); if (reply !== undefined) this.emit("message", { data: reply }); }, 0)',
-      "The stub emits the worker's answer asynchronously.",
-    ],
-  ],
   "web/src/features/writes/write-store.test.ts": [
     [
       'setTimeout(() => check.resolve({ event_head: "0", kind: "user", login: "alice" }), 200)',
@@ -72,22 +54,6 @@ const subjects: Record<string, readonly [call: string, reason: string][]> = {
     ],
     ["window.setTimeout(runtime.sync)", "The stub schedules its runtime sync after the render."],
   ],
-  "web/src/features/issue-page/slots/failed-read-line.test.tsx": [
-    ["window.setTimeout(() => setRefused(true), 40)", "The subject supplies a late refusal."],
-  ],
-  "web/src/features/issue-page/slots/stage.test.tsx": [
-    ["window.setTimeout(() => setRead(true), 20)", "The subject supplies an asynchronous read."],
-    [
-      "window.setTimeout(() => setRefused(true), 20)",
-      "The subject supplies an asynchronous refusal.",
-    ],
-  ],
-  "web/src/features/issue-page/row-tab-stops.test.tsx": [
-    [
-      "setTimeout(() => setShown(true), 0)",
-      "The subject inserts a delayed button into the tab order.",
-    ],
-  ],
   "web/src/draft-matrix.sign-in.test.tsx": [
     [
       'setTimeout(() => { olderLanded = true; older.resolve(named("alice")); }, OLDER_ANSWER_MS)',
@@ -96,12 +62,6 @@ const subjects: Record<string, readonly [call: string, reason: string][]> = {
   ],
 };
 
-function propertyReceiver(expression: ts.Expression): ts.Expression | undefined {
-  return ts.isPropertyAccessExpression(expression) || ts.isElementAccessExpression(expression)
-    ? expression.expression
-    : undefined;
-}
-
 function enclosingBlock(node: ts.Node): ts.Node {
   let scope = node.parent;
   while (!ts.isBlock(scope) && !ts.isSourceFile(scope)) scope = scope.parent;
@@ -109,26 +69,10 @@ function enclosingBlock(node: ts.Node): ts.Node {
 }
 
 function fixedWaits(source: ts.SourceFile): ts.CallExpression[] {
-  const namespaces = new Set<string>();
-  const aliases = new Set<string>();
+  const names = waitNames(source);
   const resolvers: { name: string; scope: ts.Node }[] = [];
   const resolverObjects: { name: string; scope: ts.Node }[] = [];
   visitSource(source, (node) => {
-    if (
-      ts.isImportDeclaration(node) &&
-      ts.isStringLiteral(node.moduleSpecifier) &&
-      /^(?:node:)?timers\/promises$/.test(node.moduleSpecifier.text)
-    ) {
-      const bindings = node.importClause?.namedBindings;
-      if (node.importClause?.name) namespaces.add(node.importClause.name.text);
-      if (bindings && ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text);
-      if (bindings && ts.isNamedImports(bindings)) {
-        for (const binding of bindings.elements) {
-          if ((binding.propertyName ?? binding.name).text === "setTimeout")
-            aliases.add(binding.name.text);
-        }
-      }
-    }
     if (ts.isNewExpression(node) && node.expression.getText(source) === "Promise") {
       const executor = node.arguments?.[0];
       if (!executor || (!ts.isArrowFunction(executor) && !ts.isFunctionExpression(executor)))
@@ -166,10 +110,8 @@ function fixedWaits(source: ts.SourceFile): ts.CallExpression[] {
     const name = memberName(callee);
     const receiver = propertyReceiver(callee)?.getText(source);
     if (
-      name === "waitForTimeout" ||
-      (receiver === "Bun" && (name === "sleep" || name === "sleepSync")) ||
-      (ts.isIdentifier(callee) && aliases.has(callee.text)) ||
-      (name === "setTimeout" && receiver !== undefined && namespaces.has(receiver))
+      isFixedWait(node, names) ||
+      (receiver === "Bun" && (name === "sleep" || name === "sleepSync"))
     ) {
       waits.push(node);
       return;
@@ -210,27 +152,33 @@ function fixedWaits(source: ts.SourceFile): ts.CallExpression[] {
   return waits;
 }
 
-function assertNoFixedWaits(lane: string, files: readonly string[]): void {
+function assertNoFixedWaits(lane: string, prefix: string, files: readonly string[]): void {
   if (files.length === 0) throw new Error(`UNKNOWN: no ${lane} files read for fixed waits`);
   let sites = 0;
   const failures: string[] = [];
   for (const file of files) {
     const source = parseSource(file, readFileSync(join(dispatchDir, file), "utf8"));
-    const allowed = new Set(subjects[file]?.map(([call]) => call));
+    const allowed = subjects[file]?.map(([call]) => call);
     for (const wait of fixedWaits(source)) {
       sites += 1;
       const text = wait.getText(source).replace(/\s+/g, " ");
-      if (allowed.delete(text)) continue;
-      // This timer is the deadline branch of a race. The shared poller's interval
-      // is not a fixed wait either: it clears when the fact holds or the wait ends.
-      if (
-        file === "e2e/__tests__/bounded-subprocess.ts" &&
-        text ===
-          "setTimeout( () => timeUp.resolve(pastDeadline), Math.max(0, deadline - performance.now()) )"
-      )
-        continue;
+      if (allowed) {
+        const approved = allowed.indexOf(text);
+        if (approved !== -1) {
+          allowed.splice(approved, 1);
+          continue;
+        }
+      }
       const line = source.getLineAndCharacterOfPosition(wait.getStart(source)).line + 1;
       failures.push(`${file}:${line} ${text}`);
+    }
+    if (allowed) {
+      for (const call of allowed) failures.push(`${file}: stale fixed-wait exemption ${call}`);
+    }
+  }
+  for (const [file, entries] of Object.entries(subjects)) {
+    if (file.startsWith(prefix) && !files.includes(file)) {
+      for (const [call] of entries) failures.push(`${file}: stale fixed-wait exemption ${call}`);
     }
   }
   console.log(`${lane}: walked ${files.length} files and read ${sites} fixed-wait candidate sites`);
@@ -239,11 +187,12 @@ function assertNoFixedWaits(lane: string, files: readonly string[]): void {
 
 test("no web/src test or helper file waits a fixed time", () => {
   const files = sourceFiles(join(dispatchDir, "web/src"), {
-    directory: (name) => name !== "node_modules" && !name.startsWith("."),
+    directory: collectedDirectory,
     file: (name) => /\.tsx?$/i.test(name) || collectedTestFile.test(name),
   });
   assertNoFixedWaits(
     "web/src",
+    "web/src/",
     files
       .filter(
         (file) =>
@@ -257,6 +206,7 @@ test("no web/src test or helper file waits a fixed time", () => {
 test("no STAYS file of e2e/__tests__ waits a fixed time", () => {
   assertNoFixedWaits(
     "STAYS",
+    "e2e/__tests__/",
     staysHarnessFiles(dispatchDir).filter(
       (file) =>
         file !== "e2e/__tests__/fixtures/fixed-waits.fixture.ts" &&

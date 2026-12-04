@@ -22,12 +22,12 @@
 import { expect, test } from "bun:test";
 
 import {
-  type ListedRow,
   pullRequestLaneProjects,
   rowsOfListing,
   stubProjectNames,
   tagged,
 } from "../configurations";
+import { rowKey } from "../leg-rows";
 import config from "../playwright.config";
 import { laneArm, laneProjects, laneValue } from "../reference-lane";
 import { listing, projectArguments, retained } from "./playwright-listing";
@@ -58,12 +58,10 @@ test("the full lane includes every row of the pull-request lane it replaces", as
   expect(laneValue(pullRequestArm, "lane_files")).toBe("");
   expect(laneValue(fullArm, "lane_grep")).toBe("");
   expect(laneValue(fullArm, "lane_files")).toBe("");
-  const key = (row: Pick<ListedRow, "project" | "file" | "title">) =>
-    JSON.stringify([row.project, row.file, row.title]);
   const subset = rowsOfListing(await lane);
-  const full = new Set(rowsOfListing(await fullSelection).map(key));
+  const full = new Set(rowsOfListing(await fullSelection).map(rowKey));
   expect(subset.length).toBeGreaterThan(0);
-  expect(subset.filter((row) => !full.has(key(row))).map(key)).toEqual([]);
+  expect(subset.filter((row) => !full.has(rowKey(row))).map(rowKey)).toEqual([]);
 });
 
 /** The number of rows the pull-request lane may schedule (dispatch://INFRA-1407's R1). */

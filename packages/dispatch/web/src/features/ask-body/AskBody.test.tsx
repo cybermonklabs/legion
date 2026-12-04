@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { setImmediate } from "node:timers/promises";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
 import { waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -471,7 +471,7 @@ test("the ask body sends no request", async () => {
     expect(body.getByRole("combobox", { name: "Hand this question to" })).toBeTruthy();
     // Every read the body could start has had its chance to.
     await waitFor(() => expect(body.getByText(/^Approved at version 11/)).toBeTruthy());
-    await setImmediate();
+    await turn();
     expect(request).not.toHaveBeenCalled();
   } finally {
     view.unmount();

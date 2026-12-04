@@ -1,5 +1,5 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
-import { setImmediate } from "node:timers/promises";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -1949,7 +1949,7 @@ test("the view's own reads of the coverage and the results send no request when 
   try {
     const pressed = renderHook(() => useVerificationReads(ISSUE_KEY), { wrapper });
     try {
-      await act(setImmediate);
+      await act(turn);
       expect(pressed.result.current.reads).toEqual({ state: "answered" });
       expect(coverageRead, "the view read the coverage again").toHaveBeenCalledTimes(0);
       expect(resultsRead, "the view read the results again").toHaveBeenCalledTimes(0);
@@ -2136,7 +2136,7 @@ test("a refused read asked again while the browser is offline still reads as fai
         "paused"
       )
     );
-    await act(setImmediate);
+    await act(turn);
     expect(
       hook.result.current.reads,
       "the coverage read asked again while the browser is offline does not still read as failed"

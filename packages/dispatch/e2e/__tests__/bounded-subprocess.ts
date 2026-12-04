@@ -18,8 +18,8 @@
  * `bounded-subprocess.test.ts` alone, through a `-t` filter.
  *
  * A process a row or hook drives rather than waits for starts outside it by design, since a bound
- * would kill a process its row is still using: the probe the nine driven rows of
- * `delivery-live-probe.test.ts` read line by line and stop, the runner the interrupted-runner row
+ * would kill a process its row is still using: the probe the ten driven rows of
+ * `delivery-live-probe.test.ts` drive and wait for, the runner the interrupted-runner row
  * of `bounded-subprocess.test.ts` interrupts, the `sleep` its cgroup row starts in a scope of its
  * own and stops, the proxies the hooks of `round-robin-proxy.test.ts`
  * and `plain-http-proxy.test.ts` start, the fake Envoy of `fake-envoy.test.ts`, the hosts of the
@@ -41,7 +41,7 @@
  * and the stand-in Dispatch's readiness wait in `outside-agent-tailnet-stand-ins.ts`.
  *
  * `bun test` collects only a file whose name carries a `test` or `spec` token, `*.test.ts` and
- * its kin (`collectedTestFile` of `e2e/row-limits.ts` holds the measured set), so a plain `.ts`
+ * its kin (`collectedTestFile` in `e2e/source-files.ts` holds the measured set), so a plain `.ts`
  * module under `__tests__/` runs nowhere by itself, and `e2e/tools/row-map.ts` can import it, as
  * it already imports `e2e/__tests__/playwright-listing.ts`.
  *
@@ -186,8 +186,8 @@ interface AtOnce {
  *  of those numbers was measured from one file run alone, which is the defect this module
  *  answers: under the whole-suite shape one of them fired falsely. The names also say, in the
  *  row's own source, what that row waits for: each child, and each wait the row ends at a bound
- *  itself, such as an `eventually` below, which the short bound ends. A name that is not a bound
- *  is a compiler error rather than a red run. */
+ *  itself, such as an `eventually` below, which ends at the bound it names. The compiler rejects
+ *  a name that is not a bound. */
 export function rowLimit(...waits: readonly (BoundName | AtOnce)[]): number {
   const spent = waits.map((wait) =>
     typeof wait === "string"
@@ -677,10 +677,9 @@ interface Running {
   readonly token: string;
 }
 
-/** What `stopTree` reads the process table with, signals a process with and waits with, and
- *  whether that table comes from `/proc`. Each defaults to the real one: the rows of
- *  `bounded-subprocess.test.ts` that drive the kill over a scripted table pass their own, one of
- *  them passing `read` and `procfs` alone, and no other caller passes any. */
+/** How the kill reads its process table and signals a process, whether the table comes from
+ *  `/proc`, and an optional retry callback. Only the first three have defaults in `stopTree`.
+ *  The scripted rows of `bounded-subprocess.test.ts` pass these fields; other callers do not. */
 interface Collaborators {
   /** Whether `read` lists processes from `/proc`, with their tokens and `unknown` reads: this
    *  machine's `procfs`. The rows pass it, so they run either path on any machine. */
@@ -811,9 +810,9 @@ function* killSteps(
  *  process, so the child's pid seeds only the first read, taken before the child is killed, and
  *  a child that has exited is found by its token alone.
  *
- *  The second argument is for those rows, which are why this is exported, and no other caller
- *  passes it: each of its fields defaults to the real one (`Collaborators`). `child.kill` is the
- *  child's own, so the rows hand a stand-in child, whose `kill` only records its signal.
+ *  The scripted rows pass the second argument. By default the kill reads the real process table
+ *  and signals real processes without pausing between reads. The rows hand it a stand-in child
+ *  whose `kill` only records its signal.
  *
  *  The exit and signal listeners call this synchronous pass (`stopAll`), where nothing may wait.
  *  Each read of `/proc` gives an exec in progress a chance to finish before the next read.
@@ -851,7 +850,7 @@ export async function stopTreeYielding(
     read = processTableYielding,
     signal = sigkill,
     pause = async () => {
-      // A retry needs only one tick; killSteps bounds how many times we can retry.
+      // The kill polls at this interval while unknown processes remain, up to maxReads in killSteps.
       await pollUntil(() => true, execPause, { first: false });
     },
     observe,

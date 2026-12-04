@@ -1,5 +1,5 @@
 import { spyOn } from "bun:test";
-import { setImmediate } from "node:timers/promises";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { act } from "@testing-library/react";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -17,7 +17,7 @@ import { KEY } from "../decision-card/decision-fixture";
 export function waitInAct(first?: () => void): Promise<void> {
   return act(async () => {
     first?.();
-    await setImmediate();
+    await turn();
   });
 }
 
