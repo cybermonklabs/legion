@@ -249,6 +249,96 @@
           "use": "go-test-data"
         }
       ]
+    },
+    {
+      "id": "merge-window",
+      "kind": "quint",
+      "protocol": "This model covers the merge window of Dispatch: the verdict its evaluator posts at each pull request head from delivery rank, readiness, conflict answers, entries already in the merge queue, native stacks and explicit merge order, the reconcile that repairs lost GitHub events, and entry to and landing from GitHub's merge queue.",
+      "owner": "INFRA-6540",
+      "dir": "tests/models/merge-window",
+      "code": ["packages/envoy/internal/dispatch/mergewindow"],
+      "quint": { "main": "merge_window_checks.qnt", "module": "merge_window_checks", "tests": ["merge_window_test.qnt"] },
+      "properties": [
+        { "name": "entryRespectsCurrent", "kind": "hold" },
+        { "name": "holdersReady", "kind": "hold" },
+        { "name": "holdersHigher", "kind": "hold" },
+        { "name": "holdersConflict", "kind": "hold" },
+        { "name": "highestNeverHeld", "kind": "hold" },
+        { "name": "windowNeverDequeues", "kind": "hold" },
+        { "name": "stackNeverHoldsItself", "kind": "hold" },
+        { "name": "queuedConflictNeverFree", "kind": "hold" },
+        { "name": "orderEntrySafe", "kind": "hold" },
+        { "name": "orderConflictAcyclic", "kind": "hold" },
+        { "name": "queuedWorkPreserved", "kind": "hold" },
+        { "name": "noRaceInOneTransition", "kind": "hold" },
+        { "name": "staleBecomesCurrent", "kind": "hold", "temporal": true },
+        { "name": "holderEventuallyReleased", "kind": "hold", "temporal": true },
+        { "name": "readyReachesQueue", "kind": "hold", "temporal": true },
+        { "name": "topReachesQueue", "kind": "hold", "temporal": true },
+        { "name": "orderHolderEventuallyReleased", "kind": "hold", "temporal": true },
+        { "name": "staleWithoutEvaluator", "kind": "violate", "temporal": true },
+        { "name": "staleWithoutReconcile", "kind": "violate", "temporal": true },
+        { "name": "holderWithoutEvaluator", "kind": "violate", "temporal": true },
+        { "name": "readyWithoutMerger", "kind": "violate", "temporal": true },
+        { "name": "topWithoutMerger", "kind": "violate", "temporal": true },
+        { "name": "orderHolderWithoutEvaluator", "kind": "violate", "temporal": true },
+        { "name": "noRace", "kind": "violate" },
+        { "name": "noRaceInTwoTransitions", "kind": "violate" },
+        { "name": "someEntered", "kind": "witness" },
+        { "name": "someHeld", "kind": "witness" },
+        { "name": "someFreed", "kind": "witness" },
+        { "name": "someLanded", "kind": "witness" },
+        { "name": "someStackLanded", "kind": "witness" },
+        { "name": "someStackHeld", "kind": "witness" },
+        { "name": "someOrderHeld", "kind": "witness" },
+        { "name": "someOrderReleased", "kind": "witness" },
+        { "name": "verdictAgreesWithTheModel", "kind": "hold", "go_test": "verdict-replay" },
+        { "name": "windowSequenceAgreesWithTheModel", "kind": "hold", "go_test": "sequence-replay" },
+        { "name": "capturedTraceIsAcceptedByTheModel", "kind": "hold", "go_test": "captured-trace" },
+        { "name": "conflictOnlySampleTakesEveryNonOrderEvent", "kind": "hold", "go_test": "sampler-coverage" },
+        { "name": "explicitOrderAgreesWithTheModel", "kind": "hold", "go_test": "explicit-order-replay" }
+      ],
+      "go_tests": [
+        { "name": "verdict-replay", "module": "packages/envoy", "package": "./internal/dispatch/mergewindow", "run": "^TestVerdictAgreesWithTheModel$" },
+        { "name": "sequence-replay", "module": "packages/envoy", "package": "./internal/dispatch/mergewindow", "run": "^TestWindowSequenceAgreesWithTheModel$", "postgres": true },
+        { "name": "captured-trace", "module": "packages/envoy", "package": "./internal/dispatch/mergewindow", "run": "^TestCapturedTraceIsAcceptedByTheModel$", "postgres": true },
+        { "name": "sampler-coverage", "module": "packages/envoy", "package": "./internal/dispatch/mergewindow", "run": "^TestConflictOnlySampleTakesEveryNonOrderEvent$" },
+        { "name": "explicit-order-replay", "module": "packages/envoy", "package": "./internal/dispatch/mergewindow", "run": "^TestExplicitOrderAgreesWithTheModel$" }
+      ],
+      "faults": [
+        { "name": "own-push-only", "patch": "tests/models/merge-window/faults/own-push-only.patch", "violates": "staleBecomesCurrent" },
+        { "name": "approval-only", "patch": "tests/models/merge-window/faults/approval-only.patch", "violates": "holdersReady" },
+        { "name": "window-dequeues", "patch": "tests/models/merge-window/faults/window-dequeues.patch", "violates": "windowNeverDequeues" },
+        { "name": "unread-as-none", "patch": "tests/models/merge-window/faults/unread-as-none.patch", "violates": "entryRespectsCurrent" },
+        { "name": "ignore-conflicts", "patch": "tests/models/merge-window/faults/ignore-conflicts.patch", "violates": "holdersConflict" },
+        { "name": "no-queue-hold", "patch": "tests/models/merge-window/faults/no-queue-hold.patch", "violates": "queuedConflictNeverFree" },
+        { "name": "shared-head-per-member", "patch": "tests/models/merge-window/faults/shared-head-per-member.patch", "violates": "topReachesQueue" },
+        { "name": "top-layer-only", "patch": "tests/models/merge-window/faults/top-layer-only.patch", "violates": "entryRespectsCurrent" },
+        { "name": "no-stacks", "patch": "tests/models/merge-window/faults/no-stacks.patch", "violates": "stackNeverHoldsItself" },
+        { "name": "per-layer-rank", "patch": "tests/models/merge-window/faults/per-layer-rank.patch", "violates": "holdersHigher" },
+        { "name": "no-inheritance", "patch": "tests/models/merge-window/faults/no-inheritance.patch", "violates": "topReachesQueue" },
+        { "name": "same-stack-alias", "patch": "tests/models/merge-window/faults/same-stack-alias.patch", "violates": "stackNeverHoldsItself" },
+        { "name": "same-stack-alias-deadlock", "patch": "tests/models/merge-window/faults/same-stack-alias.patch", "violates": "topReachesQueue" },
+        { "name": "no-order-hold", "patch": "tests/models/merge-window/faults/no-order-hold.patch", "violates": "orderEntrySafe" },
+        { "name": "no-order-inheritance", "patch": "tests/models/merge-window/faults/no-order-inheritance.patch", "violates": "orderConflictAcyclic" },
+        { "name": "order-after-entry", "patch": "tests/models/merge-window/faults/order-after-entry.patch", "violates": "queuedWorkPreserved" },
+        { "name": "no-order-release", "patch": "tests/models/merge-window/faults/no-order-release.patch", "violates": "orderHolderEventuallyReleased" }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "6540", "samples": 10000, "steps": 30, "main": "merge_window_checks.qnt", "module": "merge_window_full" },
+          "exhaustive": { "workers": 4, "heap": "8G", "timeouts": { "hold": "17200s", "temporal": "12900s" } }
+        },
+        "deep": {
+          "simulate": { "samples": 50000, "steps": 30, "main": "merge_window_checks.qnt", "module": "merge_window_full" },
+          "exhaustive": {
+            "workers": 8, "heap": "16G", "main": "merge_window_deep.qnt", "module": "merge_window_deep",
+            "timeouts": { "hold": "3540s", "temporal": "600s", "violate": "60s", "witness": "240s", "fault": "300s", "transpile": "200s" }
+          }
+        }
+      },
+      "inputs": []
     }
   ]
 }

@@ -1,0 +1,536 @@
+# Merge-window model
+
+This Quint model separates the rule for a merge-window verdict from the evaluator that posts it. The evaluator computes from the facts Dispatch has recorded, and those facts can lack a lost GitHub event, so a posted verdict can be stale. Every safety property is checked against **every current posted verdict**, which is a post whose recorded facts equal the window's inputs as they are. The accepted race deliberately ignores that observation boundary.
+
+The modeled production package is `packages/envoy/internal/dispatch/mergewindow`. The pure verdict is `Evaluate(Snapshot, Answers)` in `window.go`, and `mergewindowtest/harness.go` is the runtime harness. This is a design model, not a proof of the Go implementation. No Quint property has a binding Go test yet. The manifest entry names five Go replay tests as Go properties of their own ("Trace contract for the Go replays"). None of these tests exists in the window's package at this revision, so the shared runner gives them no result.
+
+The rule covers delivery rank, readiness, conflict answers, shared heads, native stacks (the window's spec, R7), explicit merge order (R16 to R18), and the queue rule R25: an entry already in the merge queue holds, at any rank and for its stay, a request whose head conflicts with it ("Entries already in the merge queue").
+
+A model comment `plan-window:N` cites line N of the window plan at version 6, the plan whose rule the model follows. The window plan and the other records this document names (the window's spec, the model's spec and verification plan, the merge-order spec and plan, the decisions and the findings report) are design records kept outside this repository.
+
+## Files
+
+- `merge_window.qnt`: records, pure definitions, environment and system actions, properties and fairness controls, over two constants: the instance's requests `PRS` and heads `HEADS`. Its `init` and `step` are the full model. `step` is `stepWith(true)`. `stepWith(false)` is the same step without the four explicit merge order events (`environmentWith(false)`), the projection that a conflict-only replay samples. Every other module instantiates this one.
+- `merge_window_checks.qnt`: two modules, on requests 1 to 4 and heads 1 to 8.
+  - `merge_window_full` is the full model with a transition counter. The simulator samples it.
+  - `merge_window_checks` is TLC's module at the `ci` depth: twelve fixed starting states chosen at init, each with one environment action. Each start exists for a property or a planted fault that the others cannot reach. Its `stackInit` starts from the four stack fixtures (`stack-run`, `stack-rank`, `stack-unready`, `shared-layer`) and its `orderInit` from the three explicit-order fixtures (`order-cycle`, `order-chain`, `order-queued`). Both are subsets of its `init`.
+  - Each module names the properties of `merge_window.qnt`, so both tools check one text, and each adds the race's two length bounds.
+- `merge_window_deep.qnt`, module `merge_window_deep`: the full environment on requests 1, 2 and 4 and heads 1 to 6, with GitHub's merge queue taken by its effects ("The deep module"). TLC checks it at the `deep` depth. It names every property and adds the race's length bounds. It also holds the bounded steps `stepWithin(K)`, the step's six parts, and the two inductive invariants with their Apalache starts.
+- `merge_window_test.qnt`: 80 declared `quint test` cases. They cover rank, readiness, unread facts, shared heads, native stacks, explicit merge order, entries already in the queue, and queue reads. A case count is not a result: each revision needs its own run.
+- `race_bounds.qnt`: bounds **all** transitions of the full model, for the race's minimality and a bounded exhaustive check of the safety properties. Its terminal state stutters. The shared runner cannot select its init and step yet ("Obligations the shared runner cannot run yet").
+- `temporal_scenarios.qnt`: two four-request fixtures for the temporal co-violations of the approval-only and window-dequeues faults. The shared runner cannot select their inits and steps yet.
+- `faults/`: sixteen patches for seventeen planted faults ("Planted faults").
+- `traces/accepted-race.itf.json`: the canonical two-transition lost-enqueue trace in Informal Trace Format (ITF), with `merge_window_full::W::state` and `transitions`. `traces/accepted-race-original.itf.json` preserves the historical bytes, source metadata, `enterAny` actions and choices as an archival control. It is not a replay input of the current schema.
+
+The tools are the shared runner's pins: Quint **0.35.0**, its Rust evaluator **0.8.0**, and for the exhaustive stage TLC from the pinned Apalache. The pins are in `.github/ci-tools.yaml`, and `go -C tools run ./models/cmd/models tools` installs them ([Tools](../README.md#tools)).
+
+## Run the model
+
+Run these from the repository root ([Commands](../README.md#commands)):
+
+```sh
+go -C tools run ./models/cmd/models validate
+go -C tools run ./models/cmd/models list
+go -C tools run ./models/cmd/models select --depth ci --model merge-window
+go -C tools run ./models/cmd/models run merge-window --depth ci --jobs 4
+go -C tools run ./models/cmd/models run merge-window --depth ci --stage test --jobs 1
+go -C tools run ./models/cmd/models run merge-window --depth sim --seed 6540 --samples 2000 --steps 30 --jobs 2
+go -C tools run ./models/cmd/models run merge-window --depth sim --seed 6540 --samples 2000 --steps 30 --property queuedConflictNeverFree --jobs 2
+```
+
+`run` defaults `--jobs` to the machine's CPU count, so name it on a shared machine. The exhaustive stage runs TLC only with `MODELS_JAVA=1` and the Java settings that `tools --java` prints. Without them, every TLC check reports `NOTRUN`, which is no result. Run it in CI or in a build Job (`job merge-window --depth deep --stage exhaustive`, [Build Jobs](../README.md#build-jobs)), not on a development machine. A run that its bound or the model's limit stops gives `NORESULT`, which is never a pass.
+
+## State and definitions
+
+`Facts.prs` has the instance's numbered pull requests: 1 to 4, or 1, 2 and 4 in the deep module. `DeliveryRank` keeps known/unread, issue presence, issue key, project, resolved priority and the issue's own board rank. `compareRank` orders by assigned priority first and uses board rank only within one project. It treats equal priority across projects as equal, and it puts an issue without priority above a request without an issue. The integer 5 represents an unassigned priority, not an additional assigned priority. The finite strings keep byte order, including `B` before `a`.
+
+`readiness` returns plan-window's `Readiness`: ready or not, and the fact it could not read. It follows the rows of `TestReadyPullRequest` (plan-window:311-325) in this order:
+
+1. A queued request is ready, whatever is unread.
+2. `factsHead != head` gives Unread `state`.
+3. An unread `reviews` entry gives Unread `reviews`.
+4. With no approval at the head, and none carried to it through forward merges, the request is not ready and nothing is unread. Ready needs no checks fact for it, because the reconcile reads checks only for a request approved at its head or queued (plan-window:305).
+5. No checks fact (`checksHead == 0`, the code's `ChecksHead == ""`) or an unread `checks` entry gives Unread `checks`.
+6. Otherwise a required check that failed at the head makes it not ready. Checks read at an older head show no failure at this head, so the request is ready (plan-window:314).
+
+A request approved only at an older head is still a subject of the window, but it is not ready as a holder. `admissible` is a separate abstraction of GitHub's admission: a subject with no failed required check and a passing posted head verdict can enter, also with an old approval. Other GitHub admission requirements are assumed satisfied at that entry.
+
+The directional conflict relation is over `(change head, protected head)`, the conflict worker's answers at `Facts.base`. A push changes the answers that involve its new head and keeps the answers for unchanged inputs. Reusing a head already present reuses its answers. A merge to main changes the base and can change all answers. The answer catalog (`CATALOG`) is the initial edges, no edges, or every pair of **distinct** heads: a commit never conflicts with itself, since git's merge-tree of two identical commits finds no conflict.
+
+`judge` follows plan-window's `Evaluate` steps 3 to 5 (plan-window:399-405) with every trunk `main`. A request Q counts against P when three things are true. Q is ready (a holder), or its readiness has an unread fact. Q is at another head. And one of Q's effective ranks is above every rank that P's change is compared at, a rank is unknown, or Q is an entry already in the merge queue (R25). A conflict answer names a holder, an unknown rank, or the state of an unread Q. A missing answer names the state of an unread Q, and the conflict for any other Q. `state.posted` is keyed by head and keeps both the verdict and the complete `Facts` used for it. All eight bounded heads are checked for current posted verdicts.
+
+`evaluateHead` follows R6 as the window's spec version 15 states it. A head that several pull requests share is judged once, at the rank of the highest-ranked ready pull request at it (`topsAt`, by effective rank). It is held only by a pull request that holds that one, and every pull request at the head shows that verdict, while a queued one keeps Queued. When none at the head is ready, each keeps its own verdict, and the head fails when one is Held or Not judged. Two top requests can tie (equal priority in different projects). The head is then judged at each and is held only when every top request is held, the reading that `topReachesQueue` requires. The rule before that decision stays as `evaluateHeadWith(..., perMember = true)`, the control that must deadlock. Under R7 (version 19) no subject's verdict, and so no head's, is held by a stack mate of another open pull request at its head ("Stacks").
+
+### The window's inputs, Dispatch's records and a lost event
+
+`state.facts` is the window's inputs as they are: GitHub's facts, Dispatch's own ranks, issue links, explicit orders and merge completions, and Dispatch's failed reads. `state.recorded` is what Dispatch holds and the evaluator reads. A GitHub event is delivered or lost:
+
+- A delivered event writes its own fact into `recorded` and wakes the evaluator (plan-window:113, 282-287). A delivered queue move also includes a successful authoritative read of the whole queue. An entry, a landing, a group ejection and a person's removal each replace every recorded membership bit through `readQueueMembership`.
+- A lost event writes nothing and wakes nothing, and a later unrelated event carries no lost fact. A successful queue read repairs lost membership only, never an unrelated approval, head, check, stack, rank, order or completion. The reconcile reads the other facts.
+
+Rank and issue-link changes are Dispatch's own records (`api.EventsChannel`, plan-window:44), and a failed read is Dispatch's own write, so neither can be lost. `reconcile` stands for the window reconcile (`WindowReconcile.Pass`, `delivery/window_reconcile.go`) and the delivery reconcile's head pass (`reconcilePullRequestHeads`, `delivery/reconcile.go`). It records GitHub's facts, clears the unread entries its reads cover, and schedules an evaluation. It is enabled while Dispatch's records differ from the inputs or an unread entry stands.
+
+The evaluator posts from `recorded`. A post made on records that lack a lost event is never current, so the properties do not read it, and `staleBecomesCurrent` requires the reconcile and a later evaluation to replace it.
+
+A failed read marks a request's rank or issue link, its `reviews` or `checks`, or the conflict answer for the pair the evaluator asks about: the heads that Dispatch holds for request n and another request q. A pass asks every needed conflict question again (plan-window:409), so the pass after a failed answer reads it again, and that answer no longer fails. A pass that posts with a failed answer schedules the next pass.
+
+A failed queue read is not represented separately from the queued Boolean. The model therefore does not check the code's unread queue place (`UnreadQueue`, `QueueStay`, and the `QueueHead` that the queue rule's change adds). A lost dequeue is an older recorded snapshot, not a failed read. The evaluator still reads only `recorded`; it does not look through a lost event into external reality. `queueReadClearsLostDepartureTest` covers how the next successful full queue read replaces that stale membership.
+
+Computation and posting are one atomic model step. Overlapping passes, partial write failures and reordered responses inside a pass are not modeled.
+
+### The queue
+
+The external queue builds consecutive prefix groups in order, with independent group results and at most `BUILD_LIMIT = 3` groups. GitHub merges the front of a passed group, at most `MERGE_LIMIT = 2` requests: a passed group of three lands two and leaves the third queued, and the groups are built again. A failed or timed-out group ejects its final request. Queue changes invalidate built groups. A queue exit records both its members and its cause: landed, closed, group failed, group timed out, head pushed, or removed by a person. The no-removal observation compares the queue before and after the evaluator's step, and does not trust a persistent exit-cause label.
+
+### Entries already in the merge queue
+
+The window's spec, R25, says: "A pull request whose head conflicts with an entry already in the merge queue waits, whatever that entry's rank, until that entry leaves the queue. The window names that entry as the holder." The conflict is the one the worker answers for R3, asked about the entry's head.
+
+- **The hold** (`queueHolds`, `judgeRun`). An entry holds when it is queued and lands on the default branch. `judgeRun` asks about it at any rank and names it as the holder when the layer's change conflicts with its head. A queued request is ready, so it also holds by rank where it ranks above.
+- **The exceptions stay.** These hold nothing for each other, queued or not: a request at the same head or at the layer's head, the layers of one stack, and a stack mate of another open request at the subject's head (R7). A queued subject keeps Queued (R4), so one queued entry never holds another.
+- **A shared head.** A shared head is judged at its top ready request (R6), so a top request whose head conflicts with a lower-ranked queued entry holds every unqueued member (`queuedEntryKeepsTheStackAndHeadExceptionsTest`). At a head where a request is itself queued, the one check stays successful for that stay (R4, R18). When the queued member is the head's top, an unqueued alias shows the queued top's diagnostic, free, and that gives no new success (`queuedAliasAtAConflictingHeadTest`).
+- **The properties.**
+  - `holdersHigher` accepts an entry already in the queue as a holder at any rank (`inQueue`).
+  - `highestNeverHeld` lets a top request be held only by entries already in the queue.
+  - `queuedConflictNeverFree` says that no current posted verdict frees a request whose head conflicts with an entry while that entry stays queued. It leaves out the queued stay above, which `queuedWorkPreserved` checks.
+  - `holderEventuallyReleased` needs no change, since a queued holder is ready.
+- **The fault.** `no-queue-hold` (`noQueueHold`) restores the rule before R25. It frees a ready request whose head conflicts with a queued entry of equal or lower rank, and it must violate `queuedConflictNeverFree`.
+
+### Stacks
+
+A stack is a run of layers that one merge lands (the window's spec, R7). Each pull request carries the code's fields. These are its head branch `headRef`, its base branch `baseRef`, the stack number `stack` (0 for no stack), and `stackKnown`, which says the stack was read at that head and base. The one repository's default branch, `main`, is every stack's trunk here.
+
+- **Trunk** (`trunkOf`, `trunkKnown`; plan-window:399, `Evaluate` step 1). A stack read at the head and base gives its trunk. A read that found no stack gives the pull request's own base, so a pull request based on another branch with a known empty stack is no subject and holds nothing. A stack that was not read leaves the trunk unknown, unless the base is the default branch. A pull request whose trunk is unknown is still a subject, and its verdict is Not judged with the unread fact `stack`.
+- **The landing run** (`chainOf`, `layerOn`; plan-window:400, step 2). The walk steps down by base branch to the trunk and answers the layers bottom first. It breaks in three places: where a step finds no open pull request (a closed lower layer, or a base branch no open pull request heads); where it finds two open pull requests on that head branch (an ambiguous branch, which the code steps onto neither); and where it returns to a layer it already walked. A broken chain is Not judged. The walk steps onto open rows only, as `ReadWindow` reads them (plan-window:138). PRS bounds the walk, so a chain of more layers than the instance has stands for the code's cap of 30.
+- **One stack** (`sameStack`; Decision 16). Two pull requests are in one stack when they share a stack read at both their heads, or when one's chain reaches the other, so a lower layer needs no stack fact of its own. Neither counts against the other, whichever way they conflict.
+- **Inheritance** (`lendersOf`, `effFrom`, `stackRunValid`; R7). A lower layer takes its own rank and each ready upper layer's effective rank while the validated run still needs it. Validation requires a whole chain, the upper layer's stack read at its head and base, no layer read in another stack, and readiness on the default trunk. A lower layer needs no stack read of its own. `maximalRanks` removes only known strictly dominated members: equal ranks, incomparable equal-priority project-board ranks and unread ranks stay. A change of readiness or stack recomputes the inheritance, and no board place is written.
+- **The run's rank** (`runRanksIn`, `judgeIn`; R7). Each layer's change is compared at the maximal union of its ready layers' effective ranks. With no ready layer, each change uses its own layer's effective ranks. A lower layer requested alone inherits from ready upper layers too, so its own check cannot block the ready run above it. A conflict holder by rank must rank above every member, and no project board or member is selected by map order.
+- **A shared head that a layer joins** (`judgeIn`, `stackMates`, `openAt`; R7 version 19). A subject is not held by a stack mate of another open pull request at its head, a subject or not: a merge of the head lands that pull request, which the mate's stack lands as one of its layers. Stack mates are read now: one stack read at both heads, or one's valid run (`stackRunValid`) that lands the other. A stack that was not read, a broken chain, or a layer read in another stack takes no holder out, so it gives no new success (R8). `oneStack`, which also reads a broken chain's reach, still keeps a subject's own stack out of its verdict. Every other holder stays and is named. The window's code reads the same facts (`joinsStack`, `stackMates` and `stackRun` in `window.go`).
+- **A stack's merge** (`layerMergeable`, `runMergeable`, `admissible`). GitHub merges a layer only when it and every layer below it meet the stack base's rules: open, not a draft, approved or queued, no failed required check, and a linear chain. It adds the whole run to the queue in order. A pull request that leaves the queue other than by landing takes every queued layer above it out, and a layer that lands rebases the layer above it onto the trunk (docs.github.com/en/pull-requests/reference/stacked-pull-requests: "Merge requirements", "Merging through a merge queue" and "Rebasing", read 2026-11-30). The window's own check is one of the required checks GitHub reads for every layer once that check is required (plan-window Decision 15), so `admissible` asks that every layer's head carry a passing posted verdict. `REQUIRED` never holds the window's own check (plan-window Decision 5). The window therefore cannot make `runMergeable` false by holding a layer, and `topEnters` keeps its premise free of the window's own verdict.
+- **A restack** (`restack`). An open pull request that is not queued changes its base branch and its stack, at most once per behavior. This is GitHub's `pr edited` and the `stack` object that each `pr` envelope of a stacked pull request carries (plan-window:285-286). So the unrestricted model reaches stacks from a start that has none, and `merge_window_full` and `merge_window_deep` check every property over behaviors with stacks.
+
+What the model leaves out here, each a named gap:
+- A stack whose trunk is not the default branch. Its layers are no subjects and hold nothing, which the model does not exercise.
+- The conflict answer's dependence on the layer below (`Below` in `ConflictKey`). The model's answers are a directional relation over heads alone, chosen freely from the catalog.
+- The new head that a rebase writes. The model does not change it.
+- GitHub's allowance for a merge group to exceed its size by half to keep a stack together. The model may land a prefix of a run and rebase the rest.
+- A base change of a queued pull request.
+- Two open pull requests on one head branch, and a layer read in another stack. `layerOn` and `stackRunValid` answer these as the code does, but no action of the model reaches them, since its head branches are fixed and distinct and its stack numbers are 0 and 1. Only `stackAmbiguousBranchBreaksTheChainTest` and `nativeStackOtherStackLendsNothingTest` reach them.
+
+### Explicit merge order
+
+An explicit merge order is Dispatch's own `merge_after` record between two issues (the merge-order spec, R1). It is not a native stack dependency: a stack is read from head and base branches, an order from the relation, and the rule reads the two apart. `Facts` carries:
+- the relation `mergeAfter`, as pairs (dependent issue, predecessor issue);
+- `ordersKnown`;
+- the issues whose merge work has completed (`complete`);
+- the issues whose completion could not be read (`completionUnread`).
+
+A verdict keeps its conflict holders (`holders`, pull requests) apart from its order holders (`orderHolders`, each a predecessor's issue with the reason the check names). It lists in `unenforced` each predecessor whose order the check cannot enforce while a request at its head stays queued. The rule follows the evaluator's contract in the merge-order plan: "Snapshot input and transitive rank inheritance" (steps 1 to 7) and "Approved queued-work rule and its limit". The explicit-order evaluator is not on `main` at this revision.
+
+- **The check unit** (`unitAt`, `unitOrders`; R18). One check authorizes every open pull request at its head and, for a stack member, the landing run its merge lands. Its orders are the orders of every request of that unit. So a stack run applies the orders of every layer it would land, and one unfinished predecessor holds the combined check even when another request at the head has none. A shorter run uses another head's check, so it does not take the longer run's orders.
+- **The hold** (`orderPartWith`, `orderReason`; R16). Before entry, each predecessor of the check that has not completed its merge holds every request of the check that is not queued, ready or not. The verdict names it with its reason:
+  - `unenforceable`: an open request of that predecessor is at the same head, so the two cannot enter separately.
+  - `separate_entry`: the predecessor is a layer of a run the check would land, so a shorter run can enter first and the same entry cannot satisfy it.
+  - `order_pending`: otherwise.
+  An order holds even the top ready request or stack run.
+- **Completion** (`complete`; contract, "Completion source"). Only a completed merge releases a hold. Closing the predecessor without a merge, losing its readiness, and landing one of its pull requests while its merge work continues release nothing. An issue can complete while a pull request of it is still open. The model takes completion as an environment event, since Dispatch's attribution decides it.
+- **Inheritance** (`orderRound`, `orderRecv`, `effectiveRanksWith`; R17). Each waiting check unit lends its ready requests' effective ranks to each pending predecessor. Each issue passes received ranks through pending links of its own and of the checks its open requests use, including its own shorter stack run, never a longer run above it. Native and explicit-order inheritance compose. `ORDER_ROUNDS` bounds the fixpoint over four issue keys, and `orderFixpointTest` checks one more round on the chain fixture. Effective ranks keep only known undominated members, equal and incomparable ranks stay, and a request's own rank never falls.
+- **Unread facts** (`orderBlind`, contract step 6). The model computes optimistic and pessimistic ranks, normalizes both, and adds unread `order` only where those effective sets differ. An extra strictly dominated lender cannot turn a known conflict into Not judged, but a higher or incomparable lender still can. Unread relations, or a waiting unit's unread order, blind the pass. An entirely unqueued head gets no success from that uncertainty, and the queued-stay exception keeps its diagnostics.
+- **Work already queued** (R4, R18). A queued member keeps Queued and its one shared check stays successful, also when an unqueued alias stays Held for a known conflict or Not judged on an unread fact. Those member diagnostics stay visible. Known unfinished orders appear in the alias's `unenforced`, not in `orderHolders`, and unread orders stay unread diagnostics. When the queued member leaves, the current conflict and order holds become enforceable again. `queuedWorkPreserved` asserts the actual shared conclusion, and `queuedSharedConclusionPropertyControlTest` makes a false conclusion fail that property, even with a real conflict holder.
+- **The waits of one snapshot** (`waitsOf`, `orderConflictAcyclic`; R13). Ready requests wait for conflict holders, an entry already in the queue among them. Subjects wait for the open requests of enforceable order holders. An `unenforceable` holder stays in the verdict and keeps an entirely unqueued head failed, but it is a diagnostic, not a graph edge. Enforceable waits beside it stay. The three-request ring with inheritance disabled stays as a failure control.
+
+What the model leaves out here, each a named gap:
+- The peer repositories of the contract (`Snapshot.Peers`). The model has one repository, so a dependent that lends rank from another repository is not exercised.
+- The rules observation and its coverage (`RulesObservation`, `CoverageOf`), which decide whether an order may be written and enforced at all, and the `coverage_lost` notice with it.
+- The issue tree's own waits (a parent's merge after its children, and the lifecycle cycles the storage refuses). The model keeps only the refusal of a self-order and of a cycle in `addOrder`.
+- The sequence numbers of the relation and of a completion (`MergeOrder.Sequence`, `IssueMergeCompletion.Sequence`), since the model reads one snapshot.
+- The reason strings and the summary text that a held line renders.
+- A merge group's heads, which get success at once and which the model does not judge for order.
+
+## Bounds and fairness
+
+The unrestricted initial state has four open subjects, two of them initially ready, two projects, distinct heads and a directional conflict relation. This is one explicitly chosen finite initial configuration, not an enumeration of every possible initial configuration. The deep module starts from the same state without request 3.
+
+| State | Bound |
+| --- | --- |
+| Pull requests | 1, 2, 3, 4; the deep module 1, 2, 4 |
+| Assigned priorities | 0, 1; unassigned is encoded as 5 |
+| Projects | `A`, `B` |
+| Board ranks | `B`, `U`, `V`, `a` |
+| Heads | 1 through 8; the deep module 1 through 6; sharing a head is allowed |
+| Main/base versions | Initial 0, at most five advances: one external advance and at most four queue merges (three with three requests) |
+| Required checks | One representative check, `ci-ok`; `merge-window` and optional checks do not count as failed required checks |
+| Concurrent built groups / requests merged at once | 3 / 2; the deep module takes a group's landing or ejection as one step ("The deep module") |
+| Push; approval; dismissal; check result; rank change; issue-link change; close; reopen; failed read; person's removal; external main advance; base or stack change | Each at most once per behavior, across all requests |
+| Lost event | At most one per behavior, on any GitHub event: a review, a settlement, a push, a close, a reopen, a push to main, an entry, a landing, an ejection or a person's removal |
+| Passed group results | Not counted. A built group passes at most once, and groups are built again only after a queue change (an entry, a landing, an ejection, a push, a close or a person's removal), of which a behavior has finitely many |
+| Failed / timed-out group results | At most one of each per behavior |
+| Base branches and stacks | `main` and the four head branches; stack 0 (none) or 1 |
+| Explicit merge order | The four issue keys of the instance; at most one order recorded and at most one issue's merge completed per behavior; an order on the issue itself or one that closes a cycle is refused, as Dispatch's storage refuses it |
+| All environment actions together | At most 17 per behavior, the sum of the per-kind bounds |
+
+System actions do not spend the environment budget, except that a lost event on a queue move spends the one loss. Queue-result counters are separate from pushes and check results. A stutter is always available, including after all finite work is exhausted, so the end of the bounded environment is not reported as a deadlock.
+
+Three parts of the state are kept lean so that TLC can enumerate it, and no property reads them. A post for a head with no subject is stored in one canonical form, since every reader asks `present` first. Passed group results carry no counter, and there is no total environment counter. The witnesses' history is kept as flags: `entered` and `freed` say whether a request entered and whether a held member was freed. The set of held members `wasHeld`, which `freed` needs, is emptied once `freed` is set.
+
+The temporal properties assume weak fairness of these actions:
+
+- `evaluate`: a continuously pending pass eventually runs.
+- `reconcile`: a continuously needed read of GitHub eventually happens.
+- `enterN(n)` for each request n: a continuously admissible request eventually enters. Each chooses inside whether its `enqueued` event is delivered.
+- `build`, `resolveGroup`, `mergeGroup` and `ejectGroup`: queue work that stays enabled eventually happens. Fairness includes obtaining a group result, not only processing a result already received. The deep module has no group steps and assumes weak fairness of `queueResult`: a nonempty queue eventually lands or ejects a request, which is what the four give.
+
+These assumptions permit any finite lag, and there is no wall-clock deadline. Without the corresponding fairness, lag may be infinite. The environment bounds keep perpetual pushes or readiness changes from being mistaken for a failure of the window's progress rule. Each property is written `fairness implies property`, the form that a TLC `PROPERTY` checks.
+
+| Temporal property | Removed fairness in its negative control |
+| --- | --- |
+| `staleBecomesCurrent` | `staleWithoutEvaluator` removes `evaluate`; `staleWithoutReconcile` separately removes `reconcile` |
+| `holderEventuallyReleased` | `holderWithoutEvaluator` removes `evaluate` |
+| `readyReachesQueue` | `readyWithoutMerger` removes every request's entry |
+| `topReachesQueue` | `topWithoutMerger` removes every request's entry |
+| `orderHolderEventuallyReleased` | `orderHolderWithoutEvaluator` removes `evaluate` |
+
+`holderEventuallyReleased` is stated for held request 4 and holder 2. If holder 2 stays unready, a later posted verdict must stop naming it, and a merge or close makes a request unready. If holder 2 becomes ready again before another verdict, the window judges the current facts instead of publishing a verdict for the lapse. A queued holder is ready, so the property asks nothing of an entry already in the queue until it leaves.
+`readyReachesQueue` checks each request and observes actual queue membership, not a history flag saying it entered once before. `topReachesQueue` checks each request that is ready with no ready request ranked strictly above it, whose run GitHub would merge and whose explicit order is met: it reaches the queue, unless it stops being that first. An unfinished predecessor can hold even that request, and `orderHolderEventuallyReleased` checks that hold instead. An entry already in the queue can hold it too, until that entry lands or is ejected, which the queue's fairness gives. Once an issue's merge work has completed, no posted verdict names it as an order holder. Each temporal property's body (`staleSettles`, `readyEnters`, `holderReleased`, `topEnters`, `orderHolderReleased`) is written once in `merge_window.qnt`, and each module runs it under its own fairness.
+
+### The deep module
+
+`merge_window_deep` is the full environment for TLC: every environment action of R5 with its per-behavior bound and the one lost event, with the evaluator, the reconcile, every request's merger, the queue and the stutter. It instantiates `merge_window` and names its properties, so a planted fault patches the call it runs, and each property reads the same definitions as in the simulator's module. It reduces the state in three ways, and none of them loses a behavior that a property reads:
+
+- **Three requests: 1, 2 and 4.** R3 allows 3 to 4. These three keep:
+  - both assigned priorities (1 at P0; 2 and 4 at P1);
+  - a ready holder above a held subject that conflicts with it (2 over 4, the pair that `holderEventuallyReleased` names);
+  - the race: 1 enters and its `enqueued` event is lost, then 2 enters on its stale Free post;
+  - the shared-head deadlock of the old rule: main moves so that every pair of distinct heads conflicts, 1 moves to P1 at board rank V between 2 and 4 and is approved, and 4 is pushed onto 2's head.
+  Project B is reached by a change of issue link. Head 3 stays as a head with no request and its initial conflict answer (3, 2).
+- **Heads 1 to 6.** Head 5 is the older head of the approvals of 1 and 4, so a push there brings an approval to the head. Heads 6, 7 and 8 carry no request, no approval and no initial conflict answer, and every catalog answer treats them alike (no edge, or an edge with every other head). A behavior pushes at most once, so it reaches at most one of them. A behavior that pushes to 7 or 8 is the behavior that pushes to 6 with the head renamed: every property reads a head only through the requests at it, and a post for a head with no subject is the same canonical post. No such symmetry holds among the requests: each starts with its own rank, approval and conflicts.
+- **GitHub's merge queue by its effects.** In the full model a group is built, gets its result, and is merged or ejected, in separate steps. With three requests every prefix group fits under `BUILD_LIMIT = 3`, so the group steps can have exactly these effects on the queue: the first request lands; the first two land (`MERGE_LIMIT = 2` binds on a group of three); or the request at any place is ejected for a failed or a timed-out group, at most one of each per behavior. The deep module takes each effect as one step, `queueResult`, through the same `landing` and `ejection` as the full model, with the same loss and budgets. No property reads what the group steps add in between: the groups themselves, and the evaluator wake of each group result. Membership, which R25's hold reads, changes only at a landing or an ejection. A wake changes nothing when no pass is already pending, because Dispatch's records are then those of the last pass, which posted the verdicts a new pass would post. Only under the planted fault `window-dequeues` would that pass remove a queued request, and an entry's own pass reaches that anyway.
+
+The deep module reaches stacks the same way the full model does, through the restack event: a pull request takes another's head branch as its base, and the two then land as one run. Its base branches are `main` and the four head branches of the unrestricted instance. So a base of `p3`, whose pull request the deep instance leaves out, is a base branch that no open pull request heads: a broken chain, which the code answers with the unread fact `the stack of #P`. Its typing lemma holds the stack fields, and both Apalache starts choose them.
+
+A present post keeps its full copy of the facts. `current` compares them with the inputs, and a stale post's facts decide whether it becomes current again (a close and a reopen restore the facts), so a smaller record would change which posts the safety properties read.
+
+## Properties and implementation boundary
+
+Every Quint row below is **design-only**: no binding Go test exists at this revision.
+
+| Property and kind | Modeled observation | Production function or boundary | Assumptions |
+| --- | --- | --- | --- |
+| `entryRespectsCurrent` — hold | Sticky entry-time observation: a current passing posted verdict agrees with `evaluateHead` on the window's inputs | `Evaluate`; the merger's reading of the head's check run | Recorded facts equal the inputs; GitHub admission assumptions above |
+| `holdersReady` — hold | Every named holder in every current post satisfies `ready` | `Ready`, `Evaluate` | Same complete facts and required-check set |
+| `holdersHigher` — hold | Every named holder is an entry already in the merge queue (R25), or has an effective rank (its own, or one a ready upper layer lends it) strictly above every rank of a set that the verdict was judged at. That set is the run ranks of one of the head's top ready requests; or, when none at the head is ready, those of the member's run; or, with no ready layer in that run, the effective ranks of one of its layers (`holderHigher`) | `CompareRank`, `Evaluate` | Resolved priority and own-project board order are the inputs |
+| `holdersConflict` — hold | Every named holder receives the directional conflict edge from a layer that the merge of the pull request the verdict was judged for lands: its own head outside a stack | `Needed`, `Evaluate`, conflict-worker answer boundary | Worker answers are correct for the base and heads; an answer does not depend on the layer below |
+| `highestNeverHeld` — hold | A pull request that holds others and that no such pull request ranks strictly above by effective rank (`topIn`) has no conflict holder other than an entry already in the merge queue (R25). An unfinished explicit predecessor can still hold it (R6, version 20), which `orderEntrySafe` and `orderHolderEventuallyReleased` check | `Ready`, `CompareRank`, `Evaluate` | Ties across projects are not strict precedence; a ready pull request on another trunk holds nobody |
+| `queuedConflictNeverFree` — hold | No current posted verdict frees a request whose head conflicts with an entry already in the queue that lands on the default branch, while that entry stays queued. The stack and same-head exceptions apply, and a head at which a request is itself queued is the queued stay (`queuedConflictIn`, `queuedConflictFreeIn`) | `Evaluate`, `Needed` (questions about each queue entry) | The conflict answer is the worker's at the base; the queue membership is GitHub's |
+| `windowNeverDequeues` — hold | No evaluation step removes a queue member, whatever exit cause it records | Evaluator posting boundary; queue entry/exit handling | GitHub and a person's removals stay external actions |
+| `stackNeverHoldsItself` — hold | Every holder is outside the stack of a pull request that the verdict was judged for (R7). It is also (R7 version 19) a stack mate, by facts read now, of no open pull request at the head (`holderOutsideStacks`) | `Evaluate` steps 2 to 4, R6's shared verdict | `oneStack` reads a stack fact at both heads or a chain's reach; `stackMates` reads only a stack read at both heads or a valid run (`stackRunValid`) |
+| `orderEntrySafe` — hold | Sticky entry-time observation: no request entered at a head whose post was current, where no request was queued and a predecessor of that head's check had not completed its merge (`orderEntryUnsafe`, on the entry step) | The explicit-order evaluator (not on `main` at this revision); the merger's reading of the check run | Recorded facts equal the inputs; completion comes from Dispatch's attribution; the queued-work limit of R18 is the approved exception |
+| `orderConflictAcyclic` — hold | On one current snapshot, the combined enforceable order waits and conflict waits (`waitsOf`) contain no cycle | The explicit-order evaluator's effective ranks; `Evaluate` | `unenforceable` stays a held diagnostic, not a wait; an unready subject has no conflict wait |
+| `queuedWorkPreserved` — hold | Every current head with a queued member has a successful shared check; queued members keep Queued and no member carries an order holder | `Evaluate`'s shared conclusion; queue entry handling | Unqueued aliases keep their Held and Not judged diagnostics and known unenforced orders; a lost event can leave a non-current post |
+| `staleBecomesCurrent` — hold, temporal | The inputs eventually have a matching posted snapshot | Event intake, the reconcile passes and the evaluator | Finite environment and stated fairness |
+| `holderEventuallyReleased` — hold, temporal | A later verdict stops naming holder 2 if it stays unready | `Ready`, `Evaluate`, evaluator and reconcile passes | Finite environment and stated fairness, including queue results |
+| `readyReachesQueue` — hold, temporal | A request that stays ready and admissible cannot stay outside the queue forever | Merger's entry boundary | Finite environment and stated fairness |
+| `topReachesQueue` — hold, temporal | The top ready request by effective rank, whose run GitHub would merge apart from the window's own check and whose explicit order is met, reaches the queue (R6, spec version 15; R7) | `Evaluate` at a shared head and over a landing run; merger's entry boundary | Finite environment and stated fairness. Violated under the rules before the decisions: `no-inheritance` (finding 1) and `same-stack-alias-deadlock` (finding 2) |
+| `orderHolderEventuallyReleased` — hold, temporal | Once a predecessor's merge work has completed, no posted verdict names it as an order holder | The explicit-order evaluator, the completion read, the evaluator and reconcile passes | Finite environment and stated fairness. A close without a merge and a lost readiness complete nothing |
+| `staleWithoutEvaluator`, `staleWithoutReconcile`, `holderWithoutEvaluator`, `readyWithoutMerger`, `topWithoutMerger`, `orderHolderWithoutEvaluator` — violate, temporal | The temporal hold's body with the one fair action it depends on removed ("Bounds and fairness"): each must be violated | The same functions as the temporal hold it controls | Finite environment; the remaining fairness |
+| `noRace` — violate | Entry is checked against the inputs regardless of the posted snapshot | Gap between evaluator posting and merger entry | The accepted stale-post race is permitted |
+| `noRaceInOneTransition` — hold | No race within one transition: the race's minimality | Gap between evaluator posting and merger entry | A transition counter that saturates at 3 |
+| `noRaceInTwoTransitions` — violate | A race within two transitions: the race's length is two | Gap between evaluator posting and merger entry | The same counter |
+| `someEntered` — witness | An actual entry transition occurred | Merger's entry boundary | Same admission abstraction |
+| `someHeld` — witness | An evaluator posted a held member | `Evaluate`, posting pass | Same rank, readiness and conflict definitions |
+| `someFreed` — witness | An evaluator stopped naming holders for a previously held member | `Evaluate`, posting pass | Same definitions and scheduled evaluation |
+| `someLanded` — witness | A queue transition marked a request landed | External GitHub merge queue | A group may pass and merge |
+| `someStackLanded` — witness | One merge landed a run of layers | External GitHub merge queue | A merge group may hold a whole run |
+| `someStackHeld` — witness | An evaluator posted a held member whose merge lands more than one layer | `Evaluate` over a landing run | Same rank, readiness and conflict definitions |
+| `someOrderHeld` — witness | A current post holds a member for an unfinished explicit predecessor | The explicit-order rule | Same order and completion facts |
+| `someOrderReleased` — witness | A current post frees a member of a check whose explicit predecessor has completed its merge | The explicit-order rule, the completion read | Same order and completion facts |
+| `verdictAgreesWithTheModel` — hold, Go | `TestVerdictAgreesWithTheModel`: `Evaluate` gives the model's verdict at every state of the model's traces | `Evaluate`, `Ready`, `CompareRank` | Not written at this revision |
+| `windowSequenceAgreesWithTheModel` — hold, Go | `TestWindowSequenceAgreesWithTheModel`: the harness drives the evaluator, the reconcile and the queue handling through each trace's actions in order | `Evaluator.Pass`, `WindowReconcile.Pass`, the harness's queue and GitHub fakes | Needs PostgreSQL; not written at this revision |
+| `capturedTraceIsAcceptedByTheModel` — hold, Go | `TestCapturedTraceIsAcceptedByTheModel`: a trace captured from the harness's integration test is one the model accepts | The harness's recorded events | Needs PostgreSQL and the pinned Quint; fails, never skips, without them; not written at this revision |
+| `conflictOnlySampleTakesEveryNonOrderEvent` — hold, Go | `TestConflictOnlySampleTakesEveryNonOrderEvent`: the conflict-only sample (`stepWith(false)`) reaches every environment event except the four order events | The replay's sampler | Not written at this revision |
+| `explicitOrderAgreesWithTheModel` — hold, Go | `TestExplicitOrderAgreesWithTheModel`: the explicit-order evaluator gives the model's order and conflict reasons, the queued alias's report among them | The explicit-order evaluator | Not on `main` at this revision |
+
+### Record coverage and gaps
+
+- `DeliveryRank`: all comparison inputs are present. `Priority *int` is represented by assigned values plus sentinel 5, and string board ranks are restricted to the finite ordered alphabet above. Parent inheritance and database resolution are outside the model, whose input is already resolved.
+- `PullRequest`: number, head, facts and checks head, head and base refs, draft, queue membership, approval commits, carried approvals, failed checks, stack membership and knowledge, rank, and unread facts are present.
+  - Reviewer identities and multiple equivalent approvals are projected to a set of approved commits.
+  - Required-check names are projected to one representative failure bit. Pending and completed-success results are the same to `Ready`, and requirements other than the window's beyond the stack base's rules are assumed met at queue admission.
+  - A stack is its number and whether it was read, with the default branch as every trunk, and a refused stack read is the unread fact `stack`. The code's `StackPlace` is a number and a trunk, so equal stack numbers here are equal places. The code keeps a failed stack read as `StackKnown` with the earlier stack and `stack` in `Unread`, and `stackReadNow` in `window.go` reads that row as not read now. A replay maps it to `stackKnown = false` here.
+  - The unread queue place is a gap: `UnreadQueue`, `QueueStay`, and the `QueueHead` that the queue rule's change adds, with its question about an entry's last-read queue head.
+- `Snapshot`: one repository and the default branch `main` are fixed. The base SHA is a symbolic version, pull requests are the map above, and merge groups are explicit external queue state. These are not modeled: the rule that makes the whole repository unread after failed reconciles (`Snapshot.Unread`, plan-window Decision 8), the actual required-check configuration, and repository discovery.
+- `ConflictKey` / `Answers`: the base and directional head pairs are represented. `Below`, the head of the layer under the change, is not: the model's answer for a layer does not depend on what lies below it, and a stack's questions read the same relation. Answers come from a finite catalog: the initial directional edges, no edges, or every pair of distinct heads. A pushed new head changes only its incident edges. These are gaps, and the conflict worker's own tests must cover them: computing the answers with Git, squash construction, conflicts with main (`ConflictsWithBase`), worker method versions, caches and transport.
+- `PullRequestVerdict` / `Holder`: kind, request number, holder numbers, unread reasons, order holders with their reason, and the predecessors a check cannot enforce are represented. The layer a holder conflicts with is in the rule (`judgeRun` asks per layer) but not in the verdict record. So a held line's named layer, its file list and its rendered text are not modeled, and neither are the titles and summaries that name a predecessor or say that a shared check cannot hold an alias while a member is queued.
+- `MergeOrder` / `IssueMergeCompletion`: the relation between two issues, whether it was read, and whether an issue's merge work has completed or could not be read are represented. The gaps, named under "Explicit merge order", are the sequence numbers, the separate apply-order relation, the peer repositories' snapshots (`Snapshot.Peers`), and the rules observation that decides whether an order may be written and enforced (`RulesObservation`, `CoverageOf`, the `coverage_lost` notice).
+- `HeadVerdict`: aggregation and the passing or failing conclusion are modeled. `ConflictsWithBase` and `MergeGroup` success verdicts, titles, summaries, truncation and GitHub check-run identifiers are gaps. A shared head keeps separate member numbers, and a shared head with no queued member can fail.
+- `Needed`: relevant pairs are read from the abstract answer relation. Worker-query batching and evaluation order are not checked against the Go query planner.
+- GitHub's group results are chosen freely, not proved from CI execution. These are gaps: batch timers, minimum group sizes, rebuilding optimizations, actual Git trees, GitHub's removal of a request that stops meeting another requirement, and the special merge-group check run. The no-dequeue property proves only that the window removes nothing directly, not that GitHub removes nothing.
+- Every connection to production is a gap until its Go binding test exists. Passing model checks do not prove that the evaluator runs, that the reconcile timer fires, or that the GitHub adapter makes no dequeue call.
+
+Events and the reconcile are coarser than the code in these ways. Each names the property it weakens:
+
+- **Delivery delay.** A delivered event is recorded in the step that makes it, and its delay appears as the evaluator's lag. A reconcile read that began before a newer event's write is not modeled, so the code's guard against it (plan-window Decision 22, `updated_at`) is not checked. This weakens `staleBecomesCurrent`, which assumes a reconcile never undoes a newer event. No safety property reads a non-current post, so none is weakened.
+- **One reconcile.** The window reconcile and the delivery head pass are one atomic action that reads every fact and clears every unread entry. In the code they run separately, and the CI record can lag by several CI-reconcile passes. GitHub's search index can trail an approval, and Dispatch's webhook redelivery sweep repairs some losses sooner. So only `readinessTest`, not an action, reaches the transient `factsHead != head` between the two passes. This weakens `staleBecomesCurrent` and `holderEventuallyReleased`, which assume the reconcile eventually reads every fact.
+- **A merge's events.** One loss drops all of a merge's events together: each landed request's close, the push to main and the dequeues. A single lost close beside a delivered push to main is not reached. This weakens no property, since each is a lost event that the reconcile repairs.
+- **Answers at an old base.** After a lost push to main, the worker answers at the base that Dispatch holds. For a head pushed meanwhile, the model keeps that old base's answers, where the code's worker computes them. Answers are chosen freely anyway (the conflict-computation gap above), so no property is weakened beyond that gap.
+- **The evaluator's own 5-minute pass** (plan-window:381) is the evaluation that each reconcile schedules, not a separate action.
+
+### Findings reported to the merge window's design, and their controls
+
+The model found two behaviors of the rule before the window's spec version 19. Both were reported as findings with their traces (the findings report). The model added no rule to make a check pass (R9, and the model's spec, anti-goals). The window's native-stack inheritance decision answered both, R7 version 19 states it, and this model follows it ("Stacks"). Each finding stays as a control that restores the rule before the decision at the evaluator's call and must reproduce the saved failure.
+
+1. **The lower layer's own rank.** A layer's own merge lands only itself and the layers below it. So the rule before the decision judged it at its own run's rank, while the layers above it were judged at the run's. Take the approved case of the run-rank decision: a ready top layer at P0, a ready lower layer at P1 board `U`, and a ready pull request at P1 board `B` that conflicts with the lower layer both ways. The top layer is Free, as the decision requires, the middle pull request is Held by the top layer, and **the lower layer is Held by the middle one**. GitHub merges a layer only when every layer below it passes its required checks. So the run cannot enter while the lower layer is held, and the middle pull request waits for a run that cannot merge, which violates `topReachesQueue`. **Decided:** the lower layer takes the upper layer's rank. **Control:** `no-inheritance` (`noInheritance`). `stackLowerLayerBlocksTheRunTest` pins its saved state with every fair action disabled, and its TLC run on the `stack-rank` fixture must violate `topReachesQueue` again. `nativeStackLowerAloneTakesTheUpperRankTest` and `nativeStackFullRunEntersTest` are the decided rule on the same state.
+2. **A shared head that a layer joins.** A head that a stack layer shares with another pull request carries one check run, and R6 gives every pull request at it the top ready one's verdict. When that verdict names a holder in the layer's own stack, the layer's line says it waits for a pull request that its own merge lands. `judge` excludes a Q in the subject's stack, so the rule named such a holder only through another pull request at the head. `sharedHeadLayerTest` pins the case: 3 and 4 share a head, 4 is ready and held by 2, and 3 is the layer under 2, so 3's line names 2. GitHub then merges neither: 2's merge lands 3, whose head's check fails, and 4 waits for 2. **Decided:** a pull request at a layer's head imports no holder from that layer's stack, and `stackNeverHoldsItself` states it for every pull request at the head. **Controls:** `same-stack-alias` and `same-stack-alias-deadlock` (`sameStackAlias`). Under them `sharedHeadLayerTest` names 2 again, and `sharedHeadLayerOldRuleDeadlocksTest` pins the state with request 1 closed and every fair action disabled. On the `shared-layer` fixture they must violate `stackNeverHoldsItself` and `topReachesQueue`. `sharedHeadLayerNamesNoStackHolderTest` and `sharedHeadLayerStackEntersTest` are the decided rule on the same states.
+
+Both had one root: a layer's verdict was read apart from the run that will land it, while GitHub reads every layer's check before it merges that run.
+
+The shared-head deadlock used to violate the conflict-release and top-entry properties even when the evaluator ran. `sharedHeadTopEntersTest` replays the case under the current rule. `sharedHeadOldRuleDeadlocksTest` and the planted fault `shared-head-per-member` keep the old outcome visible.
+
+A dismissed approval can be restored before the evaluator posts. If the holder then waits for an unfinished issue, it neither enters nor merges, so a new verdict that removes the hold need not come. `restoredApprovalBeforeEvaluationKeepsConflictHoldTest` observes the hold on current facts. `sustainedApprovalLossReleasesConflictHoldTest` observes the opposite case, where the approval does not return.
+
+## Interface to a larger system model
+
+Consumed observations are issue identity and resolved rank, pull-request identity and head, approval and check facts at heads, conflict answers at a base, and queue events. Several of them can be stale, absent or reordered. An approval can be at an older head, head-scoped facts can be unread, and a GitHub event can be delayed, or lost until the reconcile reads GitHub. Rank and issue links are Dispatch's own records. Environment actions may occur in any enabled order. Cached input snapshots and overlapping or reordered posting passes are outside this atomic evaluator boundary.
+
+Emitted observations are one posted verdict per head, with each member's number, kind, conflict holders (entries already in the queue among them), order holders, unread reasons and unenforced orders. The merger can enter a request on a passing **posted** verdict before it is recomputed. The window emits no removal. GitHub emits group creation, group results, and queue exits with causes. Under weak fairness, lag is finite but unbounded in steps; without it, the model permits indefinite lag.
+
+The concepts shared with a workflow model are the issue key, the pull-request number and the pull-request head. A system projection keeps `state.facts.prs[n].rank.issueKey`, `state.facts.prs[n].head`, queue membership, `state.recorded` and `state.posted[head]`, including its member-number map and observed facts. It must not replace the head-keyed map with one verdict per request, drop the difference between unread and absent, merge Dispatch's records into the inputs, or read a stale pass as a current judgment. `entered`, `wasHeld`, `freed`, `landed` and the sticky safety flags are test observations, not emitted production fields. The enclosing system model is not defined here.
+
+## Trace contract for the Go replays
+
+The Go replays use `modelreplay.Quint(t).Run(t, modelreplay.RunOptions{...})` and `modelreplay.Replay` from `packages/envoy/modelreplay`, as the [lock test](../../../packages/envoy/modelreplay/fixturelock/lock_test.go) does. They read the saved race with `modelreplay.ReadITF`. They must call the window's own code (`Evaluate`, `Needed`, the harness's `Pass`, `Reconcile` and queue calls) and never a copy of the rule.
+
+- **Sources.** `RunOptions.Main` is `tests/models/merge-window/merge_window_checks.qnt`.
+  - `Module: "merge_window_full"` samples the full model (init `init`, step `step`).
+  - `Module: "merge_window_checks"` samples the twelve fixtures. Its traces reach holds by an entry already in the queue at equal rank (for example `close-holder`, 3 held by the queued 2) within twelve steps.
+  - `RunOptions` names no init or step, so the directed race is the saved file `traces/accepted-race.itf.json`, not a run.
+- **Variables.** The ITF state variable is `merge_window_full::W::state` or `merge_window_checks::W::state`, with `transitions`, and `envSlice` for the fixtures. Its record fields are those of `State` in `merge_window.qnt`:
+  - `facts` and `recorded`: `Facts`, with `prs` a map from number to `PullRequest`, plus `conflicts`, `unreadConflicts`, `base`, `mergeAfter`, `ordersKnown`, `complete` and `completionUnread`;
+  - `posted`: a map from head to `Posted`, which is `present`, `head`, `facts`, and `verdict` (`members`, a map from number to `PullRequestVerdict` with `number`, `kind`, `holders`, `orderHolders`, `unread` and `unenforced`, and `passes`);
+  - `queue`, `groups`, `pending`, `ownPush`, `counts`, `lastExit`, and the test flags `entered`, `wasHeld`, `freed`, `landed`, `stackLanded`, `badEntry`, `badOrderEntry`, `raceEntry` and `badWindowExit`.
+  - Kinds are `free`, `held`, `not-judged` and `queued`.
+- **Actions** (`mbt::actionTaken`), with their picks (`mbt::nondetPicks`):
+  - environment actions, each with `delivered`: `approve`, `dismiss`, `checks` (`failed`), `push` (`forward`, `nextHead`, `edges`), `changeRank` (`priority`, `board`), `changeIssue` (`hasIssue`, `project`), `closePR`, `reopen`, `failedRead` (`kind`, `q`), `restack` (`base`, `stack`), `removeByPerson`, `mainMoves` (`edges`), `addOrder` (`d`, `x`), `completeIssue` (`k`), `failedOrdersRead` and `failedCompletionRead` (`k`). All but `mainMoves`, `addOrder`, `completeIssue`, `failedOrdersRead` and `failedCompletionRead` also pick `n`.
+  - system actions: `evaluate`, `reconcile`, `enterAny` (`n`, `delivered`), `build`, `groupResult` (`index`), `mergeGroup` (`index`, `edges`, `delivered`), `ejectGroup` (`index`, `delivered`), `stutter`, and `init`.
+  - `groupResult` picks no result. Its result (`passed`, `failed` or `timed-out`) is read from the next state's `groups`.
+  - Every environment action picks `delivered`, also one that ignores it.
+  - The saved race's two steps are `lostEnqueueStep` (`n`, `delivered`).
+- **Production fault controls** that the replays must catch, each as a planted change in the Go code that makes its test fail:
+  - `TestVerdictAgreesWithTheModel`: a rank that compares board rank across projects, and readiness from an approval alone.
+  - `TestWindowSequenceAgreesWithTheModel`: a reconcile pass whose body returns before it reads, and a window step that dequeues.
+  - `TestExplicitOrderAgreesWithTheModel`: the order hold dropped, the order inheritance dropped, an order applied to work that already entered, and a completed predecessor's release withheld, each disagreeing on its intended record.
+  - The queue rule's cases are compared through `Evaluate` on the traces above. This model defines no Go-side fault for the queue rule.
+
+## How the shared runner runs this model
+
+The manifest entry `merge-window` in [`../manifest.json`](../manifest.json) has these parts:
+
+- **Properties.** 33 Quint properties: 12 holds, 5 temporal holds, 6 temporal violate controls, 2 violates and 8 witnesses. 5 Go properties.
+- **Faults.** 17 planted faults ("Planted faults").
+- **Code.** `code` is `packages/envoy/internal/dispatch/mergewindow`.
+- **`ci` depth.**
+  - `simulate` samples `merge_window_full`: seed 6540, 10,000 samples, 30 steps.
+  - `exhaustive` runs TLC on `merge_window_checks`, the twelve fixtures, with 4 workers and an 8 GiB heap. The combined hold run has a 17,200-second bound and each temporal run 12,900 seconds. These are twice the two longest single-fixture TLC runs measured before this revision: 8,600 seconds for the queued-order fixture's safety and 6,449 seconds for the chain fixture's liveness. Every other run has the default 1,800 seconds.
+  - The `test` stage runs `merge_window_test.qnt`.
+  - The limit is 5 minutes.
+- **`deep` depth.**
+  - `simulate` samples `merge_window_full` with 50,000 samples of 30 steps and a new seed for each run.
+  - `exhaustive` runs TLC on `merge_window_deep`, the full environment, with 8 workers and a 16 GiB heap.
+  - The bounds are 3,540 seconds for the combined hold run, 600 for each temporal run, 60 for each other violate, 240 for each witness, 300 for each fault and 200 for each transpile. That totals 20,880 of the 21,000 seconds that the validator allows a model's `deep` TLC runs.
+
+Both depths are required before the model merges: the `ci` fixtures and the `deep` full-environment proof alike. Neither can complete within the runner's limits now:
+
+- The `ci` exhaustive stage takes far longer than its 5-minute limit. Its runs before this revision took over two hours on single fixtures.
+- The full-environment hold run found 189 million distinct states in 30 minutes and was still at depth 9 when it was stopped ("Measurements of earlier revisions").
+- Each `deep` bound above is the share that the 21,000-second allowance leaves, not a measured need. A run that reaches its bound gives `NORESULT`, which is no result.
+
+## Obligations the shared runner cannot run yet
+
+The shared runner checks each property with the module's own `init` and `step`. It runs the exhaustive stage with TLC only. A check cannot choose its init, its step or its backend (`properties[]` and `depths.<depth>.exhaustive` in [the manifest's fields](../README.md#manifest)). So these obligations of the model have no supported run yet. They stay as source, and their exact original invocations are below. Their measured results are under "Measurements of earlier revisions". Each is a check of the model that is owed: the fixtures, a sample or a validator pass does not replace it.
+
+Each original row is `label|fault|flags`, run from this directory as:
+
+```sh
+quint verify --backend=tlc --tlc-config tlc-config.json --apalache-version 0.62.4 --verbosity=3 "$MAIN" --main "$MODULE" $flags
+quint verify --backend=apalache --apalache-version 0.62.4 --verbosity=3 "$MAIN" --main "$MODULE" $flags   # with JVM_ARGS=-Xmx<heap>
+```
+
+`tlc-config.json` is `{"workers": <workers>, "maxHeap": "-Xmx<heap>"}`. A row with a fault first applied `patch -p1 --batch --forward -s -i tests/models/merge-window/faults/<fault>.patch` at the repository root.
+
+`MAIN=race_bounds.qnt MODULE=race_bounds`, TLC: the race's minimality and the safety properties in every behavior of the full model of at most one, two or three transitions.
+
+```text
+race-depth-one||--init=boundedInit --step=depthOne --invariant=noRace
+race-depth-two||--init=boundedInit --step=depthTwo --invariant=noRace
+safety-depth-three||--init=boundedInit --step=depthThree --invariants entryRespectsCurrent holdersReady holdersHigher holdersConflict highestNeverHeld windowNeverDequeues
+```
+
+`MAIN=temporal_scenarios.qnt MODULE=temporal_scenarios`, TLC: the temporal properties on the two fixtures that show the co-violations of `approval-only` and `window-dequeues`.
+
+```text
+scenario-failed-holder||--init=scenarioInit --step=failedHolderStep --temporal=staleBecomesCurrent,holderEventuallyReleased,readyReachesQueue
+scenario-queue-only||--init=queueOnlyInit --step=queueOnlyStep --temporal=staleBecomesCurrent,holderEventuallyReleased,readyReachesQueue
+```
+
+`MAIN=merge_window_deep.qnt MODULE=merge_window_deep`, TLC: the temporal properties with at most K environment events per behavior, and `shared-head-per-member` on the full environment.
+
+```text
+temporal-k1||--step=stepWithin1 --temporal=staleBecomesCurrent,holderEventuallyReleased,readyReachesQueue,topReachesQueue
+temporal-k2||--step=stepWithin2 --temporal=staleBecomesCurrent,holderEventuallyReleased,readyReachesQueue,topReachesQueue
+fault-shared-head-per-member-k3|shared-head-per-member|--step=stepWithin3 --temporal=topReachesQueue
+fault-shared-head-per-member-k4|shared-head-per-member|--step=stepWithin4 --temporal=topReachesQueue
+```
+
+`MAIN=merge_window_deep.qnt MODULE=merge_window_deep`, Apalache: for every typed state at any depth, the start meets the invariant, the invariant gives the properties, and every step keeps it. The control with `approval-only` must give a counterexample.
+
+```text
+ind-init||--init=init --max-steps=0 --invariant=inductiveInvariant
+ind-implies||--init=inductiveInit --max-steps=0 --invariants entryRespectsCurrent holdersReady holdersHigher holdersConflict highestNeverHeld windowNeverDequeues
+ind-step||--init=inductiveInit --step=step --max-steps=1 --invariant=inductiveInvariant
+ind-step-approval-only|approval-only|--init=inductiveInit --step=step --max-steps=1 --invariant=inductiveInvariant
+ind-step-environment||--init=inductiveInit --step=stepEnvironment --max-steps=1 --invariant=inductiveInvariant
+ind-step-evaluate||--init=inductiveInit --step=stepEvaluate --max-steps=1 --invariant=inductiveInvariant
+ind-step-reconcile||--init=inductiveInit --step=stepReconcile --max-steps=1 --invariant=inductiveInvariant
+ind-step-enter||--init=inductiveInit --step=stepEnter --max-steps=1 --invariant=inductiveInvariant
+ind-step-queue||--init=inductiveInit --step=stepQueue --max-steps=1 --invariant=inductiveInvariant
+ind-step-stutter||--init=inductiveInit --step=stepStutter --max-steps=1 --invariant=inductiveInvariant
+h-init||--init=init --max-steps=0 --invariant=holdersInvariant
+h-implies||--init=holdersInit --max-steps=0 --invariants holdersReady holdersHigher holdersConflict highestNeverHeld windowNeverDequeues
+h-step-environment||--init=holdersInit --step=stepEnvironment --max-steps=1 --invariant=holdersInvariant
+h-step-evaluate||--init=holdersInit --step=stepEvaluate --max-steps=1 --invariant=holdersInvariant
+h-step-reconcile||--init=holdersInit --step=stepReconcile --max-steps=1 --invariant=holdersInvariant
+h-step-enter||--init=holdersInit --step=stepEnter --max-steps=1 --invariant=holdersInvariant
+h-step-queue||--init=holdersInit --step=stepQueue --max-steps=1 --invariant=holdersInvariant
+h-step-stutter||--init=holdersInit --step=stepStutter --max-steps=1 --invariant=holdersInvariant
+```
+
+At this revision, the property lists of these rows also owe each property added since they were written:
+- `safety-depth-three` and `ind-implies` also owe `stackNeverHoldsItself`, `queuedConflictNeverFree`, `orderEntrySafe`, `orderConflictAcyclic` and `queuedWorkPreserved`.
+- `h-implies` also owes `queuedConflictNeverFree`, which `holdersInvariant` now carries.
+- The scenario rows also owe `topReachesQueue` and `orderHolderEventuallyReleased`.
+
+Two more original invocations, each with Quint 0.35.0 from this directory:
+- With `shared-head-per-member` applied, `quint run merge_window_deep.qnt --main merge_window_deep --backend=rust --n-threads=8 --seed=6540 --max-samples=200000 --max-steps=14 --step=stepWithin3 --invariant=noStuckTop` finds the fault's fair stuttering state. The sound model must give no violation in the same search.
+- `quint run merge_window_checks.qnt --main=merge_window_full --step=lostEnqueueStep --backend=rust --n-threads=1 --seed=6540 --max-samples=1 --max-steps=2 --mbt --invariant=noRace --out-itf=traces/accepted-race.itf.json` regenerates the canonical race trace. It must report the `noRace` violation, with the states `init`, `lostEnqueueStep(n=1, delivered=false)` and `lostEnqueueStep(n=2, delivered=true)`, and a final state with `raceEntry=true`, `badEntry=false` and `badOrderEntry=false`.
+
+`stackInit` and `orderInit` need no row of their own: their slices are among the `init` slices of `merge_window_checks`, which the `ci` exhaustive stage checks.
+
+## Planted faults
+
+Each patch in `faults/` is a repository-root `-p1` diff that changes only the `evaluate` call of `merge_window.qnt`, which every module runs. Each sets one field of the `Faults` record that the sound call passes as `SOUND`. No patch changes a definition that a property reads. The runner applies each one in a scratch tree of its own.
+
+| Fault (patch) | Field | Named property | What it restores or breaks |
+| --- | --- | --- | --- |
+| `own-push-only` | `ownPushOnly` | `staleBecomesCurrent` | The evaluator posts only at a request's own push |
+| `approval-only` | `approvalOnly` | `holdersReady` | Readiness by approval alone |
+| `window-dequeues` | `dequeue` | `windowNeverDequeues` | A window step removes queued requests |
+| `unread-as-none` | `unreadAsNone` | `entryRespectsCurrent` | An unread issue link is read as no issue |
+| `ignore-conflicts` | `ignoreConflicts` | `holdersConflict` | A hold by any ready request of higher rank, conflict or not |
+| `no-queue-hold` | `noQueueHold` | `queuedConflictNeverFree` | The rule before R25: a ready request whose head conflicts with a queued entry of equal or lower rank is freed |
+| `shared-head-per-member` | `perMember` | `topReachesQueue` | The shared-head rule before R6's decision, the control that must deadlock |
+| `top-layer-only` | `topLayerOnly` | `entryRespectsCurrent` | Judges only a stack's top layer (R8's mutant) |
+| `no-stacks` | `noStacks` | `stackNeverHoldsItself` | Reads no stack at all, the control for the layers' noninteraction |
+| `per-layer-rank` | `perLayerRank` | `holdersHigher` | The stack rule before the run-rank decision |
+| `no-inheritance` | `noInheritance` | `topReachesQueue` | The rank rule before the native-stack inheritance decision: finding 1 |
+| `same-stack-alias` | `sameStackAlias` | `stackNeverHoldsItself` | The shared-head rule before R7 version 19: finding 2's state |
+| `same-stack-alias-deadlock` (`same-stack-alias.patch`) | `sameStackAlias` | `topReachesQueue` | The same rule: finding 2's deadlock |
+| `no-order-hold` | `noOrderHold` | `orderEntrySafe` | Drops the order hold and keeps the inheritance |
+| `no-order-inheritance` | `noOrderInheritance` | `orderConflictAcyclic` | Keeps the order hold and lends no rank: the three-request ring |
+| `order-after-entry` | `orderAfterEntry` | `queuedWorkPreserved` | Applies an order to work that already entered |
+| `no-order-release` | `noOrderRelease` | `orderHolderEventuallyReleased` | Reads no predecessor's merge as completed |
+
+The runner checks only the property that a fault names. A fault may also violate a property that follows from the same fault. The co-violations measured before this revision are under "Measurements of earlier revisions". These are not the runner's checks, and the manifest has no field for an expected co-violation.
+
+## Results at this revision
+
+These were measured on a development machine on 2026-12-04, with the shared runner and its pinned Quint 0.35.0 and Rust evaluator 0.8.0. They ran on the model, test, fault and manifest files as this change commits them, on top of `0c6a51ed12b65d80ccb4539e7e2197ce69e2da3e`. A sample is no proof. No TLC run and no Go replay has run at this revision, so no hold, temporal or fault result of TLC exists yet.
+
+| Command | Result |
+| --- | --- |
+| `validate` | `manifest: valid (3 models)`. It is no proof: it checks paths, declarations, bounds and that each fault patch applies |
+| `run merge-window --depth ci --stage typecheck --jobs 1` | `typecheck` PASS, 6.0 s |
+| `run merge-window --depth ci --stage test --jobs 1` | `test` PASS: all 80 cases of `merge_window_test.qnt` at 10,000 samples, seed 6540, 110.1 s |
+| `run merge-window --depth sim --seed 6540 --samples 2000 --steps 30 --jobs 2` | Simulator on `merge_window_full`, 2,000 samples of at most 30 steps. The 12 non-temporal holds: no violation found (one run, 84.5 s). `noRace` and `noRaceInTwoTransitions`: violated, as they must be (7.9 s and 7.3 s). The 8 witnesses: each observed (one run, 23.4 s). Faults caught: `approval-only`, `window-dequeues`, `ignore-conflicts`, `no-queue-hold`, `top-layer-only`, `no-stacks`, `per-layer-rank`, `same-stack-alias`, `no-order-hold`, `no-order-inheritance` and `order-after-entry`, each in 5.9 s to 15.7 s. `unread-as-none`: NOTRUN, no deciding trace in 2,000 samples. The temporal properties and the five faults on them: NOTRUN, since they need TLC. Exit status 3 (a NOTRUN, no failure) |
+| `run merge-window --depth sim --seed 6540 --samples 2000 --steps 30 --property queuedConflictNeverFree --jobs 2` | `queuedConflictNeverFree`: no violation found (25.1 s). `no-queue-hold`: caught, `queuedConflictNeverFree` was violated (5.1 s). Exit status 0 |
+
+The `job` command prints the Jobs for the exhaustive stage. At `deep`, the Job asks for 8 CPU and 18,433 MiB, with a deadline of 22,680 seconds: 1,800 for setup plus the 20,880 of the TLC bounds. At `ci`, the deadline that the bounds above give is 241,900 seconds. That is above the longest deadline a build namespace admits, so the `ci` exhaustive stage cannot run as one Job with these bounds.
+
+## Measurements of earlier revisions
+
+None of these is a result of this revision. Each was measured at an earlier model revision, mostly in Kubernetes build Jobs, through a runner that this directory no longer carries. They are recorded as the baseline for the obligations above. Seconds are wall-clock seconds of the whole check.
+
+### Fixtures (`merge_window_checks`), TLC
+
+- Before the stack step, with 4 workers and 4 GiB: the combined run of the six safety properties and `noRaceInOneTransition` held over 243,212 distinct states in 79 s. `staleBecomesCurrent` held in 219 s, `holderEventuallyReleased` in 173 s, `readyReachesQueue` in 327 s and `topReachesQueue` in 335 s, each over 243,212 distinct states.
+- At the stack step, with 4 workers, 4 GiB and a 1,800-second bound per check:
+  - Every hold safety property passed in simulation and in TLC. The seven faults that name one were caught in both, and every violate property and witness gave its trace.
+  - `topReachesQueue` failed with a four-state counterexample on `stack-rank` (6,908 distinct states, depth 7, 64 s). This was finding 1.
+  - `staleBecomesCurrent`, `holderEventuallyReleased` and `readyReachesQueue` gave no result within 1,800 seconds (473,396, 495,430 and 211,941 distinct states, with 31,684, 15,654 and 57,026 left on the queue). The combined hold run, with 8 workers and 16 GiB, counted 510,119 distinct states in 383 s.
+- At the explicit-order step, single-fixture runs:
+  - The `order-queued` fixture's safety held over 989,692 distinct states, depth 26, in 8,600 s.
+  - The `order-chain` fixture's liveness held over 87,157 distinct states, depth 25, in 6,449 s.
+
+### Full environment (`merge_window_deep`), TLC
+
+The combined run of the six safety properties and `noRaceInOneTransition` used 90 workers and a 256 GiB heap on 96 cores. It gave **no result**: it was stopped after 30 minutes, still at breadth-first depth 9 of behaviors that run to about 40 transitions.
+
+| Minutes | Distinct states | Left on the queue |
+| --- | --- | --- |
+| 4 | 27,329,442 | 25,773,457 |
+| 14 | 93,299,627 | 87,072,533 |
+| 29 | 188,950,837 | 174,984,877 |
+
+The queue grew almost as fast as the states found. Extrapolated from this growth, one exhaustive run would not finish within 350 minutes on that machine. That is an extrapolation, not a run to the bound.
+
+With 30 workers on 32 cores:
+
+| Check | Result | Distinct states | Seconds |
+| --- | --- | --- | --- |
+| `staleWithoutEvaluator` | Violated | 3,242,215 | 381 |
+| `staleWithoutReconcile` | Violated | 1,539,775 | 198 |
+| `holderWithoutEvaluator` | Violated | 3,617,527 | 316 |
+| `readyWithoutMerger` | Violated | 771,056 | 76 |
+| `topWithoutMerger` | Violated | 651,106 | 77 |
+| `noRace` | Violated | 14,725 | 9 |
+| `noRaceInTwoTransitions` | Violated | 15,255 | 8 |
+| `someEntered`, `someHeld`, `someFreed`, `someLanded` | Each observed | 3,166; 3,186; 5,065,556; 210,282 | 8, 9, 76, 11 |
+| `own-push-only` on `staleBecomesCurrent` | Caught | 2,681,317 | 321 |
+| `approval-only`, `window-dequeues`, `unread-as-none`, `ignore-conflicts` | Caught | 82,607; 209,559; 2,037,536; 18,672 | 9, 12, 29, 9 |
+| `shared-head-per-member` on `topReachesQueue`, every R5 action | No result at 3,600 s | 21.2 million | 3,600 |
+
+With `stepWithin(K)`, 90 workers and a 256 GiB heap:
+- At K = 1, all four temporal holds held over 3,540,046 distinct states, depth 15, in 47.9 minutes.
+- At K = 2 the run gave no result at 60 minutes, still at depth 9, with 7,529,502 distinct states.
+- `shared-head-per-member` was caught at K = 3 (19,439,394 distinct states, 4,006 s). At K = 4 it gave no result at 7,200 s (37,380,376 distinct states, depth 7).
+- The `stuckTop` search found the fault's state in 21 s. The sound model gave no violation in 210 s at K = 3 and in 203 s at K = 4.
+
+### Other runs
+
+- `race_bounds`, with 4 workers and 4 GiB:
+  - `depthOne`: no violation of `noRace` (308 states, 7 s).
+  - `depthTwo`: a two-transition counterexample (2,193 states, 8 s).
+  - `depthThree`: no violation of the six safety properties (2,604,608 states, 345 s).
+- `temporal_scenarios`:
+  - `failed-holder`: the three temporal properties held (1,281 states, 10 s).
+  - `queue-only`: the three temporal properties held (12,232 states, 32 s).
+- Apalache 0.62.4, one solver thread:
+  - `init` meets `inductiveInvariant`: holds, 201 s.
+  - `inductiveInvariant` implies the six safety properties: holds, 1,096 s.
+  - `step` keeps `inductiveInvariant`: no result at 4 hours. Each step part: no result at 2 h 15 min. The `approval-only` control: no result at 2 h 36 min.
+  - Every `holdersInvariant` obligation gave no result within 1 h 51 min to 1 h 54 min.
+  - Every step check stopped during Apalache's start-state check of conjunct 58 or 59. By its cost, conjunct 59 is the posts lemma's comparison of the posts with `postAll` of the pass's facts. [Inference: Apalache does not print a conjunct's name.]
+  - Representations not tried yet, each a change to the proof and not to the statement: a ghost variable holding the last pass's facts; a step obligation per head and per request; a proof of the step obligations outside Apalache, from the same definitions.
+- Veil is not a backend of the shared runner. On an earlier version of the model, Veil's symbolic mode refused the model (`an uncertified fold dependency exists is not supported`), and Quint 0.35.0's collector for Veil output (`dist/src/veil.js`) cut a long native counterexample into a run with no result.
+
+### Fault co-violations measured on the full model
+
+These follow from the same fault and are not the runner's checks. Each was sampled with the simulator on the full model, or checked by TLC on the fixtures or the scenarios named.
+
+| Fault | Also violates | Holds |
+| --- | --- | --- |
+| `own-push-only` | `holderEventuallyReleased`, `topReachesQueue` (TLC, fixtures) | The six safety properties and `noRaceInOneTransition` (simulator); `readyReachesQueue` (TLC, fixtures) |
+| `approval-only` | `highestNeverHeld`, `holdersHigher` (simulator); `holderEventuallyReleased` (TLC, `failed-holder`) | `entryRespectsCurrent`, `holdersConflict`, `windowNeverDequeues`, `noRaceInOneTransition` (simulator); `staleBecomesCurrent`, `readyReachesQueue` (TLC, `failed-holder`) |
+| `window-dequeues` | `holderEventuallyReleased`, `staleBecomesCurrent` (TLC, `queue-only`) | The other five safety properties and `noRaceInOneTransition` (simulator); `readyReachesQueue` (TLC, `queue-only`) |
+| `unread-as-none` | `holdersHigher`, `highestNeverHeld` (simulator) | `holdersReady`, `holdersConflict`, `windowNeverDequeues`, `noRaceInOneTransition` (simulator) |
+| `ignore-conflicts` | none | The other five safety properties and `noRaceInOneTransition` (simulator) |
+| `shared-head-per-member` | `holdersHigher` (simulator) | The other five safety properties and `noRaceInOneTransition` (simulator) |
