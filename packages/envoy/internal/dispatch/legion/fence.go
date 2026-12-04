@@ -43,10 +43,13 @@ const (
 	// exclusively (RaiseFence), so a raise waits for every transaction that passed its check under
 	// an older epoch. A transaction lock: it ends with the transaction, and it writes nothing to the
 	// heap. A writer takes it after each lock it holds before its commit, and after it only the locks
-	// its own commit takes: its key's row of request_keys for the commit mark, and the row locks of
-	// its deferred constraint triggers, which fire at its COMMIT. A raise holds none of them and waits
-	// for none of them. Two projects whose keys hash to one value share a gate, and wait only on each
-	// other's raise.
+	// its own commit takes: its key's row of request_keys for the commit mark, and the locks its
+	// deferred constraint triggers take at its COMMIT, which are row locks and, for a write that
+	// creates an issue with a parent, changes an issue's parent or inserts an advances fact, the
+	// advisory lock priority_members_lock() that the priority-members fill takes too. A raise holds
+	// none of them and waits for none of them; it can wait behind a writer that holds the gate while
+	// that writer waits for priority_members_lock(), up to RaiseLockTimeout. Two projects whose keys
+	// hash to one value share a gate, and wait only on each other's raise.
 	FenceGateNamespace int32 = 0x46454E43
 	// FenceActivationNamespace and FenceActivationKey are the two keys of the fence's activation
 	// lock ("FENA", 0): a raise takes it shared before it reads the registry for a process of a
