@@ -66,16 +66,20 @@
  * btf_allowlist_d_path: security_file_open, security_inode_getattr, vfs_truncate and a few more).
  * access, readlink, unlink, rename, link and symlink reach hooks that bear a dentry but no struct
  * path of that allowlist, so path() is refused for them. For each, the program walks the dentry's
- * d_parent chain toward the root, printing each d_name as a `C` line (the component, leaf first)
- * keyed by the thread id (tid), then a terminator line naming the call, the process (pid), comm and
- * the walk's outcome `s`: 1 where the walk met the checkout root (the dentry whose inode is ROOTINO
- * and whose superblock device is ROOTDEV — both are compared, so a directory of another filesystem,
- * a tmpfs or an overlay, that reuses the root's inode number is not taken for the root), 2 where it
- * met the filesystem root first (a path outside the checkout), 0 where it
- * passed DEPTH names below the root without meeting it. The bound DEPTH counts the names printed
- * below the root. The reader joins a tid's `C` lines into the repository path for outcome 1, and
- * emits nothing for 2 or 0, counting each: a tid runs one walk at a time (one thread, one syscall),
- * so its `C` lines and the terminator that ends them are the one walk's. The terminators:
+ * d_parent chain toward the root twice: a first walk finds the outcome `s` without printing, and
+ * only where that outcome is 1 (the walk met the checkout root) a second walk prints each d_name as
+ * a `C` line (the component, leaf first) keyed by the thread id (tid); then, whatever the outcome,
+ * a terminator line names the call, the process (pid), comm and `s`: 1 where the walk met the
+ * checkout root (the dentry whose inode is ROOTINO and whose superblock device is ROOTDEV — both
+ * are compared, so a directory of another filesystem, a tmpfs or an overlay, that reuses the root's
+ * inode number is not taken for the root), 2 where it met the filesystem root first (a path outside
+ * the checkout), 0 where it passed DEPTH names below the root without meeting it. The bound DEPTH
+ * counts the names below the root. A walk whose outcome is 2 or 0 prints no component at all, since
+ * the reader joins a tid's `C` lines into the repository path for outcome 1 and emits nothing for 2
+ * or 0, counting each by its terminator: so the ring buffer and the stream carry a component line
+ * only for a path the record keeps, not for the far more numerous reads of the temporary
+ * directories and caches outside the checkout. A tid runs one walk at a time (one thread, one
+ * syscall), so its `C` lines and the terminator that ends them are the one walk's. The terminators:
  *   security_inode_permission  A  access, where the mask's MAY_ACCESS bit is set (faccessat's own
  *                              call, not a path-walk component's): a read of the inode's path, got
  *                              from the inode's first dentry alias. Covers access, faccessat,
@@ -181,10 +185,15 @@ tracepoint:sched:sched_process_fork
 	printf("%lu\tF\t%d\t%d\n", cgroup, args.parent_pid, args.child_pid);
 }
 
-// THE DENTRY WALK. Each probe below walks a dentry's d_parent chain toward the root, up to DEPTH
-// names below the checkout root (known by ROOTINO), printing each component as a `C` line keyed by
-// the thread id, then a terminator naming the call, the pid, comm and the walk's outcome `s` (1
-// met the root, 2 met the filesystem root first, 0 passed DEPTH). See this file's header and
+// THE DENTRY WALK. Each probe below first walks a dentry's d_parent chain toward the root, up to
+// DEPTH names below the checkout root (known by ROOTINO), to find the walk's outcome `s` (1 met the
+// root, 2 met the filesystem root first, 0 passed DEPTH) without printing; then, only where the
+// walk met the checkout root (s == 1), it walks the same chain again and prints each component as a
+// `C` line keyed by the thread id. A walk that met the filesystem root or passed DEPTH (a path
+// outside the checkout) prints no component, since the reader discards a non-root walk's components
+// and counts it by its terminator alone, so no component line a record keeps is kept off the ring
+// buffer by the flood of outside-checkout walks. Every probe then prints its terminator naming the
+// call, the pid, comm and `s`. See this file's header and
 // .github/ci-notes/ci.md#the-trace-of-each-go-test-binary. git is dropped as it is for opens.
 
 fentry:security_inode_permission
@@ -192,16 +201,28 @@ fentry:security_inode_permission
 {
 	$h = args.inode->i_dentry.first;
 	if ($h != 0) {
-		$d = (struct dentry *)((uint64)$h - (uint64)offsetof(struct dentry, d_u));
+		$d0 = (struct dentry *)((uint64)$h - (uint64)offsetof(struct dentry, d_u));
+		$d = $d0;
 		$i = 0;
 		$s = 0;
 		while ($i < DEPTH) {
 			if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { $s = 1; break; }
 			$par = $d->d_parent;
 			if ($par == $d) { $s = 2; break; }
-			printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
 			$d = $par;
 			$i++;
+		}
+		if ($s == 1) {
+			$d = $d0;
+			$i = 0;
+			while ($i < DEPTH) {
+				if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { break; }
+				$par = $d->d_parent;
+				if ($par == $d) { break; }
+				printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
+				$d = $par;
+				$i++;
+			}
 		}
 		printf("%lu\tA\t%d\t%d\t%s\t%d\n", cgroup, tid, pid, comm, $s);
 	}
@@ -210,16 +231,28 @@ fentry:security_inode_permission
 fentry:security_inode_readlink
 /@traced[cgroup] && comm != "git"/
 {
-	$d = args.dentry;
+	$d0 = args.dentry;
+	$d = $d0;
 	$i = 0;
 	$s = 0;
 	while ($i < DEPTH) {
 		if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { $s = 1; break; }
 		$par = $d->d_parent;
 		if ($par == $d) { $s = 2; break; }
-		printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
 		$d = $par;
 		$i++;
+	}
+	if ($s == 1) {
+		$d = $d0;
+		$i = 0;
+		while ($i < DEPTH) {
+			if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { break; }
+			$par = $d->d_parent;
+			if ($par == $d) { break; }
+			printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
+			$d = $par;
+			$i++;
+		}
 	}
 	printf("%lu\tL\t%d\t%d\t%s\t%d\n", cgroup, tid, pid, comm, $s);
 }
@@ -227,16 +260,28 @@ fentry:security_inode_readlink
 fentry:security_inode_unlink
 /@traced[cgroup] && comm != "git"/
 {
-	$d = args.dentry;
+	$d0 = args.dentry;
+	$d = $d0;
 	$i = 0;
 	$s = 0;
 	while ($i < DEPTH) {
 		if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { $s = 1; break; }
 		$par = $d->d_parent;
 		if ($par == $d) { $s = 2; break; }
-		printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
 		$d = $par;
 		$i++;
+	}
+	if ($s == 1) {
+		$d = $d0;
+		$i = 0;
+		while ($i < DEPTH) {
+			if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { break; }
+			$par = $d->d_parent;
+			if ($par == $d) { break; }
+			printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
+			$d = $par;
+			$i++;
+		}
 	}
 	printf("%lu\tU\t%d\t%d\t%s\t%d\n", cgroup, tid, pid, comm, $s);
 }
@@ -244,28 +289,52 @@ fentry:security_inode_unlink
 fentry:security_inode_rename
 /@traced[cgroup] && comm != "git"/
 {
-	$d = args.old_dentry;
+	$d0 = args.old_dentry;
+	$d = $d0;
 	$i = 0;
 	$s = 0;
 	while ($i < DEPTH) {
 		if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { $s = 1; break; }
 		$par = $d->d_parent;
 		if ($par == $d) { $s = 2; break; }
-		printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
 		$d = $par;
 		$i++;
 	}
+	if ($s == 1) {
+		$d = $d0;
+		$i = 0;
+		while ($i < DEPTH) {
+			if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { break; }
+			$par = $d->d_parent;
+			if ($par == $d) { break; }
+			printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
+			$d = $par;
+			$i++;
+		}
+	}
 	printf("%lu\tR\t%d\t%d\t%s\t%d\n", cgroup, tid, pid, comm, $s);
-	$d = args.new_dentry;
+	$d0 = args.new_dentry;
+	$d = $d0;
 	$i = 0;
 	$s = 0;
 	while ($i < DEPTH) {
 		if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { $s = 1; break; }
 		$par = $d->d_parent;
 		if ($par == $d) { $s = 2; break; }
-		printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
 		$d = $par;
 		$i++;
+	}
+	if ($s == 1) {
+		$d = $d0;
+		$i = 0;
+		while ($i < DEPTH) {
+			if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { break; }
+			$par = $d->d_parent;
+			if ($par == $d) { break; }
+			printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
+			$d = $par;
+			$i++;
+		}
 	}
 	printf("%lu\tR\t%d\t%d\t%s\t%d\n", cgroup, tid, pid, comm, $s);
 }
@@ -273,16 +342,28 @@ fentry:security_inode_rename
 fentry:security_inode_link
 /@traced[cgroup] && comm != "git"/
 {
-	$d = args.new_dentry;
+	$d0 = args.new_dentry;
+	$d = $d0;
 	$i = 0;
 	$s = 0;
 	while ($i < DEPTH) {
 		if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { $s = 1; break; }
 		$par = $d->d_parent;
 		if ($par == $d) { $s = 2; break; }
-		printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
 		$d = $par;
 		$i++;
+	}
+	if ($s == 1) {
+		$d = $d0;
+		$i = 0;
+		while ($i < DEPTH) {
+			if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { break; }
+			$par = $d->d_parent;
+			if ($par == $d) { break; }
+			printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
+			$d = $par;
+			$i++;
+		}
 	}
 	printf("%lu\tH\t%d\t%d\t%s\t%d\n", cgroup, tid, pid, comm, $s);
 }
@@ -290,16 +371,28 @@ fentry:security_inode_link
 fentry:security_inode_symlink
 /@traced[cgroup] && comm != "git"/
 {
-	$d = args.dentry;
+	$d0 = args.dentry;
+	$d = $d0;
 	$i = 0;
 	$s = 0;
 	while ($i < DEPTH) {
 		if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { $s = 1; break; }
 		$par = $d->d_parent;
 		if ($par == $d) { $s = 2; break; }
-		printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
 		$d = $par;
 		$i++;
+	}
+	if ($s == 1) {
+		$d = $d0;
+		$i = 0;
+		while ($i < DEPTH) {
+			if ($d->d_inode->i_ino == @rootino && $d->d_inode->i_sb->s_dev == @rootdev) { break; }
+			$par = $d->d_parent;
+			if ($par == $d) { break; }
+			printf("%lu\tC\t%d\t%s\n", cgroup, tid, str($d->d_name.name));
+			$d = $par;
+			$i++;
+		}
 	}
 	printf("%lu\tH\t%d\t%d\t%s\t%d\n", cgroup, tid, pid, comm, $s);
 }

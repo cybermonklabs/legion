@@ -220,11 +220,23 @@ defaults=()
 
 # seen PATTERN BOUND OFFSET: waits up to BOUND tenths of a second for a line of the stream, from
 # byte OFFSET on, to match the extended regex PATTERN; true where it appears, false where the bound
-# passes. Reading from OFFSET keeps each binary to its own slice of the one run-long stream.
+# passes. It keeps a cursor from OFFSET and each poll scans only the bytes the stream has grown by
+# since the last poll, not the whole slice from OFFSET again: the one run-long stream grows to
+# millions of lines, so re-reading a binary's slice from its start every 0.1 s - and every wrapper
+# of the run doing so at once - was a quadratic cost that starved the tracer and left marks unseen.
+# grep reads the slice through a process substitution, not a pipe, so grep's own exit status is the
+# test (a match is 0) whatever the reader's: under `set -o pipefail` a `tail | grep -q` whose grep
+# matches before tail is done makes tail exit on SIGPIPE, and the pipeline's status is then that
+# signal, not the match, so a mark in the middle of the stream went unseen. Reading from OFFSET on
+# keeps each binary to its own slice of the one run-long stream.
 seen() {
-  local pattern=$1 bound=$2 off=$3 i=0
+  local pattern=$1 bound=$2 pos=$3 i=0 size
   while [ "$i" -lt "$bound" ]; do
-    tail -c +"$off" "$stream" 2>/dev/null | grep -Eq -- "$pattern" && return 0
+    size=$(stat -c %s "$stream" 2>/dev/null || echo 0)
+    if [ "$size" -ge "$pos" ]; then
+      grep -Eq -- "$pattern" <(tail -c +"$pos" "$stream" 2>/dev/null) && return 0
+      pos=$((size + 1))
+    fi
     sleep 0.1
     i=$((i + 1))
   done
