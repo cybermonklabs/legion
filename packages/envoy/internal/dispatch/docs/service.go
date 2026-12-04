@@ -65,15 +65,6 @@ const (
 	// last Server.Apply on a room no peer is in returns (New). A peer that returns within it
 	// rejoins the warm room rather than reloading the document.
 	roomIdleTimeout = time.Minute
-	// peerWriteQueueBytes is how many bytes ygo may queue for one browser beyond its handshake
-	// before it closes the browser (Server.PeerWriteQueueBytes). Most of what it queues is other
-	// browsers' updates it relays, each at most the 64 MiB ygo reads in one frame
-	// (Server.MaxMessageBytes' default), so a browser is closed only once it has fallen two whole
-	// largest edits behind. A frame that crosses the budget is still queued and the budget is
-	// credited as frames are written, so a browser that reads keeps up whatever its document's
-	// size, and one that stops reading holds a bounded queue rather than every update the room
-	// sends it.
-	peerWriteQueueBytes = 128 << 20
 )
 
 // DefaultSettle is the settle delay of a service whose Deps.Settle names none (zero or less): how
@@ -125,7 +116,7 @@ type Deps struct {
 	// it on the wall clock whatever Clock is.
 	ShutdownDrainDeadline clock.Deadline
 	// PeerWriteDeadline is the end a test gives ygo's deadline on each write to a document socket
-	// (Server.PeerWriteTimeout), in place of the fork's ten seconds from the write's start; the
+	// (Server.PeerWriteTimeout), in place of peerWriteTimeout from the write's start; the
 	// zero value is production's, and a deployment leaves it zero. ygo counts the deadline from
 	// each write, so a moment becomes the span from New to it (socketWriteTimeout), which ends
 	// every later write's deadline no sooner than that moment. A test hands its give-up, so a page
@@ -1185,12 +1176,15 @@ func New(deps Deps) *Service {
 	// ygo's check of each update the service broadcasts (Server.BroadcastUpdate) takes no pending
 	// queue: the room has already applied the update (reearth/ygo#268, in the pinned fork).
 	srv.MaxPendingItems = service.maxPendingItems
+	srv.MaxMessageBytes = maxMessageBytes
+	srv.PeerWriteQueueSize = peerWriteQueueFrames
 	srv.PeerWriteQueueBytes = peerWriteQueueBytes
-	// ygo's deadlines on each write to a socket and on the close frame a cancelled socket is sent:
-	// the fork's own ten seconds and one second, unless a test hands an end of its own
-	// (Deps.PeerWriteDeadline, Deps.CloseFrameDeadline).
-	srv.PeerWriteTimeout = socketWriteTimeout(deps.PeerWriteDeadline)
-	srv.CloseFrameTimeout = socketWriteTimeout(deps.CloseFrameDeadline)
+	// The deadline on each write to a socket: what the slowest reader the budget admits needs to
+	// drain it (peerWriteTimeout), unless a test hands an end of its own (Deps.PeerWriteDeadline).
+	srv.PeerWriteTimeout = socketWriteTimeout(deps.PeerWriteDeadline, peerWriteTimeout)
+	// The deadline on the close frame a cancelled socket is sent: the fork's own one second, unless
+	// a test hands an end of its own (Deps.CloseFrameDeadline).
+	srv.CloseFrameTimeout = socketWriteTimeout(deps.CloseFrameDeadline, 0)
 	// A room whose last peer leaves, or that only Server.Apply touches, stays resident until it has
 	// been idle for roomIdleTimeout: ygo stamps a room idle when its last peer leaves, and when an
 	// Apply on a room no peer is in returns (reearth/ygo#269). Idle eviction refuses a room any
@@ -1259,13 +1253,13 @@ func New(deps Deps) *Service {
 }
 
 // socketWriteTimeout is the span ygo arms on a write to a document socket under end, a Deps
-// deadline in place of one of ygo's own (Deps.PeerWriteDeadline, Deps.CloseFrameDeadline): zero,
-// which ygo reads as its own default, for the zero value; for a moment, the span from now to it on
+// deadline in place of production's (Deps.PeerWriteDeadline, Deps.CloseFrameDeadline): production
+// for the zero value, where 0 leaves ygo its own default; for a moment, the span from now to it on
 // the real clock, which ygo's socket deadlines run on, so every write after New ends no sooner
 // than that moment; and for no end the longest span a duration holds, since ygo reads zero or
 // less as its default and has no value for none.
-func socketWriteTimeout(end clock.Deadline) time.Duration {
-	span, bounded := end.Within(clock.Real(), 0)
+func socketWriteTimeout(end clock.Deadline, production time.Duration) time.Duration {
+	span, bounded := end.Within(clock.Real(), production)
 	if !bounded {
 		return math.MaxInt64
 	}
