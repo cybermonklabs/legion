@@ -798,6 +798,15 @@ func (r *parkedLive) hold() {
 	f.awaitSendEnd(task)
 	held, lost := f.sendEnds(task.DeliveryID)
 	view := f.claimView()
+	if lost > 0 {
+		// A daemon that writes the lost line counts the failed send in the claim write after that
+		// line, so the view waits for that write, and the record names what that daemon did rather
+		// than how far its write had got.
+		testwait.Holds(parkedRecordWithin, 25*time.Millisecond, func() bool {
+			view = f.claimView()
+			return sendFailures(view.Pending) > 0
+		})
+	}
 	r.note("the send's %s wait ran out with the shim's run still going: the log holds %s and %s for delivery %s; the claim is %s holding %s, %d failed sends",
 		parkedRPCTimeout, lineCount(held, "held line"), lineCount(lost, "lost line"), task.DeliveryID, view.State, pendingOf(view.Pending, task.DeliveryID), sendFailures(view.Pending))
 	if held != 1 || lost != 0 || sendFailures(view.Pending) != 0 {
