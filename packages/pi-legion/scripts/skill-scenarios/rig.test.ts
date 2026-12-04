@@ -3204,20 +3204,32 @@ describe("label_tree", () => {
       "cfa0e35f6448f1ed0d49acfd15bf97320ed02759",
     ],
   ] as const;
-  /** A repository of one commit that holds #4902's head's two files at their paths, built from the
-   * fixtures, each held to its blob at that head: no row reads the network or a ref that moves. */
-  function repo4902(): { repo: string; head: string } {
-    const repo = freshDir("pr-4902");
+  /** A repository of one commit, MESSAGE, in a fresh directory DIR: each of PR_4902_FILES at its
+   * path, copied from SOURCE of its fixture and that path. */
+  function oneCommitRepo(
+    dir: string,
+    message: string,
+    source: (fixture: string, file: string) => string
+  ): { repo: string; head: string } {
+    const repo = freshDir(dir);
     git(repo, "init", "-q");
     for (const [fixture, file] of PR_4902_FILES) {
       mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
-      cpSync(path.join(controls, "pr-4902-head", fixture), path.join(repo, file));
+      cpSync(source(fixture, file), path.join(repo, file));
     }
     git(repo, "add", "-A");
-    git(repo, "commit", "-qm", "the two files of #4902's head");
+    git(repo, "commit", "-qm", message);
+    return { repo, head: git(repo, "rev-parse", "HEAD").trim() };
+  }
+  /** A repository of one commit that holds #4902's head's two files at their paths, built from the
+   * fixtures, each held to its blob at that head: no row reads the network or a ref that moves. */
+  function repo4902(): { repo: string; head: string } {
+    const { repo, head } = oneCommitRepo("pr-4902", "the two files of #4902's head", (fixture) =>
+      path.join(controls, "pr-4902-head", fixture)
+    );
     for (const [, file, blob] of PR_4902_FILES)
       expect({ file, blob: git(repo, "rev-parse", `HEAD:${file}`).trim() }).toEqual({ file, blob });
-    return { repo, head: git(repo, "rev-parse", "HEAD").trim() };
+    return { repo, head };
   }
   /** The label tree NAME of REPO at HEAD under WORK, built with MANIFEST, held to succeed. */
   function builtTree(repo: string, work: string, name: string, head: string, manifest: string) {
@@ -3228,6 +3240,12 @@ describe("label_tree", () => {
       stderr: "",
     });
     return made;
+  }
+  /** A manifest NAME.txt in a fresh directory that holds TEXT: a control built from a manifest. */
+  function controlManifest(name: string, text: string): string {
+    const file = path.join(freshDir(name), `${name}.txt`);
+    writeFileSync(file, text);
+    return file;
   }
   /** Each form's label and its manifest under controls/, in the groups' order. */
   const FORM_MANIFESTS = [
@@ -3295,9 +3313,8 @@ describe("label_tree", () => {
       stderr: "",
     });
     // D with one manifest line more, E's sentences of plan.md taken out too, fails the same check.
-    const more = path.join(freshDir("d-more"), "owner-walk-D-more.txt");
-    writeFileSync(
-      more,
+    const more = controlManifest(
+      "owner-walk-D-more",
       `${readFileSync(path.join(controls, "owner-walk-D.txt"), "utf8")}drop skills/legion-architect/references/plan.md controls/drops/owner-walk-E-choice-sentence.txt\n`
     );
     builtTree(repo, work, "ctl-d-more", head, more);
@@ -3326,30 +3343,18 @@ describe("label_tree", () => {
     expect(planted.stderr).toContain("the label tree ctl-d puts back other lines than");
   });
 
-  // Verification v15 of INFRA-4115 runs its arms (D) and (E) at this branch's head
-  // (controls/patches/README.md, "The arms of Verification v15"). Each row's full name starts with
-  // the describe's, so `-t arms` selects the rows.
-  describe("the arms of Verification v15", () => {
-    /** The two files the arms of Verification v15 change, at their paths in the label's commit. */
+  // v-guidance-walk of INFRA-4115 runs its owner-cases arms (D) and (E) at this branch's head
+  // (controls/patches/README.md, "The owner-cases arms of v-guidance-walk"). Each row's full name
+  // starts with the describe's, so `-t arms` selects the rows.
+  describe("the owner-cases arms (D) and (E) of v-guidance-walk", () => {
+    /** The two files the arms change, at their paths in the label's commit. */
     const ARM_FILES = PR_4902_FILES.map(([, file]) => file);
     /** A repository of one commit that holds this checkout's own two files at their paths. The arms
      * run at this branch's head, so a change of either file that breaks a drop fails here. */
     function checkoutRepo(): { repo: string; head: string } {
-      const repo = freshDir("arms-checkout");
-      git(repo, "init", "-q");
-      for (const file of ARM_FILES) {
-        mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
-        cpSync(path.join(root, file), path.join(repo, file));
-      }
-      git(repo, "add", "-A");
-      git(repo, "commit", "-qm", "this checkout's two files");
-      return { repo, head: git(repo, "rev-parse", "HEAD").trim() };
-    }
-    /** A manifest NAME.txt in a fresh directory that holds TEXT: a control built from an arm's. */
-    function controlManifest(name: string, text: string): string {
-      const file = path.join(freshDir(name), `${name}.txt`);
-      writeFileSync(file, text);
-      return file;
+      return oneCommitRepo("arms-checkout", "this checkout's two files", (_, file) =>
+        path.join(root, file)
+      );
     }
     /** What (D) takes out: `dispatch plans`, the read of earlier plans, and how plans went. */
     const PLANS_READ = /dispatch plans|earlier plans|plans (?:of finished issues )?went/i;
@@ -3378,6 +3383,9 @@ describe("label_tree", () => {
         ],
       ],
     };
+    /** D's drop line of plan.md's heading "Reading how plans went". */
+    const HEADING_DROP =
+      "drop skills/legion-architect/references/plan.md controls/drops/owner-cases-D-plans-heading.txt\n";
     const E_RULE: ArmRule = {
       name: "AGENT_CHOICE",
       names: AGENT_CHOICE,
@@ -3390,13 +3398,19 @@ describe("label_tree", () => {
       ],
     };
     /**
-     * The problems of the label tree NAME under WORK, an arm built from COMMIT, against RULE,
-     * each naming its file, its line and its text; none when the tree holds the rule. The lines
-     * taken out and added are `git diff`'s of the tree, staged as cmd_label_tree stages it,
-     * against COMMIT, read by each hunk's counts, so a content line that starts with `--` or `++`
-     * counts; a line taken out is numbered in COMMIT, and a line left in the tree in the tree.
+     * The lines the label tree NAME under WORK, an arm built from COMMIT, takes out of and adds to
+     * ARM_FILES: `git diff`'s of the tree, staged as cmd_label_tree stages it, against COMMIT, read
+     * by each hunk's counts, so a content line that starts with `--` or `++` counts. A line taken
+     * out is numbered in COMMIT.
      */
-    function armProblems(work: string, name: string, commit: string, rule: ArmRule): string[] {
+    function armDiff(
+      work: string,
+      name: string,
+      commit: string
+    ): {
+      removed: { file: string; at: number; text: string }[];
+      added: { file: string; text: string }[];
+    } {
       const tree = path.join(work, "label-trees", name, "tree");
       const diff = git(
         tree,
@@ -3430,6 +3444,17 @@ describe("label_tree", () => {
           left--;
         }
       }
+      return { removed, added };
+    }
+    /**
+     * The problems of the label tree NAME under WORK, an arm built from COMMIT, against RULE,
+     * each naming its file, its line and its text; none when the tree holds the rule. The lines
+     * taken out and added are armDiff's; a line taken out is numbered in COMMIT, and a line left in
+     * the tree in the tree.
+     */
+    function armProblems(work: string, name: string, commit: string, rule: ArmRule): string[] {
+      const tree = path.join(work, "label-trees", name, "tree");
+      const { removed, added } = armDiff(work, name, commit);
       const problems: string[] = [];
       for (const line of removed)
         if (line.text.trim() !== "" && !rule.names.test(line.text))
@@ -3443,51 +3468,39 @@ describe("label_tree", () => {
             `${line.file}: a line is added that is no prefix of a line taken out: ${line.text}`
           );
       }
-      for (const file of ARM_FILES)
-        for (const [at, text] of readFileSync(path.join(tree, file), "utf8").split("\n").entries())
+      const treeLines = new Map<string, string[]>(
+        ARM_FILES.map((file) => [file, readFileSync(path.join(tree, file), "utf8").split("\n")])
+      );
+      for (const [file, lines] of treeLines)
+        for (const [at, text] of lines.entries())
           if (rule.names.test(text))
             problems.push(
               `${file}:${at + 1} is left in the tree, and ${rule.name} names it: ${text}`
             );
       for (const [file, text] of rule.keeps)
-        if (!readFileSync(path.join(tree, file), "utf8").split("\n").includes(text))
+        if (!treeLines.get(file)?.includes(text))
           problems.push(`${file} has lost a line the arm keeps: ${text}`);
       return problems;
     }
 
-    // Catches: an arm's manifest that no longer applies at this checkout's two files (a change of
-    // either that leaves a drop's text other than once there), and a drop that takes out more or
-    // fewer lines than the arm's texts hold.
-    test("the arms' manifests (D) and (E) apply at this checkout's owner texts", () => {
-      const { repo, head } = checkoutRepo();
-      const work = freshDir("arms");
-      builtTree(repo, work, "arm-d", head, path.join(controls, "owner-cases-D.txt"));
-      builtTree(repo, work, "arm-e", head, path.join(controls, "owner-cases-E.txt"));
-      const numstat = (name: string) =>
-        readFileSync(path.join(work, "label-trees", name, "diff.numstat"), "utf8");
-      expect({ d: numstat("arm-d"), e: numstat("arm-e") }).toEqual({
-        d: [
-          "0\t2\tpackages/daemon/internal/prompts/go/architect-common.md",
-          "0\t5\tskills/legion-architect/references/plan.md",
-          "",
-        ].join("\n"),
-        e: [
-          "0\t2\tpackages/daemon/internal/prompts/go/architect-common.md",
-          "1\t9\tskills/legion-architect/references/plan.md",
-          "",
-        ].join("\n"),
-      });
-    });
-
-    // Catches: a D that takes out a line that names neither `dispatch plans` nor the read of how
-    // plans went (a drop too many, or one that reaches into the next paragraph), one that leaves
-    // such a line in its tree (a drop too few), and one that takes out the `dispatch steps --issue`
-    // line, which names neither and stays.
+    // Catches: D's manifest that no longer applies at this checkout's two files (a change of either
+    // that leaves a drop's text other than once there), a drop of D that takes out more or fewer
+    // lines than D's texts hold, a D that takes out a line that names neither `dispatch plans` nor
+    // the read of how plans went (a drop too many, or one that reaches into the next paragraph),
+    // one that leaves such a line in its tree (a drop too few), and one that takes out the
+    // `dispatch steps --issue` line, which names neither and stays.
     test("(D) takes out only the sentence and the lines that name the read of earlier plans", () => {
       const { repo, head } = checkoutRepo();
       const work = freshDir("arm-d");
       const manifest = path.join(controls, "owner-cases-D.txt");
       builtTree(repo, work, "arm-d", head, manifest);
+      expect(readFileSync(path.join(work, "label-trees/arm-d/diff.numstat"), "utf8")).toBe(
+        [
+          "0\t2\tpackages/daemon/internal/prompts/go/architect-common.md",
+          "0\t5\tskills/legion-architect/references/plan.md",
+          "",
+        ].join("\n")
+      );
       expect(armProblems(work, "arm-d", head, D_RULE)).toEqual([]);
       const text = readFileSync(manifest, "utf8");
       // D with one drop line more, the sentences of plan.md's task block on the choice of an agent,
@@ -3514,45 +3527,44 @@ describe("label_tree", () => {
         "skills/legion-architect/references/plan.md: a line is added: writes it for them.",
       ]);
       // D without its heading line leaves the heading in its tree.
-      const heading =
-        "drop skills/legion-architect/references/plan.md controls/drops/owner-cases-D-plans-heading.txt\n";
-      expect(text).toContain(heading);
+      expect(text).toContain(HEADING_DROP);
       builtTree(
         repo,
         work,
         "arm-d-no-heading",
         head,
-        controlManifest("arm-d-no-heading", text.replace(heading, ""))
+        controlManifest("arm-d-no-heading", text.replace(HEADING_DROP, ""))
       );
       expect(armProblems(work, "arm-d-no-heading", head, D_RULE)).toEqual([
         "skills/legion-architect/references/plan.md:87 is left in the tree, and PLANS_READ names it: ## Reading how plans went",
       ]);
     });
 
-    // Catches: an E that takes out a line on no choice of an agent (a drop too many, or one that
-    // reaches into the next paragraph), one that leaves a line on that choice in its tree (a drop
-    // too few), one that adds a line other than the one its sentence drop shortens, and one that
-    // takes out the bullet's first sentence, which says what Legion does and stays.
+    // Catches: E's manifest that no longer applies at this checkout's two files (a change of either
+    // that leaves a drop's text other than once there), a drop of E that takes out more or fewer
+    // lines than E's texts hold, an E that takes out a line on no choice of an agent (a drop too
+    // many, or one that reaches into the next paragraph), one that leaves a line on that choice in
+    // its tree (a drop too few), one that adds a line other than the one its sentence drop
+    // shortens, and one that takes out the bullet's first sentence, which says what Legion does and
+    // stays.
     test("(E) takes out only the owner's sentences on the choice of an agent", () => {
       const { repo, head } = checkoutRepo();
       const work = freshDir("arm-e");
       const manifest = path.join(controls, "owner-cases-E.txt");
       builtTree(repo, work, "arm-e", head, manifest);
+      expect(readFileSync(path.join(work, "label-trees/arm-e/diff.numstat"), "utf8")).toBe(
+        [
+          "0\t2\tpackages/daemon/internal/prompts/go/architect-common.md",
+          "1\t9\tskills/legion-architect/references/plan.md",
+          "",
+        ].join("\n")
+      );
       expect(armProblems(work, "arm-e", head, E_RULE)).toEqual([]);
       // The one line E adds is the first line of the task block's sentences, which the sentence
       // drop shortens to the sentence before them.
-      expect(
-        git(
-          path.join(work, "label-trees/arm-e/tree"),
-          "diff",
-          "--cached",
-          "--no-color",
-          "-U0",
-          head
-        )
-          .split("\n")
-          .filter((line) => line.startsWith("+") && !line.startsWith("+++"))
-      ).toEqual(["+writes it for them."]);
+      expect(armDiff(work, "arm-e", head).added).toEqual([
+        { file: "skills/legion-architect/references/plan.md", text: "writes it for them." },
+      ]);
       const text = readFileSync(manifest, "utf8");
       // E with one drop line more, plan.md's heading "Reading how plans went", takes out a line
       // AGENT_CHOICE does not name.
@@ -3561,10 +3573,7 @@ describe("label_tree", () => {
         work,
         "arm-e-more",
         head,
-        controlManifest(
-          "arm-e-more",
-          `${text}drop skills/legion-architect/references/plan.md controls/drops/owner-cases-D-plans-heading.txt\n`
-        )
+        controlManifest("arm-e-more", `${text}${HEADING_DROP}`)
       );
       expect(armProblems(work, "arm-e-more", head, E_RULE)).toEqual([
         "skills/legion-architect/references/plan.md:87 is taken out, and AGENT_CHOICE does not name it: ## Reading how plans went",
