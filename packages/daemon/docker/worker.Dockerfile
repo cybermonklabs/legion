@@ -15,15 +15,15 @@
 # packages/pi-legion at /opt/legion/pi-envoy and /opt/legion/pi-legion, the two roots a pod names as
 # Oh My Pi's explicit extensions with discovery on, linked into no profile (a plugin both linked and
 # explicit loads twice; the pod lane's probe refuses an image whose pi-envoy does), and
-# @bopstack/pi-codegraph (installed at /opt/omp-plugins from the committed lockfile at
-# packages/daemon/docker/omp-plugins), the one plugin linked into the isolated OMP profile
-# `legion`, where discovery loads it — backed by the CodeGraph CLI (@colbymchenry/codegraph,
-# installed from the committed lockfile at packages/daemon/docker/codegraph) at
-# /opt/codegraph/bin; @sjawhar/claude-envoy built from this checkout's packages/claude-envoy at
-# /opt/legion/claude-envoy, the plugin root a phase worker on the `claude` backend loads (its
-# dist/envoy-channel.js is that worker's one MCP server, its legion/ the generated Legion plugin
-# Claude Code loads beside it), which the plugin stage builds from source; the pin of Claude Code
-# and nothing else of it — packages/daemon/docker/claude-code's
+# @bopstack/pi-codegraph (installed at /opt/omp-plugins from the committed lockfile, with the
+# patch in packages/daemon/docker/omp-plugins/patches, whose scope that package.json states), the
+# one plugin linked into the isolated OMP profile `legion`, where discovery loads it — backed by
+# the CodeGraph CLI (@colbymchenry/codegraph, installed from the committed lockfile at
+# packages/daemon/docker/codegraph) at /opt/codegraph/bin; @sjawhar/claude-envoy built from this
+# checkout's packages/claude-envoy at /opt/legion/claude-envoy, the plugin root a phase worker
+# on the `claude` backend loads (its dist/envoy-channel.js is that worker's one MCP server,
+# its legion/ the generated Legion plugin Claude Code loads beside it), which the plugin stage
+# builds from source; the pin of Claude Code and nothing else of it — packages/daemon/docker/claude-code's
 # package.json and package-lock.json, which pin @anthropic-ai/claude-code exactly with the npm
 # integrity of every tarball, at /opt/legion/claude-code. The image carries no Claude Code: its
 # license reserves every right and grants no redistribution, and this image is public, so a pod
@@ -71,7 +71,7 @@
 # and the license of every third-party piece of
 # all that at /usr/share/doc/legion/THIRD_PARTY_NOTICES (the notices stage; its Debian list comes from
 # the image's own dpkg database).
-# Five RUNs of the runtime stage gate the publish, each as the runtime user. The first, right after
+# Six RUNs of the runtime stage gate the publish, each as the runtime user. The first, right after
 # GNU tar's COPY and before the probe layer, holds /usr/bin/tar: it and the `tar` on PATH are the
 # tar stage's binary, by path and by SHA-256, and dpkg-divert names the diversion; then
 # tar-check.sh's tar commands and its two jail cases pass with openat2 answering and with it
@@ -89,7 +89,11 @@
 # headless, through Playwright's own host validation, so a Playwright whose WebKit needs a library
 # the image lacks fails the build. That download is checked against no hash, so it runs in a stage
 # of its own and only its one-line marker reaches the runtime stage, whose bind mount of it is what
-# makes BuildKit build that stage. The last
+# makes BuildKit build that stage. The fifth prints and checks the marker of the build-only
+# codegraph-text-check stage, which tests the installed plugin's text against the CodeGraph CLI the
+# image ships. A plugin bump that drops the patch or a CLI bump that adds or changes advice fails
+# the build. Only its marker reaches the runtime stage, whose bind mount makes BuildKit build it.
+# The last
 # runs `legion version` and `legion probe-image`, which makes five launch probes: the pi.agents
 # probe, the contract probe and the plugin load probe (the two the daemon's boot run also makes),
 # the session-storage probe and the Claude lane. With them it holds the Legion plugin to the daemon
@@ -314,11 +318,12 @@ ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 # version. The Oh My Pi tool that wraps it is pinned to the version the devbox runs
 # (`omp/plugins/package.json`). Each one installs from a committed lockfile
 # in the plugin-deps stage: the tool, @bopstack/pi-codegraph, from packages/daemon/docker/omp-plugins,
-# and the CLI, @colbymchenry/codegraph, from packages/daemon/docker/codegraph. Each package.json
-# pins its one package, and each bun.lock pins everything Bun installs beside it, so, as for the
-# language servers, there is no ARG pin to keep in step with them. An ARG cannot be that one place
-# for the CLI: a lockfile is committed, so it names the version too, and the ARG would be a second
-# name to keep in step. The notices stage reads the CLI's version out of that package.json, the way
+# and the CLI, @colbymchenry/codegraph, from packages/daemon/docker/codegraph. Bun applies the
+# patch in packages/daemon/docker/omp-plugins/patches to the tool; that directory's package.json
+# states what it changes. Each package.json pins its one package, and each bun.lock pins everything Bun installs
+# beside it. As for the language servers, there is no ARG pin to keep in step with them. A CLI
+# ARG would be a second place to name the version, since the committed lockfile already names
+# it. The notices stage reads the CLI's version out of that package.json, the way
 # it reads the language servers' versions out of theirs.
 
 # ------------------------------------------------------------------------------------------------
@@ -332,12 +337,13 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:1846adf22496bd711036aae8be147e57bdeb
 # ------------------------------------------------------------------------------------------------
 # plugin-deps: the workspace install, the playwright-core packages/dispatch locks, the Oh My Pi
 # plugins' frozen install and the CodeGraph CLI's frozen install: everything of the plugins' build
-# that reads manifests and lockfiles and no application source. The runtime stage copies the
-# CodeGraph CLI and the Oh My Pi plugins from here, and the webkit-check stage binds playwright-core
-# from here, so a change to the plugins' source or to skills/ reruns none of those layers. BuildKit
-# keys a layer copied from another stage on that stage's own steps first, and reads the copied files
-# only after it has run that whole stage; from the plugin stage, which copies the source, every
-# such layer waited for the workspace install and the packs before BuildKit could reuse it.
+# that reads dependency files and no application source. The runtime stage copies the CodeGraph
+# CLI and the Oh My Pi plugins from here. The webkit-check stage binds playwright-core from
+# here, and codegraph-text-check binds the installed plugin and CLI. A change to the plugins'
+# source or to skills/ reruns none of those layers. BuildKit keys a layer copied from another
+# stage on that stage's own steps first, and reads the copied files only after it has run that
+# whole stage. When those files came from the plugin stage, which copies the source, every such
+# layer waited for the workspace install and the packs before BuildKit could reuse it.
 FROM bun AS plugin-deps
 WORKDIR /repo
 # jq: the same version, contract number and omp.extensions rewrites release.yaml's pi_envoy_build and pi_legion_build jobs run.
@@ -389,11 +395,14 @@ RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,
 # project of its own (no root workspace), into its own prefix, /opt/omp-plugins, which the runtime
 # stage copies whole. The tree is the lockfile's whatever the registry has published since, and a
 # package.json the lockfile does not match fails the install instead of resolving afresh; lifecycle
-# scripts stay off, as for the language servers. It follows the workspace install because every
-# frozen Bun install in this file comes after the root workspace manifests
+# scripts stay off, as for the language servers. Bun still applies the patch in patches/, so no
+# session is told to build, sync or repair the index (package.json states what else the patch
+# changes). Only the launcher's warm-up builds and updates it. This follows the workspace install
+# because every frozen Bun install in this file comes after the root workspace manifests
 # (.github/scripts/check-bun-workspace-manifests.sh).
 WORKDIR /opt/omp-plugins
 COPY packages/daemon/docker/omp-plugins/package.json packages/daemon/docker/omp-plugins/bun.lock ./
+COPY packages/daemon/docker/omp-plugins/patches patches
 RUN bun install --frozen-lockfile --ignore-scripts
 # CodeGraph CLI (@colbymchenry/codegraph), installed the same way, from the committed lockfile at
 # packages/daemon/docker/codegraph, a project of its own. `bin.codegraph` in the main npm package
@@ -1310,11 +1319,13 @@ RUN dpkg-query -W -f '${db:Status-Status} ${Package}\n' > /tmp/dpkg-packages \
 # notices: /out/THIRD_PARTY_NOTICES, the image's /usr/share/doc/legion/THIRD_PARTY_NOTICES — the
 # license of every third-party piece the image ships. Its first section names the Debian packages,
 # listed by the debian-packages stage from runtime-base's dpkg database, whose terms are in
-# /usr/share/doc/<package>/copyright; the npm packages installed unmodified have their own license
-# files beside them. What this checkout builds carries notices generated from what the build included
-# (the go-notices stage's, the packed plugin's); a prebuilt tool carries the license files its distribution
-# ships (Node's LICENSE, the AWS CLI's THIRD_PARTY_LICENSES, the Google Cloud SDK's LICENSE and the
-# LICENSE.txt of the CPython it bundles, the LICENSE.txt of azure-cli's wheel and that of the CPython
+# /usr/share/doc/<package>/copyright; the npm packages installed unmodified have their own
+# license files beside them. The patched CodeGraph plugin keeps its MIT license at
+# /opt/omp-plugins/node_modules/@bopstack/pi-codegraph/LICENSE; the patch is in
+# /opt/omp-plugins/patches. What this checkout builds carries notices generated from what the build
+# included (the go-notices stage's, the packed plugin's); a prebuilt tool carries the license files
+# its distribution ships (Node's LICENSE, the AWS CLI's THIRD_PARTY_LICENSES, the Google Cloud SDK's
+# LICENSE, the LICENSE.txt of the CPython it bundles, and those of azure-cli's wheel and the CPython
 # uv installs for it) and those its source repository holds at
 # the pinned release, fetched here. jj, uv and mise link Rust crates whose license texts none of
 # their releases ships, so their sections name the Cargo.lock that lists those crates; gopls, which
@@ -1459,7 +1470,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "$TAR_VERSION" "$TAR_VERSION" "${TAR_VERSION%-*}" "$TAR_ORIG_SHA256" "$TAR_VERSION" "$TAR_DEBIAN_SHA256" "$TAR_VERSION" > /in/tar-source; \
     cat "/in/tar-licenses/tar-${TAR_VERSION}-COPYING" >> /in/tar-source; \
     assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
-      "Third-party software in the Legion worker image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs, listed in the first section below, carry their terms in /usr/share/doc/<package>/copyright. /usr/bin/tar is not the binary of the Debian package tar, which that list still names: it is GNU tar, which this image builds from Ubuntu's tar source package and links statically with musl and libacl. Its section and theirs, next after that list, give their licenses and where that source is. npm packages installed unmodified carry their own license files beside them: the CodeGraph plugin and its dependencies under /opt/omp-plugins/node_modules, the CodeGraph CLI's dependencies under /opt/codegraph/lib/node_modules, and the language servers under /opt/language-servers/node_modules (their sections below). azure-cli's Python distributions carry their own license files in their *.dist-info directories under /opt/azure-cli/env, where a wheel ships one (azure-cli's sections below)." \
+      "Third-party software in the Legion worker image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs, listed in the first section below, carry their terms in /usr/share/doc/<package>/copyright. /usr/bin/tar is not the binary of the Debian package tar, which that list still names: it is GNU tar, which this image builds from Ubuntu's tar source package and links statically with musl and libacl. Its section and theirs, next after that list, give their licenses and where that source is. The CodeGraph plugin is patched (the patch is in /opt/omp-plugins/patches) and keeps its MIT license at /opt/omp-plugins/node_modules/@bopstack/pi-codegraph/LICENSE. npm packages installed unmodified carry their own license files beside them: the plugin's dependencies under /opt/omp-plugins/node_modules, the CodeGraph CLI's dependencies under /opt/codegraph/lib/node_modules, and the language servers under /opt/language-servers/node_modules (their sections below). azure-cli's Python distributions carry their own license files in their *.dist-info directories under /opt/azure-cli/env, where a wheel ships one (azure-cli's sections below)." \
       "Debian packages installed in the image, one per line, each with its terms in /usr/share/doc/<package>/copyright" /in/debian-packages \
       "GNU tar ${TAR_VERSION}, /usr/bin/tar, in place of the binary of the Debian package tar: where its source is, then the COPYING of that source" /in/tar-source \
       "libacl ${acl_version%-r*}, linked statically into /usr/bin/tar: the COPYING.LGPL of Alpine's acl-doc ${acl_version}" "$acl_license" \
@@ -1542,6 +1553,34 @@ RUN --mount=type=bind,from=plugin-deps,source=/out/playwright-core,target=/tmp/p
     rm -rf "$scratch"
 
 # ------------------------------------------------------------------------------------------------
+# codegraph-text-check (build only): packages/daemon/docker/omp-plugins/codegraph-text.test.ts
+# checks the patched Oh My Pi plugin and the CodeGraph CLI the runtime stage ships. A plugin bump
+# that drops the patch or a CLI bump that adds or changes an advice line fails the build. It reads
+# both installed trees, the pinned Bun and the two test files through read-only bind mounts. It
+# runs on runtime-base for the /usr/bin/git and /bin/sh its scratch fixtures use, and stays root
+# to make /out. HOME, TMPDIR and the cache directories point into scratch, which the RUN removes.
+# Only the marker crosses: /out/codegraph-text-check names the two versions that passed, and the
+# RUN prints it too. The runtime stage's bind mount of /out makes BuildKit build this stage;
+# neither the tests nor anything they write ships in the image.
+FROM runtime-base AS codegraph-text-check
+RUN --mount=type=bind,from=plugin-deps,source=/opt/omp-plugins,target=/opt/omp-plugins \
+    --mount=type=bind,from=plugin-deps,source=/out/codegraph,target=/opt/codegraph \
+    --mount=type=bind,from=bun,source=/usr/local/bin/bun,target=/usr/local/bin/bun \
+    --mount=type=bind,source=packages/daemon/docker/omp-plugins/codegraph-text.test.ts,target=/tmp/codegraph-text/codegraph-text.test.ts \
+    --mount=type=bind,source=packages/daemon/docker/omp-plugins/codegraph-text-forbidden.ts,target=/tmp/codegraph-text/codegraph-text-forbidden.ts \
+    set -eu; \
+    scratch="$(mktemp -d)"; \
+    trap 'rm -rf "$scratch"' EXIT; \
+    export TMPDIR="$scratch" HOME="$scratch" BUN_INSTALL_CACHE_DIR="$scratch/bun-cache" XDG_CACHE_HOME="$scratch/cache"; \
+    plugin=/opt/omp-plugins/node_modules/@bopstack/pi-codegraph; cli=/opt/codegraph; \
+    CODEGRAPH_PLUGIN="$plugin" CODEGRAPH_CLI_ROOT="$cli" bun test /tmp/codegraph-text/codegraph-text.test.ts; \
+    plugin_version="$(jq -er '.version | strings' "$plugin/package.json")"; \
+    cli_version="$(jq -er '.version | strings' "$cli/package.json")"; \
+    mkdir -p /out; \
+    printf 'codegraph-text: tests passed against @bopstack/pi-codegraph %s and CodeGraph %s\n' "$plugin_version" "$cli_version" > /out/codegraph-text-check; \
+    cat /out/codegraph-text-check
+
+# ------------------------------------------------------------------------------------------------
 # tar-control (build only): the Debian half of the tar checks' negative control, so that the build
 # that passes the runtime stage's tar gate also shows that the gate's checks can fail. Its
 # /usr/bin/tar is Debian's: runtime-base installs trixie's tar package, and no later layer installs
@@ -1605,8 +1644,8 @@ LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 # (tar's pins and patches move only with an Ubuntu fix, the gate's checks with the tar options this
 # repository calls), Bun, jj, gh and mise, the CodeGraph tool's lockfiles (two), Oh My Pi
 # (.omp-pin: nine), legion-testpg (nine), the probe layer, the module cache (go.work's module
-# files: 40), the toolchain step, the Claude Code pin, the WebKit marker, the notices, then the
-# plugins (their source: 40 of 180 main commits on 2026-11-21 and 22)
+# files: 40), the toolchain step, the Claude Code pin, the WebKit and CodeGraph text markers, the
+# notices, then the plugins (their source: 40 of 180 main commits on 2026-11-21 and 22)
 # and `legion`, which changes on every commit. A toolchain pin bump reruns the probe layer
 # and its natives, which an Oh My Pi bump reruns anyway; an Oh My Pi, module or plugin change reruns
 # none of the toolchain. It lands outside HOME, in /opt and /usr/local/bin, so no volume a pod
@@ -1978,6 +2017,19 @@ RUN --mount=type=bind,from=webkit-check,source=/out,target=/tmp/webkit-check \
     case "$(cat /tmp/webkit-check/webkit-check)" in \
       "webkit: Playwright "*) ;; \
       *) echo "the webkit-check stage's marker does not start with 'webkit: Playwright '" >&2; exit 1 ;; \
+    esac
+# The codegraph-text-check stage's marker, bound from that stage's /out: the RUN prints the line
+# and fails unless it starts `codegraph-text: `. This mount is what makes BuildKit build that
+# stage at all, so it is the CodeGraph text gate; the RUN writes nothing into the image. It
+# follows the WebKit marker because its inputs (the plugin and CLI lockfiles, the patch and the
+# two test files) change about as often. BuildKit reads the mount by content, so a rerun that
+# prints the same line leaves this layer and every one after it cached.
+RUN --mount=type=bind,from=codegraph-text-check,source=/out,target=/tmp/codegraph-text-check \
+    set -eu; \
+    cat /tmp/codegraph-text-check/codegraph-text-check; \
+    case "$(cat /tmp/codegraph-text-check/codegraph-text-check)" in \
+      "codegraph-text: "*) ;; \
+      *) echo "the codegraph-text-check stage's marker does not start with 'codegraph-text: '" >&2; exit 1 ;; \
     esac
 # The notices stage's file, after the toolchain step so a notices change never reruns it, and before
 # `legion`, which changes on every commit while the notices change only with a dependency, a pin, or
