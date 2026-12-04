@@ -1337,8 +1337,18 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	case phase.Planning:
 		return intake.Result{}, e.transition(ctx, tx, *issue, TriggerPlannerCompleted, "", row, pr, "")
 	case phase.Implementing:
+		// A completion the route applied with GitHub unread has only the record to say where its
+		// pull request stands, so a record holding that pull request open at another head than
+		// the completion's commit holds the completion, as no pull request does, until a pull
+		// request event brings the head to that commit (heldImplementationReady), and the
+		// architect is told why it waits (tellPullRequestAtAnotherHead). A completion the route
+		// read GitHub for found its pull request open at its commit, which the record's head can
+		// lag, and moves on the record as it stands.
 		if pr == nil {
 			return intake.Result{}, nil
+		}
+		if fact.GitHubUnread && pr.State == record.PullRequestOpen && pr.HeadSHA != row.HandoffCommit {
+			return intake.Result{}, e.tellPullRequestAtAnotherHead(ctx, tx, *issue, row, *pr)
 		}
 		return intake.Result{}, e.implementationReady(ctx, tx, *issue, row, pr)
 	case phase.Testing:

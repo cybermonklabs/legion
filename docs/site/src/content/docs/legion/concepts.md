@@ -652,15 +652,20 @@ Legion uses GitHub's own review mechanisms rather than labels:
   completion is refused whatever head it names when the entry the phase stands on was raised by a
   move back, which asks for that phase's work to be done again.
 - **An implementer that completes with no pull request** is refused (`HANDOFF_NO_PULL_REQUEST`)
-  until one is open on its branch, and the daemon's read of that issue tells its architect
-  `pull-request-missing`, once per handoff commit, so an issue never waits in `implementing`
-  unnoticed.
+  until one is open on its branch, and so is one whose completion names another commit than the
+  open pull request's head. A completion the daemon held while GitHub could not be read moves its
+  issue only once the pull request stands at the completion's commit. The daemon tells its
+  architect `pull-request-missing`, once per handoff commit while GitHub lists no open pull
+  request, and each time the pull request opens or reopens, or its head moves, at a head other
+  than the completion's commit, so an issue never waits in `implementing` unnoticed.
 - **Review threads** close one by one, and only once the thread's opener (or, for a thread a bot
   opened, Legion's reviewer, or the implementer on a task with no reviewer step) accepts the reply.
 - One limit flags a loop: after `review_round_cap` counted rounds (three by default) the daemon
   posts a message on the issue, tells the architect and prompts each agent of the task's
-  implementation, testing and review steps to agree on one list of the open findings, a prompt kept
-  for that agent's next session and waking a released one; it stops no worker.
+  implementation, testing and review steps to agree on one list of the open findings, a prompt that
+  is kept for that agent's next session, wakes a released one and waits for it, and is dropped once
+  an hour has passed since the round or that agent's last ready, whichever is later; it stops no
+  worker.
   It says so once for each value the cap holds, not on every round past it: a cap raised in
   `legion.yaml` tells again at its new number, a lowered one tells once on the next counted round,
   and a new generation tells again from its own first crossing.
