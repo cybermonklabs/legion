@@ -3,10 +3,14 @@
  *  process after the outgoing one stopped.
  *
  *  Each row builds its dists in a directory of its own from the fixtures under
- *  `fixtures/two-builds-pair/<name>/`, which were captured from real builds as the plan's commands
- *  say: `index.html` copied as Vite wrote it, and `assets.txt`, the dist's file list with the
- *  compressed copies and source maps left out. A file's bytes are its own path, unless the row
- *  sets them, so two dists hold a file with the same bytes exactly where both lists name it.
+ *  `fixtures/two-builds-pair/<name>/`: `index.html` copied as Vite wrote it, and `assets.txt`,
+ *  the dist's file list with the compressed copies and source maps left out. They are captured
+ *  from `bun run build:web` (for `head`) and
+ *  `packages/envoy/scripts/build-dispatch-build.sh --commit legion-envoy-v35.106.0 --out <dir>`
+ *  (for the release) by copying `index.html` and running
+ *  `find assets -type f ! -name '*.br' ! -name '*.gz' ! -name '*.map' | LC_ALL=C sort > assets.txt`
+ *  inside the dist directory. A file's bytes are its own path, unless the row sets them, so two
+ *  dists hold a file with the same bytes exactly where both lists name it.
  */
 
 import { expect, test } from "bun:test";
@@ -70,7 +74,6 @@ test("the lazy files of a captured dist are every script and stylesheet its inde
   // Each route's chunk is too.
   expect(lazy).toContain("/assets/IssuePage-Cb5SCwaa.js");
   // The capture lists 70 scripts and stylesheets beside 9 pictures and fonts; the page names two.
-  expect(lazy.length).toBeGreaterThan(0);
   expect(lazy).toHaveLength(68);
   expect(lazy.filter((file) => !/\.(js|css)$/.test(file))).toEqual([]);
 

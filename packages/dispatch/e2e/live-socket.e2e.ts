@@ -11,7 +11,7 @@ import {
   setAgentStreamResponder,
 } from "./api";
 import { seedDeliveryFixture } from "./delivery-seed";
-import { outage, pendingWrites, tabEntries, watchAnswers, watchWrites } from "./keyed-writes";
+import { keptEntry, outage, pendingWrites, watchAnswers, watchWrites } from "./keyed-writes";
 import {
   connect,
   isLiveSocket,
@@ -477,7 +477,7 @@ test("a page of a retired build keeps its refused write, its kept write and its 
   try {
     expect(await retireTheServedBuild(), "the builds this stack's live processes serve").toBe(1);
     const notice = await expectRetirementNotice(page, sockets);
-    expect(JSON.parse((await tabEntries(page, keptName))[keptName] ?? "null")).toMatchObject({
+    expect(await keptEntry(page, keptName)).toMatchObject({
       key: statusKey,
       request: { body: expect.objectContaining({ status }), method: "PATCH", path },
       state: { status: "sending" },
@@ -509,7 +509,7 @@ test("a page of a retired build keeps its refused write, its kept write and its 
       .filter({ hasText: `Not saved: Labels of ${closing.key}` });
     await expect(refusal.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     await expect(refusal.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
-    expect(JSON.parse((await tabEntries(page, refusedName))[refusedName] ?? "null")).toMatchObject({
+    expect(await keptEntry(page, refusedName)).toMatchObject({
       key: refusedKey,
       state: { refusal: { code: "ISSUE_CLOSED", kind: "api", status: 409 }, status: "refused" },
     });

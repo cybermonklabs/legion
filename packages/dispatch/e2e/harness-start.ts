@@ -113,6 +113,16 @@ interface Watched extends HarnessProcess, WatchedOutput {
   readonly reported: () => number | undefined;
 }
 
+/** One of the two Dispatch processes of a two-process harness, as `createProcessControl` stops
+ *  and starts it: what it was started with, and the process that runs now. */
+interface ManagedProcess {
+  readonly listener: HarnessListener;
+  readonly baseEnv: Readonly<NodeJS.ProcessEnv>;
+  readonly givenPort: number;
+  current: Watched | undefined;
+  webDistOverride: string | undefined;
+}
+
 /** Copies the process's output to `logDir` or this process's stderr (`watchOutput`), and reads
  *  each line for the listener's report. */
 function watch(running: PipedRunning, listener: HarnessListener, logDir?: string): Watched {
@@ -237,13 +247,6 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   const env: Record<string, string> = {};
   const kept = new Map<HarnessListener, Kept>();
   const processes: Watched[] = [];
-  interface ManagedProcess {
-    readonly listener: HarnessListener;
-    readonly baseEnv: Readonly<NodeJS.ProcessEnv>;
-    readonly givenPort: number;
-    current: Watched | undefined;
-    webDistOverride: string | undefined;
-  }
   const managedByTarget: Partial<Record<DispatchProcess, ManagedProcess>> = {};
   try {
     for (const listener of listeners) {
@@ -312,16 +315,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
 }
 
 function createProcessControl(
-  managed: Record<
-    DispatchProcess,
-    {
-      readonly listener: HarnessListener;
-      readonly baseEnv: Readonly<NodeJS.ProcessEnv>;
-      readonly givenPort: number;
-      current: Watched | undefined;
-      webDistOverride: string | undefined;
-    }
-  >,
+  managed: Record<DispatchProcess, ManagedProcess>,
   proxyOrigin: string,
   supervisor: Supervisor,
   processes: Watched[],

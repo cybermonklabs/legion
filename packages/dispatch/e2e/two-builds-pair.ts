@@ -15,10 +15,10 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { type Dirent, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 
-import { entryChunkOf } from "./harness-processes";
+import { entryChunkIn } from "./harness-processes";
 
 /** A web dist as the pair verdict reads it. */
 export interface Dist {
@@ -64,21 +64,33 @@ const notLoaded = /\.(br|gz|map)$/;
  *  files read from it would pass for a build that loads nothing lazily. */
 export function readDist(dir: string): Dist {
   const page = join(dir, "index.html");
-  if (!existsSync(page)) throw new Error(`${dir} holds no index.html, so it is no web dist`);
-  const entry = entryChunkOf(dir);
+  let html: Buffer;
+  try {
+    html = readFileSync(page);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new Error(`${dir} holds no index.html, so it is no web dist`);
+    }
+    throw error;
+  }
+  const htmlText = html.toString("utf8");
+  const entry = entryChunkIn(htmlText, page);
+  const indexSha256 = createHash("sha256").update(html).digest("hex");
   const files = new Map<string, string>();
   const assets = join(dir, "assets");
-  if (existsSync(assets)) {
-    for (const file of readdirSync(assets, { recursive: true, withFileTypes: true })) {
-      if (!file.isFile() || notLoaded.test(file.name)) continue;
-      const path = join(file.parentPath, file.name);
-      const sha256 = createHash("sha256").update(readFileSync(path)).digest("hex");
-      files.set(`/assets/${relative(assets, path)}`, sha256);
-    }
+  let listed: Dirent[] = [];
+  try {
+    listed = readdirSync(assets, { recursive: true, withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  const html = readFileSync(page);
-  const indexSha256 = createHash("sha256").update(html).digest("hex");
-  return { dir, entry, indexSha256, named: namedByPage(html.toString("utf8")), files };
+  for (const file of listed) {
+    if (!file.isFile() || notLoaded.test(file.name)) continue;
+    const path = join(file.parentPath, file.name);
+    const sha256 = createHash("sha256").update(readFileSync(path)).digest("hex");
+    files.set(`/assets/${relative(assets, path)}`, sha256);
+  }
+  return { dir, entry, indexSha256, named: namedByPage(htmlText), files };
 }
 
 /** Every `/assets/` script and stylesheet a page's markup names: a `<script src>`, and a
@@ -140,8 +152,13 @@ export function distCommit(dir: string): string | undefined {
   const resolved = resolve(dir);
   if (basename(resolved) !== "web") return undefined;
   const file = join(dirname(resolved), "COMMIT");
-  if (!existsSync(file)) return undefined;
-  const commit = readFileSync(file, "utf8").trim();
+  let commit: string;
+  try {
+    commit = readFileSync(file, "utf8").trim();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
   if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(commit)) {
     throw new Error(`${file} holds no commit id: ${JSON.stringify(commit)}`);
   }

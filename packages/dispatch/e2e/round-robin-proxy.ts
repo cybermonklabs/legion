@@ -38,6 +38,7 @@ import {
   apiPinCookie,
   type DispatchProcess,
   dispatchProcesses,
+  isDispatchProcess,
   pagePinCookie,
   processPinCookie,
   processPinHeader,
@@ -126,9 +127,6 @@ function noProcessRunning(): Response {
     { status: 503 }
   );
 }
-function isProcess(value: string): value is DispatchProcess {
-  return (dispatchProcesses as readonly string[]).includes(value);
-}
 
 /** Whether `request` loads the page rather than talking to the server behind it: a navigation to
  *  an app route, `index.html`, or one of the build's `/assets/`. */
@@ -155,7 +153,7 @@ function pinOf(request: Request, pathname: string): DispatchProcess | undefined 
       { status: 400 }
     );
   const header = request.headers.get(processPinHeader);
-  if (header !== null) return isProcess(header) ? header : refuse(processPinHeader, header);
+  if (header !== null) return isDispatchProcess(header) ? header : refuse(processPinHeader, header);
   const cookies = new Map<string, DispatchProcess>();
   for (const pair of (request.headers.get("cookie") ?? "").split(";")) {
     const separator = pair.indexOf("=");
@@ -164,7 +162,7 @@ function pinOf(request: Request, pathname: string): DispatchProcess | undefined 
       continue;
     }
     const value = pair.slice(separator + 1).trim();
-    if (!isProcess(value)) return refuse(`cookie ${name}`, value);
+    if (!isDispatchProcess(value)) return refuse(`cookie ${name}`, value);
     cookies.set(name, value);
   }
   return (
@@ -213,8 +211,7 @@ const ownRoutes: Record<string, { readonly method: string; readonly answer: () =
 function answerStoppedToggle(
   request: Request,
   path: string,
-  prefix: string,
-  markStopped: boolean
+  action: "stopped" | "started"
 ): Response {
   if (request.method !== "POST") {
     return Response.json(
@@ -222,8 +219,9 @@ function answerStoppedToggle(
       { headers: { Allow: "POST" }, status: 405 }
     );
   }
+  const prefix = `/_proxy/${action}`;
   const target = path.startsWith(`${prefix}/`) ? path.slice(prefix.length + 1) : "";
-  if (!isProcess(target)) {
+  if (!isDispatchProcess(target)) {
     return Response.json(
       {
         code: "E2E_PROCESS_UNKNOWN",
@@ -232,17 +230,15 @@ function answerStoppedToggle(
       { status: 400 }
     );
   }
-  if (markStopped) stopped.add(target);
+  if (action === "stopped") stopped.add(target);
   else stopped.delete(target);
   return new Response(null, { status: 204 });
 }
 
 function answerOwn(request: Request, path: string): Response {
-  if (path === "/_proxy/stopped" || path.startsWith("/_proxy/stopped/")) {
-    return answerStoppedToggle(request, path, "/_proxy/stopped", true);
-  }
-  if (path === "/_proxy/started" || path.startsWith("/_proxy/started/")) {
-    return answerStoppedToggle(request, path, "/_proxy/started", false);
+  const toggle = /^\/_proxy\/(stopped|started)(?:\/|$)/.exec(path);
+  if (toggle !== null) {
+    return answerStoppedToggle(request, path, toggle[1] as "stopped" | "started");
   }
   const route = Object.hasOwn(ownRoutes, path) ? ownRoutes[path] : undefined;
   if (route === undefined) {

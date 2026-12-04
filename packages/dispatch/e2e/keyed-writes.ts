@@ -242,6 +242,13 @@ export function tabEntries(page: Page, prefix: string): Promise<Record<string, s
   );
 }
 
+/** The tab's sessionStorage entry `name`, parsed from the JSON the page wrote, or null where the
+ *  tab keeps none. */
+export async function keptEntry(page: Page, name: string): Promise<unknown> {
+  const kept = await page.evaluate((key) => window.sessionStorage.getItem(key), name);
+  return JSON.parse(kept ?? "null");
+}
+
 /** Fails every `method` request matching `pattern` at the connection until `end`, as a network
  *  that is down fails it: none of them reaches Dispatch. The route stays through a reload. */
 export async function outage(

@@ -10,7 +10,7 @@ import {
   tagged,
 } from "./configurations";
 import { expectTimeout } from "./expect-timeout";
-import { harnessProcessCount } from "./harness-processes";
+import { binaryB, harnessProcessCount } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import { measuring } from "./measure";
 import { plainHttpHost, plainHttpOrigin } from "./plain-http-origin";
@@ -89,9 +89,7 @@ const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 // B serves A's dist, and the file has no pair to test. Each is read as e2e/harness-processes.ts's
 // `webDistOf` reads it, so an empty value names no B there either.
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
-const namesBuildB = Boolean(
-  process.env.DISPATCH_E2E_WEB_DIST_B || process.env.DISPATCH_E2E_BINARY_B
-);
+const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WEB_DIST_B);
 if (harnessProcessCount === 2 && process.env.PLAYWRIGHT_BASE_URL) {
   throw new Error(
     "DISPATCH_E2E_PROCESSES=2 runs against two Dispatch servers of this run's own behind the " +

@@ -29,6 +29,7 @@
  *  answers; and the stack lines below name every port of every stack, so the log of such a run
  *  still shows the collision.
  */
+import { once } from "node:events";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -44,7 +45,7 @@ import {
   type StackDatabase,
   stackPostgres,
 } from "./harness-postgres";
-import { type DispatchProcess, dispatchProcesses } from "./harness-processes";
+import { isDispatchProcess } from "./harness-processes";
 import { type Harness, type HarnessProcessControl, startHarness } from "./harness-start";
 import { Interrupted } from "./local-instance-support";
 import { controlPortVariable } from "./process-control";
@@ -233,9 +234,6 @@ function unwatchSignals(): void {
   for (const signal of terminatingSignals) process.off(signal, onTerminate);
   onTerminate = undefined;
 }
-function isDispatchProcess(value: string): value is DispatchProcess {
-  return (dispatchProcesses as readonly string[]).includes(value);
-}
 
 function sendControl(res: ServerResponse, status: number, message?: string): void {
   if (message === undefined) {
@@ -298,8 +296,9 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
       sendControl(res, 204);
       return;
     }
-    if (pathname === "/stop" || pathname.startsWith("/stop/")) {
-      const target = pathname.startsWith("/stop/") ? pathname.slice("/stop/".length) : "";
+    const toggle = /^\/(stop|start)(?:\/(.*))?$/.exec(pathname);
+    if (toggle !== null) {
+      const target = toggle[2] ?? "";
       if (!isDispatchProcess(target)) {
         sendControl(
           res,
@@ -308,33 +307,20 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
         );
         return;
       }
-      if (body.trim() !== "") {
-        sendControl(res, 400, `POST ${pathname} takes no request body.`);
-        return;
+      if (toggle[1] === "stop") {
+        if (body.trim() !== "") {
+          sendControl(res, 400, `POST ${pathname} takes no request body.`);
+          return;
+        }
+        await control.stop(target);
+      } else {
+        const parsed = parseStartBody(pathname, body);
+        if ("refusal" in parsed) {
+          sendControl(res, 400, parsed.refusal);
+          return;
+        }
+        await control.start(target, parsed);
       }
-      await control.stop(target);
-      sendControl(res, 204);
-      return;
-    }
-    if (pathname === "/start" || pathname.startsWith("/start/")) {
-      const target = pathname.startsWith("/start/") ? pathname.slice("/start/".length) : "";
-      if (!isDispatchProcess(target)) {
-        sendControl(
-          res,
-          400,
-          `Unknown Dispatch process ${JSON.stringify(target)} in ${pathname}; expected "a" or "b".`
-        );
-        return;
-      }
-      const parsed = parseStartBody(pathname, body);
-      if ("refusal" in parsed) {
-        sendControl(res, 400, parsed.refusal);
-        return;
-      }
-      await control.start(
-        target,
-        parsed.webDist === undefined ? undefined : { webDist: parsed.webDist }
-      );
       sendControl(res, 204);
       return;
     }
@@ -354,13 +340,8 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
       }
     });
   });
-  const ready = Promise.withResolvers<void>();
-  server.once("error", ready.reject);
-  server.listen(0, "127.0.0.1", () => {
-    server.off("error", ready.reject);
-    ready.resolve();
-  });
-  await ready.promise;
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
   const { port } = server.address() as AddressInfo;
   return {
     close: async () => {

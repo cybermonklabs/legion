@@ -39,6 +39,7 @@ import { withIssuePage } from "./issue-page-option";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import type { ProxiedRequest } from "./round-robin-proxy";
+import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
 import { type Browser, expect, type Locator, type Page, type Request, test } from "./test";
 import {
@@ -886,10 +887,6 @@ async function pageFrom(target: DispatchProcess): Promise<string> {
   return response.text();
 }
 
-/** How long a registry row counts as live after its last heartbeat: `processes.LiveWindow`
- *  (packages/envoy/internal/dispatch/processes/processes.go), which the servers read. */
-const liveWindowMs = 15_000;
-
 /** The live server processes, each by the entry chunk of the build it registered, sorted: the
  *  registry's rows whose heartbeat is inside the live window. It counts processes, not builds, so
  *  two processes of one build are that entry twice. */
@@ -897,7 +894,7 @@ async function liveEntries(): Promise<string[]> {
   const read = await sql(
     `select coalesce(b.entry, 'no dashboard build') from server_processes p
      left join dashboard_builds b on b.build = p.dashboard_build
-     where p.heartbeat_at > now() - make_interval(secs => ${liveWindowMs / 1000})`
+     where p.heartbeat_at > now() - make_interval(secs => ${liveWindowSeconds})`
   );
   return read === "" ? [] : read.split("\n").sort();
 }
@@ -994,7 +991,7 @@ async function roll(
     // A process that drains deletes its registry row as it exits, and one killed at the end of
     // the stop's grace keeps it until its last heartbeat leaves the live window, so each read of
     // the registry may outlast that window once.
-    const registry = { timeout: 2 * liveWindowMs };
+    const registry = { timeout: 2 * liveWindowSeconds * 1000 };
     await expect
       .poll(liveEntries, { ...registry, message: "both processes are live before the stop" })
       .toEqual([from.dist.entry, to.dist.entry].sort());

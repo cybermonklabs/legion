@@ -1,7 +1,7 @@
 import { patchIssue } from "./api";
 import { holdFirstRequest } from "./editor";
 import type { DispatchProcess } from "./harness-processes";
-import { pendingWrites, tabEntries, watchAnswers, watchWrites } from "./keyed-writes";
+import { keptEntry, pendingWrites, watchAnswers, watchWrites } from "./keyed-writes";
 import { navigateInApp } from "./sends";
 import { expect, type Page } from "./test";
 
@@ -40,7 +40,7 @@ export async function refuseLabelSave(
   if (refusedKey === undefined) throw new Error("The refused label save sent no key");
   const refusedName = `dispatch.write:${refusedKey}`;
   await expect
-    .poll(async () => JSON.parse((await tabEntries(page, refusedName))[refusedName] ?? "null"))
+    .poll(() => keptEntry(page, refusedName))
     .toMatchObject({
       key: refusedKey,
       presentation: "indicator",

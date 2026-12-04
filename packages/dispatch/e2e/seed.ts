@@ -199,11 +199,16 @@ export async function clearIssueCreator(issueKey: string): Promise<void> {
  *  again keeps the values the build had before the first retire, not the retired ones. */
 const retiredBuildsTable = "e2e_retired_builds";
 
+/** How long a registry row counts as live after its last heartbeat, in seconds: a copy of
+ *  `processes.LiveWindow` (packages/envoy/internal/dispatch/processes/processes.go), which the
+ *  servers read. */
+export const liveWindowSeconds = 15;
+
 /** The builds the live server processes serve, as `LiveDashboardBuilds` reads them
  *  (`api/dashboard_builds.go`): the dashboard build of each registry row whose heartbeat is inside
- *  the registry's 15 s live window, a copy of `processes.LiveWindow`. */
+ *  the registry's live window. */
 const liveBuilds = `SELECT dashboard_build FROM server_processes
-          WHERE heartbeat_at > now() - interval '15 seconds' AND dashboard_build <> ''`;
+          WHERE heartbeat_at > now() - interval '${liveWindowSeconds} seconds' AND dashboard_build <> ''`;
 
 /** PL/pgSQL that keeps, in `retiredBuildsTable`, the values of each dashboard_builds row that
  *  `which` selects and the table does not hold yet, making the table where there is none. */

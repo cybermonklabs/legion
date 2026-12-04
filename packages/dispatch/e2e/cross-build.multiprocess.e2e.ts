@@ -33,13 +33,20 @@ import {
   processPinCookie,
   webDistOf,
 } from "./harness-processes";
-import { keptWrites, pendingWrites, tabEntries, watchAnswers, watchWrites } from "./keyed-writes";
+import {
+  keptEntry,
+  keptWrites,
+  pendingWrites,
+  tabEntries,
+  watchAnswers,
+  watchWrites,
+} from "./keyed-writes";
 import { connect, isLiveSocketUrl, watchLiveSockets } from "./live-socket-watch";
 import { startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import { refuseLabelSave } from "./refused-label-write";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
-import { restoreRetiredBuilds, retireTheStoppedBuild } from "./seed";
+import { liveWindowSeconds, restoreRetiredBuilds, retireTheStoppedBuild } from "./seed";
 import { navigateInApp } from "./sends";
 import { type Browser, type BrowserContext, expect, type Page, test, type WebSocket } from "./test";
 import { pairVerdict, readDist } from "./two-builds-pair";
@@ -155,6 +162,14 @@ function manifestOf(process: DispatchProcess): BlockSchema {
   return { ...schema, types: schema.types ?? [] };
 }
 
+/** Whether a script of `dist`'s `assets/` holds `text`. */
+function assetsContain(dist: string, text: string): boolean {
+  const assets = join(dist, "assets");
+  return readdirSync(assets).some(
+    (file) => file.endsWith(".js") && readFileSync(join(assets, file), "utf8").includes(text)
+  );
+}
+
 /** Whether a build's page carries the manifest it was built with, which it presents as
  *  `schema_version` and `schema_creatable` (web/src/features/doc/schema.ts). A page of a build
  *  before that reads the schema from the server it talks to and sends `schema_version` alone. */
@@ -162,12 +177,7 @@ function pageCarriesManifest(process: DispatchProcess): boolean {
   if (process !== "b" || buildB === undefined) {
     return true;
   }
-  const assets = resolve(buildB, "web", "assets");
-  return readdirSync(assets).some(
-    (file) =>
-      file.endsWith(".js") &&
-      readFileSync(resolve(assets, file), "utf8").includes("schema_creatable")
-  );
+  return assetsContain(resolve(buildB, "web"), "schema_creatable");
 }
 
 /** The two numbers a page presents on its document socket: V, the schema version it reads, and
@@ -193,7 +203,7 @@ function pageNumbers(
 async function liveFleet(): Promise<LiveFleet> {
   const read = await sql(
     `select count(*), coalesce(min(schema_version), 0), coalesce(max(schema_creatable), 0)
-     from server_processes where heartbeat_at > now() - make_interval(secs => 15)`
+     from server_processes where heartbeat_at > now() - make_interval(secs => ${liveWindowSeconds})`
   );
   const [live, minVersion, maxCreatable] = read.split("|").map(Number);
   if (!(live > 0) || Number.isNaN(minVersion) || Number.isNaN(maxCreatable)) {
@@ -312,16 +322,13 @@ async function liveSocketsProxied(): Promise<ProxiedSocket[]> {
  *  name its build on its live socket (`LIVE_SOCKET_WEB_BUILD_PARAM`), which Dispatch retires a page
  *  by and a page before #6421, as the first-rollout build's is, never sends. */
 function noRetiredTabOfB(): string | undefined {
+  const distA = webDistOf("a");
   const dist = webDistOf("b");
-  if (pairVerdict(readDist(webDistOf("a")), readDist(dist)).verdict === "one build") {
+  if (dist === distA || pairVerdict(readDist(distA), readDist(dist)).verdict === "one build") {
     return "one build: no tab of B is retired while A serves";
   }
   const assets = join(dist, "assets");
-  const namesItsBuild = readdirSync(assets).some(
-    (file) =>
-      file.endsWith(".js") &&
-      readFileSync(join(assets, file), "utf8").includes(LIVE_SOCKET_WEB_BUILD_PARAM)
-  );
+  const namesItsBuild = assetsContain(dist, LIVE_SOCKET_WEB_BUILD_PARAM);
   return namesItsBuild
     ? undefined
     : `B's page names no build on its live socket: no script of ${assets} holds the ` +
@@ -590,7 +597,7 @@ for (const pageProcess of ["b", "a"] as const) {
       await expect
         .poll(async () => Object.keys(await tabEntries(page, keptName)))
         .toEqual([keptName]);
-      expect(JSON.parse((await tabEntries(page, keptName))[keptName] ?? "null")).toMatchObject({
+      expect(await keptEntry(page, keptName)).toMatchObject({
         key,
         login: "alice",
         request: { body: expect.objectContaining({ selected: ["Ship"] }), method: "POST", path },
@@ -868,7 +875,7 @@ test("a tab of a retired build keeps its refused write and its drafts through th
     await expect(indicator).toContainText(`Not saved: Labels of ${closing.key}`);
     await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     await expect(indicator.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
-    expect(JSON.parse((await tabEntries(page, refusedName))[refusedName] ?? "null")).toMatchObject({
+    expect(await keptEntry(page, refusedName)).toMatchObject({
       key: refusedKey,
       state: { refusal: { code: "ISSUE_CLOSED", kind: "api", status: 409 }, status: "refused" },
     });

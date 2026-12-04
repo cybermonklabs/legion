@@ -112,7 +112,7 @@ export class Supervisor {
    *  process `bun run build:web` runs. A terminal's Ctrl-C reaches only the command, which stops
    *  them in order. Their output is the command's. */
   start(name: string, argv: readonly string[], cwd: string): Running {
-    return this.#spawn(name, argv, cwd, process.env, "inherit", false);
+    return this.#spawn(name, argv, cwd, process.env, "inherit");
   }
 
   /** As `start`, in the environment `env`, with its output piped to the caller, which reads both
@@ -125,7 +125,7 @@ export class Supervisor {
   ): PipedRunning {
     // `spawn` types `stdout` and `stderr` as nullable, since what they are depends on the stdio
     // it was given; with "pipe" for both, the process always has the two streams.
-    return this.#spawn(name, argv, cwd, env, "pipe", false) as PipedRunning;
+    return this.#spawn(name, argv, cwd, env, "pipe") as PipedRunning;
   }
 
   /** Spawns `argv` detached, with no stdin and both output streams `output`, and tracks it. The
@@ -137,8 +137,7 @@ export class Supervisor {
     argv: readonly string[],
     cwd: string,
     env: Record<string, string | undefined>,
-    output: Output,
-    expectedStop: boolean
+    output: Output
   ) {
     const [command, ...rest] = argv;
     const child = spawn(command, rest, {
@@ -154,7 +153,7 @@ export class Supervisor {
     // awaits this process. The handler below keeps that rejection from being reported as
     // unhandled before then.
     child.once("error", (error) => ended.reject(error));
-    const tracked: Tracked = { child, exited: ended.promise, expectedStop, name };
+    const tracked: Tracked = { child, exited: ended.promise, expectedStop: false, name };
     ended.promise.then(
       (code) => {
         if (!tracked.expectedStop) {
@@ -174,7 +173,9 @@ export class Supervisor {
   /** A foreground step. It throws on a non-zero exit, so a failed web build or dev-postgres.sh
    *  reaches the command's one catch (and `stop`) like every other failure. */
   async run(argv: readonly string[], cwd: string): Promise<void> {
-    const step = this.#spawn(argv.join(" "), argv, cwd, process.env, "inherit", true);
+    const step = this.#spawn(argv.join(" "), argv, cwd, process.env, "inherit");
+    // A foreground step ends by itself, so its exit is no process of the harness dying.
+    step.expectedStop = true;
     const code = await this.untilInterrupted(step.exited);
     const index = this.#children.indexOf(step);
     if (index !== -1) this.#children.splice(index, 1);
