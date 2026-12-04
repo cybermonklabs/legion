@@ -2,6 +2,7 @@ package routes
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -77,9 +78,13 @@ func (r *router) forwardRUM(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	// A browser disconnect must not interrupt forwarding once Dispatch has read the whole batch.
+	// The intake client's timeout still applies.
+	ctx := context.WithoutCancel(req.Context())
+
 	// Build a fresh request so no browser credentials, headers naming the caller, or
 	// forwarded address can reach Datadog. The SDK sends an uncompressed body.
-	out, err := http.NewRequestWithContext(req.Context(), http.MethodPost, intake.String(), bytes.NewReader(body))
+	out, err := http.NewRequestWithContext(ctx, http.MethodPost, intake.String(), bytes.NewReader(body))
 	if err == nil {
 		if contentType := req.Header.Get("Content-Type"); contentType != "" {
 			out.Header.Set("Content-Type", contentType)

@@ -2,6 +2,7 @@ package routes
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -40,6 +41,19 @@ func rumForwardTarget(target string) string {
 	return "?ddforward=" + url.QueryEscape(target)
 }
 
+type cancelRUMBodyAtEOF struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (body cancelRUMBodyAtEOF) Read(p []byte) (int, error) {
+	n, err := body.ReadCloser.Read(p)
+	if err == io.EOF {
+		body.cancel()
+	}
+	return n, err
+}
+
 func TestRUMForwardKeepsOnlyIntakeRequest(t *testing.T) {
 	t.Parallel()
 	type intakeRequest struct {
@@ -67,15 +81,23 @@ func TestRUMForwardKeepsOnlyIntakeRequest(t *testing.T) {
 		"_dd.api=fetch&_dd.retry_count=1&_dd.retry_after=503"
 	pattern := []byte{0x00, 0x80, '\n', 0xff}
 	for _, test := range []struct {
-		name string
-		body []byte
+		name        string
+		body        []byte
+		cancelAtEOF bool
 	}{
 		{name: "raw body", body: pattern},
 		{name: "body at the limit", body: bytes.Repeat(pattern, maxRUMBodyBytes/len(pattern)+1)[:maxRUMBodyBytes]},
+		{name: "client disconnects after body", body: []byte("{\"type\":\"view\"}\n{\"type\":\"action\"}"), cancelAtEOF: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, testRUMForwardURL+rumForwardTarget(target)+
 				"&ddforwardSubdomain=not-the-intake&ddsource=not-the-source", bytes.NewReader(test.body))
+			if test.cancelAtEOF {
+				ctx, cancel := context.WithCancel(req.Context())
+				defer cancel()
+				req = req.WithContext(ctx)
+				req.Body = cancelRUMBodyAtEOF{ReadCloser: req.Body, cancel: cancel}
+			}
 			req.Header.Set("Origin", testRUMDispatchOrigin)
 			req.Header.Set("Content-Type", "text/plain;charset=UTF-8")
 			req.Header.Set("User-Agent", "fixture-browser")
@@ -87,6 +109,9 @@ func TestRUMForwardKeepsOnlyIntakeRequest(t *testing.T) {
 			req.Header.Set(identity.UserHeader, testRUMPerson)
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, req)
+			if test.cancelAtEOF && req.Context().Err() != context.Canceled {
+				t.Fatal("the request context was not canceled at EOF")
+			}
 			if response.Code != http.StatusAccepted || response.Body.Len() != 0 || response.Header().Get("X-Intake-Only") != "" {
 				t.Fatalf("forward response = %d with %d body bytes, want only the intake's 202", response.Code, response.Body.Len())
 			}
