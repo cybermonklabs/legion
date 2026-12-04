@@ -57,11 +57,13 @@ export const badgeSelectTrigger = `${badgeSelectTriggerFrame} layout-md:max-xl:-
 /** The same trigger in `badgeSelectPageWrapper`, which is `badgeSelectWrapper`'s height: it
  *  narrows with its wrapper, so the badge inside it wraps within the line. */
 export const badgeSelectPageTrigger = `${badgeSelectTrigger} min-w-0 max-w-full`;
-/** The same trigger in `badgeSelectHeaderWrapper`, which is 24 px at every width: below 1280 px
- *  the 44 px trigger overhangs it by 10 px above and below, so the header's line stays 24 px and
- *  the trigger is the 44 px target the select laid over it was; from 1280 px it is the wrapper's
- *  height. It narrows with its wrapper, so the value inside it wraps within the line. */
-export const badgeSelectHeaderTrigger = `${badgeSelectTriggerFrame} min-w-0 max-w-full max-xl:-my-2.5`;
+/** The same trigger in `badgeSelectHeaderWrapper`: the wrapper's 24 px at every width, as the
+ *  header's rule in `styles.css` draws every control of `[data-issue-header]` (at least 24 by 24
+ *  px, or spaced so that a 24 px circle on it meets no other target, WCAG 2.2's 2.5.8). It takes
+ *  no overhang: below 1280 px a 44 px box reached past its line into the title's editor above it
+ *  where the title wraps, so a press there opened the list in place of the editor. It narrows
+ *  with its wrapper, so the value inside it wraps within the line. */
+export const badgeSelectHeaderTrigger = `${badgeSelectTriggerFrame} min-w-0 max-w-full`;
 
 /** The handlers a badge-select wrapper spreads. A press on the trigger, or in the list it opens
  *  (portalled, but a React child of the wrapper), is kept out of the row, card or header under
