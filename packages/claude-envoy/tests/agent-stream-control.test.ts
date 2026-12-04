@@ -354,62 +354,100 @@ test("Claude transcript rows follow host time and task UUIDs on live and replay"
   }
 })
 
-test("Claude guarded context shows its source without private attachment payloads", async () => {
+test("Claude renders native context and one compaction summary in live and replay order", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
   await mkdir(dirname(path), { recursive: true })
-  const attachment = (kind: string, payload: Record<string, unknown> = {}) =>
+  const attachment = (
+    kind: string,
+    payload: Record<string, unknown>,
+    words?: string | readonly string[],
+    renderedRole = "system",
+  ) =>
     journalLine(SESSION, kind, 1_000, {
       attachment: { type: kind, ...payload },
+      ...(words === undefined
+        ? {}
+        : {
+            rendered: (typeof words === "string" ? [words] : words).map((content) => ({ content })),
+            renderedRole,
+          }),
       type: "attachment",
     })
-  const privateFixture = "do-not-send-fixture"
+  const excluded = {
+    attachment: "raw-attachment-fields",
+    compactMetadata: "raw-compaction-metadata",
+    hookCommand: "raw-hook-command",
+    hookStdio: "raw-hook-stdio",
+    ignoredHookStatus: "non-conversation-hook-status",
+    permissions: "command-permission-snapshot",
+    prompt: "private-system-prompt",
+    sidechain: "sidechain-context-words",
+    sidechainSummary: "sidechain-summary-words",
+    wrongParent: "unrelated-summary-words",
+    wrongSession: "other-session-context-words",
+  }
+  const summary = "Before compaction the sample job finished.\nThe next step is to report it."
+  const compactSummary = (content: string, parentUuid = "compact") => ({
+    isCompactSummary: true,
+    isVisibleInTranscriptOnly: true,
+    message: { content, role: "user" },
+    parentUuid,
+    type: "user",
+  })
+  const raw = excluded.attachment
   await writeFile(
     path,
-    attachment("model", { identity: privateFixture, text: "Sample model identity" }) +
-      attachment("total_tokens_reminder", { text: "Sample token count" }) +
-      attachment("date", { date: privateFixture }) +
-      attachment("environment", { snapshot: privateFixture }) +
-      attachment("remote_session_change", { url: privateFixture }) +
-      attachment("deferred_tools_delta", { addedLines: [privateFixture] }) +
-      attachment("agent_listing_delta", { addedTypes: [privateFixture] }) +
-      attachment("skill_listing", { content: privateFixture }) +
-      attachment("mcp_instructions_delta", { addedBlocks: [privateFixture] }) +
-      attachment("session_context", { context: { env: privateFixture } }) +
-      attachment("hook_additional_context", {
-        content: [privateFixture],
-        hookEvent: "SessionStart",
-        hookName: privateFixture,
-        toolUseID: privateFixture,
-      }) +
-      attachment("prompt_snapshot", { systemPrompt: privateFixture }) +
-      attachment("hook_success", { content: privateFixture }) +
-      attachment("hook_non_blocking_error", { stdout: privateFixture }) +
-      attachment("deferred_tools_record", { entries: [privateFixture] }) +
+    attachment("model", { identity: raw, text: raw }, "Native model") +
+      attachment("total_tokens_reminder", { text: "Legacy token count" }) +
+      attachment("date", { date: raw }, ["Today is March 24.", "Use UTC."]) +
+      attachment("environment", { snapshot: raw }, "The shell is Bash.") +
+      attachment("remote_session_change", { url: raw }, "Connected to remote.", "user") +
+      attachment("deferred_tools_delta", { addedLines: [raw] }, "Search is now available.") +
+      attachment("agent_listing_delta", { addedTypes: [raw] }, "A reviewer is now available.") +
+      attachment("skill_listing", { content: raw }, "The skill list changed.") +
+      attachment("mcp_instructions_delta", { addedBlocks: [raw] }, "Check the MCP guide.") +
+      attachment("task_reminder", { content: raw, itemCount: 3 }, "Review the open tasks.") +
+      attachment("invoked_skills", { skills: [raw] }, "Use the selected skill.") +
+      attachment("session_context", { context: {} }) +
+      attachment(
+        "hook_additional_context",
+        {
+          command: excluded.hookCommand,
+          content: [excluded.attachment],
+          hookEvent: "SessionStart",
+          hookName: excluded.hookCommand,
+          stdout: excluded.hookStdio,
+          toolUseID: excluded.attachment,
+        },
+        "The SessionStart hook added context.",
+      ) +
+      attachment("prompt_snapshot", { systemPrompt: excluded.prompt }, excluded.prompt) +
+      attachment("hook_success", { stdout: excluded.hookStdio }, excluded.ignoredHookStatus) +
+      attachment("hook_non_blocking_error", { stderr: excluded.hookStdio }) +
+      attachment("deferred_tools_record", { entries: [excluded.attachment] }) +
+      attachment("command_permissions", {}, excluded.permissions) +
       journalLine(SESSION, "stop-summary", 1_000, {
         subtype: "stop_hook_summary",
-        text: privateFixture,
+        text: excluded.ignoredHookStatus,
         type: "system",
-      }) +
-      journalLine(SESSION, "compact", 1_000, {
-        compactMetadata: { summary: privateFixture },
-        subtype: "compact_boundary",
-        type: "system",
-      }) +
-      journalLine(SESSION, "compact-summary", 1_000, {
-        isCompactSummary: true,
-        message: { content: privateFixture, role: "user" },
-        type: "user",
       }) +
       journalLine(SESSION, "wrong-session", 1_000, {
-        attachment: { text: privateFixture, type: "model" },
+        attachment: { text: excluded.wrongSession, type: "model" },
         sessionId: CLEARED,
         type: "attachment",
       }) +
       journalLine(SESSION, "subagent", 1_000, {
-        attachment: { text: privateFixture, type: "model" },
+        attachment: { type: "task_reminder" },
         isSidechain: true,
+        rendered: [{ content: excluded.sidechain }],
+        renderedRole: "system",
         type: "attachment",
+      }) +
+      journalLine(SESSION, "compact", 1_000, {
+        compactMetadata: { summary: excluded.compactMetadata },
+        subtype: "compact_boundary",
+        type: "system",
       }),
   )
   const live = running(undefined, SESSION, {
@@ -419,8 +457,38 @@ test("Claude guarded context shows its source without private attachment payload
   try {
     await live.control(SESSION, watchRequest)
     await waitFor(
-      async () => conversation(live.frames(SESSION)).some((message) => message.id === "e:compact"),
-      "the compaction marker",
+      async () =>
+        conversation(live.frames(SESSION)).some(
+          (message) => message.id === "e:hook_additional_context",
+        ),
+      "the initial journal context",
+    )
+    expect(conversation(live.frames(SESSION)).some((message) => message.id === "e:compact")).toBe(
+      false,
+    )
+    await appendFile(
+      path,
+      journalLine(
+        SESSION,
+        "wrong-summary",
+        998,
+        compactSummary(excluded.wrongParent, "unrelated"),
+      ) +
+        journalLine(SESSION, "sidechain-summary", 998, {
+          ...compactSummary(excluded.sidechainSummary),
+          isSidechain: true,
+        }) +
+        journalLine(SESSION, "compact-summary", 999, compactSummary(summary)) +
+        journalLine(SESSION, "legacy-model", 1_000, {
+          attachment: { type: "model", text: "Legacy model identity" },
+          parentUuid: "compact-summary",
+          type: "attachment",
+        }),
+    )
+    await waitFor(
+      async () =>
+        conversation(live.frames(SESSION)).some((message) => message.id === "e:legacy-model"),
+      "the live compaction summary and following context",
     )
     live.mod.push(answer("next", "The next answer."))
     await waitFor(
@@ -431,24 +499,30 @@ test("Claude guarded context shows its source without private attachment payload
     await live.control(SESSION, replayRequest, "_INBOX.context")
     const replay = conversation(live.answered("_INBOX.context")?.frames ?? [])
     expect(conversation(live.frames(SESSION))).toEqual(replay)
+    const compactions = replay.filter((message) => message.id === "e:compact")
+    expect(compactions.map((message) => message.at)).toEqual([1_000])
     expect(replay.map((message) => message.parts)).toEqual(
       [
-        ["Claude Code model identity:", "Sample model identity"],
-        ["Claude Code token count:", "Sample token count"],
-        ["Claude Code date context:"],
-        ["Claude Code environment context:"],
-        ["Claude Code remote session change:"],
-        ["Claude Code tool list change:"],
-        ["Claude Code agent list change:"],
-        ["Claude Code skill list change:"],
-        ["Claude Code MCP instructions change:"],
+        ["Claude Code model identity:", "Native model"],
+        ["Claude Code token count:", "Legacy token count"],
+        ["Claude Code date context:", "Today is March 24.\nUse UTC."],
+        ["Claude Code environment context:", "The shell is Bash."],
+        ["Claude Code remote session change:", "Connected to remote."],
+        ["Claude Code tool list change:", "Search is now available."],
+        ["Claude Code agent list change:", "A reviewer is now available."],
+        ["Claude Code skill list change:", "The skill list changed."],
+        ["Claude Code MCP instructions change:", "Check the MCP guide."],
+        ["Claude Code task reminder:", "Review the open tasks."],
+        ["Claude Code invoked skills:", "Use the selected skill."],
         ["Claude Code session context:"],
-        ["Claude Code SessionStart hook context:"],
-        ["Claude Code compaction:"],
+        ["Claude Code SessionStart hook context:", "The SessionStart hook added context."],
+        ["Claude Code compaction:", summary],
+        ["Claude Code model identity:", "Legacy model identity"],
         ["The next answer."],
       ].map((parts) => parts.map((text) => ({ text, type: "text" }))),
     )
-    expect(JSON.stringify(live.frames(SESSION))).not.toContain(privateFixture)
+    const wire = JSON.stringify(live.frames(SESSION))
+    for (const text of Object.values(excluded)) expect(wire).not.toContain(text)
   } finally {
     live.runner.stop()
     live.mod.close()
@@ -499,6 +573,8 @@ test("a task delivery before discovery stays private and delayed mod snapshots k
       }) +
         journalLine(SESSION, "after-steps", 1_004, {
           attachment: { type: "date" },
+          rendered: [{ content: "Today is March 24." }],
+          renderedRole: "system",
           type: "attachment",
         }),
     )
@@ -516,7 +592,7 @@ test("a task delivery before discovery stays private and delayed mod snapshots k
       [1_002, "Claude Code task notification:", summary],
       [1_003, "First step."],
       [1_003, "Second step."],
-      [1_004, "Claude Code date context:"],
+      [1_004, "Claude Code date context:", "Today is March 24."],
     ])
     expect(new Set(replay.map((row) => row.id)).size).toBe(5)
     expect(
@@ -525,6 +601,7 @@ test("a task delivery before discovery stays private and delayed mod snapshots k
       ),
     ).toEqual(replay)
     expect(JSON.stringify(replay)).not.toContain("private-task-path")
+    expect(JSON.stringify(replay)).not.toContain("task-record")
   } finally {
     live.runner.stop()
     live.mod.close()
@@ -543,9 +620,11 @@ test("Claude journal positions reconcile late file and socket rows in live view 
   const privateText = "private-journal-only-text"
   const nativeMessage = (uuid: string, at: number, role: "user" | "assistant") =>
     journalLine(SESSION, uuid, at, { message: { content: privateText, role }, type: role })
-  const context = (uuid: string, at: number, type: string) =>
+  const context = (uuid: string, at: number, type: string, words: string) =>
     journalLine(SESSION, uuid, at, {
       attachment: { snapshot: privateText, type },
+      rendered: [{ content: words }],
+      renderedRole: "system",
       type: "attachment",
     })
   const response = (uuid: string): Extract<ModEvent, { kind: "append" }> => ({
@@ -598,18 +677,18 @@ test("Claude journal positions reconcile late file and socket rows in live view 
     await writeFile(
       path,
       nativeMessage("socket-first", 1_001, "user") +
-        context("same-time", 1_001, "date") +
+        context("same-time", 1_001, "date", "Today is March 24.") +
         nativeMessage("response-first", 1_003, "assistant") +
-        context("backwards-time", 1_000, "environment") +
+        context("backwards-time", 1_000, "environment", "The shell is Bash.") +
         nativeMessage("response-second", 1_002, "assistant"),
     )
     discovered.resolve(path)
     await waitFor(async () => settled().length === 4, "late discovery to place existing rows")
     expect(shown(settled())).toEqual([
       [1_001, "First input."],
-      [1_001, "Claude Code date context:"],
+      [1_001, "Claude Code date context:", "Today is March 24."],
       [1_004, "One assistant step."],
-      [1_000, "Claude Code environment context:"],
+      [1_000, "Claude Code environment context:", "The shell is Bash."],
     ])
     const ids = settled()
       .filter((frame) => before.some((old) => old.message.id === frame.message.id))
@@ -618,7 +697,8 @@ test("Claude journal positions reconcile late file and socket rows in live view 
 
     await appendFile(
       path,
-      nativeMessage("file-first", 1_005, "user") + context("late-socket-context", 1_005, "date"),
+      nativeMessage("file-first", 1_005, "user") +
+        context("late-socket-context", 1_005, "date", "Today is March 25."),
     )
     await waitFor(
       async () => settled().some((frame) => frame.message.id === "e:late-socket-context"),
@@ -630,11 +710,11 @@ test("Claude journal positions reconcile late file and socket rows in live view 
     const replay = live.answered("_INBOX.journal-position")?.frames ?? []
     expect(shown(replay)).toEqual([
       [1_001, "First input."],
-      [1_001, "Claude Code date context:"],
+      [1_001, "Claude Code date context:", "Today is March 24."],
       [1_004, "One assistant step."],
-      [1_000, "Claude Code environment context:"],
+      [1_000, "Claude Code environment context:", "The shell is Bash."],
       [1_005, "Second input."],
-      [1_005, "Claude Code date context:"],
+      [1_005, "Claude Code date context:", "Today is March 25."],
     ])
     expect(replay.filter((frame) => frame.kind === "message")).toEqual(settled())
     expect(settled().every((frame) => !frame.message.streaming)).toBe(true)

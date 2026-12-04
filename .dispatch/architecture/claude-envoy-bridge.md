@@ -21,8 +21,17 @@ Matching rows follow file order even when timestamps repeat or go backwards.
 A position learned later updates the same row in live view and replay, without changing its displayed timestamp.
 Rows without a match use the mod's timestamp or the old mod's receiver time.
 The mod observer continues to route input during discovery and journal reads.
-Task wrappers from the runtime are not public. Only the persisted task's source and summary are shown.
-Foreign model-only notes get a source label without their contents. System prompts and raw attachments are not sent.
+Task notifications show only the source and summary from the persisted conversation row.
+The view reads attachment words from `rendered[].content`, including context with `renderedRole: "system"`.
+Older model and token records can supply their words in `attachment.text`.
+An attachment without words, such as an empty session context, shows only its source.
+One compaction event uses the boundary's position and the words of its linked `isCompactSummary` user row.
+The view excludes system prompt snapshots, image bytes, tool bookkeeping, hook commands and stdio, and sidechain rows.
+
+Mod notes, notices, deliveries, and plugin prompts show their sender and their typed words as events.
+Envoy cards name the sender from the card when available.
+A person's input, including plugin input marked `asUser`, remains an ordinary user message.
+A claimed append with a matching Dispatch message keeps its Dispatch ID so the view shows it once.
 
 On `/clear`, the view stops the old transcript reader and starts a reader for the new session.
 If Envoy keeps a fixed ID, the publisher also clears the browser conversation on the same subject.

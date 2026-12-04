@@ -323,10 +323,17 @@ test("a person's message shows as their own, and the prompt pointing at a row it
       origin: { kind: "plugin", name: "claude-envoy" },
       uuid: "row-nudge",
     }),
+    appendRow("prompt", [{ text: "a plugin relayed my words", type: "text" }], {
+      origin: { asUser: true, kind: "plugin", name: "sample" },
+      uuid: "row-as-user",
+    }),
   )
 
   const kept = messages(live.replay())
-  expect(kept.map(textOf)).toEqual(["ship it"])
+  expect(kept.map(textOf)).toEqual(["ship it", "a plugin relayed my words"])
+  expect(kept.every((message) => message.role === "user" && !message.id.startsWith("e:"))).toBe(
+    true,
+  )
   // Tagged with the Dispatch message it is, so the page shows it once rather than beside the
   // copy Dispatch stored.
   expect(kept[0]?.dispatchMessageId).toBe("msg-7")
@@ -338,9 +345,7 @@ test("a person's message shows as their own, and the prompt pointing at a row it
 // During a turn it is the row `$.session.append` writes: by the `note` door, `isMeta: true`,
 // which the engine sets on a row a plugin appends (`SessionAppendArgs`,
 // `../hooks/claude-mod.d.ts`), reported by the mod itself because Claude Code does not re-enter
-// a mod's own `session.append` hook for it (`../hooks/mod.ts`), under a `plugin` origin with no
-// name - the call's answer carries no origin, so the mod names the kind alone. Measured on
-// 2.1.310
+// a mod's own `session.append` hook for it (`../hooks/mod.ts`), under the mod's plugin origin.
 // (`/legion/scratch/tmp/t-term-uz/config/projects/-legion-scratch-tmp-t-term-uz-cwd/9bdfebc9-06e5-496a-ad93-06105d0af932.jsonl:167`,
 // the HAZEL card delivered while a turn ran). That row is all such a card ever becomes - no
 // prompt of its own carries it - so a view that drew nothing of an `isMeta` row showed the
@@ -352,13 +357,13 @@ test("a person's message shows as their own, and the prompt pointing at a row it
 // under Claude Code's own framing. Drawn, because it is the card; the prompt at rows a turn
 // never read is the one such prompt that is not, and the session claims that row by its uuid
 // too (`runsUnreadPrompt`, the test above).
-test("a card shows in both states, appended during a turn and submitted while idle", () => {
+test("an Envoy card names its sender both during a turn and while idle", () => {
   const live = harness({
     appendedRow: (row) => row === "row-card",
     runsUnreadPrompt: (row) => row === "row-unread-prompt",
   })
-  const appended = "Dispatch message from alice: the migration is approved."
-  const submitted = "Dispatch message from bob: the rollback is done."
+  const appended = "envoy:\n  from: Alice\n  message: The migration is approved."
+  const submitted = "envoy:\n  from: Bob\n  message: The rollback is done."
   live.feed(
     appendRow("note", [{ text: appended, type: "text" }], {
       message: {
@@ -392,10 +397,16 @@ test("a card shows in both states, appended during a turn and submitted while id
   )
 
   const kept = messages(live.replay())
-  expect(kept.every((message) => message.role === "user")).toBe(true)
-  expect(kept.map(textOf)).toEqual([
-    appended,
-    `The claude-envoy plugin sent a message:\n${submitted}`,
+  expect(kept.map((message) => message.id)).toEqual(["e:row-card", "e:row-card-prompt"])
+  expect(kept.map((message) => message.parts)).toEqual([
+    [
+      { text: "Envoy message from Alice:", type: "text" },
+      { text: appended, type: "text" },
+    ],
+    [
+      { text: "Envoy message from Bob:", type: "text" },
+      { text: `The claude-envoy plugin sent a message:\n${submitted}`, type: "text" },
+    ],
   ])
 })
 
@@ -443,12 +454,10 @@ test("a card carrying the unread prompt's own words is drawn for the person", as
   await showing
 
   expect(session.runsUnreadPrompt("row-card-prompt")).toBe(false)
-  expect(messages(live.replay()).map(textOf)).toEqual([framed])
+  expect(messages(live.replay()).map(textOf)).toEqual([`Envoy message:${framed}`])
 })
 
-// The foreign plugin is the sender of its model context. The session claims its own card by
-// UUID before the mapper records it, so that card keeps the Dispatch delivery path.
-test("a foreign plugin note names its source and a claimed Envoy card stays ordinary", async () => {
+test("Claude plugin notes and notices show their words, and a claimed Dispatch user row stays tagged", async () => {
   const session = modSession({
     link: {
       connected: () => true,
@@ -459,12 +468,15 @@ test("a foreign plugin note names its source and a claimed Envoy card stays ordi
     },
     warn: () => undefined,
   })
-  const live = harness({ appendedRow: (row) => session.appendedRow(row) })
+  const live = harness({
+    appendedRow: (row) => session.appendedRow(row),
+    tagFor: (row) => (row === "row-person" ? "stored-dispatch-message" : undefined),
+  })
   const feed = (event: ModEvent): void => {
     session.observe(event)
     live.feed(event)
   }
-  const card = "Dispatch message from alice: the migration is approved."
+  const card = "envoy:\n  from: Alice\n  message: The migration is approved."
   const theirs = "<system-reminder>The repository's branch is main.</system-reminder>"
 
   // A turn is running, so the card is a row of the conversation rather than a prompt.
@@ -485,6 +497,15 @@ test("a foreign plugin note names its source and a claimed Envoy card stays ordi
       wrote: "message",
     }),
   )
+  const person = [{ text: "These are the person's words.", type: "text" as const }]
+  feed(
+    appendRow("note", person, {
+      message: { content: person, isMeta: true, role: "user", type: "user" },
+      origin: { kind: "plugin", name: "claude-envoy" },
+      uuid: "row-person",
+      wrote: "message",
+    }),
+  )
   // Another mod's own append, as the engine hands it to this mod's hook.
   feed(
     appendRow("note", [{ text: theirs, type: "text" }], {
@@ -499,6 +520,12 @@ test("a foreign plugin note names its source and a claimed Envoy card stays ordi
     }),
   )
   feed(
+    appendRow("prompt", [{ text: "A foreign plugin started this turn.", type: "text" }], {
+      origin: { kind: "plugin", name: "sample" },
+      uuid: "row-plugin-prompt",
+    }),
+  )
+  feed(
     appendRow("notice", [{ text: "Public plugin announcement", type: "text" }], {
       origin: { kind: "plugin", name: "sample" },
       uuid: "row-public",
@@ -506,9 +533,27 @@ test("a foreign plugin note names its source and a claimed Envoy card stays ordi
   )
 
   const kept = messages(live.replay())
+  expect(kept.map((message) => [message.id, message.dispatchMessageId])).toEqual([
+    ["e:row-card", undefined],
+    ["u1000:row-person", "stored-dispatch-message"],
+    ["e:row-theirs", undefined],
+    ["e:row-plugin-prompt", undefined],
+    ["e:row-public", undefined],
+  ])
   expect(kept.map((message) => message.parts)).toEqual([
-    [{ text: card, type: "text" }],
-    [{ text: "Claude Code plugin spike-mod3p:", type: "text" }],
+    [
+      { text: "Envoy message from Alice:", type: "text" },
+      { text: card, type: "text" },
+    ],
+    person,
+    [
+      { text: "Claude Code plugin spike-mod3p:", type: "text" },
+      { text: theirs, type: "text" },
+    ],
+    [
+      { text: "Claude Code plugin sample:", type: "text" },
+      { text: "A foreign plugin started this turn.", type: "text" },
+    ],
     [
       { text: "Claude Code plugin sample:", type: "text" },
       { text: "Public plugin announcement", type: "text" },
@@ -566,12 +611,12 @@ test("a card appended during a turn is drawn when its row arrives before the app
   )
 
   // Drawn out of the event alone: the call has answered nothing yet.
-  expect(messages(live.replay()).map(textOf)).toEqual([card])
+  expect(messages(live.replay()).map(textOf)).toEqual([`Envoy message:${card}`])
   appending.resolve({ as: "row", uuid: "row-card" })
   await showing
 })
 
-test("a command row keeps the row's own role and a note row an assistant one", () => {
+test("a command stays personal and a model note names its model", () => {
   const live = harness()
   live.feed(
     appendRow("command", [{ text: "/compact", type: "text" }], { uuid: "row-command" }),
@@ -581,13 +626,14 @@ test("a command row keeps the row's own role and a note row an assistant one", (
         role: "assistant",
         type: "assistant",
       },
+      origin: { kind: "model", model: "sample-model" },
       uuid: "row-note",
     }),
   )
 
-  expect(messages(live.replay()).map((message) => [message.role, textOf(message)])).toEqual([
-    ["user", "/compact"],
-    ["assistant", "the session compacted"],
+  expect(messages(live.replay()).map((message) => [message.id, textOf(message)])).toEqual([
+    ["u1000:row-command", "/compact"],
+    ["e:row-note", "Claude Code model sample-model:the session compacted"],
   ])
 })
 
@@ -773,7 +819,7 @@ test("a command typed at the terminal shows while a command this session ran is 
 // whose whole text is the `<system-reminder>` naming the session. Drawn, that reminder is
 // model-facing XML under the person's name: the live view showed it as a message of theirs
 // beside the command they typed.
-test("a terminal rename keeps its command echo and names the separate engine note", () => {
+test("a terminal rename keeps its command echo and the separate engine note's words", () => {
   const live = harness()
   const reminder =
     '<system-reminder>\nThe user named this session "m1 rename probe". This may indicate the session\'s focus or intent.\n</system-reminder>'
@@ -794,7 +840,10 @@ test("a terminal rename keeps its command echo and names the separate engine not
 
   expect(messages(live.replay()).map((message) => message.parts)).toEqual([
     [{ text: "/rename m1 rename probe", type: "text" }],
-    [{ text: "Claude Code:", type: "text" }],
+    [
+      { text: "Claude Code:", type: "text" },
+      { text: reminder, type: "text" },
+    ],
   ])
 })
 
@@ -958,7 +1007,7 @@ test("a line typed while a turn runs shows the person's words and none of the wr
 // door (`origin.kind: "peer"`), carrying an announcement of its own
 // (`/legion/scratch/tmp/infra-1026-spike/logs/mod3-q1q3q5.jsonl:223`). This pins the behaviour
 // the mid-turn reader leaves alone (INFRA-1026).
-test("a system reminder of another kind still crosses whole", () => {
+test("a peer session's delivery keeps its words and has its own source", () => {
   const live = harness()
   const peer =
     "<system-reminder>\nAnother Claude session sent a message while you were working:\nping\n</system-reminder>"
@@ -970,8 +1019,12 @@ test("a system reminder of another kind still crosses whole", () => {
     }),
   )
 
+  expect(messages(live.replay()).map((message) => message.id)).toEqual(["e:row-peer"])
   expect(messages(live.replay()).map((message) => message.parts)).toEqual([
-    [{ text: peer, type: "text" }],
+    [
+      { text: "Claude Code peer session:", type: "text" },
+      { text: peer, type: "text" },
+    ],
   ])
 })
 
@@ -1024,11 +1077,12 @@ test("a row with nothing to show records nothing, and the rows around it still p
   ])
 })
 
-test("Claude tool messages and engine deliveries name their source before the response", () => {
+test("Claude tool messages and engine deliveries show their words and sources before the response", () => {
   const live = harness()
   const toolContext = [
     { text: "Sample tool context", type: "text" },
     { input: { opaque: "fixture-private-data" }, type: "tool_reference" },
+    { source: { data: "fixture-image-bytes" }, type: "image" },
   ]
   const engineContext = [{ text: "Sample runtime delivery", type: "text" }]
   live.feed(
@@ -1045,11 +1099,25 @@ test("Claude tool messages and engine deliveries name their source before the re
     step({ done: true, parts: [{ text: "I saw the contexts.", type: "text" }] }),
   )
   const kept = messages(live.replay())
+  expect(kept.map((message) => message.id)).toEqual([
+    "e:tool-message",
+    "e:engine-delivery",
+    "a1000",
+  ])
   expect(kept.map((message) => message.parts)).toEqual([
-    [{ text: "Claude Code tool SampleTool:", type: "text" }],
-    [{ text: "Claude Code:", type: "text" }],
+    [
+      { text: "Claude Code tool SampleTool:", type: "text" },
+      { text: "Sample tool context\n[image]", type: "text" },
+    ],
+    [
+      { text: "Claude Code:", type: "text" },
+      { text: "Sample runtime delivery", type: "text" },
+    ],
     [{ text: "I saw the contexts.", type: "text" }],
   ])
+  const wire = JSON.stringify(live.published)
+  expect(wire).not.toContain("fixture-private-data")
+  expect(wire).not.toContain("fixture-image-bytes")
   expect(
     live.published.filter((frame) => frame.kind === "message").map((frame) => frame.message),
   ).toEqual(kept)

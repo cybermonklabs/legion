@@ -17,19 +17,21 @@ import {
   capAgentStreamText,
   isTypableCommandName,
 } from "@legion/contracts"
+import { readInboundCard } from "@legion/envoy-client/inbound-card"
 import {
   type AgentStreamEvent,
   type AgentStreamSettingsState,
   modelReference,
 } from "@legion/pi-shared/agent-stream"
-import type {
-  ModAppendMessage,
-  ModAppendOrigin,
-  ModCommandInfo,
-  ModConfigRow,
-  ModContentBlock,
-  ModEffort,
-  ModEvent,
+import {
+  MOD_PLUGIN_NAME,
+  type ModAppendMessage,
+  type ModAppendOrigin,
+  type ModCommandInfo,
+  type ModConfigRow,
+  type ModContentBlock,
+  type ModEffort,
+  type ModEvent,
 } from "../hooks/mod-protocol"
 import {
   claudeEchoedCommandLine,
@@ -158,8 +160,8 @@ export interface ClaudeAgentStreamDeps {
    */
   readonly runsUnreadPrompt?: (row: string) => boolean
   /**
-   * Whether this session appended the row (`./mod-session`, `appendedRow`), by its UUID.
-   * A claimed card keeps the ordinary row path that matches it to a Dispatch message.
+   * Whether this session wrote the row (`./mod-session`, `appendedRow`), by its UUID.
+   * A claimed row is either a tagged Dispatch user message or a card delivered by Envoy.
    */
   readonly appendedRow?: (row: string) => boolean
 }
@@ -229,9 +231,7 @@ function shows(part: ClaudeStreamPart): boolean {
   return true
 }
 
-/** Under which role a row of the conversation is shown. Claude Code names the role on the rows
- *  that have one and leaves it off the rest, whose `type` says it instead; anything else is the
- *  session talking to the model, which the view shows on the person's side. */
+/** The role of an ordinary row, separate from the source of an event. */
 function roleOf(message: ModAppendMessage): "assistant" | "user" {
   if (message.role !== undefined) return message.role
   return message.type === "assistant" ? "assistant" : "user"
@@ -244,6 +244,10 @@ function contextOrigin(origin: ModAppendOrigin): string | undefined {
       return "Claude Code"
     case "plugin":
       return origin.name ? `Claude Code plugin ${origin.name}` : "Claude Code plugin"
+    case "model":
+      return origin.model ? `Claude Code model ${origin.model}` : "Claude Code model"
+    case "peer":
+      return "Claude Code peer session"
     case "tool":
       return origin.tool ? `Claude Code tool ${origin.tool}` : "Claude Code tool"
     case "hook":
@@ -253,6 +257,31 @@ function contextOrigin(origin: ModAppendOrigin): string | undefined {
     default:
       return undefined
   }
+}
+
+/** Read only typed text and image placeholders. Tool records are not event words. */
+function eventText(blocks: readonly ModContentBlock[]): string {
+  const { partChars } = AGENT_STREAM_LIMITS
+  let content = ""
+  for (const block of blocks) {
+    const text =
+      block.type === "text" ? block["text"] : block.type === "image" ? "[image]" : undefined
+    if (typeof text !== "string" || text === "") continue
+    if (content !== "") content += "\n"
+    content += capAgentStreamText(text, partChars - content.length)
+    if (content.length >= partChars) break
+  }
+  return content
+}
+
+/** Claude frames an idle card as a plugin prompt. Read its Envoy sender, not that framing. */
+function cardOrigin(blocks: readonly ModContentBlock[], prompt: boolean): string {
+  const text = blocks.find((block) => block.type === "text")?.["text"]
+  if (typeof text !== "string") return "Envoy message"
+  const frame = `The ${MOD_PLUGIN_NAME} plugin sent a message:\n`
+  const card = prompt && text.startsWith(frame) ? text.slice(frame.length) : text
+  const from = card.startsWith("envoy:\n") ? readInboundCard(card)?.from : undefined
+  return from ? `Envoy message from ${from}` : "Envoy message"
 }
 
 /** An older engine may deliver the task wrapper as a user-shaped row. Its persisted task input
@@ -368,6 +397,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     role: "assistant" | "user",
     content: readonly ClaudeStreamPart[],
     timestamp: number,
+    dispatchId: string | undefined,
   ): void => {
     const { at, uuid } = event
     const stamped = at !== undefined && Number.isFinite(at)
@@ -383,7 +413,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         ...(streamId === undefined ? {} : { streamId }),
       },
       false,
-      deps.tagFor?.(uuid),
+      dispatchId,
       event,
     )
   }
@@ -442,10 +472,10 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     // Use the persisted task record, which carries the timestamp and task origin.
     if (origin.kind === "task-notification" || isRuntimeTaskDelivery(event)) return
     const timestamp = event.at !== undefined && Number.isFinite(event.at) ? event.at : now()
-    // A command's records and a picture's storage path add no message. Guard those before
-    // giving any foreign meta row a source label.
+    // These rows record runtime or transport metadata, not conversation events.
     if (
       message.name === "prompt_snapshot" ||
+      message.name === "command_permissions" ||
       message.name === "system_prompt" ||
       message.name === "task_notification" ||
       message.name === "turn_duration" ||
@@ -459,9 +489,10 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     ) {
       return
     }
-    const appended = message.isMeta === true && deps.appendedRow?.(uuid) === true
-    const foreignMeta = message.isMeta === true && !appended
     if (isPictureAttachmentRow(message.content)) return
+    const claimed = deps.appendedRow?.(uuid) === true
+    const foreignMeta = message.isMeta === true && !claimed
+    const dispatchId = deps.tagFor?.(uuid)
     if (door === "prompt") {
       // The prompt at the rows a turn never read is drawn nowhere: it quotes rows this view has
       // already drawn and would show a viewer each of those messages twice
@@ -473,16 +504,10 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       // review, round ten). Every other prompt row is drawn: a person's own, and the card an
       // idle session is handed, which is that card and reaches the conversation nowhere else.
       if (deps.runsUnreadPrompt?.(uuid) === true) return
-      if (foreignMeta && isCommandBookkeeping(message.content)) return
       // The command a pane is seeded with arrives by this door, written to the session's input
       // by the daemon's bridge before anything else happens in the pane: it names the pane, and
       // no person sent it.
       if (isPane && isPaneSeededRename(claudeRowText(message.content))) return
-      if (!foreignMeta) {
-        const content = message.content.map(partOf)
-        if (content.some(shows)) recordRow(subject, event, "user", content, timestamp)
-        return
-      }
     }
     if (door === "tool-result") {
       if (foreignMeta) return
@@ -524,39 +549,33 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         // this stream. Drawn, a `/cost` the person sent put `/cost` and `/usage` in front of
         // them as two messages of theirs, measured live on 2.1.310 (INFRA-1026).
         if (deps.runsCommandRow?.(uuid) === true) return
-        recordRow(subject, event, "user", [{ text: line, type: "text" }], timestamp)
+        recordRow(subject, event, "user", [{ text: line, type: "text" }], timestamp, dispatchId)
         return
       }
       if (isCommandBookkeeping(message.content)) return
     }
-    if (
-      !appended &&
-      (foreignMeta || door === "tool-message" || door === "delivery" || door === "notice")
-    ) {
+    // A claimed mid-turn append may be a person's message. The router matches the UUID to
+    // its stored Dispatch message before this mapper runs. An unmatched claimed row is a card.
+    const person =
+      origin.kind === "user" ||
+      origin.kind === "composer" ||
+      (origin.kind === "plugin" && origin.asUser === true) ||
+      (claimed && dispatchId !== undefined)
+    if (!person) {
       const source = contextOrigin(origin)
-      if (source !== undefined) {
-        // An unclaimed meta row is model input, not a visible message.
-        let content = ""
-        if (!foreignMeta) {
-          const { partChars } = AGENT_STREAM_LIMITS
-          for (const block of message.content) {
-            const text =
-              block.type === "text"
-                ? block["text"]
-                : block.type === "image"
-                  ? "[image]"
-                  : "[attachment]"
-            if (typeof text !== "string" || text === "") continue
-            if (content !== "") content += "\n"
-            content += capAgentStreamText(text, partChars - content.length)
-            if (content.length >= partChars) break
-          }
-          if (content === "") return
-        }
+      const contextDoor =
+        door === "note" || door === "tool-message" || door === "delivery" || door === "notice"
+      const card =
+        claimed ||
+        (door === "prompt" && origin.kind === "plugin" && origin.name === MOD_PLUGIN_NAME)
+      if (card || contextDoor || source !== undefined) {
+        if (!card && isCommandBookkeeping(message.content)) return
+        const content = eventText(message.content)
+        if (content === "") return
         const projected: AgentStreamEvent = {
-          ...(content !== "" && { content }),
+          content,
           id: uuid,
-          origin: source,
+          origin: card ? cardOrigin(message.content, door === "prompt") : (source ?? "Claude Code"),
           role: "event",
           timestamp,
         }
@@ -567,7 +586,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     }
     const content = message.content.map(partOf)
     if (!content.some(shows)) return
-    recordRow(subject, event, roleOf(message), content, timestamp)
+    recordRow(subject, event, roleOf(message), content, timestamp, dispatchId)
   }
 
   return {
