@@ -209,7 +209,7 @@ func (s *releaseRecord) ForgetPodReplacement(_ context.Context, _, issue, operat
 // records its name, and each release of the controller's claim records the claim and answers
 // releaseErr; with deleteErr set, each delete of either kind is refused with it, once an issue
 // pod's authorize and settle said yes. Each read of an issue pod's workspace is recorded (reads),
-// with the role it was asked of (readRoles), and refused with readErr where it is set, answered
+// with the claim it was asked of (readClaims), and refused with readErr where it is set, answered
 // with unpushed where that is set, and refused otherwise, and each read through a pod's launcher
 // is recorded (launcherReads) and answers launcherAnswers where they are set, the nth read of any
 // pod the nth answer and every read after the last the last answer, and a refusal otherwise, as a
@@ -235,7 +235,7 @@ type releasePods struct {
 	removed       []string
 	released      []claim.Token
 	reads         []runtime.UnpushedRead
-	readRoles     []claim.Role
+	readClaims    []claim.Token
 	launcherReads []string
 	storeLists    int
 	lists         int
@@ -314,10 +314,10 @@ func (p *releasePods) ProjectSandboxesFromAPI(context.Context) ([]runtime.Projec
 	return p.sandboxes, nil
 }
 
-func (p *releasePods) ReadUnpushed(_ context.Context, read runtime.UnpushedRead, role claim.Role) (runtime.UnpushedWork, error) {
+func (p *releasePods) ReadUnpushed(_ context.Context, read runtime.UnpushedRead, token claim.Token) (runtime.UnpushedWork, error) {
 	p.mu.Lock()
 	p.reads = append(p.reads, read)
-	p.readRoles = append(p.readRoles, role)
+	p.readClaims = append(p.readClaims, token)
 	p.mu.Unlock()
 	if p.readErr != nil {
 		return runtime.UnpushedWork{}, p.readErr

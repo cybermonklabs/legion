@@ -1683,12 +1683,11 @@ const legionConsumerLag = z.object({
  * a session of before the bound or that answered: its `token` (telling two agents of one role
  * apart), its `role`, and when it answered, or `bound` once the bound passed with no answer;
  * neither while it may still answer, and neither on a dry run, which names the claims a release
- * would ask. `token` is required, since no released build emits this entry's shape; the other
- * fields stay optional, as the pause's are. Its `role` is read by the role grammar
- * (`legionStepRole`), not `LEGION_ROLES`: the release asks every role its pods run, a role the
- * deployment defines among them, so the daemon declares the field no enumeration. */
+ * would ask. Every field is optional to the reader, as the pause's are. Its `role` is read by the
+ * role grammar (`legionStepRole`), not `LEGION_ROLES`: the release asks every role its pods run, a
+ * role the deployment defines among them, so the daemon declares the field no enumeration. */
 const legionReleasedAsk = z.object({
-  token: nonEmptyString,
+  token: nonEmptyString.optional(),
   role: stepRole.optional(),
   answeredAt: timestamp.optional(),
   bound: z.boolean().optional(),

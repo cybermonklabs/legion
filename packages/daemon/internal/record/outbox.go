@@ -1482,12 +1482,11 @@ type SuperviseRequest struct {
 	Tree string      `json:"tree"`
 	Role claim.Role  `json:"role"`
 	// Claim is the claim the request stands for where its producer names one that is not Role's
-	// own token: a row of a walk over every claim of an issue names each stored claim it reaches
-	// that is not its role's own (workflow's claimTargets, SuperviseClaimNamed). A row that names
-	// none stands for Role's own token (ClaimOf), so a row of a role's own claim carries no claim
-	// key, and with no plan that names a key no row carries one. The executor of this release
-	// reads Role alone, and acts on that role's own token. A release before this field refuses a
-	// row that carries it (DisallowUnknownFields).
+	// own token: a walk over every claim of an issue (workflow's claimTargets) and a boot start
+	// of a stopped keyed agent name each stored claim that is not its role's own
+	// (SuperviseClaimNamed). A row that names none stands for Role's own token (ClaimOf), so a row
+	// of a role's own claim carries no claim key. A release before this field refuses a row that
+	// carries it (DisallowUnknownFields).
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
@@ -1805,8 +1804,8 @@ func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
 // releaseStoppedStart, workflow.StartsWork); Store.EnqueueStart, for a start of another role that
 // it takes out; and admission's repair, for a held start whose phase alone the issue has left
 // (admit's finishFencedStarts).
-func ReleaseStoppedStart(tree string, role claim.Role, generation uint64) SuperviseRequest {
-	return SuperviseRequest{Op: "start", Tree: tree, Role: role, Generation: generation, RuleResume: true}
+func ReleaseStoppedStart(tree string, role claim.Role, named claim.Token, generation uint64) SuperviseRequest {
+	return SuperviseRequest{Op: "start", Tree: tree, Role: role, Claim: named, Generation: generation, RuleResume: true}
 }
 
 // SuperviseClaimNamed is the claim a supervise row of role on issue names for the claim token
@@ -1824,14 +1823,19 @@ func SuperviseClaimNamed(project, issue string, role claim.Role, token claim.Tok
 	return token, nil
 }
 
+// rowClaimOf is the claim an outbox row of issue stands for: named where set, else role's own token.
+func rowClaimOf(project, issue string, role claim.Role, named claim.Token) (claim.Token, error) {
+	if named != "" {
+		return named, nil
+	}
+	return claim.NewToken(project, issue, role)
+}
+
 // ClaimOf is the claim r, a supervise row of issue, stands for: the claim it names, else its
 // role's own token (claim.NewToken), which a row of a role's own claim names none of
 // (SuperviseClaimNamed). It is the one reading of a row's claim. project is the project's token.
 func (r SuperviseRequest) ClaimOf(project, issue string) (claim.Token, error) {
-	if r.Claim != "" {
-		return r.Claim, nil
-	}
-	return claim.NewToken(project, issue, r.Role)
+	return rowClaimOf(project, issue, r.Role, r.Claim)
 }
 
 // GateSeed records the design document version that starts a gate, and the step whose row it
@@ -2856,11 +2860,9 @@ type UpdateAsk struct {
 
 func (UpdateAsk) OutboxKind() OutboxKind { return OutboxKindUpdateAsk }
 
+// ClaimOf is the claim p, an update-ask row of issue, stands for: the claim it names, else its role's own token.
 func (p UpdateAsk) ClaimOf(project, issue string) (claim.Token, error) {
-	if p.Claim != "" {
-		return p.Claim, nil
-	}
-	return claim.NewToken(project, issue, p.Role)
+	return rowClaimOf(project, issue, p.Role, p.Claim)
 }
 
 // Message is what the runner publishes for issue: the text the sweep built, unchanged. Nothing is

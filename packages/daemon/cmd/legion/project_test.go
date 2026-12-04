@@ -788,3 +788,33 @@ func TestThePauseLinesShowAReasonAsTerminalText(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectReleaseNamesKeyedAgentsBesideTheirRole(t *testing.T) {
+	t.Parallel()
+	answered := time.Date(2026, 11, 15, 9, 4, 0, 0, time.UTC)
+	line := api.ReleasedSandbox{
+		Name:    "legion-legion-legion-209",
+		Kind:    "issue",
+		Issue:   "LEGION-209",
+		Outcome: api.ReleaseWaiting,
+		Asked: []api.ReleasedAsk{
+			{Token: "legion-legion-legion-209-implementer", Role: legionclaim.RoleImplementer, AnsweredAt: &answered},
+			{Token: "legion-legion-legion-209-implementer-1", Role: legionclaim.RoleImplementer, AnsweredAt: &answered},
+			{Token: "legion-legion-legion-209-implementer-2", Role: legionclaim.RoleImplementer, Bound: true},
+			{Token: "legion-legion-legion-209-worker-a", Role: legionclaim.RoleTester},
+		},
+	}
+	wantRelease := "sandbox legion-legion-legion-209 issue LEGION-209 waiting: asked " +
+		"implementer answered at 2026-11-15T09:04:00Z, " +
+		"implementer (implementer-1) answered at 2026-11-15T09:04:00Z, " +
+		"implementer (implementer-2) did not answer by the bound, " +
+		"tester (worker-a) has not answered yet"
+	if got := releasedSandboxLine(line, false); got != wantRelease {
+		t.Fatalf("releasedSandboxLine(release) = %q, want %q", got, wantRelease)
+	}
+	wantDry := "sandbox legion-legion-legion-209 issue LEGION-209 waiting: a release would ask " +
+		"implementer, implementer (implementer-1), implementer (implementer-2), tester (worker-a)"
+	if got := releasedSandboxLine(line, true); got != wantDry {
+		t.Fatalf("releasedSandboxLine(dryRun) = %q, want %q", got, wantDry)
+	}
+}

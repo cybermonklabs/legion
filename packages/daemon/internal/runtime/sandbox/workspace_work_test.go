@@ -149,7 +149,7 @@ func TestReadUnpushedRefusesTheReviewer(t *testing.T) {
 	g.conns.Register(workerToken, shared)
 	read := runtime.UnpushedRead{Issue: testTree, Sessions: []string{"ses_tester"}}
 
-	work, err := g.r.ReadUnpushed(g.ctx, read, claim.RoleReviewer)
+	work, err := g.r.ReadUnpushed(g.ctx, read, otherToken)
 	want := "read " + testTree + "'s workspace for unpushed work: the reviewer's shim reads its own clone of the issue, not the issue workspace"
 	if err == nil || err.Error() != want || work != (runtime.UnpushedWork{}) {
 		t.Fatalf("the read through the reviewer = %+v, %v; want the refusal %q", work, err, want)
@@ -158,11 +158,53 @@ func TestReadUnpushedRefusesTheReviewer(t *testing.T) {
 		t.Fatalf("the reviewer's shim, which reads only its own clone, was asked %+v", reads)
 	}
 
-	work, err = g.r.ReadUnpushed(g.ctx, read, claim.RoleTester)
+	work, err = g.r.ReadUnpushed(g.ctx, read, workerToken)
 	if err != nil || work.Commits != 1 || !work.WorkingCopyChanged {
 		t.Fatalf("control: the read through the tester = %+v, %v; want its shim's count of one commit", work, err)
 	}
 	if reads := shared.UnpushedReads(); len(reads) != 1 || reads[0].Issue != testTree {
 		t.Fatalf("control: the tester's shim was asked %+v, want one read of %s", reads, testTree)
+	}
+}
+
+// ReadUnpushed reads through the picked claim's own locator and connection, not the role's own
+// token: a keyed claim (`implementer-2`) answers the read while `implementer`'s own token holds no
+// claim, and a keyed claim whose role is the reviewer is still refused before any connection.
+func TestReadUnpushedReadsThroughAKeyedClaim(t *testing.T) {
+	t.Parallel()
+	secondReviewer := claim.Token("legion-legion-legion-208-reviewer-2")
+	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{
+		"implementer-2": claim.RoleImplementer,
+		"reviewer-2":    claim.RoleReviewer,
+	}))
+	keyed := g.spawn(testSpec(t, secondImplementer, claim.RoleImplementer, testTree))
+	reviewer := g.spawn(testSpec(t, secondReviewer, claim.RoleReviewer, testTree))
+	g.store.mu.Lock()
+	g.store.claims = []supervise.Claim{
+		{Token: secondImplementer, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleImplementer, Locator: &keyed},
+		{Token: secondReviewer, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleReviewer, Locator: &reviewer},
+	}
+	g.store.mu.Unlock()
+	shared, clone := fake.NewConn(), fake.NewConn()
+	shared.SetUnpushedWork(runtime.UnpushedWork{Commits: 2, WorkingCopyChanged: true})
+	g.conns.Register(secondImplementer, shared)
+	g.conns.Register(secondReviewer, clone)
+	read := runtime.UnpushedRead{Issue: testTree, Sessions: []string{"ses_impl_2"}}
+
+	work, err := g.r.ReadUnpushed(g.ctx, read, secondImplementer)
+	if err != nil || work.Commits != 2 || !work.WorkingCopyChanged {
+		t.Fatalf("the read through keyed claim %s = %+v, %v; want 2 commits and a changed working copy", secondImplementer, work, err)
+	}
+	if reads := shared.UnpushedReads(); len(reads) != 1 || reads[0].Issue != testTree {
+		t.Fatalf("the keyed claim's shim was asked %+v, want one read of %s", reads, testTree)
+	}
+
+	work, err = g.r.ReadUnpushed(g.ctx, read, secondReviewer)
+	want := "read " + testTree + "'s workspace for unpushed work: the reviewer's shim reads its own clone of the issue, not the issue workspace"
+	if err == nil || err.Error() != want || work != (runtime.UnpushedWork{}) {
+		t.Fatalf("the read through keyed reviewer %s = %+v, %v; want the refusal %q", secondReviewer, work, err, want)
+	}
+	if reads := clone.UnpushedReads(); len(reads) != 0 {
+		t.Fatalf("the keyed reviewer's shim was asked %+v, want nothing", reads)
 	}
 }

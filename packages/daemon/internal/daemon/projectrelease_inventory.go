@@ -1,13 +1,13 @@
 package daemon
 
 import (
-	"slices"
-	"strings"
-
+	"fmt"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"slices"
+	"strings"
 )
 
 func (r *projectReleaser) inventory(run *releaseRun, sandboxes []runtime.ProjectSandbox) ([]*releasePod, []int) {
@@ -65,19 +65,20 @@ func classifyReleasePod(claims []supervise.ClaimView) (podClass, string) {
 
 // heldBy says which of claims a suspension that holds is over (Claim.RuleHolds: suspended by an
 // operator or by the project's controller, or such a suspension held for its turn), and whose it
-// is: "an operator suspended its <roles>", "the controller suspended its <roles>", or both, "" when
-// none. The controller's holds against every rule as the operator's does (supervise's
-// SuspendSource.Holds), so the release leaves such a pod as it leaves one an operator holds, and
-// holds its claims for an operator (hold).
+// is: "an operator suspended its <claims>", "the controller suspended its <claims>", or both, ""
+// when none. A claim whose agent name differs from its role is named "role (agent)" so two agents
+// of one role are distinct. The controller's holds against every rule as the operator's does
+// (supervise's SuspendSource.Holds), so the release leaves such a pod as it leaves one an operator
+// holds, and holds its claims for an operator (hold).
 func heldBy(claims []supervise.ClaimView) string {
 	var byOperator, byController []string
 	for _, c := range claims {
 		switch {
 		case !c.RuleHolds():
 		case c.Holder() == supervise.SuspendedByController:
-			byController = append(byController, string(c.Role))
+			byController = append(byController, heldClaimName(c))
 		default:
-			byOperator = append(byOperator, string(c.Role))
+			byOperator = append(byOperator, heldClaimName(c))
 		}
 	}
 	var why []string
@@ -88,6 +89,13 @@ func heldBy(claims []supervise.ClaimView) string {
 		why = append(why, "the controller suspended its "+strings.Join(byController, ", "))
 	}
 	return strings.Join(why, ", and ")
+}
+
+func heldClaimName(c supervise.ClaimView) string {
+	if _, agent, ok := c.Token.Cut(); ok && string(agent) != string(c.Role) {
+		return fmt.Sprintf("%s (%s)", c.Role, agent)
+	}
+	return string(c.Role)
 }
 
 // runningClaims is every claim of claims whose role process runs and has said it is ready, the

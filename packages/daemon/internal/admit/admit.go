@@ -4958,7 +4958,11 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		if err := finishOwed(owed); err != nil {
 			return finished, err
 		}
-		if err := a.enqueue(ctx, tx, owed.Issue, record.ReleaseStoppedStart(byKey[owed.Issue].Tree, owed.Role, owed.Generation), a.now()); err != nil {
+		named, err := record.SuperviseClaimNamed(project, owed.Issue, owed.Role, movedRow.token)
+		if err != nil {
+			return finished, err
+		}
+		if err := a.enqueue(ctx, tx, owed.Issue, record.ReleaseStoppedStart(byKey[owed.Issue].Tree, owed.Role, named, owed.Generation), a.now()); err != nil {
 			return finished, err
 		}
 		store.OnCommit(ctx, func() {

@@ -4691,9 +4691,9 @@ test("a project release's asked role and stopped claim take any role of the step
 });
 
 // Each asked entry on a project release's pod line carries its claim token (`token`), so two
-// agents of one role on one issue are distinct; an entry without a token or with an empty token is
-// refused.
-test("a project release's asked entry requires a non-empty claim token", () => {
+// agents of one role on one issue are distinct. Every field is optional to the reader, while an
+// empty token is refused.
+test("a project release's asked entry takes an optional non-empty claim token", () => {
   const release = (asked: unknown[]) => ({
     result: {
       sandboxes: [
@@ -4713,12 +4713,13 @@ test("a project release's asked entry requires a non-empty claim token", () => {
       release([
         { token: "legion-legion-legion-214-implementer-1", role: "implementer" }, // fixture-secret: claim token, not a credential; no client holds it
         { token: "legion-legion-legion-214-implementer-2", role: "implementer", bound: true }, // fixture-secret: claim token, not a credential; no client holds it
+        { role: "implementer" },
       ])
     ).success
   ).toBeTrue();
-  for (const bad of [{ role: "implementer" }, { token: "", role: "implementer" }]) {
-    expect(LegionProjectReleaseResponse.safeParse(release([bad])).success).toBeFalse();
-  }
+  expect(
+    LegionProjectReleaseResponse.safeParse(release([{ token: "", role: "implementer" }])).success
+  ).toBeFalse();
 });
 
 // A replay or a discard names one record by its id, or a consumer through a stream sequence, and

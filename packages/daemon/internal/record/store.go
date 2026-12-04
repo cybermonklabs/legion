@@ -4886,13 +4886,14 @@ const pendingPhaseStart = `issue = $1 and kind = 'supervise'
 // (pods.StartWaitsForPodSQL tests the column), so it reads as waiting nowhere until a try of it
 // waits.
 //
-// A row taken out of another role than row's, of row's generation, whose role holds a claim
-// stored suspended by the project release (claims.state `suspended`, claims.suspended_by
-// `project_release`), leaves that role, in the same statement, the start of a claim the project
-// release stopped (ReleaseStoppedStart) with the taken row's tree, role and generation, due at
-// once. A row of row's own role leaves none, since row starts that claim itself, and neither
-// does a row of an earlier generation, which the outbox's generation fence would finish without
-// acting.
+// A row taken out of another claim than row's (by role and named claim), of row's generation,
+// whose claim holds a record stored suspended by the project release (claims.state `suspended`,
+// claims.suspended_by `project_release`, matched by claims.token when the taken row names a claim
+// and by claims.role otherwise), leaves that claim, in the same statement, the start of a claim
+// the project release stopped (ReleaseStoppedStart) with the taken row's tree, role, named claim
+// (omitted when absent) and generation, due at once. A row of row's own claim leaves none, since
+// row starts that claim itself, and neither does a row of an earlier generation, which the
+// outbox's generation fence would finish without acting.
 //
 // A partial unique index on the pending start would be the other way to keep one row, and is not
 // available: Enqueue allows one `on conflict` target per statement and already spends it on
@@ -4915,12 +4916,18 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			returning attempts, next_at, last_error, created_at, payload),
 		stopped as (
 			insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
-			select 'supervise', $1, jsonb_build_object('op', 'start', 'tree', owed.payload->'tree', 'role', owed.payload->'role',
-					'generation', owed.payload->'generation', 'ruleResume', true), 0, $3, '', '', null
+			select 'supervise', $1,
+					jsonb_build_object('op', 'start', 'tree', owed.payload->'tree', 'role', owed.payload->'role',
+						'generation', owed.payload->'generation', 'ruleResume', true)
+						|| case when owed.payload ? 'claim' then jsonb_build_object('claim', owed.payload->'claim') else '{}'::jsonb end,
+					0, $3, '', '', null
 			from owed
-			where owed.payload->>'role' <> ($2::jsonb)->>'role'
+			where (owed.payload->>'role', coalesce(owed.payload->>'claim', ''))
+					is distinct from (($2::jsonb)->>'role', coalesce(($2::jsonb)->>'claim', ''))
 				and owed.payload->'generation' = ($2::jsonb)->'generation'
-				and exists (select 1 from claims where claims.issue = $1 and claims.role = owed.payload->>'role'
+				and exists (select 1 from claims where claims.issue = $1
+					and case when owed.payload ? 'claim' then claims.token = owed.payload->>'claim'
+						else claims.role = owed.payload->>'role' end
 					and claims.state = $6 and claims.suspended_by = $7))
 		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
 		select 'supervise', $1, $2, coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
@@ -5498,11 +5505,11 @@ func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, no
 	held := []PauseHeldRow{}
 	for rows.Next() {
 		var row PauseHeldRow
-		var role string
-		if row.OutboxRow, err = scanOutbox(rows, &role); err != nil {
+		var role, named string
+		if row.OutboxRow, err = scanOutbox(rows, &role, &named); err != nil {
 			return nil, fmt.Errorf("list the rows %s's pause holds: %w", project, err)
 		}
-		row.Claim = pauseHeldClaim(token, row.OutboxRow, role)
+		row.Claim = pauseHeldClaim(token, row.OutboxRow, role, named)
 		row.WaitedSeconds = max(0, int64(now.Sub(row.NextAt).Seconds()))
 		held = append(held, row)
 	}
@@ -5521,23 +5528,28 @@ var pauseHeld = `split_part(outbox.issue, '-', 1) = $2 and ` + outboxUnleasedDue
 // writes the pause $3 on each row it answers; both are built once from the rows a pause holds
 // (pauseHeld).
 var (
-	pauseHeldRowsSQL = `select ` + outboxColumns + `, coalesce(outbox.payload->>'role', '') from outbox
+	pauseHeldRowsSQL = `select ` + outboxColumns + `, coalesce(outbox.payload->>'role', ''), coalesce(outbox.payload->>'claim', '') from outbox
 		where ` + pauseHeld + `
 		order by next_at, id`
 	markPauseHeldRowsSQL = `with held as (update outbox set held_by_pause = $3 where ` + pauseHeld + `
-			returning ` + outboxColumns + `, coalesce(outbox.payload->>'role', '') as role)
+			returning ` + outboxColumns + `, coalesce(outbox.payload->>'role', '') as role, coalesce(outbox.payload->>'claim', '') as claim)
 		select * from held order by next_at, id`
 )
 
 // pauseHeldClaim is the claim a held row is for, where the row names one, and "" where it names
-// none (PauseHeldRow). project is the project token and role the payload's `role`. A start, a
-// phase-ended message, a hook's words, an update ask and a merge forward's message name the role of
-// the row's own issue, as the executors read it (the daemon's roleToken); the merge-queue message
-// goes to the issue's merger, whose token its executor builds (the daemon's mergeQueueRemoval); a
-// role message names the claim's token itself (record.RoleMessage.Role).
-func pauseHeldClaim(project string, row OutboxRow, role string) claim.Token {
+// none (PauseHeldRow). project is the project token, role the payload's `role` and named the
+// payload's `claim`. A start and an update ask name their claim when set (ClaimOf), else the role
+// of the row's own issue, as a phase-ended message, a hook's words and a merge forward's message
+// do (the daemon's roleToken); the merge-queue message goes to the issue's merger, whose token its
+// executor builds (the daemon's mergeQueueRemoval); a role message names the claim's token itself
+// (record.RoleMessage.Role).
+func pauseHeldClaim(project string, row OutboxRow, role, named string) claim.Token {
 	switch row.Kind {
-	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward:
+	case OutboxKindSupervise, OutboxKindUpdateAsk:
+		if named != "" {
+			return claim.Token(named)
+		}
+	case OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindMergeForward:
 	case OutboxKindMergeQueueRemoval:
 		role = string(claim.RoleMerger)
 	case OutboxKindRoleMessage:

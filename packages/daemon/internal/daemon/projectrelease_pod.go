@@ -59,7 +59,7 @@ func (r *projectReleaser) readPod(ctx context.Context, issue string) releaseRead
 	return r.launcherRead(ctx, issue)
 }
 
-// read reads issue's workspace through one running role's shim, the first by token that is not
+// read reads issue's workspace through one running claim's shim, the first by token that is not
 // the reviewer's, with what the shim tells the issue's own commits by (unpushedRead). The
 // reviewer's shim reads its own clone of the issue, not the issue workspace
 // (internal/runtime/sandbox's WorkspaceWork), so a pod where only the reviewer runs is unread
@@ -75,14 +75,14 @@ func (r *projectReleaser) read(ctx context.Context, issue string) releaseRead {
 	if i < 0 {
 		return releaseRead{}
 	}
-	role := running[i].Role
+	picked := running[i]
 	request, err := r.unpushedRead(ctx, issue)
 	var work runtime.UnpushedWork
 	if err == nil {
-		work, err = r.pods.ReadUnpushed(ctx, request, role)
+		work, err = r.pods.ReadUnpushed(ctx, request, picked.Token)
 	}
 	if err != nil {
-		return releaseRead{read: true, refusal: r.keepWhole(err.Error(), "issue", issue, "role", role)}
+		return releaseRead{read: true, refusal: r.keepWhole(err.Error(), "issue", issue, "claim", picked.Token, "role", picked.Role)}
 	}
 	return releaseRead{read: true, work: work}
 }
@@ -126,7 +126,7 @@ func (r *projectReleaser) unpushedRead(ctx context.Context, issue string) (runti
 	}
 	claims, err := r.store.IssueClaims(ctx, r.project, issue)
 	if err != nil {
-		return runtime.UnpushedRead{}, fmt.Errorf("read the claims of %s, for the read of its workspace: %w", issue, err)
+		return runtime.UnpushedRead{}, fmt.Errorf("for the read of %s's workspace: %w", issue, err)
 	}
 	var sessions []string
 	for _, c := range claims {

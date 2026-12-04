@@ -487,17 +487,17 @@ func releasedSandboxLine(line api.ReleasedSandbox, dryRun bool) string {
 	}
 	if len(line.Asked) > 0 {
 		asked := make([]string, len(line.Asked))
-		for i, role := range line.Asked {
-			who := string(role.Role)
-			if _, agent, ok := role.Token.Cut(); ok && string(agent) != string(role.Role) {
-				who = fmt.Sprintf("%s (%s)", role.Role, agent)
+		for i, ask := range line.Asked {
+			who := string(ask.Role)
+			if _, agent, ok := ask.Token.Cut(); ok && string(agent) != string(ask.Role) {
+				who = fmt.Sprintf("%s (%s)", ask.Role, agent)
 			}
 			switch {
 			case dryRun:
 				asked[i] = who
-			case role.AnsweredAt != nil:
-				asked[i] = who + " answered at " + role.AnsweredAt.UTC().Format(time.RFC3339)
-			case role.Bound:
+			case ask.AnsweredAt != nil:
+				asked[i] = who + " answered at " + ask.AnsweredAt.UTC().Format(time.RFC3339)
+			case ask.Bound:
 				asked[i] = who + " did not answer by the bound"
 			default:
 				asked[i] = who + " has not answered yet"

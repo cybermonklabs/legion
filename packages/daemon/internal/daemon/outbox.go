@@ -3641,7 +3641,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if payload.Tree != issue.Tree {
 		return fmt.Errorf("supervise row %d tree %s does not match issue %s tree %s", row.ID, payload.Tree, issue.Key, issue.Tree)
 	}
-	token, err := claim.NewToken(r.project, row.Issue, payload.Role)
+	token, err := payload.ClaimOf(r.project, row.Issue)
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
@@ -5786,7 +5786,7 @@ func (r *outbox) designGateClosed(ctx context.Context, issue record.Issue) (bool
 func (r *outbox) releaseStoppedStart(row record.OutboxRow, payload record.SuperviseRequest, serves string, fields ...any) (record.SuperviseRequest, bool) {
 	stopped := false
 	if workflow.StartsWork(payload) {
-		token, err := claim.NewToken(r.project, row.Issue, payload.Role)
+		token, err := payload.ClaimOf(r.project, row.Issue)
 		if err == nil {
 			machine, found := r.supervisor.Machine(token)
 			stopped = found && machine.Claim().ProjectReleased()
@@ -5797,7 +5797,7 @@ func (r *outbox) releaseStoppedStart(row record.OutboxRow, payload record.Superv
 		return payload, false
 	}
 	r.log.Info("outbox start "+serves+"; it starts the claim the project release stopped with no task", fields...)
-	return record.ReleaseStoppedStart(payload.Tree, payload.Role, payload.Generation), true
+	return record.ReleaseStoppedStart(payload.Tree, payload.Role, payload.Claim, payload.Generation), true
 }
 
 // startNewsOf is what a start carries of news of the approved design, or that the start finishes
@@ -6264,7 +6264,7 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 // start of a role that is not the retro's agent leave the row nothing to start, and it finishes
 // without acting, logged with why, as a check start whose look is gone does (checkLookHolds).
 func (r *outbox) retroHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (bool, error) {
-	agent, err := claim.NewToken(r.project, row.Issue, payload.Role)
+	agent, err := payload.ClaimOf(r.project, row.Issue)
 	if err != nil {
 		return false, fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}

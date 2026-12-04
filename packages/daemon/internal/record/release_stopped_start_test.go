@@ -82,7 +82,7 @@ func TestEnqueueStartLeavesTheReleaseStoppedRoleOfTheRowItTakesOutAStart(t *test
 					}
 					return
 				}
-				want := ReleaseStoppedStart(tc.key, tc.role, 3)
+				want := ReleaseStoppedStart(tc.key, tc.role, "", 3)
 				if len(others) != 1 || !reflect.DeepEqual(others[0].request, want) {
 					t.Fatalf("the starts of %s beside the implementer's = %+v, want the one start %+v, resumed by rule and naming no phase, task, entry or slot mark: %s",
 						tc.key, others, want, tc.why)
@@ -141,10 +141,136 @@ func putSuspendedClaim(t *testing.T, tx pgx.Tx, key string, role claim.Role, by 
 	must(t, err)
 	token, err := claim.NewToken(project, key, role)
 	must(t, err)
+	putSuspendedClaimToken(t, tx, key, token, role, by)
+}
+
+func putSuspendedClaimToken(t *testing.T, tx pgx.Tx, key string, token claim.Token, role claim.Role, by supervise.SuspendSource) {
+	t.Helper()
+	project, err := claim.ProjectToken("legion")
+	must(t, err)
 	if _, err := tx.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
 		values ($1, $2, $3, $3, $4, 1, 'ses', '/sessions/ses.jsonl', $5, 0, 0, 0, 0, $6)`,
 		string(token), project, key, string(role), string(supervise.StateSuspended), string(by)); err != nil {
-		t.Fatalf("record the %s's claim on %s suspended by %s: %v", role, key, by, err)
+		t.Fatalf("record the claim %s (%s) on %s suspended by %s: %v", token, role, key, by, err)
+	}
+}
+
+// EnqueueStart's release-stopped replacement compares both role and named claim, checks the named
+// claim's own stored token when set, and preserves `claim` only when the replaced row named one.
+func TestEnqueueStartLeavesTheReleaseStoppedKeyedClaimOfTheRowItTakesOutAStart(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	agent := func(key string, name claim.Agent) claim.Token {
+		t.Helper()
+		tok, err := claim.AgentToken("legion", key, name)
+		must(t, err)
+		return tok
+	}
+
+	for _, tc := range []struct {
+		name       string
+		key        string
+		storedTok  claim.Token
+		storedRole claim.Role
+		owedRole   claim.Role
+		owedClaim  claim.Token
+		laterRole  claim.Role
+		laterClaim claim.Token
+		wantStart  bool
+	}{
+		{
+			name:       "same-role keyed claim replaced by another keyed claim of that role",
+			key:        "LEGION-311",
+			storedTok:  agent("LEGION-311", "implementer-2"),
+			storedRole: claim.RoleImplementer,
+			owedRole:   claim.RoleImplementer,
+			owedClaim:  agent("LEGION-311", "implementer-2"),
+			laterRole:  claim.RoleImplementer,
+			laterClaim: agent("LEGION-311", "implementer-1"),
+			wantStart:  true,
+		},
+		{
+			name:       "keyed claim working another role's step replaced by its stored role",
+			key:        "LEGION-312",
+			storedTok:  agent("LEGION-312", "worker-a"),
+			storedRole: claim.RoleImplementer,
+			owedRole:   claim.RoleTester,
+			owedClaim:  agent("LEGION-312", "worker-a"),
+			laterRole:  claim.RoleImplementer,
+			wantStart:  true,
+		},
+		{
+			name:       "keyed claim replaced by a later start of the same keyed claim leaves none",
+			key:        "LEGION-313",
+			storedTok:  agent("LEGION-313", "implementer-2"),
+			storedRole: claim.RoleImplementer,
+			owedRole:   claim.RoleImplementer,
+			owedClaim:  agent("LEGION-313", "implementer-2"),
+			laterRole:  claim.RoleImplementer,
+			laterClaim: agent("LEGION-313", "implementer-2"),
+			wantStart:  false,
+		},
+		{
+			name:       "keyed claim not stopped does not match the role's own stopped claim",
+			key:        "LEGION-314",
+			storedTok:  agent("LEGION-314", "implementer"),
+			storedRole: claim.RoleImplementer,
+			owedRole:   claim.RoleImplementer,
+			owedClaim:  agent("LEGION-314", "implementer-2"),
+			laterRole:  claim.RoleTester,
+			wantStart:  false,
+		},
+		{
+			name:       "unkeyed row behaves as before and writes no claim key",
+			key:        "LEGION-315",
+			storedTok:  agent("LEGION-315", "tester"),
+			storedRole: claim.RoleTester,
+			owedRole:   claim.RoleTester,
+			laterRole:  claim.RoleImplementer,
+			wantStart:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			later := SuperviseRequest{Op: "start", Tree: tc.key, Role: tc.laterRole, Claim: tc.laterClaim,
+				Generation: 3, Phase: phase.Implementing, Task: "Carry on.", Entry: 2, NeedsSlot: true}
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutIssue(ctx, tx, issueFixture(tc.key)))
+				putSuspendedClaimToken(t, tx, tc.key, tc.storedTok, tc.storedRole, supervise.SuspendedByProjectRelease)
+				held, err := NewOutboxRow(tc.key, SuperviseRequest{Op: "start", Tree: tc.key, Role: tc.owedRole,
+					Claim: tc.owedClaim, Generation: 3, Phase: phase.Testing, Task: "Carry the phase on.", Entry: 1, NeedsSlot: true}, at)
+				must(t, err)
+				must(t, records.Enqueue(ctx, tx, held))
+				row, err := NewOutboxRow(tc.key, later, at)
+				must(t, err)
+				must(t, records.EnqueueStart(ctx, tx, row))
+
+				var others []startRow
+				for _, start := range startRows(t, tx, tc.key) {
+					if !reflect.DeepEqual(start.request, later) {
+						others = append(others, start)
+					}
+				}
+				if !tc.wantStart {
+					if len(others) != 0 {
+						t.Fatalf("the starts of %s beside the replacement = %+v, want none", tc.key, others)
+					}
+					return
+				}
+				want := ReleaseStoppedStart(tc.key, tc.owedRole, tc.owedClaim, 3)
+				if len(others) != 1 || !reflect.DeepEqual(others[0].request, want) {
+					t.Fatalf("the starts of %s beside the replacement = %+v, want %+v", tc.key, others, want)
+				}
+				var hasClaimKey bool
+				if err := tx.QueryRow(ctx, `select payload ? 'claim' from outbox where id = $1`, others[0].id).Scan(&hasClaimKey); err != nil {
+					t.Fatalf("check claim key on row %d: %v", others[0].id, err)
+				}
+				if wantKey := tc.owedClaim != ""; hasClaimKey != wantKey {
+					t.Fatalf("row %d payload has 'claim' key = %t, want %t", others[0].id, hasClaimKey, wantKey)
+				}
+			})
+		})
 	}
 }

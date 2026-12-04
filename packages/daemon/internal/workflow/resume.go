@@ -271,18 +271,18 @@ func (e *Engine) startReleaseStopped(ctx context.Context, tx pgx.Tx, owners phas
 		// Only a claim of an issue in the workflow has an answer that starts nothing: one of an
 		// issue taken out is a candidate only where its answer starts it.
 		if !stopped.out.Starts() {
-			if err := e.startStoppedClaim(ctx, tx, stopped, run); err != nil {
+			if err := e.startStoppedClaim(ctx, tx, project, stopped, run); err != nil {
 				return err
 			}
 			continue
 		}
 		if stopped.out.Look != nil {
-			if err := e.startStoppedLook(ctx, tx, stopped, run); err != nil {
+			if err := e.startStoppedLook(ctx, tx, project, stopped, run); err != nil {
 				return err
 			}
 		}
 		if stopped.out.RetroRun != 0 {
-			if err := e.startStoppedRetro(ctx, tx, stopped, run); err != nil {
+			if err := e.startStoppedRetro(ctx, tx, project, stopped, run); err != nil {
 				return err
 			}
 		}
@@ -351,7 +351,7 @@ func OutOfWorkflowStartOf(ctx context.Context, records record.Store, tx pgx.Tx, 
 // (startReleaseStopped): one the outbox's fence lets run (record.LookHolds), such as the boot's
 // new task of a look RepairOpenChecks gave an id. A queued start of the look that gives no look id
 // or another one finishes at that fence unrun, so it starts nothing and does not count.
-func (e *Engine) startStoppedLook(ctx context.Context, tx pgx.Tx, stopped releaseStopped, run record.RoleRun) error {
+func (e *Engine) startStoppedLook(ctx context.Context, tx pgx.Tx, project string, stopped releaseStopped, run record.RoleRun) error {
 	issue, check := stopped.issue, *stopped.out.Look
 	for _, queued := range run.Queued {
 		look := supervise.CheckLook{Look: queued.Request.CheckLook, OpenedAt: queued.Request.CheckOpenedAt}
@@ -359,7 +359,11 @@ func (e *Engine) startStoppedLook(ctx context.Context, tx pgx.Tx, stopped releas
 			return nil
 		}
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role,
+	named, err := record.SuperviseClaimNamed(project, issue.Key, check.Role, stopped.held.Token)
+	if err != nil {
+		return err
+	}
+	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role, Claim: named,
 		Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, LookID: check.CurrentLookID(),
 		RuleResume: true}); err != nil {
 		return err
@@ -373,14 +377,18 @@ func (e *Engine) startStoppedLook(ctx context.Context, tx pgx.Tx, stopped releas
 // release stopped, that retro's start again, unless a start of that retro is already queued
 // (startReleaseStopped): the start openRetroAfterClose writes, naming the retro's run and no
 // phase, with no task, since the claim kept the retro's task, and the ruleResume mark.
-func (e *Engine) startStoppedRetro(ctx context.Context, tx pgx.Tx, stopped releaseStopped, run record.RoleRun) error {
+func (e *Engine) startStoppedRetro(ctx context.Context, tx pgx.Tx, project string, stopped releaseStopped, run record.RoleRun) error {
 	issue, role, retro := stopped.issue, stopped.held.Role, stopped.out.RetroRun
 	for _, queued := range run.Queued {
 		if queued.Request.Op == "start" && queued.Request.RetroRun == retro {
 			return nil
 		}
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role,
+	named, err := record.SuperviseClaimNamed(project, issue.Key, role, stopped.held.Token)
+	if err != nil {
+		return err
+	}
+	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: named,
 		Generation: issue.Generation, RetroRun: retro, RuleResume: true}); err != nil {
 		return err
 	}
@@ -414,7 +422,7 @@ func (e *Engine) startStoppedRetroWake(ctx context.Context, tx pgx.Tx, stopped r
 // claim that works an open step of the issue (OpenRoleSteps, workersOf) carries the entry it is
 // behind, or else that step's phase's resume task; every other claim starts as a member with no
 // phase and no task.
-func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, stopped releaseStopped, run record.RoleRun) error {
+func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, project string, stopped releaseStopped, run record.RoleRun) error {
 	issue, root, role := stopped.issue, stopped.root, stopped.held.Role
 	var owned *record.RunningStep
 	var workers stepWorkers
@@ -459,8 +467,12 @@ func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, stopped relea
 		if err != nil {
 			return err
 		}
+		named, err := record.SuperviseClaimNamed(workers.project, issue.Key, stepRole, stopped.held.Token)
+		if err != nil {
+			return err
+		}
 		if OwedEntry(stepRun, root, row.Entry) {
-			if err := e.sendOwedEntry(ctx, tx, stepIssue, stepRole, row, &workers, startMarks{ruleResume: true}); err != nil {
+			if err := e.sendOwedEntry(ctx, tx, stepIssue, stepRole, row, &workers, startMarks{ruleResume: true, claim: named}); err != nil {
 				return err
 			}
 			e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped behind the entry its phases row names on that entry's work",
@@ -473,7 +485,7 @@ func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, stopped relea
 		if err != nil {
 			return err
 		}
-		request := record.ReleaseStoppedStart(issue.Tree, stepRole, issue.Generation)
+		request := record.ReleaseStoppedStart(issue.Tree, stepRole, named, issue.Generation)
 		request.Phase, request.Task, request.ResumeTask = stepIssue.Phase, resume, true
 		if err := e.enqueue(ctx, tx, issue.Key, request); err != nil {
 			return err
@@ -485,7 +497,11 @@ func (e *Engine) startStoppedClaim(ctx context.Context, tx pgx.Tx, stopped relea
 	if !StartFor(run, root, issue.Generation, "") || !StartFor(run, root, issue.Generation, issue.Phase) {
 		return nil
 	}
-	request := record.ReleaseStoppedStart(issue.Tree, role, issue.Generation)
+	named, err := record.SuperviseClaimNamed(project, issue.Key, role, stopped.held.Token)
+	if err != nil {
+		return err
+	}
+	request := record.ReleaseStoppedStart(issue.Tree, role, named, issue.Generation)
 	if err := e.enqueue(ctx, tx, issue.Key, request); err != nil {
 		return err
 	}
@@ -644,14 +660,22 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 // marks a movement of the issue. sendOwedEntry sets the mark itself on the start it writes, and
 // the resume task's start sets it here.
 func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspendedOwner, row record.PhaseRow) (behind bool, err error) {
+	project, err := claim.ProjectToken(e.cfg.Project)
+	if err != nil {
+		return false, err
+	}
+	named, err := record.SuperviseClaimNamed(project, owner.issue.Key, owner.role, owner.token)
+	if err != nil {
+		return false, err
+	}
 	if OwedEntry(owner.run, owner.root, row.Entry) {
-		return true, e.sendOwedEntry(ctx, tx, owner.issue, owner.role, row, nil, startMarks{ruleResume: true})
+		return true, e.sendOwedEntry(ctx, tx, owner.issue, owner.role, row, nil, startMarks{ruleResume: true, claim: named})
 	}
 	resume, err := e.ResumeTask(ctx, tx, owner.issue)
 	if err != nil {
 		return false, err
 	}
-	return false, e.started(ctx, tx, owner.issue, owner.role, resume, 0, startMarks{resumeTask: true, ruleResume: true, reasserts: true})
+	return false, e.started(ctx, tx, owner.issue, owner.role, resume, 0, startMarks{resumeTask: true, ruleResume: true, reasserts: true, claim: named})
 }
 
 // sweepMerged closes every issue of the project that awaits a merge GitHub already reported

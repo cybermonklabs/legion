@@ -899,3 +899,73 @@ func TestARowTheProjectReleaseHoldsSpendsNoAttempt(t *testing.T) {
 			reads, present, row, mergeStateLadderReads)
 	}
 }
+
+// The supervise start executor resolves the target claim through payload.ClaimOf: a boot start
+// naming a keyed claim resumes that claim (both directly and through releaseStoppedStart when its
+// phase has moved) without creating or touching the role's own claim, while a start naming no
+// claim acts on the role's own token.
+func TestSuperviseStartKeyedClaimStartsItsOwnClaim(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	keyed, err := claim.AgentToken("legion", issue, claim.Agent("worker-a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := mustClaimToken(t, issue, claim.RoleTester)
+
+	for _, tc := range []struct {
+		name  string
+		start record.SuperviseRequest
+	}{
+		{
+			name:  "direct release-stopped start of a keyed claim",
+			start: record.ReleaseStoppedStart(issue, claim.RoleTester, keyed, 1),
+		},
+		{
+			name: "fenced start of a phase the issue left rewrites to a start of the keyed claim",
+			start: record.SuperviseRequest{
+				Op: "start", Tree: issue, Role: claim.RoleTester, Claim: keyed, Generation: 1,
+				Phase: phase.Testing, Task: "carry testing on", ResumeTask: true, RuleResume: true,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stored := supervise.Claim{
+				Token: keyed, Project: "legion", Tree: issue, Issue: issue,
+				Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1,
+				State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByProjectRelease,
+				Session: "ses-worker-a", SessionFile: "/tmp/worker-a.jsonl",
+			}
+			rig := newReleaseDeliveryRig(t, stored)
+			machine := rig.supervise(t, stored)
+			rig.sup.deps.Conns.(*fake.Conns).Register(keyed, fake.NewConn())
+			rig.enqueue(t, tc.start)
+			rig.run(t)
+
+			if left := outboxRows(t, rig.pool); left != 0 {
+				t.Fatalf("outbox rows left = %d, want the start finished", left)
+			}
+			if held := machine.Claim(); held.State != supervise.StateLaunching {
+				t.Fatalf("keyed claim %s is %s by %q, want launching", keyed, held.State, held.SuspendedBy)
+			}
+			if _, createdOwn := rig.sup.Machine(own); createdOwn {
+				t.Fatalf("supervise start created or touched the role's own claim %s instead of keyed %s", own, keyed)
+			}
+		})
+	}
+
+	t.Run("a start naming no claim acts on the role's own token", func(t *testing.T) {
+		t.Parallel()
+		stored := stoppedByRelease(t, claim.RoleTester)
+		rig := newReleaseDeliveryRig(t, stored)
+		machine := rig.supervise(t, stored)
+		rig.sup.deps.Conns.(*fake.Conns).Register(own, fake.NewConn())
+		rig.enqueue(t, record.ReleaseStoppedStart(issue, claim.RoleTester, "", 1))
+		rig.run(t)
+
+		if held := machine.Claim(); held.State != supervise.StateLaunching {
+			t.Fatalf("role's own claim %s is %s by %q, want launching", own, held.State, held.SuspendedBy)
+		}
+	})
+}

@@ -1324,23 +1324,34 @@ func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id 
 	return nil
 }
 
-// ReadUnpushed has role's shim read whether the issue workspace every role of read.Issue shares
+// ReadUnpushed has token's shim read whether the issue workspace every role of read.Issue shares
 // holds the issue's unpushed work, over that claim's connection, for a project release about to
-// delete the pod and its disk. It makes WorkspaceWork's checks (runningRoleConn): its shim reads
-// the workspace it already works in, so a claim with no locator, one whose pod is not the recorded
-// one, and one with no connection are each a refusal rather than a workspace with nothing
-// unpushed. The budget is runtime.UnpushedReadTimeout.
+// delete the pod and its disk. It makes WorkspaceWork's checks on that claim's locator
+// (runningProcessConn): its shim reads the workspace it already works in, so a claim with no
+// locator, one whose pod is not the recorded one, and one with no connection are each a refusal
+// rather than a workspace with nothing unpushed. The budget is runtime.UnpushedReadTimeout.
 //
 // The reviewer's shim reads its own clone of the issue, not the issue workspace (WorkspaceWork's
 // paragraph on the reviewer), so a read through the reviewer is refused before any connection is
 // made: its answer would leave out every other role's unpushed work.
-func (r *Runtime) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, role claim.Role) (runtime.UnpushedWork, error) {
-	if role == claim.RoleReviewer {
+func (r *Runtime) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, token claim.Token) (runtime.UnpushedWork, error) {
+	if _, agent, ok := token.Cut(); ok && agent == claim.Agent(claim.RoleReviewer) {
 		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work: the reviewer's shim reads its own clone of the issue, not the issue workspace", read.Issue)
 	}
-	conn, loc, err := r.runningRoleConn(ctx, read.Issue, role)
+	c, found, err := r.store.ReadClaim(ctx, token)
 	if err != nil {
-		return runtime.UnpushedWork{}, err
+		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace: %w", read.Issue, err)
+	}
+	if found && c.Role == claim.RoleReviewer {
+		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace for unpushed work: the reviewer's shim reads its own clone of the issue, not the issue workspace", read.Issue)
+	}
+	if !found || c.Locator == nil {
+		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace: %s holds no role process to read it", read.Issue, token)
+	}
+	loc := *c.Locator
+	conn, err := r.runningProcessConn(loc)
+	if err != nil {
+		return runtime.UnpushedWork{}, fmt.Errorf("read %s's workspace: %w", read.Issue, err)
 	}
 	work, err := conn.ReadUnpushed(ctx, read, runtime.UnpushedReadTimeout)
 	if err != nil {
@@ -1397,7 +1408,7 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Ro
 }
 
 // runningRoleConn finds role's process for a read its shim answers in the issue's workspace
-// (ReadUnpushed, WorkspaceWork), and makes the one rule for such a request (runningProcessConn)
+// (WorkspaceWork), and makes the one rule for such a request (runningProcessConn)
 // of it. It answers the connection to that role's shim and the process the role's claim records,
 // read from the store with that one claim read alone (Store.ReadClaim). A claim with no locator
 // is a refusal, and so is each refusal of the rule. Every refusal opens with "read <issue>'s
