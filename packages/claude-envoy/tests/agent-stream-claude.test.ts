@@ -331,7 +331,7 @@ test("a Legion pane shows a bridge task and a verified Send with the same words,
     at: 1_001,
     id: "e:task-native",
     parts: [
-      { text: "Legion daemon:", type: "text" },
+      { text: "Legion:", type: "text" },
       { text: words, type: "text" },
     ],
   })

@@ -18,6 +18,8 @@ import {
   agentStreamControlSubject,
   agentStreamFramesSubject,
 } from "@legion/contracts"
+import { gapNoticeText } from "@legion/envoy-client/consumer-delivery"
+import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger"
 import type {
   ModCallArguments,
   ModCallName,
@@ -222,31 +224,41 @@ function paneDeliveries() {
     reply: async () => {},
     stderr: () => {},
   })
+  async function writeCard<T>(write: () => Promise<T>) {
+    const index = written.length
+    const accepted = write()
+    await settle()
+    const input = written[index]
+    const ack = pending[index]
+    if (input?.blocks === undefined || ack === undefined) {
+      throw new Error("The inbox did not receive the card's blocks")
+    }
+    const { blocks } = input
+    expect(blocks).toHaveLength(2)
+    expect(blocks.map((block) => block["text"]).join("\n")).toBe(input.content)
+    return { ack, accepted, blocks, text: input.content }
+  }
+
   return {
     paneCards,
-    async send(eventId: string, words: string) {
-      const index = written.length
+    send(eventId: string, words: string) {
       const subject = `notifications.agent.${SESSION}`
-      const accepted = delivery.enqueue({
-        subject,
-        raw: JSON.stringify({
-          event_id: eventId,
-          issued_at: 1_760_000_000_000,
-          payload_summary: words,
-          source: "agent",
-          source_session: "sample-sender",
-          topic: subject,
+      return writeCard(() =>
+        delivery.enqueue({
+          subject,
+          raw: JSON.stringify({
+            event_id: eventId,
+            issued_at: 1_760_000_000_000,
+            payload_summary: words,
+            source: "agent",
+            source_session: "sample-sender",
+            topic: subject,
+          }),
         }),
-      })
-      await settle()
-      const input = written[index]
-      const ack = pending[index]
-      if (input?.blocks === undefined || ack === undefined) {
-        throw new Error("The inbox did not receive the card's blocks")
-      }
-      const { blocks } = input
-      expect(blocks.map((block) => block["text"]).join("\n")).toBe(input.content)
-      return { ack, accepted, blocks, text: input.content }
+      )
+    },
+    notice(content: string) {
+      return writeCard(() => delivery.notice(content, SESSION))
     },
   }
 }
@@ -376,6 +388,65 @@ test("pane Envoy card echoes become one native event before or after ACK", async
     live.mod.close()
   }
 })
+
+test.each([
+  [
+    "gap",
+    gapNoticeText({
+      kind: "stream_recreated",
+      message: "The Envoy stream was recreated while this session was away.",
+    }),
+  ],
+  [
+    "delivery failure",
+    envoyNoticeText(
+      failureNoticeFields({
+        eventId: "envoy-missed",
+        sender: "sample-sender",
+        summary: "The words in the failed delivery.",
+        publishedAt: "2025-10-09T08:53:20.000Z",
+        error: "The session did not take the message.",
+        readWith: "envoy_inbox",
+        envelope: { source: "agent", source_session: "sample-sender" },
+      }),
+    ),
+  ],
+] as const)(
+  "a pane Envoy %s notice becomes one native event live and on replay",
+  async (_kind, text) => {
+    const { paneCards, notice } = paneDeliveries()
+    const live = running(undefined, SESSION, { isPane: true, paneCards })
+    try {
+      await live.control(SESSION, watchRequest)
+      const written = await notice(text)
+      expect(written.text).toBe(text)
+      written.ack.resolve()
+      await written.accepted
+
+      const row = panePrompt("notice-native", 1_001, written.blocks)
+      live.mod.push(row, row)
+      await settle()
+
+      const messages = conversation(live.frames(SESSION))
+      expect(messages).toEqual([
+        expect.objectContaining({
+          at: 1_001,
+          id: "e:notice-native",
+          parts: [
+            { text: "Envoy message:", type: "text" },
+            { text, type: "text" },
+          ],
+        }),
+      ])
+      expect(messages[0]?.dispatchMessageId).toBeUndefined()
+      await live.control(SESSION, replayRequest, "_INBOX.pane-notice")
+      expect(conversation(live.answered("_INBOX.pane-notice")?.frames ?? [])).toEqual(messages)
+    } finally {
+      live.runner.stop()
+      live.mod.close()
+    }
+  },
+)
 
 test("pane Envoy card expectations cannot survive handover or refusal", async () => {
   const { paneCards, send } = paneDeliveries()

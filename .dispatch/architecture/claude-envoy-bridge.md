@@ -32,22 +32,29 @@ Mod notes, notices, deliveries, and plugin prompts show their sender and their t
 Plain Envoy cards show the sender's words and notes, without the native prompt wrapper or the suggested reply tool call.
 A person's input, including plugin input marked `asUser`, remains an ordinary user message.
 A claimed append with a matching Dispatch message keeps its Dispatch ID so the view shows it once.
-In a Legion pane, the view labels an unclassified prompt as a Legion daemon event if it is an
-ordinary user row with exactly one text block and neither a Dispatch ID nor a pane card claim.
+In a Legion pane, an unclassified ordinary prompt with one text block appears under `Legion`.
+A matching Dispatch ID or Envoy card claim takes precedence.
 The event uses the native row UUID and the exact prompt text. Browser replay reads that event
 from the running publisher's history.
 A direct inbox prompt with a picture keeps its separate text and `[image]` parts.
 
-In a Legion pane, a rendered Envoy card crosses the existing inbox as two text blocks split at one of its newlines.
-The bridge still acknowledges the same text; ordinary input and phase-hook notices keep their original blocks.
-The plugin matches the two blocks against a bounded set of pending card digests, whether the mod reports the row before or after the bridge acknowledges it.
+In a Legion pane, Envoy cards and Envoy's own notices use the same inbox path.
+The plugin splits the text at a newline into two text blocks. The bridge still acknowledges the same text.
+Outside a pane, Envoy notices still go through the mod. Ordinary input and phase-hook notices keep their original blocks.
+The plugin matches the two blocks against a bounded set of pending card digests.
+The match works before or after the bridge acknowledges the row.
 The native row ID and position are the same in live view and replay.
+The view labels Envoy's own notices `Envoy message` and keeps their text.
 A refusal or a session change clears the corresponding expectations.
 
-The Send router can assign a person's Dispatch ID to a bridge task if the task reaches
-the router first and its words match a pending Send (`packages/claude-envoy/src/user-turn-router.ts:587–592`).
-A saved UUID match survives a restart, even if it is wrong. Without that match, the native
-journal cannot distinguish a one-text-block Dispatch Send from a bridge task after a restart.
+Daemon tasks, the phase reminder sent through the inbox, and the recreated-workspace notice have the same one-block SDK shape.
+In `packages/claude-envoy/src/legion-phase-hook.ts`, `sendReminder` and `sendRecreatedNotice` both send through `writeToSession`.
+The view cannot distinguish the daemon from the phase hook without an explicit origin from the bridge.
+
+The Send router can assign a person's Dispatch ID to a Legion prompt that reaches it before the pending Send and matches its words.
+This match comes from `packages/claude-envoy/src/user-turn-router.ts` (`createUserTurnRouter`, `observe`).
+A saved UUID match survives a restart, even if it is wrong.
+Without a match, the native journal cannot distinguish a one-block Dispatch Send from these Legion prompts after a restart.
 The plugin does not restore ordinary prompt history from the journal after a restart.
 
 On `/clear`, the view stops the old transcript reader and starts a reader for the new session.

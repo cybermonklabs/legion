@@ -272,7 +272,7 @@ export interface ChannelNotification {
 
 export interface ChannelNotifier {
   notification(notification: ChannelNotification): Promise<void>
-  /** Write a rendered Envoy card, not a person's message or a local notice, into a pane. */
+  /** Write a rendered Envoy card or Envoy's own notice into a pane. */
   card?(notification: ChannelNotification): Promise<void>
 }
 
@@ -777,7 +777,11 @@ export function createChannelDelivery(input: {
             `the notice names session ${addressed}, and this process serves ${input.identity.id}`,
           )
         }
-        await input.notifier.notification({ content })
+        if (input.notifier.card !== undefined) {
+          await input.notifier.card({ content })
+        } else {
+          await input.notifier.notification({ content })
+        }
       })
     },
     inbox() {
