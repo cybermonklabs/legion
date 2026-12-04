@@ -29,9 +29,11 @@
 //   - the turn that settles the task (hold-end-result): after the run the agent answers the held
 //     prompt and runs its turn, whose result retires the task as served, charged nothing, from one
 //     prompt, and the hold ends with the end `result`;
-//   - the turn that never starts (sent-at-run-end): nothing is sent at the end of the agent's own
-//     run; after one wait the daemon asks get_state, and only once the agent says it is in no
-//     prompt does the task go again, under the same delivery id;
+//   - the turn that never starts (sent-at-run-end, release-failed-send, sent-at-release,
+//     sent-at-sweep): nothing is sent at the end of the agent's own run; after one wait the daemon
+//     asks get_state, and once the agent says it is in no prompt the claim's pending task counts
+//     one failed send, nothing goes before the next sweep, and that sweep sends the task again
+//     under the same delivery id;
 //   - the late busy refusal (hold-end-refusal): the agent refuses the held prompt busy during its
 //     run, the hold ends with the end `refusal`, and the task goes again when the run ends, charged
 //     nothing;
@@ -78,6 +80,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -103,6 +106,12 @@ const parkedWait = time.Minute
 // the wait is long beside that and short beside parkedWait: over the base commit, which writes no
 // such line, the step then fails at the wait's end and not a minute later.
 const parkedRefusalWithin = 20 * time.Second
+
+// parkedRecordWithin is how long step 4 waits, from the get_state question, for the claim's view
+// to count the failed send of the release that question makes. The release follows the agent's
+// answer at once, so the wait is long beside that and short beside parkedWait: over a daemon that
+// records no such failed send, the step fails at the wait's end and not a minute later.
+const parkedRecordWithin = 20 * time.Second
 
 // The daemon's lines a step reads, by their text: the held line, which a send whose prompt went
 // out and got no answer within its wait writes, the hold-end line, which names how a hold ended
@@ -294,6 +303,19 @@ func (f *parkedFixture) leaveStreamEmpty() {
 func (f *parkedFixture) claimView() api.OperatorClaim {
 	f.t.Helper()
 	return f.d.claim(f.architect)
+}
+
+// sweep stands in for one pass of the runtime's sweep over the architect's process, which the fake
+// runtime makes none of, as lookIDFixture.sweep does: it reports the process alive at the claim's
+// locator (runtime.Alive). That pass is what sends again a task whose held prompt the daemon
+// released with the agent in no prompt (supervise's noTurn).
+func (f *parkedFixture) sweep() {
+	f.t.Helper()
+	held := f.claimView()
+	if held.Locator == nil {
+		f.t.Fatalf("the architect's claim is %s with no process to sweep", held.State)
+	}
+	f.rt.Emit(runtime.Observation{Locator: *held.Locator, Kind: runtime.Alive})
 }
 
 // deliver gives the architect's claim task as the operator's task (`legion claims deliver`), and
@@ -840,9 +862,12 @@ func (r *parkedLive) turnThatSettles() {
 
 // turnThatNeverStarts is step 4, `the turn that never starts`: once the send's wait has run out,
 // the shim's run ends and no turn starts. No prompt frame reaches the shim within one wait after
-// the run's end; the daemon then asks get_state, which the shim answers not streaming, and the
-// task's prompt frame comes after that question, under the same delivery id. Over the base
-// commit a prompt frame comes at the run's end, before any get_state.
+// the run's end; the daemon then asks get_state, which the shim answers not streaming. That
+// answer releases the held prompt: the claim's pending task counts one failed send
+// (release-failed-send), no prompt frame of the task comes within one wait of it, before any sweep
+// (sent-at-release), and the next sweep sends the task again under the same delivery id
+// (sent-at-sweep). Over the base commit a prompt frame comes at the run's end, before any
+// get_state (sent-at-run-end).
 func (r *parkedLive) turnThatNeverStarts() {
 	f, a, task, _ := r.parked()
 	f.awaitSendEnd(task)
@@ -869,23 +894,42 @@ func (r *parkedLive) turnThatNeverStarts() {
 	}) {
 		r.fails("sent-at-run-end", "no get_state question came within %s of the run's end", parkedWait)
 	}
+	r.note("the daemon asked get_state %s after the run's end, and the shim answered not streaming", asked.at.Sub(ended).Round(time.Millisecond))
+
+	var view api.OperatorClaim
+	if !testwait.Holds(parkedRecordWithin, 25*time.Millisecond, func() bool {
+		view = f.claimView()
+		return view.Pending != nil && view.Pending.ID == task.DeliveryID && view.Pending.SendFailures == 1
+	}) {
+		r.fails("release-failed-send", "%s after the get_state question the claim is %s holding %s, which counts sendFailures %d; want the pending task under its delivery %s counting sendFailures 1, the release of its held prompt with no turn",
+			parkedRecordWithin, view.State, pendingOf(view.Pending, task.DeliveryID), sendFailures(view.Pending), task.DeliveryID)
+	}
+	released := time.Now()
+	r.note("the claim's pending task counts one failed send, with the error %q", view.Pending.LastSendError)
+
+	time.Sleep(parkedRPCTimeout)
+	if early := a.taskFrames(ended); len(early) > 0 {
+		r.fails("sent-at-release", "a prompt frame of the task came %s after the get_state question, before any sweep, under delivery %s; want none until the next sweep",
+			early[0].at.Sub(asked.at).Round(time.Millisecond), early[0].prompt.DeliveryID)
+	}
+	r.note("no prompt frame of the task reached the connection in the %s after the release was counted", time.Since(released).Round(time.Millisecond))
+
+	swept := time.Now()
+	f.sweep()
 	var again []parkedFrame
 	if !testwait.Holds(parkedWait, 25*time.Millisecond, func() bool {
-		again = a.taskFrames(ended)
+		again = a.taskFrames(swept)
 		return len(again) > 0
 	}) {
-		r.fails("sent-at-run-end", "no prompt frame of the task came within %s of the get_state question, which came %s after the run's end",
-			parkedWait, asked.at.Sub(ended).Round(time.Millisecond))
-	}
-	if again[0].at.Before(asked.at) {
-		r.fails("sent-at-run-end", "a prompt frame of the task came before any get_state question, %s after the run's end, under delivery %s",
-			again[0].at.Sub(ended).Round(time.Millisecond), again[0].prompt.DeliveryID)
+		view = f.claimView()
+		r.fails("sent-at-sweep", "no prompt frame of the task came within %s of the sweep; the claim is %s holding %s",
+			parkedWait, view.State, pendingOf(view.Pending, task.DeliveryID))
 	}
 	if again[0].prompt.DeliveryID != task.DeliveryID {
-		r.fails("sent-at-run-end", "the task's prompt frame came again under delivery %s; want the held prompt's, %s", again[0].prompt.DeliveryID, task.DeliveryID)
+		r.fails("sent-at-sweep", "the task's prompt frame came again under delivery %s at the sweep; want the held prompt's, %s", again[0].prompt.DeliveryID, task.DeliveryID)
 	}
-	r.note("the daemon asked get_state %s after the run's end, the shim answered not streaming, and the task's prompt frame came %s after that question, under the same delivery %s; the log holds %s for it",
-		asked.at.Sub(ended).Round(time.Millisecond), again[0].at.Sub(asked.at).Round(time.Millisecond), task.DeliveryID, holdEndsOf(f.holdEnds(task.DeliveryID)))
+	r.note("the next sweep sent the task again %s after it, under the same delivery %s; the log holds %s for it",
+		again[0].at.Sub(swept).Round(time.Millisecond), task.DeliveryID, holdEndsOf(f.holdEnds(task.DeliveryID)))
 }
 
 // lateBusyRefusal is step 5, `the late busy refusal`: once the send's wait has run out, the shim,

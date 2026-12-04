@@ -18,6 +18,19 @@ const holdEndedLine = "supervise: the task's held prompt is no longer held"
 // too, to tell a prompt held from a prompt lost.
 const lostPromptLine = "supervise: the prompt was lost to the transport; the delivery waits"
 
+// releasedRefusalLine is the line, at Info, of a late refusal (StreamLateRefusal) whose request id
+// names a held prompt the machine released with the agent in no prompt (holdEndNoPrompt): Oh My
+// Pi refused that prompt, not a send of the task made after the release under the same delivery
+// id, so the refusal is dropped. It charges nothing, moves no delivery id and sends nothing. It is
+// pinned for the reason heldPromptLine is.
+const releasedRefusalLine = "supervise: a refusal of a held prompt the daemon released names no later send of the task; it is dropped"
+
+// releasedNoTurnError is the error the pending task's record of failed sends (Delivery's
+// LastSendError) holds for the release of a held prompt with the agent in no prompt
+// (holdEndNoPrompt): the release counts as one failed send, and the task goes again at the next
+// sweep, hello or turn end, never in the decision that released it.
+const releasedNoTurnError = "the held prompt started no turn, and the agent says that it is in no prompt"
+
 // holdEnd is how a held prompt stopped holding its task: the end the hold-end line names
 // (holdEndedLine). The set is closed.
 type holdEnd string

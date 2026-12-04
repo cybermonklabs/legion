@@ -87,6 +87,32 @@ var ErrNoAnswer = errors.New("no answer on the worker stream within the request'
 // names may still run, and the supervisor keeps it as the task's held prompt (supervise's refused).
 var ErrPromptUnanswered = errors.New("the prompt was written and no answer came within its wait")
 
+// PromptRequestError is a written prompt whose wait ran out (Err, which is ErrPromptUnanswered),
+// carrying the request id the prompt went under (RequestID), as the stream's Prompt returns it. Oh
+// My Pi's answer names a prompt by that id alone, so the supervisor keeps it on its held prompt
+// (supervise's refused): a late refusal that names it (supervise.StreamLateRefusal's RequestID) is
+// matched to that prompt, and never to a later send of the task under the same delivery id.
+type PromptRequestError struct {
+	RequestID string
+	Err       error
+}
+
+// Error is Err's text: the request id is for the supervisor's match, not for the log.
+func (e *PromptRequestError) Error() string { return e.Err.Error() }
+
+// Unwrap is Err, so errors.Is(err, ErrPromptUnanswered) holds of a PromptRequestError.
+func (e *PromptRequestError) Unwrap() error { return e.Err }
+
+// PromptRequestID is the request id of the written prompt whose wait ran out that err names (the
+// PromptRequestError in err's chain), or "" when err carries none.
+func PromptRequestID(err error) string {
+	var held *PromptRequestError
+	if errors.As(err, &held) {
+		return held.RequestID
+	}
+	return ""
+}
+
 // RefusalReason is the words the agent refused with — Oh My Pi's `error` beside its
 // `success: false` — read from the error in err's chain that carries them, or "" when none does.
 // The stream's refusal carries them (stream.RefusedError), and so does the fake connection's.

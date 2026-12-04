@@ -140,6 +140,11 @@ type StreamLateRefusal struct {
 	DeliveryID string
 	Error      string
 	Outcome    runtime.Outcome
+	// RequestID is the request id of the prompt the refusal refuses (stream.LateRefusal's): a
+	// refusal counts against that prompt alone. One that names a held prompt the machine has
+	// released, the agent in no prompt (releasedRefusalLine), refuses no later send of the task
+	// under the same delivery id.
+	RequestID string
 	// Replayed is a refusal the connection did not send the prompt for: the shim's backlog
 	// replaying what Oh My Pi answered while no daemon was connected. It answers an earlier prompt,
 	// possibly of the very delivery this connection is re-sending, so it charges nothing, and it

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -94,15 +95,18 @@ func tellingClaim(c Claim) Claim {
 // standIn is the stand-in connection of these rows: a fake connection whose prompts wait at a gate
 // while it is shut, as gatedConn's do, and which records each prompt it is sent and each get_state
 // it is asked, in order, the moment it is asked. A held prompt's release asks the agent first and
-// sends the task again after (noTurn, askTurnOver), and that order is what these rows read.
+// sends the task again after (noTurn, askTurnOver), and that order is what these rows read. Each
+// prompt goes under a request id of its own, as the stream's do (stream's Conn.Prompt), which a
+// send whose wait runs out names (unanswered).
 type standIn struct {
 	*fake.Conn
 	entered chan string
 	release chan struct{}
 
-	mu    sync.Mutex
-	shut  bool
-	calls []string
+	mu       sync.Mutex
+	shut     bool
+	calls    []string
+	requests []string
 }
 
 func newStandIn() *standIn {
@@ -112,9 +116,14 @@ func newStandIn() *standIn {
 // askedState is the call the stand-in records for a get_state.
 const askedState = "get_state"
 
+// standInRequests numbers the prompts of every stand-in connection of the test binary, so no two
+// share a request id, as the random suffix of the stream's keeps them apart.
+var standInRequests atomic.Uint64
+
 func (c *standIn) Prompt(ctx context.Context, deliveryID, message string) error {
 	c.mu.Lock()
 	c.calls = append(c.calls, "prompt "+deliveryID)
+	c.requests = append(c.requests, fmt.Sprintf("%s.r%d", deliveryID, standInRequests.Add(1)))
 	shut := c.shut
 	c.mu.Unlock()
 	if shut {
@@ -133,6 +142,24 @@ func (c *standIn) GetState(ctx context.Context) (runtime.ConnState, error) {
 	c.calls = append(c.calls, askedState)
 	c.mu.Unlock()
 	return c.Conn.GetState(ctx)
+}
+
+// lastRequest is the request id of the last prompt the connection was sent: the one waiting at
+// the gate, once entry has read it.
+func (c *standIn) lastRequest() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.requests) == 0 {
+		return ""
+	}
+	return c.requests[len(c.requests)-1]
+}
+
+// unanswered is the end of the prompt waiting at the gate whose wait ran out after its frame was
+// written, as the stream's Prompt ends it: runtime.ErrPromptUnanswered (unansweredPrompt) in a
+// runtime.PromptRequestError that names the prompt's request id (lastRequest).
+func (c *standIn) unanswered() error {
+	return &runtime.PromptRequestError{RequestID: c.lastRequest(), Err: unansweredPrompt}
 }
 
 // gate shuts the gate, so every later prompt waits at it, or opens it, so every later prompt goes
@@ -186,7 +213,7 @@ func (c *standIn) entry(t *testing.T, what string) string {
 }
 
 // answer lets the prompt waiting at the gate go, answered with err: nil is the acknowledgement,
-// and unansweredPrompt the wait running out after the frame was written.
+// and unanswered() the wait running out after the frame was written.
 func (c *standIn) answer(err error) {
 	c.Conn.FailPrompt(err)
 	c.release <- struct{}{}
@@ -256,6 +283,27 @@ func (h *harness) wantNoFailedSend(when string) {
 		if p != nil && (p.SendFailures != 0 || !p.LastSendFailureAt.IsZero() || p.LastSendError != "") {
 			h.t.Fatalf("%s %s records %d failed sends of %s, the last at %s with %q, want none: a held prompt is no failed send",
 				when, where, p.SendFailures, p.ID, p.LastSendFailureAt, p.LastSendError)
+		}
+	}
+}
+
+// wantReleasedNoTurn fails unless the pending delivery, in the machine and in the store, records
+// exactly one failed send, made at at with releasedNoTurnError, and the log holds no lost line: the
+// release of a held prompt with the agent in no prompt (holdEndNoPrompt) is counted as one failed
+// send, and the held send itself as none (R4, R6).
+func (h *harness) wantReleasedNoTurn(when string, at time.Time) {
+	h.t.Helper()
+	if lines := h.logs.lines(lostPromptLine); len(lines) != 0 {
+		h.t.Fatalf("%s the log holds %d lines %q (%v), want none: the prompt went out and was held, it was not lost",
+			when, len(lines), lostPromptLine, lines)
+	}
+	for _, read := range []struct {
+		where string
+		p     *Delivery
+	}{{"the machine", h.claim().Pending}, {"the store", h.store.load(h.token).Pending}} {
+		if p := read.p; p == nil || p.SendFailures != 1 || !p.LastSendFailureAt.Equal(at) || p.LastSendError != releasedNoTurnError {
+			h.t.Fatalf("%s %s holds %+v, want the task recording one failed send, at %s, with %q: the release of its held prompt with no turn",
+				when, read.where, p, at, releasedNoTurnError)
 		}
 	}
 }
@@ -344,13 +392,15 @@ func deliveryDiff(a, b Delivery) []string {
 }
 
 // heldRig is a claim whose pending task's send waits at the stand-in connection: the prompt frame
-// written, no answer yet.
+// written, no answer yet. request is the request id of the prompt held once its wait runs out
+// (runsOut).
 type heldRig struct {
-	h     *harness
-	conn  *standIn
-	sent  string
-	news  *designNewsAnswer
-	fence *lookFence
+	h       *harness
+	conn    *standIn
+	sent    string
+	request string
+	news    *designNewsAnswer
+	fence   *lookFence
 }
 
 // sendOut builds a machine over c, queues req while the claim registers, and has the ready send
@@ -410,11 +460,14 @@ func (r *heldRig) ownTurnDuringSend() {
 	}
 }
 
-// runsOut lets the send go with no answer within its wait (runtime.ErrPromptUnanswered): the frame
-// was written and Oh My Pi parked the prompt. It waits for the send's end to be decided.
+// runsOut lets the send go with no answer within its wait, ending it as the stream ends a written
+// prompt whose wait ran out (standIn.unanswered: runtime.ErrPromptUnanswered, naming the prompt's
+// request id, which it keeps as the rig's request): the frame was written and Oh My Pi parked the
+// prompt. It waits for the send's end to be decided.
 func (r *heldRig) runsOut() {
 	r.h.t.Helper()
-	r.conn.answer(unansweredPrompt)
+	r.request = r.conn.lastRequest()
+	r.conn.answer(r.conn.unanswered())
 	r.h.settle(r.h.m)
 }
 
@@ -456,9 +509,9 @@ func heldInOwnRun(t *testing.T, c Claim, req RequestDeliver, tune ...func(*harne
 	return r
 }
 
-// sentAgain holds the release's send again: the decision that released the hold started a send
-// of the task under id, which is read at once; the held prompts are read while that send still
-// waits at the gate; and the stand-in then acknowledges it.
+// sentAgain holds a send again of the task: the decision just made started a send of the task
+// under id, which is read at once; the held prompts are read while that send still waits at the
+// gate; and the stand-in then acknowledges it.
 func (r *heldRig) sentAgain(when, id string) {
 	h := r.h
 	h.t.Helper()
@@ -476,6 +529,29 @@ func (r *heldRig) sentAgain(when, id string) {
 	if got := h.ackedEntries(); !slices.Equal(got, []string{id}) {
 		h.t.Fatalf("%s the acknowledged prompts are %v, want the send again, %s", when, got, id)
 	}
+}
+
+// releasedNoTurn fails unless the decision that released the hold, the agent in no prompt, sent
+// nothing and left no prompt held, and the task records that release as its one failed send, made
+// at at (wantReleasedNoTurn): the task goes again at the next sweep, hello or turn end, never in
+// the decision that released it (R4).
+func (r *heldRig) releasedNoTurn(when string, at time.Time) {
+	h := r.h
+	h.t.Helper()
+	if got := h.sendingNow(); got != "" {
+		h.t.Fatalf("%s the release sent %s in its own decision, want nothing: the task goes again at the next sweep", when, got)
+	}
+	if held := h.heldEntries(); len(held) != 0 {
+		h.t.Fatalf("%s the held prompts are %v, want none: the hold ended", when, held)
+	}
+	h.wantReleasedNoTurn(when, at)
+}
+
+// sentAtTheNextSweep has the next sweep send the task again under id (sentAgain).
+func (r *heldRig) sentAtTheNextSweep(when, id string) {
+	r.h.t.Helper()
+	r.handle(r.h.sweep())
+	r.sentAgain(when, id)
 }
 
 // A prompt that reaches Oh My Pi while the agent runs a turn of its own is parked until that run
@@ -654,11 +730,13 @@ func TestAPromptParkedBehindTheAgentsOwnRunIsHeldUntilItsTurn(t *testing.T) {
 
 // A held prompt whose turn never starts stops holding its task once the agent says that it is in
 // no prompt: at the end of the wait for its turn, which starts when the agent's own run ends or
-// when the send ends with the agent in no run, or at a sweep. The task goes again with no charge,
-// under its delivery id, so the shim answers the send from the prompt it still holds; a new id
-// goes only where new news of the task takes one. A confirmation that rested on the held prompt
-// alone is taken back first, so no turn's end retires the task as served. While the agent streams
-// or does not answer, the hold goes on and the next turn end or sweep asks again.
+// when the send ends with the agent in no run, or at a sweep. The release counts one failed send
+// (releasedNoTurnError) and sends nothing in its own decision: the task goes again with no charge
+// at the next sweep, under its delivery id, so the shim answers the send from the prompt it still
+// holds; a new id goes only where new news of the task takes one. A confirmation that rested on
+// the held prompt alone is taken back first, so no turn's end retires the task as served. While
+// the agent streams or does not answer, the hold goes on and the next turn end or sweep asks
+// again.
 func TestAHeldPromptWhoseTurnNeverStartsGoesAgainUnderItsID(t *testing.T) {
 	// afterOwnRun holds the prompt as an own turn's send does, and runs the agent's own turn to its
 	// end and a second turn of its own after it, which confirms the task tentatively. The wait for
@@ -685,14 +763,17 @@ func TestAHeldPromptWhoseTurnNeverStartsGoesAgainUnderItsID(t *testing.T) {
 		return r
 	}
 	// runsOutAsked moves the clock past the wait for the held prompt's turn, and fails unless the
-	// agent was asked get_state once more.
-	runsOutAsked := func(t *testing.T, r *heldRig) {
+	// agent was asked get_state once more. It answers when the wait ran out, the moment of a
+	// release it makes.
+	runsOutAsked := func(t *testing.T, r *heldRig) time.Time {
 		t.Helper()
 		asked := r.conn.states()
+		due, _ := r.h.turnWait()
 		r.h.clock.Advance(testRPC + time.Second)
 		if got := r.conn.states(); got != asked+1 {
 			t.Fatalf("at the end of the wait for the held prompt's turn the agent was asked get_state %d times, want %d", got, asked+1)
 		}
+		return due
 	}
 	// takenBack fails unless the task is unconfirmed in the machine and in the store.
 	takenBack := func(t *testing.T, r *heldRig, when string) {
@@ -720,13 +801,14 @@ func TestAHeldPromptWhoseTurnNeverStartsGoesAgainUnderItsID(t *testing.T) {
 		r := heldAtIdle(t, queuedClaim(), heldTask())
 		h := r.h
 
-		runsOutAsked(t, r)
-		r.sentAgain("at the end of the wait,", r.sent)
+		released := runsOutAsked(t, r)
 
+		r.releasedNoTurn("at the end of the wait,", released)
+		h.wantHoldEnds("at the end of the wait,", r.sent, holdEndNoPrompt)
+		r.sentAtTheNextSweep("at the sweep after the release,", r.sent)
 		if got, want := r.conn.asked(), []string{"prompt " + r.sent, askedState, "prompt " + r.sent}; !slices.Equal(got, want) {
 			t.Fatalf("the stand-in was asked %v, want %v: the agent is asked before the task goes again", got, want)
 		}
-		h.wantHoldEnds("at the end of the wait,", r.sent, holdEndNoPrompt)
 		h.wantBudgets(Budgets{})
 	})
 
@@ -749,9 +831,10 @@ func TestAHeldPromptWhoseTurnNeverStartsGoesAgainUnderItsID(t *testing.T) {
 		}
 		next.gate(true)
 		r.conn = next
-		runsOutAsked(t, r)
-		r.sentAgain("at the end of the wait,", r.sent)
+		released := runsOutAsked(t, r)
+		r.releasedNoTurn("at the end of the wait,", released)
 		h.wantHoldEnds("at the end of the wait,", r.sent, holdEndNoPrompt)
+		r.sentAtTheNextSweep("at the sweep after the release,", r.sent)
 		h.wantBudgets(Budgets{})
 	})
 
@@ -759,11 +842,12 @@ func TestAHeldPromptWhoseTurnNeverStartsGoesAgainUnderItsID(t *testing.T) {
 		r := afterOwnRun(t)
 		h := r.h
 
-		runsOutAsked(t, r)
+		released := runsOutAsked(t, r)
 
 		takenBack(t, r, "at the release,")
-		r.sentAgain("at the release,", r.sent)
+		r.releasedNoTurn("at the release,", released)
 		h.wantHoldEnds("at the release,", r.sent, holdEndNoPrompt)
+		r.sentAtTheNextSweep("at the sweep after the release,", r.sent)
 		h.wantBudgets(Budgets{})
 	})
 
@@ -777,11 +861,20 @@ func TestAHeldPromptWhoseTurnNeverStartsGoesAgainUnderItsID(t *testing.T) {
 		stillHeld(t, r, "with the agent streaming at the end of the wait,")
 		h.wantState(StateWorking)
 
+		r.handle(h.sweep()) // the next sweep, the agent streaming still
+		stillHeld(t, r, "at the next sweep, with the agent streaming,")
+		if sent := r.conn.prompted(); !slices.Equal(sent, []string{r.sent}) {
+			t.Fatalf("at the next sweep, with the agent streaming, the stand-in was sent %v, want only the held prompt %s", sent, r.sent)
+		}
+		h.wantNoFailedSend("while the agent streams,")
+
 		r.conn.SetStreaming(false)
+		released := h.clock.Now()
 		r.handle(h.sweep())
 		takenBack(t, r, "at the sweep that read the agent in no prompt,")
-		r.sentAgain("at the sweep that read the agent in no prompt,", r.sent)
+		r.releasedNoTurn("at the sweep that read the agent in no prompt,", released)
 		h.wantHoldEnds("at the sweep,", r.sent, holdEndNoPrompt)
+		r.sentAtTheNextSweep("at the sweep after the release,", r.sent)
 		h.wantBudgets(Budgets{})
 	})
 
@@ -799,13 +892,15 @@ func TestAHeldPromptWhoseTurnNeverStartsGoesAgainUnderItsID(t *testing.T) {
 
 		r.conn.FailGetState(nil)
 		asked := r.conn.states()
+		released := h.clock.Now()
 		r.handle(h.sweep())
 		if got := r.conn.states(); got != asked+1 {
 			t.Fatalf("the sweep after the unanswered ask asked get_state %d times, want once more than %d", got, asked)
 		}
 		takenBack(t, r, "at the sweep,")
-		r.sentAgain("at the sweep,", r.sent)
+		r.releasedNoTurn("at the sweep,", released)
 		h.wantHoldEnds("at the sweep,", r.sent, holdEndNoPrompt)
+		r.sentAtTheNextSweep("at the sweep after the release,", r.sent)
 		h.wantBudgets(Budgets{})
 	})
 
@@ -818,14 +913,16 @@ func TestAHeldPromptWhoseTurnNeverStartsGoesAgainUnderItsID(t *testing.T) {
 			t.Fatalf("a second turn of the agent's own left %+v, want the task confirmed tentatively", p)
 		}
 
+		released := h.clock.Now()
 		r.handle(h.sweep())
 
 		if got := r.conn.states(); got != 1 {
 			t.Fatalf("the sweep of the working claim asked get_state %d times, want once", got)
 		}
 		takenBack(t, r, "at the sweep,")
-		r.sentAgain("at the sweep,", r.sent)
+		r.releasedNoTurn("at the sweep,", released)
 		h.wantHoldEnds("at the sweep,", r.sent, holdEndNoPrompt)
+		r.sentAtTheNextSweep("at the sweep after the one that released the hold,", r.sent)
 		h.wantBudgets(Budgets{})
 	})
 
@@ -844,6 +941,10 @@ func TestAHeldPromptWhoseTurnNeverStartsGoesAgainUnderItsID(t *testing.T) {
 		}
 		if log := h.store.deliveryLog(); !slices.Contains(log, "retire "+r.sent) {
 			t.Fatalf("the delivery writes are %v, want %s retired", log, r.sent)
+		}
+		r.handle(h.sweep())
+		if got := h.sendingNow(); got != "" {
+			t.Fatalf("the sweep after the release sent %s, want nothing: the ended look's task was retired", got)
 		}
 		if sent := r.conn.prompted(); !slices.Equal(sent, []string{r.sent}) {
 			t.Fatalf("the stand-in was sent %v, want the task once", sent)
@@ -924,20 +1025,23 @@ func TestAHeldPromptWhoseTurnNeverStartsGoesAgainUnderItsID(t *testing.T) {
 			t.Fatalf("DesignNews was asked %d times during the hold, want no render while nothing is sent", len(r.news.asked)-asked)
 		}
 
-		runsOutAsked(t, r)
+		released := runsOutAsked(t, r)
 
+		r.releasedNoTurn("at the release,", released)
+		h.wantHoldEnds("at the release,", r.sent, holdEndNoPrompt)
+		r.handle(h.sweep())
 		id := h.sendingNow()
 		if id == "" || id == r.sent || id != h.pending().ID {
-			t.Fatalf("the release sent %q while the claim holds %s, want the task under a new id for its new news", id, h.pending().ID)
+			t.Fatalf("the sweep after the release sent %q while the claim holds %s, want the task under a new id for its new news", id, h.pending().ID)
 		}
 		if p := h.pending(); p.Task != moved.movedTask || !bytes.Equal(p.News, []byte(moved.movedNews)) {
 			t.Fatalf("the task sent again is %+v, want it carrying the news as it reads now", p)
 		}
-		r.sentAgain("at the release,", id)
+		r.sentAgain("at the sweep after the release,", id)
 		if sent := r.conn.Prompts(); sent[len(sent)-1].Message != moved.movedTask {
 			t.Fatalf("the send again carried %q, want %q", sent[len(sent)-1].Message, moved.movedTask)
 		}
-		h.wantHoldEnds("at the release,", r.sent, holdEndNoPrompt)
+		h.wantHoldEnds("at the end,", r.sent, holdEndNoPrompt)
 		h.wantBudgets(Budgets{})
 	})
 
@@ -954,16 +1058,17 @@ func TestAHeldPromptWhoseTurnNeverStartsGoesAgainUnderItsID(t *testing.T) {
 			t.Fatalf("the sweep inside the wait sent %s, want nothing while the hold lasts", got)
 		}
 
-		runsOutAsked(t, r)
+		released := runsOutAsked(t, r)
 
-		r.sentAgain("at the release,", r.sent)
+		r.releasedNoTurn("at the release,", released)
+		h.wantHoldEnds("at the release,", r.sent, holdEndNoPrompt)
+		r.sentAtTheNextSweep("at the sweep after the release,", r.sent)
 		if sent := r.conn.Prompts(); sent[len(sent)-1].Message != text {
 			t.Fatalf("the send again carried %q, want the text of the plan in force, %q", sent[len(sent)-1].Message, text)
 		}
 		if p := h.pending(); p.ID != r.sent || p.Task != text {
 			t.Fatalf("the claim holds %+v, want %s with the text of the plan in force", p, r.sent)
 		}
-		h.wantHoldEnds("at the release,", r.sent, holdEndNoPrompt)
 		h.wantBudgets(Budgets{})
 	})
 }
@@ -1203,7 +1308,8 @@ func TestASendThatWroteNoPromptOrLostItsConnectionIsSentAgainAsToday(t *testing.
 // Each way a hold ends is logged once, with the held prompt's delivery and that end, and the hold
 // was logged once when it began: a result, a refusal, the agent in no prompt, a death, a let-go,
 // the end of the claim, the task's retirement by the workflow and the claim's rebuild after a
-// refused write.
+// refused write. The agent in no prompt also counts one failed send and sends nothing in its own
+// decision.
 func TestEachEndOfAHoldIsLoggedOnceWithItsEnd(t *testing.T) {
 	for _, tc := range []struct {
 		end holdEnd
@@ -1223,7 +1329,9 @@ func TestEachEndOfAHoldIsLoggedOnceWithItsEnd(t *testing.T) {
 		}},
 		{holdEndNoPrompt, func(t *testing.T) *heldRig {
 			r := heldAtIdle(t, queuedClaim(), heldTask())
+			due, _ := r.h.turnWait()
 			r.h.clock.Advance(testRPC + time.Second)
+			r.releasedNoTurn("at the release,", due)
 			return r
 		}},
 		{holdEndDeath, func(t *testing.T) *heldRig {
@@ -1314,7 +1422,9 @@ func (r *heldRig) endCompaction(t *testing.T, release func(), compacted chan err
 // agent's own, and a turn's start disarms it. A turn end the daemon never saw begin arms it again
 // rather than send; a sweep inside it asks nothing and so never shortens it; a timer of an earlier
 // wait decides nothing; watchAgain arms it by the same rule; and while a compaction runs nothing
-// ends the hold, the wait being armed when the compaction ends only where no turn still runs.
+// ends the hold, the wait being armed when the compaction ends only where no turn still runs. At
+// the wait's end the agent in no prompt releases the hold, which counts one failed send and sends
+// nothing in its own decision: the task goes again at the next sweep.
 func TestTheHeldWaitRunsOnlyOutsideTheAgentsRun(t *testing.T) {
 	t.Run("two own turns in a row", func(t *testing.T) {
 		r := heldInOwnRun(t, queuedClaim(), heldTask())
@@ -1332,13 +1442,15 @@ func TestTheHeldWaitRunsOnlyOutsideTheAgentsRun(t *testing.T) {
 		}
 		h.mustQuiet(StreamTurnEnd{Claim: h.token})
 		h.waitArmedFor("at the second turn's end,")
+		due, _ := h.turnWait()
 
 		h.clock.Advance(testRPC + time.Second)
 
 		if got := r.conn.states(); got != 1 {
 			t.Fatalf("at the end of the wait the agent was asked get_state %d times, want once", got)
 		}
-		r.sentAgain("at the end of the wait,", r.sent)
+		r.releasedNoTurn("at the end of the wait,", due)
+		r.sentAtTheNextSweep("at the sweep after the release,", r.sent)
 	})
 
 	t.Run("a blind turn end", func(t *testing.T) {
@@ -1352,6 +1464,7 @@ func TestTheHeldWaitRunsOnlyOutsideTheAgentsRun(t *testing.T) {
 			t.Fatalf("the blind turn end sent %s, want nothing while the prompt is held", got)
 		}
 		h.waitArmedFor("after the blind turn end,")
+		due, _ := h.turnWait()
 		h.advance(testRPC/2 + time.Second)
 		if got := r.conn.states(); got != 0 {
 			t.Fatalf("one wait after the send's end the agent was asked get_state %d times, want none: the blind turn end armed the wait again", got)
@@ -1360,7 +1473,8 @@ func TestTheHeldWaitRunsOnlyOutsideTheAgentsRun(t *testing.T) {
 		if got := r.conn.states(); got != 1 {
 			t.Fatalf("one wait after the blind turn end the agent was asked get_state %d times, want once", got)
 		}
-		r.sentAgain("at the end of the wait,", r.sent)
+		r.releasedNoTurn("at the end of the wait,", due)
+		r.sentAtTheNextSweep("at the sweep after the release,", r.sent)
 	})
 
 	t.Run("a sweep inside the wait", func(t *testing.T) {
@@ -1384,7 +1498,8 @@ func TestTheHeldWaitRunsOnlyOutsideTheAgentsRun(t *testing.T) {
 		if got := r.conn.states(); got != 1 {
 			t.Fatalf("at the end of the wait the agent was asked get_state %d times, want once", got)
 		}
-		r.sentAgain("at the end of the wait,", r.sent)
+		r.releasedNoTurn("at the end of the wait,", due)
+		r.sentAtTheNextSweep("at the sweep after the release,", r.sent)
 	})
 
 	t.Run("a stale timer after a release", func(t *testing.T) {
@@ -1397,8 +1512,10 @@ func TestTheHeldWaitRunsOnlyOutsideTheAgentsRun(t *testing.T) {
 		h.must(StreamTurnStart{Claim: h.token}) // a turn of the agent's own disarms the wait
 		h.mustQuiet(StreamTurnEnd{Claim: h.token})
 		h.waitArmedFor("at the turn's end,")
+		due, _ := h.turnWait()
 		h.clock.Advance(testRPC + time.Second)
-		r.sentAgain("at the end of the wait,", r.sent)
+		r.releasedNoTurn("at the end of the wait,", due)
+		r.sentAtTheNextSweep("at the sweep after the release,", r.sent)
 		asked, sent := r.conn.states(), r.conn.prompted()
 
 		h.must(stale)
@@ -1453,6 +1570,7 @@ func TestTheHeldWaitRunsOnlyOutsideTheAgentsRun(t *testing.T) {
 
 		h.mustQuiet(StreamTurnEnd{Claim: h.token})
 		h.waitArmedFor("at the end of the turn that ran under the compaction,")
+		due, _ := h.turnWait()
 		h.clock.Advance(testRPC + time.Second)
 		if got := r.conn.states(); got != 1 {
 			t.Fatalf("at the end of the wait the agent was asked get_state %d times, want once", got)
@@ -1460,7 +1578,8 @@ func TestTheHeldWaitRunsOnlyOutsideTheAgentsRun(t *testing.T) {
 		if p := h.pending(); !p.ConfirmedAt.IsZero() {
 			t.Fatalf("at the release the claim holds %+v, want its tentative confirmation taken back", p)
 		}
-		r.sentAgain("at the end of the wait,", r.sent)
+		r.releasedNoTurn("at the end of the wait,", due)
+		r.sentAtTheNextSweep("at the sweep after the release,", r.sent)
 	})
 
 	t.Run("a compaction that ends with a tentatively confirmed turn already over", func(t *testing.T) {
@@ -1484,6 +1603,7 @@ func TestTheHeldWaitRunsOnlyOutsideTheAgentsRun(t *testing.T) {
 			t.Fatalf("the claim is %s after the compaction's end, want it given back", state)
 		}
 		h.waitArmedFor("at the end of a compaction whose turn is over,")
+		due, _ := h.turnWait()
 		h.clock.Advance(testRPC + time.Second)
 		if got := r.conn.states(); got != 1 {
 			t.Fatalf("at the end of the wait the agent was asked get_state %d times, want once", got)
@@ -1491,7 +1611,8 @@ func TestTheHeldWaitRunsOnlyOutsideTheAgentsRun(t *testing.T) {
 		if p := h.pending(); !p.ConfirmedAt.IsZero() {
 			t.Fatalf("at the release the claim holds %+v, want its tentative confirmation taken back", p)
 		}
-		r.sentAgain("at the end of the wait,", r.sent)
+		r.releasedNoTurn("at the end of the wait,", due)
+		r.sentAtTheNextSweep("at the sweep after the release,", r.sent)
 		h.wantHoldEnds("at the release,", r.sent, holdEndNoPrompt)
 	})
 }
@@ -1541,11 +1662,11 @@ func besideAcked(t *testing.T, rotationFails bool) (r *heldRig, acked string) {
 
 // A held prompt can stand beside an acknowledged prompt of the same task: the acknowledged one's
 // wait ran out and a later send of the task got no answer. The release of the held prompt, by the
-// wait's end or by the sweep, ends that hold alone: the acknowledged prompt stays outstanding, its
-// turn's confirmation and its credit stand, and the task waits for that prompt's result, which
-// ends both entries. So does a held prompt under the acknowledged prompt's own id, where the store
-// failed the id's rotation. A result that ran no turn, or one that ended in a provider error, ends
-// the hold and serves nothing.
+// wait's end or by the sweep, ends that hold alone and counts one failed send: the acknowledged
+// prompt stays outstanding, its turn's confirmation and its credit stand, and the task waits for
+// that prompt's result, which ends both entries. So does a held prompt under the acknowledged
+// prompt's own id, where the store failed the id's rotation. A result that ran no turn, or one that
+// ended in a provider error, ends the hold and serves nothing.
 func TestAHeldPromptBesideAnAcknowledgedOne(t *testing.T) {
 	// held runs the later send out and holds it beside the acknowledged prompt.
 	held := func(t *testing.T, r *heldRig, acked string) {
@@ -1563,9 +1684,10 @@ func TestAHeldPromptBesideAnAcknowledgedOne(t *testing.T) {
 			t.Fatalf("a newer task while the prompt is held = %v, want %v", err, ErrDeliveryPending)
 		}
 	}
-	// released fails unless the release ended the hold alone and kept the acknowledged prompt, its
-	// confirmation and its credit, with the task pending for that prompt's result.
-	released := func(t *testing.T, r *heldRig, acked string) {
+	// released fails unless the release, at at, ended the hold alone, counted one failed send and
+	// kept the acknowledged prompt, its confirmation and its credit, with the task pending for that
+	// prompt's result.
+	released := func(t *testing.T, r *heldRig, acked string, at time.Time) {
 		t.Helper()
 		h := r.h
 		if got := r.conn.states(); got != 1 {
@@ -1584,26 +1706,32 @@ func TestAHeldPromptBesideAnAcknowledgedOne(t *testing.T) {
 			t.Fatalf("after the release the claim holds %+v, want the task pending, confirmed with the acknowledged prompt's credit", p)
 		}
 		h.wantHoldEnds("at the release,", r.sent, holdEndNoPrompt)
+		h.wantReleasedNoTurn("at the release,", at)
 		h.must(StreamPromptResult{Claim: h.token, DeliveryID: acked, AgentInvoked: true})
 		if p := h.claim().Pending; p != nil {
 			t.Fatalf("after the acknowledged prompt's result the claim holds %+v, want the task retired as served", p)
 		}
 		h.wantHoldEnds("after the acknowledged prompt's result,", r.sent, holdEndNoPrompt)
 	}
-	// byTheWait ends the turn and runs the wait for the held prompt's turn out.
-	byTheWait := func(t *testing.T, r *heldRig) {
+	// byTheWait ends the turn and runs the wait for the held prompt's turn out, and answers when
+	// it ran out.
+	byTheWait := func(t *testing.T, r *heldRig) time.Time {
 		t.Helper()
 		r.h.mustQuiet(StreamTurnEnd{Claim: r.h.token})
 		r.h.waitArmedFor("at the turn's end,")
+		due, _ := r.h.turnWait()
 		r.h.clock.Advance(testRPC + time.Second)
+		return due
 	}
-	// bySweep has the sweep ask the working claim's agent, which is in no prompt.
-	bySweep := func(t *testing.T, r *heldRig) {
+	// bySweep has the sweep ask the working claim's agent, which is in no prompt, and answers when.
+	bySweep := func(t *testing.T, r *heldRig) time.Time {
 		t.Helper()
+		at := r.h.clock.Now()
 		r.handle(r.h.sweep())
 		if state := r.h.state(); state == StateWorking {
 			t.Fatalf("after the sweep the claim is %s, want the turn ended", state)
 		}
+		return at
 	}
 	// bothEnd has the acknowledged prompt's result end both entries.
 	bothEnd := func(t *testing.T, r *heldRig, acked string) {
@@ -1631,8 +1759,7 @@ func TestAHeldPromptBesideAnAcknowledgedOne(t *testing.T) {
 			t.Run("released by the wait's end", func(t *testing.T) {
 				r, acked := besideAcked(t, rotation.fails)
 				held(t, r, acked)
-				byTheWait(t, r)
-				released(t, r, acked)
+				released(t, r, acked, byTheWait(t, r))
 				// The acknowledged prompt's late turn cleared the wait's charge, and the hold and
 				// its release charge nothing.
 				r.h.wantBudgets(Budgets{})
@@ -1640,8 +1767,7 @@ func TestAHeldPromptBesideAnAcknowledgedOne(t *testing.T) {
 			t.Run("released by the sweep", func(t *testing.T) {
 				r, acked := besideAcked(t, rotation.fails)
 				held(t, r, acked)
-				bySweep(t, r)
-				released(t, r, acked)
+				released(t, r, acked, bySweep(t, r))
 			})
 			t.Run("the acknowledged prompt's result ends both", func(t *testing.T) {
 				r, acked := besideAcked(t, rotation.fails)
@@ -1707,8 +1833,9 @@ func TestAHeldPromptBesideAnAcknowledgedOne(t *testing.T) {
 // that task is outstanding, confirmed tentatively or not, and applies no report's effect, as it
 // does while a send of the task is in flight. The outbox runs the row again, and by then the hold's
 // end has decided the task: its result served it, or the agent in no prompt released it and the
-// send that release makes dropped it, unsent and not served. The row run again answers no error,
-// and a reported row then applies its effects, in either order of the report's row and the close's.
+// release retired it (R2), unsent and not served, with no failed send to count since no task is
+// left pending. The row run again answers no error, and a reported row then applies its effects,
+// in either order of the report's row and the close's.
 // A task of another look, and a confirmed task with no hold, keep today's answers.
 func TestRetireLookTaskWhileAPromptOfItIsHeld(t *testing.T) {
 	counted := func() Claim {
@@ -1884,10 +2011,11 @@ func (h *harness) recordAt(message string) int {
 // The take-back a hold makes is written as a refused send's take-back is, at the send's end and at
 // the release. A write that fails for a cause the rule owes is carried: memory has taken back,
 // every claim write carries the delivery until a write of both lands, so the store never holds an
-// idle claim beside a confirmation memory took back, and the decision goes on. A write the store
-// refuses ends the decision with the claim's rebuild, and nothing is sent in it. At the send's end
-// the hold already exists, so the rebuild ends it; at the release it has ended already, and the
-// write that was refused carried no credit of the prompt it ended.
+// idle claim beside a confirmation memory took back, and the decision goes on; at the release it
+// sends nothing, the release being one failed send whose task goes again at the next sweep. A
+// write the store refuses ends the decision with the claim's rebuild, and nothing is sent in it.
+// At the send's end the hold already exists, so the rebuild ends it; at the release it has ended
+// already, and the write that was refused carried no credit of the prompt it ended.
 func TestAHeldPromptsTakeBackSurvivesAFailedWrite(t *testing.T) {
 	// toldTwice holds the prompt in the agent's own run, and runs a second turn of the agent's own
 	// that confirms the task tentatively, crediting the held prompt's news and telling the claim's
@@ -1973,6 +2101,7 @@ func TestAHeldPromptsTakeBackSurvivesAFailedWrite(t *testing.T) {
 	t.Run("at the release, owed", func(t *testing.T) {
 		r := toldTwice(t)
 		h := r.h
+		due, _ := h.turnWait()
 		h.store.fail("PutDelivery", brokenConnection())
 
 		h.clock.Advance(testRPC + time.Second)
@@ -1987,15 +2116,18 @@ func TestAHeldPromptsTakeBackSurvivesAFailedWrite(t *testing.T) {
 		if !h.carryingPending() {
 			t.Fatal("after the release's failed write the claim's writes do not carry the delivery, want them to until a write of both lands")
 		}
-		if got := h.sendingNow(); got != r.sent {
-			t.Fatalf("after the release's owed write the send in flight is %q, want the task again under %s: the decision goes on", got, r.sent)
+		if got := h.sendingNow(); got != "" {
+			t.Fatalf("after the release's owed write the send in flight is %q, want none: the decision goes on, and the task goes again at the next sweep", got)
+		}
+		if p := h.pending(); p.SendFailures != 1 || !p.LastSendFailureAt.Equal(due) || p.LastSendError != releasedNoTurnError {
+			t.Fatalf("after the release's owed write the claim holds %+v, want the release recorded in memory as one failed send, at %s, with %q",
+				p, due, releasedNoTurnError)
 		}
 
 		h.store.fail("PutDelivery", nil)
-		r.conn.answer(nil)
-		h.settle(h.m)
-		if stored, ok := h.store.delivery(h.token); !ok || !stored.ConfirmedAt.IsZero() {
-			t.Fatalf("once the store took writes again it holds %+v (held %t), want the task unconfirmed", stored, ok)
+		r.sentAtTheNextSweep("at the sweep after the release,", r.sent)
+		if stored, ok := h.store.delivery(h.token); !ok || !stored.ConfirmedAt.IsZero() || stored.SendFailures != 1 || stored.LastSendError != releasedNoTurnError {
+			t.Fatalf("once the store took writes again it holds %+v (held %t), want the task unconfirmed, recording the release as one failed send", stored, ok)
 		}
 	})
 

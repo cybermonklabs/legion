@@ -128,6 +128,10 @@ type LateRefusal struct {
 	DeliveryID string
 	Error      string
 	Outcome    runtime.Outcome
+	// RequestID is the request id of the prompt the refusal refuses (the response's id), so the
+	// supervisor counts the refusal against that prompt alone and never against a later send of the
+	// same delivery (supervise.StreamLateRefusal's RequestID).
+	RequestID string
 	// Replayed is a refusal for a prompt this connection did not send, read from the shim's
 	// backlog: it answers a prompt an earlier connection sent.
 	Replayed bool
