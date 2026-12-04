@@ -23,7 +23,7 @@ Read this on a `triage` wake, at every start, and when a person hands you an iss
 
 ## Label an issue for a person
 
-`--label` replaces the whole set, so pass every label of the issue's `labels` list, each single-quoted exactly as shown. Read that list with `dispatch api --path /api/v1/issues/<KEY>`, which gives it as JSON: `dispatch read` prints a label that holds a line break across two lines, which reads as two labels.
+`--label` replaces the whole set, so pass every label of the issue's `labels` list. Read that list with `dispatch api --path /api/v1/issues/<KEY>`, which gives it as JSON: `dispatch read` prints a label that holds a line break across two lines, which reads as two labels. Check in that JSON that no label holds a `'` or a line break. Then pass each label's decoded value, the line that `dispatch api --path /api/v1/issues/<KEY> | jq -r '.labels[]'` prints for it, single-quoted, never its JSON spelling, whose escapes would rename a label that holds a `"` or a `\`:
 
 ```text
 dispatch issue-update --issue <KEY> --label '<each current label>' --label legion
