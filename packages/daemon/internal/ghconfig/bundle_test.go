@@ -614,9 +614,9 @@ func TestWriteBundleReplacesAFifoOrALinkAtEachFileItWrites(t *testing.T) {
 	bundle := twoOwnerBundle("ghs_acme_write")
 	bundle.Pairs = []ghrepo.Rename{ghrepo.MustRename("sjawhar/legion", "CyberMonkLabs/legion")}
 	files := []struct {
-		name string // the file as the subtests name it
-		rel  string // its path under the root
-		want string // what the bundle renders for it
+		name string
+		rel  string
+		want string
 	}{
 		{"acme's config.yml", filepath.Join("acme", ConfigFile), Config},
 		{"acme's hosts.yml", filepath.Join("acme", HostsFile), Hosts("ghs_acme_write")},

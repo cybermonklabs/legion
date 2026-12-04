@@ -125,7 +125,7 @@ const (
 // counted pools and its permanent listeners. The listener's and the front door's pods open none.
 // TestDispatchConnectionsPerPodIsTheServers fails when a counted pool's size changes and this
 // does not.
-const dispatchConnectionsPerPod = 122
+const dispatchConnectionsPerPod = 124
 
 // Autopilot's bounds for the app pod's total request, the general-purpose compute class's for a pod
 // with pod anti-affinity, which every Dispatch pod carries, or with the safe-to-evict annotation,
@@ -218,6 +218,11 @@ type DispatchArgs struct {
 	// pinned by digest. Set, the component runs the worker beside the app and gives the app
 	// DISPATCH_MERGE_WINDOW_WORKER_URL; unset, it runs none. Refused with clusterOnly.
 	MergeWindowImage string `pulumi:"mergeWindowImage,optional"`
+	// MergeWindowRepos names the repositories (owner/name) whose merge window Dispatch runs.
+	// The component joins them with commas as DISPATCH_MERGE_WINDOW_REPOS. Empty by default,
+	// it renders no variable and leaves the window off. A non-empty list needs mergeWindowImage
+	// and is refused with clusterOnly.
+	MergeWindowRepos []string `pulumi:"mergeWindowRepos,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by
 	// digest: it needs /bin/sh, curl, openssl 3, base64, GNU date, sed, grep and tr, which the envoy
 	// image carries. An input of its own, so a release of the app's image never rolls the front door.
@@ -441,11 +446,13 @@ type DispatchArgs struct {
 	AppPrivateKeySecretName string `pulumi:"appPrivateKeySecretName,optional"`
 	AppPrivateKeySecretKey  string `pulumi:"appPrivateKeySecretKey,optional"`
 	// VerdictAppId is the id of the GitHub App that writes `legion-verdict`, which Dispatch reads
-	// as DISPATCH_VERDICT_APP_ID: its CI reconcile pass leaves that App's check suites out of the
-	// CI record, as the listener does under ENVOY_VERDICT_APP_ID (aws:WebhookListener's
-	// verdictAppId), so give both the same id. It is optional, rendered only when given, and only
-	// with the App above, whose key alone runs that pass; refused blank, and refused when it is
-	// not a GitHub App id (contracts.IsGithubAppID).
+	// as DISPATCH_VERDICT_APP_ID: its CI reconcile pass records a `tester` or `architect` check
+	// run only from that App and no `legion-verdict` run from any App, and leaves that App's check
+	// suites out of the CI record, as the listener does. Give it the listener's
+	// verdict App id: aws:WebhookListener's verdictAppId, or its reviewerAppId where verdictAppId
+	// is not given, which the listener reads in its place. It is optional, rendered only when
+	// given, and only with the App above, whose key alone runs that pass; refused blank, and
+	// refused when it is not a GitHub App id (contracts.IsGithubAppID).
 	VerdictAppId *string `pulumi:"verdictAppId,optional"`
 
 	DatabaseVersion    *string `pulumi:"databaseVersion,optional"`
@@ -868,6 +875,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for i, tag := range args.Tags {
 		if bus.HoldsSeed(tag) {
 			return fmt.Sprintf("tags[%d]", i), true
+		}
+	}
+	for i, repo := range args.MergeWindowRepos {
+		if bus.HoldsSeed(repo) {
+			return fmt.Sprintf("mergeWindowRepos[%d]", i), true
 		}
 	}
 	for i, domain := range args.SignInWorkspaceDomains {
@@ -1450,6 +1462,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"envoyImage", args.EnvoyImage != ""},
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage != ""},
 		{"mergeWindowImage", args.MergeWindowImage != ""},
+		{"mergeWindowRepos", len(args.MergeWindowRepos) > 0},
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
@@ -2335,6 +2348,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	if args.MergeWindowImage != "" && !imageRule.MatchString(args.MergeWindowImage) {
 		return dispatchSettings{}, core.InputErrorf("mergeWindowImage", "mergeWindowImage %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", args.MergeWindowImage)
+	}
+	if err := refuseDispatchMergeWindowRepos(args.MergeWindowRepos, args.MergeWindowImage); err != nil {
+		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchRegion(args.Region); err != nil {
 		return dispatchSettings{}, err
