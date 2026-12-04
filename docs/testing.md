@@ -769,10 +769,10 @@ another tag included, since it runs in some lane), calls `t.Parallel()` as its f
 says on its first line, in a `// Not parallel:` comment, why it cannot:
 
 - in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`, `internal/bus`,
-  `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api` and
-  `cmd/cipherd`, the agent-secrets client's `internal/cipherclient`, the agent-secrets helper's
-  `internal/cipher/helper`, and the 20 smaller packages of "A test in Dispatch's smaller packages
-  runs beside the others" below, with `internal/dispatch/refs`;
+  `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api`, `cmd/cipherd`
+  and `internal/cipher/natscallout`, the agent-secrets client's `internal/cipherclient`, the
+  agent-secrets helper's `internal/cipher/helper`, and the 20 smaller packages of "A test in
+  Dispatch's smaller packages runs beside the others" below, with `internal/dispatch/refs`;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
   `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
   `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
@@ -901,6 +901,10 @@ and runs beside the others. It makes the pending request (`pendingJudgeable`) be
 fake stands nearly an hour ahead of the wall clock. `landedWait` takes only its length from the
 machine's `Clock`, half of what is left of the run, and the server's `lock_timeout` ends its wait,
 so moving the fake ends nothing.
+
+`internal/cipher/natscallout` holds to the same rule with no `TestMain`, so go test runs 4 of its
+tests at once on CI's runner (its default `-parallel`, `GOMAXPROCS`); its tests that write a
+package variable, or hold a wall-clock bound, stay serial and say which.
 
 ## A test in `packages/daemon/internal/workspace` keeps its runner's state local
 

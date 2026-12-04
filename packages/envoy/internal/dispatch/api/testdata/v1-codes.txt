@@ -279,11 +279,18 @@ WAIT_INPUT 400
 
 # Added on main after c8a44f97.
 APPROVE_ONLY_TOKEN 403 # #5239, an approve-only token calls only the routes the approve list names, and answers only an approval request
+ARTIFACT_EXPIRED 409 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
+ARTIFACT_MISSING 409 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
+ARTIFACT_NOT_ITS_DIGEST 409 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
+ARTIFACT_NOT_THE_RUNS 409 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
+ARTIFACT_SHAPE_REFUSED 409 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
 ASK_THREAD 409 # #6102, dispatch follow and dispatch unfollow, and a session can leave a comment thread
 AS_OF_NOT_SERVED 400 # #4639, read routes answer as they stood at a past time
 AS_OF_SEARCH_NOT_FILLED 409 # #4639, read routes answer as they stood at a past time
 AS_OF_TOKEN_NOT_SERVED 403 # #4557, a read at a cut is not served by this build
 BROWSER_SIGN_IN_REQUIRED 403 # #4631, closing descendants needs a browser sign-in
+CALLER_SHAPE_REFUSED 403 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
+CALL_NOT_MAINS 403 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
 CHECK_CONTENDED 409 # #2468, a write holds its transaction id only for its database statements
 CHECK_NOT_IN_FILES 409 # #4184, a CI run's token writes its project's results and nothing else
 CHECK_NOT_THIS_JOBS 409 # #4184, a CI run's token writes its project's results and nothing else
@@ -324,6 +331,7 @@ RESULTS_ONLY_TOKEN 403 # #4184, a CI run's token writes its project's results an
 RESULTS_SCOPE_REQUIRED 403 # #4184, a CI run's token writes its project's results and nothing else
 ROLE_HOLDER_FORBIDDEN 403 # #4228, the Legion daemon publishes the session of each role of an issue
 ROLE_HOLDER_NOT_PROVEN 403 # #4725, a project's proven-sessions setting takes a role-holder publication only on a credential that proves the daemon's session
+RUN_NOT_THE_PAIRS 403 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
 SEARCH_BUSY 503 # #6358, meaning search refuses work above its concurrent request limit
 SEARCH_COVERAGE_FOLD_BEHIND 503 # #5293, the coverage route reads kept counts
 SEARCH_COVERAGE_NOT_FILLED 503 # #5293, the coverage route reads kept counts
