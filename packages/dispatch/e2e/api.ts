@@ -2,7 +2,9 @@ import {
   AGENT_STREAM_LIMITS,
   DISPATCH_ASKS_HEADER,
   type DispatchEvent,
+  type EventType,
   type InboxThreadKind,
+  type PayloadOf,
   type paths,
 } from "@legion/contracts";
 import type { Cookie } from "@playwright/test";
@@ -1390,6 +1392,29 @@ export function disconnectLiveSockets(options: ApiOptions = {}) {
 /** Forces every open live socket closed with 4001, as its bounded age does. */
 export function rotateLiveSockets(options: ApiOptions = {}) {
   return post("/api/v1/live/_test/rotate", {}, { as: "agent", ...options });
+}
+
+/**
+ * `POST /api/v1/events/_test/publish`: appends one event of `type` with `payload` through the
+ * server's own event write, so the event log and the live feed carry it as they carry any event of
+ * that type, and answers `{id, seq, type}`. `owner` is the issue or the project that owns the
+ * event, or `null` for a type the server writes with no owner (`priority.updated`,
+ * `user_agent_state.updated` and the message events addressed to a session). The server refuses a
+ * payload its type's contract (`EVENT_PAYLOAD_CONTRACTS`) does not read. Test-only endpoint
+ * (mounted when DISPATCH_TEST_HOOKS=1, see run-server.sh); in two-process mode the round-robin
+ * proxy sends it to one process, since the event it writes reaches both processes' sockets.
+ */
+export function publishTestEvent<T extends EventType>(
+  type: T,
+  owner: { issue: string } | { project: string } | null,
+  payload: PayloadOf<T>,
+  options: ApiOptions = {}
+) {
+  return post(
+    "/api/v1/events/_test/publish",
+    { body: { ...owner, payload, type } },
+    { as: "agent", ...options }
+  );
 }
 
 /**

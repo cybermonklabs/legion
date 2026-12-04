@@ -20,6 +20,8 @@
  *  - An HTTP request whose path contains `/_test/` (a `DISPATCH_TEST_HOOKS` route: close every
  *    live socket, quiesce every document) goes to both processes whatever its pin, since each
  *    holds its own connections and rooms. The answer is A's, or the first non-2xx of A's and B's.
+ *    The one exception is the hook that publishes an event (`oneProcessHooks`): it goes to the
+ *    request's pinned process, else to A, and takes no turn from the alternation.
  *  - A path containing `/_proxy/` is the proxy's own and never forwarded: `GET /_proxy/requests`
  *    lists every HTTP request forwarded (`[{path, method, upstream}]`, path with its query), `GET
  *    /_proxy/sockets` every websocket relayed (`[{id, path, upstream, open, openedAt}]` in the
@@ -97,6 +99,15 @@ const turns = { http: 0, websocket: 0 };
 function takeTurn(kind: keyof typeof turns): DispatchProcess {
   return dispatchProcesses[turns[kind]++ % dispatchProcesses.length] as DispatchProcess;
 }
+
+/** The test hooks a call of which goes to one process (POST /api/v1/events/_test/publish and its
+ *  /api/v2 form): each appends one event to the log both processes share, and each process's event
+ *  stream relay carries it to that process's sockets (api/event_stream_relay.go), so one call sent
+ *  to both would write two events. */
+const oneProcessHooks: Record<string, true> = {
+  "/api/v1/events/_test/publish": true,
+  "/api/v2/_test/events/publish": true,
+};
 
 function isProcess(value: string): value is DispatchProcess {
   return (dispatchProcesses as readonly string[]).includes(value);
@@ -232,6 +243,9 @@ const listener = Bun.serve<RoundRobinSocket>({
     const body = await requestBody(request);
     if (!pathname.includes("/_test/")) {
       return forward(request, pin ?? takeTurn("http"), headers, body);
+    }
+    if (Object.hasOwn(oneProcessHooks, pathname)) {
+      return forward(request, pin ?? "a", headers, body);
     }
     const [a, b] = await Promise.all([
       forward(request, "a", headers, body),

@@ -13,7 +13,7 @@ import (
 )
 
 // issueOwnerPrefix and artifactOwnerPrefix start the owner keys of an issue's row and of the
-// artifacts row of a document no issue owns. eventOwnerKey keys an event's owner by them and
+// artifacts row of a document no issue owns. EventOwnerKey keys an event's owner by them and
 // OwnerRows a writer's owner rows, so the two sort a shared owner at one place: the order is one
 // string order over one spelling, held here and nowhere else.
 const (
@@ -22,7 +22,7 @@ const (
 )
 
 // OwnerRows are owner rows a writer takes before it writes under them, each by its owner key as
-// eventOwnerKey keys the owner of an event - "issue:<key>", or "artifact:<id>" for a document no
+// EventOwnerKey keys the owner of an event - "issue:<key>", or "artifact:<id>" for a document no
 // issue owns. A backfill batch takes the owners of its documents through them (graphcensus's
 // lockBlockDocuments and lockObjectOwners).
 type OwnerRows map[string]struct{}

@@ -97,6 +97,10 @@ Each item below names a variable, then its purpose.
   `POST /api/v1/artifacts/{id}/_test/newer-content` appends an element no build knows, so the document holds newer content;
   and `POST /api/v1/writes/_test/slow` `{method, path, delay_ms}` makes every keyed run of that method and exact path wait `delay_ms` once its key is claimed.
   The first four act on every process serving the database, whichever one the call reached (Running more than one process, below), and the flag costs each process one more Postgres connection outside the shared pool, the one those hooks listen on.
+  `POST /api/v1/events/_test/publish` `{type, issue?, project?, payload, actor?}` appends one event of `type`, any type of `DISPATCH_EVENT_TYPES`, through the server's own event write, so the event log and the live feed carry it as they carry any event of that type, and answers `{id, seq, type}`: a browser test makes with it an event of a type that no single write of the harness makes.
+  It takes exactly one of `issue` and `project`, the event's owner, or neither for `priority.updated`, `user_agent_state.updated` and the message events addressed to a session, which the server writes with no owner, and a payload that its type's contract reads (`packages/contracts/schemas/dispatch-event-payloads.schema.json`, which the server embeds).
+  It refuses a type outside the list with `400 EVENT_TYPE_INPUT`, an owner the type does not take with `400 EVENT_OWNER_INPUT`, a payload the contract does not read with `400 EVENT_PAYLOAD_INPUT`, which names the first place that fails, and an issue or a project that does not exist with `404 ISSUE_NOT_FOUND` or `404 PROJECT_NOT_FOUND`.
+  It changes no row but the event, the owner's event bookkeeping that the event's insert writes (`last_seq`, `last_event_at`, `last_event_at_seq`, `updated_at`) and the display trees the server stores for the event's texts, and it writes on the process the call reached alone, since every process carries an event of the shared log to its own sockets.
   A hook answers at its `/api/v1` path and at `/api/v2/_test/` followed by that path without `/api/v1` and without its `/_test` segment (`POST /api/v2/_test/live/disconnect`, `POST /api/v2/_test/artifacts/{id}/outside-schema`), mounted only with this flag, and the `/api/v1` path ends with `/api/v1` (`DISPATCH_API_V1_END`, above).
   Leave unset in every real deployment.
 
@@ -1849,6 +1853,7 @@ What the two processes share, and what each keeps to itself:
   `quiesce` therefore answers only once no process has a document open.
   A published frame larger than one notification's 8000 bytes travels in several, sent in one transaction.
   That connection is one more per process outside the shared pool, under the test hooks alone.
+  The event publish hook (`POST /api/v1/events/_test/publish`) notifies no other process: the event it appends is a row of the shared log, which every process's event stream relay carries to its own sockets, so the call writes on the process it reached alone, and the browser suite's two-process proxy sends it to one process (`packages/dispatch/e2e/round-robin-proxy.ts`).
 
 - The registry of live server processes is shared.
   Each process stamps its `server_processes` row every 5 seconds, on a one-connection pool of its own, and counts as live while that heartbeat is within 15 seconds of the database's `now()`;
@@ -6611,6 +6616,15 @@ Each item below names a path with its method and identity, then its purpose.
 
   Feed every process's in-memory agent relay;
   `as=drop` ends agent views as `dropped`, so the page subscribes again and rebuilds from the replay; not mounted otherwise.
+
+- `/api/v1/events/_test/publish` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  `{type, issue?, project?, payload, actor?}` appends one event of `type`, any type of `DISPATCH_EVENT_TYPES`, through the server's own event write, and answers `{id, seq, type}`: the event log and the live feed carry it as they carry any event of that type.
+  `issue` or `project` names the event's owner, exactly one of them, and neither for `priority.updated`, `user_agent_state.updated` and the message events addressed to a session, which the server writes with no owner;
+  `payload` is read by its type's contract (`packages/contracts/schemas/dispatch-event-payloads.schema.json`), and `actor` names the session a bearer that proves none writes as, as on every write.
+  `400 EVENT_TYPE_INPUT` for a type outside the list, `400 EVENT_OWNER_INPUT` for an owner the type does not take, `400 EVENT_PAYLOAD_INPUT` for a payload the contract does not read, naming the first place that fails, and `404 ISSUE_NOT_FOUND` or `404 PROJECT_NOT_FOUND` for an owner that does not exist.
+  It changes no row but the event, the owner's event bookkeeping and the display trees of the event's texts, and it writes on the process the call reached alone.
+  Not mounted otherwise.
 
 - `/api/v1/writes/_test/slow` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
 
