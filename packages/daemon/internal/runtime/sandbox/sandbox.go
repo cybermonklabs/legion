@@ -314,21 +314,16 @@ type Runtime struct {
 	// cacheBearers is each cache's bearer token as its Secret last held it (writeCacheSecret), by its
 	// Sandbox's name: what the health read presents, and what an issue pod's Secret is given.
 	cacheBearers map[string]string
-	// gatewayClassBoot is the running daemon's boot id (RecordBoot / RecordWorkflowBoot), set once
-	// by the daemon through SetGatewayClassBoot before supervision launches anything. It is the
-	// fencing counter every write of the project controller pod's gateway-class mark carries
-	// (gatewayClassSeqAnnotation), so each daemon boot writes a newer counter than any earlier
-	// boot (D2 of dispatch://INFRA-7650). Zero means unset; a controller launch fails until a
-	// positive id is set.
+	// gatewayClassBoot is the running daemon's boot id (RecordBoot / RecordWorkflowBoot), which
+	// the daemon tells the runtime once it has recorded its boot, through GatewayClassDifferences.
+	// It is the fencing counter every write of the project controller pod's gateway-class mark
+	// carries (gatewayClassSeqAnnotation), so each daemon boot writes a newer counter than any
+	// earlier boot (D2 of dispatch://INFRA-7650). Zero means unset; a controller launch, and a
+	// write of the controller's mark, fails until a positive id is set.
 	gatewayClassBoot atomic.Int64
-}
-
-// SetGatewayClassBoot records the running daemon's boot id as the fencing counter carried by
-// every write of the project controller pod's gateway-class mark (D2 of dispatch://INFRA-7650).
-// The daemon calls it once it has recorded its boot and before supervision launches anything. A
-// controller launch with no positive boot id set fails its try rather than writing counter 0.
-func (r *Runtime) SetGatewayClassBoot(id int64) {
-	r.gatewayClassBoot.Store(id)
+	// marks is the REST client of the gateway-class mark's requests (Options.MarkClient, or the
+	// one New builds, markClient): each sent once, its answer returned to the writer.
+	marks rest.Interface
 }
 
 // New builds the runtime from opts, starts its Sandbox and pod informers for ctx's lifetime, and
@@ -342,6 +337,9 @@ func New(ctx context.Context, rc *rest.Config, opts Options) (*Runtime, error) {
 	c, err := clients(rc)
 	if err != nil {
 		return nil, err
+	}
+	if r.marks == nil {
+		r.marks = c.marks
 	}
 	if err := r.start(ctx, c); err != nil {
 		return nil, err
@@ -560,7 +558,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		memoryGuard: opts.MemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential,
 		gitHubDirs: opts.GitHubDirs,
-		store:      opts.Store, conns: opts.Conns, now: opts.Now, log: opts.Log,
+		store:      opts.Store, conns: opts.Conns, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},

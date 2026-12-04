@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -422,6 +423,14 @@ type Options struct {
 	// sent again, doubled for each such answer after it up to 32 times (resend, backoff.Wait), which
 	// BootTimeout bounds.
 	BusyBackoff time.Duration
+	// MarkClient is the REST client of the gateway-class mark's requests (gateway_class.go): each
+	// read of a Sandbox a write of the mark makes, and each of its patches, is one rest.Request of
+	// it sent once (MaxRetries(0)), outside resend's loop and client-go's own retry of a 429 or a
+	// 5xx with Retry-After, so every answer returns to the writer, which reads afresh before it
+	// sends again. nil in production, where New builds one for Sandboxes over the runtime's
+	// requests' configuration and so its limiter (markClient); a test hands one over a transport of
+	// its own.
+	MarkClient rest.Interface
 	// TerminationGrace is the pods' terminationGracePeriodSeconds, and how long Suspend and Release
 	// wait for a process to end itself after its shutdown frame (worker_stop_timeout_seconds).
 	TerminationGrace time.Duration

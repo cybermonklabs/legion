@@ -838,9 +838,10 @@ func (a *issueSandboxAPI) replace(w http.ResponseWriter, r *http.Request, kind k
 	_ = json.NewEncoder(w).Encode(stored)
 }
 
-// patch applies the runtime's JSON patch (a Sandbox's operatingMode and labels, each with its
-// `test` preconditions) or a JSON merge patch (a role's address record, a suspension naming a
-// displaced pod), as outbox_issue_suspend_test.go's stand-in does.
+// patch applies the runtime's JSON patch (a Sandbox's operatingMode and labels, and the
+// gateway-class mark on its pod template, each with its `test` preconditions) or a JSON merge
+// patch (a role's address record, a suspension naming a displaced pod), as
+// outbox_issue_suspend_test.go's stand-in does.
 func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kubeResource, name string) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -878,9 +879,36 @@ func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kub
 			switch {
 			case op.Op == "test" && op.Path == "/metadata/uid" && op.Value == meta["uid"]:
 			case op.Op == "test" && op.Path == "/metadata/resourceVersion" && op.Value == meta["resourceVersion"]:
+			case op.Op == "test" && strings.HasPrefix(op.Path, podTemplateMetadataPath):
+				held, key, found := podTemplateMetadataAt(spec, op.Path)
+				if value, ok := held[key]; !found || !ok || value != op.Value {
+					http.Error(w, "stale patch: "+op.Path, http.StatusConflict)
+					return
+				}
 			case op.Op == "test":
 				http.Error(w, "stale patch: "+op.Path, http.StatusConflict)
 				return
+			case op.Op == "add" && strings.HasPrefix(op.Path, podTemplateMetadataPath):
+				field, token, keyed := strings.Cut(strings.TrimPrefix(op.Path, podTemplateMetadataPath), "/")
+				metadata := podTemplateMetadata(spec)
+				held, _ := metadata[field].(map[string]any)
+				switch {
+				case !keyed:
+					metadata[field] = op.Value
+				case held == nil:
+					metadata[field] = map[string]any{kubePointer(token): op.Value}
+				default:
+					held[kubePointer(token)] = op.Value
+				}
+				meta["generation"] = kubeGeneration(meta) + 1
+			case op.Op == "remove" && strings.HasPrefix(op.Path, podTemplateMetadataPath):
+				held, key, found := podTemplateMetadataAt(spec, op.Path)
+				if _, ok := held[key]; !found || !ok {
+					http.Error(w, "unexpected patch: a remove of "+op.Path+", which the template does not hold", http.StatusConflict)
+					return
+				}
+				delete(held, key)
+				meta["generation"] = kubeGeneration(meta) + 1
 			case op.Op == "add" && strings.HasPrefix(op.Path, "/spec/"):
 				spec[kubePointer(strings.TrimPrefix(op.Path, "/spec/"))] = op.Value
 				meta["generation"] = kubeGeneration(meta) + 1
@@ -912,6 +940,36 @@ func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kub
 // kubePointer is one JSON Pointer token with its escapes undone.
 func kubePointer(token string) string {
 	return strings.NewReplacer("~1", "/", "~0", "~").Replace(token)
+}
+
+// podTemplateMetadataPath is the JSON pointer under which the runtime's patches of the
+// gateway-class mark name the pod template's labels and annotations, each map whole
+// (`.../labels`) or one key of it (`.../labels/legion.dev~1gateway-class`).
+const podTemplateMetadataPath = "/spec/podTemplate/metadata/"
+
+// podTemplateMetadata is spec's pod template metadata, made where the template has none.
+func podTemplateMetadata(spec map[string]any) map[string]any {
+	template, _ := spec["podTemplate"].(map[string]any)
+	if template == nil {
+		template = map[string]any{}
+		spec["podTemplate"] = template
+	}
+	metadata, _ := template["metadata"].(map[string]any)
+	if metadata == nil {
+		metadata = map[string]any{}
+		template["metadata"] = metadata
+	}
+	return metadata
+}
+
+// podTemplateMetadataAt is the map of spec's pod template metadata that path, under
+// podTemplateMetadataPath, names one key of (its labels or annotations), and that key with its
+// escapes undone; found is false where path names a whole map, or a key of a map the template
+// does not hold.
+func podTemplateMetadataAt(spec map[string]any, path string) (held map[string]any, key string, found bool) {
+	field, token, keyed := strings.Cut(strings.TrimPrefix(path, podTemplateMetadataPath), "/")
+	held, _ = podTemplateMetadata(spec)[field].(map[string]any)
+	return held, kubePointer(token), keyed && held != nil
 }
 
 func kubeGeneration(meta map[string]any) float64 {

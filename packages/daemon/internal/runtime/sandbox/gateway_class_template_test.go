@@ -118,7 +118,7 @@ func TestOnlyTheControllersPodAndAP0IssuesPodCarryTheGatewayClass(t *testing.T) 
 	t.Run("controller pod in gVisor", func(t *testing.T) {
 		const bootID int64 = 42
 		r := sandboxRuntime(t, SandboxConfig{})
-		r.SetGatewayClassBoot(bootID)
+		r.gatewayClassBoot.Store(bootID)
 		l := launchOf(t, r, controllerSpec(t))
 		checkManifest(t, r, l, true, bootID)
 	})
@@ -126,7 +126,7 @@ func TestOnlyTheControllersPodAndAP0IssuesPodCarryTheGatewayClass(t *testing.T) 
 	t.Run("controller pod in a microVM", func(t *testing.T) {
 		const bootID int64 = 43
 		r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()})
-		r.SetGatewayClassBoot(bootID)
+		r.gatewayClassBoot.Store(bootID)
 		l := launchOf(t, r, controllerSpec(t))
 		checkManifest(t, r, l, true, bootID)
 	})
@@ -134,14 +134,14 @@ func TestOnlyTheControllersPodAndAP0IssuesPodCarryTheGatewayClass(t *testing.T) 
 	t.Run("controller pod in roles-dir form", func(t *testing.T) {
 		const bootID int64 = 44
 		r := storeRuntime(t, cloudSQLWriterStore)
-		r.SetGatewayClassBoot(bootID)
+		r.gatewayClassBoot.Store(bootID)
 		l := launchOf(t, r, controllerSpec(t))
 		checkManifest(t, r, l, true, bootID)
 	})
 
 	t.Run("repository-cache pod", func(t *testing.T) {
 		r := sandboxRuntime(t, SandboxConfig{})
-		r.SetGatewayClassBoot(99)
+		r.gatewayClassBoot.Store(99)
 		repo := ghrepo.MustParse("sjawhar/legion-smoke")
 		s := r.cacheManifest(repo)
 		checkTemplate(t, "cachePodTemplate", s.Spec.PodTemplate, false, nil)
@@ -156,7 +156,7 @@ func TestOnlyTheControllersPodAndAP0IssuesPodCarryTheGatewayClass(t *testing.T) 
 
 	t.Run("image probe pod", func(t *testing.T) {
 		r := sandboxRuntime(t, SandboxConfig{})
-		r.SetGatewayClassBoot(99)
+		r.gatewayClassBoot.Store(99)
 		p := r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, Resources: probeReservation(), RoleReferences: testRoleReferences}, time.Now())
 		checkTemplate(t, "probeManifest.PodTemplate", p.Spec.PodTemplate, false, nil)
 		checkCleanMeta(t, "probe Sandbox metadata", p.Labels, p.Annotations)
@@ -165,7 +165,7 @@ func TestOnlyTheControllersPodAndAP0IssuesPodCarryTheGatewayClass(t *testing.T) 
 	t.Run("live launches carry the mark on the template and pod alone", func(t *testing.T) {
 		const bootID int64 = 17
 		g := newRig(t, nil)
-		g.r.SetGatewayClassBoot(bootID)
+		g.r.gatewayClassBoot.Store(bootID)
 		g.store.setGatewayClass(testTree, runtime.GatewayClass{
 			Recorded: true, High: true, Seq: 5, OwnPriority: "P0", ResolvedKnown: true, ResolvedPriority: "P0",
 		})
@@ -227,7 +227,7 @@ func TestOnlyTheControllersPodAndAP0IssuesPodCarryTheGatewayClass(t *testing.T) 
 
 	t.Run("controller launch with no boot id set fails and never writes counter 0", func(t *testing.T) {
 		g := newRig(t, nil)
-		g.r.SetGatewayClassBoot(0)
+		g.r.gatewayClassBoot.Store(0)
 		g.launcher(controllerToken)
 		_, err := g.r.Spawn(g.ctx, controllerSpec(t))
 		if err == nil || !strings.Contains(err.Error(), "boot id") {
@@ -239,13 +239,13 @@ func TestOnlyTheControllersPodAndAP0IssuesPodCarryTheGatewayClass(t *testing.T) 
 
 		// When a Suspended controller Sandbox already exists, a launch with boot id unset must also
 		// fail before patching its pod template with counter 0.
-		g.r.SetGatewayClassBoot(7)
+		g.r.gatewayClassBoot.Store(7)
 		loc := g.spawn(controllerSpec(t))
 		if err := g.r.Release(g.ctx, runtime.Known{Claim: controllerToken, Locator: &loc}); err != nil {
 			t.Fatal(err)
 		}
 		// Seed a fresh Suspended controller Sandbox at counter 7, then clear boot id and try again.
-		g.r.SetGatewayClassBoot(7)
+		g.r.gatewayClassBoot.Store(7)
 		l := launchOf(t, g.r, controllerSpec(t))
 		created, err := g.r.createSandbox(g.ctx, l)
 		if err != nil {
@@ -255,7 +255,7 @@ func TestOnlyTheControllersPodAndAP0IssuesPodCarryTheGatewayClass(t *testing.T) 
 			stored, _ := g.r.storedSandbox(created.Name)
 			return stored != nil && stored.UID == created.UID
 		})
-		g.r.SetGatewayClassBoot(0)
+		g.r.gatewayClassBoot.Store(0)
 		g.launcher(controllerToken)
 		_, err = g.r.Spawn(g.ctx, controllerSpec(t))
 		if err == nil || !strings.Contains(err.Error(), "boot id") {

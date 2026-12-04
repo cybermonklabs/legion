@@ -1626,15 +1626,15 @@ func (r *Runtime) createSandbox(ctx context.Context, l launch) (*sandbox, error)
 
 // readGatewayMark resolves the gateway-class mark and fencing counter for l's pod template (D1,
 // D2 and D3 of dispatch://INFRA-7650) and stores it on l. The controller's pod is always high at
-// the running daemon's boot id (SetGatewayClassBoot), and an unset (non-positive) boot id fails
-// the launch's try rather than writing counter 0. An issue pod reads the project's record from the
-// store (Store.GatewayClass): High when the record resolves to P0, and Seq the record's fencing
-// counter (0 when this project holds no record of the issue).
+// the running daemon's boot id (gatewayBoot), and an unset boot id fails the launch's try rather
+// than writing counter 0. An issue pod reads the project's record from the store
+// (Store.GatewayClass): High when the record resolves to P0, and Seq the record's fencing counter
+// (0 when this project holds no record of the issue).
 func (r *Runtime) readGatewayMark(ctx context.Context, l *launch) error {
 	if _, isController := l.kind.(controllerPod); isController {
-		boot := r.gatewayClassBoot.Load()
-		if boot <= 0 {
-			return errors.New("gateway-class boot id is not set (call SetGatewayClassBoot before launching the controller)")
+		boot, err := r.gatewayBoot()
+		if err != nil {
+			return err
 		}
 		l.gatewayMark = gatewayMark{high: true, seq: boot}
 		return nil
