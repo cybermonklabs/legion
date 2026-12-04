@@ -195,19 +195,39 @@ const (
 	RefusedName
 )
 
-// LabelledTriageRoot says whether the fact shows a root (no Dispatch parent) in triage that
-// carries the label: the one kind of issue whose label's setter the prepare stage and the boot
-// listing read (LabelSetter), and admission then judges, so the two sides test one predicate.
+// LabelledTriageRoot says whether the fact shows, in triage and carrying the label, a root (no
+// Dispatch parent) or an issue at the top of a tree of its own (a parent of another project:
+// topOfATree): the one kind of issue whose label's setter the prepare stage and the boot listing
+// read (LabelSetter), and admission then judges, so the two sides test one predicate.
 func (i DispatchIssue) LabelledTriageRoot() bool {
-	return i.Status == "triage" && i.Parent == "" && i.HandedOver
+	return i.Status == "triage" && topOfATree(i.Key, i.Parent) && i.HandedOver
+}
+
+// topOfATree says whether the issue keyed key, under the Dispatch parent parent ("" for none),
+// stands at the top of a tree for a person's handover: it is a root, with no parent, or it is at
+// the top of a tree of its own, its parent of another project than the issue's own
+// (claim.KeyOfProject), whose own daemon runs that parent's tree. An issue under a parent of its
+// own project is a child, which runs in its tree.
+func topOfATree(key, parent string) bool {
+	return parent == "" || !claim.KeyOfProject(claim.ProjectOfKey(key), parent)
+}
+
+// UnderParentOfItsProject says whether the issue stands under a Dispatch parent of its own project
+// (claim.KeyOfProject), which makes it a child that runs in that parent's tree: the one rule of
+// topOfATree, read from the other side. An issue with no parent, or with a parent of another
+// project, which is at the top of a tree of its own, is not.
+func (i DispatchIssue) UnderParentOfItsProject() bool {
+	return !topOfATree(i.Key, i.Parent)
 }
 
 // AdmissionBound says whether the fact is an event admission records an unrecorded issue from: in
-// todo, handed to Legion or a child of a tree. The daemon's preparation of an event and of its
-// boot listing read an unrecorded issue's repository and its view in Dispatch only for such an
-// event.
+// todo, handed to Legion or under a parent of its own project (UnderParentOfItsProject), which
+// makes it a child of that parent's tree. An unlabelled todo issue under a parent of another
+// project is at the top of a tree of its own, which nothing records until its own label hands it
+// over. The daemon's preparation of an event and of its boot listing read an unrecorded issue's
+// repository and its view in Dispatch only for such an event.
 func (i DispatchIssue) AdmissionBound() bool {
-	return i.Status == "todo" && (i.HandedOver || i.Parent != "")
+	return i.Status == "todo" && (i.HandedOver || i.UnderParentOfItsProject())
 }
 
 // QueuesUnderParent says whether the fact's issue, recorded as recorded (nil when the workflow does
@@ -552,18 +572,23 @@ func (a DispatchArtifact) PersonApproval() bool {
 }
 
 // MayQueueHandover says whether the review is a person's approval (PersonApproval) of the primary
-// document of a root that Dispatch's view (Issue) shows parked: no parent, the legion label, a
-// status of dispatch.ParkedStatuses. Such an approval queues the root as the person's handover
-// unless the root's tree is live or its status changed after the approval (StatusChangedSeq), which
-// the workflow decides. The daemon reads the issue's event log for it when it prepares the fact
-// (NeedsEventLog), and the workflow decides from it, so the read side and the deciding side test
-// one predicate.
+// document of an issue that Dispatch's view (Issue) shows parked at the top of a tree
+// (topOfATree: a root, with no parent, or an issue at the top of a tree of its own, under a parent
+// of another project), with the legion label and a status of dispatch.ParkedStatuses. Such an
+// approval queues the issue as the person's handover unless its tree is live or its status changed
+// after the approval (StatusChangedSeq), which the workflow decides. The daemon reads the issue's
+// event log for it when it prepares the fact (NeedsEventLog), and the workflow decides from it, so
+// the read side and the deciding side test one predicate.
 func (a DispatchArtifact) MayQueueHandover() bool {
 	if a.Issue == nil || !a.PersonApproval() {
 		return false
 	}
 	view := a.Issue
-	return view.Parent == nil && view.HandedOver && dispatch.Parked(view.Status) && view.PrimaryArtifactID == a.ArtifactID
+	parent := ""
+	if view.Parent != nil {
+		parent = *view.Parent
+	}
+	return topOfATree(a.Key, parent) && view.HandedOver && dispatch.Parked(view.Status) && view.PrimaryArtifactID == a.ArtifactID
 }
 
 // GateAboveDispatch is the gate seed of a generation (Generation) finding the document at a version
@@ -967,25 +992,36 @@ type PullRequestOpened struct {
 	// Reopened is GitHub's reopened action; false is opened, which GitHub sends once per pull
 	// request.
 	Reopened bool
+	// ForCompletion is whether this opened stands for the read of GitHub an implementer's
+	// completion of implementing made, which the completion route (api's implementationPullRequest)
+	// applies ahead of that completion in the same request; OpenedRead, which builds that opened,
+	// marks it. The completion decides the issue then, so the opened tells the architect nothing of
+	// a completion held at another head than the pull request's (workflow's
+	// heldImplementationReady); it still moves the issue on one held at its head. False for the
+	// webhook's opened and the daemon's per-issue read.
+	ForCompletion bool
 }
 
 func (PullRequestOpened) namedIssue() (string, bool) { return "", false }
 
-// OpenedRead is the PullRequestOpened a read of GitHub that found pull open on branch of repo
-// stands for, as its webhook would have carried it - its base, which the reads of the merge state
-// follow on before any of them has answered, and a reopen when recorded is the same pull request -
-// and the event id, under source "github", it is applied under: the project, the
-// repository and number, what the read observed, the head and GitHub's updated_at, and what the
-// workflow decides an opened by beside it, the issue's generation and its pull request record as
-// the read found it (nil for none: its number, state and clock). The id holds no read time and no
-// boot, so the same observation applied twice against the same record is one fact (ApplyFact
-// answers the second Duplicate, and Applied finds it before), whichever reader applies it - the
-// daemon's per-issue read or the implementer's completion - while a pull request that changed since,
-// or a record that changed since (a new generation removes a closed one the opened was declined
-// against), makes a new one.
+// OpenedRead is the PullRequestOpened the implementer's completion's read of GitHub that found
+// pull open on branch of repo stands for (api's implementationPullRequest, its one caller), as its
+// webhook would have carried it - its base, which the reads of the merge state follow on before
+// any of them has answered, and a reopen when recorded is the same pull request - and the event
+// id, under source "github", it is applied under: the project, the repository and number, what the
+// read observed, the head and GitHub's updated_at, and what the workflow decides an opened by
+// beside it, the issue's generation and its pull request record as the read found it (nil for
+// none: its number, state and clock). It marks the opened for the completion
+// (PullRequestOpened.ForCompletion), which follows the read in the same request and decides the
+// issue. The id holds no read time and no boot, so the same observation applied twice against
+// the same record is one fact (ApplyFact answers the second Duplicate, and Applied finds it
+// before), as a completion sent again makes it, while a pull request that changed since, or a
+// record that changed since (a new generation removes a closed one the opened was declined
+// against), makes a new one. The daemon's per-issue read builds its own opened, under an id of
+// each read's own (daemon's issuePullRequest).
 func OpenedRead(project, repo, branch string, pull githubrest.PullRequest, generation uint64, recorded *record.PullRequest) (PullRequestOpened, string) {
 	fact := PullRequestOpened{Repo: repo, Number: pull.Number, Branch: branch, Base: pull.Base.Ref, HeadSHA: pull.Head.SHA, Body: pull.Body,
-		URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Reopened: recorded != nil && recorded.Number == pull.Number}
+		URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Reopened: recorded != nil && recorded.Number == pull.Number, ForCompletion: true}
 	against := "none"
 	if recorded != nil {
 		against = fmt.Sprintf("%d/%s/%s", recorded.Number, recorded.State, recorded.HeadUpdatedAt.UTC().Format(time.RFC3339Nano))
@@ -1450,6 +1486,15 @@ type HandoffComplete struct {
 	// planner's, a tester's or a reviewer's record names none; and the commit retro and merging
 	// stand on.
 	Commit string
+	// GitHubUnread is whether the route could not read GitHub's open pull request on the branch of
+	// an implementer completing implementing (api's implementationPullRequest: a repository the
+	// record cannot name, a failed token mint or a failed read), so that only the record says where
+	// that pull request stands. The workflow then moves the issue on a pull request the record
+	// holds open only at Commit, and holds the completion otherwise (workflow's handoff). A
+	// completion the route read GitHub for found its pull request open at Commit, a push the
+	// record's head can lag, or found none open with the record holding it merged, and it moves
+	// on the record as it stands.
+	GitHubUnread bool
 	// HandoffRecord and HandoffVersion name the Dispatch handoff record the completion of a phase
 	// with a handoff ends with (phase.Handoff): the route read it back from Dispatch and held it to
 	// the issue, the phase's word, this version and the claim's session before it applied the fact.
@@ -2081,7 +2126,7 @@ type ClaimReady struct {
 	// process ended (supervise.RelaunchSentence), while the claim's record of it is untold
 	// (supervise.EndedWork.Tells); "" otherwise. A record that still tells is one of the claim's
 	// current session's processes, since abandoning a session ends the record of its process
-	// (supervise's forgetSession). The first source alone sets it, from the claim its ready wrote
+	// (supervise's forgetStored). The first source alone sets it, from the claim its ready wrote
 	// (the daemon's applyTerminal): an architect's catch-up opens with it (workflow's
 	// QueueCatchUp), because the first turn of a relaunched architect can be that catch-up's
 	// rather than its prompt's. The catch-up's copy tells nothing: the record is told by the

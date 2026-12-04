@@ -70,7 +70,7 @@ func stepText(t *testing.T, stored *record.StoredPlan, id string, place int) str
 		t.Fatal(err)
 	}
 	dir := func(name string, _ ghrepo.Repository, _ claim.Role) string { return "/work/" + name }
-	at, err := standingText(issue, dir, w, nil, told)
+	at, err := standingText(issue, dir, w, nil, told, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

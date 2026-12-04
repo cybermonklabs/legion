@@ -30,10 +30,11 @@ type baseGitHub struct {
 	open map[string]openPull
 }
 
-// openPull is one open pull request of baseGitHub: its number and the branch it is against.
+// openPull is one open pull request of baseGitHub. An empty head uses headSHA.
 type openPull struct {
 	number int
 	base   string
+	head   string
 }
 
 // newBaseGitHub serves a baseGitHub that lists nothing, and answers the harness's view of it.
@@ -54,9 +55,13 @@ func newBaseGitHub(t *testing.T) (*baseGitHub, *handoffGitHub) {
 			return
 		}
 		key, _ := claim.BranchIssue(branch)
+		head := pull.head
+		if head == "" {
+			head = headSHA
+		}
 		_, _ = fmt.Fprintf(w, `[{"number":%d,"state":"open","html_url":"https://github.com/acme/widgets/pull/%d","body":"Dispatch: %s",`+
 			`"head":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":%q,"repo":{"full_name":"acme/widgets"}},"updated_at":"2026-11-22T06:00:00Z"}]`,
-			pull.number, pull.number, key, branch, headSHA, pull.base)
+			pull.number, pull.number, key, branch, head, pull.base)
 	}})
 	return g, &handoffGitHub{url: url}
 }
@@ -128,9 +133,9 @@ func completeImplementing(t *testing.T, h *harness, key string) func() *httptest
 // that base (record.StoredPlan.BaseOf): c needs b, so its base is b's branch, and d needs a and c,
 // so its base is its join branch. With GitHub's open pull request on the task's branch against the
 // default branch, the completion is refused 409 HANDOFF_PULL_REQUEST_BASE, naming the task's base
-// and the command that sets it, and nothing is applied. The same completion with that pull request
-// against the task's base is applied, as a completion of that task, after the open of the pull
-// request the read found.
+// and the command that sets it, and nothing is applied. After correcting the base, an open pull
+// request at the wrong head is still refused without applying a fact. The same completion is
+// accepted as a completion of that task only once the pull request has the right base and head.
 //
 // The fault it catches is a task's work in a pull request against a base the plan does not give,
 // which its review reads with work that is not the task's (its control: the completion read with
@@ -161,13 +166,23 @@ func TestACompletionOnAPullRequestAgainstAnotherBaseIsRefused(t *testing.T) {
 				t.Fatalf("the refused completion applied %#v, want nothing", got)
 			}
 
+			github.opens(tc.branch, openPull{number: tc.number, base: tc.base, head: pushedSHA})
+			message := refused(t, complete(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
+			if !strings.Contains(message, "at head "+pushedSHA+", not at this completion's commit "+headSHA) {
+				t.Fatalf("wrong-head refusal = %q, want both heads", message)
+			}
+			if got := facts.recorded(); len(got) != 0 {
+				t.Fatalf("the wrong-head completion applied %#v, want nothing", got)
+			}
+
 			github.opens(tc.branch, openPull{number: tc.number, base: tc.base})
 			completion(t, complete())
-			if fact := lastCompletion(t, facts); fact.Task != tc.task || fact.Role != claim.RoleImplementer {
-				t.Fatalf("the completion applied %+v, want the implementer's completion of task %s", fact, tc.task)
+			if fact := lastCompletion(t, facts); fact.Task != tc.task || fact.Role != claim.RoleImplementer || fact.GitHubUnread {
+				t.Fatalf("the completion applied %+v, want the implementer's completion of task %s with GitHub read", fact, tc.task)
 			}
-			if opened, ok := facts.recorded()[0].(intake.PullRequestOpened); !ok || opened.Number != tc.number || opened.Branch != tc.branch {
-				t.Fatalf("the first fact applied = %#v, want #%d opened on %s", facts.recorded()[0], tc.number, tc.branch)
+			if opened, ok := facts.recorded()[0].(intake.PullRequestOpened); !ok || opened.Number != tc.number ||
+				opened.Branch != tc.branch || opened.Base != tc.base || opened.HeadSHA != headSHA || !opened.ForCompletion {
+				t.Fatalf("the first fact applied = %#v, want #%d on %s at %s against %s, opened for completion", facts.recorded()[0], tc.number, tc.branch, headSHA, tc.base)
 			}
 		})
 	}

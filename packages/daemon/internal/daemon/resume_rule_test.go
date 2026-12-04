@@ -63,13 +63,15 @@ func readyClaimAs(t *testing.T, sup *supervisor, token claim.Token, role claim.R
 // launchedClaim creates role's claim on issue of tree, launches it and makes its agent ready.
 func launchedClaim(t *testing.T, sup *supervisor, tree, issue string, role claim.Role) claim.Token {
 	t.Helper()
-	return launchedClaimAs(t, sup, tree, issue, role, "ses-"+string(role))
+	token := mustClaimToken(t, issue, role)
+	launchedClaimAs(t, sup, tree, issue, role, "ses-"+string(role), token)
+	return token
 }
 
-// launchedClaimAs is launchedClaim with its agent registering session (readyClaimAs).
-func launchedClaimAs(t *testing.T, sup *supervisor, tree, issue string, role claim.Role, session string) claim.Token {
+// launchedClaimAs is launchedClaim with its agent registering session (readyClaimAs), for the
+// claim token (a role's own or a keyed agent's); it answers the machine it launched.
+func launchedClaimAs(t *testing.T, sup *supervisor, tree, issue string, role claim.Role, session string, token claim.Token) *supervise.Machine {
 	t.Helper()
-	token := mustClaimToken(t, issue, role)
 	machine, _, err := sup.Create(context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role, State: supervise.StateQueued,
 	}, "")
@@ -81,7 +83,7 @@ func launchedClaimAs(t *testing.T, sup *supervisor, tree, issue string, role cla
 		t.Fatalf("spawn %s: %v", token, err)
 	}
 	readyClaimAs(t, sup, token, role, session)
-	return token
+	return machine
 }
 
 // resumesOf is the runtime's Resume calls for token's claim.
@@ -229,9 +231,8 @@ func operatorSuspend(t *testing.T, sup *supervisor, token claim.Token) {
 }
 
 // An operator's suspend holds until the operator resumes the claim: a phase moving on to the role
-// does not resume it. The start waits, logged once at Info naming who suspended the claim (the line
-// Stage 4b's child-reentered control reads), and once the operator resumes the claim, its task is
-// given.
+// does not resume it. The start waits, logged once at Info naming who suspended the claim, and
+// once the operator resumes the claim, its task is given.
 func TestAStartWaitsForTheOperatorToResumeAClaimItSuspended(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

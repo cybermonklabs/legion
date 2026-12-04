@@ -3582,6 +3582,48 @@ func (s *Postgres) GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ask string)
 	return gatesWhere(ctx, tx, "basis_pending_ask = $1", ask, "pending on request "+ask)
 }
 
+// GatesOnBasisOfOtherProjects is every gate of an issue of project, which Dispatch does not show
+// done, whose basis names an issue of another project, standing or pending, in issue and then
+// step order. An issue key's project is the text before its first "-", as everywhere the daemon
+// reads one. PutGate writes basis_issue only while a basis stands or waits, and the row as read
+// decides, as GatesForBasisArtifact's does: a row an earlier release left naming an ancestor reads
+// back with no basis (basisAsWritten) and is left out. A done issue is left out as GatedIssues
+// leaves it out: its steps are read by nothing.
+func (s *Postgres) GatesOnBasisOfOtherProjects(ctx context.Context, tx pgx.Tx, project string) ([]DesignGate, error) {
+	gates, err := gatesWhere(ctx, tx, `basis_issue is not null and split_part(basis_issue, '-', 1) <> $1
+		and issue in (select key from issues where project = $1 and dispatch_status <> 'done')`, project, "of project "+project+" on a basis of another project")
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(gates, func(gate DesignGate) bool { return gate.Basis == nil }), nil
+}
+
+// QueuedSeedSteps is each step of an issue of project that a gate seed or a pending-basis seed
+// still in the outbox reads, by issue, kind and step; a finished row has left the outbox. A gate
+// seed with no step, written before a deployment named steps, reads the spec step
+// (DesignStep.OrSpec).
+func (s *Postgres) QueuedSeedSteps(ctx context.Context, tx pgx.Tx, project string) (map[SeedStep]struct{}, error) {
+	rows, err := tx.Query(ctx, `select distinct issue, kind, coalesce(nullif(payload->>'step', ''), $3) from outbox
+		where kind = any($2) and split_part(issue, '-', 1) = $1`,
+		project, []string{string(OutboxKindGateSeed), string(OutboxKindPendingBasisSeed)}, string(DesignStepSpec))
+	if err != nil {
+		return nil, fmt.Errorf("list the queued seeds of %s: %w", project, err)
+	}
+	defer rows.Close()
+	queued := map[SeedStep]struct{}{}
+	for rows.Next() {
+		var seed SeedStep
+		if err := rows.Scan(&seed.Issue, &seed.Kind, &seed.Step); err != nil {
+			return nil, fmt.Errorf("scan a queued seed of %s: %w", project, err)
+		}
+		queued[seed] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list the queued seeds of %s: %w", project, err)
+	}
+	return queued, nil
+}
+
 // GatesRestingOn is every gate that rests on one of ancestors in this generation
 // (DesignGate.RestsOnIssue), of every tree, in issue and then step order: rests_on names each
 // ancestor a basis opened the step on, and basis_issue the ancestor of the basis the step stands
@@ -4770,10 +4812,11 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 }
 
 // outboxColumns is an outbox row as scanOutbox reads it. held_by_pause is read as 0 for the null
-// of a row no pause held (OutboxRow.HeldByPause), and the three state columns are null on every
-// row but a committed state row's (OutboxRow.StateSeq).
+// of a row no pause held (OutboxRow.HeldByPause), awaits_pod_since is null on every row whose last
+// try did not end in a wait for its pod (OutboxRow.AwaitsPodSince), and the three state columns
+// are null on every row but a committed state row's (OutboxRow.StateSeq).
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-	coalesce(held_by_pause, 0) as held_by_pause, state_seq, state_at, state_tx`
+	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx`
 
 func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
 	if !json.Valid(row.Payload) {
@@ -5488,31 +5531,40 @@ func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project s
 	return waiting, nil
 }
 
-// StartsWaitingForPodSince is, for each issue of project, each (role, branch) pair whose start row
-// waits for the issue's pod (pods.StartWaitsForPodSQL), each once and in the order of its oldest
-// such row, with when its wait began: the oldest awaits_pod_since of that pair's waiting rows.
-// RetryOutbox writes that column, by the daemon's clock, at the first try of a row that ends in
-// the wait and keeps it at each later one, so it is the moment the wait began; a row's created_at
-// is not, since a start may begin to wait long after its row was queued. It is the daemon's one
-// read of the starts that wait: the walk's, and a launch's reading of a round found open at the
-// boot (internal/daemon's startsWaitingForPod). The roles and branches open a round over the pod,
-// or keep one found open at the boot going, and the walk reads the dates against the moment of a
-// decline of it.
+// StartsWaitingForPodSince is, for each issue of project, the starts whose row waits for the
+// issue's pod (pods.StartWaitsForPodSQL), one for each role, claim and task branch and in the
+// order of its oldest such row, and each with when its wait began: the oldest awaits_pod_since of
+// the rows with that role, claim and branch. RetryOutbox writes that column, by the daemon's clock,
+// at the first try of a row that ends in the wait and keeps it at each later one, so it is the
+// moment the wait began; a row's created_at is not, since a start may begin to wait long after its
+// row was queued. Each start's slot is the one its claim runs in (claim.Token.Slot), the role's own
+// where the row names no claim, so the walk and a launch ask the pod for the slot the launch would
+// run in, a name no role need have (`implementer-2`); its branch is the row's task branch, "" for
+// the issue's own, so they ask too whether the pod can adopt it. It is the daemon's one read of the
+// starts that wait: the walk's, and a launch's reading of a round found open at the boot
+// (internal/daemon's startsWaitingForPod). The slots, roles and branches open a round over the
+// pod, or keep one found open at the boot going, and the walk reads the dates against the moment of
+// a decline.
 func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error) {
-	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'branch', ''), min(awaits_pod_since) from outbox
+	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', ''), min(awaits_pod_since) from outbox
 		where split_part(issue, '-', 1) = $1 and `+pods.StartWaitsForPodSQL("outbox")+`
-		group by issue, payload->>'role', coalesce(payload->>'branch', '') order by min(id)`, project)
+		group by issue, payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', '') order by min(id)`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
 	defer rows.Close()
 	waiting := map[string][]WaitingStart{}
 	for rows.Next() {
-		var issue string
+		var issue, claimed string
 		var start WaitingStart
-		if err := rows.Scan(&issue, &start.Role, &start.Branch, &start.Since); err != nil {
+		if err := rows.Scan(&issue, &start.Role, &claimed, &start.Branch, &start.Since); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
+		slot, err := StartSlot(start.Role, claim.Token(claimed))
+		if err != nil {
+			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
+		}
+		start.Slot = slot
 		waiting[issue] = append(waiting[issue], start)
 	}
 	if err := rows.Err(); err != nil {
@@ -5654,9 +5706,17 @@ func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string
 	return nil
 }
 
-func (s *Postgres) DropQueuedChanges(ctx context.Context, tx pgx.Tx, rows []int64) error {
+func (s *Postgres) DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error {
+	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3 and payload->>'observedStatus' = $4",
+		string(OutboxKindDispatchStatus), issue, string(ReassertStatusRow), status); err != nil {
+		return fmt.Errorf("drop the set-backs over %s of %s: %w", status, issue, err)
+	}
+	return nil
+}
+
+func (s *Postgres) DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) error {
 	if _, err := tx.Exec(ctx, "delete from outbox where id = any($1)", rows); err != nil {
-		return fmt.Errorf("drop the queued changes requests %v: %w", rows, err)
+		return fmt.Errorf("delete the outbox rows %v: %w", rows, err)
 	}
 	return nil
 }
@@ -6294,7 +6354,7 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	var stateSeq, stateTx *int64
 	var stateAt *time.Time
 	if err := row.Scan(append([]any{&out.ID, &kind, &out.Issue, &payload, &out.Attempts, &out.NextAt, &out.LastError,
-		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &stateSeq, &stateAt, &stateTx}, extra...)...); err != nil {
+		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &stateSeq, &stateAt, &stateTx}, extra...)...); err != nil {
 		return OutboxRow{}, err
 	}
 	out.Kind = OutboxKind(kind)

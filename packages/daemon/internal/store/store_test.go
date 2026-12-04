@@ -1108,7 +1108,7 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // task copies (20261202072600) add a column to 20261117034837's issue_plans and plan_tasks, and
 // the design news agents' 20261201070351 adds three to 20261119203047's design_news_told: applied
 // as ones outside the list, before that table exists, each fails on the missing table. So would
-// the held task's 20261203035000, which writes plan_tasks' state check again, adds
+// the held task's 20261204000100, which writes plan_tasks' state check again, adds
 // plan_tasks.hold_reason and the three columns of a task's held start, and holds the running task
 // of each held issue from issues, the step wait's 20261204000200, which adds plan_tasks.step_wait,
 // step_wait_since and start_reason, and the waited starts' 20261204000201, which add
