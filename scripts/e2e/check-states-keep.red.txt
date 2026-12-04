@@ -6,3 +6,4 @@ go packages/envoy/cicase ^TestEachCaseIsEndedOrNotEndedAndAnyOtherIsUnknown$ pac
 go packages/daemon/internal/intake ^TestTheIntakeDecodesACheckStateChangedEvent$ packages/daemon/internal/intake/decode_check_state_test.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
 go packages/daemon/internal/record ^TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead$ packages/daemon/internal/record/check_states_test.go
 go packages/daemon/internal/daemon ^TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+cmd packages/dispatch check-state-line packages/dispatch/e2e/check-state-line.e2e.ts -- bun run e2e -- e2e/check-state-line.e2e.ts --project=chromium --workers=1
