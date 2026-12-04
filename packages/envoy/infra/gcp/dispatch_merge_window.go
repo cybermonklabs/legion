@@ -55,15 +55,14 @@ func refuseDispatchMergeWindowRepos(repos []string, image string) error {
 // volume of 20 GiB, created and deleted with the pod, because Autopilot rejects a pod whose
 // ephemeral storage, an emptyDir's included, is over 10 GiB (autopilotPodMaxEphemeralStorage).
 //
-// Its size is set from dispatch://INFRA-7590's c-bound runs of the worker on the question sets
-// mergewindow.Needed asked at 08:00Z on 2026-12-03 (14,960 questions of cybermonklabs/legion,
-// 8,871 of the deployment repository), asked 64 to a request and 4 requests at once, as the
-// evaluator asks them, in gVisor pods whose CPU request equals the limit, each with a maintenance
-// pass inside the base. At 16 CPU a base on a worker that held the base one merge before took 94 s
-// and 109 s for legion and 130 s and 134 s for the deployment repository, and a new worker took
-// up to 364 s, so it needs at most two passes for one base. At 8 CPU, while a maintenance pass
-// still repacked the whole clone, the deployment repository's base took 315 s and 474 s, past the
-// evaluator's 5-minute askTimeout. Memory stays 2 GiB for each CPU.
+// Its size is the one at which the worker answers one base of each repository within the
+// evaluator's 5-minute askTimeout: on the questions mergewindow.Needed asked for one base
+// (14,960 of cybermonklabs/legion, 8,871 of the deployment repository), asked 64 to a request and
+// 4 requests at once, as the evaluator asks them, in gVisor pods whose CPU request equals the
+// limit, each with a maintenance pass inside the base, a worker that held the base one merge
+// before took 94 s and 109 s for legion and 130 s and 134 s for the deployment repository at 16
+// CPU, and a new worker took up to 364 s, so it needs at most two passes for one base. Memory
+// stays 2 GiB for each CPU.
 func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
 	probe := &corev1.ProbeArgs{HttpGet: &corev1.HTTPGetActionArgs{Path: pulumi.String("/livez"), Port: pulumi.Int(dispatchMergeWindowPort)}}
 	podSecurity := restrictedPodSecurity(dispatchMergeWindowUID)

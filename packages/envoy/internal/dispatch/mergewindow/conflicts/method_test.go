@@ -332,7 +332,7 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 		t.Fatalf("LandingMisses = %d for %d questions; kept landings do not appear to be reused", misses, totalQuestions)
 	}
 
-	// 5. Verify architect-required boundary cases (directory rename both directions, file vs
+	// 5. Verify the boundary cases (directory rename both directions, file vs
 	// directory same name both directions, deletion vs disjoint addition both directions,
 	// .gitattributes conflict-marker-size=10 on stale protected, mode/symlink changes,
 	// criss-cross merge with 2 merge bases, and stale protected with moved-aside ~<sha>)
