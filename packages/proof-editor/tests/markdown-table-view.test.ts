@@ -754,8 +754,11 @@ test("frozen table refuses local undo but accepts sync", async () => {
 // selection to the press only where the press is editable, and on the frozen frame's copied rows
 // or its bar it drops the selection, so the next key puts a caret at the editor's start. happy-dom
 // has no selection controller (a press never moves the selection), so it cannot show that; this
-// row holds what the frame does about it before the browser reads the press.
-test("a press on a frozen table's copied rows or bar collapses a range of the page there", async () => {
+// row holds what the frame does about it before the browser reads the press: collapsing into
+// `projected` (selectable, non-editable) rather than into `bar` (which carries `user-select: none`,
+// where Chromium on `mouseup` would canonicalize a collapsed selection back out to the start of
+// the editable host).
+test("a press on a frozen table's copied rows or bar collapses a range of the page into projected", async () => {
   let reported: readonly EditorTableFrame[] = [];
 
   await withMarksEditor(
@@ -805,9 +808,18 @@ test("a press on a frozen table's copied rows or bar collapses a range of the pa
 
       table.setActive(true);
       expect(pressInRange(copiedCell)).toBe(false);
-      expect(selection.anchorNode).toBe(copiedCell);
+      expect(selection.anchorNode).toBe(table.projected);
       expect(pressInRange(barText)).toBe(false);
-      expect(selection.anchorNode).toBe(barText);
+      expect(selection.anchorNode).toBe(table.projected);
+      // A press on the bar itself or on a portaled row container inside it (the bar's empty right
+      // end) must anchor in `projected`, never inside `bar` (`user-select: none`).
+      const barRow = doc.createElement("div");
+      table.bar.append(barRow);
+      expect(pressInRange(barRow)).toBe(false);
+      expect(selection.anchorNode).toBe(table.projected);
+      expect(table.bar.contains(selection.anchorNode)).toBe(false);
+      expect(pressInRange(table.bar)).toBe(false);
+      expect(selection.anchorNode).toBe(table.projected);
       // A press that extends the selection, a press of another button, and a press in the rows
       // that take edits keep it.
       expect(pressInRange(copiedCell, { shiftKey: true })).toBe(true);

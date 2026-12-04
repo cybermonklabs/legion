@@ -302,7 +302,7 @@ const registries = new WeakMap<EditorView, TableFrames>();
  * an attribute or a style on the frame, the box or the table. ProseMirror reads none of it
  * (`ignoreMutation`), and no event in it reaches the editor's keymaps or input handlers
  * (`stopEvent`). While the table is frozen, a press on its copied rows or its bar first collapses
- * a range the page holds there (`pressed`).
+ * a range the page holds into its projected body (`pressed`).
  */
 class TableFrameView implements NodeView {
   readonly dom: HTMLDivElement;
@@ -400,9 +400,13 @@ class TableFrameView implements NodeView {
    * the press only where the press is editable: on these parts, which are not, it drops the
    * selection, and the next key puts a caret at the start of the editor - the words before a
    * first table - which ProseMirror reads as the reader's and where the browser writes the keys.
-   * So the selection is collapsed in the part pressed before the browser reads the press, which
-   * then places the caret as it does from any caret: there, where the browser writes nothing. A
-   * press that extends the selection (Shift) or opens a menu (another button) keeps it.
+   * So the selection is collapsed in the projected body before the browser reads the press, which
+   * then places the caret as it does from any caret: there, where the browser writes nothing. It
+   * collapses in `projected` rather than `target` because the bar carries `user-select: none`: on
+   * `mouseup` Chromium canonicalizes a collapsed selection inside a `user-select: none` element
+   * out to the start of the editable host (again the words before the table), whereas `projected`
+   * is selectable (`contenteditable="false"`, no `user-select: none`) and stays put. A press that
+   * extends the selection (Shift) or opens a menu (another button) keeps it.
    */
   private pressed(event: MouseEvent): void {
     if (!this.frames.frozen.has(this) || event.button !== 0 || event.shiftKey) return;
@@ -411,7 +415,7 @@ class TableFrameView implements NodeView {
     if (!inside(this.projected, target) && !inside(this.bar, target)) return;
     const selection = this.dom.ownerDocument.getSelection();
     if (selection === null || selection.isCollapsed) return;
-    selection.collapse(target, 0);
+    selection.collapse(this.projected, 0);
   }
 
   /**

@@ -1023,7 +1023,7 @@ async function expectSearchAndFilter(
   for (const key of refKeys) {
     const rows = docRows.filter((row) => seededReferenceKeyOf(row, refKeys) === key).length;
     await expect(
-      referenceList.getByRole("option", { name: `${key}, ${rows} rows` }),
+      referenceList.getByRole("option", { exact: true, name: `${key}, ${rows} rows` }),
       `${place}: the Reference filter lists ${key} with its ${rows} rows`
     ).toBeVisible();
   }
