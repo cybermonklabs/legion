@@ -368,6 +368,58 @@ const (
 	CountedFromEntryConfirmed = "entry-confirmed"
 )
 
+// PodWaitHeldRecord is the notice that the start of a role waits for the issue's pod, which was
+// built before the deployment defined that role (the outbox's roleWaitsForItsPod), while something
+// holds back what would end that wait (the daemon's podWaitHeldNotice, podWaitWithNoReleaseNotice
+// and podWaitDeclinedNotice): the roles whose start waits (WaitingRoles), the pod where the start's
+// fence tells it, and what holds the pod (Holds, a PodHeld word). A held suspension
+// (PodHeldBySuspension) names each claim whose suspension keeps the pod, with its role, its state
+// and who suspended it (Suspended), and the time with no activity after which the daemon releases
+// such a pod (IdleMinutes, the deployment's idle_minutes). A decline on record (PodHeldUnpushedWork,
+// PodHeldWorkspaceUnread) says whether the daemon opens the pod's update round once the decline
+// ends (RoundOpens), and for a read that failed, how long after it the decline holds the pod
+// (RetryAfter). Main's notice said these in its reason, with the first waiting role as its role;
+// R8 of dispatch://INFRA-3686 keeps each as a field, and names no role beside the waiting roles. The
+// steps main's reason gave (resume or stop the claim, have a role push its work, ask for an update
+// round, start a role in the pod, what ends the wait, and that the pod's disk can hold work a role
+// did not push, so nobody deletes the pod) are the controller's prompt's (roles/controller-root.md).
+type PodWaitHeldRecord struct {
+	NoticeHead
+	WaitingRoles []claim.Role     `json:"waiting_roles"`
+	Pod          string           `json:"pod,omitempty"`
+	Holds        string           `json:"holds"`
+	Suspended    []SuspendedClaim `json:"suspended,omitempty"`
+	IdleMinutes  int              `json:"idle_minutes,omitempty"`
+	RoundOpens   *bool            `json:"round_opens,omitempty"`
+	RetryAfter   string           `json:"retry_after,omitempty"`
+}
+
+// The words of what holds the pod a pod-wait-held notice names (PodWaitHeldRecord.Holds). A
+// suspension that the operator or the controller holds over a claim of the issue keeps the pod
+// against the release of a pod no claim owns (PodHeldBySuspension), and the notice is told once
+// for each streak of that hold. Otherwise no claim records the pod, no update round is open over it
+// and no pause's hold keeps it, so no round can open, and the deployment's idle release is off
+// (PodHeldNoIdleRelease), or the decline of the pod on record holds it against that release: the
+// last read of its workspace that did not fail found work that no branch or tag on origin holds
+// (PodHeldUnpushedWork), or the last read failed (PodHeldWorkspaceUnread). Each of these is told
+// once for each wait, by the start's fence.
+const (
+	PodHeldBySuspension    = "suspension"
+	PodHeldNoIdleRelease   = "no-idle-release"
+	PodHeldUnpushedWork    = "unpushed-work"
+	PodHeldWorkspaceUnread = "workspace-unread"
+)
+
+// SuspendedClaim is one claim whose suspension keeps the pod a pod-wait-held notice names (the
+// daemon's heldSuspensions): its role, its state, and who suspended it, a supervise.SuspendSource
+// word that names one of the two suspensions no rule of the daemon undoes: operator for the
+// operator's, controller for the controller's own.
+type SuspendedClaim struct {
+	Role        claim.Role `json:"role"`
+	State       string     `json:"state"`
+	SuspendedBy string     `json:"suspended_by"`
+}
+
 // MemoryGuardKillRecord is the notice that one of the controller's own processes was stopped for
 // memory (workflow's ControllerMemoryGuardKillNotice), whose issue is the project key, as a tick's
 // is: what stopped it (a Kill word: the memory guard of the controller's pod, or the microVM pod's

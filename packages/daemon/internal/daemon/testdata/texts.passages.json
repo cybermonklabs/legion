@@ -3886,6 +3886,97 @@
       "quote": "`awaits_person: true` means that the root waits on a person, and the daemon queues the next start of its architect when that wait is answered."
     },
     {
+      "kind": "pod-wait-held",
+      "sentence": "The daemon removes such a pod when it has had no activity for %d minutes, but not while the operator or the controller holds a claim of it.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "The daemon removes such a pod when it has had no activity for `idle_minutes` minutes, but not while the operator or you hold a claim of it."
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "Resume or stop that claim. Then the daemon replaces or removes the pod, and %s start in a new pod.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "Resume or stop that claim: then the daemon replaces or removes the pod, and the waiting roles start in a new pod."
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "The start of %s waits until an operator acts.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "the start of the waiting role waits until an operator acts."
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "The disk of that pod can hold work that a role did not push.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "The disk of that pod can hold work that a role did not push, so do not delete the pod, and ask nobody to delete it."
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "The daemon keeps the pod and opens no update round for %s while that read stands.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "The daemon keeps the pod and opens no update round for the waiting roles while that read stands."
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "The wait ends when a role of %s starts or runs a turn, or when the pod goes.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "With `holds: unpushed-work`, the wait ends when a role of the issue starts or runs a turn, or when the pod goes"
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "Have a role push that work first.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "have a role push that work first."
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "With `holds: workspace-unread`, the wait ends one hour after that read (`retry_after`), or before that when a role of the issue starts or runs a turn, or when the pod goes."
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "Then the daemon opens the update round of the pod. The round asks each role to push, and replaces the pod only if its read finds no such work.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "then the daemon opens the update round of the pod once the wait ends, and the round asks each role to push and replaces the pod only if its read finds no such work"
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "You can also ask for an update round of the pod now.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "you can also ask for an update round of the pod now, with `replace_pod`."
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "No role runs in the pod, so the daemon opens no update round for it. Then the idle release reads the workspace again before it releases the pod.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "`round_opens: false` says that no role runs in the pod, so the daemon opens no update round for it: then the idle release reads the workspace again before it releases the pod"
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "If no role of %s runs, start one in this pod, for example with `legion claims resume`.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "if no role of the issue runs, start one in this pod, for example with `legion claims resume`."
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "You are told this once.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "You are told each of these waits once."
+    },
+    {
       "kind": "memory-guard-kill",
       "sentence": "The launcher's memory guard stopped one of your processes with SIGKILL because your pod was near its memory limit: ",
       "reader": "controller",

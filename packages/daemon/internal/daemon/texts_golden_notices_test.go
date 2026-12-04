@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -878,6 +879,42 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 		b.notice(r, "slow-confirmed", ctl, admit.ArchitectStalledNotice(root, record.ArchitectSlowBeforeGate, confirmed),
 			goldenWant("issue", root.Key, "arm", string(record.ArchitectSlowBeforeGate), "phase", phase.Admitted, "since", r.at(-200-r.n),
 				"counted_from", r.at(-100-r.n), "counted_from_event", texts.CountedFromEntryConfirmed, "entry", 6+int64(r.n)))
+	}
+
+	// pod-wait-held, of starts that wait for a pod built before their roles, in each case of what
+	// holds the pod: a held suspension, with a claim the operator suspended and one the controller
+	// suspended (releaseUnownedPod); and, where no claim records the pod (the start's fence,
+	// podlessWaitNotice), no idle release, or the decline on record of a read that found work or
+	// of a read that failed.
+	{
+		names := [][]string{{"checker"}, {"critic", "linter"}}[r.n-1]
+		waiting := make([]claim.Role, len(names))
+		for i, name := range names {
+			waiting[i] = claim.Role(name)
+		}
+		operator, controller := claim.RoleImplementer, claim.RoleTester
+		if r.n == 2 {
+			operator, controller = claim.RolePlanner, claim.RoleReviewer
+		}
+		suspended := []texts.SuspendedClaim{
+			{Role: operator, State: string(supervise.StateSuspended), SuspendedBy: string(supervise.SuspendedByOperator)},
+			{Role: controller, State: string(supervise.StateSuspended), SuspendedBy: string(supervise.SuspendedByController)},
+		}
+		idle := 20 + 10*r.n
+		b.notice(r, "suspension", ctl, podWaitHeldNotice(r.key(245), waiting, suspended, time.Duration(idle)*time.Minute),
+			goldenWant("issue", r.key(245), "waiting_roles", names, "holds", texts.PodHeldBySuspension,
+				"suspended[0].role", operator, "suspended[0].state", string(supervise.StateSuspended),
+				"suspended[0].suspended_by", string(supervise.SuspendedByOperator),
+				"suspended[1].role", controller, "suspended[1].state", string(supervise.StateSuspended),
+				"suspended[1].suspended_by", string(supervise.SuspendedByController), "idle_minutes", idle))
+		pod := "pod-" + r.id("pod-wait/pod")
+		b.notice(r, "no-idle-release", ctl, podWaitWithNoReleaseNotice(r.key(246), pod, waiting[0]),
+			goldenWant("issue", r.key(246), "waiting_roles", names[0], "holds", texts.PodHeldNoIdleRelease, "pod", pod))
+		b.notice(r, "unpushed-work", ctl, podWaitDeclinedNotice(r.key(247), pod, waiting, workflow.IdleHoldUnownedUnpushedWork, false),
+			goldenWant("issue", r.key(247), "waiting_roles", names, "holds", texts.PodHeldUnpushedWork, "pod", pod, "round_opens", false))
+		b.notice(r, "workspace-unread", ctl, podWaitDeclinedNotice(r.key(248), pod, waiting, workflow.IdleHoldUnownedWorkspaceUnread, false),
+			goldenWant("issue", r.key(248), "waiting_roles", names, "holds", texts.PodHeldWorkspaceUnread, "pod", pod, "round_opens", false,
+				"retry_after", pods.DeclineUnreadRetry.String()))
 	}
 
 	// memory-guard-kill, under the project key: the guard's kill of one of the controller's

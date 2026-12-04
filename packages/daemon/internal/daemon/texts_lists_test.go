@@ -488,6 +488,11 @@ var listRules = []listRule{
 	{kind: texts.TreeStalled, path: "members", rule: listWhole},
 	{kind: texts.TreeStalled, path: "members[].turns", rule: listWhole},
 	{kind: texts.TreeStalled, path: "decide", rule: listWhole},
+	// The roles whose start waits for the pod, and each claim whose held suspension keeps the pod,
+	// which the controller resumes or stops: of one issue they are few, and the daemon reads them
+	// whole (pods.IdleView, the start's own row), so the notice names each.
+	{kind: texts.PodWaitHeld, path: "waiting_roles", rule: listWhole},
+	{kind: texts.PodWaitHeld, path: "suspended", rule: listWhole},
 	// R8 keeps INFRA-1575's spec: the notice names at most 100 give-ups (record's giveUpNoticeNames)
 	// and counts them all.
 	{kind: texts.IntakeGaveUp, path: "giveUps", rule: listSource, count: "count"},

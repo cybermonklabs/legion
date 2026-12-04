@@ -14614,6 +14614,191 @@
       }
     },
     {
+      "kind": "pod-wait-held",
+      "variant": "no-idle-release",
+      "sample": 1,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "ALPHA-1246",
+      "summary": "pod-wait-held on ALPHA-1246",
+      "payload": {
+        "kind": "pod-wait-held",
+        "issue": "ALPHA-1246",
+        "holds": "no-idle-release",
+        "waiting_roles": [
+          "checker"
+        ],
+        "pod": "pod-8404dc8f-7e7d-1acf-dcfb-1c46d80d5f51"
+      }
+    },
+    {
+      "kind": "pod-wait-held",
+      "variant": "no-idle-release",
+      "sample": 2,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "BRAVO-2246",
+      "summary": "pod-wait-held on BRAVO-2246",
+      "payload": {
+        "kind": "pod-wait-held",
+        "issue": "BRAVO-2246",
+        "holds": "no-idle-release",
+        "waiting_roles": [
+          "critic"
+        ],
+        "pod": "pod-a4b92ceb-4270-b009-3a8e-90340aabff7d"
+      }
+    },
+    {
+      "kind": "pod-wait-held",
+      "variant": "suspension",
+      "sample": 1,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "ALPHA-1245",
+      "summary": "pod-wait-held on ALPHA-1245",
+      "payload": {
+        "kind": "pod-wait-held",
+        "issue": "ALPHA-1245",
+        "holds": "suspension",
+        "waiting_roles": [
+          "checker"
+        ],
+        "suspended": [
+          {
+            "role": "implementer",
+            "state": "suspended",
+            "suspended_by": "operator"
+          },
+          {
+            "role": "tester",
+            "state": "suspended",
+            "suspended_by": "controller"
+          }
+        ],
+        "idle_minutes": 30
+      }
+    },
+    {
+      "kind": "pod-wait-held",
+      "variant": "suspension",
+      "sample": 2,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "BRAVO-2245",
+      "summary": "pod-wait-held on BRAVO-2245",
+      "payload": {
+        "kind": "pod-wait-held",
+        "issue": "BRAVO-2245",
+        "holds": "suspension",
+        "waiting_roles": [
+          "critic",
+          "linter"
+        ],
+        "suspended": [
+          {
+            "role": "planner",
+            "state": "suspended",
+            "suspended_by": "operator"
+          },
+          {
+            "role": "reviewer",
+            "state": "suspended",
+            "suspended_by": "controller"
+          }
+        ],
+        "idle_minutes": 40
+      }
+    },
+    {
+      "kind": "pod-wait-held",
+      "variant": "unpushed-work",
+      "sample": 1,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "ALPHA-1247",
+      "summary": "pod-wait-held on ALPHA-1247",
+      "payload": {
+        "kind": "pod-wait-held",
+        "issue": "ALPHA-1247",
+        "holds": "unpushed-work",
+        "waiting_roles": [
+          "checker"
+        ],
+        "round_opens": false,
+        "pod": "pod-8404dc8f-7e7d-1acf-dcfb-1c46d80d5f51"
+      }
+    },
+    {
+      "kind": "pod-wait-held",
+      "variant": "unpushed-work",
+      "sample": 2,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "BRAVO-2247",
+      "summary": "pod-wait-held on BRAVO-2247",
+      "payload": {
+        "kind": "pod-wait-held",
+        "issue": "BRAVO-2247",
+        "holds": "unpushed-work",
+        "waiting_roles": [
+          "critic",
+          "linter"
+        ],
+        "round_opens": false,
+        "pod": "pod-a4b92ceb-4270-b009-3a8e-90340aabff7d"
+      }
+    },
+    {
+      "kind": "pod-wait-held",
+      "variant": "workspace-unread",
+      "sample": 1,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "ALPHA-1248",
+      "summary": "pod-wait-held on ALPHA-1248",
+      "payload": {
+        "kind": "pod-wait-held",
+        "issue": "ALPHA-1248",
+        "holds": "workspace-unread",
+        "retry_after": "1h0m0s",
+        "waiting_roles": [
+          "checker"
+        ],
+        "round_opens": false,
+        "pod": "pod-8404dc8f-7e7d-1acf-dcfb-1c46d80d5f51"
+      }
+    },
+    {
+      "kind": "pod-wait-held",
+      "variant": "workspace-unread",
+      "sample": 2,
+      "reader": "controller",
+      "form": "controller-notice",
+      "urgency": "med",
+      "issue": "BRAVO-2248",
+      "summary": "pod-wait-held on BRAVO-2248",
+      "payload": {
+        "kind": "pod-wait-held",
+        "issue": "BRAVO-2248",
+        "holds": "workspace-unread",
+        "retry_after": "1h0m0s",
+        "waiting_roles": [
+          "critic",
+          "linter"
+        ],
+        "round_opens": false,
+        "pod": "pod-a4b92ceb-4270-b009-3a8e-90340aabff7d"
+      }
+    },
+    {
       "kind": "memory-guard-kill",
       "variant": "guard",
       "sample": 1,

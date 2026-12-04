@@ -156,7 +156,15 @@ body: |-
   a later change of its root's status kept from queuing the root names, in place of a
   reason, the approval's Dispatch event (`approval_seq`), the event that changed the root's status
   (`status_change_seq`), the status the root stood at (`status`), that it queued nothing
-  (`not_queued: true`) and the issue whose `todo` brings the root back (`set_todo`). The update ask
+  (`not_queued: true`) and the issue whose `todo` brings the root back (`set_todo`). So is the
+  controller's `pod-wait-held` notice of a start that waits for a pod built before its role, which
+  names the roles that wait (`waiting_roles`), the pod where the start's fence tells it (`pod`), and
+  what holds the pod (`holds: suspension`, `no-idle-release`, `unpushed-work` or
+  `workspace-unread`): for a held suspension each claim it keeps with its role, its state and who
+  suspended it (`suspended`) and the idle period (`idle_minutes`), and for a decline whether the
+  daemon opens the pod's update round once it ends (`round_opens`) and, after a read that failed,
+  how long the decline holds the pod (`retry_after`), with no `role` and no `reason`; the
+  controller's prompt gives the steps its reason gave. The update ask
   names each of its five steps in their order (`push_to`,
   `background_work`, `evidence`, `answer`, `then`), what to do with background work that ends after
   the answer (`late_background_work`), when an answer brings the round's end forward

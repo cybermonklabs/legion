@@ -841,14 +841,26 @@ type Notice struct {
 	StatusChangedSeq int64  `json:"status_change_seq,omitempty"`
 	NotQueued        bool   `json:"not_queued,omitempty"`
 	SetTodo          string `json:"set_todo,omitempty"`
-	// What holds an update round (update-stalled), and, for a round that kept a held pod for its
-	// waiting launches (texts.HoldsPodKept), that a project's pause held the pod, that the round
-	// read every head of its disk, and when the daemon can read the disk again where the read failed
-	// (what the read found is Changed, Head, Commits, CommitIDs, MoreCommitIDs and ReadError below).
+	// What holds an update round (update-stalled), or the pod a start waits for (pod-wait-held,
+	// below), and, for a round that kept a held pod for its waiting launches (texts.HoldsPodKept),
+	// that a project's pause held the pod, that the round read every head of its disk, and when the
+	// daemon can read the disk again where the read failed (what the read found is Changed, Head,
+	// Commits, CommitIDs, MoreCommitIDs and ReadError below).
 	Holds        string `json:"holds,omitempty"`
 	HeldByPause  bool   `json:"held_by_pause,omitempty"`
 	ReadAllHeads bool   `json:"read_all_heads,omitempty"`
 	RetryAfter   string `json:"retry_after,omitempty"`
+	// A start that waits for the issue's pod, built before the start's role, while something holds
+	// that pod (pod-wait-held, texts.PodWaitHeldRecord): the roles whose start waits, each claim
+	// whose suspension keeps the pod with who suspended it, the idle period of the deployment's
+	// release, and, where the decline of the pod on record holds it, whether the daemon opens the
+	// pod's update round once that decline ends. What holds the pod is Holds above, and for a read
+	// that failed, how long after it the decline holds the pod is RetryAfter above; the pod is Pod
+	// below.
+	WaitingRoles []claim.Role           `json:"waiting_roles,omitempty"`
+	Suspended    []texts.SuspendedClaim `json:"suspended,omitempty"`
+	IdleMinutes  int                    `json:"idle_minutes,omitempty"`
+	RoundOpens   *bool                  `json:"round_opens,omitempty"`
 	// The provider errors of a role (provider-errors), and whether the last of those turns ran no
 	// prompt of the daemon's, so that the daemon sends no task again for it.
 	Turns              int    `json:"turns,omitempty"`
@@ -1549,6 +1561,19 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // architect is the role that would be, and each arm is a reading that it did not take, cannot be
 // reached, or has not moved (dispatch://INFRA-2614).
 //
+// A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
+// whose start waits for it (the outbox's roleWaitsForItsPod), where something holds back what
+// would end that wait: the idle rule keeps the pod because a suspension the operator or the
+// controller holds keeps a claim of it (the daemon's releaseUnownedPod, told once per streak of
+// that hold); or no claim records the pod, no update round is open over it and no pause's hold
+// keeps it, so no round can open, and the deployment's idle release is off or a decline of the
+// pod stands (told once per wait by the start's fence). The fields of its record
+// (texts.PodWaitHeldRecord) name the waiting roles, the pod where the fence tells it, what holds
+// the pod, each claim a held suspension keeps with who suspended it and the idle period, or, for a
+// decline, whether an update round opens once it ends, and no Role, which the waiting roles name; a
+// row an older daemon queued names the first waiting role in Role and the rest in Reason. Nothing
+// in it tells anybody to delete the pod, whose disk can hold work a role did not push.
+//
 // A memory-guard-kill notice names one of the controller's own programs that the memory guard of
 // the controller's pod ended with SIGKILL because the pod was near its memory limit, or that the
 // controller's microVM pod's own kernel stopped because the pod ran out of memory. Its issue is
@@ -1602,6 +1627,7 @@ const (
 	ProviderErrorsNotice    NoticeKind = texts.ProviderErrors
 	TreeStalledNotice       NoticeKind = texts.TreeStalled
 	ArchitectStalledNotice  NoticeKind = texts.ArchitectStalled
+	PodWaitHeldNotice       NoticeKind = texts.PodWaitHeld
 	MemoryGuardKillNotice   NoticeKind = texts.MemoryGuardKill
 	ProjectPausedNotice     NoticeKind = texts.ProjectPaused
 	ProjectResumedNotice    NoticeKind = texts.ProjectResumed
@@ -2251,8 +2277,9 @@ func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 // (internal/daemon's checkIssueWorkspace). The daemon pushes nothing for a role.
 //
 // It stops nothing, so a release cancelled here costs only the read, and it sits before the
-// release's boundary (the first `release` row), so a delivery queued while it runs still cancels
-// the whole release (outbox.cancelRelease). The teardown waits for it (store.IssueRelease).
+// release's boundary (the first `release` row), so a delivery queued while it runs, save a start
+// that waits for its pod, still cancels the whole release (outbox.cancelRelease). The teardown
+// waits for it (store.IssueRelease).
 //
 // CloseRoles, where it names any role, makes the row the first act of another act: the close of a
 // pod whose issue left the workflow while its tree runs on (workflow.LeftPodClose), which marks no

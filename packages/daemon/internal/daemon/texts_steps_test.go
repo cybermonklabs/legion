@@ -411,6 +411,22 @@ var goldenSteps = []goldenStep{
 	{texts.ArchitectStalled, " The daemon writes no second start while that task stands.", "controller"},
 	{texts.ArchitectStalled, ", and the outbox only runs that start again on its backoff", "controller"},
 	{texts.ArchitectStalled, " The root waits on a person, and the daemon queues the next start of its architect when that wait is answered.", "controller"},
+	// Main's pod-wait-held reasons (daemon/idle.go:podWaitHeldWords, daemon/outbox.go:
+	// podWaitWithNoReleaseWords and podWaitDeclinedWords): what the record's fields mean, each step
+	// they gave the controller, and what ends the wait.
+	{texts.PodWaitHeld, "The daemon removes such a pod when it has had no activity for %d minutes, but not while the operator or the controller holds a claim of it.", "controller"},
+	{texts.PodWaitHeld, "Resume or stop that claim. Then the daemon replaces or removes the pod, and %s start in a new pod.", "controller"},
+	{texts.PodWaitHeld, "The start of %s waits until an operator acts.", "controller"},
+	{texts.PodWaitHeld, "The disk of that pod can hold work that a role did not push.", "controller"},
+	{texts.PodWaitHeld, "The daemon keeps the pod and opens no update round for %s while that read stands.", "controller"},
+	{texts.PodWaitHeld, "The wait ends when a role of %s starts or runs a turn, or when the pod goes.", "controller"},
+	{texts.PodWaitHeld, "Have a role push that work first.", "controller"},
+	{texts.PodWaitHeld, "The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.", "controller"},
+	{texts.PodWaitHeld, "Then the daemon opens the update round of the pod. The round asks each role to push, and replaces the pod only if its read finds no such work.", "controller"},
+	{texts.PodWaitHeld, "You can also ask for an update round of the pod now.", "controller"},
+	{texts.PodWaitHeld, "No role runs in the pod, so the daemon opens no update round for it. Then the idle release reads the workspace again before it releases the pod.", "controller"},
+	{texts.PodWaitHeld, "If no role of %s runs, start one in this pod, for example with `legion claims resume`.", "controller"},
+	{texts.PodWaitHeld, "You are told this once.", "controller"},
 	{texts.MemoryGuardKill, "The launcher's memory guard stopped one of your processes with SIGKILL because your pod was near its memory limit: ", "controller"},
 	{texts.MemoryGuardKill, "%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. ", "controller"},
 	{texts.MemoryGuardKill, "The pod's kernel stopped one of your processes because the pod ran out of memory: ", "controller"},

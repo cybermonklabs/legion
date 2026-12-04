@@ -514,6 +514,19 @@ var goldenMainFacts = []goldenFactsOf{
 	{kind: texts.ArchitectStalled, variants: []string{"slow-confirmed"}, from: "admit/architect_stall.go:architectSlowBeforeGate " +
 		"(when a turn of its architect first confirmed a task of phase entry <n>, and that entry)",
 		keys: []string{"since", "counted_from", "counted_from_event", "entry"}},
+	{kind: texts.PodWaitHeld, from: "daemon/idle.go:podWaitHeldWords, daemon/outbox.go:podWaitWithNoReleaseWords, podWaitDeclinedWords " +
+		"(<roles> of <KEY> cannot start, and what holds the pod: a held suspension, idle_minutes: 0, the work the last read found or its failure)",
+		keys: []string{"issue", "waiting_roles", "holds"}},
+	{kind: texts.PodWaitHeld, variants: []string{"suspension"}, from: "daemon/idle.go:podWaitHeldWords, heldSuspensions " +
+		"(The operator suspended <role> (<state>). The controller suspended <role> (<state>). The idle period in minutes.)",
+		keys: []string{"suspended[0].role", "suspended[0].state", "suspended[0].suspended_by", "suspended[1].role", "suspended[1].state",
+			"suspended[1].suspended_by", "idle_minutes"}},
+	{kind: texts.PodWaitHeld, variants: []string{"no-idle-release", "unpushed-work", "workspace-unread"},
+		from: "daemon/outbox.go:podWaitWithNoReleaseWords, podWaitDeclinedWords (The pod <pod> of <KEY>)", keys: []string{"pod"}},
+	{kind: texts.PodWaitHeld, variants: []string{"unpushed-work", "workspace-unread"}, from: "daemon/outbox.go:podWaitDeclinedWords " +
+		"(round: whether the daemon opens the update round of the pod, or no role runs in it and it opens none)", keys: []string{"round_opens"}},
+	{kind: texts.PodWaitHeld, variants: []string{"workspace-unread"}, from: "daemon/outbox.go:podWaitDeclinedWords " +
+		"(The wait ends one hour after that read)", keys: []string{"retry_after"}},
 	{kind: texts.MemoryGuardKill, from: "workflow/engine.go:controllerMemoryGuardKill, controllerMemoryGuardNote, controllerKernelKillNote, " +
 		"controllerKernelProtectedKillNote (the process, its pid, its size, the pod's reading, the limit, under the project key; " +
 		"main's role: controller is the role of its one reader, which R4 keeps off its card)",

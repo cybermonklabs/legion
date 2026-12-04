@@ -86,6 +86,7 @@ const (
 	UpdateStalled      Kind = "update-stalled"
 	TreeStalled        Kind = "tree-stalled"
 	ArchitectStalled   Kind = "architect-stalled"
+	PodWaitHeld        Kind = "pod-wait-held"
 	MemoryGuardKill    Kind = "memory-guard-kill"
 	ProjectPaused      Kind = "project-paused"
 	ProjectResumed     Kind = "project-resumed"
@@ -185,6 +186,7 @@ var list = []Entry{
 	{Kind: UpdateStalled, Form: ControllerNotice, Record: UpdateStalledRecord{}, Readers: toController},
 	{Kind: TreeStalled, Form: ControllerNotice, Record: TreeStalledRecord{}, Readers: toController},
 	{Kind: ArchitectStalled, Form: ControllerNotice, Record: ArchitectStalledRecord{}, Readers: toController},
+	{Kind: PodWaitHeld, Form: ControllerNotice, Record: PodWaitHeldRecord{}, Readers: toController},
 	{Kind: MemoryGuardKill, Form: ControllerNotice, Record: MemoryGuardKillRecord{}, Readers: toController},
 	{Kind: ProjectPaused, Form: ControllerNotice, Record: ProjectPausedRecord{}, Readers: toController},
 	{Kind: ProjectResumed, Form: ControllerNotice, Record: ProjectResumedRecord{}, Readers: toController},
