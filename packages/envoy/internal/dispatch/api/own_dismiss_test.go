@@ -30,6 +30,7 @@ import (
 )
 
 func TestTheWritersOwnAnswerOrReplyDismissesTheThreadForThem(t *testing.T) {
+	t.Parallel()
 	f := newOwnDismissFixture(t)
 	t.Run("I1: every write into a thread is listed with the route that reaches it, and only a person's own answer or reply dismisses", func(t *testing.T) {
 		rows := ownDismissInventory(f)
@@ -919,6 +920,7 @@ func requireOwnDismissalTrace(t *testing.T, trace *watchedWrite, finish string) 
 }
 
 func TestAnOwnWriteOnAThreadTheInboxDoesNotListWritesNoDismissal(t *testing.T) {
+	t.Parallel()
 	f := newOwnDismissFixture(t)
 	path := "/api/v1/issues/" + f.issue + "/comments"
 	for _, test := range []struct {

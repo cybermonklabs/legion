@@ -7,6 +7,7 @@ import (
 )
 
 func TestDirectPersonLoginAcceptsOnlyUsersActingForThemselves(t *testing.T) {
+	t.Parallel()
 	person := model.Actor{Kind: "user", ID: "Alice"}
 	for _, row := range []struct {
 		name  string

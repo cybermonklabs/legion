@@ -37,6 +37,7 @@ const (
 // are explained with the arguments the route sent: their generic plans must read no more rows
 // at 1,000 dismissed threads than at 250.
 func TestTheDismissedNarrowingAnswersAtMostOnePage(t *testing.T) {
+	t.Parallel()
 	shape := seedDismissedNarrowing(t)
 	want := dismissedNarrowingOrder(t, shape)
 	if len(want) != dismissedNarrowingReplies+dismissedNarrowingAgents {
@@ -258,6 +259,7 @@ func rowsVisitedByScan(node explaintest.Node) float64 {
 // The explaintest captures also hold real rejected rows: a CTE scan filters out 3,532 rows
 // in verbose_buffers.json, and the lossy heap scan rechecks and rejects 934,983 in bitmap_recheck.json.
 func TestScanRowsReadsEveryScanNodeOfAPlan(t *testing.T) {
+	t.Parallel()
 	for _, fixture := range []struct {
 		file string
 		rows float64

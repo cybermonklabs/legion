@@ -520,6 +520,7 @@ func TestADismissHoldingTheAgentRootGivesTheThreadBackOnTheReply(t *testing.T) {
 // The own reply and Dismiss take the same root lock before writing the person's marks.
 // Force each to wait for the other at the root in turn; both requests must commit.
 func TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther(t *testing.T) {
+	t.Parallel()
 	notAnswered := func(t *testing.T, dismiss, reply <-chan *httptest.ResponseRecorder) func() {
 		return func() {
 			select {
