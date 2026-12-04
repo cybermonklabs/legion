@@ -185,8 +185,6 @@ func UseNoADC(t *testing.T, o *gcp.Options) {
 	o.Userinfo = UserinfoOf("")
 }
 
-// UseLentAccessToken lends token in CLOUDSDK_AUTH_ACCESS_TOKEN for the rest of t, and makes o's
-// userinfo answer email for it.
 func UseLentAccessToken(t *testing.T, o *gcp.Options, token, email string) {
 	t.Helper()
 	o.Userinfo = UserinfoOf(email)
@@ -237,10 +235,6 @@ func UserinfoOf(email string) func(context.Context, *google.Credentials) (string
 // the token StubTokenPrefix + account, so a test reads whose login a call ran under.
 const StubTokenPrefix = "stub-gcloud-token-for-"
 
-// gcloudVariables are the variables the stub gcloud records from its environment on every run:
-// those that choose the login or the token gcloud lends (an access token, an account, impersonation,
-// an access token file, a credential file override), and those that keep it from prompting, from
-// writing log files and from printing its HTTP traffic.
 var gcloudVariables = []string{
 	"CLOUDSDK_AUTH_ACCESS_TOKEN",
 	"CLOUDSDK_AUTH_ACCESS_TOKEN_FILE",
@@ -314,8 +308,6 @@ func UseGcloud(t *testing.T, o *gcp.Options, accounts ...string) GcloudStub {
 	return GcloudStub{dir}
 }
 
-// Environments is, for each run of the stub in order, gcloudVariables as its environment held
-// them, "unset" for one it did not hold.
 func (g GcloudStub) Environments(t *testing.T) []map[string]string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(g.dir, "environments"))
@@ -338,8 +330,6 @@ func (g GcloudStub) Environments(t *testing.T) []map[string]string {
 	return runs
 }
 
-// UseNoGcloud leaves PATH holding no gcloud for the rest of t, clears the variables UseGcloud
-// clears, and makes o find gcloud on PATH (UsePathGcloud), where there is none.
 func UseNoGcloud(t *testing.T, o *gcp.Options) {
 	t.Helper()
 	t.Setenv("PATH", t.TempDir())
@@ -418,8 +408,6 @@ func (g GcloudStub) Commands(t *testing.T) []string {
 	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 }
 
-// Lent is each account the stub was asked for an access token of, in order: the last word of
-// each `auth print-access-token` command line that is not a flag.
 func (g GcloudStub) Lent(t *testing.T) []string {
 	t.Helper()
 	var accounts []string

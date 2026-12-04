@@ -35,6 +35,23 @@ type Client interface {
 	// are returned at once. It keeps no memory of a refusal, so the first read after Dispatch serves
 	// the row read is the row read.
 	IssueRow(ctx context.Context, key string) (Issue, error)
+	// IssueChildren reads one issue's direct children as Dispatch lists them, every status, icebox
+	// included, in Dispatch's order: GET /api/v2/issues/{key}?exclude=artifacts&include=children,
+	// the issue's row with its children and none of its documents. Where Dispatch refuses that
+	// read as one it does not serve (IssueRow's rule), it reads GET
+	// /api/v2/issues/{key}?include=children, and on the same refusal of that read GET
+	// /api/v1/issues/{key}, which lists the children unasked, and returns the answer of the last
+	// read it makes as IssueRow does. Before each of those reads it logs one Warn line, "Dispatch
+	// does not serve the issue children read; reading the issue's whole detail", with the issue,
+	// the refusal (`refused`) and the read it makes next (`read`). An answer with no `children`
+	// member is an error naming the read, so a read that lists none is never taken for an issue
+	// with no child; `"children": []` is an issue with none, an empty slice.
+	IssueChildren(ctx context.Context, key string) ([]IssueChild, error)
+	// IssueResults is Dispatch's computed state of each check of the issue's Verification
+	// document (GET /api/v1/issues/{key}/results, with no query), and IssueResultsAt the same
+	// states with each check compared with commit alone (?at=<commit>).
+	IssueResults(ctx context.Context, key string) (IssueResults, error)
+	IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error)
 	// SetStatusAt writes the issue's status as the daemon, fenced on the issue's sequence as the
 	// caller read it (issue.LastSeq), so a change Dispatch recorded since that read is refused
 	// ISSUE_CHANGED rather than written over. It is the daemon's only status write: its own queued
@@ -325,6 +342,25 @@ type Issue struct {
 	// Claim is the issue's claim Dispatch shows, nil for none; ClaimUnread is IssueSummary's.
 	Claim       *Claim
 	ClaimUnread bool
+	// Links is the issue's external links as the issue's row read lists them (IssueRow, its
+	// external_links), in Dispatch's order. It is empty for an issue with none, and for an Issue
+	// made from a listing (IssueSummary.Issue), which carries none.
+	Links []IssueLink
+}
+
+// IssueChild is one direct child of an issue as Dispatch's read of its children lists it (its
+// model.IssueChild): its key and its status, the only fields of Dispatch's child it keeps. The
+// JSON names are Dispatch's own, which the read decodes a child by.
+type IssueChild struct {
+	Key    string `json:"key"`
+	Status string `json:"status"`
+}
+
+// IssueLink is one external link of an issue as Dispatch's issue row read lists it (its
+// model.ExternalLink): the URL, and the kind Dispatch names it by, "" for none.
+type IssueLink struct {
+	URL  string `json:"url"`
+	Kind string `json:"kind"`
 }
 
 // ResolvedPriority is a resolved priority as a Dispatch read serves it: Priority its level, 0 for P0
@@ -347,6 +383,138 @@ func (c *Claim) Holder() string {
 	}
 	return c.Kind + ":" + c.ID
 }
+
+// IssueResults is Dispatch's computed state of each check of an issue's Verification document,
+// as GET /api/v1/issues/{key}/results answers it (its issueCheckResults): the issue, the
+// document's id, empty where the issue has none, and each check in document order. An issue with
+// no Verification document answers no check. The JSON names are Dispatch's own (its
+// model.CheckBlock, model.CheckBasis, model.CheckPassStands and model.PassStandsSubject). No
+// mechanism shares a value between this module and Dispatch's, so the spellings change together.
+// A field of Dispatch's answer that these types do not name is not decoded.
+type IssueResults struct {
+	Issue                  string       `json:"issue"`
+	VerificationArtifactID string       `json:"verification_artifact_id"`
+	Checks                 []CheckBlock `json:"checks"`
+}
+
+// CheckBlock is one check of the Verification document as the results read answers it: its block
+// id, the document it is in, when it is proved (CheckBeforeMerge, CheckAfterMerge,
+// CheckDefaultBranch), the CI check that proves it where one does, what it reads and the deployed
+// program it reads, every commit and branch its results are compared with, why there are none
+// where none is, and whether a pass of it stands there. Subject is "" where the block names none,
+// which reads as CheckSubjectCode, and Program is "" where it names none. Its results are read by
+// the ids that decide its answer (PassStands.Results), so the list of every result is not kept.
+type CheckBlock struct {
+	BlockID         string       `json:"block_id"`
+	ArtifactID      string       `json:"artifact_id"`
+	When            string       `json:"when"`
+	CICheck         string       `json:"ci_check,omitempty"`
+	Subject         string       `json:"subject,omitempty"`
+	Program         string       `json:"program,omitempty"`
+	ComparedWith    []CheckBasis `json:"compared_with"`
+	ComparedNothing string       `json:"compared_nothing,omitempty"`
+	PassStands      PassStands   `json:"pass_stands"`
+}
+
+// CheckBasis is one commit or branch a check's results are compared with. Kind is CheckBasisNamed
+// (the commit a read's ?at= names), CheckBasisPullRequest (a pull request's head, Merged where that
+// pull request merged and the commit is its final head) or CheckBasisBranch. Repo is the
+// `owner/repo` of a basis in a repository the issue links a pull request in, and "" for the
+// issue's own repository.
+// MergeCommit is set on a branch basis where Dispatch holds the merge of the issue's work on that
+// branch: a result stands at the branch only at a commit whose history holds it. A branch basis
+// names none where no merge is asked of its commits, where no commit of it can count, and where
+// Dispatch cannot learn or order the merge now.
+type CheckBasis struct {
+	Kind        string `json:"kind"`
+	Repo        string `json:"repo,omitempty"`
+	Commit      string `json:"commit,omitempty"`
+	Branch      string `json:"branch,omitempty"`
+	MergeCommit string `json:"merge_commit,omitempty"`
+	PullRequest *int   `json:"pull_request,omitempty"`
+	Merged      bool   `json:"merged,omitempty"`
+}
+
+// PassStands is Dispatch's answer for one check: whether a pass of it stands (PassStandsYes,
+// PassStandsNo, PassStandsUnknown) and, for an answer that is not yes, why (the PassStandsReason
+// values). Results is the ids of the results that decide the answer, where the rule that answers
+// names them, the pass before the fail for PassStandsReasonPassAndFail, and Commit is their
+// commit, "" where Results is empty. A before_merge check carries a subject for each head a pass
+// must stand at: each open pull request's head, or, where none is open, the newest merged one's
+// final head. Deploy is the current deploy of the program a live check reads (subject
+// production or graph), nil for a check of code and for a live check whose program Dispatch holds
+// no deploy of.
+type PassStands struct {
+	Answer   string              `json:"answer"`
+	Reason   string              `json:"reason,omitempty"`
+	Subjects []PassStandsSubject `json:"subjects,omitempty"`
+	Results  []string            `json:"results,omitempty"`
+	Commit   string              `json:"commit,omitempty"`
+	Deploy   *CheckDeploy        `json:"deploy,omitempty"`
+}
+
+// CheckDeploy is the current deploy of the program a live check reads, as Dispatch names it beside
+// the check's branch bases (its model.CheckDeploy): the program, the commit it runs, and when that
+// build was deployed. A result of the check counts only at that commit, recorded at or after
+// DeployedAt.
+type CheckDeploy struct {
+	Program    string    `json:"program"`
+	Commit     string    `json:"commit"`
+	DeployedAt time.Time `json:"deployed_at"`
+}
+
+// PassStandsSubject is one head a before_merge check's pass must stand at, its Basis, and the
+// check's state there: its answer, its reason where the answer is not yes, and the ids of the
+// results that decide it.
+type PassStandsSubject struct {
+	Basis   CheckBasis `json:"basis"`
+	Answer  string     `json:"answer"`
+	Reason  string     `json:"reason,omitempty"`
+	Results []string   `json:"results,omitempty"`
+}
+
+// The answers of PassStands and PassStandsSubject, as Dispatch spells them.
+const (
+	PassStandsYes     = "yes"
+	PassStandsNo      = "no"
+	PassStandsUnknown = "unknown"
+)
+
+// The reasons of PassStands and PassStandsSubject, as Dispatch spells them: the newest result that
+// counts is a fail; no result counts; a pass and a fail count at one commit; the newest result is
+// one Dispatch could not place; and a read Dispatch makes did not answer. A live check has four
+// more: it names no program; Dispatch holds no deploy of its program; the current deploy does not
+// hold the merge; and no result counts at the current deploy.
+const (
+	PassStandsReasonFail               = "fail"
+	PassStandsReasonNoResult           = "no_result"
+	PassStandsReasonPassAndFail        = "pass_and_fail"
+	PassStandsReasonNotPlaced          = "not_placed"
+	PassStandsReasonReadFailed         = "read_failed"
+	PassStandsReasonProgramNotNamed    = "program_not_named"
+	PassStandsReasonNoDeploy           = "no_deploy"
+	PassStandsReasonDeployNotMerged    = "deploy_not_merged"
+	PassStandsReasonNoResultFromDeploy = "no_result_from_deploy"
+)
+
+// The kinds of CheckBasis, as Dispatch names and spells them (its model.CheckBasisNamed,
+// model.CheckBasisPullRequest and model.CheckBasisBranch).
+const (
+	CheckBasisNamed       = "named"
+	CheckBasisPullRequest = "pull_request"
+	CheckBasisBranch      = "branch"
+)
+
+// The values of a check's `when`, and of its `subject`, as Dispatch's block schema spells them
+// (pmdoc/schema/blocks.json, block `check`).
+const (
+	CheckBeforeMerge       = "before_merge"
+	CheckAfterMerge        = "after_merge"
+	CheckDefaultBranch     = "default_branch"
+	CheckSubjectCode       = "code"
+	CheckSubjectProduction = "production"
+	CheckSubjectGraph      = "graph"
+)
 
 // Actor is who Dispatch names as having made a change: Kind `user` is a person, `session` an agent
 // session, and `system` Dispatch itself (its document settlement among them). Every Dispatch event

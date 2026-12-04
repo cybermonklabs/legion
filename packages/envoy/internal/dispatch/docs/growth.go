@@ -60,8 +60,6 @@ import (
 // growth is what one write leaves a document, as refuseGrowth weighs it. The live state it leaves
 // is checked apart (refuseUndecodable), once the write has let go of the tree before it.
 type growth struct {
-	// before and after are the document's renderings before the write and after it, and unchanged
-	// whether they are the same.
 	before, after string
 	unchanged     bool
 	// margin is the margin records the write changed, and anchors the actor ids its anchor marks
@@ -97,14 +95,10 @@ func refuseGrowth(g growth) error {
 	return nil
 }
 
-// weighRendering is the refusal of after, a document's rendering once a write has run, against
-// before, its rendering until then (weigh).
 func weighRendering(before, after string) error {
 	return weigh(renderingOf(before), renderingOf(after))
 }
 
-// rendering is a document's rendering as weigh judges it: its length, and what an upload's parse
-// measures of it (pmdoc.MeasureDocument), which is measured only when a judgement turns on it.
 type rendering struct {
 	bytes    int
 	measured func() pmdoc.DocumentSize
@@ -161,7 +155,6 @@ type marginWatch struct {
 	was   map[string]any
 }
 
-// watchMargin records the margin records the writes fork takes next change, until stop.
 func watchMargin(fork *crdt.Doc) (watch *marginWatch, stop func()) {
 	watch = &marginWatch{marks: fork.GetMap(marksMapName)}
 	stop = watch.marks.Observe(func(event crdt.YMapEvent) {
@@ -178,9 +171,6 @@ func watchMargin(fork *crdt.Doc) (watch *marginWatch, stop func()) {
 	return watch, stop
 }
 
-// refusal is the refusal of a write that leaves a margin record it changed holding more than
-// maxMarginRecordBytes of text and more than it held, or the margin holding more than
-// maxMarginBytes and more than it held, or nil. A write that changes no record weighs nothing here.
 func (w *marginWatch) refusal() error {
 	grew := 0
 	for key, was := range w.was {
@@ -216,8 +206,6 @@ const maxAnchorBytes = maxMarginBytes
 // are weighed as a new document's would be: against none.
 type anchorWatch struct{ before, after *pmdoc.Node }
 
-// refusal is the refusal of a write that leaves the anchor marks of the document holding more than
-// maxAnchorBytes of text and more than they held, or nil.
 func (w anchorWatch) refusal() error {
 	held := anchorText(w.after)
 	if held <= maxAnchorBytes {
@@ -231,9 +219,6 @@ func (w anchorWatch) refusal() error {
 		ErrDocumentTooLarge, binarySize(maxAnchorBytes), maxAnchorBytes, held, was)
 }
 
-// anchorText is the text the anchor marks on tree's text carry: every string in each comment's,
-// suggestion's and ask's mark, counted once however many texts the mark covers. No tree carries
-// none.
 func anchorText(tree *pmdoc.Node) int {
 	seen := map[string]bool{}
 	text := 0
@@ -255,8 +240,6 @@ func anchorText(tree *pmdoc.Node) int {
 	return text
 }
 
-// binarySize is bytes as a refusal names a bound: in mebibytes or kibibytes where it is a whole
-// number of them.
 func binarySize(bytes int) string {
 	switch {
 	case bytes%(1<<20) == 0:
@@ -286,7 +269,6 @@ func marginText(record any) int {
 	return text
 }
 
-// textIn is the length of every string in value, at any depth.
 func textIn(value any) int {
 	text := 0
 	switch value := value.(type) {
@@ -304,9 +286,6 @@ func textIn(value any) int {
 	return text
 }
 
-// heavier reports whether after makes more elements than before, as an upload's parse counts them.
-// Markdown whose parse stopped at the guard makes more than any the parse read whole, and two that
-// both stopped are compared by their bytes, all either measure says of them.
 func heavier(before, after pmdoc.DocumentSize) bool {
 	switch {
 	case after.Counted && before.Counted:
@@ -320,8 +299,6 @@ func heavier(before, after pmdoc.DocumentSize) bool {
 	}
 }
 
-// elements is how many elements size names: its count, or more than the limit where the parse
-// stopped at the guard.
 func elements(size pmdoc.DocumentSize) string {
 	if size.Counted {
 		return fmt.Sprint(size.Elements)

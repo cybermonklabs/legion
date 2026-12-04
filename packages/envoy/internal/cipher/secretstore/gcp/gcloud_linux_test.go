@@ -74,12 +74,6 @@ func (d *firedDeadline) Err() error {
 	}
 }
 
-// TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild: a refresh of an expired gcloud token
-// (gcloudToken.Token, `gcloud auth print-access-token`) that gcloud never answers ends at the
-// deadline on each store call, naming the account and the deadline, and
-// the child that held gcloud's output is gone with it, not left running. The test fires the
-// deadline once it has seen the child running (CallEnds); the timer's own expiry and its error
-// alone, on every platform, are TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline's.
 func TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.GcloudStubIn's t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (gcptest.GcloudChild.CallEnds).
 	gcloud, child := gcptest.GcloudStubIn(t, t.TempDir(), "wait")
@@ -96,10 +90,6 @@ func TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild(t *testing.T) {
 	child.RequireGone(t)
 }
 
-// TestGcloudLoginListAtItsDeadlineKillsGcloudsChild: `gcloud auth list` (gcloudLogins) runs under
-// the writer's call deadline as the token's refresh does, so a gcloud that never answers ends at that
-// deadline, naming it, and the child that held gcloud's output is gone with it, not left running.
-// The test fires the deadline once it has seen the child running (CallEnds).
 func TestGcloudLoginListAtItsDeadlineKillsGcloudsChild(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.GcloudStubIn's t.Setenv); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (gcptest.GcloudChild.CallEnds).
 	gcloud, child := gcptest.GcloudStubIn(t, t.TempDir(), "wait")

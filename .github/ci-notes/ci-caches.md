@@ -308,7 +308,7 @@ the version) and compiles everything; the readers' restore-keys carry no version
 the old Go's entry, whose modules they use and whose objects the new toolchain does not, and they
 compile everything too, as every run did before this family.
 
-forced-order.sh's builds (envoy-go-race's last two steps) compile a hooked copy of nats-server
+forced-order.sh's builds (envoy-go-race's last three steps) compile a hooked copy of nats-server
 under the odatrace tag; this entry gives them the race standard library and the modules below
 nats-server, and they compile the hooked copy and what imports it as before.
 
@@ -387,11 +387,13 @@ choice (cmd/go/internal/work/exec.go: `omitdebug %v`), so the two are different 
 the build cache. The fill now runs `go test -count=1 -run '^$'`, which builds and starts each
 binary as envoy-go's go test does, to the last cached action, and runs no test, since `^$`
 matches none. Every TestMain of the module opens a database, a NATS server or a build only when
-a test asks for one (storetest, testdb, testnats and cmdtest are lazy), so each binary starts and
-exits; the fill has no Postgres, so a TestMain that opened one at its start would fail the fill
-and say so. The natslive build covers the five packages envoy-go's natslive step tests, not
-internal/testnats alone. -count=1 keeps the fill from saving test results, as every reader passes
-it too.
+a test asks for one (storetest under Main or Run, testdb, testnats and cmdtest are lazy), but for
+storetest.MainEager, which makes its templates in TestMain only where DISPATCH_TEST_DATABASE_URL
+is set (the fill sets none) and never under -test.list; a template it cannot make fails each test
+that asks for it, not the binary. So each binary starts and exits; the fill has no Postgres, so a
+TestMain that always opened one at its start would fail the fill and say so. The natslive build
+covers the five packages envoy-go's natslive step tests, not internal/testnats alone. -count=1
+keeps the fill from saving test results, as every reader passes it too.
 
 Measured on one tree, each fill followed by an envoy-go that restored what it saved (scratch
 runs 45722872667 before and 45722872215 after; the unit step under `go test -debug-actiongraph`):
@@ -464,11 +466,11 @@ which restore go-envoy-race. The script took nats-server's tree from
 (cmd/go/internal/modcmd/download.go calls DownloadZip), so on an entry without zips it would have
 fetched that zip on every run. The script now reads the tree's directory from `go list -m -json`,
 which fetches nothing, and keeps `go mod download` for a version no cache holds (its -server
-2.10.29 run). So every fill that saves a module cache deletes its zips before the save: the end
-command of .github/scripts/go-cache-working-set.sh does it for go-daemon, go-notices, go-envoy,
-go-envoy-test, go-envoy-smoke, go-envoy-race and go-browser-binaries, and its zips command alone
-for go-envoy-infra, which builds from nothing and runs
-no begin. The go-envoy-darwin-vet fill runs end too, on the go-envoy entry it restores for its
+2.15.3 and -server 2.10.29 runs). So every fill that saves a module cache deletes its
+zips before the save: the end command of .github/scripts/go-cache-working-set.sh does it
+for go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race and
+go-browser-binaries, and its zips command alone for go-envoy-infra, which builds from nothing and
+runs no begin. The go-envoy-darwin-vet fill runs end too, on the go-envoy entry it restores for its
 module cache; its save holds only its own darwin build cache directory, so the zips it deletes
 are in no entry and the delete changes nothing it saves. A job that does need a zip downloads it
 again, as it downloads a module the entry never held.

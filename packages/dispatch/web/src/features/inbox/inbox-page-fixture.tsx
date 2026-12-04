@@ -48,6 +48,7 @@ export function narrowIssueOf(row: InboxRow, assignee: string | null): Issue {
     closed_at: null,
     created_at: row.created_at,
     created_by: { id: "alice", kind: "user" },
+    due_date: null,
     external_links: [],
     key: row.issue_key ?? "",
     labels: [],

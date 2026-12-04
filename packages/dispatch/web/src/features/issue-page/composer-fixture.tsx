@@ -313,8 +313,6 @@ function Page({
           rootRow
         />
       )}
-      {/* The box reads off the outline's tree which entries and statements a draft it keeps can
-          go back to, as the foot slot hands it the tree the outline draws. */}
       <IssueComposer
         documentOpen={place.documentOpen === true}
         isClosed={place.closed === true}

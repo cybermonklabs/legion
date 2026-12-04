@@ -119,9 +119,12 @@ type Config struct {
 	// Argv is the wrapped OMP invocation.
 	Argv []string
 	// Env is the shim's own environment (os.Environ()). OMP and the adoption command inherit it,
-	// and the adoption rewrites the workspace its LEGION_WORKSPACE names.
+	// OMP's with the preload a microVM pod's launcher names added (shimwire.PreloadedAgentEnv), and
+	// the adoption rewrites the workspace its LEGION_WORKSPACE names.
 	Env []string
-	// ProviderEnv is NAME=value pairs for OMP's environment only (--provider-env-dir).
+	// ProviderEnv is NAME=value pairs for OMP's environment only (--provider-env-dir), over Env, but
+	// for the agent preload's two names, which only the launcher and the shim set
+	// (shimwire.PreloadedAgentEnv).
 	ProviderEnv []string
 	// AgentSecrets is the pod's enrollment with the secrets broker (cipher.go); nil on a
 	// tmux pane, which is never enrolled.
@@ -572,14 +575,17 @@ func (s *shim) spawnOnce() bool {
 		return false
 	}
 	if check != "" {
-		s.log.Printf("[worker-shim] the shared public leak check %s the pod's launcher installed is at %s", envValue(s.cfg.Env, leakguard.TagVariable), check)
-		if envValue(s.cfg.Env, leakguard.CheckVar) == "" {
+		s.log.Printf("[worker-shim] the shared public leak check %s the pod's launcher installed is at %s", shimwire.EnvValue(s.cfg.Env, leakguard.TagVariable), check)
+		if shimwire.EnvValue(s.cfg.Env, leakguard.CheckVar) == "" {
 			s.log.Printf("[worker-shim] %s is unset, so the installed check %s is what this role's writes are checked against", leakguard.CheckVar, check)
 			s.cfg.Env = append(slices.Clone(s.cfg.Env), leakguard.CheckVar+"="+check)
 		}
 	}
 	cmd := exec.Command(s.cfg.Argv[0], s.cfg.Argv[1:]...)
-	cmd.Env = append(slices.Clone(s.cfg.Env), s.cfg.ProviderEnv...)
+	// The agent's exec alone loads the preload a microVM pod's launcher names in the shim's own
+	// environment, which makes the agent not dumpable (shimwire.PreloadedAgentEnv); the shim's other
+	// children start from s.cfg.Env, whose BUN_OPTIONS no preload is added to.
+	cmd.Env = shimwire.PreloadedAgentEnv(s.cfg.Env, s.cfg.ProviderEnv, os.Getpid())
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -772,7 +778,7 @@ func (s *shim) warmCodegraph() {
 	if s.cfg.WarmCodegraph == nil {
 		return
 	}
-	dir := envValue(s.cfg.Env, "LEGION_WORKSPACE")
+	dir := shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE")
 	if dir == "" {
 		s.log.Printf("[worker-shim] no CodeGraph warm-up: LEGION_WORKSPACE is unset")
 		return
@@ -898,17 +904,6 @@ func (s *shim) finish(code int, err error) {
 		s.code, s.err = code, err
 		s.stop()
 	})
-}
-
-// envValue is name's value in env, the last assignment winning as it does for a process started
-// with env; empty when env assigns none.
-func envValue(env []string, name string) string {
-	for i := len(env) - 1; i >= 0; i-- {
-		if value, ok := strings.CutPrefix(env[i], name+"="); ok {
-			return value
-		}
-	}
-	return ""
 }
 
 // summarize is the one line the pane shows for a frame worth a human's glance, or nothing

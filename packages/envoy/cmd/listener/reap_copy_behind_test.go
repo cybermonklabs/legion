@@ -41,7 +41,7 @@ func behindForSession(t *testing.T, observer *listenerDeps, sessionID string) {
 	if _, err := observer.sessions.Get(sessionID); err == nil {
 		t.Fatalf("the observer's session cache holds %s, so the reaper's bucket read is not under test", sessionID)
 	}
-	swapSessionBucket(t, observer.sessions, func(kv nats.KeyValue) nats.KeyValue {
+	swapSessionBucket(t, observer.consumers, observer.sessions, func(kv nats.KeyValue) nats.KeyValue {
 		return absentSessionCopyKV{KeyValue: kv, key: sessionID}
 	})
 	if _, err := observer.sessions.Refresh(context.Background(), sessionID); !errors.Is(err, nats.ErrKeyNotFound) {

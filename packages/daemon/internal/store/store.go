@@ -72,6 +72,8 @@ type Store struct {
 	// roleHoldersQueued is PublishRoleHolders' wake, read at each claim write. It is nil until the
 	// daemon turns the publication on, and while it is nil no claim write queues one.
 	roleHoldersQueued atomic.Pointer[func(issue string)]
+	// controllerPublish is nil unless the daemon can publish to Dispatch with its broker credential.
+	controllerPublish atomic.Pointer[controllerPublication]
 	// idleRecords is the record's half of the idle view (IdleRecords), which ReadIdleRecordsWith
 	// sets. It is nil until the daemon wires the idle release, and while it is nil the view reads
 	// none of it.
@@ -569,8 +571,15 @@ func releaseMigrationConn(ctx context.Context, conn *pgxpool.Conn, migration str
 	}
 	slog.Warn("legion: the session reset of a migration's connection failed, so the connection is closed and not returned to the pool",
 		"migration", migration, "error", err)
-	closeCtx, cancelClose := context.WithTimeout(context.WithoutCancel(ctx), sessionResetBound)
-	defer cancelClose()
+	closeHijacked(ctx, conn)
+}
+
+// closeHijacked removes conn from the pool (Hijack) and closes it, on a context that a cancelled
+// ctx does not cancel, bounded by sessionResetBound: the server ends the session the connection
+// held, and the connection never returns to the pool.
+func closeHijacked(ctx context.Context, conn *pgxpool.Conn) {
+	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionResetBound)
+	defer cancel()
 	_ = conn.Hijack().Close(closeCtx)
 }
 

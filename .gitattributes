@@ -97,6 +97,7 @@ tests/models/reads.txt                             quality-class=generated
 tests/models/**/faults/*.patch                     quality-class=test-data
 .github/scripts/*.go                               quality-class=go-script
 packages/pi-legion/scripts/**/*.go                 quality-class=go-script
+scripts/e2e/lib/*.go                               quality-class=go-script
 .github/changelog-packages                         quality-class=config
 .github/scripts/ci-reads-convert                   quality-class=python
 .github/scripts/ci-router-carry                    quality-class=python

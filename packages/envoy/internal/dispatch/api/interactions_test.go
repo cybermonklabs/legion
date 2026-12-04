@@ -1463,8 +1463,11 @@ func artifactVersionRead(t *testing.T, handler http.Handler, artifactID string, 
 // writes into the document, arms the next one as far again. The compaction queue's first check
 // of a room (compactTail, two minutes) stands further ahead and never fires here. A mark's wait
 // (MarkWait, a second where the service sets none) and a room query's wait for the other
-// processes' answers (roomQueryWait, 500 ms) stand within reach, but no test that calls
-// awaitSettledOn arms either: none verifies a mark, and no other process holds its rooms.
+// processes' answers (roomQueryWait, 500 ms) stand within reach: no test that calls awaitSettledOn
+// verifies a mark, and a move past a room query's wait ends it as a machine too slow for those
+// answers would. TestARemovedDocumentsRoomClosesOnEveryProcess is the one test that moves a clock
+// here while another process runs room sync, and it says why each room query its settlements ask
+// is answered at once, before the clock moves.
 const documentSettleReach = docs.DefaultSettle
 
 // settleReading is one reading of awaitSettledOn: what its read answered, and how far ahead of

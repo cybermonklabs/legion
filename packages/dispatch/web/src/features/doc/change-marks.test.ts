@@ -3,7 +3,7 @@ import type { Node as ProseMirrorNode } from "prosemirror-model";
 import * as Y from "yjs";
 
 import type { DisplayTree } from "../../api/types";
-import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine, type RawHtml, warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   ADDED_WORDS_CLASS,
   CHANGED_BLOCK_CLASS,
@@ -16,9 +16,10 @@ import { createEditor } from "./editor";
 import { compiledBlockSchema } from "./schema";
 
 /** The document the editor would render for `markdown`: `changeMarksAgainst` reads the editor's
- *  own document, and the headless engine builds the same one. */
-function render(markdown: string): ProseMirrorNode {
-  const doc = loadedEngine()?.parse(markdown);
+ *  own document, and the headless engine builds the same one. Passing `rawHtml: "text"` reads the
+ *  source as a body renderer (`MarkdownBody`) draws it, where an HTML comment draws as nothing. */
+function render(markdown: string, rawHtml: RawHtml = "refuse"): ProseMirrorNode {
+  const doc = loadedEngine()?.parse(markdown, undefined, rawHtml);
   if (doc === undefined) throw new Error(`the engine rendered nothing for "${markdown}"`);
   return doc;
 }
@@ -235,5 +236,40 @@ test("a baseline the engine refuses marks nothing", () => {
   expect(changeMarksAgainst(baselineOf(refused), render("# Plan\n\nThe only block.\n"))).toEqual({
     text: [],
     widgets: [],
+  });
+});
+
+// The raw-HTML policy is a parse option the body renderers pass; the version column passes none,
+// so a document's own baseline is parsed with an HTML comment a node of it, as it is a node of
+// the document the editor holds. An unchanged version holding one is therefore drawn with no
+// marks at all.
+//
+// The empty marks alone cannot say that, whatever comment the version holds: an inline comment
+// adds no text to the paragraph it stands in, and a block comment a version column passing
+// `rawHtml: "text"` had dropped would leave the editor's own block unpaired, which
+// `changeMarksAgainst` draws nothing for. The second half of the row is what reads the policy:
+// against the draw a body makes of that same source, the block the body drops is marked
+// removed, and a version column that parsed as a body does would pair those two draws block for
+// block and mark nothing.
+test("an unchanged version holding an inline HTML comment keeps it in the baseline and marks nothing", () => {
+  const markdown =
+    "# Plan\n\nHeld <!-- legion: keep me --> here.\n\n<!-- legion: and me -->\n\nAfter.\n";
+  const baseline = render(markdown);
+  const comments: string[] = [];
+  baseline.descendants((node) => {
+    if (node.type.name === "html") comments.push(String(node.attrs.value ?? ""));
+    return true;
+  });
+
+  expect(comments).toEqual(["<!-- legion: keep me -->", "<!-- legion: and me -->"]);
+  expect(changeMarksAgainst(baselineOf(markdown), baseline)).toEqual({ text: [], widgets: [] });
+
+  // And the baseline is the document's own parse rather than a body's: a body holds one block
+  // fewer for this source, and the marks against that draw are the removed block it dropped.
+  const asABodyDrawsIt = render(markdown, "text");
+  expect(asABodyDrawsIt.childCount).toBe(baseline.childCount - 1);
+  expect(changeMarksAgainst(baselineOf(markdown), asABodyDrawsIt)).toEqual({
+    text: [],
+    widgets: [{ blockIndex: 2, className: REMOVED_BLOCK_CLASS, text: "" }],
   });
 });
